@@ -131,6 +131,17 @@ impl TacticalPolicy for SelfCostValuePolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        self.verdict_in_sweep(
+            ctx,
+            &mut super::context::PolicySweep::new(ctx.state, ctx.decision),
+        )
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut super::context::PolicySweep<'_>,
+    ) -> PolicyVerdict {
         // CR 601.2g: at a spell's payment step only the surplus arm runs, so an
         // activation the payment needs stays exactly neutral.
         if classify_decision(&ctx.decision.waiting_for, &ctx.candidate.action)
@@ -184,7 +195,7 @@ impl TacticalPolicy for SelfCostValuePolicy {
         let cost_milli = (cost_value * 1000.0) as i64;
 
         match appraise_benefit(
-            ctx.state,
+            &mut sweep.stack,
             ctx.ai_player,
             *source_id,
             &ability,
@@ -443,6 +454,7 @@ mod tests {
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
     use engine::game::bracket_estimate::CommanderBracketTier;
     use engine::game::effects::draw::can_draw_at_least_one;
+    use engine::game::object_reads::Reader;
     use engine::game::zones::create_object;
     use engine::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, CardSelectionMode, ContinuousModification,
@@ -789,8 +801,8 @@ mod tests {
             .get_mut(&id)
             .expect("replacement source exists");
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(1);
-        object.toughness = Some(1);
+        object.set_power(Some(1));
+        object.set_toughness(Some(1));
         object.replacement_definitions.push(replacement);
     }
 
@@ -851,8 +863,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(p);
-        obj.toughness = Some(t);
+        obj.set_power(Some(p));
+        obj.set_toughness(Some(t));
         id
     }
 
@@ -1320,8 +1332,8 @@ mod tests {
             .objects
             .get_mut(&source)
             .expect("Spark Reaper source exists");
-        source_object.power = Some(1);
-        source_object.toughness = Some(1);
+        source_object.set_power(Some(1));
+        source_object.set_toughness(Some(1));
         let features = features_with(
             0.0,
             0.0,
@@ -1600,8 +1612,8 @@ mod tests {
         // Make the source itself a creature that matches the sac filter.
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         assert_reject(
             &verdict_for(&state, source, plain_features()),
@@ -1623,8 +1635,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         token_creature(&mut state, "Zombie Token", 1, 1);
         assert_neutral(
@@ -1650,8 +1662,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         assert_neutral(
             &verdict_for(&state, source, plain_features()),
@@ -2267,7 +2279,7 @@ mod tests {
                 .objects
                 .get_mut(&source)
                 .expect("source exists")
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 1);
 
             let ability = state.objects[&source]
@@ -2311,7 +2323,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .expect("source exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let ability = state.objects[&source]
@@ -2342,7 +2354,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .expect("source exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let ability = state.objects[&source]
@@ -2411,6 +2423,7 @@ mod tests {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         }
     }
 
@@ -2607,8 +2620,8 @@ mod tests {
             activated(draw_to(1, TargetFilter::Player), sacrifice_self_cost()),
         );
         let object = state.objects.get_mut(&source).expect("source exists");
-        object.power = Some(3);
-        object.toughness = Some(4);
+        object.set_power(Some(3));
+        object.set_toughness(Some(4));
 
         let verdict = verdict_for(&state, source, plain_features());
         assert_reject(&verdict, "self_cost_benefit_underwater");
@@ -2625,8 +2638,8 @@ mod tests {
             activated(draw_to(2, opponent_player_filter()), sacrifice_self_cost()),
         );
         let object = state.objects.get_mut(&source).expect("source exists");
-        object.power = Some(3);
-        object.toughness = Some(4);
+        object.set_power(Some(3));
+        object.set_toughness(Some(4));
 
         let verdict = verdict_for(&state, source, plain_features());
         assert_reject(&verdict, "self_cost_trivial_benefit");
@@ -2747,6 +2760,7 @@ mod tests {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         };
         let source = source_with(
             &mut state,
@@ -3745,7 +3759,7 @@ mod tests {
         let tap_island = activatable_mana_actions_for_player(&state, AI)
             .into_iter()
             .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == island)
+                matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == island)
             })
             .expect("the Island taps for {U}");
         for action in [tap_island, ogre_activation.clone()] {
@@ -3943,7 +3957,7 @@ mod tests {
                 .into_iter()
                 .find(|action| {
                     matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.source.object_id == source
                             && color.is_none_or(|color| selection.mana_type == color))
                 })
@@ -4088,7 +4102,7 @@ mod tests {
             activatable_mana_actions_for_player(state, AI)
                 .into_iter()
                 .find(|action| {
-                    matches!(action, GameAction::TapLandForMana { selection }
+                    matches!(action, GameAction::TapLandForMana { selection, .. }
                         if selection.source.object_id == source && selection.mana_type == color)
                 })
                 .expect("the land taps for that colour")

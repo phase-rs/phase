@@ -325,7 +325,7 @@ fn v4_opening_deal_draws_both_hands_from_the_pile() {
         assert!(
             result.events.iter().any(|event| matches!(
                 event,
-                GameEvent::CardsDrawn { player_id, count: 7 } if *player_id == seat
+                GameEvent::CardsDrawn { player_id, count: 7, .. } if *player_id == seat
             )),
             "{seat:?} drew its opening hand"
         );
@@ -753,6 +753,7 @@ fn v15_dig_choice_reorders_the_pile_for_the_non_canonical_seat() {
     let (mut runner, pile) = p1_choice_game(db);
     let looked_at = pile[..3].to_vec();
     runner.state_mut().waiting_for = WaitingFor::DigChoice {
+        mode: engine::types::game_state::DigChoiceMode::Select,
         player: P1,
         library_owner: P1,
         cards: looked_at.clone(),
@@ -771,6 +772,8 @@ fn v15_dig_choice_reorders_the_pile_for_the_non_canonical_seat() {
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
+        explore_completion: None,
     };
     let chosen = vec![looked_at[2], looked_at[0], looked_at[1]];
 

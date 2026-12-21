@@ -6,6 +6,7 @@
 //! CR 608.2c: "… read the whole text and apply the rules of English to the
 //! text."
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{Effect, ObjectScope, QuantityExpr, QuantityRef, TargetRef};
@@ -259,8 +260,8 @@ fn ravenous_gigantotherium_deals_its_own_power_and_takes_the_targets() {
     let state = r.state();
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(state.objects[&spider].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&spider].damage_marked, 3);
-    assert_eq!(state.objects[&giga].damage_marked, 2);
+    assert_eq!(state.objects[&spider].damage_marked(Reader::Outside), 3);
+    assert_eq!(state.objects[&giga].damage_marked(Reader::Outside), 2);
 }
 
 /// CR 107.1b composes with the rebind: a negative target power adds +0/+0.

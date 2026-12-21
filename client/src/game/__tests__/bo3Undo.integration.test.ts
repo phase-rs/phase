@@ -33,6 +33,7 @@ import { getLocalGameBinding, retainsLocalGameBinding, submitLocalMutation, useG
 import { isEngineRecovering } from "../../stores/engineRecoveryGate";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
+import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, dispatchAiActionProposal, isDispatchIdle, reachedEngine, restoreGameState, undoLastAction } from "../dispatch";
 import { attemptStateRehydrate, onEngineLost, onNonFatalPanic, RECOVERY_DEADLINE_MS, routePanic } from "../engineRecovery";
@@ -1099,8 +1100,9 @@ it("keeps the pass checkpoint when a real same-game preference is delivered by r
 
 /** The local seat's pass that starts the next turn. Seat 1 is on the play, so seat 0
  *  passes last in seat 1's first end step. */
-function reachTurnStartingPass(freeformDeck?: string[]): { before: TrustedGameStateEnvelope; actor: number } {
+function reachTurnStartingPass(freeformDeck?: string[]) {
   startMatch(freeformDeck, 1);
+  const opening = trusted();
   for (let step = 0; step < 60; step++) {
     const before = trusted();
     const waiting = before.state.waiting_for;
@@ -1113,11 +1115,39 @@ function reachTurnStartingPass(freeformDeck?: string[]): { before: TrustedGameSt
         : pass;
     const result = apply(actor, action);
     if (action === pass && actor === 0 && result.events.some((event) => event.type === "TurnStarted")) {
-      return { before, actor };
+      return { before, actor, opening };
     }
   }
   throw new Error("Expected real priority to advance to the next turn");
 }
+
+it("keeps the prior turn through resume and the next turn after a refused ring read", async () => {
+  const gameId = "turn-ring-refusal";
+  const { before, actor, opening } = reachTurnStartingPass();
+  expect(opening.state.phase).not.toBe(before.state.phase);
+  await seed(gameId, before);
+  await idb.set(GAME_CHECKPOINTS_PREFIX + gameId, [opening], rawGameStore);
+  const locks = new FifoWebLocks();
+  const request = vi.spyOn(locks, "request");
+  const original = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", { configurable: true, value: locks });
+  try {
+    const saved = await loadGameStrict(gameId);
+    expect(saved).toBeTruthy();
+    request.mockRejectedValueOnce(new DOMException("Ring lock refused", "SecurityError"));
+    expect(await useGameStore.getState().resumeGame(gameId, adapter, saved!)).toBe("installed");
+    await dispatchAction(pass, actor);
+    await waitFor(async () => {
+      const { game, ring } = await rawLocalSave(gameId);
+      expect(persistedGameStateView(game!).turn_number).toBe(before.state.turn_number + 1);
+      expect(ring).toEqual([opening, game]);
+    });
+    expect(request.mock.calls.slice(0, 3).map(([name]) => name)).toEqual(Array(3).fill(GAME_KEY_PREFIX + gameId));
+  } finally {
+    if (original) Object.defineProperty(navigator, "locks", original);
+    else Reflect.deleteProperty(navigator, "locks");
+  }
+}, 30_000);
 
 it.each(["failed export", "captured", "deadline"] as const)(
   "finishes a healthy turn recovery independently of its save (%s)", async (disposition) => {
@@ -3586,7 +3616,9 @@ it.each(["undo", "debug"] as const)(
     try {
       const read = await restored.promise;
       expect(read.state.waiting_for).toEqual({ type: "Priority", data: { player: 0 } });
-      expect(trusted().state.priority_passing_modes?.[0]).not.toBe("FullControl");
+      // The restore keeps the live preference: the engine already holds Full Control
+      // before the snapshot is published, and the checkpoint's older mode does not return.
+      expect(trusted().state.priority_passing_modes?.[0]).toBe("FullControl");
       expect(get_legal_actions_for_viewer_js(0).actions).toContainEqual(pass);
       expect(useGameStore.getState().rewindCount).toBe(before.rewindCount);
       expect(useGameStore.getState().pendingUndoId).not.toBeNull();

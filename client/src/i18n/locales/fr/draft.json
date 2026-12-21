@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Minuteur de sélection",
+    "review": "Temps de revue",
     "seconds": "{{count}} s"
   },
   "pickStatus": {
@@ -187,7 +188,7 @@
     "scaleReset": "Réinitialiser la taille du booster",
     "scaleIncrease": "Augmenter la taille du booster",
     "pickToDeck": "Choisir {{card}} pour le deck",
-    "pickToSideboard": "Choisir {{card}} pour la réserve"
+    "pickToSideboard": "Choisir {{card}} pour le pool"
   },
   "sealedOpening": {
     "title": "Ouvrez votre pool scellé",
@@ -250,6 +251,7 @@
     }
   },
   "workspace": {
+    "deckBar": "Deck {{count}}",
     "locked": "Choix en cours.",
     "shell": { "label": "Espace de construction", "show": "Afficher l’espace de construction", "hide": "Masquer l’espace de construction", "title": "Construisez votre deck" },
     "view": { "label": "Vue de l'espace", "board": "Plateau", "compact": "Compacte" },
@@ -259,18 +261,18 @@
       "deck_few": "Deck ({{count}} cartes)",
       "deck_many": "Deck ({{count}} cartes)",
       "deck_other": "Deck ({{count}} cartes)",
-      "sideboard_one": "Réserve ({{count}} carte)",
-      "sideboard_few": "Réserve ({{count}} cartes)",
-      "sideboard_many": "Réserve ({{count}} cartes)",
-      "sideboard_other": "Réserve ({{count}} cartes)"
+      "sideboard_one": "Pool ({{count}} carte)",
+      "sideboard_few": "Pool ({{count}} cartes)",
+      "sideboard_many": "Pool ({{count}} cartes)",
+      "sideboard_other": "Pool ({{count}} cartes)"
     },
-    "empty": { "sideboard": "Aucune carte dans la réserve" },
+    "empty": { "sideboard": "Aucune carte dans le pool" },
     "sideboard": {
-      "expand_one": "Afficher la réserve ({{count}} carte)",
-      "expand_few": "Afficher la réserve ({{count}} cartes)",
-      "expand_many": "Afficher la réserve ({{count}} cartes)",
-      "expand_other": "Afficher la réserve ({{count}} cartes)",
-      "collapse": "Masquer la réserve"
+      "expand_one": "Afficher le pool ({{count}} carte)",
+      "expand_few": "Afficher le pool ({{count}} cartes)",
+      "expand_many": "Afficher le pool ({{count}} cartes)",
+      "expand_other": "Afficher le pool ({{count}} cartes)",
+      "collapse": "Masquer le pool"
     },
     "pool": {
       "label": "Pool de cartes",
@@ -286,16 +288,39 @@
         "deck_few": "Deck ({{count}})",
         "deck_many": "Deck ({{count}})",
         "deck_other": "Deck ({{count}})",
-        "sideboard_one": "Réserve ({{count}})",
-        "sideboard_few": "Réserve ({{count}})",
-        "sideboard_many": "Réserve ({{count}})",
-        "sideboard_other": "Réserve ({{count}})"
+        "sideboard_one": "Pool ({{count}})",
+        "sideboard_few": "Pool ({{count}})",
+        "sideboard_many": "Pool ({{count}})",
+        "sideboard_other": "Pool ({{count}})"
       }
     },
-    "compact": { "sideboardRegion": "Réserve compacte" },
+    "compact": { "sideboardRegion": "Pool compact" },
     "toolbar": { "label": "Disposition du plateau" },
-    "layout": { "label": "Disposition", "columns": "Colonnes", "maxPerRow": "Maximum de colonnes par ligne", "decreaseMaxPerRow": "Diminuer le maximum de colonnes par ligne", "increaseMaxPerRow": "Augmenter le maximum de colonnes par ligne" },
-    "sort": { "label": "Grouper par", "group": "Grouper", "cmc": "Valeur de mana", "color": "Couleur", "rarity": "Rareté", "type": "Type" },
+    "layout": { "label": "Disposition", "columns": "Colonnes", "maxPerRow": "Maximum de colonnes par ligne", "decreaseMaxPerRow": "Diminuer le maximum de colonnes par ligne", "increaseMaxPerRow": "Augmenter le maximum de colonnes par ligne", "sort": "Trier" },
+    "builderLayout": { "label": "Disposition", "rail": "Deck en colonne", "boards": "Plateaux", "columns": "Colonnes", "stacks": "Piles", "list": "Liste", "inspector": "Inspecteur", "settings": "Réglages de disposition" },
+    "inspector": { "rail": "Carte et deck", "stats": "Stats", "empty": "Survolez ou sélectionnez une carte pour l'examiner." },
+    "phoneLayout": { "tabs": "Onglets", "drawer": "Tiroir" },
+    "drawer": { "label": "Deck", "view": "Voir le deck", "done": "Terminé" },
+    "stacks": { "rail": "Résumé du deck", "otherLands": "Autres terrains" },
+    "filters": {
+      "label": "Filtres",
+      "search": "Rechercher des noms de cartes",
+      "colors": "Couleurs",
+      "types": "Types",
+      "rarities": "Raretés",
+      "min": "Valeur de mana minimale",
+      "max": "Valeur de mana maximale",
+      "showing": "{{shown}} sur {{total}} affichées",
+      "reset": "Réinitialiser",
+      "sevenPlus": "7+"
+    },
+    "sort": {
+      "thenOrderBy": "Puis trier par",
+      "swap": "Inverser le groupement et le tri",
+      "name": "Nom",
+      "none": "Aucun",
+      "label": "Grouper par", "group": "Grouper", "cmc": "Valeur de mana", "color": "Couleur", "rarity": "Rareté", "type": "Type"
+    },
     "rows": { "label": "Rangées du plateau", "one": "Une rangée", "two": "Deux rangées" },
     "rowHeaders": { "creatures": "Créatures", "nonCreatures": "Non-créatures" },
     "columns": { "label": "Colonnes du plateau", "add": "Ajouter une colonne", "removeFinal": "Supprimer la dernière colonne", "removeHeader": "Supprimer la colonne {{column}}" },
@@ -314,11 +339,12 @@
       "inspect": "Examiner {{card}}",
       "moveToZone": "Déplacer {{card}} vers {{zone}}"
     },
-    "zone": { "deck": "Deck", "sideboard": "Réserve" },
+    "zone": { "deck": "Deck", "sideboard": "Pool" },
     "drop": { "zone": "Déposer dans cette zone", "column": "Déposer dans cette colonne", "row": "Déposer dans cette rangée" },
     "drag": { "started": "Déplacement de {{card}}.", "target": "Déposer dans {{zone}}, colonne {{column}}.", "success": "{{card}} choisie.", "moved": "{{card}} déplacée.", "cancelled": "Choix annulé.", "rejected": "Impossible de choisir {{card}}. Elle a été restaurée.", "dispatchError": "Impossible d’envoyer {{card}}. Réessayez." },
     "announcement": {
       "moved": "{{card}} déplacé vers {{zone}}, colonne {{column}}, position {{position}}.",
+      "movedToSurface": "{{card}} déplacé vers {{zone}} ({{surface}}).",
       "columnRemoved": "Colonne {{column}} supprimée et plateau reconstruit."
     }
   },
@@ -332,6 +358,25 @@
     "versus": "contre"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "Créatures",
+      "spells": "Sorts non-créatures",
+      "lands": "Terrains"
+    },
+    "clearDeck": "Vider le deck",
+    "undoClear": "Annuler",
+    "basicLandsCount_one": "Terrains de base ({{count}})",
+    "returnedToPool_one": "{{count}} carte remise dans le pool",
+    "removedAdditions_one": "{{count}} carte ajoutée retirée",
+    "basicLandsCount_few": "Terrains de base ({{count}})",
+    "returnedToPool_few": "{{count}} cartes remises dans le pool",
+    "removedAdditions_few": "{{count}} cartes ajoutées retirées",
+    "basicLandsCount_many": "Terrains de base ({{count}})",
+    "returnedToPool_many": "{{count}} cartes remises dans le pool",
+    "removedAdditions_many": "{{count}} cartes ajoutées retirées",
+    "basicLandsCount_other": "Terrains de base ({{count}})",
+    "returnedToPool_other": "{{count}} cartes remises dans le pool",
+    "removedAdditions_other": "{{count}} cartes ajoutées retirées",
     "poolHeading": "Pool ({{count}})",
     "searchPool": "Rechercher dans votre pool...",
     "allAdded": "Toutes les cartes ajoutées au deck.",
@@ -381,6 +426,15 @@
     "setCompanion": "Définir comme compagnon",
     "compatibilityPending": "Vérification de la compatibilité du deck...",
     "compatibilityUnavailable": "La compatibilité du deck est indisponible pour le moment — réessayez avant de le soumettre.",
+    "statisticsPending": "Lecture des statistiques du deck…",
+    "statisticsUnavailable": "Les statistiques du deck sont indisponibles pour le moment — certaines cartes n'ont pas pu être identifiées.",
+    "addCards": "Ajouter des cartes",
+    "cards": "Cartes",
+    "queueReduced": "Moins d'exemplaires peuvent être ajoutés maintenant, la sélection a donc été réduite. Vérifiez-la et ajoutez de nouveau.",
+    "queueRefused": "Certains exemplaires n'ont pas pu être ajoutés. Les autres restent sélectionnés.",
+    "cardDetailsPending": "Chargement des détails des cartes — les terrains de base enneigés sont listés avec les autres pour l'instant.",
+    "cardDataUnavailable": "Les détails des cartes n'ont pas pu être chargés : les statistiques du deck et Vider sont indisponibles.",
+    "retryCardData": "Réessayer",
     "grantedFiller": "Votre réserve comprend également jusqu'à {{maximum}} × {{name}}, utilisable uniquement comme commandant."
   },
   "landing": {
@@ -416,6 +470,8 @@
     "guestPodInProgress": "Pod rejoint prêt à se reconnecter",
     "podLabel": "Pod {{kind}}",
     "guestPodLabel": "Pod de draft",
+    "serverPodInProgress": "Draft sur serveur en cours",
+    "serverPodLabel": "Pod sur serveur",
     "seatCount_one": "{{count}} siège",
     "seatCount_few": "{{count}} sièges",
     "seatCount_many": "{{count}} sièges",
@@ -676,6 +732,9 @@
     "incompatible": "Ce draft n’est pas compatible avec votre version du protocole.",
     "unreadable": "Ce draft enregistré est illisible et ne peut donc pas être repris.",
     "recoverySave": "Impossible d’enregistrer les informations de reprise du draft",
+    "selectSetFirst": "Sélectionnez d’abord une édition.",
+    "displayNameRequired": "Saisissez un nom affiché.",
+    "roomCodeRequired": "Saisissez le code de la salle.",
     "retry": "Réessayer la connexion"
   },
   "winston": {

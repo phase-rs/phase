@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use crate::game::object_reads::Reader;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::game::functioning_abilities::static_kind_present;
+use crate::game::functioning_abilities::{any_functioning_static_mode, static_kind_present};
 use crate::game::layers;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zone_pipeline::{
@@ -11,22 +12,28 @@ use crate::types::ability::{ControllerRef, FilterProp, TargetFilter, TypedFilter
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
-use crate::types::game_state::{
-    GameState, ReplacementDestructionConsult, WaitingFor, ZoneChangeAnnouncement,
-};
+use crate::types::game_state::{GameState, WaitingFor, ZoneChangeAnnouncement};
 use crate::types::identifiers::ObjectId;
 use crate::types::match_config::MatchPhase;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
-use crate::types::statics::{StaticMode, StaticModeKind};
+use crate::types::statics::{RuleModExemptionAction, StaticMode, StaticModeKind};
 use crate::types::zones::Zone;
 
 use super::elimination::{DepartureResume, DepartureTriggers, LookedBackDeparture};
 use super::filter::{matches_target_filter, FilterContext};
-use super::speed::{controls_start_your_engines_in, set_speed};
+use super::speed::set_speed;
 use super::zones;
 
 const MAX_SBA_ITERATIONS: u32 = 9;
+
+// CR 704.5j / CR 704.5i: the two concrete rule-modification SBA exemption modes.
+const LEGEND_RULE_EXEMPTION: StaticMode = StaticMode::RuleModExemption {
+    action: RuleModExemptionAction::LegendRule,
+};
+const ZERO_LOYALTY_EXEMPTION: StaticMode = StaticMode::RuleModExemption {
+    action: RuleModExemptionAction::ZeroLoyalty,
+};
 
 fn live_battlefield_object<'a>(
     state: &'a GameState,
@@ -202,7 +209,7 @@ fn run_state_based_actions(
     let held_by_earlier_checks =
         crate::game::triggers::retire_departed_controller_contexts(state, held_by_earlier_checks);
     let queued_by_earlier_iterations = held_by_earlier_checks.len();
-    state.deferred_triggers.extend(held_by_earlier_checks);
+    crate::game::triggers::defer_pending(state, held_by_earlier_checks);
     // CR 704.3 + CR 603.10a: the state-based-action event is complete and stamped
     // as one simultaneous event, so the abilities a player's departure in it
     // triggered are collected now, once, against the observers latched before
@@ -240,7 +247,11 @@ fn run_state_based_action_iterations(
             .iter()
             .filter_map(|&id| {
                 let obj = state.objects.get(&id)?;
-                Some((id, obj.power?, obj.toughness?))
+                Some((
+                    id,
+                    obj.power(Reader::Outside)?,
+                    obj.toughness(Reader::Outside)?,
+                ))
             })
             .collect();
 
@@ -249,7 +260,9 @@ fn run_state_based_action_iterations(
         // Emit events for P/T changes (creatures only — skip objects that lost P/T).
         for (id, old_p, old_t) in &pt_snapshot {
             if let Some(obj) = state.objects.get(id) {
-                if let (Some(new_p), Some(new_t)) = (obj.power, obj.toughness) {
+                if let (Some(new_p), Some(new_t)) =
+                    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
+                {
                     if new_p != *old_p || new_t != *old_t {
                         events.push(GameEvent::power_toughness_change(
                             *id,
@@ -289,8 +302,29 @@ fn run_state_based_action_iterations(
         for departure in std::mem::take(departed) {
             departure.collect(state, events, iteration_events_start);
         }
-        held_by_earlier_checks.extend(state.deferred_triggers.split_off(first_collected));
+        held_by_earlier_checks.extend(crate::game::triggers::withdraw_deferred(
+            state,
+            |index, _| index >= first_collected,
+        ));
         iteration_starts.push(iteration_events_start);
+
+        // CR 704.3: state-based actions are performed simultaneously from the
+        // check-start state, and the check is repeated. Build this check's
+        // battlefield snapshot and freeze rule-modification SBA exemptions from
+        // it before boss-stage clear, player elimination, or any battlefield-
+        // mutating SBA (creature deaths) can remove an exemption's source, and
+        // reuse both for every consumer later in this iteration.
+        let battlefield_snapshot = state.battlefield_phased_in_ids();
+        crate::game::perf_counters::record_sba_battlefield_snapshot_build();
+        let has_battlefield_sbas = !battlefield_snapshot.is_empty();
+        if !has_battlefield_sbas {
+            crate::game::perf_counters::record_sba_empty_battlefield_short_circuit();
+        }
+        let exemption_snapshot = if has_battlefield_sbas {
+            RuleModExemptionSnapshot::capture(state, &battlefield_snapshot)
+        } else {
+            RuleModExemptionSnapshot::default()
+        };
 
         // CR 704.3 + CR 104.4a + CR 704.5a-c + CR 704.6c: Every player-loss
         // condition met in this single SBA check forms ONE simultaneous event.
@@ -358,13 +392,6 @@ fn run_state_based_action_iterations(
             return (DepartureResume::Settled, performed || any_performed);
         }
 
-        let battlefield_snapshot = state.battlefield_phased_in_ids();
-        crate::game::perf_counters::record_sba_battlefield_snapshot_build();
-        let has_battlefield_sbas = !battlefield_snapshot.is_empty();
-        if !has_battlefield_sbas {
-            crate::game::perf_counters::record_sba_empty_battlefield_short_circuit();
-        }
-
         if has_battlefield_sbas {
             // CR 704.5f-h: Zero-toughness and lethal/deathtouch creature deaths
             // are simultaneous and share one replacement-aware batch.
@@ -387,8 +414,13 @@ fn run_state_based_action_iterations(
             // The modern path never reports a stop: it parks its own
             // `ChooseLegend` prompt and moves nothing, so its behavior (and the
             // Aura check that follows it) is unchanged.
-            if check_legend_rule(state, events, &mut any_performed, &battlefield_snapshot)
-                == SbaPassControl::Stop
+            if check_legend_rule(
+                state,
+                events,
+                &mut any_performed,
+                &battlefield_snapshot,
+                &exemption_snapshot,
+            ) == SbaPassControl::Stop
             {
                 return (DepartureResume::Settled, performed || any_performed);
             }
@@ -423,7 +455,13 @@ fn run_state_based_action_iterations(
             }
 
             // CR 704.5i + CR 306.9: If a planeswalker has loyalty 0, it is put into its owner's graveyard.
-            check_zero_loyalty(state, events, &mut any_performed, &battlefield_snapshot);
+            check_zero_loyalty(
+                state,
+                events,
+                &mut any_performed,
+                &battlefield_snapshot,
+                &exemption_snapshot,
+            );
             if mid_resolution_entry_pauses_sba(state) {
                 return (DepartureResume::Settled, performed || any_performed);
             }
@@ -495,15 +533,29 @@ fn run_state_based_action_iterations(
                 return (DepartureResume::Settled, performed || any_performed);
             }
 
-            // CR 704.5z: A player controlling Start your engines! gets speed 1 if they had none.
-            check_start_your_engines(state, events, &mut any_performed, &battlefield_snapshot);
-
-            // CR 702.131b: A player controlling an Ascend permanent with ten or more
-            // permanents gets the city's blessing for the rest of the game.
-            check_city_blessing(state, events, &mut any_performed, &battlefield_snapshot);
-            // CR 702.195a: A player with a Storied permanent and three historic
-            // permanents gets an enduring story for the rest of the game.
-            check_enduring_story(state, events, &mut any_performed, &battlefield_snapshot);
+            // CR 702.179a + CR 702.131b + CR 702.195a: a speed, once set, and both designations
+            // last for the rest of the game, so a player holding all three needs no walk.
+            if state.players.iter().any(|player| {
+                player.speed.is_none()
+                    || !state.city_blessing.contains(&player.id)
+                    || !state.enduring_story.contains(&player.id)
+            }) {
+                let statuses = designation_statuses(state, &battlefield_snapshot);
+                // CR 704.5aa: A player controlling Start your engines! gets speed 1 if they had none.
+                check_start_your_engines(state, events, &mut any_performed, &statuses);
+                // CR 702.131b: A player controlling an Ascend permanent with ten or more
+                // permanents gets the city's blessing for the rest of the game.
+                check_city_blessing(state, events, &mut any_performed, &statuses);
+                // CR 702.195a: A player with a Storied permanent and three historic
+                // permanents gets an enduring story for the rest of the game.
+                check_enduring_story(
+                    state,
+                    events,
+                    &mut any_performed,
+                    &statuses,
+                    &battlefield_snapshot,
+                );
+            }
         }
 
         // CR 704.5t: If a player's venture marker is on the bottommost room
@@ -562,19 +614,19 @@ fn run_state_based_action_iterations(
     (DepartureResume::Settled, performed)
 }
 
-/// CR 704.5z + CR 702.179a: If a player controls a permanent with start your engines!
+/// CR 704.5aa + CR 702.179a: If a player controls a permanent with start your engines!
 /// and has no speed, their speed becomes 1.
 fn check_start_your_engines(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
-    battlefield_snapshot: &[ObjectId],
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
 ) {
     let players_to_start: Vec<PlayerId> = state
         .players
         .iter()
         .filter(|player| player.speed.is_none())
-        .filter(|player| controls_start_your_engines_in(state, player.id, battlefield_snapshot))
+        .filter(|player| designation_status(statuses, player.id).start_your_engines)
         .map(|player| player.id)
         .collect();
 
@@ -593,7 +645,7 @@ fn check_city_blessing(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
-    battlefield_snapshot: &[ObjectId],
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
 ) {
     let players_to_bless: Vec<PlayerId> = state
         .players
@@ -601,8 +653,8 @@ fn check_city_blessing(
         .map(|p| p.id)
         .filter(|pid| !state.city_blessing.contains(pid))
         .filter(|pid| {
-            let status = ascend_status_in(state, *pid, battlefield_snapshot);
-            status.controls_ascend_permanent && status.permanents_controlled >= 10
+            let status = designation_status(statuses, *pid);
+            status.ascend && status.permanents >= 10
         })
         .collect();
 
@@ -620,32 +672,27 @@ fn check_enduring_story(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
     battlefield_snapshot: &[ObjectId],
 ) {
+    // CR 700.6: an object is historic if it has the legendary supertype, the artifact card type,
+    // or the Saga subtype.
     let historic_filter =
         TargetFilter::Typed(TypedFilter::permanent().properties(vec![FilterProp::Historic]));
+    let context = FilterContext::neutral();
     let players_to_designate: Vec<PlayerId> = state
         .players
         .iter()
         .map(|player| player.id)
         .filter(|player| !state.enduring_story.contains(player))
+        .filter(|player| designation_status(statuses, *player).storied)
         .filter(|player| {
-            let permanents: Vec<ObjectId> = battlefield_snapshot
+            battlefield_snapshot
                 .iter()
-                .copied()
                 .filter(|id| {
                     live_battlefield_object(state, id).is_some_and(|obj| obj.controller == *player)
+                        && matches_target_filter(state, **id, &historic_filter, &context)
                 })
-                .collect();
-            let context = FilterContext::neutral();
-            permanents.iter().any(|id| {
-                state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.has_keyword(&crate::types::keywords::Keyword::Storied))
-            }) && permanents
-                .iter()
-                .filter(|id| matches_target_filter(state, **id, &historic_filter, &context))
                 .count()
                 >= 3
         })
@@ -667,63 +714,72 @@ fn check_enduring_story(
 /// `state.city_blessing` before the sub-ability gate fires.
 pub(crate) fn apply_city_blessing_if_triggered(state: &mut GameState, events: &mut Vec<GameEvent>) {
     let mut any_performed = false;
-    check_city_blessing_eager(state, events, &mut any_performed);
+    let battlefield = state.battlefield_phased_in_ids();
+    let statuses = designation_statuses(state, &battlefield);
+    check_city_blessing(state, events, &mut any_performed, &statuses);
     if any_performed {
         crate::game::layers::flush_layers(state);
     }
 }
 
+/// CR 702.195a + CR 702.195c: Eagerly re-evaluate enduring stories, reading the permanents
+/// afresh so a blessing granted and flushed just before it is reflected.
 pub(crate) fn apply_enduring_story_if_triggered(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) {
     let mut any_performed = false;
     let battlefield = state.battlefield_phased_in_ids();
-    check_enduring_story(state, events, &mut any_performed, &battlefield);
+    let statuses = designation_statuses(state, &battlefield);
+    check_enduring_story(state, events, &mut any_performed, &statuses, &battlefield);
     if any_performed {
         crate::game::layers::flush_layers(state);
     }
 }
 
-fn check_city_blessing_eager(
-    state: &mut GameState,
-    events: &mut Vec<GameEvent>,
-    any_performed: &mut bool,
-) {
-    let battlefield = state.battlefield_phased_in_ids();
-    check_city_blessing(state, events, any_performed, &battlefield);
+/// CR 110.2: what the permanents one player controls give the designation checks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct DesignationStatus {
+    permanents: usize,
+    ascend: bool,
+    storied: bool,
+    start_your_engines: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct AscendStatus {
-    permanents_controlled: usize,
-    controls_ascend_permanent: bool,
-}
-
-/// CR 702.131b: Ascend checks both "you control ten or more permanents" and
-/// whether that player controls a permanent with ascend. Every battlefield
-/// object is a permanent (CR 110.1), so one battlefield pass can answer both.
 #[cfg(test)]
-fn ascend_status(state: &GameState, player: PlayerId) -> AscendStatus {
-    let battlefield = state.battlefield_phased_in_ids();
-    ascend_status_in(state, player, &battlefield)
+thread_local! {
+    /// Calls of `designation_statuses` on this thread.
+    static DESIGNATION_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn ascend_status_in(
+/// CR 110.2 + CR 702.26b: one pass over the snapshot's phased-in permanents, each credited to
+/// its controller. Every battlefield object is a permanent (CR 110.1).
+fn designation_statuses(
     state: &GameState,
-    player: PlayerId,
     battlefield_snapshot: &[ObjectId],
-) -> AscendStatus {
+) -> BTreeMap<PlayerId, DesignationStatus> {
+    use crate::types::keywords::Keyword;
+    #[cfg(test)]
+    DESIGNATION_WALKS.with(|walks| walks.set(walks.get() + 1));
     battlefield_snapshot
         .iter()
         .filter_map(|id| live_battlefield_object(state, id))
-        .filter(|obj| obj.controller == player)
-        .fold(AscendStatus::default(), |mut status, obj| {
-            status.permanents_controlled += 1;
-            status.controls_ascend_permanent |=
-                obj.has_keyword(&crate::types::keywords::Keyword::Ascend);
-            status
+        .fold(BTreeMap::new(), |mut statuses, obj| {
+            let status: &mut DesignationStatus = statuses.entry(obj.controller).or_default();
+            status.permanents += 1;
+            status.ascend |= obj.has_keyword(&Keyword::Ascend);
+            status.storied |= obj.has_keyword(&Keyword::Storied);
+            status.start_your_engines |= obj.has_keyword(&Keyword::StartYourEngines);
+            statuses
         })
+}
+
+/// A player who controls no permanent has the default status.
+fn designation_status(
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
+    player: PlayerId,
+) -> DesignationStatus {
+    statuses.get(&player).copied().unwrap_or_default()
 }
 
 /// CR 104.3b + CR 810.8a: Check if a player has active CantLoseTheGame protection
@@ -959,11 +1015,11 @@ fn check_commander_zone_return(state: &mut GameState) {
     if let Some((commander_id, owner, current_zone)) =
         super::commander::commander_eligible_for_zone_return(state)
     {
-        state.waiting_for = WaitingFor::CommanderZoneChoice {
+        state.set_waiting_for(WaitingFor::CommanderZoneChoice {
             player: owner,
             commander_id,
             current_zone,
-        };
+        });
     }
 }
 
@@ -1049,8 +1105,9 @@ fn check_creature_deaths(
         .copied()
         .filter(|id| {
             live_battlefield_object(state, id).is_some_and(|obj| {
+                // CR 704.5f: a creature with toughness 0 or less is put into its owner's graveyard.
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.toughness.is_some_and(|t| t <= 0)
+                    && obj.toughness(Reader::Rule).is_some_and(|t| t <= 0)
             })
         })
         .map(CreatureDeathSba::ZeroToughness)
@@ -1068,11 +1125,13 @@ fn check_creature_deaths(
             .get(id)
             .is_some_and(|obj| obj.dealt_deathtouch_damage)
         {
-            state
-                .objects
-                .get_mut(id)
-                .expect("the deathtouch record was just read")
-                .dealt_deathtouch_damage = false;
+            crate::game::object_state::resolve_and_apply_object_edit(
+                state,
+                *id,
+                crate::types::resolved_commands::ResolvedObjectStatus::DealtDeathtouchDamage,
+                false,
+            )
+            .expect("a present object accepts its deathtouch clear");
         }
     }
     to_die.extend(lethal.into_iter().map(CreatureDeathSba::Destroy));
@@ -1096,7 +1155,7 @@ fn lethal_damage_candidates(state: &GameState, battlefield_snapshot: &[ObjectId]
                     && crate::game::lethal_damage::is_destroyed_by_lethal_damage(
                         state,
                         obj,
-                        obj.damage_marked,
+                        obj.damage_marked(Reader::Rule),
                         obj.dealt_deathtouch_damage,
                         &[],
                     )
@@ -1131,6 +1190,28 @@ fn sba_death_may_pause(state: &GameState, death: CreatureDeathSba) -> bool {
             replacement::zone_move_may_pause(state, id, Zone::Graveyard)
         }
     }
+}
+
+/// CR 704.5g + CR 704.5h: lethal damage causes source-free destruction
+/// that can be replaced by regeneration.
+fn lethal_destruction_event(object_id: ObjectId) -> ProposedEvent {
+    ProposedEvent::Destroy {
+        object_id,
+        source: None,
+        cant_regenerate: false,
+        applied: HashSet::new(),
+    }
+}
+
+/// CR 702.89a: consult virtual replacements such as umbra armor even
+/// when the indexed Destroy bucket is empty.
+pub(crate) fn lethal_destruction_replaced(state: &GameState, object_id: ObjectId) -> bool {
+    !replacement::find_applicable_replacements(
+        state,
+        &lethal_destruction_event(object_id),
+        replacement::replacement_registry(),
+    )
+    .is_empty()
 }
 
 fn perform_creature_deaths(
@@ -1175,9 +1256,7 @@ fn perform_creature_deaths(
         let mut deliveries: Vec<(ObjectId, Option<ObjectId>, Option<ApprovedZoneChange>, bool)> =
             Vec::with_capacity(to_die.len());
         let mut paused = false;
-        let outer_destructions = state
-            .replacement_destructions
-            .replace(ReplacementDestructionConsult::default());
+        let outer_destructions = state.replacement_destructions.replace(Box::default());
 
         for &death in to_die {
             if state.pending_replacement.is_some() {
@@ -1204,12 +1283,7 @@ fn perform_creature_deaths(
                 continue;
             }
 
-            let proposed = ProposedEvent::Destroy {
-                object_id: id,
-                source: None,
-                cant_regenerate: false,
-                applied: HashSet::new(),
-            };
+            let proposed = lethal_destruction_event(id);
 
             match replacement::replace_event(state, proposed, events) {
                 ReplacementResult::Execute(ProposedEvent::Destroy {
@@ -1273,19 +1347,17 @@ fn perform_creature_deaths(
                     {
                         return;
                     }
-                    if let Some(obj) = state.objects.get_mut(&object_id) {
-                        if obj.zone == Zone::Battlefield {
-                            obj.damage_marked = 0;
-                            obj.dealt_deathtouch_damage = false;
-                        }
+                    if state
+                        .objects
+                        .get(&object_id)
+                        .is_some_and(|obj| obj.zone == Zone::Battlefield)
+                    {
+                        super::effects::remove_all_damage::heal_marked_damage(state, object_id);
                     }
                 }
                 if destroyed {
                     // CR 704.5g / CR 704.5h: a state-based destruction has no destroying source.
-                    events.push(GameEvent::CreatureDestroyed {
-                        object_id,
-                        source_id: None,
-                    });
+                    events.push(GameEvent::creature_destroyed(state, object_id, None));
                 }
                 performed_ids.push(object_id);
             }
@@ -1314,6 +1386,8 @@ fn perform_creature_deaths(
         return;
     }
     // Scalar path: a death no replacement can pause needs no retained batch owner.
+    // CR 701.19a: each death still goes through the replacement pipeline, so a
+    // regeneration shield can intercept its destruction.
     let mut performed_ids = Vec::new();
     for &death in to_die {
         let id = death.object_id();
@@ -1328,12 +1402,7 @@ fn perform_creature_deaths(
             *any_performed = true;
             continue;
         }
-        let proposed = ProposedEvent::Destroy {
-            object_id: id,
-            source: None,
-            cant_regenerate: false,
-            applied: HashSet::new(),
-        };
+        let proposed = lethal_destruction_event(id);
 
         match replacement::replace_event(state, proposed, events) {
             ReplacementResult::Execute(event) => {
@@ -1412,36 +1481,37 @@ fn perform_creature_deaths(
                                 // suppress the CR 614.1c tail re-application) or a
                                 // true leave-and-re-enter (run the full battlefield-
                                 // entry reset instead of this scrub).
-                                if let Some(obj) = state.objects.get_mut(&object_id) {
-                                    if obj.zone == Zone::Battlefield {
-                                        obj.damage_marked = 0;
-                                        obj.dealt_deathtouch_damage = false;
-                                    }
+                                if state
+                                    .objects
+                                    .get(&object_id)
+                                    .is_some_and(|obj| obj.zone == Zone::Battlefield)
+                                {
+                                    super::effects::remove_all_damage::heal_marked_damage(
+                                        state, object_id,
+                                    );
                                 }
                             }
                         }
                         ReplacementResult::Prevented => {}
                         ReplacementResult::NeedsChoice(player) => {
-                            state.waiting_for =
-                                replacement::replacement_choice_waiting_for(player, state);
+                            state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                                player, state,
+                            ));
                             return;
                         }
                     }
                     // CR 704.5g / CR 704.5h: a state-based destruction has no destroying source.
-                    events.push(GameEvent::CreatureDestroyed {
-                        object_id,
-                        source_id: None,
-                    });
+                    events.push(GameEvent::creature_destroyed(state, object_id, None));
                     performed_ids.push(object_id);
                 }
                 *any_performed = true;
             }
             ReplacementResult::Prevented => {
-                // CR 701.19b: Regeneration prevented destruction — still counts as SBA performed.
+                // CR 701.19a: Regeneration prevented destruction — still counts as SBA performed.
                 *any_performed = true;
             }
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
                 return;
             }
         }
@@ -1480,12 +1550,46 @@ pub(crate) fn stamp_sba_departures(
     crate::game::triggers::restamp_collected_occurrence_copies(state, events);
 }
 
+/// CR 704.5i / CR 704.5j: exact-action presence gate for one rule-modification
+/// SBA exemption. Both exemptions share `StaticModeKind::RuleModExemption`, so
+/// the O(1) `StaticModePresence` kind cache is only the first half of the static
+/// gate: `any_functioning_static_mode` checks that a functioning static (CR
+/// 604.1) with the exact action exists. The transient clause stays outside the
+/// kind gate so transient-only exemptions (Hall of Echoes, CR 611.2c) still
+/// reach per-object liveness.
+#[derive(Debug, Clone, Copy)]
+struct RuleModExemptionGate {
+    static_carriers_present: bool,
+    transient_effects_present: bool,
+}
+
+impl RuleModExemptionGate {
+    fn detect(state: &GameState, mode: &StaticMode) -> Self {
+        Self {
+            static_carriers_present: static_kind_present(state, mode.kind())
+                && any_functioning_static_mode(state, |m| m == mode),
+            transient_effects_present: super::static_abilities::transient_object_rule_effects(
+                state, mode,
+            )
+            .next()
+            .is_some(),
+        }
+    }
+
+    fn is_present(self) -> bool {
+        self.static_carriers_present || self.transient_effects_present
+    }
+}
+
 /// CR 704.5j: A legendary permanent is exempt from the legend rule while a
 /// functioning static (Mirror Box, Cadric, Soul Kindler) or a live rule effect
-/// (Hall of Echoes) exempts it. The affected filter is evaluated per permanent.
+/// (Hall of Echoes) exempts it. The affected filter is evaluated per permanent
+/// relative to the source's controller (CR 109.5).
 ///
-/// This is the single authority the legend-rule SBA consults; it is public so
-/// rules-aware consumers (e.g. the AI's anti-self-harm policy) can ask the same
+/// This is the public live per-object authority (evaluated on every call); the
+/// SBA check freezes its per-check answer at check start in
+/// [`RuleModExemptionSnapshot`] per CR 704.3. It is public so rules-aware
+/// consumers (e.g. the AI's anti-self-harm policy) can ask the same
 /// per-permanent question without duplicating the exemption logic. Callers that
 /// reason about a prospective duplicate should evaluate the already-controlled
 /// same-name permanents the same way the SBA filters them before grouping.
@@ -1493,44 +1597,193 @@ pub fn legend_rule_exempt(
     state: &GameState,
     permanent_id: crate::types::identifiers::ObjectId,
 ) -> bool {
-    let has_legend_rule_exemption = legend_rule_exemption_present(state);
-    legend_rule_exempt_with_gate(state, permanent_id, has_legend_rule_exemption)
-}
-
-fn legend_rule_exemption_present(state: &GameState) -> bool {
-    crate::game::perf_counters::record_legend_rule_mode_gate_scan();
-    // Read the static discriminant from the O(1) `StaticModePresence` index.
-    // A stored transient is also enough to reach the per-permanent liveness check.
-    static_kind_present(state, StaticModeKind::LegendRuleDoesntApply)
-        || super::static_abilities::transient_object_rule_effects(
-            state,
-            &StaticMode::LegendRuleDoesntApply,
-        )
-        .next()
-        .is_some()
-}
-
-fn legend_rule_exempt_with_gate(
-    state: &GameState,
-    permanent_id: crate::types::identifiers::ObjectId,
-    has_legend_rule_exemption: bool,
-) -> bool {
-    if !has_legend_rule_exemption {
+    let gate = legend_rule_exemption_gate(state);
+    if !gate.is_present() {
         return false;
     }
+    object_rule_exempt_with_gate(state, permanent_id, &LEGEND_RULE_EXEMPTION, gate)
+}
 
-    super::static_abilities::check_static_ability(
-        state,
-        StaticMode::LegendRuleDoesntApply,
-        &super::static_abilities::StaticCheckContext {
-            target_id: Some(permanent_id),
-            ..Default::default()
-        },
-    ) || super::static_abilities::transient_object_rule_applies(
-        state,
-        permanent_id,
-        &StaticMode::LegendRuleDoesntApply,
-    )
+/// CR 704.3: state-based actions are performed simultaneously from the
+/// check-start state, and the check is repeated. A rule-modification SBA
+/// exemption (CR 704.5i zero loyalty, CR 704.5j legend rule) is therefore
+/// decided once at the start of each SBA check — before boss-stage clear,
+/// player-loss elimination, or any battlefield-mutating SBA (creature deaths)
+/// can remove its source — and that answer is frozen for the rest of the check.
+///
+/// Captured live per candidate from the check-start battlefield snapshot, then
+/// discarded and recomputed for the next check's check-start state. It lives
+/// only in the check iteration body: never stored in `GameState` and never
+/// persisted. Each action's exact-action gate is checked once per non-empty
+/// check. A functioning static's carriers for that exact action are resolved
+/// once per check with `functioning_static_carriers` (CR 604.1) and each
+/// candidate is tested with `carrier_static_applies`; live rule effects (CR
+/// 611.2c) are evaluated separately with `transient_object_rule_applies`. An
+/// absent (or wrong-action) static and a zero-subject action keep the old
+/// per-consumer cost.
+#[derive(Debug, Default)]
+struct RuleModExemptionSnapshot {
+    exempt: HashMap<RuleModExemptionAction, HashSet<ObjectId>>,
+}
+
+impl RuleModExemptionSnapshot {
+    /// CR 704.3: capture this check's rule-modification exemption sets from
+    /// `battlefield_snapshot` (the check-start phased-in battlefield).
+    fn capture(state: &GameState, battlefield_snapshot: &[ObjectId]) -> Self {
+        let mut snapshot = Self::default();
+        // CR 704.5j: this is the once-per-check legend-rule mode gate scan.
+        let legend_gate = legend_rule_exemption_gate(state);
+        if legend_gate.is_present() {
+            snapshot.capture_action(
+                state,
+                battlefield_snapshot,
+                RuleModExemptionAction::LegendRule,
+                legend_gate,
+            );
+        }
+        // CR 704.5i: zero-loyalty action gate (no perf counter).
+        let zero_gate = RuleModExemptionGate::detect(state, &ZERO_LOYALTY_EXEMPTION);
+        if zero_gate.is_present() {
+            snapshot.capture_action(
+                state,
+                battlefield_snapshot,
+                RuleModExemptionAction::ZeroLoyalty,
+                zero_gate,
+            );
+        }
+        snapshot
+    }
+
+    fn capture_action(
+        &mut self,
+        state: &GameState,
+        battlefield_snapshot: &[ObjectId],
+        action: RuleModExemptionAction,
+        gate: RuleModExemptionGate,
+    ) {
+        let mode = StaticMode::RuleModExemption { action };
+        let subjects: Vec<ObjectId> = battlefield_snapshot
+            .iter()
+            .copied()
+            .filter(|id| {
+                live_battlefield_object(state, id)
+                    .is_some_and(|obj| rule_mod_exemption_subject(action, obj))
+            })
+            .collect();
+        if subjects.is_empty() {
+            return;
+        }
+        // CR 604.1: static abilities are always on. Resolve the carriers of
+        // this exact action once for the whole check, then test each candidate
+        // against them; `functioning_static_carriers` records one full scan
+        // when a functioning static of this exact action exists.
+        let carriers = if gate.static_carriers_present {
+            super::static_abilities::functioning_static_carriers(state, &mode)
+        } else {
+            Vec::new()
+        };
+        // CR 704.3: freeze this check's exemption membership. CR 611.2c: a
+        // transient rule effect reads the live candidate population.
+        let exempt: HashSet<ObjectId> = subjects
+            .into_iter()
+            .filter(|&id| {
+                carriers.iter().any(|&carrier| {
+                    super::static_abilities::carrier_static_applies(
+                        state,
+                        carrier,
+                        &mode,
+                        &super::static_abilities::StaticCheckContext {
+                            target_id: Some(id),
+                            ..Default::default()
+                        },
+                    )
+                }) || (gate.transient_effects_present
+                    && super::static_abilities::transient_object_rule_applies(state, id, &mode))
+            })
+            .collect();
+        if !exempt.is_empty() {
+            self.exempt.insert(action, exempt);
+        }
+    }
+
+    fn is_exempt(&self, action: RuleModExemptionAction, id: ObjectId) -> bool {
+        self.exempt
+            .get(&action)
+            .is_some_and(|ids| ids.contains(&id))
+    }
+}
+
+/// CR 704.5i / CR 704.5j: the candidate object class each rule-modification
+/// SBA exemption action governs. Exhaustive so a new action must state its
+/// candidate class instead of silently reusing another action's.
+fn rule_mod_exemption_subject(
+    action: RuleModExemptionAction,
+    obj: &crate::game::game_object::GameObject,
+) -> bool {
+    match action {
+        RuleModExemptionAction::LegendRule => {
+            obj.card_types.supertypes.contains(&Supertype::Legendary)
+        }
+        RuleModExemptionAction::ZeroLoyalty => {
+            obj.card_types.core_types.contains(&CoreType::Planeswalker)
+        }
+    }
+}
+
+/// Per-permanent half of a rule-modification SBA exemption for the live public
+/// authorities: the object is exempt when a functioning static carrier of
+/// `mode` applies to it (with the candidate as the target object, CR 604.1) or
+/// when a live resolved rule effect does (CR 611.2c). A single-object query
+/// uses `check_static_ability`, which stops at the first static that applies;
+/// the snapshot instead collects the carriers once for all its candidates. An
+/// absent or wrong-action static performs no static scan.
+fn object_rule_exempt_with_gate(
+    state: &GameState,
+    permanent_id: crate::types::identifiers::ObjectId,
+    mode: &StaticMode,
+    gate: RuleModExemptionGate,
+) -> bool {
+    let static_applies = gate.static_carriers_present
+        && super::static_abilities::check_static_ability(
+            state,
+            mode.clone(),
+            &super::static_abilities::StaticCheckContext {
+                target_id: Some(permanent_id),
+                ..Default::default()
+            },
+        );
+    static_applies
+        || (gate.transient_effects_present
+            && super::static_abilities::transient_object_rule_applies(state, permanent_id, mode))
+}
+
+/// CR 704.5j: the legend-rule presence gate, recording the mechanical
+/// `legend_rule_mode_gate_scans` counter. Called once per non-empty SBA check
+/// by [`RuleModExemptionSnapshot::capture`], and live by public
+/// [`legend_rule_exempt`].
+fn legend_rule_exemption_gate(state: &GameState) -> RuleModExemptionGate {
+    crate::game::perf_counters::record_legend_rule_mode_gate_scan();
+    RuleModExemptionGate::detect(state, &LEGEND_RULE_EXEMPTION)
+}
+
+/// CR 704.5i: A planeswalker is exempt from the zero-loyalty state-based
+/// action while a functioning `StaticMode::RuleModExemption { action:
+/// RuleModExemptionAction::ZeroLoyalty }` static (Sanctum Lurker) or live
+/// rule effect applies to it, relative to the source's controller (CR 109.5).
+///
+/// Single live per-object authority, mirroring [`legend_rule_exempt`].
+/// Callers must evaluate live against current state and not cache the
+/// result; the SBA check freezes its per-check answer in
+/// `RuleModExemptionSnapshot`.
+pub fn zero_loyalty_exempt(
+    state: &GameState,
+    permanent_id: crate::types::identifiers::ObjectId,
+) -> bool {
+    let gate = RuleModExemptionGate::detect(state, &ZERO_LOYALTY_EXEMPTION);
+    if !gate.is_present() {
+        return false;
+    }
+    object_rule_exempt_with_gate(state, permanent_id, &ZERO_LOYALTY_EXEMPTION, gate)
 }
 
 /// Whether an SBA check left an event unsettled — parked on a CR 616.1
@@ -1551,14 +1804,15 @@ enum SbaPassControl {
 /// CR 704.5j: If a player controls two or more legendary permanents with the same name,
 /// that player chooses one and the rest are put into their owners' graveyards.
 /// This is NOT destruction — indestructible does not prevent it.
+/// CR 704.3: exemption membership comes from the check-start
+/// [`RuleModExemptionSnapshot`], not live re-evaluation after other SBAs.
 fn check_legend_rule(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
     battlefield_snapshot: &[ObjectId],
+    exemptions: &RuleModExemptionSnapshot,
 ) -> SbaPassControl {
-    let has_legend_rule_exemption = legend_rule_exemption_present(state);
-
     // A format may declare the pre-M14 scope, which is a different rule rather
     // than a variation on this one — global and choiceless. See
     // `game::legend_scope` for what that variant models and why.
@@ -1568,7 +1822,7 @@ fn check_legend_rule(
             events,
             any_performed,
             battlefield_snapshot,
-            has_legend_rule_exemption,
+            exemptions,
         );
     }
 
@@ -1580,15 +1834,14 @@ fn check_legend_rule(
             .iter()
             .copied()
             .filter(|id| {
-                live_battlefield_object(state, id)
-                    .map(|obj| {
-                        obj.controller == player_id
-                            && obj.card_types.supertypes.contains(&Supertype::Legendary)
-                    })
-                    .unwrap_or(false)
-                    // CR 704.5j: a permanent exempted by a "legend rule doesn't
-                    // apply" effect is excluded from the same-name grouping.
-                    && !legend_rule_exempt_with_gate(state, *id, has_legend_rule_exemption)
+                live_battlefield_object(state, id).is_some_and(|obj| {
+                    obj.controller == player_id
+                        && rule_mod_exemption_subject(RuleModExemptionAction::LegendRule, obj)
+                })
+                // CR 704.5j + CR 704.3: a permanent exempted by a "legend rule
+                // doesn't apply" effect at check start is excluded from the
+                // same-name grouping.
+                && !exemptions.is_exempt(RuleModExemptionAction::LegendRule, *id)
             })
             .collect();
 
@@ -1609,11 +1862,11 @@ fn check_legend_rule(
                 continue;
             }
 
-            state.waiting_for = WaitingFor::ChooseLegend {
+            state.set_waiting_for(WaitingFor::ChooseLegend {
                 player: player_id,
                 legend_name: name,
                 candidates: ids,
-            };
+            });
             // The modern path only parks its own prompt — nothing has moved, so
             // there is no unsettled event and the pass continues as it always has.
             return SbaPassControl::Continue;
@@ -1641,7 +1894,7 @@ fn check_legend_rule_pre_m14(
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
     battlefield_snapshot: &[ObjectId],
-    has_legend_rule_exemption: bool,
+    exemptions: &RuleModExemptionSnapshot,
 ) -> SbaPassControl {
     // BTreeMap (not HashMap) so the grouping is name-sorted and deterministic
     // across processes — issue #4878, same reason as the modern path.
@@ -1651,12 +1904,13 @@ fn check_legend_rule_pre_m14(
         let Some(obj) = live_battlefield_object(state, &id) else {
             continue;
         };
-        if !obj.card_types.supertypes.contains(&Supertype::Legendary) {
+        if !rule_mod_exemption_subject(RuleModExemptionAction::LegendRule, obj) {
             continue;
         }
         let name = obj.name.clone();
-        // The same per-permanent exemption applies under either grouping rule.
-        if legend_rule_exempt_with_gate(state, id, has_legend_rule_exemption) {
+        // CR 704.5j + CR 704.3: the same check-start per-permanent exemption
+        // applies under either grouping rule.
+        if exemptions.is_exempt(RuleModExemptionAction::LegendRule, id) {
             continue;
         }
         by_name.entry(name).or_default().push(id);
@@ -2027,6 +2281,7 @@ fn world_acquisition_timestamp(
 
     // CR 613.7a: granted world — earliest active matching grant, `max`'d with
     // the recipient's own entry timestamp ("whichever is later").
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let earliest_grant = layers::collect_shared_active_continuous_effects(state)
         .into_iter()
         .filter(|effect| {
@@ -2117,6 +2372,7 @@ fn check_world_rule(
     // CR 613.7a: survivor = shortest time held = highest acquisition timestamp.
     // Safe: len >= 2. `newest`/`tied` are Copy and borrow `worlds` here, so the
     // borrow ends before the `into_iter()` consume below.
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let newest = worlds.iter().map(|(_, ts)| *ts).max().unwrap();
     // CR 704.5k: on a tie for newest (shortest time held), all of them die.
     let tied = worlds.iter().filter(|(_, ts)| *ts == newest).count() > 1;
@@ -2151,20 +2407,28 @@ fn check_world_rule(
     stamp_sba_departures(state, events, &performed_ids);
 }
 
-/// CR 704.5i + CR 306.9: A planeswalker with loyalty 0 is put into its owner's graveyard.
+/// CR 704.5i + CR 306.9: A planeswalker with loyalty 0 is put into its owner's
+/// graveyard, unless a functioning `StaticMode::RuleModExemption { action:
+/// RuleModExemptionAction::ZeroLoyalty }` static (Sanctum Lurker) applies to it.
+/// The affected filter is evaluated per planeswalker, relative to the static
+/// source's controller (CR 109.5).
+/// CR 704.3: exemption membership comes from the check-start
+/// [`RuleModExemptionSnapshot`] captured before any battlefield-mutating SBA.
 fn check_zero_loyalty(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
     battlefield_snapshot: &[ObjectId],
+    exemptions: &RuleModExemptionSnapshot,
 ) {
     let to_destroy: Vec<_> = battlefield_snapshot
         .iter()
         .copied()
         .filter(|id| {
             live_battlefield_object(state, id).is_some_and(|obj| {
-                obj.card_types.core_types.contains(&CoreType::Planeswalker)
-                    && obj.loyalty.is_some_and(|l| l == 0)
+                rule_mod_exemption_subject(RuleModExemptionAction::ZeroLoyalty, obj)
+                    && obj.loyalty(Reader::Rule).is_some_and(|l| l == 0)
+                    && !exemptions.is_exempt(RuleModExemptionAction::ZeroLoyalty, *id)
             })
         })
         .collect();
@@ -2250,7 +2514,7 @@ fn check_zero_defense(
             if !obj.card_types.core_types.contains(&CoreType::Battle) {
                 return false;
             }
-            if obj.defense.unwrap_or(0) != 0 {
+            if obj.defense(Reader::Rule).unwrap_or(0) != 0 {
                 return false;
             }
             // CR 704.5w: a non-Siege battle has no trigger-on-stack deferral —
@@ -2529,11 +2793,11 @@ fn check_battle_protector(
                 // the controller must choose. Pause the SBA fixpoint and yield
                 // a WaitingFor (mirrors `check_legend_rule`). The SBA re-runs
                 // on the next apply and finds any remaining battles.
-                state.waiting_for = WaitingFor::BattleProtectorChoice {
+                state.set_waiting_for(WaitingFor::BattleProtectorChoice {
                     player: controller,
                     battle_id,
                     candidates: legal_choices,
-                };
+                });
                 return;
             }
         }
@@ -2562,7 +2826,11 @@ fn check_saga_sacrifice(
                 Some(n) => n,
                 None => return false,
             };
-            let lore_count = obj.counters.get(&CounterType::Lore).copied().unwrap_or(0);
+            let lore_count = obj
+                .counters(Reader::Rule)
+                .get(&CounterType::Lore)
+                .copied()
+                .unwrap_or(0);
             if lore_count < final_ch {
                 return false;
             }
@@ -2598,7 +2866,11 @@ fn check_saga_sacrifice(
             Some(n) => n,
             None => continue,
         };
-        let lore_count = saga.counters.get(&CounterType::Lore).copied().unwrap_or(0);
+        let lore_count = saga
+            .counters(Reader::Rule)
+            .get(&CounterType::Lore)
+            .copied()
+            .unwrap_or(0);
         if lore_count < final_ch {
             continue;
         }
@@ -2609,10 +2881,7 @@ fn check_saga_sacrifice(
         if move_to_graveyard_via_pipeline(state, saga_id, events) {
             return;
         }
-        events.push(GameEvent::PermanentSacrificed {
-            object_id: saga_id,
-            player_id: owner,
-        });
+        events.push(GameEvent::permanent_sacrificed(state, saga_id, owner));
         *any_performed = true;
     }
 }
@@ -2638,12 +2907,12 @@ fn check_counter_cancellation(
             continue;
         };
         let p1p1 = obj
-            .counters
+            .counters(Reader::Rule)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
         let m1m1 = obj
-            .counters
+            .counters(Reader::Rule)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0);
@@ -2681,7 +2950,7 @@ fn check_counter_cancellation(
 /// prepare-spell copy in exile while its prepared permanent remains on the
 /// battlefield; that exemption lives in the shared copy predicate.
 fn check_token_cease_to_exist(state: &mut GameState, any_performed: &mut bool) {
-    let tokens_to_remove: Vec<(
+    let mut tokens_to_remove: Vec<(
         crate::types::identifiers::ObjectId,
         Zone,
         crate::types::player::PlayerId,
@@ -2703,6 +2972,18 @@ fn check_token_cease_to_exist(state: &mut GameState, any_performed: &mut bool) {
         })
         .map(|(id, obj)| (*id, obj.zone, obj.owner))
         .collect();
+    // CR 704.3: the sweep is one simultaneous event, so its order carries no rule; zone order
+    // makes the recorded ceases a function of the board rather than of the object map's hashing.
+    if tokens_to_remove.len() > 1 {
+        let zones: BTreeSet<Zone> = tokens_to_remove.iter().map(|(_, zone, _)| *zone).collect();
+        let position: BTreeMap<ObjectId, usize> = zones
+            .into_iter()
+            .flat_map(|zone| super::targeting::zone_object_ids(state, zone))
+            .enumerate()
+            .map(|(index, id)| (id, index))
+            .collect();
+        tokens_to_remove.sort_by_key(|(id, _, _)| (position.get(id).copied(), *id));
+    }
 
     for (obj_id, zone, owner) in tokens_to_remove {
         // CR 704.5d: Token ceases to exist — not a zone change, no event emitted.
@@ -2885,16 +3166,8 @@ fn check_dungeon_completion(
         .collect();
 
     for (player, dungeon_id) in to_complete {
-        if let Some(progress) = state.dungeon_progress.get_mut(&player) {
-            progress.current_dungeon = None;
-            progress.current_room = 0;
-            progress.completed.insert(dungeon_id);
-            events.push(GameEvent::DungeonCompleted {
-                player_id: player,
-                dungeon: dungeon_id,
-            });
-            *any_performed = true;
-        }
+        crate::game::effects::venture::complete_dungeon(state, player, dungeon_id, events);
+        *any_performed = true;
     }
 }
 
@@ -2902,13 +3175,15 @@ fn check_dungeon_completion(
 mod tests {
     use super::*;
     use crate::game::zones::create_object;
+    use crate::parser::oracle_static::parse_static_line;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, ChosenAttribute, Effect, ReplacementDefinition,
         ResolvedAbility, TargetFilter,
     };
     use crate::types::actions::GameAction;
+    use crate::types::custom_format::{test_rules_with_legacy, LegacyRuleSet, LegendRuleScope};
     use crate::types::format::FormatConfig;
-    use crate::types::game_state::{CastingVariant, StackEntry, StackEntryKind};
+    use crate::types::game_state::{CastingVariant, StackEntry, StackEntryKind, ZoneDeparture};
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::proposed_event::DrawEventStage;
     use crate::types::replacements::ReplacementEvent;
@@ -2944,9 +3219,10 @@ mod tests {
             obj.chosen_attributes
                 .push(ChosenAttribute::Player(protector));
         }
-        obj.defense = Some(0);
+        obj.set_defense(Some(0));
         obj.base_defense = Some(0);
-        obj.counters.insert(CounterType::Defense, 0);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 0);
     }
 
     fn waiting_batch_for(
@@ -3052,8 +3328,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&other_source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         let waiting = waiting_batch_for(other_source, controller);
 
@@ -3083,7 +3359,10 @@ mod tests {
             );
             make_zero_defense_battle(&mut state, id, PlayerId(1), true);
             if queued {
-                state.deferred_triggers = waiting_batch_for(id, controller);
+                state.deferred_triggers =
+                    crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(
+                        waiting_batch_for(id, controller),
+                    );
             }
 
             let mut events = Vec::new();
@@ -3145,6 +3424,7 @@ mod tests {
         )
         .expect("the fixture begins with no carrier installed");
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(ability),
             trigger_event: None,
@@ -3213,8 +3493,8 @@ mod tests {
         let id = create_object(state, card_id, owner, name.to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(state.turn_number);
         id
     }
@@ -3425,7 +3705,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -3517,7 +3797,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -3530,7 +3810,7 @@ mod tests {
     fn sba_lethal_damage_creature_dies() {
         let mut state = setup();
         let id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&id).unwrap().damage_marked = 2;
+        state.objects.get_mut(&id).unwrap().set_damage_marked(2);
         let mut events = Vec::new();
 
         check_state_based_actions(&mut state, &mut events);
@@ -3543,7 +3823,7 @@ mod tests {
     fn sba_healthy_creature_survives() {
         let mut state = setup();
         let id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&id).unwrap().damage_marked = 1;
+        state.objects.get_mut(&id).unwrap().set_damage_marked(1);
         let mut events = Vec::new();
 
         check_state_based_actions(&mut state, &mut events);
@@ -3676,12 +3956,12 @@ mod tests {
         assert_eq!(
             crate::game::perf_counters::snapshot().legend_rule_mode_gate_scans,
             1,
-            "legend-rule SBA must compute the LegendRuleDoesntApply mode gate once before testing multiple legendary permanents"
+            "legend-rule SBA must compute the RuleModExemption {{ action: LegendRule }} mode gate once before testing multiple legendary permanents"
         );
         assert_eq!(
             crate::game::perf_counters::snapshot().static_full_scans,
             0,
-            "absent LegendRuleDoesntApply statics must skip the exact check_static_ability scan"
+            "absent RuleModExemption {{ action: LegendRule }} statics must skip the exact check_static_ability scan"
         );
     }
 
@@ -4067,7 +4347,7 @@ mod tests {
         let mut state = setup();
         // Create a creature that will die from lethal damage
         let id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&id).unwrap().damage_marked = 3;
+        state.objects.get_mut(&id).unwrap().set_damage_marked(3);
 
         // Create an aura attached to that creature
         let aura_id = create_object(
@@ -4850,7 +5130,11 @@ mod tests {
         let mut state = setup();
         // Create a creature that will die
         let creature_id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&creature_id).unwrap().damage_marked = 3;
+        state
+            .objects
+            .get_mut(&creature_id)
+            .unwrap()
+            .set_damage_marked(3);
 
         // Create an aura attached to the creature
         let aura_id = create_object(
@@ -4886,8 +5170,8 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // CR 306.5b: loyalty field and counter map mirror each other.
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         obj.entered_battlefield_turn = Some(state.turn_number);
         id
@@ -5018,7 +5302,7 @@ mod tests {
             .objects
             .get_mut(&zero)
             .expect("zero-toughness creature exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
         let lethal = create_creature(
             &mut state,
@@ -5032,7 +5316,7 @@ mod tests {
             .objects
             .get_mut(&lethal)
             .expect("lethal creature exists")
-            .damage_marked = 2;
+            .set_damage_marked(2);
 
         let redirect_source = create_object(
             &mut state,
@@ -5716,7 +6000,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 3);
         let mut events = Vec::new();
 
@@ -5737,7 +6021,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 2);
         let mut events = Vec::new();
 
@@ -5757,7 +6041,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 3);
 
         // Put a chapter trigger from this saga on the stack
@@ -5802,7 +6086,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 3);
 
         // Simulate a lore counter having just been added in this batch
@@ -5831,10 +6115,13 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Lore, 3);
             if queued {
-                state.deferred_triggers = waiting_batch_for(id, PlayerId(0));
+                state.deferred_triggers =
+                    crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(
+                        waiting_batch_for(id, PlayerId(0)),
+                    );
             }
 
             let mut events = Vec::new();
@@ -5860,9 +6147,9 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.damage_marked = 3; // lethal
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_damage_marked(3); // lethal
 
             // Add regeneration shield
             let shield = ReplacementDefinition::new(ReplacementEvent::Destroy)
@@ -5882,7 +6169,11 @@ mod tests {
         );
         // Damage cleared by regeneration
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.damage_marked, 0, "Regeneration should remove damage");
+        assert_eq!(
+            obj.damage_marked(Reader::Outside),
+            0,
+            "Regeneration should remove damage"
+        );
         assert!(obj.tapped, "Regeneration should tap the creature");
         // Shield consumed
         assert!(obj.replacement_definitions[0].is_consumed);
@@ -6022,12 +6313,14 @@ mod tests {
         id
     }
 
-    /// Helper: add a permanent whose `LegendRuleDoesntApply` static carries the
-    /// given `affected` scope (`None` = global Mirror Gallery; a controller-scoped
-    /// filter = Sakashima/Cadric class).
-    fn add_legend_exemption(
+    /// Helper: add a permanent carrying a unified `RuleModExemption` static
+    /// with the given action and `affected` scope (`None` = global, as on Mirror
+    /// Gallery; a controller-scoped filter = Sakashima/Cadric, or Sanctum
+    /// Lurker's "Planeswalkers you control").
+    fn add_rule_mod_exemption(
         state: &mut GameState,
         owner: PlayerId,
+        mode: StaticMode,
         affected: Option<TargetFilter>,
     ) -> ObjectId {
         use crate::types::ability::StaticDefinition;
@@ -6035,10 +6328,10 @@ mod tests {
             state,
             CardId(200),
             owner,
-            "Legend Exemption".to_string(),
+            "Rule Mod Exemption".to_string(),
             Zone::Battlefield,
         );
-        let mut def = StaticDefinition::new(StaticMode::LegendRuleDoesntApply);
+        let mut def = StaticDefinition::new(mode);
         def.affected = affected;
         state
             .objects
@@ -6047,6 +6340,939 @@ mod tests {
             .static_definitions
             .push(def);
         id
+    }
+
+    /// Helper: add a permanent carrying the legend-rule action of the unified
+    /// `RuleModExemption` static (`None` = global Mirror Gallery; a
+    /// controller-scoped filter = Sakashima/Cadric class).
+    fn add_legend_exemption(
+        state: &mut GameState,
+        owner: PlayerId,
+        affected: Option<TargetFilter>,
+    ) -> ObjectId {
+        add_rule_mod_exemption(state, owner, LEGEND_RULE_EXEMPTION, affected)
+    }
+
+    /// CR 704.5j / CR 704.5i (B1): the exact-action presence gate must require
+    /// the matching action even though both actions share
+    /// `StaticModeKind::RuleModExemption`, and the transient clause stays
+    /// outside the kind gate. Each leg uses a fresh state.
+    #[test]
+    fn sba_rule_mod_exemption_gate_is_action_exact() {
+        use crate::parser::oracle_static::parse_static_line;
+
+        let zero_mode_def = parse_static_line(
+            "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.",
+        )
+        .expect("Sanctum Lurker's printed line must parse");
+        assert_eq!(
+            zero_mode_def.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLoyalty,
+            }
+        );
+        let legend_mode_def = parse_static_line("The \"legend rule\" doesn't apply.")
+            .expect("Mirror Gallery's printed line must parse");
+        assert_eq!(
+            legend_mode_def.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            }
+        );
+
+        // (a) Wrong action only: a ZeroLoyalty carrier must not satisfy the
+        // legend-rule gate, so the two same-name legendaries reach ChooseLegend
+        // and the wrong action must not reach the per-object full static scan.
+        let mut state = setup();
+        add_legendary(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        add_legendary(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        add_rule_mod_exemption(
+            &mut state,
+            PlayerId(0),
+            zero_mode_def.mode.clone(),
+            zero_mode_def.affected.clone(),
+        );
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        assert!(
+            matches!(state.waiting_for, WaitingFor::ChooseLegend { .. }),
+            "zero-loyalty carrier must leave the legend rule applying"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().legend_rule_mode_gate_scans,
+            1,
+            "legend-rule check must evaluate the mode gate once per call"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().static_full_scans,
+            0,
+            "a wrong-action carrier must not reach the exact check_static_ability full scan"
+        );
+
+        // (b) Matching action: a global LegendRule carrier exempts both
+        // legendaries and reaches the exact full static scan (positive reach
+        // guard).
+        let mut state = setup();
+        let id1 = add_legendary(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let id2 = add_legendary(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        add_rule_mod_exemption(
+            &mut state,
+            PlayerId(0),
+            legend_mode_def.mode.clone(),
+            legend_mode_def.affected.clone(),
+        );
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::ChooseLegend { .. }),
+            "global LegendRule carrier must suppress the legend-rule choice"
+        );
+        assert!(state.battlefield.contains(&id1));
+        assert!(state.battlefield.contains(&id2));
+        assert_eq!(
+            crate::game::perf_counters::snapshot().legend_rule_mode_gate_scans,
+            1
+        );
+        assert!(
+            crate::game::perf_counters::snapshot().static_full_scans > 0,
+            "matching LegendRule action must reach the exact check_static_ability scan"
+        );
+
+        // (c) Zero-loyalty board: a LegendRule-only carrier is the wrong action
+        // and the 0-loyalty planeswalker still dies; a matching ZeroLoyalty
+        // carrier scoped to the controller's planeswalkers saves it.
+        let mut state = setup();
+        let pw = create_planeswalker(&mut state, CardId(1), PlayerId(0), "Jace", 0);
+        add_rule_mod_exemption(
+            &mut state,
+            PlayerId(0),
+            legend_mode_def.mode.clone(),
+            legend_mode_def.affected.clone(),
+        );
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        assert!(!state.battlefield.contains(&pw));
+        assert!(state.players[0].graveyard.contains(&pw));
+
+        let mut state = setup();
+        let pw = create_planeswalker(&mut state, CardId(1), PlayerId(0), "Jace", 0);
+        add_rule_mod_exemption(
+            &mut state,
+            PlayerId(0),
+            zero_mode_def.mode.clone(),
+            zero_mode_def.affected.clone(),
+        );
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        assert!(state.battlefield.contains(&pw));
+        assert!(!state.players[0].graveyard.contains(&pw));
+    }
+
+    fn pre_m14_format() -> FormatConfig {
+        FormatConfig::for_custom_rules(&test_rules_with_legacy(LegacyRuleSet {
+            legend_rule_scope: LegendRuleScope::PreM14AnyController,
+            ..LegacyRuleSet::default()
+        }))
+    }
+
+    /// Battlefield-origin `ZoneChanged` events for `id`:
+    /// `(event_index, to, departure, co_departed)`.
+    fn battlefield_departures(
+        events: &[GameEvent],
+        id: ObjectId,
+    ) -> Vec<(usize, Zone, ZoneDeparture, Vec<ObjectId>)> {
+        events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| match event {
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Battlefield),
+                    to,
+                    record,
+                } if *object_id == id => {
+                    Some((index, *to, record.departure, record.co_departed.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Oracle text (verbatim): Sakashima of a Thousand Faces —
+    /// "The \"legend rule\" doesn't apply to permanents you control."
+    /// Isamaru, Hound of Konda — vanilla legendary 2/2.
+    fn sakashima_vs_two_isamaru(lethal_damage: u32) -> (GameState, ObjectId, ObjectId, ObjectId) {
+        let mut state = setup();
+        state.format_config = pre_m14_format();
+        let sakashima_def =
+            parse_static_line("The \"legend rule\" doesn't apply to permanents you control.")
+                .expect("Sakashima of a Thousand Faces' printed line must parse");
+        assert_eq!(
+            sakashima_def.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            }
+        );
+        let carrier = create_creature(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Sakashima of a Thousand Faces",
+            3,
+            1,
+        );
+        {
+            let obj = state.objects.get_mut(&carrier).unwrap();
+            obj.card_types.supertypes.push(Supertype::Legendary);
+            obj.static_definitions.push(sakashima_def);
+            obj.set_damage_marked(lethal_damage);
+        }
+        let dup1 = create_creature(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            2,
+            2,
+        );
+        state
+            .objects
+            .get_mut(&dup1)
+            .unwrap()
+            .card_types
+            .supertypes
+            .push(Supertype::Legendary);
+        let dup2 = create_creature(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            2,
+            2,
+        );
+        state
+            .objects
+            .get_mut(&dup2)
+            .unwrap()
+            .card_types
+            .supertypes
+            .push(Supertype::Legendary);
+        crate::game::layers::evaluate_layers(&mut state);
+        (state, carrier, dup1, dup2)
+    }
+
+    /// CR 704.3 + CR 704.5j + CR 704.5g: in the pre-M14 legend scope an exemption
+    /// carrier that is lethally damaged at check start still exempts the
+    /// same-name duplicates for that check; the carrier leaves alone in check 1
+    /// and the duplicates go to the graveyard together in check 2.
+    #[test]
+    fn sba_pre_m14_legend_snapshot_freezes_check_start_exemptions() {
+        // Primary: carrier has lethal damage and dies in check 1.
+        let (mut state, carrier, dup1, dup2) = sakashima_vs_two_isamaru(1);
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+
+        for id in [carrier, dup1, dup2] {
+            assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+            assert!(state.players[0].graveyard.contains(&id));
+        }
+        let carrier_departures = battlefield_departures(&events, carrier);
+        assert_eq!(carrier_departures.len(), 1);
+        let (carrier_index, carrier_to, _, carrier_co) = &carrier_departures[0];
+        assert_eq!(*carrier_to, Zone::Graveyard);
+        assert!(
+            carrier_co.is_empty(),
+            "CR 704.3: the lethally damaged carrier must leave alone in check 1"
+        );
+        let dup1_departures = battlefield_departures(&events, dup1);
+        let dup2_departures = battlefield_departures(&events, dup2);
+        assert_eq!(dup1_departures.len(), 1);
+        assert_eq!(dup2_departures.len(), 1);
+        let (dup1_index, dup1_to, _, dup1_co) = &dup1_departures[0];
+        let (dup2_index, dup2_to, _, dup2_co) = &dup2_departures[0];
+        assert_eq!(*dup1_to, Zone::Graveyard);
+        assert_eq!(*dup2_to, Zone::Graveyard);
+        assert_eq!(dup1_co.len(), 1);
+        assert_eq!(dup2_co.len(), 1);
+        assert!(dup1_co.contains(&dup2));
+        assert!(!dup1_co.contains(&carrier) && !dup1_co.contains(&dup1));
+        assert!(dup2_co.contains(&dup1));
+        assert!(!dup2_co.contains(&carrier) && !dup2_co.contains(&dup2));
+        assert!(
+            *carrier_index < *dup1_index && *carrier_index < *dup2_index,
+            "CR 704.3: carrier leaves in check 1 before the duplicates leave in check 2"
+        );
+
+        // Paired positive control (a): carrier alive (no lethal damage) — all stay.
+        let (mut state, carrier, dup1, dup2) = sakashima_vs_two_isamaru(0);
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        assert!(!matches!(
+            state.waiting_for,
+            WaitingFor::ChooseLegend { .. }
+        ));
+        for id in [carrier, dup1, dup2] {
+            assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+            assert!(state.battlefield.contains(&id));
+            assert_eq!(zone_changed_for(&events, id), 0);
+        }
+
+        // Paired positive control (b): no carrier — the pair leaves together in check 1.
+        let mut state = setup();
+        state.format_config = pre_m14_format();
+        let is1 = add_legendary(
+            &mut state,
+            CardId(10),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let is2 = add_legendary(
+            &mut state,
+            CardId(11),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        for id in [is1, is2] {
+            assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+            assert!(state.players[0].graveyard.contains(&id));
+        }
+        let is1_departures = battlefield_departures(&events, is1);
+        let is2_departures = battlefield_departures(&events, is2);
+        assert_eq!(is1_departures.len(), 1);
+        assert_eq!(is2_departures.len(), 1);
+        let (_, _, _, is1_co) = &is1_departures[0];
+        let (_, _, _, is2_co) = &is2_departures[0];
+        assert_eq!(is1_co.len(), 1);
+        assert_eq!(is2_co.len(), 1);
+        assert!(is1_co.contains(&is2) && !is1_co.contains(&is1));
+        assert!(is2_co.contains(&is1) && !is2_co.contains(&is2));
+    }
+
+    /// CR 611.2c + CR 704.5j + B1: a Hall-of-Echoes-only board has no static
+    /// `RuleModExemption { action: LegendRule }` carrier, yet the transient
+    /// clause must still exempt both same-name legends, with the legend mode
+    /// gate scanned exactly once per non-empty check and no static full scan.
+    /// Oracle text (verbatim): Hall of Echoes's granted rule line is
+    /// "The \"legend rule\" doesn't apply to permanents you control this turn."
+    #[test]
+    fn sba_rule_mod_exemption_gate_transient_only_hall_board() {
+        use crate::types::ability::{ContinuousModification, Duration};
+
+        let mut state = setup();
+        let id1 = add_legendary(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let id2 = add_legendary(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        // Reach guard: no object carries a static legend-rule exemption.
+        assert!(
+            state.objects.values().all(|obj| obj
+                .static_definitions
+                .iter_all()
+                .all(|def| def.mode != LEGEND_RULE_EXEMPTION)),
+            "reach guard: the board must have no static RuleModExemption carrier"
+        );
+
+        let hall_def =
+            parse_static_line("The \"legend rule\" doesn't apply to permanents you control.")
+                .expect("Hall of Echoes' granted rule line must parse");
+        assert_eq!(hall_def.mode, LEGEND_RULE_EXEMPTION);
+        let _ = state.add_transient_continuous_effect(
+            ObjectId(9999),
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            hall_def.affected.clone().expect("Hall scope"),
+            vec![ContinuousModification::AddStaticMode {
+                mode: LEGEND_RULE_EXEMPTION,
+            }],
+            None,
+        );
+        crate::game::layers::evaluate_layers(&mut state);
+
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        let counters = crate::game::perf_counters::snapshot();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::ChooseLegend { .. }),
+            "B1: the transient-only Hall exemption must suppress the legend-rule choice"
+        );
+        assert!(state.battlefield.contains(&id1));
+        assert!(state.battlefield.contains(&id2));
+        assert_eq!(state.objects[&id1].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&id2].zone, Zone::Battlefield);
+        assert_eq!(
+            counters.legend_rule_mode_gate_scans, 1,
+            "CR 704.3: capture must evaluate the legend-rule gate once per non-empty check"
+        );
+        assert_eq!(
+            counters.static_full_scans, 0,
+            "a transient-only board must not reach the exact static full scan"
+        );
+        // Live authority (counter already read above: this call records a scan).
+        assert!(legend_rule_exempt(&state, id1));
+        assert!(legend_rule_exempt(&state, id2));
+    }
+
+    /// CR 704.5j + CR 704.3 + CR 604.1 + CR 611.2c: a Hall of Echoes transient
+    /// legend-rule exemption on a board that also has Sanctum Lurker's static
+    /// (a different `RuleModExemption` action, ZeroLoyalty) must keep both
+    /// same-name legends and must not scan for a static legend-rule carrier per
+    /// legendary candidate. The paired Mirror Gallery leg supplies a real
+    /// static `LegendRule` carrier and proves the hoisted lookup runs exactly
+    /// once for the check (base scanned once per legendary candidate).
+    #[test]
+    fn sba_hall_rule_exemption_with_lurker_static_does_not_scan_per_legend() {
+        use crate::types::ability::{ContinuousModification, Duration};
+
+        let lurker_def = parse_static_line(
+            "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.",
+        )
+        .expect("Sanctum Lurker's printed line must parse");
+        assert_eq!(lurker_def.mode, ZERO_LOYALTY_EXEMPTION);
+        let hall_def =
+            parse_static_line("The \"legend rule\" doesn't apply to permanents you control.")
+                .expect("Hall of Echoes' granted rule line must parse");
+        assert_eq!(hall_def.mode, LEGEND_RULE_EXEMPTION);
+
+        // (a) Hall transient + Lurker ZeroLoyalty static: no static LegendRule
+        // carrier exists, so the legend exemption must record zero full scans.
+        let mut state = setup();
+        let id1 = add_legendary(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let id2 = add_legendary(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let lurker = create_creature(&mut state, CardId(3), PlayerId(0), "Sanctum Lurker", 3, 2);
+        state
+            .objects
+            .get_mut(&lurker)
+            .unwrap()
+            .static_definitions
+            .push(lurker_def.clone());
+        let _ = state.add_transient_continuous_effect(
+            ObjectId(9999),
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            hall_def.affected.clone().expect("Hall scope"),
+            vec![ContinuousModification::AddStaticMode {
+                mode: LEGEND_RULE_EXEMPTION,
+            }],
+            None,
+        );
+        crate::game::layers::evaluate_layers(&mut state);
+        assert!(
+            state.objects.values().all(|obj| obj
+                .static_definitions
+                .iter_all()
+                .all(|def| def.mode != LEGEND_RULE_EXEMPTION)),
+            "reach guard: the board must have no static LegendRule carrier"
+        );
+        assert!(
+            crate::game::functioning_abilities::static_kind_present(
+                &state,
+                StaticModeKind::RuleModExemption
+            ),
+            "reach guard: Lurker's ZeroLoyalty static makes the shared RuleModExemption kind present"
+        );
+        assert!(
+            crate::game::functioning_abilities::any_functioning_static_mode(&state, |m| {
+                m == &ZERO_LOYALTY_EXEMPTION
+            }),
+            "reach guard: Lurker's exact ZeroLoyalty static is functioning"
+        );
+
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        let counters = crate::game::perf_counters::snapshot();
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::ChooseLegend { .. }),
+            "Hall's transient legend exemption must suppress the legend-rule choice"
+        );
+        for id in [id1, id2] {
+            assert!(state.battlefield.contains(&id));
+            assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        }
+        assert!(state.battlefield.contains(&lurker));
+        assert_eq!(
+            counters.legend_rule_mode_gate_scans, 1,
+            "CR 704.3: capture must evaluate the legend-rule gate once per non-empty check"
+        );
+        assert_eq!(
+            counters.static_full_scans, 0,
+            "no static LegendRule carrier exists, so the legend exemption must not scan per candidate"
+        );
+        // Live authority (counter already read above: these calls record scans).
+        assert!(legend_rule_exempt(&state, id1));
+        assert!(legend_rule_exempt(&state, id2));
+
+        // (b) Paired control: a functioning Mirror Gallery static carrier beside
+        // the same Hall transient and Lurker static. The carrier lookup is
+        // hoisted once for the check (positive reach guard for the instrument).
+        let mut state = setup();
+        let id1 = add_legendary(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let id2 = add_legendary(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let lurker = create_creature(&mut state, CardId(3), PlayerId(0), "Sanctum Lurker", 3, 2);
+        state
+            .objects
+            .get_mut(&lurker)
+            .unwrap()
+            .static_definitions
+            .push(lurker_def);
+        let _ = state.add_transient_continuous_effect(
+            ObjectId(9999),
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            hall_def.affected.clone().expect("Hall scope"),
+            vec![ContinuousModification::AddStaticMode {
+                mode: LEGEND_RULE_EXEMPTION,
+            }],
+            None,
+        );
+        let gallery_def = parse_static_line("The \"legend rule\" doesn't apply.")
+            .expect("Mirror Gallery's printed line must parse");
+        assert_eq!(gallery_def.mode, LEGEND_RULE_EXEMPTION);
+        assert!(
+            gallery_def.affected.is_none(),
+            "Mirror Gallery's legend-rule exemption must be global"
+        );
+        let gallery = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(0),
+            "Mirror Gallery".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&gallery).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.static_definitions.push(gallery_def);
+        }
+        crate::game::layers::evaluate_layers(&mut state);
+
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        let counters = crate::game::perf_counters::snapshot();
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::ChooseLegend { .. }),
+            "the combined static and transient legend exemptions must suppress the choice"
+        );
+        for id in [id1, id2] {
+            assert!(state.battlefield.contains(&id));
+            assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        }
+        assert!(state.battlefield.contains(&lurker));
+        assert!(state.battlefield.contains(&gallery));
+        assert_eq!(
+            counters.legend_rule_mode_gate_scans, 1,
+            "CR 704.3: capture must evaluate the legend-rule gate once per non-empty check"
+        );
+        assert_eq!(
+            counters.static_full_scans, 1,
+            "a functioning LegendRule static carrier is looked up once for the check, not once per legendary candidate"
+        );
+    }
+
+    /// CR 704.5i + CR 704.3 + CR 604.1: the zero-loyalty branch hoists the
+    /// Lurker static carrier lookup once per check for multiple 0-loyalty
+    /// planeswalker candidates, and both candidates stay exempt.
+    #[test]
+    fn sba_zero_loyalty_snapshot_hoists_lurker_carriers_once() {
+        let lurker_def = parse_static_line(
+            "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.",
+        )
+        .expect("Sanctum Lurker's printed line must parse");
+        assert_eq!(lurker_def.mode, ZERO_LOYALTY_EXEMPTION);
+
+        let mut state = setup();
+        let lurker = create_creature(&mut state, CardId(1), PlayerId(0), "Sanctum Lurker", 3, 2);
+        state
+            .objects
+            .get_mut(&lurker)
+            .unwrap()
+            .static_definitions
+            .push(lurker_def);
+        let first = create_planeswalker(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "The Theorist, Jace Beleren",
+            0,
+        );
+        let second = create_planeswalker(&mut state, CardId(3), PlayerId(0), "Jace Beleren", 0);
+        crate::game::layers::evaluate_layers(&mut state);
+        assert!(
+            crate::game::functioning_abilities::static_kind_present(
+                &state,
+                StaticModeKind::RuleModExemption
+            ),
+            "reach guard: Lurker's ZeroLoyalty static makes the shared RuleModExemption kind present"
+        );
+
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        let counters = crate::game::perf_counters::snapshot();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::ChooseLegend { .. }),
+            "neither 0-loyalty planeswalker carries the Legendary supertype"
+        );
+        for id in [first, second] {
+            assert!(state.battlefield.contains(&id));
+            assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        }
+        assert!(state.battlefield.contains(&lurker));
+        assert_eq!(
+            counters.legend_rule_mode_gate_scans, 1,
+            "CR 704.3: capture must evaluate the legend-rule gate once per non-empty check"
+        );
+        assert_eq!(
+            counters.static_full_scans, 1,
+            "the Lurker static carrier is looked up once for two 0-loyalty planeswalker candidates"
+        );
+    }
+
+    /// Three-player FFA fixture under the pre-M14 legend scope.
+    /// Oracle text (verbatim): Mirror Gallery — "The \"legend rule\" doesn't apply."
+    fn three_player_board(
+        p0_life: i32,
+        with_gallery: bool,
+    ) -> (GameState, Option<ObjectId>, ObjectId, ObjectId) {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 42);
+        state.format_config = pre_m14_format();
+        let gallery = with_gallery.then(|| {
+            let gallery_def = parse_static_line("The \"legend rule\" doesn't apply.")
+                .expect("Mirror Gallery's printed line must parse");
+            assert_eq!(
+                gallery_def.mode,
+                StaticMode::RuleModExemption {
+                    action: RuleModExemptionAction::LegendRule,
+                }
+            );
+            assert!(
+                gallery_def.affected.is_none(),
+                "Mirror Gallery's legend-rule exemption must be global"
+            );
+            let gallery = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Mirror Gallery".to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&gallery).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.static_definitions.push(gallery_def);
+            gallery
+        });
+        let is1 = add_legendary(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let is2 = add_legendary(
+            &mut state,
+            CardId(3),
+            PlayerId(1),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        state.players[0].life = p0_life;
+        crate::game::layers::evaluate_layers(&mut state);
+        (state, gallery, is1, is2)
+    }
+
+    /// CR 704.3 + CR 704.5a + CR 704.5j + CR 800.4a: a single SBA check uses
+    /// the check-start battlefield, so Mirror Gallery is still present when
+    /// P1's duplicate Isamaru are assessed in check 1 even though P0 loses and
+    /// Mirror Gallery leaves the game in that same check. Check 2 recomputes
+    /// without Mirror Gallery and both Isamaru leave together, grouped
+    /// separately from P0's leaving permanent.
+    #[test]
+    fn sba_legend_snapshot_captures_before_player_elimination() {
+        // Primary: P0 at 0 life with Mirror Gallery.
+        let (mut state, gallery, is1, is2) = three_player_board(0, true);
+        let gallery = gallery.expect("primary board has Mirror Gallery");
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+
+        assert!(state.players[0].is_eliminated);
+        assert!(!state.players[1].is_eliminated);
+        assert!(!state.players[2].is_eliminated);
+        assert!(
+            !matches!(
+                state.waiting_for,
+                WaitingFor::GameOver { .. } | WaitingFor::ChooseLegend { .. }
+            ),
+            "two survivors remain and pre-M14 is choiceless, got {:?}",
+            state.waiting_for
+        );
+
+        assert_eq!(state.objects[&gallery].zone, Zone::Exile);
+        let gallery_departures = battlefield_departures(&events, gallery);
+        assert_eq!(gallery_departures.len(), 1);
+        let (gallery_index, gallery_to, gallery_departure, gallery_co) = &gallery_departures[0];
+        assert_eq!(*gallery_to, Zone::Exile);
+        assert_eq!(*gallery_departure, ZoneDeparture::LeftGame);
+        assert!(
+            gallery_co.is_empty(),
+            "CR 704.3: Mirror Gallery leaves the game alone in check 1, got {gallery_co:?}"
+        );
+
+        for id in [is1, is2] {
+            assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+            assert!(state.players[1].graveyard.contains(&id));
+        }
+        let is1_departures = battlefield_departures(&events, is1);
+        let is2_departures = battlefield_departures(&events, is2);
+        assert_eq!(is1_departures.len(), 1);
+        assert_eq!(is2_departures.len(), 1);
+        let (is1_index, is1_to, _, is1_co) = &is1_departures[0];
+        let (is2_index, is2_to, _, is2_co) = &is2_departures[0];
+        assert_eq!(*is1_to, Zone::Graveyard);
+        assert_eq!(*is2_to, Zone::Graveyard);
+        assert_eq!(is1_co.len(), 1);
+        assert_eq!(is2_co.len(), 1);
+        assert!(is1_co.contains(&is2) && !is1_co.contains(&is1) && !is1_co.contains(&gallery));
+        assert!(is2_co.contains(&is1) && !is2_co.contains(&is2) && !is2_co.contains(&gallery));
+        for co in [is1_co, is2_co] {
+            assert!(
+                !co.iter().any(|id| state
+                    .objects
+                    .get(id)
+                    .is_some_and(|obj| obj.owner == PlayerId(0))),
+                "check 2's Isamaru group must not include any P0 permanent"
+            );
+        }
+        assert!(
+            *gallery_index < *is1_index && *gallery_index < *is2_index,
+            "CR 704.3: Mirror Gallery leaves in check 1 before the Isamaru pair leaves in check 2"
+        );
+
+        // Paired positive control (a): P0 alive with Mirror Gallery — all stay.
+        let (mut state, gallery, is1, is2) = three_player_board(20, true);
+        let gallery = gallery.expect("control board has Mirror Gallery");
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        assert_eq!(state.objects[&gallery].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&is1].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&is2].zone, Zone::Battlefield);
+        assert!(state.battlefield.contains(&gallery));
+        assert!(state.battlefield.contains(&is1) && state.battlefield.contains(&is2));
+        for id in [gallery, is1, is2] {
+            assert_eq!(zone_changed_for(&events, id), 0);
+        }
+        assert!(!matches!(
+            state.waiting_for,
+            WaitingFor::ChooseLegend { .. }
+        ));
+        assert!(state.players.iter().all(|player| !player.is_eliminated));
+
+        // Paired positive control (b): P0 loses without Mirror Gallery — the
+        // choiceless pre-M14 legend rule removes both Isamaru together.
+        let (mut state, gallery, is1, is2) = three_player_board(0, false);
+        assert!(gallery.is_none());
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        assert!(state.players[0].is_eliminated);
+        assert!(!state.players[1].is_eliminated && !state.players[2].is_eliminated);
+        assert!(!matches!(
+            state.waiting_for,
+            WaitingFor::GameOver { .. } | WaitingFor::ChooseLegend { .. }
+        ));
+        for id in [is1, is2] {
+            assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+            assert!(state.players[1].graveyard.contains(&id));
+        }
+        let is1_departures = battlefield_departures(&events, is1);
+        let is2_departures = battlefield_departures(&events, is2);
+        assert_eq!(is1_departures.len(), 1);
+        assert_eq!(is2_departures.len(), 1);
+        let (_, _, _, is1_co) = &is1_departures[0];
+        let (_, _, _, is2_co) = &is2_departures[0];
+        assert_eq!(is1_co.len(), 1);
+        assert_eq!(is2_co.len(), 1);
+        assert!(is1_co.contains(&is2) && !is1_co.contains(&is1));
+        assert!(is2_co.contains(&is1) && !is2_co.contains(&is2));
+    }
+
+    /// CR 704.5i + CR 109.5: public live `zero_loyalty_exempt` is live per
+    /// call, exact-action, and scoped to planeswalkers controlled by the
+    /// Sanctum Lurker controller. Oracle text (verbatim): "Planeswalkers you
+    /// control aren't put into their owners' graveyards for having 0 loyalty."
+    #[test]
+    fn sba_zero_loyalty_exemption_authority_is_live_and_controller_scoped() {
+        let lurker_def = parse_static_line(
+            "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.",
+        )
+        .expect("Sanctum Lurker's printed line must parse");
+        assert_eq!(lurker_def.mode, ZERO_LOYALTY_EXEMPTION);
+
+        let mut state = setup();
+        let carrier = create_creature(&mut state, CardId(1), PlayerId(0), "Sanctum Lurker", 3, 2);
+        state
+            .objects
+            .get_mut(&carrier)
+            .unwrap()
+            .static_definitions
+            .push(lurker_def);
+        let p0_walker = create_planeswalker(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "The Theorist, Jace Beleren",
+            0,
+        );
+        let p0_positive_walker = create_planeswalker(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "The Theorist, Jace Beleren",
+            3,
+        );
+        let p1_walker = create_planeswalker(
+            &mut state,
+            CardId(4),
+            PlayerId(1),
+            "The Theorist, Jace Beleren",
+            0,
+        );
+        let p0_creature = create_creature(&mut state, CardId(5), PlayerId(0), "Bear", 2, 2);
+        crate::game::layers::evaluate_layers(&mut state);
+
+        assert!(
+            zero_loyalty_exempt(&state, p0_walker),
+            "positive: P0's 0-loyalty planeswalker is exempt"
+        );
+        assert!(
+            zero_loyalty_exempt(&state, p0_positive_walker),
+            "the authority answers exemption, not a loyalty-zero predicate"
+        );
+        assert!(
+            !zero_loyalty_exempt(&state, p1_walker),
+            "CR 109.5: P1's planeswalker is outside the controller scope"
+        );
+        assert!(
+            !zero_loyalty_exempt(&state, p0_creature),
+            "wrong subject: a non-planeswalker is never exempt"
+        );
+
+        // Wrong action: a LegendRule-only carrier (Mirror Gallery's printed
+        // line) must not exempt a 0-loyalty planeswalker.
+        let legend_def = parse_static_line("The \"legend rule\" doesn't apply.")
+            .expect("Mirror Gallery's printed line must parse");
+        assert_eq!(legend_def.mode, LEGEND_RULE_EXEMPTION);
+        let mut wrong_action_state = setup();
+        add_rule_mod_exemption(
+            &mut wrong_action_state,
+            PlayerId(0),
+            legend_def.mode.clone(),
+            legend_def.affected.clone(),
+        );
+        let wrong_action_walker = create_planeswalker(
+            &mut wrong_action_state,
+            CardId(2),
+            PlayerId(0),
+            "The Theorist, Jace Beleren",
+            0,
+        );
+        crate::game::layers::evaluate_layers(&mut wrong_action_state);
+        assert!(
+            !zero_loyalty_exempt(&wrong_action_state, wrong_action_walker),
+            "wrong action: a LegendRule-only carrier must not satisfy ZeroLoyalty"
+        );
+
+        // No carrier: paired negative for the positive leg above.
+        let mut no_carrier_state = setup();
+        let no_carrier_walker = create_planeswalker(
+            &mut no_carrier_state,
+            CardId(1),
+            PlayerId(0),
+            "The Theorist, Jace Beleren",
+            0,
+        );
+        crate::game::layers::evaluate_layers(&mut no_carrier_state);
+        assert!(!zero_loyalty_exempt(&no_carrier_state, no_carrier_walker));
+
+        // Live: once the carrier leaves the battlefield and layers refresh,
+        // the same state's answer flips to false.
+        state.battlefield.retain(|&id| id != carrier);
+        {
+            let obj = state.objects.get_mut(&carrier).unwrap();
+            obj.zone = Zone::Graveyard;
+        }
+        state.players[0].graveyard.push_back(carrier);
+        crate::game::layers::evaluate_layers(&mut state);
+        assert!(
+            !zero_loyalty_exempt(&state, p0_walker),
+            "CR 704.5i: live authority must not cache; carrier gone flips the answer"
+        );
     }
 
     fn add_creature_token(
@@ -6270,17 +7496,19 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.counters.insert(CounterType::Plus1Plus1, 3);
-        obj.counters.insert(CounterType::Minus1Minus1, 2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 3);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Minus1Minus1, 2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         let obj = state.objects.get(&id).unwrap();
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -6288,7 +7516,7 @@ mod tests {
             "Should have 1 +1/+1 counter remaining"
         );
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),
@@ -6313,18 +7541,27 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.counters.insert(CounterType::Plus1Plus1, 3);
-        obj.counters.insert(CounterType::Minus1Minus1, 2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 3);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Minus1Minus1, 2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         // Reach guard: the SBA annihilated the pairs.
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(1));
-        assert!(!obj.counters.contains_key(&CounterType::Minus1Minus1));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(1)
+        );
+        assert!(!obj
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Minus1Minus1));
 
         let removals_of = |kind: CounterType| -> Vec<u32> {
             events
@@ -6356,20 +7593,25 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.counters.insert(CounterType::Plus1Plus1, 2);
-        obj.counters.insert(CounterType::Minus1Minus1, 2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Minus1Minus1, 2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         let obj = state.objects.get(&id).unwrap();
         assert!(
-            !obj.counters.contains_key(&CounterType::Plus1Plus1),
+            !obj.counters(Reader::Outside)
+                .contains_key(&CounterType::Plus1Plus1),
             "Both counter types should be fully removed"
         );
-        assert!(!obj.counters.contains_key(&CounterType::Minus1Minus1));
+        assert!(!obj
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Minus1Minus1));
     }
 
     #[test]
@@ -6381,15 +7623,25 @@ mod tests {
             toughness: -1,
         };
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.counters.insert(CounterType::Plus1Plus1, 1);
-        obj.counters.insert(pt_counter.clone(), 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(pt_counter.clone(), 1);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(1));
-        assert_eq!(obj.counters.get(&pt_counter).copied(), Some(1));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(1)
+        );
+        assert_eq!(
+            obj.counters(Reader::Outside).get(&pt_counter).copied(),
+            Some(1)
+        );
     }
 
     // --- CR 704.5d: Token cease-to-exist tests ---
@@ -7093,7 +8345,14 @@ mod tests {
         for id in fillers.iter().take(5) {
             state.battlefield.retain(|bid| bid != id);
         }
-        assert_eq!(ascend_status(&state, PlayerId(0)).permanents_controlled, 5);
+        assert_eq!(
+            designation_status(
+                &designation_statuses(&state, &state.battlefield_phased_in_ids()),
+                PlayerId(0)
+            )
+            .permanents,
+            5
+        );
 
         let mut events2 = Vec::new();
         check_state_based_actions(&mut state, &mut events2);
@@ -7813,6 +9072,10 @@ mod tests {
         let counters = crate::game::perf_counters::snapshot();
         assert!(counters.sba_battlefield_snapshot_builds > 0);
         assert!(counters.sba_empty_battlefield_short_circuits > 0);
+        assert_eq!(
+            counters.legend_rule_mode_gate_scans, 0,
+            "CR 704.3 + B1: an empty check-start battlefield uses the default empty exemption snapshot without scanning the legend-rule gate"
+        );
     }
 
     #[test]
@@ -7828,6 +9091,10 @@ mod tests {
         assert_eq!(
             counters.sba_battlefield_snapshot_builds, 2,
             "one action pass plus one clean pass should build exactly two snapshots"
+        );
+        assert_eq!(
+            counters.legend_rule_mode_gate_scans, 1,
+            "capture must scan the legend-rule gate once on the non-empty check and skip capture on the empty second check"
         );
     }
 
@@ -7905,7 +9172,11 @@ mod tests {
     fn sba_city_blessing_late_guard_ignores_dead_ascend_permanent() {
         let mut state = setup();
         let ascender = add_ascend_permanent(&mut state, PlayerId(0), "Dead Ascender");
-        state.objects.get_mut(&ascender).unwrap().toughness = Some(0);
+        state
+            .objects
+            .get_mut(&ascender)
+            .unwrap()
+            .set_toughness(Some(0));
         for i in 0..9 {
             add_filler_permanent(&mut state, PlayerId(0), &format!("Filler{i}"));
         }
@@ -7967,7 +9238,7 @@ mod tests {
             .objects
             .get_mut(&augment)
             .expect("augment exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
 
         let mut events = Vec::new();
@@ -8023,7 +9294,7 @@ mod tests {
         let mut state = setup();
         let creature = create_creature(&mut state, CardId(9906), PlayerId(0), "Touched", 2, 2);
         let obj = state.objects.get_mut(&creature).unwrap();
-        obj.damage_marked = 1;
+        obj.set_damage_marked(1);
         obj.dealt_deathtouch_damage = true;
 
         let mut events = Vec::new();
@@ -8033,7 +9304,7 @@ mod tests {
         // CR 704.5h: a state-based destruction names no destroying source.
         assert!(events.iter().any(|event| matches!(
             event,
-            GameEvent::CreatureDestroyed { object_id, source_id: None } if *object_id == creature
+            GameEvent::CreatureDestroyed { object_id, source_id: None, .. } if *object_id == creature
         )));
     }
 
@@ -8043,7 +9314,11 @@ mod tests {
     fn sba_lethal_damage_destruction_has_no_source() {
         let mut state = setup();
         let creature = create_creature(&mut state, CardId(9910), PlayerId(0), "Burned", 2, 2);
-        state.objects.get_mut(&creature).unwrap().damage_marked = 2;
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .set_damage_marked(2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
@@ -8051,7 +9326,7 @@ mod tests {
         assert!(state.players[0].graveyard.contains(&creature));
         assert!(events.iter().any(|event| matches!(
             event,
-            GameEvent::CreatureDestroyed { object_id, source_id: None } if *object_id == creature
+            GameEvent::CreatureDestroyed { object_id, source_id: None, .. } if *object_id == creature
         )));
     }
 
@@ -8069,7 +9344,7 @@ mod tests {
         );
         for creature in [zero, negative] {
             let obj = state.objects.get_mut(&creature).unwrap();
-            obj.damage_marked = 1;
+            obj.set_damage_marked(1);
             obj.dealt_deathtouch_damage = true;
         }
 
@@ -8102,7 +9377,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&stale).unwrap();
             obj.zone = Zone::Graveyard;
-            obj.damage_marked = 1;
+            obj.set_damage_marked(1);
             obj.dealt_deathtouch_damage = true;
         }
         state.players[0].graveyard.push_back(stale);
@@ -8148,7 +9423,7 @@ mod tests {
         let victim = create_creature(&mut state, CardId(1), PlayerId(0), "Resilient Bear", 2, 2);
         {
             let obj = state.objects.get_mut(&victim).unwrap();
-            obj.damage_marked = 2; // CR 704.5g: lethal damage.
+            obj.set_damage_marked(2); // CR 704.5g: lethal damage.
             let def = ReplacementDefinition::new(ReplacementEvent::Moved)
                 .destination_zone(Zone::Graveyard)
                 .valid_card(TargetFilter::SelfRef)
@@ -8223,7 +9498,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&victim]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -8233,8 +9508,205 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod designation_walk_tests {
+    use super::*;
+    use crate::game::scenario::GameScenario;
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::mana::{ManaType, ManaUnit};
+    use crate::types::phase::Phase;
+
+    const P0: PlayerId = PlayerId(0);
+    const P1: PlayerId = PlayerId(1);
+
+    /// P1: Twilight Prophet (Ascend), Bifur, Melodic Rider (Storied, legendary) and Howlsquad
+    /// Heavy (Start your engines!), Prophet entering first. P0: Sol Ring, Ornithopter, Darksteel
+    /// Relic and `p0_plains` Plains, none with a designation keyword.
+    fn attribution_board(
+        p0_plains: usize,
+        extra: impl FnOnce(&mut GameScenario),
+    ) -> (GameState, ObjectId) {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let prophet = scenario.add_real_card(P1, "Twilight Prophet", Zone::Battlefield, db);
+        for name in ["Bifur, Melodic Rider", "Howlsquad Heavy"] {
+            scenario.add_real_card(P1, name, Zone::Battlefield, db);
+        }
+        for name in ["Sol Ring", "Ornithopter", "Darksteel Relic"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        for _ in 0..p0_plains {
+            scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+        }
+        extra(&mut scenario);
+        (scenario.build().state().clone(), prophet)
+    }
+
+    /// The attribution board with seven more Plains for P1.
+    fn ten_permanent_board() -> GameState {
+        let db = crate::test_support::shared_card_db();
+        attribution_board(7, |scenario| {
+            for _ in 0..7 {
+                scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+            }
+        })
+        .0
+    }
+
+    /// The attribution board with two more historic permanents for P1.
+    fn three_historic_board() -> GameState {
+        let db = crate::test_support::shared_card_db();
+        attribution_board(7, |scenario| {
+            for name in ["Sol Ring", "Ornithopter"] {
+                scenario.add_real_card(P1, name, Zone::Battlefield, db);
+            }
+        })
+        .0
+    }
+
+    /// The attribution board with six Plains for P0, after P0's Act of Treason resolves on P1's
+    /// Twilight Prophet.
+    fn stolen_prophet_board() -> (GameState, ObjectId) {
+        let db = crate::test_support::shared_card_db();
+        let mut act = ObjectId(0);
+        let (state, prophet) = attribution_board(6, |scenario| {
+            act = scenario.add_real_card(P0, "Act of Treason", Zone::Hand, db);
+            scenario.with_mana_pool(
+                P0,
+                [ManaType::Red, ManaType::Colorless, ManaType::Colorless]
+                    .into_iter()
+                    .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+                    .collect(),
+            );
+        });
+        let mut runner = crate::game::scenario::GameRunner::from_state(state);
+        runner.cast(act).target_object(prophet).resolve();
+        (runner.state().clone(), prophet)
+    }
+
+    fn checked(mut state: GameState) -> GameState {
+        check_state_based_actions(&mut state, &mut Vec::new());
+        state
+    }
+
+    fn speeds(state: &GameState) -> Vec<Option<u8>> {
+        state.players.iter().map(|player| player.speed).collect()
+    }
+
+    /// CR 110.2 + CR 702.179a + CR 702.131b + CR 702.195a: each player's designations come from
+    /// the permanents that player controls: P1's Howlsquad Heavy starts P1's speed, and neither
+    /// P1's three permanents nor P0's ten, which carry no keyword, grant a blessing or a story.
+    #[test]
+    fn each_designation_reads_its_controllers_permanents() {
+        let state = checked(attribution_board(7, |_| {}).0);
+        assert_eq!(speeds(&state), vec![None, Some(1)]);
+        assert!(state.city_blessing.is_empty());
+        assert!(state.enduring_story.is_empty());
+    }
+
+    /// The attribution board's reach: seven more Plains give P1 the blessing (CR 702.131b), two
+    /// more historic permanents give P1 the story (CR 702.195a, CR 700.6), and a speed of 2 stays
+    /// 2 (CR 702.179a).
+    #[test]
+    fn the_attribution_board_grants_each_designation_one_change_away() {
+        let state = checked(ten_permanent_board());
+        assert_eq!(state.city_blessing, HashSet::from([P1]));
+        assert!(state.enduring_story.is_empty());
+
+        let state = checked(three_historic_board());
+        assert_eq!(*state.enduring_story, HashSet::from([P1]));
+        assert!(state.city_blessing.is_empty());
+
+        let (mut state, _) = attribution_board(7, |_| {});
+        state.players[1].speed = Some(2);
+        assert_eq!(speeds(&checked(state)), vec![None, Some(2)]);
+    }
+
+    /// CR 110.2: P0's Act of Treason ("Gain control of target creature until end of turn.") on
+    /// P1's Twilight Prophet makes ten permanents P0 controls, one with Ascend: P0 gets the city's
+    /// blessing and P1, its owner, does not (CR 702.131b).
+    #[test]
+    fn a_stolen_ascend_permanent_blesses_its_controller() {
+        let (state, prophet) = stolen_prophet_board();
+        assert_eq!(state.objects[&prophet].controller, P0, "reach: the theft");
+        assert_eq!(state.city_blessing, HashSet::from([P0]));
+    }
+
+    /// The per-player walk the one walk replaces, kept as the reference.
+    fn per_player_status(state: &GameState, player: PlayerId) -> DesignationStatus {
+        use crate::types::keywords::Keyword;
+        let mut status = DesignationStatus::default();
+        for obj in state
+            .battlefield_phased_in_ids()
+            .iter()
+            .filter_map(|id| live_battlefield_object(state, id))
+            .filter(|obj| obj.controller == player)
+        {
+            status.permanents += 1;
+            status.ascend = status.ascend || obj.has_keyword(&Keyword::Ascend);
+            status.storied = status.storied || obj.has_keyword(&Keyword::Storied);
+            status.start_your_engines =
+                status.start_your_engines || obj.has_keyword(&Keyword::StartYourEngines);
+        }
+        status
+    }
+
+    /// CR 110.2: on the mill dump and on each board above, every player's status from the one
+    /// walk equals the per-player walk's.
+    #[test]
+    fn the_one_walk_equals_the_per_player_walk() {
+        let attribution = attribution_board(7, |_| {}).0;
+        assert!(
+            per_player_status(&attribution, P1).ascend,
+            "reach: Prophet, entered first, gives P1 Ascend"
+        );
+        for state in [
+            crate::types::game_state::lazy_sample_and_shared_fence_tests::mill_dump(),
+            attribution,
+            ten_permanent_board(),
+            three_historic_board(),
+            stolen_prophet_board().0,
+        ] {
+            let statuses = designation_statuses(&state, &state.battlefield_phased_in_ids());
+            for player in &state.players {
+                assert_eq!(
+                    designation_status(&statuses, player.id),
+                    per_player_status(&state, player.id),
+                    "{:?}",
+                    player.id
+                );
+            }
+        }
+    }
+
+    /// CR 702.179a + CR 702.131b + CR 702.195a: when every player has a speed, the city's
+    /// blessing and an enduring story, all kept for the rest of the game, the check walks no
+    /// permanent; the same board without them is walked.
+    #[test]
+    fn holding_every_designation_skips_the_walk() {
+        let walks = |state: &mut GameState| {
+            DESIGNATION_WALKS.with(|walks| walks.set(0));
+            check_state_based_actions(state, &mut Vec::new());
+            DESIGNATION_WALKS.with(std::cell::Cell::get)
+        };
+        let (mut state, _) = attribution_board(7, |_| {});
+        assert!(walks(&mut state.clone()) > 0, "reach: the board is walked");
+        for player in [P0, P1] {
+            state.players[player.0 as usize].speed = Some(1);
+            state.city_blessing.insert(player);
+            state.enduring_story.insert(player);
+        }
+        assert_eq!(walks(&mut state), 0);
+        assert_eq!(speeds(&state), vec![Some(1), Some(1)]);
+        assert_eq!(state.city_blessing.len(), 2);
+        assert_eq!(state.enduring_story.len(), 2);
+    }
+}
+
 #[cfg(all(test, feature = "test-support"))]
 mod pt_report_arithmetic_tests {
+    use crate::game::object_reads::Reader;
     #[test]
     fn sba_deathtouch_record_clear_preserves_sharing() {
         use crate::game::{
@@ -8267,7 +9739,7 @@ mod pt_report_arithmetic_tests {
             .shares_object_with(&false_records.objects, bear));
 
         let object = state.objects.get_mut(&myr).unwrap();
-        object.damage_marked = 1;
+        object.set_damage_marked(1);
         object.dealt_deathtouch_damage = true;
         let true_record = state.clone();
         // CR 702.12b: indestructibility excludes Myr from destruction despite the damage record.
@@ -8279,7 +9751,7 @@ mod pt_report_arithmetic_tests {
         super::check_state_based_actions(&mut state, &mut events);
         assert!(!state.objects[&myr].dealt_deathtouch_damage);
         assert_eq!(state.objects[&myr].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&myr].damage_marked, 1);
+        assert_eq!(state.objects[&myr].damage_marked(Reader::Outside), 1);
         assert_eq!(
             state.objects.unshared_ids(&true_record.objects),
             std::collections::BTreeSet::from([myr])
@@ -8313,8 +9785,8 @@ mod pt_report_arithmetic_tests {
             let mut state = s.build().state().clone();
             crate::game::layers::flush_layers(&mut state);
             let object = state.objects.get_mut(&bear).unwrap();
-            object.power = Some(old);
-            object.base_power = Some(new);
+            object.set_power(Some(old));
+            object.set_copiable_base_power(Some(new));
             state.layers_dirty.mark_full();
             let mut events = Vec::new();
             super::check_state_based_actions(&mut state, &mut events);
@@ -8328,8 +9800,8 @@ mod pt_report_arithmetic_tests {
             assert_eq!(report["data"]["power_delta"], delta);
             assert_eq!(report["data"]["toughness_delta"], 0);
             assert_eq!(report["data"]["toughness"], 2);
-            assert_eq!(state.objects[&bear].power, Some(new));
-            assert_eq!(state.objects[&bear].toughness, Some(2));
+            assert_eq!(state.objects[&bear].power(Reader::Outside), Some(new));
+            assert_eq!(state.objects[&bear].toughness(Reader::Outside), Some(2));
             assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
         }
     }

@@ -8,6 +8,13 @@ import type {
   WaitingFor,
 } from "../../adapter/types";
 import {
+  counterRemovalInteraction,
+  counterRemovalInteractionId,
+  declineCounterChoice,
+  firstCounterChoice,
+  secondCounterChoice,
+} from "../../test/factories/counterRemovalInteractionFixture";
+import {
   buildGameObject,
   buildGameObjectWithCoreTypes,
   buildObjectMap,
@@ -35,6 +42,7 @@ import {
   getBattlefieldSacrificeChoice,
   getBoardChoiceView,
   getAllOpponentIds,
+  getAmountAssignmentView,
   getOpponentIds,
   getPlayerZoneIds,
   getSeatCount,
@@ -888,6 +896,57 @@ describe("getBoardChoiceView", () => {
       type: "SelectCards",
       data: { cards: [4, 5] },
     });
+  });
+
+  it("maps an Untap TapCreatures PayCost to the untap board-choice intent", () => {
+    const waitingFor: WaitingFor = {
+      type: "PayCost",
+      data: {
+        player: 0,
+        kind: {
+          type: "TapCreatures",
+          mode: "Fixed",
+          direction: { type: "Untap" },
+        },
+        choices: [4, 5],
+        count: 2,
+        min_count: 2,
+        resume: { type: "Resolution" },
+      },
+    };
+    const choice = getBoardChoiceView(
+      waitingFor,
+      buildObjectMap(
+        buildGameObject({ id: 4, zone: "Battlefield" }),
+        buildGameObject({ id: 5, zone: "Battlefield" }),
+      ),
+    );
+    expect(choice).toMatchObject({
+      player: 0,
+      objectIds: [4, 5],
+      intent: "untap",
+      selection: { type: "exactCount", count: 2 },
+      response: { type: "SelectCards" },
+    });
+    // The frontend submits only engine-provided choices; no client filtering.
+    expect(choice && buildBoardChoiceAction(choice, [4, 5])).toEqual({
+      type: "SelectCards",
+      data: { cards: [4, 5] },
+    });
+    const tapSibling: WaitingFor = {
+      ...waitingFor,
+      data: {
+        ...waitingFor.data,
+        kind: { type: "TapCreatures", mode: "Fixed" },
+      },
+    };
+    expect(getBoardChoiceView(
+      tapSibling,
+      buildObjectMap(
+        buildGameObject({ id: 4, zone: "Battlefield" }),
+        buildGameObject({ id: 5, zone: "Battlefield" }),
+      ),
+    )?.intent).toBe("tap");
   });
 
   it("allows a single advertised creature for a fixed spell tap cost", () => {
@@ -1823,5 +1882,20 @@ describe("isTeammateSeat", () => {
     });
     expect(isTeammateSeat(duel, 0, 1)).toBe(false);
     expect(isTeammateSeat(null, 0, 1)).toBe(false);
+  });
+});
+
+
+describe("getAmountAssignmentView", () => {
+  it("keeps a separate row per object and carries the engine bounds and decline ID", () => {
+    expect(getAmountAssignmentView(counterRemovalInteraction(true))).toMatchObject({
+      interactionId: counterRemovalInteractionId,
+      maxTotal: 2,
+      declineChoice: declineCounterChoice,
+      rows: [
+        { choiceId: firstCounterChoice, max: 1, object: { reference: "7" }, counter: { counterType: "P1P1" } },
+        { choiceId: secondCounterChoice, max: 2, object: { reference: "9" }, counter: { counterType: "P1P1" } },
+      ],
+    });
   });
 });

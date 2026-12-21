@@ -1,6 +1,13 @@
 /* tslint:disable */
 /* eslint-disable */
 
+export interface DraftMatchOptions {
+    session_min_deck_size?: number;
+    accepted_registrations?: ReadonlyArray<unknown> | null;
+}
+
+
+
 /**
  * Immutable exact-JSON state owned by wasm-bindgen, not an authoritative restore.
  *
@@ -39,6 +46,12 @@ export class StateCodecHandle {
 }
 
 export function admitDeckPrintings(printings: any): any;
+
+/**
+ * Project controls from a counter removal prompt's public bounds and draft amounts.
+ * An omitted `min_total` is zero.
+ */
+export function amountAssignmentControls(rows: any, max_total?: number | null, min_total?: number | null): any;
 
 /**
  * Apply a seat mutation to a seat state, using the TLS card database for deck
@@ -541,14 +554,14 @@ export function init_panic_hook(): void;
  * still validate as an ordinary game, and `FormatConfig::
  * with_draft_session_minimum` admits Limited and Commander Draft only.
  */
-export function initialize_draft_match_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, session_min_deck_size: number): any;
+export function initialize_draft_match_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, options: DraftMatchOptions): any;
 
 /**
  * The multiplayer-host sibling of [`initialize_draft_match_game`]: starts an
  * accepted draft's P2P match and claims the engine for the host session in the
  * same call.
  */
-export function initialize_draft_match_host_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, session_min_deck_size: number): any;
+export function initialize_draft_match_host_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, options: DraftMatchOptions): any;
 
 /**
  * Initialize a new game for local (single-player / AI) play.
@@ -949,7 +962,7 @@ export function submit_ai_action_proposal(token: string, actor: number, action: 
  * materializes a `GameAction`; only a successful engine reducer result exposes
  * the exact action to the replay recorder.
  */
-export function submit_interaction_js(actor: number, submission: any): any;
+export function submit_interaction_js(actor: number, submission: any, at_ms?: number): any;
 
 /**
  * Drain the last captured panic message (consuming it). Returns `null` when
@@ -990,6 +1003,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_statecodechandle_free: (a: number, b: number) => void;
     readonly admitDeckPrintings: (a: any) => [number, number, number];
+    readonly amountAssignmentControls: (a: any, b: number, c: number) => [number, number, number];
     readonly apply_seat_mutation: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly bestOfThreeCeilingForFormat: (a: any) => any;
     readonly buildLlmDecisionRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
@@ -1045,8 +1059,8 @@ export interface InitOutput {
     readonly import_game_state: (a: number, b: number) => [number, number];
     readonly inferCommander: (a: any, b: number, c: number) => [number, number, number];
     readonly init_panic_hook: () => void;
-    readonly initialize_draft_match_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
-    readonly initialize_draft_match_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
+    readonly initialize_draft_match_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: any) => any;
+    readonly initialize_draft_match_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: any) => any;
     readonly initialize_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number) => any;
     readonly initialize_multiplayer_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
     readonly isCardCommanderEligibleForFormat: (a: number, b: number, c: any) => number;
@@ -1095,7 +1109,7 @@ export interface InitOutput {
     readonly statecodechandle_with_revision: (a: number, b: bigint) => number;
     readonly submit_action: (a: number, b: any) => any;
     readonly submit_ai_action_proposal: (a: number, b: number, c: number, d: any) => any;
-    readonly submit_interaction_js: (a: number, b: any) => any;
+    readonly submit_interaction_js: (a: number, b: any, c?: number) => any;
     readonly take_last_panic_message: () => [number, number];
     readonly undo_to_checkpoint: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly validateLlmProbeResponse: (a: number, b: number, c: number, d: number, e: number) => any;

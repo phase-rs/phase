@@ -1,8 +1,8 @@
 import { useCallback } from "react";
 
+import { elementInCardPreview } from "../utils/cardHoverProbe.ts";
 import { useLongPress } from "./useLongPress.ts";
-import { useIsMobile } from "./useIsMobile.ts";
-import { useUiStore, type PreviewSource } from "../stores/uiStore.ts";
+import { hoverOwner, useUiStore, type PreviewSource } from "../stores/uiStore.ts";
 
 /**
  * Combined mouse hover + touch long-press handlers for card preview.
@@ -16,19 +16,16 @@ import { useUiStore, type PreviewSource } from "../stores/uiStore.ts";
  */
 export function useCardHover(objectId: number | null, previewSource?: PreviewSource) {
   const inspectObject = useUiStore((s) => s.inspectObject);
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
-  const isMobile = useIsMobile();
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
 
   const { handlers: longPressHandlers, firedRef } = useLongPress(
-    useCallback(() => {
+    useCallback((pointerType: string) => {
       if (objectId != null) {
-        // Long-press is an explicit-intent gesture (already a 400ms hold), so it
-        // bypasses the configurable hover latency and shows the sticky preview now
-        // — and setting it synchronously avoids orphaning previewSticky.
-        inspectObject(objectId, undefined, "immediate", "cursor", previewSource);
-        setPreviewSticky(true);
+        // A deliberate press bypasses hover latency and survives a refusal return.
+        inspectObjectSticky(objectId, undefined, "cursor", undefined, previewSource, hoverOwner(objectId), pointerType);
       }
-    }, [inspectObject, setPreviewSticky, objectId, previewSource]),
+    }, [inspectObjectSticky, objectId, previewSource]),
   );
 
   // Gate on the event's own `pointerType`, not on a `(any-hover: hover)` media
@@ -45,7 +42,8 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
   // device should hover rather than be silently locked out again.
   const onPointerEnter = useCallback((e: React.PointerEvent) => {
     if (e.pointerType === "touch") return;
-    if (objectId != null) inspectObject(objectId, undefined, "hover", "cursor", previewSource);
+    if (objectId == null || useUiStore.getState().retainTouchPreview(hoverOwner(objectId))) return;
+    inspectObject(objectId, undefined, "hover", "cursor", previewSource ?? "pointerHover");
   }, [inspectObject, objectId, previewSource]);
 
   // `useLongPress` owns an `onPointerLeave` of its own, so this must compose
@@ -57,8 +55,13 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
     // The touch guard matters most here: on a tablet the finger-lift fires a
     // leave, which would wipe the sticky preview the long-press just opened.
     if (e.pointerType === "touch") return;
-    inspectObject(null);
-  }, [cancelLongPress, inspectObject]);
+    if (objectId == null) {
+      inspectObject(null);
+      return;
+    }
+    if (useUiStore.getState().retainTouchPreview(hoverOwner(objectId), elementInCardPreview(e.relatedTarget))) return;
+    leaveInspect(objectId);
+  }, [cancelLongPress, inspectObject, leaveInspect, objectId]);
 
   // `data-card-hover` is required for usePreviewDismiss's `:hover` poll —
   // without this attribute the 300ms dismiss loop clears the preview while the
@@ -69,9 +72,7 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
   // The long-press spread comes FIRST so the composed handlers above
   // deterministically win the `onPointerLeave` key collision.
   return {
-    handlers: isMobile
-      ? { ...longPressHandlers, "data-card-hover": true }
-      : { ...longPressHandlers, onPointerEnter, onPointerLeave, "data-card-hover": true },
+    handlers: { ...longPressHandlers, onPointerEnter, onPointerLeave, "data-card-hover": true },
     firedRef,
   };
 }

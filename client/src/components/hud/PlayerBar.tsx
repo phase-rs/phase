@@ -16,7 +16,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { LifeBar } from "../controls/LifeBar.tsx";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
-import { PhaseBarTiles, PhaseCurrentTile, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
+import { PhaseBarTiles, PhaseCurrentTile, PhaseTickTrack, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
@@ -29,7 +29,16 @@ import {
 } from "./HudPlate.tsx";
 import type { TurnStepText } from "./turnStepText.ts";
 
-/** How much of the bar its measured width can hold. `full` shows the ten
+/** The bar's width, unscaled, as Tailwind classes: `w-[800px]` for a pointer
+ *  that hovers, `touch-tablet:w-[970px]` on a touch screen of tablet size, whose
+ *  44px targets need an 18px gap between the phase tiles and so a wider full
+ *  arrangement. It is one size in every game state: mana, badges and the turn
+ *  owner fill the room inside it and never widen it. Each holds the eleven phase
+ *  tiles and a plate's usual trailing content; where the slot is narrower, the
+ *  bar takes the slot, as before, and degrades inside it. */
+const PLAYER_BAR_WIDTH_CLASS = "w-[800px] touch-tablet:w-[970px]";
+
+/** How much of the bar its measured width can hold. `full` shows the eleven
  *  phase tiles and the trailing plate content inline; `compact` gives the
  *  tiles' room back to the trailing content and keeps only the current step;
  *  `collapsed` moves the trailing content (mana, badges, next-up) and the
@@ -140,11 +149,11 @@ interface PlayerBarProps {
 
 /**
  * The desktop local bar (mock-up `look: 'slim'`): one 54px row docked under
- * the hand — avatar, turn owner over the life total and life bar, the ten
- * phase tiles, then everything the old plate showed. The bar is content-sized
- * and never wider or taller than its content.
+ * the hand — avatar, turn owner over the life total and life bar, the eleven
+ * phase tiles, then everything the old plate showed. The frame has a fixed
+ * base width and shrinks to fit its slot.
  *
- * The tiles are the `PhaseDot` authority, so the amber `PhaseTick`, click-to-
+ * The tiles are the `PhaseDot` authority, so the amber tick, click-to-
  * cycle stops, the done underline and the dimmed-later read all stay identical
  * to the old stacked row.
  *
@@ -367,7 +376,7 @@ export function PlayerBar({
   return (
     <div
       ref={frameRef}
-      className="relative inline-flex min-w-0 max-w-full justify-center"
+      className={`relative inline-flex min-w-0 max-w-full justify-center ${PLAYER_BAR_WIDTH_CLASS}`}
     >
       <div
         data-hud-plate=""
@@ -375,7 +384,7 @@ export function PlayerBar({
         // The tone colours the border and text; the fill stays near-solid dark
         // on every turn, because hand cards run behind the bar and bright card
         // art shows through the mock-up's 90% glass, let alone a tinted 72%.
-        className={`relative flex h-[54px] min-w-0 max-w-full items-center rounded-[10px] border py-0 pl-[6px] ${tight ? "pr-[2px] touch-tablet:pr-[8px]" : "pr-[8px]"} transition-[border-color,background-color,box-shadow] duration-150 ${HUD_TONE_CLASSES[tone]}${activeChrome} !bg-slate-950/97`}
+        className={`relative flex h-[54px] w-full min-w-0 max-w-full items-center rounded-[10px] border py-0 pl-[6px] ${tight ? "pr-[2px] touch-tablet:pr-[8px]" : "pr-[8px]"} transition-[border-color,background-color,box-shadow] duration-150 ${HUD_TONE_CLASSES[tone]}${activeChrome} !bg-slate-950/97`}
       >
         <span className="pointer-events-none absolute -top-2 right-2 z-20 flex">{nextUp}</span>
         {underAttack && (
@@ -475,7 +484,7 @@ export function PlayerBar({
           className={`${layout === "full" ? "flex" : "hidden"} shrink-0 items-center gap-[10px]`}
         >
           {stepChip}
-          <PhaseBarTiles />
+          <PhaseTickTrack enabled={layout === "full"}><PhaseBarTiles /></PhaseTickTrack>
         </div>
         {/* Narrow: the current step alone, named while there is room. Its
             group never shrinks below the 28px tile face. */}
@@ -485,7 +494,9 @@ export function PlayerBar({
           } items-center gap-[6px] touch-tablet:mr-[10px]`}
         >
           {stepChip}
-          {step.phase != null && hasTile ? <PhaseCurrentTile phase={step.phase} /> : null}
+          <PhaseTickTrack enabled={layout !== "full"}>
+            {step.phase != null && hasTile ? <PhaseCurrentTile phase={step.phase} /> : null}
+          </PhaseTickTrack>
         </div>
         {/* Compact only: the stop popover beside the current tile. Mounted in
             every arrangement and hidden by class, so an arrangement change

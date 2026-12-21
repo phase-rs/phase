@@ -1,6 +1,6 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { ABILITY_CHOICE_RING_CLASS, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { memo, useCallback, useEffect, useId, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -8,10 +8,20 @@ import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { spellCostDisplay } from "../../viewmodel/costLabel.ts";
 import { useBackFaceSpellCost } from "../../hooks/useBackFaceSpellCost.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useStillPendingCast } from "../../hooks/useStillPendingCast.ts";
+import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
+import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
+import { cancelDrawFlights } from "../../animation/director.ts";
+import { GAME_Z } from "../../constants/ui.ts";
+import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
+import { skipsDrawMotion } from "../../animation/cardFlightTiming.ts";
+import { rememberReleaseFromElement } from "../../animation/releaseOrigin.ts";
+import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
@@ -19,12 +29,22 @@ import { dispatchAction } from "../../game/dispatch.ts";
 import type { CardPrinting, GameObject, ManaCost, ObjectId } from "../../adapter/types.ts";
 import {
   collectObjectActions,
+  isPlayOrCastAction,
   resolveSingleActionDispatch,
 } from "../../viewmodel/cardActionChoice.ts";
 import { useCardOrganizer } from "../modal/cardChoice/useCardOrganizer.ts";
 import { CardOrganizerToolbar } from "../modal/cardChoice/CardOrganizerToolbar.tsx";
 import { FocusScope } from "../ui/FocusScope.tsx";
 import { StormCopyBadge } from "./StormCopyBadge.tsx";
+import { useAimDrag, type AimPoint } from "../../hooks/useAimDrag.ts";
+import { AimDragArrow } from "../targeting/AimDragArrow.tsx";
+import { computeReorderedHand } from "./handInsertionSlot.ts";
+import {
+  DRAWER_CARD_BOX_CLASS,
+  DRAWER_REORDER_BUTTON_BOX_CLASS,
+  DRAWER_REORDER_STRIP_CLASS,
+  drawerOrderIsEditable,
+} from "./handFanPresentation.ts";
 
 // Stable empty lookup so an undefined `objects` (pre-game) never busts the
 // organizer's filter memo with a fresh `{}` each render.
@@ -41,6 +61,15 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const isOpen = useUiStore((s) => s.mobileHandOpen);
+  // A draw in flight aims at the surface that was showing. Settle it when that
+  // surface changes, so its card is not missing from the drawer or the fan,
+  // and drop its wait from the active step.
+  const drawSurfaceOpen = useRef(isOpen);
+  useLayoutEffect(() => {
+    if (drawSurfaceOpen.current === isOpen) return;
+    drawSurfaceOpen.current = isOpen;
+    cancelDrawFlights();
+  }, [isOpen]);
   const setOpen = useUiStore((s) => s.setMobileHandOpen);
   const playerId = usePerspectivePlayerId();
   const player = useGameStore((s) => s.gameState?.players[playerId]);
@@ -49,7 +78,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     (s) => s.gameState?.derived?.prospective_storm_counts ?? EMPTY_STORM_COUNTS,
   );
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
-  const inspectObject = useUiStore((s) => s.inspectObject);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
   const setPendingAbilityChoice = useUiStore((s) => s.setPendingAbilityChoice);
   const openDebugContextMenu = useUiStore((s) => s.openDebugContextMenu);
 
@@ -58,14 +87,9 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   const hasPriority = useGameStore((s) =>
     canActForWaitingState && s.waitingFor?.type === "Priority",
   );
-
   const waitingForType = useGameStore((s) => s.waitingFor?.type);
-
-  const pendingObjectId = useGameStore((s) => {
-    const wf = s.waitingFor;
-    if (wf?.type === "TargetSelection") return wf.data.pending_cast.object_id;
-    return null;
-  });
+  const pendingObjectId = useGameStore((s) => pendingCastForSeat(s.gameState, playerId));
+  const stillPendingId = useStillPendingCast();
 
   useEffect(() => {
     if (!interactionDisabled) return;
@@ -102,16 +126,14 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     return new Set(Object.keys(legalActionsByObject ?? {}).map(Number));
   }, [legalActionsByObject]);
 
-  // Display-only organizing of the player's own hand: persisted sort + ephemeral
-  // hide-filter, sharing the discard grid's mechanism. The drawer is a flat grid
-  // with no reorder, so every axis is safe to apply (no ReorderHand hazard).
+  // The displayed indices only map to the engine hand while unsorted and unfiltered.
   const handSort = usePreferencesStore((s) => s.handSort);
   const setHandSort = usePreferencesStore((s) => s.setHandSort);
   const handFilter = useUiStore((s) => s.handFilter);
   const setHandFilter = useUiStore((s) => s.setHandFilter);
   const handCardIds = useMemo(
-    () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== pendingObjectId),
-    [player?.hand, objects, pendingObjectId],
+    () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== stillPendingId),
+    [player?.hand, objects, stillPendingId],
   );
   const organizer = useCardOrganizer({
     cards: handCardIds,
@@ -120,6 +142,21 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     sort: { value: handSort, onChange: setHandSort },
     filter: { value: handFilter, onChange: setHandFilter },
   });
+  const reorderHand = player?.hand;
+  // A card left out of the drawer shifts every slot after it, so it locks reorder too.
+  const reorderEnabled = pendingObjectId === null && handCardIds.length === (reorderHand?.length ?? 0)
+    && drawerOrderIsEditable(handSort, handFilter, handCardIds.length);
+  const moveCard = useCallback((objectId: ObjectId, targetSlot: number) => {
+    const ui = useUiStore.getState();
+    if (!ui.mobileHandOpen || interactionDisabled || ui.boardChoiceLayerActive || !reorderEnabled || !reorderHand) return;
+    const game = useGameStore.getState();
+    const liveHand = game.gameState?.players[playerId]?.hand;
+    // A slot is relative to the rendered order, not just its membership.
+    if (game.pendingUndoId !== null || pendingCastForSeat(game.gameState, playerId) !== null
+      || !liveHand || liveHand.length !== reorderHand.length || liveHand.some((id, index) => id !== reorderHand[index])) return;
+    const order = computeReorderedHand(reorderHand, objectId, targetSlot, false);
+    if (order) return dispatchAction({ type: "ReorderHand", data: { order } }, playerId);
+  }, [interactionDisabled, playerId, reorderEnabled, reorderHand]);
 
   // Close the drawer first so the context menu isn't rendered beneath the
   // drawer's full-screen panel; coordinates flow through from the tap.
@@ -132,7 +169,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   );
 
   const playCard = useCallback(
-    (objectId: number) => {
+    async (objectId: number, surface: HTMLButtonElement | null) => {
       if (!hasPriority || !objects) return;
       const obj = objects[objectId];
       if (!obj) return;
@@ -140,21 +177,28 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
       const allActions = collectObjectActions(legalActionsByObject, objectId as ObjectId);
       if (allActions.length === 0) return;
 
-      inspectObject(null);
-      setOpen(false);
-
       // #506: a lone card-consuming action (cycling / Channel — its cost
       // discards the card, CR 702.29a) must surface the choice modal so the
       // player explicitly opts in. resolveSingleActionDispatch is the single
       // decision authority.
       const auto = resolveSingleActionDispatch(allActions, obj);
+      // The drawer can finish closing before the engine returns its event.
+      const forgetRelease = auto && isPlayOrCastAction(auto) && !skipsDrawMotion()
+        && usePreferencesStore.getState().animationSpeedMultiplier > 0
+        ? rememberReleaseFromElement(objectId, surface) : undefined;
+      leaveInspect(objectId);
+      setOpen(false);
       if (auto) {
-        dispatchAction(auto);
+        try {
+          await dispatchAction(auto);
+        } finally {
+          forgetRelease?.();
+        }
       } else {
         setPendingAbilityChoice({ objectId: objectId as ObjectId, actions: allActions });
       }
     },
-    [hasPriority, objects, legalActionsByObject, inspectObject, setPendingAbilityChoice, setOpen],
+    [hasPriority, objects, legalActionsByObject, leaveInspect, setPendingAbilityChoice, setOpen],
   );
 
   if (interactionDisabled || !player || !objects) return null;
@@ -172,7 +216,8 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
           {isOpen && (
             <>
               <motion.div
-                className="fixed inset-0 z-[90] bg-black/60"
+                className="fixed inset-0 bg-black/60"
+                style={{ zIndex: GAME_Z.mobileHandBackdrop }}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
@@ -189,8 +234,9 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                 aria-labelledby={titleId}
                 tabIndex={-1}
                 onKeyDown={onKeyDown}
-                className="fixed inset-x-0 top-0 bottom-0 z-[91] flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md"
+                className="fixed inset-x-0 top-0 bottom-0 flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md"
                 style={{
+                  zIndex: GAME_Z.mobileHandDrawer,
                   paddingTop: "env(safe-area-inset-top)",
                   paddingBottom: "env(safe-area-inset-bottom)",
                 }}
@@ -216,12 +262,13 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                       ref={closeRef}
                       type="button"
                       onClick={() => setOpen(false)}
-                      className="rounded-lg px-3 py-1 text-xs font-medium text-white/70 hover:bg-white/10 active:bg-white/20"
+                      className="rounded-lg px-3 py-1 text-xs font-medium text-white/70 hover:bg-white/10 active:bg-white/20 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                     >
                       {t("common:actions.close")}
                     </button>
                   </div>
                   <CardOrganizerToolbar
+                    className="flex flex-wrap items-center gap-2 text-xs text-slate-300 pointer-coarse:[&_select]:min-h-11 pointer-coarse:[&_select]:min-w-11"
                     sort={organizer.sort}
                     onSortChange={organizer.setSort}
                     filter={organizer.filter}
@@ -233,7 +280,9 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                 </div>
 
                 <div
-                  className="grid gap-3 overflow-y-auto overscroll-contain px-3 pb-4"
+                  data-aim-scroll
+                  data-draw-drawer-hand={playerId}
+                  className="relative grid gap-3 overflow-y-auto overscroll-contain px-3 pb-4"
                   style={{ gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))" }}
                 >
                   {organizer.ordered.map((id) => {
@@ -241,24 +290,34 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                     if (!obj) return null;
                     const isPlayable = hasPriority && playableObjectIds.has(Number(obj.id));
                     return (
-                      <DrawerCard
-                        key={obj.id}
-                        objectId={obj.id}
-                        cardName={obj.name}
-                        oracleId={obj.printed_ref?.oracle_id}
-                        faceName={obj.printed_ref?.face_name}
-                        ownerPrinting={obj.printing}
-                        isToken={obj.display_source === "Token"}
-                        tokenImageRef={obj.token_image_ref}
-                        manaCost={obj.mana_cost}
-                        backFaceManaCost={obj.back_face?.mana_cost}
-                        isPlayable={isPlayable}
-                        hasPriority={hasPriority}
-                        showPlayableGlow={priorityPauseLit}
-                        stormCopyCount={prospectiveStormCounts[String(obj.id)]}
-                        onPlay={playCard}
-                        onDebugOpen={handleDebugOpen}
-                      />
+                      <div key={obj.id} data-drawer-slot={obj.id} className="min-w-0">
+                        <DrawerCard
+                          objectId={obj.id}
+                          cardName={obj.name}
+                          oracleId={obj.printed_ref?.oracle_id}
+                          faceName={obj.printed_ref?.face_name}
+                          ownerPrinting={obj.printing}
+                          isToken={obj.display_source === "Token"}
+                          tokenImageRef={obj.token_image_ref}
+                          manaCost={obj.mana_cost}
+                          backFaceManaCost={obj.back_face?.mana_cost}
+                          isPlayable={isPlayable}
+                          hasPriority={hasPriority}
+                          showPlayableGlow={priorityPauseLit}
+                          stormCopyCount={prospectiveStormCounts[String(obj.id)]}
+                          onPlay={playCard}
+                          onDebugOpen={handleDebugOpen}
+                        />
+                        {reorderEnabled && (
+                          <DrawerReorderControls
+                            objectId={obj.id}
+                            name={obj.name}
+                            hand={player.hand}
+                            enabled={isOpen}
+                            moveCard={moveCard}
+                          />
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -268,6 +327,52 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
         </AnimatePresence>
       )}
     </FocusScope>
+  );
+}
+
+const REORDER_BUTTON_CLASS = `${DRAWER_REORDER_BUTTON_BOX_CLASS} rounded bg-slate-800 px-2 text-white disabled:opacity-30`;
+
+function DrawerReorderControls({ objectId, name, hand, enabled, moveCard }: {
+  objectId: ObjectId;
+  name: string;
+  hand: readonly ObjectId[];
+  enabled: boolean;
+  moveCard: (objectId: ObjectId, slot: number) => void | Promise<void>;
+}) {
+  const { t } = useTranslation("game");
+  const index = hand.indexOf(objectId);
+  const slotAt = (point: AimPoint) => {
+    const value = document.elementFromPoint(point.x, point.y)?.closest("[data-drawer-slot]")?.getAttribute("data-drawer-slot");
+    return value == null ? -1 : hand.indexOf(Number(value));
+  };
+  const aim = useAimDrag({
+    enabled,
+    identity: hand,
+    accepts: (point) => {
+      const slot = slotAt(point);
+      return slot >= 0 && slot !== index;
+    },
+    drop: (point) => {
+      const slot = slotAt(point);
+      if (slot >= 0) return moveCard(objectId, slot);
+    },
+  });
+  const handleLabel = t("hand.reorderCard", { card: name });
+  return (
+    <div className={DRAWER_REORDER_STRIP_CLASS}>
+      <button type="button" className={REORDER_BUTTON_CLASS}
+        aria-label={t("cardChoice.moveCardEarlier", { card: name })}
+        disabled={!enabled || index <= 0}
+        onClick={() => moveCard(objectId, index - 1)}>←</button>
+      <button type="button" className={`${REORDER_BUTTON_CLASS} touch-none`}
+        aria-label={handleLabel} title={handleLabel} disabled={!enabled}
+        onPointerDownCapture={aim.onPointerDown}>⠿</button>
+      <button type="button" className={REORDER_BUTTON_CLASS}
+        aria-label={t("cardChoice.moveCardLater", { card: name })}
+        disabled={!enabled || index < 0 || index === hand.length - 1}
+        onClick={() => moveCard(objectId, index + 1)}>→</button>
+      <AimDragArrow line={aim.line} />
+    </div>
   );
 }
 
@@ -285,7 +390,7 @@ interface DrawerCardProps {
   hasPriority: boolean;
   showPlayableGlow: boolean;
   stormCopyCount?: number;
-  onPlay: (objectId: number) => void;
+  onPlay: (objectId: number, surface: HTMLButtonElement | null) => Promise<void>;
   onDebugOpen: (objectId: number, x: number, y: number) => void;
 }
 
@@ -306,8 +411,7 @@ const DrawerCard = memo(function DrawerCard({
   onPlay,
   onDebugOpen,
 }: DrawerCardProps) {
-  const inspectObject = useUiStore((s) => s.inspectObject);
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const effectiveCost = useGameStore((s) => s.spellCosts[String(objectId)]);
   const { src, rungs, advanceFailedSource, ownerFace } = useCardImage(cardName, {
     size: "normal",
@@ -327,9 +431,13 @@ const DrawerCard = memo(function DrawerCard({
   // hand overlaps cards, so the modal is the only place to inspect the ones
   // hidden behind others — and that inspection must work for mouse and touch.
   const { handlers, firedRef } = useCardHover(objectId, "playerHand");
+  const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
+  const cardRef = useRef<HTMLButtonElement>(null);
 
+  const { handlers: clickHandlers, takePointerType } = useClickPointerType();
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
+      const pointerType = takePointerType(e);
       if (firedRef.current) {
         firedRef.current = false;
         return;
@@ -344,18 +452,19 @@ const DrawerCard = memo(function DrawerCard({
         return;
       }
       if (isPlayable) {
-        onPlay(objectId);
+        void onPlay(objectId, cardRef.current);
       } else {
-        inspectObject(objectId, undefined, "hover", "cursor", "playerHand");
-        setPreviewSticky(true);
+        nudge(cardRef.current);
+        inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId), pointerType);
       }
     },
-    [objectId, isPlayable, onPlay, onDebugOpen, inspectObject, setPreviewSticky, firedRef],
+    [objectId, isPlayable, onPlay, onDebugOpen, inspectObjectSticky, firedRef, nudge, takePointerType],
   );
 
   // The button clips its children, so the open chooser's ring replaces the
   // button's own glow instead of drawing an overlay that would be cut off.
   const choosing = useAbilityChoiceRing(objectId);
+  const flightHidden = useFlightVeil(objectId, "hand");
   const glowClass = choosing
     ? ABILITY_CHOICE_RING_CLASS
     : showPlayableGlow && hasPriority && isPlayable
@@ -363,15 +472,21 @@ const DrawerCard = memo(function DrawerCard({
       : "ring-1 ring-white/10";
 
   return (
-    <button
-      className={`relative aspect-[5/7] w-full overflow-hidden rounded-lg bg-gray-800 ${glowClass}`}
+    <motion.button
+      ref={cardRef}
+      className={`relative ${DRAWER_CARD_BOX_CLASS} overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${!isPlayable && refusalRose ? UNPLAYABLE_ROSE_EDGE : ""}`}
+      style={{ boxShadow: !isPlayable ? roseShadow : "", visibility: flightHidden ? "hidden" : undefined }}
       data-object-id={objectId}
+      data-draw-hand-card={objectId}
+      {...clickHandlers}
+      data-drawer-card={objectId}
       onClick={handleClick}
       {...handlers}
     >
       {src ? (
         <CardFoilImage
           ownerFace={ownerFace}
+          foilHidden={flightHidden}
           foilObjectId={objectId}
           src={src}
           {...getCardImageSrcSetProps(src, rungs)}
@@ -391,6 +506,6 @@ const DrawerCard = memo(function DrawerCard({
       {stormCopyCount !== undefined && (
         <StormCopyBadge count={stormCopyCount} variant="drawer" />
       )}
-    </button>
+    </motion.button>
   );
 });

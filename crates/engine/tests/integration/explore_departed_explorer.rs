@@ -7,19 +7,28 @@
 //! T3/T3b cover self-explore (Jadelight Ranger, bounced in response, friendly
 //! and stolen); T4 guards that a damage-triggered self-explore (Francisco,
 //! Fowl Marauder) explores itself rather than the damaging Pirate; T5 covers
-//! the observer clause via Wildgrowth Walker.
+//! the observer clause via Wildgrowth Walker. The Tomb Robber rows cover a
+//! departed explorer that is a hidden library occurrence: its completion
+//! carries the LKI snapshot on the authoritative event, the opponent's copy
+//! drops it (CR 400.2 + CR 401.2), and under Topography Tracker the
+//! explorer's identity travels through the replacement chain.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::{
+    filter_events_for_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
+};
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{EventObjectSnapshot, GameEvent};
 use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::triggers::ExploredCard;
 use engine::types::zones::Zone;
 
 /// Jadelight Ranger {1}{G}{G} Creature — Merfolk Scout Ranger 2/1 — verbatim
@@ -43,6 +52,16 @@ const PATH_OF_DISCOVERY: &str = "Whenever a creature you control enters, it expl
 /// Rubinia Soulsinger {2}{U}{U} Legendary Creature — Human Wizard 2/3 —
 /// verbatim Oracle text.
 const RUBINIA: &str = "You may choose not to untap Rubinia Soulsinger during your untap step.\n{T}: Gain control of target creature for as long as you control Rubinia Soulsinger and Rubinia Soulsinger remains tapped.";
+
+/// Tomb Robber {2}{B} Creature — Human Pirate 1/1 — verbatim Oracle text.
+const TOMB_ROBBER: &str = "Menace\n{1}, Discard a card: This creature explores. (Reveal the top card of your library. Put that card into your hand if it's a land. Otherwise, put a +1/+1 counter on this creature, then put the card back or put it into your graveyard.)";
+
+/// Bant Charm {G}{W}{U} Instant — verbatim Oracle text.
+const BANT_CHARM: &str = "Choose one —\n• Destroy target artifact.\n• Put target creature on the bottom of its owner's library.\n• Counter target instant spell.";
+
+/// Topography Tracker {2}{G} Creature — Merfolk Scout 2/2 — verbatim Oracle
+/// text.
+const TOPOGRAPHY_TRACKER: &str = "When this creature enters, create a Map token. (It's an artifact with \"{1}, {T}, Sacrifice this token: Target creature you control explores. Activate only as a sorcery.\")\nIf a creature you control would explore, instead it explores, then it explores again.";
 
 /// Commit a cast (answering its cast-time prompts from `targets`) and collect
 /// the commit events, leaving the spell on the stack for manual driving.
@@ -213,6 +232,11 @@ fn assert_digchoice(runner: &GameRunner, player: PlayerId, options: &[ObjectId],
             selectable_cards,
             ..
         } => {
+            // CR 701.20a: Explore reveals publicly, even at the same DigChoice prompt.
+            assert!(runner
+                .state()
+                .active_ability_continuation()
+                .is_none_or(|pending| pending.pending_look.is_none()));
             assert_eq!(*actual, player, "{why} (actor)");
             assert_eq!(cards.as_slice(), options, "{why} (options)");
             assert_eq!(selectable_cards.as_slice(), options, "{why} (selectable)");
@@ -223,7 +247,7 @@ fn assert_digchoice(runner: &GameRunner, player: PlayerId, options: &[ObjectId],
 
 fn plus1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -233,7 +257,7 @@ fn plus1(runner: &GameRunner, id: ObjectId) -> u32 {
 fn assert_all_plus1_zero(runner: &GameRunner, why: &str) {
     for (id, object) in runner.state().objects.iter() {
         let count = object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
@@ -253,7 +277,7 @@ fn total_plus1(runner: &GameRunner) -> u32 {
         .iter()
         .map(|(_, object)| {
             object
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -728,5 +752,216 @@ fn wildgrowth_walker_fires_on_departed_explorer() {
             && runner.state().stack.is_empty(),
         "resolution must settle, got {:?}",
         runner.state().waiting_for
+    );
+}
+
+/// CR 701.44b: every authoritative `Explored`, as (explorer snapshot,
+/// revealed branch), asserting it carries a snapshot and is immediately
+/// followed by its paired `EffectResolved { kind: Explore }` naming the same
+/// explorer.
+fn explore_pairs(events: &[GameEvent]) -> Vec<(EventObjectSnapshot, Option<ExploredCard>)> {
+    events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            let GameEvent::Explored { explorer, revealed } = event else {
+                return None;
+            };
+            let snapshot = explorer
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| panic!("an authoritative Explored carries its snapshot"));
+            assert!(
+                matches!(
+                    events.get(index + 1),
+                    Some(GameEvent::EffectResolved {
+                        kind: EffectKind::Explore,
+                        source_id,
+                        subject: None,
+                    }) if *source_id == snapshot.identity.object_id
+                ),
+                "Explored must be followed by its paired EffectResolved, events: {events:?}"
+            );
+            Some((snapshot, *revealed))
+        })
+        .collect()
+}
+
+/// The tucked-Robber run: everything the Tomb Robber rows assert on.
+struct TuckedRobberRun {
+    runner: GameRunner,
+    events: Vec<GameEvent>,
+    robber: ObjectId,
+    /// Tomb Robber's battlefield incarnation, read before it was tucked.
+    battlefield_incarnation: u64,
+    forests: Vec<ObjectId>,
+    walker: ObjectId,
+    p0_life_before: i32,
+}
+
+/// CR 701.44c + CR 117.1a: P0 activates Tomb Robber's explore (paying {1} with
+/// a Swamp and discarding its one card in hand). In response P1 casts Bant
+/// Charm, mode "Put target creature on the bottom of its owner's library", on
+/// Tomb Robber. The explore then resolves through Robber's last known
+/// information while Robber is a hidden card in P0's library; the Forest(s)
+/// on top stay where the explore reveals them. Wildgrowth Walker observes;
+/// `with_tracker` adds Topography Tracker.
+fn run_tucked_robber(with_tracker: bool) -> TuckedRobberRun {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let robber = scenario
+        .add_creature_from_oracle(P0, "Tomb Robber", 1, 1, TOMB_ROBBER)
+        .id();
+    let walker = scenario
+        .add_creature_from_oracle(P0, "Wildgrowth Walker", 1, 3, WILDGROWTH_WALKER)
+        .id();
+    if with_tracker {
+        scenario.add_creature_from_oracle(P0, "Topography Tracker", 2, 2, TOPOGRAPHY_TRACKER);
+    }
+    scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black);
+    scenario.add_card_to_hand(P0, "Discard Fodder");
+    let forest_count = if with_tracker { 2 } else { 1 };
+    let forests: Vec<ObjectId> = (0..forest_count)
+        .map(|_| scenario.add_land_to_library_top(P0, "Forest").id())
+        .collect();
+    let bant_charm = scenario
+        .add_spell_to_hand_from_oracle(P1, "Bant Charm", true, BANT_CHARM)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+    let p0_life_before = runner.state().players[P0.0 as usize].life;
+    let battlefield_incarnation = runner.state().objects[&robber].incarnation;
+
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: robber,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Tomb Robber's explore activation is accepted");
+    events.extend(result.events);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && runner.state().stack.len() == 1,
+        "reach: the explore ability is on the stack, got {:?}",
+        runner.state().waiting_for
+    );
+
+    pass_until_player_priority(&mut runner, &mut events, P1);
+    let committed = runner
+        .cast(bant_charm)
+        .modes(&[1])
+        .target_objects(&[robber])
+        .commit();
+    events.extend(committed.events().iter().cloned());
+    pass_until_stack_len(&mut runner, &mut events, 1);
+    // REACH: Bant Charm tucked Robber while its explore waits.
+    assert_eq!(
+        runner.state().objects[&robber].zone,
+        Zone::Library,
+        "reach: Bant Charm put Tomb Robber into its owner's library"
+    );
+    assert_eq!(
+        filter_state_for_viewer(runner.state(), P1).objects[&robber].name,
+        HIDDEN_CARD_NAME,
+        "reach: Tomb Robber is a hidden library card for P1"
+    );
+
+    pass_until_settled(&mut runner, &mut events);
+
+    TuckedRobberRun {
+        runner,
+        events,
+        robber,
+        battlefield_incarnation,
+        forests,
+        walker,
+        p0_life_before,
+    }
+}
+
+/// Assert every completion names Robber's battlefield incarnation through its
+/// LKI (controller P0, a revealed land), and that P1's copy of every
+/// `Explored` drops the snapshot while keeping the revealed branch.
+fn assert_tucked_robber_completions(run: &TuckedRobberRun, expected: usize) {
+    let pairs = explore_pairs(&run.events);
+    assert_eq!(
+        pairs.len(),
+        expected,
+        "completions, events: {:?}",
+        run.events
+    );
+    for (snapshot, revealed) in &pairs {
+        assert_eq!(snapshot.identity.object_id, run.robber);
+        assert_eq!(
+            snapshot.identity.incarnation, run.battlefield_incarnation,
+            "the snapshot is the battlefield incarnation, not the library card"
+        );
+        assert_eq!(snapshot.controller, P0, "LKI controller is P0");
+        assert_eq!(*revealed, Some(ExploredCard::Land));
+    }
+
+    let viewer_copy = filter_events_for_viewer(&run.events, run.runner.state(), P1);
+    let redacted: Vec<_> = viewer_copy
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::Explored { explorer, revealed } => Some((explorer.is_none(), *revealed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        redacted,
+        vec![(true, Some(ExploredCard::Land)); expected],
+        "P1's copy drops a hidden library explorer's snapshot"
+    );
+}
+
+/// CR 701.44c + CR 400.2 + CR 401.2: Tomb Robber tucked into its owner's
+/// library in response to its own explore still explores through its last
+/// known information. The authoritative completion carries that snapshot and
+/// fires Wildgrowth Walker; the opponent's copy carries no snapshot, because
+/// it would locate a hidden library card.
+#[test]
+fn tomb_robber_tucked_in_response_explores_and_viewer_copy_hides_it() {
+    let run = run_tucked_robber(false);
+
+    assert_tucked_robber_completions(&run, 1);
+    assert!(
+        run.runner.state().players[P0.0 as usize]
+            .hand
+            .contains(&run.forests[0]),
+        "the revealed Forest went to P0's hand"
+    );
+    assert_eq!(plus1(&run.runner, run.walker), 1, "Walker triggered");
+    assert_eq!(
+        run.runner.state().players[P0.0 as usize].life,
+        run.p0_life_before + 3
+    );
+}
+
+/// CR 701.44c + CR 400.7 + CR 614.5 + CR 616.1f: under Topography Tracker
+/// ("If a creature you control would explore, instead it explores, then it
+/// explores again") the tucked Robber's explore is replaced; each of the
+/// replacement's explores carries Robber's battlefield incarnation through
+/// the chain, reveals a Forest, publishes Robber's LKI snapshot, and fires
+/// Wildgrowth Walker.
+#[test]
+fn tomb_robber_tucked_under_topography_tracker_explores_through_lki() {
+    let run = run_tucked_robber(true);
+
+    assert_tucked_robber_completions(&run, 2);
+    for forest in &run.forests {
+        assert!(
+            run.runner.state().players[P0.0 as usize]
+                .hand
+                .contains(forest),
+            "each explore put its revealed Forest into P0's hand"
+        );
+    }
+    assert_eq!(plus1(&run.runner, run.walker), 2, "Walker triggered twice");
+    assert_eq!(
+        run.runner.state().players[P0.0 as usize].life,
+        run.p0_life_before + 6
     );
 }

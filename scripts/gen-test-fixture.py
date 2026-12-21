@@ -59,18 +59,32 @@ CORPUS_FIXTURE_DIR = REPO_ROOT / "crates/engine/tests/fixtures/bracket_corpus"
 MTGJSON_CORPUS_PATH = REPO_ROOT / "data/mtgjson/AtomicCards.json"
 PROVENANCE_SIDECAR_NAME = "card-data.provenance.json"
 
-# These tests exercise printed cards through the raw-MTGJSON parser. Every
-# other referenced card is selected from the production export below.
+# These tests exercise printed cards by parsing their Oracle text at runtime.
+# Every other referenced card is selected from the production export below.
 PARSER_BACKED_FIXTURE_CARDS = {
+    "case of the gateway express",
+    "chancellor of the dross",
+    "chancellor of the tangle",
+    "clash of elements",
     "colfenor's urn",
+    "danitha, sword of hope",
     "dawnhand dissident",
+    "doran, the siege tower",
+    "flourishing grapple",
+    "kaheera, the orphanguard",
     "lion umbra",
+    "loot, the anomaly",
     "momentary blink",
     "prowl, stoic strategist",
     "rona, disciple of gix",
+    "runescale stormbrood",
     "sakashima of a thousand faces",
+    "sanctum lurker",
+    "sphinx of foresight",
+    "urza's rage",
     "voltaic visionary",
     "witherbloom apprentice",
+    "zimone the calculating",
 }
 
 # A few non-test-named source files contain test-only card references or corpus
@@ -83,9 +97,13 @@ ALWAYS_SCAN_SRC_FILES = [
     REPO_ROOT / "crates/engine/src/game/meld_tests.rs",
 ]
 
-# Phase AI owns a small number of real-card scenarios that load the engine
-# fixture directly, rather than through the engine test-support wrapper.
-FIXTURE_CONSUMER_TEST_FILES = [REPO_ROOT / "crates/phase-ai/src/search.rs"]
+# Phase AI owns real-card scenarios that load the engine fixture directly,
+# rather than through the engine test-support wrapper.
+FIXTURE_CONSUMER_TEST_DIRS = [REPO_ROOT / "crates/phase-ai/tests"]
+FIXTURE_CONSUMER_TEST_FILES = [
+    REPO_ROOT / "crates/phase-ai/src/search.rs",
+    REPO_ROOT / "crates/phase-ai/tests/scenarios.rs",
+]
 
 # Double-quoted Rust string literal contents (handles \" escapes).
 STRING_LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -123,6 +141,12 @@ def referenced_card_keys(export: dict[str, object]) -> set[str]:
     for rs in [
         *TESTS_DIR.rglob("*.rs"),
         *src_fixture_files(),
+        *(
+            rs
+            for root in FIXTURE_CONSUMER_TEST_DIRS
+            if root.is_dir()
+            for rs in root.rglob("*.rs")
+        ),
         *FIXTURE_CONSUMER_TEST_FILES,
     ]:
         text = rs.read_text(encoding="utf-8", errors="ignore")

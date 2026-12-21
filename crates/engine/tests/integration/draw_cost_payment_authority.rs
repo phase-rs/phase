@@ -14,6 +14,7 @@
 use engine::game::effects::resolve_ability_chain;
 use engine::game::engine::{apply, EngineError};
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CardSelectionMode, ControllerRef,
@@ -23,9 +24,9 @@ use engine::types::ability::{
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoPassMode, CastPaymentMode, GameState, PayCostKind, PendingCostMoveResume,
-    PersistedGameState, PersistedRestoreError, StackEntry, StackEntryKind, UnpaidCostRemainder,
-    UnpaidCostSuffix, WaitingFor,
+    AutoPassMode, CastPaymentMode, GameState, PayCostKind, PaymentTransactionRoot,
+    PendingCostMoveResume, PersistedGameState, PersistedRestoreError, StackEntry, StackEntryKind,
+    UnpaidCostRemainder, UnpaidCostSuffix, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
@@ -33,6 +34,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::{ProposedEvent, ReplacementId};
 use engine::types::replacements::ReplacementEvent;
+use engine::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
 use engine::types::zones::Zone;
 
 /// Alms Collector, verbatim Oracle text: an instruction-level CR 121.2a
@@ -663,7 +665,9 @@ fn a_concession_after_one_declined_replacement_keeps_the_performed_draw() {
         .iter()
         .map(|event| match event {
             GameEvent::CardDrawn { player_id, .. } if *player_id == P0 => 1,
-            GameEvent::CardsDrawn { player_id, count } if *player_id == P0 => *count,
+            GameEvent::CardsDrawn {
+                player_id, count, ..
+            } if *player_id == P0 => *count,
             _ => 0,
         })
         .sum();
@@ -1998,7 +2002,10 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
         ],
     );
     engine::game::layers::flush_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&baloth].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&baloth].power(Reader::Outside),
+        Some(2)
+    );
     let incarnation = runner.state().objects[&baloth].incarnation;
     let stack_before = runner.state().stack.clone();
     let window_before = runner.state().priority_windows_opened;
@@ -2050,7 +2057,10 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
         }})]
     );
     assert!(!runner.state().battlefield.contains(&norn));
-    assert_eq!(runner.state().objects[&baloth].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&baloth].power(Reader::Outside),
+        Some(4)
+    );
     let wire = serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
         runner.state(),
         Some(P1),
@@ -2147,6 +2157,50 @@ fn recovered_discard_checkpoint() -> (GameRunner, engine::types::identifiers::Ob
         })
         .expect("the accepted prefix drew a card");
     (runner, drawn)
+}
+
+/// A priority-passing preference belongs to its player: a payment parked on a
+/// recovery checkpoint cut before the player chose Auto-pass (with Full Control
+/// as the mode to return to) settles without bringing the checkpoint's older
+/// modes back, and a rewind that carried the live choice onto an earlier state
+/// holding the same checkpoint keeps it through the second settlement too.
+#[test]
+fn a_recovered_payment_settles_without_undoing_the_priority_preference() {
+    use engine::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+    let (mut runner, drawn) = recovered_discard_checkpoint();
+    // The state a takeback would later reinstall: the discard prompt is open
+    // and the checkpoint holds the seat's default mode.
+    let earlier = runner.state().clone();
+    for mode in [FullControl, AutoPass] {
+        engine::game::engine::select_priority_passing_mode(runner.state_mut(), P0, mode)
+            .expect("a seat may always set its own mode");
+    }
+    assert_eq!(runner.state().priority_passing_mode(P0), AutoPass);
+
+    // The rewind: the earlier state is installed, the live preferences carried.
+    let mut rewound = earlier;
+    rewound.carry_priority_preferences_from(runner.state());
+    assert_eq!(rewound.priority_passing_mode(P0), AutoPass);
+    assert_eq!(
+        rewound.priority_passing_returns.get(&P0),
+        Some(&FullControl)
+    );
+
+    for mut state in [runner.state().clone(), rewound] {
+        apply(
+            &mut state,
+            P0,
+            GameAction::SelectCards { cards: vec![drawn] },
+        )
+        .expect("the recovered discard is answered");
+        assert!(state.payment_transaction.is_none(), "the payment settled");
+        assert_eq!(state.priority_passing_mode(P0), AutoPass);
+        assert_eq!(
+            state.priority_passing_returns.get(&P0),
+            Some(&FullControl),
+            "the mode to return to survives the settlement"
+        );
+    }
 }
 
 /// Save `state` and load it back through the checked production restore.
@@ -2539,12 +2593,14 @@ fn checked_restore_drops_an_unbindable_restriction_inside_a_checkpoint() {
     };
     let runner = recovered_dredge_checkpoint();
     let mut state = runner.state().clone();
-    let source = state
+    let transaction = state
         .payment_transaction
         .as_ref()
-        .expect("reach guard: the payment is staged")
-        .root
-        .source_id;
+        .expect("reach guard: the payment is staged");
+    let PaymentTransactionRoot::Resolution(root) = &transaction.root else {
+        panic!("reach guard: the staged payment is a resolution root");
+    };
+    let source = root.source_id;
     state
         .payment_transaction
         .as_mut()
@@ -2641,12 +2697,14 @@ fn checked_restore_reads_a_checkpoints_handles_against_its_own_arenas() {
             state.replacement_continuations.is_empty(),
             "reach guard: the enclosing game's arena is empty"
         );
-        let source = state
+        let transaction = state
             .payment_transaction
             .as_ref()
-            .expect("reach guard: the payment is staged")
-            .root
-            .source_id;
+            .expect("reach guard: the payment is staged");
+        let PaymentTransactionRoot::Resolution(root) = &transaction.root else {
+            panic!("reach guard: the staged payment is a resolution root");
+        };
+        let source = root.source_id;
         let nested = &mut state
             .payment_transaction
             .as_mut()
@@ -2693,12 +2751,14 @@ fn checked_restore_refuses_a_checkpoint_whose_parked_payment_names_no_seat() {
     let runner = recovered_dredge_checkpoint();
     checked_round_trip(runner.state()).expect("reach guard: the checkpoint restores");
     let mut state = runner.state().clone();
-    let source = state
+    let transaction = state
         .payment_transaction
         .as_ref()
-        .expect("reach guard: the payment is staged")
-        .root
-        .source_id;
+        .expect("reach guard: the payment is staged");
+    let PaymentTransactionRoot::Resolution(root) = &transaction.root else {
+        panic!("reach guard: the staged payment is a resolution root");
+    };
+    let source = root.source_id;
     let checkpoint = state
         .payment_transaction
         .as_mut()
@@ -3113,6 +3173,54 @@ fn recovered_second_leg_checkpoint(second: AbilityCost) -> GameRunner {
     runner
 }
 
+/// CR 104.3a + CR 118.12: once a departure parks the payment on its recovery checkpoint, the
+/// committed journal holds each later answer once, two equal answers at two equal prompts included.
+#[test]
+fn a_recovered_payment_journals_each_answer_after_the_departure_once() {
+    let mut runner = recovered_second_leg_checkpoint(draw_cost(1));
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ),
+        "reach guard: leg 2's Dredge prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ChooseReplacement { index: 1 },
+    )
+    .expect("declining leg 2's Dredge accepts the draw");
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "reach guard: the payment commits"
+    );
+    let answers: Vec<_> = runner
+        .state()
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::PromptTransition(command)) => match &command.transition {
+                ResolvedPromptTransition::Answer { prompt, answer } => {
+                    Some((prompt.clone(), answer.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    for (prompt, answer) in &answers {
+        assert!(matches!(
+            prompt,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ));
+        assert_eq!(*answer, GameAction::ChooseReplacement { index: 1 });
+    }
+}
+
 /// The live save with every object its checkpoint's prompt lists moved to
 /// exile inside the checkpoint, as an edited save holding objects that left
 /// would have them (CR 400.7: each is a new object).
@@ -3158,6 +3266,7 @@ fn checked_restore_refuses_a_tap_creatures_prompt_whose_creatures_left() {
         filter: TypedFilter::creature()
             .controller(ControllerRef::You)
             .into(),
+        direction: engine::types::ability::TapStateChange::Tap,
     });
     checked_round_trip(runner.state()).expect("reach guard: the tap prompt restores");
     let edited = save_with_listed_objects_exiled(&runner, |waiting| match waiting {
@@ -3416,6 +3525,7 @@ fn lent_creature_tap_prompt(
                     filter: TypedFilter::creature()
                         .controller(ControllerRef::You)
                         .into(),
+                    direction: engine::types::ability::TapStateChange::Tap,
                 },
             ],
         }),
@@ -3581,9 +3691,10 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
         scenario.with_library_top(PlayerId(player), &STAGED_LIBRARY);
     }
     let source = scenario.add_creature(P0, "Draw Cost Source", 1, 1).id();
-    scenario
+    let mine = scenario
         .add_creature_to_graveyard(P0, "Stinkweed Imp", 1, 2)
-        .from_oracle_text(STINKWEED_IMP_ORACLE);
+        .from_oracle_text(STINKWEED_IMP_ORACLE)
+        .id();
     let theirs = scenario
         .add_creature_to_graveyard(PlayerId(3), "Their Graveyard Creature", 1, 1)
         .id();
@@ -3595,7 +3706,7 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
                 AbilityCost::Exile {
                     count: 1,
                     zone: Some(Zone::Graveyard),
-                    filter: None,
+                    filter: Some(TargetFilter::Typed(TypedFilter::card())),
                 },
             ],
         }),
@@ -3613,10 +3724,9 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
             state.waiting_for
         );
     };
-    assert!(
-        cards.contains(&theirs),
-        "reach guard: P3's graveyard card is listed: {cards:?}"
-    );
+    assert_eq!(cards.len(), 2);
+    assert!(cards.contains(&mine));
+    assert!(cards.contains(&theirs));
     let hand_before = state.players[P0.0 as usize].hand.len();
 
     apply(
@@ -3637,11 +3747,7 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
     let WaitingFor::EffectZoneChoice { cards, .. } = &state.waiting_for else {
         panic!("leg 2 still asks: {:?}", state.waiting_for);
     };
-    assert!(
-        !cards.is_empty() && !cards.contains(&theirs),
-        "P3's card is no longer listed: {cards:?}"
-    );
-    let mine = cards[0];
+    assert_eq!(cards.as_slice(), &[mine]);
     let mut restored = checked_round_trip(state).expect("the re-derived prompt restores");
     apply(
         &mut restored,

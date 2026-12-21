@@ -46,6 +46,7 @@ fn discard_effect(count: i32, target: TargetFilter) -> Effect {
         selection: CardSelectionMode::Chosen,
         unless_filter: None,
         filter: None,
+        min_count: 0,
     }
 }
 

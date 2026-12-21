@@ -27,7 +27,7 @@ function emptyStackWindow(derived: Record<string, unknown>, seats = 3, activePla
     active_player: activePlayer,
     priority_player: 0,
     phase: "PreCombatMain",
-    turn_decision_controller: 0,
+    turn_decision_controller: activePlayer,
     waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
     auto_pass: {},
     stack: [],
@@ -54,38 +54,36 @@ afterEach(() => {
 
 describe("the empty-stack pass buttons say what the pass does", () => {
   it.each([
-    ["Untap", "Untap"],
-    ["Upkeep", "Upkeep"],
-    ["Draw", "Draw"],
-    ["PreCombatMain", "Main Phase 1"],
-    ["BeginCombat", "Begin Combat"],
-    ["DeclareAttackers", "Declare Attackers"],
-    ["DeclareBlockers", "Declare Blockers"],
-    ["CombatDamage", "Combat Damage"],
-    ["EndCombat", "End Combat"],
-    ["PostCombatMain", "Main Phase 2"],
-    ["End", "End Step"],
-    ["Cleanup", "Cleanup"],
+    ["Untap", "Go to Untap"],
+    ["Upkeep", "Go to Upkeep"],
+    ["Draw", "Go to Draw"],
+    ["PreCombatMain", "Go to Main Phase 1"],
+    ["BeginCombat", "Go to Combat"],
+    ["DeclareAttackers", "Go to Attackers"],
+    ["DeclareBlockers", "Go to Blockers"],
+    ["CombatDamage", "Go to Damage"],
+    ["EndCombat", "Go to End of Combat"],
+    ["PostCombatMain", "Go to Main Phase 2"],
+    ["End", "Go to End Step"],
+    ["Cleanup", "Go to Cleanup"],
   ] as const satisfies ReadonlyArray<readonly [Phase, string]>)(
-    "names the %s step as just %s, with no \"To\"",
+    "names the %s step as %s",
     (phase, label) => {
       emptyStackWindow({ ...buildPassOffer({ type: "Step", data: phase }) });
       render(<ActionButton />);
 
       const main = screen.getByRole("button", { name: label });
       expect(main).toBeEnabled();
-      expect(screen.queryByRole("button", { name: /^To / })).not.toBeInTheDocument();
       fireEvent.click(main);
       expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });
     },
   );
 
-  it("reads Next Turn when the engine's pass ends the turn", () => {
+  it("reads Go to Next Turn when the engine's pass ends the turn", () => {
     emptyStackWindow({ ...buildPassOffer({ type: "NextTurn" }) });
     render(<ActionButton />);
 
-    expect(screen.getByRole("button", { name: "Next Turn" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "To next turn" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Go to Next Turn" })).toBeEnabled();
   });
 
   it.each([
@@ -96,15 +94,15 @@ describe("the empty-stack pass buttons say what the pass does", () => {
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Pass Priority" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
   });
 
-  it.each([2, 3, 4])("reads the same with %i seats, and sends the end-of-turn auto-pass on an opponent's turn", (seats) => {
-    emptyStackWindow({ ...buildPassOffer({ type: "Step", data: "DeclareAttackers" }) }, seats, 1);
+  it.each([2, 3, 4])("says Pass Priority with %i seats, and sends the end-of-turn auto-pass on an opponent's turn", (seats) => {
+    emptyStackWindow({ ...buildPassOffer({ type: "Step", data: "DeclareAttackers" }), turn: { owner: { type: "Individual", data: 1 } } }, seats, 1);
     render(<ActionButton />);
 
-    expect(screen.getByRole("button", { name: "Declare Attackers" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    expect(screen.getByRole("button", { name: "Pass Priority" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
     expect(dispatchAction).toHaveBeenCalledWith({
       type: "SetAutoPass",
       data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
@@ -116,7 +114,7 @@ describe("the empty-stack pass buttons say what the pass does", () => {
     render(<ActionButton />);
 
     const main = screen.getByRole("button", { name: "Pass Priority" });
-    const secondary = screen.getByRole("button", { name: "Pass turn" });
+    const secondary = screen.getByRole("button", { name: "End turn" });
     expect(main).toBeDisabled();
     expect(secondary).toBeDisabled();
     fireEvent.click(main);
@@ -128,8 +126,8 @@ describe("the empty-stack pass buttons say what the pass does", () => {
     emptyStackWindow({ ...buildPassOffer({ type: "Step", data: "BeginCombat" }), auto_pass_refusal: reason });
     render(<ActionButton />);
 
-    expect(screen.getByRole("button", { name: "Begin Combat" })).toBeEnabled();
-    const secondary = screen.getByRole("button", { name: "Pass turn" });
+    expect(screen.getByRole("button", { name: "Go to Combat" })).toBeEnabled();
+    const secondary = screen.getByRole("button", { name: "End turn" });
     expect(secondary).toBeDisabled();
     fireEvent.click(secondary);
     expect(dispatchAction).not.toHaveBeenCalled();
@@ -158,7 +156,7 @@ describe("the empty-stack pass buttons say what the pass does", () => {
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Pass Priority" })).toBeDisabled();
-    const secondary = screen.getByRole("button", { name: "Pass turn" });
+    const secondary = screen.getByRole("button", { name: "End turn" });
     expect(secondary).toBeEnabled();
     fireEvent.click(secondary);
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({
@@ -170,14 +168,16 @@ describe("the empty-stack pass buttons say what the pass does", () => {
   it.each([
     ["a spectator", { isSpectator: true }],
     ["a seat that does not hold priority", { activePlayerId: 1 }],
-  ])("keeps both pass buttons disabled and silent for %s", (_name, viewer) => {
+  ])("shows disabled Pass turn and Waiting without an actionable destination for %s", (_name, viewer) => {
     emptyStackWindow({ ...buildPassOffer({ type: "Step", data: "BeginCombat" }) });
     useMultiplayerStore.setState(viewer);
     render(<ActionButton />);
 
-    // Idle mode drops the primary button (its narration lives in TurnStatusLine); the secondary stays, disabled.
+    // Only TurnStatusLine narrates who the table is waiting on.
     const buttons = screen.getAllByRole("button");
-    expect(buttons.map((b) => (b.textContent ?? "").trim())).toEqual(["Pass turn"]);
+    expect(buttons.map((b) => (b.textContent ?? "").trim())).toEqual(["Waiting", "End turn"]);
+    expect(screen.queryByRole("button", { name: /^Go to Combat$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     for (const button of buttons) {
       expect(button).toBeDisabled();
       fireEvent.click(button);

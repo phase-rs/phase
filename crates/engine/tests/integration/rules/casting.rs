@@ -1,5 +1,6 @@
 #![allow(unused_imports)]
 use super::*;
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::types::ability::{
@@ -124,7 +125,7 @@ fn optional_cost_paid_sets_flag() {
     use engine::types::counter::CounterType;
     assert_eq!(
         runner.state().objects[&blight_target_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0),

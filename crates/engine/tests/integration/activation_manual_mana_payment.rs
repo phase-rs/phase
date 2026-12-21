@@ -6,6 +6,8 @@
 //!
 //! https://github.com/phase-rs/phase/issues/6016
 
+use engine::game::object_reads::Reader;
+use engine::types::game_state::CounterRemovalResponse;
 use std::collections::BTreeMap;
 
 use crate::support::shared_card_db;
@@ -23,7 +25,7 @@ use engine::types::casting_costs::{ActivationCostLock, ActivationCostLockPoint};
 use engine::types::counter::CounterType;
 use engine::types::events::{BoundActivationCost, GameEvent};
 use engine::types::game_state::{
-    CastPaymentMode, CounterRemoveChoice, PayCostKind, PersistedGameState,
+    CastPaymentMode, CounterCostChoice, PayCostKind, PersistedGameState,
     PersistedRestoreFinalization, ShardChoice, ShardOptions, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
@@ -116,12 +118,15 @@ fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine offers the land's mana ability while paying");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap the land");
 }
 
@@ -357,7 +362,7 @@ fn valiant_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -480,14 +485,14 @@ fn is_priority(waiting_for: &WaitingFor) -> bool {
 
 fn set_loyalty(runner: &mut GameRunner, id: ObjectId, loyalty: u32) {
     let object = runner.state_mut().objects.get_mut(&id).expect("the walker");
-    object.loyalty = Some(loyalty);
+    object.set_loyalty(Some(loyalty));
     object
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(engine::types::counter::CounterType::Loyalty, loyalty);
 }
 
 fn loyalty(runner: &GameRunner, id: ObjectId) -> Option<u32> {
-    runner.state().objects[&id].loyalty
+    runner.state().objects[&id].loyalty(Reader::Outside)
 }
 
 /// CR 702.29a + CR 602.2b + CR 601.2g: Remote Isle's Cycling {2} discards the
@@ -1245,7 +1250,7 @@ fn ability_index_of(runner: &GameRunner, source: ObjectId, text_fragment: &str) 
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1934,7 +1939,7 @@ fn resolve_hex_removing_one(
     other: ObjectId,
 ) {
     let other_before = plus_counters(runner, other);
-    let power_before = runner.state().objects[&hex].power;
+    let power_before = runner.state().objects[&hex].power(Reader::Outside);
     let mut guard = 0;
     while !matches!(
         runner.state().waiting_for,
@@ -1949,22 +1954,23 @@ fn resolve_hex_removing_one(
         pass(runner);
     }
     let WaitingFor::RemoveCountersChoice {
-        source_id,
+        available,
         max_total,
         ..
     } = runner.state().waiting_for.clone()
     else {
         unreachable!()
     };
-    assert_eq!(source_id, chosen, "the declared target");
+    assert!(available.iter().all(|row| row.object_id == chosen));
     assert_eq!(max_total, Some(1), "up to X = 1 counter");
     act(
         runner,
         GameAction::ChooseCountersToRemove {
-            selections: vec![CounterRemoveChoice {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: chosen,
                 counter_type: CounterType::Plus1Plus1,
                 count: 1,
-            }],
+            }]),
         },
     );
     let mut guard = 0;
@@ -1984,7 +1990,7 @@ fn resolve_hex_removing_one(
         "the other target is unchanged"
     );
     assert_eq!(
-        runner.state().objects[&hex].power,
+        runner.state().objects[&hex].power(Reader::Outside),
         power_before.map(|power| power + 1),
         "+1/+0 for the one counter removed this way"
     );
@@ -2080,7 +2086,7 @@ fn manual_hex_parasite_zero_x_life_intent_needs_no_mana_window() {
         );
         assert_eq!(board.runner.state().stack.len(), 1, "zirda {zirda}");
         // CR 608.2d: up to X = 0 counters leaves no choice; nothing is removed.
-        let power_before = board.runner.state().objects[&board.hex].power;
+        let power_before = board.runner.state().objects[&board.hex].power(Reader::Outside);
         while !board.runner.state().stack.is_empty() {
             let waiting_for = pass(&mut board.runner);
             assert!(
@@ -2099,7 +2105,7 @@ fn manual_hex_parasite_zero_x_life_intent_needs_no_mana_window() {
             "zirda {zirda}"
         );
         assert_eq!(
-            board.runner.state().objects[&board.hex].power,
+            board.runner.state().objects[&board.hex].power(Reader::Outside),
             power_before,
             "zirda {zirda}: no counter, no boost"
         );
@@ -2695,7 +2701,7 @@ fn a_mixed_phyrexian_announcement_keeps_its_window_route_at_one_life() {
         runner.advance_until_stack_empty();
         assert_eq!(
             runner.state().objects[&zopandrel]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Keyword(KeywordKind::Indestructible))
                 .copied(),
             Some(1),
@@ -4816,7 +4822,7 @@ fn a_manual_signet_refuses_a_pin_on_mana_it_cannot_spend() {
     let restricted_tap = grouped[&temple]
         .iter()
         .find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection } if !selection.restrictions.is_empty())
+            matches!(action, GameAction::TapLandForMana { selection, .. } if !selection.restrictions.is_empty())
         })
         .cloned()
         .expect("the Temple's restricted {C}{C} ability is offered");
@@ -5146,4 +5152,86 @@ fn a_mana_ability_with_mana_in_its_cost_has_a_manual_sibling_and_window_moves() 
     let red = pips_of(&runner, ManaType::Red)[0];
     assert!(!offered_surfaces(&runner, &GameAction::PassPriority).is_empty());
     assert!(!offered_surfaces(&runner, &GameAction::SpendPoolMana { pip_id: red }).is_empty());
+}
+
+/// CR 602.2b + CR 733.1: Prodigal Pyromancer ("{T}: This creature deals 1
+/// damage to any target.") cancelled at target choice emits no
+/// `SpellCastCancelled`, because an ability has no card to return. Cancelling a
+/// Lightning Bolt cast in the same game does emit one, so the silence is a
+/// decision about abilities and not an event that is never sent.
+#[test]
+fn cancelling_an_ability_emits_no_event_but_cancelling_a_spell_does() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pyromancer = scenario.add_real_card(P0, "Prodigal Pyromancer", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&pyromancer)
+        .unwrap()
+        .summoning_sick = false;
+    let bolt_card = runner.state().objects[&bolt].card_id;
+    runner
+        .state_mut()
+        .add_mana_to_pool(
+            P0,
+            engine::types::mana::ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+        )
+        .expect("the player has a mana pool");
+
+    let cancelled_casts = |events: &[GameEvent]| {
+        events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::SpellCastCancelled { .. }))
+            .count()
+    };
+
+    let activated = runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Prodigal Pyromancer should announce its ability");
+    assert!(
+        matches!(activated.waiting_for, WaitingFor::TargetSelection { .. }),
+        "the activation reached target choice, got {:?}",
+        activated.waiting_for
+    );
+    let cancel_ability = runner
+        .act(GameAction::CancelCast)
+        .expect("cancelling the activation is legal");
+    assert_eq!(
+        cancelled_casts(&cancel_ability.events),
+        0,
+        "cancelling an ability reports no cancelled cast: {:?}",
+        cancel_ability.events
+    );
+
+    let announced = runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id: bolt_card,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Lightning Bolt should announce");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "the spell reached target choice, got {:?}",
+        announced.waiting_for
+    );
+    let cancel_spell = runner
+        .act(GameAction::CancelCast)
+        .expect("cancelling the spell is legal");
+    assert_eq!(
+        cancelled_casts(&cancel_spell.events),
+        1,
+        "cancelling the spell reports it once"
+    );
 }

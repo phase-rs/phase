@@ -23,7 +23,7 @@ fn permanent_you_control_of_chosen_type_enters() {
             );
             assert_eq!(typed.controller, Some(ControllerRef::You));
             assert!(
-                typed.properties.contains(&FilterProp::IsChosenCreatureType),
+                typed.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                 "expected IsChosenCreatureType prop, got {:?}",
                 typed.properties
             );
@@ -52,7 +52,7 @@ fn permanent_you_control_of_chosen_type_enters_bare() {
 #[test]
 fn dispatch_routes_chosen_type_enters_before_bare_subtype_parser() {
     let input = "whenever a permanent you control of the chosen type enters the battlefield";
-    let result = try_parse_special_trigger_pattern(input);
+    let result = try_parse_special_trigger_pattern(input, &mut None);
     assert!(result.is_some(), "dispatch should parse: {input}");
     let (mode, def) = result.unwrap();
     assert_eq!(mode, TriggerMode::ChangesZone);
@@ -60,7 +60,7 @@ fn dispatch_routes_chosen_type_enters_before_bare_subtype_parser() {
         Some(TargetFilter::Typed(typed)) => {
             assert_eq!(typed.controller, Some(ControllerRef::You));
             assert!(
-                typed.properties.contains(&FilterProp::IsChosenCreatureType),
+                typed.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                 "expected dispatch to preserve IsChosenCreatureType prop, got {:?}",
                 typed.properties
             );
@@ -87,7 +87,7 @@ fn nontoken_creature_you_control_of_chosen_type_enters() {
             );
             assert_eq!(typed.controller, Some(ControllerRef::You));
             assert!(
-                typed.properties.contains(&FilterProp::IsChosenCreatureType),
+                typed.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                 "expected IsChosenCreatureType prop"
             );
             assert!(
@@ -116,7 +116,7 @@ fn another_creature_you_control_of_chosen_type_enters() {
             );
             assert_eq!(typed.controller, Some(ControllerRef::You));
             assert!(
-                typed.properties.contains(&FilterProp::IsChosenCreatureType),
+                typed.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                 "expected IsChosenCreatureType prop"
             );
             assert!(

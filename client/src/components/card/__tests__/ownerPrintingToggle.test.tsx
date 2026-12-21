@@ -39,7 +39,9 @@ const observation = vi.hoisted(() => ({
   deaths: [] as HTMLImageElement[],
 }));
 vi.mock("../../../game/dispatch.ts", () => ({
-  dispatchAction: dispatch, dispatchInteraction: vi.fn(), dispatchResolveAll: vi.fn(),
+  dispatchAction: dispatch,
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
+  dispatchInteraction: vi.fn(), dispatchResolveAll: vi.fn(),
   processRemoteUpdate: vi.fn(), restoreGameState: vi.fn(), currentSnapshot: observation.snapshot,
 }));
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({ useGameDispatch: () => dispatch, currentSnapshot: observation.snapshot }));
@@ -607,7 +609,7 @@ describe("owner printing carrier surfaces (group 1)", () => {
     const companion: CompanionInfo = { card: { card: { name: "Alpha", scryfall_oracle_id: ORACLE }, count: 1 },
       used: false, printing: printingA };
     const props = { canActivate: false, theme: ZONE_THEME.companion, rotation: 0, arcOffset: 0,
-      restingY: 0, hoverY: 0, marginLeft: 0, zIndex: 1 };
+      restingY: 0, hoverY: 0, marginLeft: 0, zIndex: 1, slimBar: false, expanded: false };
     const surface = render(<CompanionFanCard companion={companion} {...props} />);
     await toggleCycle(env, surface.container);
     // Owner admission needs the printing AND the face's Oracle id; the hook never
@@ -757,7 +759,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       const { AlternativeCostModal } = await import("../../modal/AlternativeCostModal.tsx");
       const { PermanentTypeSlotModal } = await import("../../modal/PermanentTypeSlotModal.tsx");
       render(kind === "partition" ? <SeparatePilesPartitionModal data={{
-        player: 0, eligible: [object.id], remaining_subjects: [], completed: [], chooser: 1, source_id: hovered.id,
+        player: 0, eligible: [object.id], remaining_subjects: [], completed: [], chooser: { kind: "Seat", player: 1 }, source_id: hovered.id,
       }} /> : kind === "pile-choice" ? <SeparatePilesChoiceModal data={{
         player: 0, pending: [], current: { subject: 1, pile_a: [object.id], pile_b: [] }, source_id: hovered.id,
       }} /> : kind === "choice" ? <ChoiceModal title="Object choice" previewCardName="Alpha"
@@ -958,12 +960,15 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     const snapshot = visibleAnimationImageSnapshot(object)!;
     const { CastArcAnimation } = await import("../../animation/CastArcAnimation.tsx");
     const { MillRevealAnimation } = await import("../../animation/MillRevealAnimation.tsx");
-    const surface = render(kind === "cast" ? <CastArcAnimation snapshot={snapshot} from={{ x: 10, y: 10 }}
-      to={{ x: 100, y: 100 }} mode="cast" onComplete={vi.fn()} />
+    const pose = { x: 10, y: 10, w: 80, h: 112, angleDeg: 0 };
+    const surface = render(kind === "cast" ? <CastArcAnimation snapshot={snapshot} mode="cast"
+      board={{ objectId: object.id, snapshotSeq: 1, from: pose, aim: () => ({ ...pose, x: 100 }),
+        accepts: () => true, stillThere: () => true, endFace: snapshot }} onComplete={vi.fn()} />
       : <MillRevealAnimation cards={[{ objectId: object.id, snapshot, colors: [] }]}
         timing={{ index: 0, size: 1, stepMs: 0 }}
         from={{ x: 10, y: 10 }} to={{ x: 100, y: 100 }} onComplete={vi.fn()} />);
-    await toggleCycle(env, surface.container);
+    // The travelling cast is portalled to the body.
+    await toggleCycle(env, kind === "cast" ? surface.baseElement : surface.container);
   });
 
   it("V13 uses only the authorized debug row, not a contradictory concealed object", async () => {
@@ -1020,7 +1025,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
         route: { from: "Hand", to: "Stack", ownerId: 0 },
         startFace: visibleAnimationImageSnapshot(object), endFace: visibleAnimationImageSnapshot(object),
         endColors: null, pace: 1, owningStepMs: 2000, snapshotSeq: env.store.getState().lastCommittedSeq + 1,
-        delayMs: 0, wash: null, sweep: null,
+        delayMs: 0, sweep: null,
       });
       const destroy = (object: GameObject) => {
         observation.snapshot.set(object.id, new DOMRect(20, 30, 80, 112));
@@ -1112,7 +1117,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/card/CardReportDialog.tsx": 1,
       "components/controls/CardCoverageDashboard.tsx": 1, "components/deck-builder/CardGrid.tsx": 1,
       "components/deck-builder/DeckStack.tsx": 1, "components/deck-builder/PrintingPickerModal.tsx": 1,
-      "components/draft/LimitedDeckBuilder.tsx": 1, "components/menu/MyDecks.tsx": 1,
+      "components/menu/MyDecks.tsx": 1,
       "components/menu/home/HomeDashboard.tsx": 1, "pages/GameSetupPage.tsx": 1,
       "hooks/usePlayerAvatarImage.ts": 1,
     };
@@ -1121,15 +1126,18 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/draft/PackDisplay.tsx": 1,
       "components/draft/SealedPackOpening.tsx": 1,
       "components/draft/WinstonPileTable.tsx": 1,
+      "components/draft/workspace/CardInspector.tsx": 1,
       "components/draft/workspace/WorkspaceCard.tsx": 1,
     };
     const expectedImages: Record<string, number> = {
       "components/board/PermanentCard.tsx": 2, "components/board/AttachmentFan.tsx": 1,
-      "components/board/ArchenemyPanel.tsx": 1, "components/board/PlanechasePanel.tsx": 1,
+      "components/board/ArchenemyPanel.tsx": 1, "components/board/SchemesDialog.tsx": 2,
+      "components/board/PlanechasePanel.tsx": 1,
       "components/hand/PlayerHand.tsx": 2, "components/hand/MobileHeldHandCard.tsx": 1,
       "components/hud/BattlefieldPeekPopover.tsx": 1, "components/hud/IncomingAttackersPopover.tsx": 1,
       "components/hud/DialogAttachmentCard.tsx": 1, "components/zone/ZoneViewer.tsx": 1,
       "components/modal/CardChoiceModal.tsx": 22, "components/modal/cardChoice/libraryModals.tsx": 7,
+      "components/modal/reorder/PlacementOrderStrip.tsx": 1,
       "components/modal/cardChoice/SelectableCardGrid.tsx": 1, "components/modal/RetargetChoiceModal.tsx": 1,
       "components/modal/SeparatePilesModal.tsx": 2, "components/chrome/DebugLibraryViewer.tsx": 1,
       "components/modal/ReplacementDecisionOrderModal.tsx": 1, "pages/GamePage.tsx": 2,
@@ -1140,6 +1148,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/zone/GraveyardPile.tsx": 1, "components/zone/LibraryPile.tsx": 1,
       "components/zone/ZoneViewer.tsx": 1, "components/modal/CardChoiceModal.tsx": 20,
       "components/modal/cardChoice/libraryModals.tsx": 7,
+      "components/modal/reorder/PlacementOrderStrip.tsx": 1,
       "components/modal/cardChoice/SelectableCardGrid.tsx": 1, "components/modal/RetargetChoiceModal.tsx": 1,
       "components/modal/ReplacementDecisionOrderModal.tsx": 1,
     };
@@ -1235,7 +1244,9 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
               failures.push(`missing ability subject at ${location}`);
             if (matches(node.tagName, "CardImage")) {
               const excluded = file === "components/modal/BoosterPackModal.tsx"
-                || file === "pages/GamePage.tsx" && enclosing(node) === "CompanionRevealPrompt";
+                || file === "pages/GamePage.tsx" && enclosing(node) === "CompanionRevealPrompt"
+                // The pile publication contains only a card name, without an object or printing.
+                || file === "components/modal/SeparatePilesModal.tsx" && enclosing(node) === "renderPublicCard";
               if (excluded) exclusions[file] = (exclusions[file] ?? 0) + 1;
               else {
                 images[file] = (images[file] ?? 0) + 1;
@@ -1264,15 +1275,19 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     scan(src);
     expect(failures, failures.join("\n")).toEqual([]);
     expect(hooks).toEqual({ ...objectHooks, ...excludedHooks, ...draftHooks });
-    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(29);
+    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(28);
     expect(draftCarriers).toEqual(expectedDraftCarriers);
     expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(18);
     expect(images).toEqual(expectedImages);
-    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(49);
+    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(52);
     expect(helpers).toEqual(expectedHelpers);
-    expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(39);
-    expect(Object.keys(helpers)).toHaveLength(12);
-    expect(exclusions).toEqual({ "components/modal/BoosterPackModal.tsx": 1, "pages/GamePage.tsx": 1 });
+    expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(40);
+    expect(Object.keys(helpers)).toHaveLength(13);
+    expect(exclusions).toEqual({
+      "components/modal/BoosterPackModal.tsx": 1,
+      "components/modal/SeparatePilesModal.tsx": 1,
+      "pages/GamePage.tsx": 1,
+    });
     expect(intermediates).toEqual({ HandCard: 1, ZoneFanCard: 2, DrawerCard: 1, CardTextboxPreview: 4 });
   }, V15_CENSUS_TIMEOUT_MS);
 });

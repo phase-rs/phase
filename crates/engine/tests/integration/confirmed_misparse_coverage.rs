@@ -17,6 +17,7 @@ use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::format::{GameFormat, SelectedFormat};
+use engine::types::triggers::TriggerMode;
 use serde_json::{Map, Value};
 use strum::IntoEnumIterator;
 
@@ -588,6 +589,254 @@ fn confirmed_misparse_removal_restores_only_marker_induced_support() {
                 .all(|gap| handlers(&marked[key]).contains(gap)));
         }
     }
+}
+
+#[test]
+fn nowhere_to_run_stale_census_row_is_retired() {
+    const KEY: &str = "nowhere to run";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Nowhere to Run fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::ExtraEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:extra_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Metalworker's "Reveal any number of artifact cards in your hand" keeps its
+/// artifact qualifier: the parser types the reveal as an any-number artifact
+/// `RevealHand`, and `metalworker_reveal_mana.rs` covers the runtime (only
+/// artifact cards are eligible, each revealed card adds {C}{C}). The historical
+/// `dropped_qualifier` census row no longer describes the card, so it is retired.
+#[test]
+fn metalworker_stale_census_row_is_retired() {
+    const KEY: &str = "metalworker";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Metalworker fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::DroppedQualifier);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:dropped_qualifier"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Thieving Skydiver's census row ("X can't be 0." and "If that artifact is an
+/// Equipment, attach it to this creature.") is retired: both clauses now parse
+/// and behave per Oracle (`thieving_skydiver_kicked_steal`).
+#[test]
+fn thieving_skydiver_census_row_is_retired() {
+    const KEY: &str = "thieving skydiver";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the census row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Thieving Skydiver fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::WrongObject);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:wrong_object"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Shoreline Looter: "draw a card. Then discard a card unless there are seven
+/// or more cards in your graveyard." The parse already draws unconditionally
+/// and gates only the discard, read as the ability resolves (CR 603.5); the
+/// Threshold ability word adds no trigger condition (CR 207.2c). Runtime
+/// evidence (six cards, seven cards, and reaching seven in response) lives in
+/// `later_instruction_unless_bindings.rs`.
+#[test]
+fn shoreline_looter_stale_census_row_is_retired() {
+    const KEY: &str = "shoreline looter";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Shoreline Looter fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::ConditionWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:condition_wrong"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Benthic Biomancer: "Whenever one or more +1/+1 counters are put on this
+/// creature, draw a card, then discard a card." The parse is a `CounterAdded`
+/// trigger on itself, filtered to +1/+1 counters, that draws and then
+/// discards. Runtime evidence (Adapt, two counters in one event, separate
+/// placements, a -1/-1 counter, counters on another creature, entering with a
+/// counter per CR 122.6) lives in `benthic_biomancer_counter_loot.rs`.
+#[test]
+fn benthic_biomancer_stale_census_row_is_retired() {
+    const KEY: &str = "benthic biomancer";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Benthic Biomancer fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::TriggerWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:trigger_wrong"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Showdown of the Skalds: "II, III — Whenever you cast a spell this turn, put
+/// a +1/+1 counter on target creature you control." Each chapter creates a
+/// delayed spell-cast trigger that lasts until the end of that turn. Runtime
+/// evidence (every spell that turn, none on a later turn, the watcher outliving
+/// the sacrificed Saga, an opponent's spell, and chapter I's play window) lives
+/// in `showdown_of_the_skalds_chapter_spell_watch.rs`.
+#[test]
+fn showdown_of_the_skalds_stale_census_row_is_retired() {
+    const KEY: &str = "showdown of the skalds";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Showdown of the Skalds fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::WrongDuration);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:wrong_duration"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Jaws, Relentless Predator: "Whenever a noncreature artifact is sacrificed or
+/// destroyed, Jaws deals 1 damage to each opponent." The line now lowers to a
+/// `Sacrificed` and a `Destroyed` trigger (CR 603.2); the destroy leg used to be
+/// dropped. Runtime evidence (destroying and sacrificing Mind Stone, an
+/// opponent's Mind Stone, an artifact creature) lives in
+/// `jaws_sacrificed_or_destroyed_trigger.rs`.
+#[test]
+fn jaws_relentless_predator_census_row_is_retired() {
+    const KEY: &str = "jaws, relentless predator";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the fixed row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Jaws, Relentless Predator fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let modes: Vec<_> = face.triggers.iter().map(|t| t.mode.clone()).collect();
+    assert_eq!(
+        modes,
+        [
+            TriggerMode::DamageDone,
+            TriggerMode::Sacrificed,
+            TriggerMode::Destroyed
+        ]
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::TriggerWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:trigger_wrong"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
 }
 
 fn eligible_schemes(db: &CardDatabase) -> usize {

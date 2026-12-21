@@ -86,6 +86,7 @@ pub(super) fn control_identity(scheduled: ScheduledTurnControl) -> ActivePlayerC
 /// player-control effect. A combat-only effect may temporarily win by timestamp;
 /// when it ends, the still-applicable full-turn effect automatically resumes.
 pub(super) fn recompute_active_player_control(state: &mut GameState) {
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let active = [
         state.active_full_turn_control,
         state.active_combat_phase_control,
@@ -105,6 +106,7 @@ pub(super) fn activate_scheduled_control(
     target_player: PlayerId,
     window: ControlWindow,
 ) -> Option<ScheduledTurnControl> {
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let selected_idx = state
         .scheduled_turn_controls
         .iter()
@@ -280,6 +282,7 @@ fn active_turn_control_candidate(
 
 /// CR 723.1a + CR 723.5: Select the newest functioning static that controls
 /// `searcher` while that player searches their own library.
+#[expect(clippy::disallowed_methods, reason = "timestamp order")]
 fn own_library_search_control_candidate(
     state: &GameState,
     searcher: PlayerId,
@@ -318,6 +321,7 @@ fn own_library_search_control_candidate(
 /// snapshotted for one prepared search. Search-scoped statics participate only
 /// for an actual own-library search; ordinary turn control still governs every
 /// decision the controlled player makes, including cross-library searches.
+#[expect(clippy::disallowed_methods, reason = "timestamp order")]
 pub(crate) fn library_search_decision_controller(
     state: &GameState,
     searcher: PlayerId,
@@ -541,9 +545,9 @@ fn invalidate_resolve_all_consent_inner(state: &mut GameState, force_projected_r
             .as_ref()
             .expect("exact Resolve All recovery retains its run")
             .priority_snapshot;
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: snapshot.waiting_player,
-        };
+        });
         state.priority_player = snapshot.priority_player;
         state.priority_pass_count = snapshot.priority_pass_count;
         state.priority_passes = snapshot.priority_passes.clone();
@@ -558,7 +562,7 @@ fn invalidate_resolve_all_consent_inner(state: &mut GameState, force_projected_r
                 .copied()
         })
         .unwrap_or(preferred);
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = authorized_submitter_for_player(state, player);
     state.priority_pass_count = 0;
     state.priority_passes.clear();
@@ -590,8 +594,16 @@ pub fn authorized_submitter(state: &GameState) -> Option<PlayerId> {
 /// action when their team has priority. Under the shared team turns option the
 /// priority window is parked on the team's representative, but every living
 /// member of that team is an authorized submitter — not just the holder.
+///
+/// CR 805.10b: the same holds for the combined attack declaration — the active
+/// team declares attackers as one combined attack, so any living member of the
+/// attacking team may submit the `DeclareAttackers` decision parked on the
+/// representative. Every other combat prompt stays single-seat: the attack tax
+/// names its payer, and each exert/enlist/damage prompt names its decider.
 pub fn authorized_submitters(state: &GameState) -> Vec<PlayerId> {
-    if let WaitingFor::Priority { player } = &state.waiting_for {
+    if let WaitingFor::Priority { player } | WaitingFor::DeclareAttackers { player, .. } =
+        &state.waiting_for
+    {
         if super::topology::side_takes_shared_turn(state, *player) {
             let mut submitters: Vec<PlayerId> = super::topology::team_members(state, *player)
                 .into_iter()
@@ -623,8 +635,15 @@ pub fn is_authorized_submitter(state: &GameState, actor: PlayerId) -> bool {
 /// every living teammate under a shared-turn Priority window, otherwise the
 /// engine's acting players. AI drivers iterate this (not `acting_players`)
 /// so an AI teammate is eligible while the window sits on its representative.
+///
+/// CR 805.10b: the combined attack declaration is likewise team-owned — every
+/// living member of the attacking team owns the `DeclareAttackers` decision
+/// parked on the representative. The follow-up prompts (tax, exert, enlist)
+/// each name their own single decider and are not expanded here.
 pub fn decision_owners(state: &GameState) -> Vec<PlayerId> {
-    if let WaitingFor::Priority { player } = &state.waiting_for {
+    if let WaitingFor::Priority { player } | WaitingFor::DeclareAttackers { player, .. } =
+        &state.waiting_for
+    {
         if super::topology::side_takes_shared_turn(state, *player) {
             return super::topology::team_members(state, *player);
         }
@@ -688,10 +707,11 @@ fn resolve_all_frozen_actor(state: &GameState, semantic_owner: PlayerId) -> Opti
 /// CR 805.5a + CR 805.5b + CR 723.5: the strict pending bindings — every
 /// decision owner that still owes a decision, each paired with its authorized
 /// actor. On a Priority window a member who already passed owes nothing until
-/// someone acts (which clears passes); every other window maps the engine's
-/// acting players unchanged. Strict pending only: no all-owners fallback here
-/// (that stays the headless driver's documented policy) and no
-/// holder-collapse (that stays the derived view's).
+/// someone acts (which clears passes); the team-owned attack declaration
+/// (CR 805.10b) maps its owners unchanged with no pass filter, as does every
+/// remaining window with the engine's acting players. Strict pending only: no
+/// all-owners fallback here (that stays the headless driver's documented
+/// policy) and no holder-collapse (that stays the derived view's).
 pub fn pending_decision_bindings(state: &GameState) -> Vec<DecisionBinding> {
     let owners = decision_owners(state);
     // Only a Priority window records passes; every other window resolves to
@@ -773,6 +793,58 @@ mod tests {
         state.priority_player = P0;
         state.waiting_for = WaitingFor::Priority { player: P0 };
         state
+    }
+
+    /// CR 805.10b: the combined attack declaration parked on the attacking
+    /// team's representative is owned and submittable by every living member
+    /// of that team — the ally may drive the declaration, not just the host.
+    #[test]
+    fn declare_attackers_window_is_team_owned_on_shared_turns() {
+        let mut state = two_hg_priority_state();
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: P0,
+            valid_attacker_ids: Vec::new(),
+            valid_attack_targets: Vec::new(),
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+        assert_eq!(decision_owners(&state), vec![P0, P1]);
+        assert_eq!(authorized_submitters(&state), vec![P0, P1]);
+        assert!(is_authorized_submitter(&state, P0));
+        assert!(is_authorized_submitter(&state, P1));
+        assert!(!is_authorized_submitter(&state, P2));
+        assert_eq!(
+            pending_decision_bindings(&state),
+            vec![
+                DecisionBinding {
+                    semantic_owner: P0,
+                    authorized_actor: P0,
+                },
+                DecisionBinding {
+                    semantic_owner: P1,
+                    authorized_actor: P1,
+                },
+            ]
+        );
+    }
+
+    /// The team expansion is shared-turns-only: an individual-turn
+    /// `DeclareAttackers` window keeps its single acting player.
+    #[test]
+    fn declare_attackers_window_stays_single_seat_without_shared_turns() {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 7);
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: P0,
+            valid_attacker_ids: Vec::new(),
+            valid_attack_targets: Vec::new(),
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+        assert_eq!(decision_owners(&state), vec![P0]);
+        assert_eq!(authorized_submitters(&state), vec![P0]);
+        assert!(!is_authorized_submitter(&state, P1));
     }
 
     fn consent_run(
@@ -868,8 +940,9 @@ mod tests {
             "every member passed, so no binding is pending"
         );
 
-        // Non-Priority windows map the acting players unchanged (no pass
-        // filter); the controlled actor still applies.
+        // CR 805.10b: the combined attack declaration is team-owned like a
+        // Priority window (no pass filter — P1's recorded pass is irrelevant
+        // here); the controlled actor still applies to both owners.
         state.priority_passes.clear();
         state.priority_passes.insert(P1);
         state.waiting_for = WaitingFor::DeclareAttackers {
@@ -881,10 +954,16 @@ mod tests {
         };
         assert_eq!(
             pending_decision_bindings(&state),
-            vec![DecisionBinding {
-                semantic_owner: P0,
-                authorized_actor: P2,
-            }]
+            vec![
+                DecisionBinding {
+                    semantic_owner: P0,
+                    authorized_actor: P2,
+                },
+                DecisionBinding {
+                    semantic_owner: P1,
+                    authorized_actor: P2,
+                },
+            ]
         );
     }
 

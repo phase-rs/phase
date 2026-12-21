@@ -2087,8 +2087,8 @@ describe("VisualPackManager initialization", () => {
     await waitFor(() => expect(i18n.resolvedLanguage).toBe("es"));
     platform.load.mockResolvedValue(null);
     render(<VisualPackManager />);
-    expect(await screen.findByText("Catálogo visual sin conexión")).toBeInTheDocument();
-    expect(screen.getByText(/no ofrece las funciones de almacenamiento local/i)).toBeInTheDocument();
+    expect(await screen.findByText(/no ofrece las funciones de almacenamiento local/i)).toBeInTheDocument();
+    expect(screen.getByText("Catálogo visual sin conexión")).toBeInTheDocument();
   });
 });
 

@@ -1077,6 +1077,11 @@ impl ProtectionSourceRef<'_> {
 
     pub(crate) fn with_colors<T>(&self, read: impl FnOnce(&[ManaColor]) -> T) -> T {
         match self {
+            // CR 601.2a + CR 709.3a: An announced spell presents its stack
+            // characteristics while the engine retains the stored zone for payment.
+            Self::Live(object) if object.spell_announcement.is_some() => {
+                object.with_effective_colors_in_zone(Zone::Stack, read)
+            }
             // CR 709.4b: split-aware combined colors for a live source.
             Self::Live(object) => object.with_effective_colors(read),
             Self::Lki(lki) => read(&lki.colors),
@@ -1107,6 +1112,11 @@ impl ProtectionSourceRef<'_> {
     /// captured value of a departed one. `None` when neither is known.
     pub(crate) fn mana_value(&self) -> Option<u32> {
         match self {
+            // CR 601.2a + CR 709.3a: Match the spell before and after payment
+            // using the same characteristic rules.
+            Self::Live(object) if object.spell_announcement.is_some() => {
+                Some(object.spell_mana_value())
+            }
             Self::Live(object) => Some(object.effective_mana_value()),
             Self::Lki(lki) => Some(lki.mana_value),
             Self::NameOnly => None,
@@ -1941,9 +1951,9 @@ fn protection_prop_matches(
         | FilterProp::PtComparison { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ManaSymbolCount { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -2345,9 +2355,11 @@ pub(crate) fn finish_ninjutsu_entry(
         // CR 702.49: Track which alt-cost variant was paid this turn on the
         // cast-variant-paid tag (placement + tapped + summoning sickness is
         // delegated to the shared helper).
-        if let Some(obj) = state.objects.get_mut(&ninjutsu_obj_id) {
-            obj.cast_variant_paid = Some((cast_variant, state.turn_number));
-        }
+        crate::game::engine_replacement::stamp_cast_variant_paid(
+            state,
+            ninjutsu_obj_id,
+            cast_variant,
+        );
 
         // CR 702.49c: Place onto combat.attackers alongside the returned creature's
         // defender WITHOUT firing AttackersDeclared (no "whenever ~ attacks" triggers).
@@ -2533,6 +2545,7 @@ pub(in crate::game) fn priority_ninjutsu_announcements(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use crate::ai_support::legal_actions;
@@ -3917,8 +3930,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.tapped = true;
             obj.entered_battlefield_turn = Some(1); // no summoning sickness
         }
@@ -3942,8 +3955,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.keywords.push(Keyword::Ninjutsu(ManaCost::Cost {
                 generic: 1,
                 shards: vec![ManaCostShard::Blue],
@@ -4115,8 +4128,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&bear_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
         }
 
         {
@@ -4195,8 +4208,16 @@ mod tests {
             "ninja must be placed attacking after copy + ninjutsu placement complete"
         );
         let ninja = &state.objects[&ninja_id];
-        assert_eq!(ninja.power, Some(4), "ninja must copy Bear's power");
-        assert_eq!(ninja.toughness, Some(4), "ninja must copy Bear's toughness");
+        assert_eq!(
+            ninja.power(Reader::Outside),
+            Some(4),
+            "ninja must copy Bear's power"
+        );
+        assert_eq!(
+            ninja.toughness(Reader::Outside),
+            Some(4),
+            "ninja must copy Bear's toughness"
+        );
         assert!(
             ninja.card_types.subtypes.iter().any(|s| s == "Ninja"),
             "copy exception must retain Ninja subtype"
@@ -4743,10 +4764,10 @@ mod typed_protection_quality_tests {
         LKISnapshot {
             name: "Departed".to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller,
             owner: controller,
@@ -4757,7 +4778,7 @@ mod typed_protection_quality_tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,

@@ -7,6 +7,7 @@ use crate::game::layers::{
     compute_current_copiable_values, remove_core_type, remove_subtype_set,
     subtype_matches_core_types,
 };
+use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity;
 use crate::game::targeting::HostProvenance;
 use crate::game::{targeting, zones};
@@ -536,7 +537,7 @@ fn immediate_printed_arrival<'a>(
     })
 }
 
-fn last_known_copiable_values(
+pub(crate) fn last_known_copiable_values(
     state: &GameState,
     incarnation: ObjectIncarnationRef,
 ) -> Option<&CopiableValues> {
@@ -1185,8 +1186,9 @@ fn drain_copy_token_resolution(
                 // creation, adopted from that creation when this owner resumes.
                 pending.offered_batch = OfferedBatchCustody::AtReplacementPrompt;
                 park_copy_token_after_current_batch(state, pending, stack_depth_before_batch);
-                state.waiting_for =
-                    crate::game::replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                    player, state,
+                ));
                 // CR 603.6a + CR 603.3b: the new batch has no entries yet;
                 // collect the completed batches held by the re-parked owner.
                 let copy_owner = state.active_copy_token().cloned();
@@ -1461,8 +1463,8 @@ fn resolve_predefined_token_display(
         };
         TokenCharacteristics {
             display_name: token.name.clone(),
-            power: token.power,
-            toughness: token.toughness,
+            power: token.power(Reader::Outside),
+            toughness: token.toughness(Reader::Outside),
             loyalty: None,
             core_types: token.card_types.core_types.clone(),
             subtypes: token.card_types.subtypes.clone(),
@@ -1918,8 +1920,9 @@ fn apply_copy_token_batch_on_board(
                     state.liminal_entries.remove(&token_id);
                 }
                 crate::game::replacement::ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                     state.last_created_token_ids = created_ids.clone();
                     return CopyTokenApplyStatus {
                         created_ids,
@@ -2262,7 +2265,7 @@ fn apply_copy_token_batch_on_board(
                         }],
                     ),
                 );
-                state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+                state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
                     player: chooser,
                     source_id,
                     returned_id: token_id,
@@ -2281,7 +2284,7 @@ fn apply_copy_token_batch_on_board(
                         source_id,
                         chooser,
                     )),
-                };
+                });
                 return CopyTokenApplyStatus {
                     created_ids,
                     completion: CopyTokenApplyCompletion::Paused,
@@ -2310,9 +2313,9 @@ fn apply_copy_token_batch_on_board(
         // set the created-token id ledger and emit the batch's final
         // EffectResolved through the pending drain, exactly as the former
         // continue_liminal_copy_token_batch None / remaining==0 arm did.
-        state.waiting_for = crate::types::game_state::WaitingFor::Priority {
+        state.set_waiting_for(crate::types::game_state::WaitingFor::Priority {
             player: state.active_player,
-        };
+        });
         super::token::record_copy_batch_ledger_on_active_copy_token(state);
         if state.active_copy_token().is_some() {
             drain_pending_copy_token_resolution(state, events);
@@ -2508,6 +2511,7 @@ fn finish_non_liminal_copy_token_entry(
                     // CR 614.16: entering-with-counters placements are
                     // replacement-driven entry modifications.
                     cause: CounterCause::ReplacementOrPrevention,
+                    ability_tag: None,
                 }
             })
             .collect();
@@ -2749,7 +2753,7 @@ pub(crate) fn continue_copy_token_after_entry_payment(
                             }],
                         ),
                     );
-                    state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+                    state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
                         player: chooser,
                         source_id: tail_source_id,
                         returned_id: token_id,
@@ -2766,7 +2770,7 @@ pub(crate) fn continue_copy_token_after_entry_payment(
                             tail_source_id,
                             chooser,
                         )),
-                    };
+                    });
                     return false;
                 }
             }
@@ -3187,32 +3191,48 @@ fn apply_token_modifications(
             // (CR 702.175a) and Saw in Half.
             ContinuousModification::SetPower { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_power = Some(*value);
-                    token.power = Some(*value);
-                    token.layer_base_power = Some(*value);
+                    token.set_copiable_base_power(Some(*value));
+                    token.set_power(Some(*value));
+                    token.set_layer_base_power(Some(*value));
                 }
             }
             ContinuousModification::SetToughness { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_toughness = Some(*value);
-                    token.toughness = Some(*value);
-                    token.layer_base_toughness = Some(*value);
+                    token.set_copiable_base_toughness(Some(*value));
+                    token.set_toughness(Some(*value));
+                    token.set_layer_base_toughness(Some(*value));
                 }
             }
             // CR 707.9b: fixed additive P/T exceptions are baked into the
             // token's copiable values by updating both base and live P/T.
             ContinuousModification::AddPower { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_power = token.base_power.map(|p| p + *value);
-                    token.power = token.power.map(|p| p + *value);
-                    token.layer_base_power = token.layer_base_power.map(|p| p + *value);
+                    token.set_copiable_base_power(
+                        token
+                            .copiable_base_power(Reader::Bookkeeping)
+                            .map(|p| p + *value),
+                    );
+                    token.set_power(token.power(Reader::Bookkeeping).map(|p| p + *value));
+                    token.set_layer_base_power(
+                        token
+                            .layer_base_power(Reader::Bookkeeping)
+                            .map(|p| p + *value),
+                    );
                 }
             }
             ContinuousModification::AddToughness { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_toughness = token.base_toughness.map(|t| t + *value);
-                    token.toughness = token.toughness.map(|t| t + *value);
-                    token.layer_base_toughness = token.layer_base_toughness.map(|t| t + *value);
+                    token.set_copiable_base_toughness(
+                        token
+                            .copiable_base_toughness(Reader::Bookkeeping)
+                            .map(|t| t + *value),
+                    );
+                    token.set_toughness(token.toughness(Reader::Bookkeeping).map(|t| t + *value));
+                    token.set_layer_base_toughness(
+                        token
+                            .layer_base_toughness(Reader::Bookkeeping)
+                            .map(|t| t + *value),
+                    );
                 }
             }
             // CR 707.9b: "except its base power and toughness are each equal
@@ -3246,7 +3266,7 @@ fn apply_token_modifications(
             ContinuousModification::SetStartingLoyalty { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
                     token.base_loyalty = Some(*value);
-                    token.loyalty = Some(*value);
+                    token.set_loyalty(Some(*value));
                     token.base_printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
                     token.printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
                 }
@@ -3408,9 +3428,9 @@ fn copy_entry_probe_spec(copy: &CopyTokenSpec, all_creature_types: &[String]) ->
         copy.tapped,
     );
     let characteristics = &mut spec.characteristics;
+    characteristics.power = probe.power(Reader::Bookkeeping);
+    characteristics.toughness = probe.toughness(Reader::Bookkeeping);
     characteristics.display_name = probe.name;
-    characteristics.power = probe.power;
-    characteristics.toughness = probe.toughness;
     characteristics.core_types = probe.card_types.core_types;
     characteristics.subtypes = probe.card_types.subtypes;
     characteristics.supertypes = probe.card_types.supertypes;
@@ -3478,7 +3498,7 @@ fn add_copy_subtype(
                 | AddStaticMode { .. }
                 | GrantStaticAbility { .. }
                 | SwitchPowerToughness
-                | AssignDamageFromToughness
+                | AssignDamageFrom { .. }
                 | AssignDamageAsThoughUnblocked
                 | AssignNoCombatDamage
                 | ChangeController
@@ -3589,28 +3609,44 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 }
             }
             ContinuousModification::SetPower { value } => {
-                token.base_power = Some(*value);
-                token.power = Some(*value);
-                token.layer_base_power = Some(*value);
+                token.set_copiable_base_power(Some(*value));
+                token.set_power(Some(*value));
+                token.set_layer_base_power(Some(*value));
             }
             ContinuousModification::SetToughness { value } => {
-                token.base_toughness = Some(*value);
-                token.toughness = Some(*value);
-                token.layer_base_toughness = Some(*value);
+                token.set_copiable_base_toughness(Some(*value));
+                token.set_toughness(Some(*value));
+                token.set_layer_base_toughness(Some(*value));
             }
             ContinuousModification::AddPower { value } => {
-                token.base_power = token.base_power.map(|p| p + *value);
-                token.power = token.power.map(|p| p + *value);
-                token.layer_base_power = token.layer_base_power.map(|p| p + *value);
+                token.set_copiable_base_power(
+                    token
+                        .copiable_base_power(Reader::Bookkeeping)
+                        .map(|p| p + *value),
+                );
+                token.set_power(token.power(Reader::Bookkeeping).map(|p| p + *value));
+                token.set_layer_base_power(
+                    token
+                        .layer_base_power(Reader::Bookkeeping)
+                        .map(|p| p + *value),
+                );
             }
             ContinuousModification::AddToughness { value } => {
-                token.base_toughness = token.base_toughness.map(|t| t + *value);
-                token.toughness = token.toughness.map(|t| t + *value);
-                token.layer_base_toughness = token.layer_base_toughness.map(|t| t + *value);
+                token.set_copiable_base_toughness(
+                    token
+                        .copiable_base_toughness(Reader::Bookkeeping)
+                        .map(|t| t + *value),
+                );
+                token.set_toughness(token.toughness(Reader::Bookkeeping).map(|t| t + *value));
+                token.set_layer_base_toughness(
+                    token
+                        .layer_base_toughness(Reader::Bookkeeping)
+                        .map(|t| t + *value),
+                );
             }
             ContinuousModification::SetStartingLoyalty { value } => {
                 token.base_loyalty = Some(*value);
-                token.loyalty = Some(*value);
+                token.set_loyalty(Some(*value));
                 token.base_printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
                 token.printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
             }
@@ -3636,6 +3672,9 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 if !token.base_keywords.contains(keyword) {
                     token.base_keywords.push(keyword.clone());
                 }
+                // CR 702.73a + CR 604.3a: Changeling acquired through a copy
+                // effect is the characteristic-defining ability.
+                super::token::ensure_changeling_cda(token);
             }
             _ => {}
         }
@@ -3697,10 +3736,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(2);
-            source.base_toughness = Some(2);
-            source.power = Some(2);
-            source.toughness = Some(2);
+            source.set_copiable_base_power(Some(2));
+            source.set_copiable_base_toughness(Some(2));
+            source.set_power(Some(2));
+            source.set_toughness(Some(2));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -3806,10 +3845,10 @@ mod tests {
             Zone::Battlefield,
         );
         let source = state.objects.get_mut(&source_id).unwrap();
-        source.base_power = Some(2);
-        source.base_toughness = Some(2);
-        source.power = Some(2);
-        source.toughness = Some(2);
+        source.set_copiable_base_power(Some(2));
+        source.set_copiable_base_toughness(Some(2));
+        source.set_power(Some(2));
+        source.set_toughness(Some(2));
         source.base_card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -4156,10 +4195,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(2);
-            source.base_toughness = Some(1);
-            source.power = Some(2);
-            source.toughness = Some(1);
+            source.set_copiable_base_power(Some(2));
+            source.set_copiable_base_toughness(Some(1));
+            source.set_power(Some(2));
+            source.set_toughness(Some(1));
             source.base_color = vec![ManaColor::White];
             source.color = vec![ManaColor::White];
             source.base_card_types = CardType {
@@ -4208,14 +4247,14 @@ mod tests {
 
         let token_id = ObjectId(state.next_object_id - 1);
         let token = state.objects.get(&token_id).unwrap();
-        assert_eq!(token.power, Some(4));
-        assert_eq!(token.toughness, Some(4));
+        assert_eq!(token.power(Reader::Outside), Some(4));
+        assert_eq!(token.toughness(Reader::Outside), Some(4));
         assert_eq!(token.color, vec![ManaColor::Black]);
         assert!(token.card_types.subtypes.iter().any(|i| i == "Zombie"));
         assert!(!token.card_types.subtypes.iter().any(|i| i == "Human"));
         assert!(!token.card_types.subtypes.iter().any(|i| i == "Soldier"));
-        assert_eq!(token.base_power, Some(4));
-        assert_eq!(token.base_toughness, Some(4));
+        assert_eq!(token.copiable_base_power(Reader::Outside), Some(4));
+        assert_eq!(token.copiable_base_toughness(Reader::Outside), Some(4));
         assert_eq!(token.base_color, vec![ManaColor::Black]);
         assert!(token.base_card_types.subtypes.iter().any(|i| i == "Zombie"));
         assert!(!token.base_card_types.subtypes.iter().any(|i| i == "Human"));
@@ -4247,10 +4286,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(7);
-            source.base_toughness = Some(5);
-            source.power = Some(7);
-            source.toughness = Some(5);
+            source.set_copiable_base_power(Some(7));
+            source.set_copiable_base_toughness(Some(5));
+            source.set_power(Some(7));
+            source.set_toughness(Some(5));
             source.base_card_types = CardType {
                 supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Artifact, CoreType::Creature],
@@ -4573,10 +4612,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(3);
-            source.base_toughness = Some(1);
-            source.power = Some(3);
-            source.toughness = Some(1);
+            source.set_copiable_base_power(Some(3));
+            source.set_copiable_base_toughness(Some(1));
+            source.set_power(Some(3));
+            source.set_toughness(Some(1));
             source.base_color = vec![ManaColor::Blue];
             source.color = vec![ManaColor::Blue];
             source.base_card_types = CardType {
@@ -4615,8 +4654,8 @@ mod tests {
         let token = state.objects.get(&token_id).unwrap();
 
         assert_eq!(token.name, "Mist-Syndicate Naga");
-        assert_eq!(token.power, Some(3));
-        assert_eq!(token.toughness, Some(1));
+        assert_eq!(token.power(Reader::Outside), Some(3));
+        assert_eq!(token.toughness(Reader::Outside), Some(1));
         assert_eq!(token.color, vec![ManaColor::Blue]);
         assert!(token.card_types.core_types.contains(&CoreType::Creature));
         assert!(token.card_types.subtypes.iter().any(|i| i == "Snake"));
@@ -4652,10 +4691,10 @@ mod tests {
         {
             let source = state.objects.get_mut(&source_id).unwrap();
             source.display_source = DisplaySource::Card;
-            source.base_power = Some(4);
-            source.base_toughness = Some(4);
-            source.power = Some(4);
-            source.toughness = Some(4);
+            source.set_copiable_base_power(Some(4));
+            source.set_copiable_base_toughness(Some(4));
+            source.set_power(Some(4));
+            source.set_toughness(Some(4));
             source.base_color = vec![ManaColor::Black];
             source.color = vec![ManaColor::Black];
             source.base_card_types = CardType {
@@ -4695,8 +4734,8 @@ mod tests {
         let token = state.objects.get(&token_id).unwrap();
         assert!(token.is_token);
         assert_eq!(token.name, "Fanatic of Rhonas");
-        assert_eq!(token.power, Some(4));
-        assert_eq!(token.toughness, Some(4));
+        assert_eq!(token.power(Reader::Outside), Some(4));
+        assert_eq!(token.toughness(Reader::Outside), Some(4));
         assert_eq!(token.color, vec![ManaColor::Black]);
         assert_eq!(token.card_types.core_types, vec![CoreType::Creature]);
         assert_eq!(
@@ -4752,10 +4791,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(3);
-            source.base_toughness = Some(1);
-            source.power = Some(3);
-            source.toughness = Some(1);
+            source.set_copiable_base_power(Some(3));
+            source.set_copiable_base_toughness(Some(1));
+            source.set_power(Some(3));
+            source.set_toughness(Some(1));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -4797,9 +4836,9 @@ mod tests {
             "token-count doubler must double a copy-token's count (issue #1511)"
         );
         // Each doubled copy enters with its own faithful characteristics + ETB.
-        assert!(copies
-            .iter()
-            .all(|t| t.power == Some(3) && t.toughness == Some(1)));
+        assert!(copies.iter().all(
+            |t| t.power(Reader::Outside) == Some(3) && t.toughness(Reader::Outside) == Some(1)
+        ));
         assert!(copies.iter().all(|t| t.zone == Zone::Battlefield));
         assert_eq!(
             state.last_created_token_ids.len(),
@@ -4875,10 +4914,10 @@ mod tests {
             });
             source.base_printed_ref = source.printed_ref.clone();
             source.display_source = DisplaySource::Card;
-            source.base_power = Some(3);
-            source.base_toughness = Some(3);
-            source.power = Some(3);
-            source.toughness = Some(3);
+            source.set_copiable_base_power(Some(3));
+            source.set_copiable_base_toughness(Some(3));
+            source.set_power(Some(3));
+            source.set_toughness(Some(3));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -4955,8 +4994,8 @@ mod tests {
             let token = state.objects.get(token_id).unwrap();
             assert!(token.is_token);
             assert_eq!(token.name, "Glasspool Mimic");
-            assert_eq!(token.power, Some(3));
-            assert_eq!(token.toughness, Some(3));
+            assert_eq!(token.power(Reader::Outside), Some(3));
+            assert_eq!(token.toughness(Reader::Outside), Some(3));
             assert_eq!(token.display_source, DisplaySource::Card);
             assert_eq!(
                 token
@@ -5010,10 +5049,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(2);
-            source.base_toughness = Some(2);
-            source.power = Some(2);
-            source.toughness = Some(2);
+            source.set_copiable_base_power(Some(2));
+            source.set_copiable_base_toughness(Some(2));
+            source.set_power(Some(2));
+            source.set_toughness(Some(2));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5047,7 +5086,10 @@ mod tests {
         let token = state.objects.get(&token_id).unwrap();
         assert_eq!(token.name, "Runeclaw Bear");
         assert_eq!(
-            token.counters.get(&CounterType::Plus1Plus1).copied(),
+            token
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             Some(1),
             "copy-token apply must consume accepted TokenSpec enter_with_counters"
         );
@@ -5067,10 +5109,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(2);
-            source.base_toughness = Some(2);
-            source.power = Some(2);
-            source.toughness = Some(2);
+            source.set_copiable_base_power(Some(2));
+            source.set_copiable_base_toughness(Some(2));
+            source.set_power(Some(2));
+            source.set_toughness(Some(2));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5184,10 +5226,10 @@ mod tests {
         );
         {
             let target = state.objects.get_mut(&target_id).unwrap();
-            target.base_power = Some(2);
-            target.base_toughness = Some(2);
-            target.power = Some(2);
-            target.toughness = Some(2);
+            target.set_copiable_base_power(Some(2));
+            target.set_copiable_base_toughness(Some(2));
+            target.set_power(Some(2));
+            target.set_toughness(Some(2));
         }
 
         let source_id = create_object(
@@ -5222,8 +5264,8 @@ mod tests {
         let token_id = ObjectId(state.next_object_id - 1);
         let token = state.objects.get(&token_id).unwrap();
         assert_eq!(token.name, "Grizzly Bears");
-        assert_eq!(token.power, Some(2));
-        assert_eq!(token.toughness, Some(2));
+        assert_eq!(token.power(Reader::Outside), Some(2));
+        assert_eq!(token.toughness(Reader::Outside), Some(2));
         assert!(token.is_token);
     }
 
@@ -5550,10 +5592,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(6);
-            source.base_toughness = Some(6);
-            source.power = Some(6);
-            source.toughness = Some(6);
+            source.set_copiable_base_power(Some(6));
+            source.set_copiable_base_toughness(Some(6));
+            source.set_power(Some(6));
+            source.set_toughness(Some(6));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5586,8 +5628,8 @@ mod tests {
         let token = state.objects.get(&token_id).unwrap();
         assert!(token.is_token);
         assert_eq!(token.name, "Vaultborn Tyrant");
-        assert_eq!(token.power, Some(6));
-        assert_eq!(token.toughness, Some(6));
+        assert_eq!(token.power(Reader::Outside), Some(6));
+        assert_eq!(token.toughness(Reader::Outside), Some(6));
         // Source remains in graveyard (we only copy it, we don't move it).
         assert_eq!(state.objects[&source_id].zone, Zone::Graveyard);
     }
@@ -5607,10 +5649,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(3);
-            source.base_toughness = Some(3);
-            source.power = Some(3);
-            source.toughness = Some(3);
+            source.set_copiable_base_power(Some(3));
+            source.set_copiable_base_toughness(Some(3));
+            source.set_power(Some(3));
+            source.set_toughness(Some(3));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5649,8 +5691,8 @@ mod tests {
         assert!(token.is_token);
         assert!(token.tapped);
         assert_eq!(token.name, "Kheru Goldkeeper");
-        assert_eq!(token.power, Some(3));
-        assert_eq!(token.toughness, Some(3));
+        assert_eq!(token.power(Reader::Outside), Some(3));
+        assert_eq!(token.toughness(Reader::Outside), Some(3));
     }
 
     #[test]
@@ -5706,10 +5748,10 @@ mod tests {
         );
         {
             let s = state.objects.get_mut(&source_id).unwrap();
-            s.base_power = Some(2);
-            s.base_toughness = Some(2);
-            s.power = Some(2);
-            s.toughness = Some(2);
+            s.set_copiable_base_power(Some(2));
+            s.set_copiable_base_toughness(Some(2));
+            s.set_power(Some(2));
+            s.set_toughness(Some(2));
             s.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5767,10 +5809,10 @@ mod tests {
         );
         for id in [bear_a, bear_b] {
             let s = state.objects.get_mut(&id).unwrap();
-            s.base_power = Some(2);
-            s.base_toughness = Some(2);
-            s.power = Some(2);
-            s.toughness = Some(2);
+            s.set_copiable_base_power(Some(2));
+            s.set_copiable_base_toughness(Some(2));
+            s.set_power(Some(2));
+            s.set_toughness(Some(2));
             s.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5908,10 +5950,10 @@ mod tests {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.is_token = true;
             obj.entered_battlefield_turn = turn;
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             obj.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5967,17 +6009,17 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&quest_creature).unwrap();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Assassin".to_string()],
             };
             obj.card_types = obj.base_card_types.clone();
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("quest".to_string()), 1);
         }
         let mut events = Vec::new();
@@ -6068,17 +6110,17 @@ mod tests {
             (wrong_counter, "lore"),
         ] {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
                 subtypes: vec![],
             };
             obj.card_types = obj.base_card_types.clone();
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic(counter.to_string()), 1);
         }
 
@@ -6155,17 +6197,17 @@ mod tests {
         );
         for (id, counter) in [(battlefield_quest, "quest"), (graveyard_lore, "lore")] {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
                 subtypes: vec![],
             };
             obj.card_types = obj.base_card_types.clone();
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic(counter.to_string()), 1);
         }
         let next_before = state.next_object_id;
@@ -6308,10 +6350,10 @@ mod tests {
         );
         {
             let s = state.objects.get_mut(&source_id).unwrap();
-            s.base_power = Some(7);
-            s.base_toughness = Some(7);
-            s.power = Some(7);
-            s.toughness = Some(7);
+            s.set_copiable_base_power(Some(7));
+            s.set_copiable_base_toughness(Some(7));
+            s.set_power(Some(7));
+            s.set_toughness(Some(7));
             s.base_card_types = CardType {
                 supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Creature],
@@ -6440,10 +6482,10 @@ mod tests {
         );
         {
             let s = state.objects.get_mut(&source_id).unwrap();
-            s.base_power = Some(7);
-            s.base_toughness = Some(7);
-            s.power = Some(7);
-            s.toughness = Some(7);
+            s.set_copiable_base_power(Some(7));
+            s.set_copiable_base_toughness(Some(7));
+            s.set_power(Some(7));
+            s.set_toughness(Some(7));
             s.base_card_types = CardType {
                 supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Creature],
@@ -6572,8 +6614,8 @@ mod tests {
         assert_eq!(token.zone, Zone::Battlefield);
         assert_eq!(token.name, "Mishra's Warform");
         assert_eq!(token.base_name, "Mishra's Warform");
-        assert_eq!(token.power, Some(4));
-        assert_eq!(token.toughness, Some(4));
+        assert_eq!(token.power(Reader::Outside), Some(4));
+        assert_eq!(token.toughness(Reader::Outside), Some(4));
         assert!(
             token.card_types.core_types.contains(&CoreType::Artifact),
             "renamed copy token must be an artifact; got {:?}",
@@ -6648,10 +6690,10 @@ mod tests {
                 subtypes: vec!["Myr".to_string()],
             };
             target.card_types = target.base_card_types.clone();
-            target.base_power = Some(1);
-            target.power = Some(1);
-            target.base_toughness = Some(1);
-            target.toughness = Some(1);
+            target.set_copiable_base_power(Some(1));
+            target.set_power(Some(1));
+            target.set_copiable_base_toughness(Some(1));
+            target.set_toughness(Some(1));
         }
 
         let oracle = "create a token that's a copy of target noncreature artifact you control, except its name is ~'s Warform and it's a 4/4 Construct artifact creature in addition to its other types";
@@ -6716,8 +6758,8 @@ mod tests {
             .expect("liminal token should commit after choice");
         assert_eq!(token.name, "Mishra's Warform");
         assert_eq!(token.base_name, "Mishra's Warform");
-        assert_eq!(token.power, Some(4));
-        assert_eq!(token.toughness, Some(4));
+        assert_eq!(token.power(Reader::Outside), Some(4));
+        assert_eq!(token.toughness(Reader::Outside), Some(4));
         assert!(token.card_types.core_types.contains(&CoreType::Artifact));
         assert!(token.card_types.core_types.contains(&CoreType::Creature));
         assert!(token
@@ -6743,10 +6785,10 @@ mod tests {
         );
         {
             let s = state.objects.get_mut(&source_id).unwrap();
-            s.base_power = Some(2);
-            s.base_toughness = Some(2);
-            s.power = Some(2);
-            s.toughness = Some(2);
+            s.set_copiable_base_power(Some(2));
+            s.set_copiable_base_toughness(Some(2));
+            s.set_power(Some(2));
+            s.set_toughness(Some(2));
             s.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -6782,14 +6824,15 @@ mod tests {
         let token_id = ObjectId(state.next_object_id - 1);
         let token = state.objects.get(&token_id).unwrap();
         let p1p1 = token
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
         assert_eq!(
-            p1p1, 1,
+            p1p1,
+            1,
             "token should have one +1/+1 counter; counters={:?}",
-            token.counters
+            token.counters(Reader::Outside)
         );
     }
 
@@ -6822,10 +6865,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(2);
-            source.base_toughness = Some(2);
-            source.power = Some(2);
-            source.toughness = Some(2);
+            source.set_copiable_base_power(Some(2));
+            source.set_copiable_base_toughness(Some(2));
+            source.set_power(Some(2));
+            source.set_toughness(Some(2));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -6944,7 +6987,7 @@ mod tests {
         {
             let s = state.objects.get_mut(&source_id).unwrap();
             s.base_loyalty = Some(3);
-            s.loyalty = Some(3);
+            s.set_loyalty(Some(3));
             s.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Planeswalker],
@@ -6980,14 +7023,15 @@ mod tests {
         let token_id = ObjectId(state.next_object_id - 1);
         let token = state.objects.get(&token_id).unwrap();
         let p1p1 = token
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
         assert_eq!(
-            p1p1, 0,
+            p1p1,
+            0,
             "if_type=Creature must skip on a Planeswalker copy; counters={:?}",
-            token.counters
+            token.counters(Reader::Outside)
         );
     }
 
@@ -7013,7 +7057,7 @@ mod tests {
         {
             let s = state.objects.get_mut(&source_id).unwrap();
             s.base_loyalty = Some(5);
-            s.loyalty = Some(5);
+            s.set_loyalty(Some(5));
             s.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Planeswalker],
@@ -7045,7 +7089,7 @@ mod tests {
         let token_id = ObjectId(state.next_object_id - 1);
         assert_eq!(
             state.objects[&token_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(5),
@@ -7058,7 +7102,7 @@ mod tests {
         let token = &state.objects[&token_id];
         assert_eq!(token.zone, Zone::Battlefield);
         assert_eq!(
-            token.loyalty,
+            token.loyalty(Reader::Outside),
             Some(5),
             "copied planeswalker loyalty must derive from its seeded counters",
         );
@@ -7084,7 +7128,7 @@ mod tests {
         {
             let source = state.objects.get_mut(&source_id).unwrap();
             source.base_loyalty = Some(5);
-            source.loyalty = Some(5);
+            source.set_loyalty(Some(5));
             source.base_card_types = CardType {
                 supertypes: vec![crate::types::card_type::Supertype::Legendary],
                 core_types: vec![CoreType::Planeswalker],
@@ -7124,7 +7168,10 @@ mod tests {
         assert_eq!(token.printed_loyalty, Some(PrintedLoyalty::Fixed(1)));
         assert_eq!(token.base_printed_loyalty, Some(PrintedLoyalty::Fixed(1)));
         assert_eq!(
-            token.counters.get(&CounterType::Loyalty).copied(),
+            token
+                .counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
             Some(1),
             "starting-loyalty exception must seed one loyalty counter"
         );
@@ -7136,7 +7183,7 @@ mod tests {
         evaluate_layers(&mut state);
         let token = &state.objects[&token_id];
         assert_eq!(token.zone, Zone::Battlefield);
-        assert_eq!(token.loyalty, Some(1));
+        assert_eq!(token.loyalty(Reader::Outside), Some(1));
     }
 
     /// Regression: Helm of the Host (DOM, MH3, BLC) — pin the already-shipped
@@ -7175,10 +7222,10 @@ mod tests {
         );
         {
             let s = state.objects.get_mut(&equipped_id).unwrap();
-            s.base_power = Some(7);
-            s.base_toughness = Some(7);
-            s.power = Some(7);
-            s.toughness = Some(7);
+            s.set_copiable_base_power(Some(7));
+            s.set_copiable_base_toughness(Some(7));
+            s.set_power(Some(7));
+            s.set_toughness(Some(7));
             s.base_card_types = CardType {
                 supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Creature],
@@ -7245,8 +7292,8 @@ mod tests {
         // CR 707.2: token copies the equipped creature's name, P/T, and types.
         assert!(token.is_token);
         assert_eq!(token.name, "Bahamut");
-        assert_eq!(token.power, Some(7));
-        assert_eq!(token.toughness, Some(7));
+        assert_eq!(token.power(Reader::Outside), Some(7));
+        assert_eq!(token.toughness(Reader::Outside), Some(7));
 
         // CR 707.9b + CR 205.4: layered view has Legendary stripped.
         assert!(
@@ -7314,10 +7361,10 @@ mod tests {
         );
         {
             let parent = state.objects.get_mut(&parent_id).unwrap();
-            parent.base_power = Some(3);
-            parent.base_toughness = Some(2);
-            parent.power = Some(3);
-            parent.toughness = Some(2);
+            parent.set_copiable_base_power(Some(3));
+            parent.set_copiable_base_toughness(Some(2));
+            parent.set_power(Some(3));
+            parent.set_toughness(Some(2));
             parent.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -7358,18 +7405,22 @@ mod tests {
 
         // Token must be 1/1, not 3/2.
         assert_eq!(
-            token.base_power,
+            token.copiable_base_power(Reader::Outside),
             Some(1),
             "offspring token base_power must be 1"
         );
         assert_eq!(
-            token.base_toughness,
+            token.copiable_base_toughness(Reader::Outside),
             Some(1),
             "offspring token base_toughness must be 1"
         );
-        assert_eq!(token.power, Some(1), "offspring token power must be 1");
         assert_eq!(
-            token.toughness,
+            token.power(Reader::Outside),
+            Some(1),
+            "offspring token power must be 1"
+        );
+        assert_eq!(
+            token.toughness(Reader::Outside),
             Some(1),
             "offspring token toughness must be 1"
         );
@@ -7412,10 +7463,10 @@ mod tests {
         );
         {
             let parent = state.objects.get_mut(&parent_id).unwrap();
-            parent.base_power = Some(2);
-            parent.base_toughness = Some(2);
-            parent.power = Some(2);
-            parent.toughness = Some(2);
+            parent.set_copiable_base_power(Some(2));
+            parent.set_copiable_base_toughness(Some(2));
+            parent.set_power(Some(2));
+            parent.set_toughness(Some(2));
             parent.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -7506,10 +7557,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(5);
-            source.base_toughness = Some(4);
-            source.power = Some(5);
-            source.toughness = Some(4);
+            source.set_copiable_base_power(Some(5));
+            source.set_copiable_base_toughness(Some(4));
+            source.set_power(Some(5));
+            source.set_toughness(Some(4));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -7565,10 +7616,10 @@ mod tests {
 
         let token_id = ObjectId(state.next_object_id - 1);
         let token = state.objects.get(&token_id).unwrap();
-        assert_eq!(token.base_power, Some(3));
-        assert_eq!(token.power, Some(3));
-        assert_eq!(token.base_toughness, Some(2));
-        assert_eq!(token.toughness, Some(2));
+        assert_eq!(token.copiable_base_power(Reader::Outside), Some(3));
+        assert_eq!(token.power(Reader::Outside), Some(3));
+        assert_eq!(token.copiable_base_toughness(Reader::Outside), Some(2));
+        assert_eq!(token.toughness(Reader::Outside), Some(2));
         assert_eq!(token.name, "Sawed Beast");
         assert!(token.is_token);
     }

@@ -23,6 +23,7 @@
 //! Declared synthetic fixtures (labelled at each const) stand in for reanimation, flicker
 //! and token makers; every named card is its verbatim Oracle text.
 
+use engine::game::object_reads::Reader;
 use std::ops::ControlFlow;
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -1645,7 +1646,13 @@ fn divine_visitation_substitutes_urza_copy_of_a_noncreature_artifact() {
     let angels = battlefield_tokens_named(outcome.state(), "Angel");
     assert_eq!(angels.len(), 1, "exactly one Angel is created instead");
     let angel = &outcome.state().objects[&angels[0]];
-    assert_eq!((angel.power, angel.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            angel.power(Reader::Outside),
+            angel.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     assert!(angel.has_keyword(&Keyword::Flying) && angel.has_keyword(&Keyword::Vigilance));
 }
 
@@ -2036,7 +2043,7 @@ fn an_ordering_prompt_after_the_chosen_copy_keeps_the_copys_entry_counters() {
             let token = &runner.state().objects[&tokens[0]];
             assert_eq!(
                 token
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&engine::types::counter::CounterType::Plus1Plus1)
                     .copied(),
                 Some(3),
@@ -2140,7 +2147,9 @@ fn grumgullys_batch_counter_does_not_bypass_the_metamorph_copy_choice() {
     let tokens = battlefield_tokens_named(vat.runner.state(), "Mimic Vat");
     assert_eq!(tokens.len(), 1, "the noncreature Vat copy entered");
     assert!(
-        vat.runner.state().objects[&tokens[0]].counters.is_empty(),
+        vat.runner.state().objects[&tokens[0]]
+            .counters(Reader::Outside)
+            .is_empty(),
         "Grumgully's counter does not reach a noncreature copy"
     );
     let declined = run_vat_full(true, false, true, MetamorphAnswer::Decline);
@@ -2269,7 +2278,7 @@ fn a_model_that_leaves_during_the_rediscovery_prompt_does_not_change_the_selecte
         .contains(&CoreType::Creature));
     assert_eq!(
         copied_model
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1),
         Some(&3),
         "the model's cast copy acquired Triskelion's entry counters"
@@ -2457,7 +2466,7 @@ fn a_model_that_leaves_during_the_rediscovery_prompt_does_not_change_the_selecte
         .any(|subtype| subtype == "Construct"));
     assert_eq!(
         token
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1),
         Some(&3),
         "the selected Triskelion's own enters-with counters survive"
@@ -2637,7 +2646,10 @@ fn moonlight_redirected_saw_in_half_copies_are_born_halved() {
             .find(|record| record.object_id == birth.object.object_id)
             .expect("the live birth has a creation snapshot");
         assert_eq!(
-            (recorded.power, recorded.toughness),
+            (
+                recorded.power.read(Reader::Outside),
+                recorded.toughness.read(Reader::Outside)
+            ),
             (Some(2), Some(1)),
             "the live creation snapshot is the halved 2/1"
         );
@@ -2646,11 +2658,17 @@ fn moonlight_redirected_saw_in_half_copies_are_born_halved() {
             .expect("the redirected birth replays");
         let replayed = &replay.objects[&birth.object.object_id];
         assert_eq!(
-            (replayed.power, replayed.toughness),
+            (
+                replayed.power(Reader::Outside),
+                replayed.toughness(Reader::Outside)
+            ),
             (Some(2), Some(1)),
             "the replayed birth is the halved 2/1"
         );
-        assert!(replayed.counters.is_empty(), "no entry counters are placed");
+        assert!(
+            replayed.counters(Reader::Outside).is_empty(),
+            "no entry counters are placed"
+        );
     }
 }
 
@@ -2684,7 +2702,7 @@ fn grumgullys_counter_is_applied_once_to_a_feldon_copy() {
     assert_eq!(tokens.len(), 1, "the Bears copy entered");
     assert_eq!(
         runner.state().objects[&tokens[0]]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(1),
@@ -2883,8 +2901,8 @@ fn saw_metamorph_entry_choices(copy_vat: bool) {
     assert_eq!(runner.state().objects[&metamorph].zone, Zone::Battlefield);
     assert_eq!(
         (
-            runner.state().objects[&metamorph].power,
-            runner.state().objects[&metamorph].toughness
+            runner.state().objects[&metamorph].power(Reader::Outside),
+            runner.state().objects[&metamorph].toughness(Reader::Outside)
         ),
         (Some(1), Some(1)),
         "Anthem keeps the uncopied 0/0 alive"
@@ -3213,7 +3231,7 @@ fn feldon_mycoloth_entry_order(
         .expect("Moonlight really applies after entry work");
     let sacrifice_index = events.iter().position(|event| {
         matches!(event,
-        GameEvent::PermanentSacrificed { object_id, player_id }
+        GameEvent::PermanentSacrificed { object_id, player_id, .. }
             if *object_id == bears && *player_id == P0)
     });
     if devour_first && sacrifice_bears {
@@ -3313,7 +3331,9 @@ fn saw_mycoloth_devour_counters_do_not_leak_into_the_next_moonlight_entry() {
     let moonlight = add_instant(&mut scenario, P0, "Hallowed Moonlight", HALLOWED_MOONLIGHT);
     let saw = add_instant(&mut scenario, P0, "Saw in Half", SAW_IN_HALF);
     let mut runner = scenario.build();
-    assert!(runner.state().objects[&original].counters.is_empty());
+    assert!(runner.state().objects[&original]
+        .counters(Reader::Outside)
+        .is_empty());
     assert!(
         runner.state().objects[&original]
             .keywords
@@ -3424,7 +3444,7 @@ fn saw_mycoloth_devour_counters_do_not_leak_into_the_next_moonlight_entry() {
         .iter()
         .position(|event| {
             matches!(event,
-        GameEvent::PermanentSacrificed { object_id, player_id }
+        GameEvent::PermanentSacrificed { object_id, player_id, .. }
             if *object_id == bears && *player_id == P0)
         })
         .expect("Bears was actually sacrificed");
@@ -3475,11 +3495,14 @@ fn saw_mycoloth_devour_counters_do_not_leak_into_the_next_moonlight_entry() {
             .expect("the redirected birth replays");
         let replayed = &replay.objects[&birth.object.object_id];
         assert!(
-            replayed.counters.is_empty(),
+            replayed.counters(Reader::Outside).is_empty(),
             "neither exile birth inherits entry counters"
         );
         assert_eq!(
-            (replayed.power, replayed.toughness),
+            (
+                replayed.power(Reader::Outside),
+                replayed.toughness(Reader::Outside)
+            ),
             (Some(2), Some(2)),
             "Saw's copy exception is preserved independently for each token"
         );

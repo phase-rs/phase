@@ -820,8 +820,6 @@ struct CardWorkCtx<'a> {
     rarity_map: &'a HashMap<String, BTreeSet<Rarity>>,
     bracket_lists: &'a BracketLists,
     trace_enabled: bool,
-    #[cfg(feature = "forge")]
-    forge_index: Option<&'a engine::database::forge::ForgeIndex>,
 }
 
 /// One card's fully-parsed export payload. Produced off-thread by
@@ -885,10 +883,6 @@ fn build_card_work<'a>(
         for source in faces.iter() {
             let oracle_id = source.identifiers.scryfall_oracle_id.clone();
             let mut face = build_oracle_face(source, oracle_id);
-            #[cfg(feature = "forge")]
-            if let Some(fi) = ctx.forge_index {
-                engine::database::forge::apply_forge_fallback(&mut face, fi);
-            }
             stamp_token_source_metadata(&mut face, source, ctx.token_source_metadata);
             let key = face.name.to_lowercase();
             let legalities = legalities_to_export_map(&normalize_legalities(&source.legalities));
@@ -948,10 +942,6 @@ fn build_card_work<'a>(
             let key = face_ref.name.to_lowercase();
             let legalities = legalities_by_face.remove(&key).unwrap_or_default();
             let mut face = face_ref.clone();
-            #[cfg(feature = "forge")]
-            if let Some(fi) = ctx.forge_index {
-                engine::database::forge::apply_forge_fallback(&mut face, fi);
-            }
             stamp_token_source_metadata(&mut face, source, ctx.token_source_metadata);
             let layout_str = match layout_kind {
                 LayoutKind::Single => None,
@@ -994,10 +984,6 @@ fn build_card_work<'a>(
         }
     } else {
         let mut face = build_oracle_face(&faces[0], oracle_id);
-        #[cfg(feature = "forge")]
-        if let Some(fi) = ctx.forge_index {
-            engine::database::forge::apply_forge_fallback(&mut face, fi);
-        }
         stamp_token_source_metadata(&mut face, &faces[0], ctx.token_source_metadata);
         let key = face.name.to_lowercase();
         let legalities = legalities_to_export_map(&normalize_legalities(&faces[0].legalities));
@@ -1386,8 +1372,6 @@ fn main() {
     let mut stats = false;
     let mut write_subtypes = false;
     let mut filter_names: Vec<String> = Vec::new();
-    #[cfg(feature = "forge")]
-    let mut forge_path: Option<PathBuf> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -1448,15 +1432,6 @@ fn main() {
                     .split('|')
                     .map(|s| s.trim().to_lowercase())
                     .collect();
-            }
-            #[cfg(feature = "forge")]
-            "--forge" => {
-                i += 1;
-                if i >= args.len() {
-                    eprintln!("Error: --forge requires a path to Forge cardsfolder/");
-                    process::exit(1);
-                }
-                forge_path = Some(PathBuf::from(&args[i]));
             }
             _ if data_dir.is_none() && !args[i].starts_with('-') => {
                 data_dir = Some(PathBuf::from(&args[i]));
@@ -1602,31 +1577,6 @@ fn main() {
         BracketLists::default()
     };
 
-    // Build Forge index: --forge flag > PHASE_FORGE_PATH env var > data/forge-cardsfolder/ default.
-    #[cfg(feature = "forge")]
-    let forge_index = {
-        let explicit = forge_path.is_some() || std::env::var("PHASE_FORGE_PATH").is_ok();
-        let default_path = data_dir
-            .as_ref()
-            .map(|d| d.join("forge-cardsfolder"))
-            .unwrap_or_else(|| PathBuf::from("data/forge-cardsfolder"));
-        let path = forge_path
-            .or_else(|| std::env::var("PHASE_FORGE_PATH").ok().map(PathBuf::from))
-            .unwrap_or(default_path);
-        if path.exists() {
-            eprintln!("Building Forge index from: {}", path.display());
-            let idx = engine::database::forge::ForgeIndex::scan(&path);
-            eprintln!("Forge index: {} face names", idx.len());
-            Some(idx)
-        } else if explicit {
-            // Only warn if the user explicitly requested a path that doesn't exist.
-            eprintln!("warning: Forge path {} not found, skipping", path.display());
-            None
-        } else {
-            None
-        }
-    };
-
     let mut face_index: BTreeMap<String, CardExportEntry> = BTreeMap::new();
     // Per-locale localized face data for content-i18n sidecars, keyed by the same
     // lowercased face name as `face_index`.
@@ -1649,8 +1599,6 @@ fn main() {
         rarity_map: &rarity_map,
         bracket_lists: &bracket_lists,
         trace_enabled: trace_args.is_some(),
-        #[cfg(feature = "forge")]
-        forge_index: forge_index.as_ref(),
     };
 
     // Parse pass: Oracle-text parsing dominates this loop (~5ms/card over
@@ -3353,8 +3301,6 @@ mod tests {
             rarity_map: &rarity_map,
             bracket_lists: &bracket_lists,
             trace_enabled: false,
-            #[cfg(feature = "forge")]
-            forge_index: None,
         };
         let mut keys = [
             "Brisela, Voice of Nightmares",

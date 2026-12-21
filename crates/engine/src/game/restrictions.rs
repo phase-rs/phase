@@ -1,10 +1,12 @@
 use crate::game::conditions::eval_is_monarch;
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::game_object::{CastOrigin, GameObject};
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, ActivationRestriction, CastTimingPermission, CastingPermission,
-    CastingRestriction, CommanderOwnership, ControllerRef, FilterProp, ParsedCondition,
-    QuantityExpr, RestrictionPlayerScope, SpellCastingOptionKind, TargetFilter, TypeFilter,
+    AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
+    CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef, CostCategory,
+    FilterProp, ParsedCondition, QuantityExpr, RestrictionPlayerScope, SpellCastingOptionKind,
+    StaticDefinition, TargetFilter, TypeFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
@@ -92,14 +94,39 @@ pub(crate) fn restriction_scope_matches_player(
     }
 }
 
+/// CR 602.5b / CR 602.5d: which source kinds can currently grant
+/// `ActivateAsInstant` — the typed presence value behind
+/// [`ActivationRestrictionStaticGates`]. `StaticOnly` is the O(1) presence
+/// index (printed/emblem statics); `TransientOnly` is the live player-scoped
+/// transient grant authority. `None` skips both exact scans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivateAsInstantSources {
+    None,
+    StaticOnly,
+    TransientOnly,
+    Both,
+}
+
+impl ActivateAsInstantSources {
+    fn from_presence(static_present: bool, transient_present: bool) -> Self {
+        match (static_present, transient_present) {
+            (false, false) => Self::None,
+            (true, false) => Self::StaticOnly,
+            (false, true) => Self::TransientOnly,
+            (true, true) => Self::Both,
+        }
+    }
+}
+
 /// CR 602.5b / CR 602.5d: loop-invariant existence gates for rare static modes
 /// consulted by activation restrictions. A false gate is a sound skip because
-/// it is computed from currently-functioning statics; a true gate falls through
-/// to the exact per-ability scan so semantics stay unchanged.
+/// it is computed from currently-functioning statics and player-scoped transient
+/// continuous effects; a true gate falls through to the exact per-ability scan
+/// so semantics stay unchanged.
 #[derive(Debug, Clone, Copy)]
 pub struct ActivationRestrictionStaticGates {
     has_modify_activation_limit: bool,
-    has_activate_as_instant: bool,
+    activate_as_instant_sources: ActivateAsInstantSources,
 }
 
 impl ActivationRestrictionStaticGates {
@@ -108,14 +135,32 @@ impl ActivationRestrictionStaticGates {
         // Read the two discriminants from the O(1) `StaticModePresence` index (Unit 1)
         // instead of sweeping `game_functioning_statics`. A post-flush-precise superset:
         // a spurious `true` falls through to the exact per-ability `check_static_ability`.
+        let has_static_activate_as_instant =
+            static_kind_present(state, StaticModeKind::ActivateAsInstant);
+        let has_transient_activate_as_instant = transient_activate_as_instant_present(state);
         ActivationRestrictionStaticGates {
             has_modify_activation_limit: static_kind_present(
                 state,
                 StaticModeKind::ModifyActivationLimit,
             ),
-            has_activate_as_instant: static_kind_present(state, StaticModeKind::ActivateAsInstant),
+            activate_as_instant_sources: ActivateAsInstantSources::from_presence(
+                has_static_activate_as_instant,
+                has_transient_activate_as_instant,
+            ),
         }
     }
+}
+
+/// CR 611.2 + CR 606.3 + CR 304.5: cheap presence check for resolution-installed
+/// player-scoped `ActivateAsInstant` continuous effects (e.g. Jace's Machinations).
+/// Shares `static_abilities::player_scoped_transient_grant_definitions` with the
+/// exact permission scan, so the player scope and the liveness gate have one
+/// authority; only the mode shape is decided here. Keeps the common path (empty
+/// `transient_continuous_effects` or no `ActivateAsInstant` grants) free of
+/// exact permission scans.
+fn transient_activate_as_instant_present(state: &crate::types::game_state::GameState) -> bool {
+    super::static_abilities::player_scoped_transient_grant_definitions(state, None)
+        .any(|(_, _, definition)| matches!(definition.mode, StaticMode::ActivateAsInstant { .. }))
 }
 
 /// CR 601.3: A player can begin to cast a spell only if a rule or effect allows that player
@@ -585,10 +630,12 @@ pub fn record_attackers_declared(
 
 pub fn record_discard(state: &mut crate::types::game_state::GameState, player: PlayerId) {
     state.players_who_discarded_card_this_turn.insert(player);
-    *state
-        .cards_discarded_this_turn_by_player
-        .entry(player)
-        .or_insert(0) += 1;
+    // CR 701.9a: one more card this player discarded this turn.
+    crate::game::ledger::record_turn_tally(
+        state,
+        crate::types::resolved_commands::ResolvedTurnTally::CardsDiscarded { player },
+    )
+    .expect("a discard tally increments from its live count");
 }
 
 /// CR 702.187b: Stamp a card that was just put into a graveyard by a discard
@@ -599,10 +646,17 @@ pub fn record_discard(state: &mut crate::types::game_state::GameState, player: P
 /// discarded card actually went to the graveyard (not when a replacement
 /// redirected it elsewhere, e.g. Madness → exile).
 pub fn record_card_discarded(state: &mut crate::types::game_state::GameState, object_id: ObjectId) {
-    let turn = state.turn_number;
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.discarded_turn = Some(turn);
-    }
+    let Some(old) = state.objects.get(&object_id).map(|obj| obj.discarded_turn) else {
+        return;
+    };
+    crate::game::zones::resolve_and_apply_object_provenance(
+        state,
+        object_id,
+        crate::types::resolved_commands::ObjectProvenanceEdit::Discarded {
+            old,
+            new: Some(state.turn_number),
+        },
+    );
 }
 
 pub fn record_token_created(state: &mut crate::types::game_state::GameState, object_id: ObjectId) {
@@ -637,18 +691,20 @@ pub fn record_sacrifice(
     let Some(obj) = state.objects.get(&object_id) else {
         return;
     };
-    state
-        .sacrificed_permanents_this_turn
-        .push_back(obj.snapshot_for_zone_change(
-            object_id,
-            Some(Zone::Battlefield),
-            Zone::Graveyard,
-        ));
-    if obj.card_types.core_types.contains(&CoreType::Artifact) {
-        state
-            .players_who_sacrificed_artifact_this_turn
-            .insert(player);
-    }
+    // CR 701.21a: the sacrificed permanent's row, as it stood on the battlefield.
+    let record =
+        Box::new(obj.snapshot_for_zone_change(object_id, Some(Zone::Battlefield), Zone::Graveyard));
+    let expected_len = u32::try_from(state.sacrificed_permanents_this_turn.len())
+        .expect("a turn's sacrifices fit the ledger's count");
+    crate::game::zones::resolve_and_apply_zone_record_edit(
+        state,
+        crate::types::resolved_commands::ResolvedZoneRecordEdit::Sacrificed {
+            record,
+            player,
+            expected_len,
+        },
+    )
+    .expect("a sacrifice row appends at the ledger's live length");
 }
 
 /// CR 608.2i: the entry-time snapshot record [`record_battlefield_entry`] pushes for
@@ -739,9 +795,11 @@ pub fn update_battlefield_entry_record_for_object(
     else {
         return;
     };
-    if let Some(record) = state.battlefield_entries_this_turn.get_mut(index) {
-        *record = new_record;
-    }
+    let rewrite =
+        crate::game::zones::row_rewrite(&state.battlefield_entries_this_turn, index, |record| {
+            *record = new_record;
+        });
+    crate::game::zones::rewrite_zone_rows(state, None, rewrite);
 }
 
 fn entry_controller_matches(
@@ -1200,6 +1258,57 @@ pub(crate) fn tap_permanent_for_cost(
     Ok(())
 }
 
+/// CR 118.3 + CR 601.2h + CR 701.26b + CR 614.17b + CR 122.1d: Pay the untap
+/// component of a cost by untapping one selected permanent. A prevented untap
+/// (CR 614.17b; e.g. Blossombind's "can't become untapped") can't be chosen as
+/// a cost event at all (CR 101.2), so reject without partial payment. Otherwise
+/// route through the replacement pipeline and the shared untap transition, so a
+/// stun counter replaces the untap with its removal (CR 122.1d) and the cost is
+/// still paid. The existing class has no optional untap replacement; a choice
+/// request during cost payment is rejected deterministically before any
+/// transition applies rather than improvising a prompt mid-payment.
+pub(crate) fn untap_permanent_for_cost(
+    state: &mut crate::types::game_state::GameState,
+    id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EngineError> {
+    let on_battlefield = state
+        .objects
+        .get(&id)
+        .is_some_and(|object| object.zone == Zone::Battlefield);
+    if !on_battlefield {
+        return Err(EngineError::InvalidAction(
+            "Permanent is not on the battlefield".to_string(),
+        ));
+    }
+    if crate::game::replacement::untap_would_be_prevented(state, id) {
+        return Err(EngineError::ActionNotAllowed(
+            "This permanent can't become untapped".to_string(),
+        ));
+    }
+    let proposed = crate::types::proposed_event::ProposedEvent::Untap {
+        object_id: id,
+        applied: std::collections::HashSet::new(),
+    };
+    match crate::game::replacement::replace_event(state, proposed, events) {
+        crate::game::replacement::ReplacementResult::Execute(event) => {
+            if let crate::types::proposed_event::ProposedEvent::Untap { object_id, .. } = event {
+                crate::game::effects::tap_untap::apply_untap_transition(state, object_id, events)
+                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+            }
+            Ok(())
+        }
+        // A replacement that substitutes an alternative effect for the untap
+        // (rather than preventing payment) completes the cost event.
+        crate::game::replacement::ReplacementResult::Prevented => Ok(()),
+        crate::game::replacement::ReplacementResult::NeedsChoice(_) => {
+            Err(EngineError::ActionNotAllowed(
+                "Untapping this permanent requires a replacement choice that cost payment does not support".to_string(),
+            ))
+        }
+    }
+}
+
 /// CR 602.5b: If an activated ability has a restriction on its use (e.g., "Activate only once
 /// each turn"), the restriction continues to apply even if its controller changes.
 ///
@@ -1226,9 +1335,9 @@ pub fn ability_usage_key(
     Some(ability_usage_key_for_definition(source_id, &definition))
 }
 
-/// CR 602.2a + CR 602.5c: stable identity of an announced ability
-/// definition's `(cost, effect, ability_tag)` triple. Pure function of the
-/// definition body: identical at load synthesis, runtime synthesis, layer
+/// CR 602.2a + CR 602.5c: normalize the definition's `(cost, effect,
+/// ability_tag)` triple. The fingerprint depends on the definition body
+/// and is identical at load synthesis, runtime synthesis, layer
 /// recompute, and index shift — cost concretization runs inside
 /// `activation_ability_definition` before this is computed, so Brawl-style
 /// placeholders never fingerprint as `{0}`.
@@ -1245,10 +1354,10 @@ pub fn ability_usage_key(
 /// The normalized triple prints as its canonical JSON `Value`
 /// (`serde_json::Map` is key-sorted, so the encoding is deterministic within
 /// a save-compatible binary — saves already fail closed across binaries).
-pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
+pub(crate) fn ability_text_fingerprint(definition: &AbilityDefinition) -> String {
     use crate::types::ability::TextWordDomain;
     use crate::types::text_word_carriers::{carrier_class, walk_strings, WordClass};
-    let mut value = serde_json::to_value((
+    let mut value = crate::types::display_only::rules_projection(&(
         &definition.cost,
         &definition.effect,
         &definition.ability_tag,
@@ -1263,6 +1372,16 @@ pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
         }
     });
     format!("{value:?}")
+}
+
+/// CR 113.2c + CR 602.5c: identical abilities carrying concessions from
+/// different transient modifications have independent activation budgets.
+pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
+    let text = ability_text_fingerprint(definition);
+    match definition.activated_ability_grant {
+        Some(grant) => format!("{text}@{}:{}", grant.transient_id, grant.mod_index),
+        None => text,
+    }
 }
 
 /// CR 602.2a: pure constructor for the per-instance usage key from an
@@ -1417,6 +1536,60 @@ fn effective_activation_limit_per_game(
     activation_limit_from_statics(state, player, source_id, tag.keyword_str(), gates)
 }
 
+/// CR 606.3 + CR 304.5 + CR 702.6a: Single matching authority for an
+/// `ActivateAsInstant` static definition, shared by printed/emblem statics
+/// (`game_active_statics`) and live player-scoped transient continuous effects.
+fn activate_as_instant_def_matches(
+    state: &crate::types::game_state::GameState,
+    source_id: ObjectId,
+    ability_tag: Option<AbilityTag>,
+    cost_categories: &[CostCategory],
+    def: &StaticDefinition,
+    static_source_id: ObjectId,
+    controller: PlayerId,
+) -> bool {
+    let StaticMode::ActivateAsInstant {
+        cost_category: permitted_category,
+        keyword,
+    } = &def.mode
+    else {
+        return false;
+    };
+    // CR 702.6a class-narrowing: when the static names an ability tag
+    // (Leonin Shikari's "equip abilities"), match the activating
+    // ability's `AbilityTag` directly instead of its cost category.
+    // The tagged class isn't defined by cost shape — an Equip ability
+    // with a non-mana cost (e.g. a sacrifice cost) still carries
+    // `AbilityTag::Equip` and must still gain the permission — so
+    // `cost_category` is only consulted when there's no tag to match.
+    match keyword {
+        Some(keyword) => {
+            if ability_tag != Some(*keyword) {
+                return false;
+            }
+        }
+        None => {
+            if !cost_categories.contains(permitted_category) {
+                return false;
+            }
+        }
+    }
+    // CR 109.5 + CR 608.2c: Evaluate the affected filter against the granting
+    // player's controller context (safe even when a resolution-installed source
+    // has moved to graveyard or exile).
+    def.affected.as_ref().is_some_and(|filter| {
+        super::filter::matches_target_filter(
+            state,
+            source_id,
+            filter,
+            &super::filter::FilterContext::from_source_with_controller(
+                static_source_id,
+                controller,
+            ),
+        )
+    })
+}
+
 fn has_activate_as_instant_permission(
     state: &crate::types::game_state::GameState,
     player: PlayerId,
@@ -1440,61 +1613,74 @@ fn has_activate_as_instant_permission(
         return false;
     }
 
-    if !gates.has_activate_as_instant {
-        return false;
-    }
-
     let ability_tag = ability.ability_tag;
 
-    crate::game::perf_counters::record_restriction_static_exact_scan();
-    // CR 114.4: emblem abilities function in the command zone, so the
+    // CR 114.4: emblem abilities function in the command zone, so the static
     // permission scan is game-scoped (battlefield + command zone), not
     // battlefield-only — Teferi's Talent / Temporal Archmage emblems grant
-    // instant loyalty timing from the command zone. This aligns the exact
-    // scan with its presence gate, which already folds command-zone statics
-    // (the layers refresh builds it from `game_functioning_statics`).
-    crate::game::functioning_abilities::game_active_statics(state).any(|(static_source, def)| {
-        if static_source.controller != player {
-            return false;
-        }
-        let StaticMode::ActivateAsInstant {
-            cost_category: permitted_category,
-            keyword,
-        } = &def.mode
-        else {
-            return false;
-        };
-        // CR 702.6a class-narrowing: when the static names an ability tag
-        // (Leonin Shikari's "equip abilities"), match the activating
-        // ability's `AbilityTag` directly instead of its cost category.
-        // The tagged class isn't defined by cost shape — an Equip ability
-        // with a non-mana cost (e.g. a sacrifice cost) still carries
-        // `AbilityTag::Equip` and must still gain the permission — so
-        // `cost_category` is only consulted when there's no tag to match.
-        match keyword {
-            Some(keyword) => {
-                if ability_tag != Some(*keyword) {
-                    return false;
+    // instant loyalty timing from the command zone. This aligns the exact scan
+    // with its presence gate, which already folds command-zone statics (the
+    // layers refresh builds it from `game_functioning_statics`).
+    let static_scan = || {
+        crate::game::perf_counters::record_restriction_static_exact_scan();
+        crate::game::functioning_abilities::game_active_statics(state).any(
+            |(static_source, def)| {
+                static_source.controller == player
+                    && activate_as_instant_def_matches(
+                        state,
+                        source_id,
+                        ability_tag,
+                        &cost_categories,
+                        def,
+                        static_source.id,
+                        static_source.controller,
+                    )
+            },
+        )
+    };
+
+    // CR 611.2 + CR 611.2c + CR 606.3 + CR 304.5: Resolution-installed
+    // player-scoped instant-timing permissions (e.g. Jace's Machinations).
+    // `player_scoped_transient_grant_definitions` owns the player scope and the
+    // CR 611.2b liveness gate; this scan only decides whether a live grant of
+    // this definition matches the activating ability. Unlike object-targeted
+    // continuous effects, rules-modifying continuous effects apply dynamically
+    // to objects matching `definition.affected` throughout their duration
+    // (CR 611.2c) and survive their source leaving the stack/graveyard.
+    let transient_scan = || {
+        super::static_abilities::player_scoped_transient_grant_definitions(state, Some(player)).any(
+            |(static_source_id, controller, definition)| {
+                // CR 611.2c: This resolution-generated rules effect applies dynamically.
+                // Evaluate the granted definition's condition against the current state.
+                if let Some(ref condition) = definition.condition {
+                    if !super::layers::evaluate_condition(
+                        state,
+                        condition,
+                        player,
+                        static_source_id,
+                    ) {
+                        return false;
+                    }
                 }
-            }
-            None => {
-                if !cost_categories.contains(permitted_category) {
-                    return false;
-                }
-            }
-        }
-        def.affected.as_ref().is_some_and(|filter| {
-            super::filter::matches_target_filter(
-                state,
-                source_id,
-                filter,
-                &super::filter::FilterContext::from_source_with_controller(
-                    static_source.id,
-                    static_source.controller,
-                ),
-            )
-        })
-    })
+                activate_as_instant_def_matches(
+                    state,
+                    source_id,
+                    ability_tag,
+                    &cost_categories,
+                    definition,
+                    static_source_id,
+                    controller,
+                )
+            },
+        )
+    };
+
+    match gates.activate_as_instant_sources {
+        ActivateAsInstantSources::None => false,
+        ActivateAsInstantSources::StaticOnly => static_scan(),
+        ActivateAsInstantSources::TransientOnly => transient_scan(),
+        ActivateAsInstantSources::Both => static_scan() || transient_scan(),
+    }
 }
 
 /// CR 307.5: Does `restriction` confine `player`'s activation of ability
@@ -1698,7 +1884,7 @@ fn activation_restriction_applies(
             let count = state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(&level_counter))
+                .and_then(|obj| obj.counters(Reader::Ability).get(&level_counter))
                 .copied()
                 .unwrap_or(0);
             count >= *minimum && maximum.is_none_or(|max| count <= max)
@@ -1718,7 +1904,7 @@ fn activation_restriction_applies(
             let count = state
                 .objects
                 .get(&source_id)
-                .map(|obj| counters.count_in(&obj.counters))
+                .map(|obj| counters.count_in(obj.counters(Reader::Ability)))
                 .unwrap_or(0);
             crate::game::conditions::counter_count_within_bounds(count, *minimum, *maximum)
         }
@@ -1793,6 +1979,10 @@ fn casting_restriction_applies(
         // CR 601.2b / CR 601.2h: "Spend only ... on X" restricts how the cost is paid,
         // never when. Always satisfied here; enforced in the mana-payment path.
         CastingRestriction::SpendOnlyOnX { .. } => true,
+        // CR 601.2b + CR 107.3a: "X can't be 0" bounds the announced X, never when the
+        // spell may be cast. Always satisfied here; enforced at the announcement
+        // (`casting::announced_x_floor`).
+        CastingRestriction::MinimumX { .. } => true,
         // CR 601.3 + CR 113.6f: the cast's ORIGIN zone must be one the object
         // may be cast from. Consulted at announcement, where the object still
         // occupies its origin — unless an in-flight pending cast (CR 601.2a has
@@ -1841,7 +2031,7 @@ fn restriction_permits_cast_origin(
         CastingRestriction::OnlyFromZones { zones, pool } => origin.is_some_and(|origin| {
             zones.contains(&origin.zone) && cast_origin_in_pool(origin, *pool, caster)
         }),
-        // Timing, condition and payment restrictions say nothing about origin.
+        // Timing, condition, payment and announcement restrictions say nothing about origin.
         CastingRestriction::AsSorcery
         | CastingRestriction::DuringCombat
         | CastingRestriction::DuringOpponentsTurn
@@ -1860,7 +2050,39 @@ fn restriction_permits_cast_origin(
         | CastingRestriction::AfterCombat
         | CastingRestriction::RequiresCondition { .. }
         | CastingRestriction::CantSpendMana
-        | CastingRestriction::SpendOnlyOnX { .. } => true,
+        | CastingRestriction::SpendOnlyOnX { .. }
+        | CastingRestriction::MinimumX { .. } => true,
+    }
+}
+
+/// CR 601.2b + CR 107.3a: each casting restriction's contribution to the
+/// lowest X the caster may announce. Exhaustive: a new restriction variant
+/// must decide its X floor here.
+pub(crate) fn restriction_announced_x_floor(restriction: &CastingRestriction) -> Option<u32> {
+    match restriction {
+        CastingRestriction::MinimumX { value } => Some(*value),
+        // Timing, condition, origin and payment restrictions bound when, where
+        // or how a spell is cast, never which X is announced.
+        CastingRestriction::AsSorcery
+        | CastingRestriction::DuringCombat
+        | CastingRestriction::DuringOpponentsTurn
+        | CastingRestriction::DuringYourTurn
+        | CastingRestriction::DuringYourUpkeep
+        | CastingRestriction::DuringOpponentsUpkeep
+        | CastingRestriction::DuringAnyUpkeep
+        | CastingRestriction::DuringYourEndStep
+        | CastingRestriction::DuringOpponentsEndStep
+        | CastingRestriction::DeclareAttackersStep
+        | CastingRestriction::DeclareBlockersStep
+        | CastingRestriction::BeforeAttackersDeclared
+        | CastingRestriction::BeforeBlockersDeclared
+        | CastingRestriction::AfterBlockersDeclared
+        | CastingRestriction::BeforeCombatDamage
+        | CastingRestriction::AfterCombat
+        | CastingRestriction::RequiresCondition { .. }
+        | CastingRestriction::CantSpendMana
+        | CastingRestriction::SpendOnlyOnX { .. }
+        | CastingRestriction::OnlyFromZones { .. } => None,
     }
 }
 
@@ -1929,7 +2151,7 @@ fn evaluate_condition_for_granter(
         ParsedCondition::SourcePowerAtLeast { minimum } => state
             .objects
             .get(&source_id)
-            .and_then(|obj| obj.power)
+            .and_then(|obj| obj.power(Reader::Ability))
             .is_some_and(|power| power >= *minimum),
         ParsedCondition::SourceHasCounterAtLeast {
             counter_type,
@@ -1938,7 +2160,7 @@ fn evaluate_condition_for_granter(
             state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(counter_type))
+                .and_then(|obj| obj.counters(Reader::Ability).get(counter_type))
                 .copied()
                 .unwrap_or(0)
                 >= *count
@@ -1947,7 +2169,7 @@ fn evaluate_condition_for_granter(
             state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(counter_type))
+                .and_then(|obj| obj.counters(Reader::Ability).get(counter_type))
                 .copied()
                 .unwrap_or(0)
                 == 0
@@ -2151,14 +2373,16 @@ fn evaluate_condition_for_granter(
         ParsedCondition::YouControlCreatureWithPowerAtLeast { minimum } => {
             controlled_objects_matching_count(state, player, |obj| {
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.power.is_some_and(|power| power >= *minimum)
+                    && obj
+                        .power(Reader::Ability)
+                        .is_some_and(|power| power >= *minimum)
             }) >= 1
         }
         ParsedCondition::YouControlCreatureWithPt { power, toughness } => {
             controlled_objects_matching_count(state, player, |obj| {
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.power == Some(*power)
-                    && obj.toughness == Some(*toughness)
+                    && obj.power(Reader::Ability) == Some(*power)
+                    && obj.toughness(Reader::Ability) == Some(*toughness)
             }) >= 1
         }
         ParsedCondition::YouControlAnotherColorlessCreature => {
@@ -2959,7 +3183,7 @@ fn controlled_creature_power_count(
         {
             continue;
         }
-        if let Some(power) = obj.power {
+        if let Some(power) = obj.power(Reader::Ability) {
             powers.insert(power);
         }
     }
@@ -2983,25 +3207,26 @@ fn controlled_land_same_name_count(
             *counts.entry(obj.name.clone()).or_insert(0) += 1;
         }
     }
-    counts.into_values().max().unwrap_or(0)
+    crate::game::extremum::greatest(counts.into_values()).unwrap_or(0)
 }
 
 fn total_power_of_controlled_creatures(
     state: &crate::types::game_state::GameState,
     player: PlayerId,
 ) -> i32 {
-    state
-        .battlefield
-        .iter()
-        .filter_map(|object_id| state.objects.get(object_id))
-        .filter(|obj| {
-            // CR 702.26b: phased-out creatures do not contribute to the total.
-            obj.controller == player
-                && obj.is_phased_in()
-                && obj.card_types.core_types.contains(&CoreType::Creature)
-        })
-        .map(|obj| obj.power.unwrap_or(0))
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(
+        state
+            .battlefield
+            .iter()
+            .filter_map(|object_id| state.objects.get(object_id))
+            .filter(|obj| {
+                // CR 702.26b: phased-out creatures do not contribute to the total.
+                obj.controller == player
+                    && obj.is_phased_in()
+                    && obj.card_types.core_types.contains(&CoreType::Creature)
+            })
+            .map(|obj| obj.power(Reader::Ability).unwrap_or(0)),
+    )
 }
 
 fn player_hand_size(state: &crate::types::game_state::GameState, player: PlayerId) -> usize {
@@ -3247,7 +3472,7 @@ mod tests {
             .unwrap();
         assert_eq!(runner.state().objects[&bear].zone, Zone::Exile);
         assert_eq!(
-            runner.state().objects[&bear].counters[&CounterType::Time],
+            runner.state().objects[&bear].counters(Reader::Outside)[&CounterType::Time],
             2
         );
         assert!(crate::game::keywords::object_has_effective_keyword_kind(
@@ -3265,7 +3490,7 @@ mod tests {
             .objects
             .get_mut(&bear)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Time, 2);
         assert!(!crate::game::keywords::object_has_effective_keyword_kind(
             runner.state(),
@@ -3334,6 +3559,34 @@ mod tests {
         assert!(
             restrictions_permit_cast_origin(&[CastingRestriction::AsSorcery], me, None),
             "an origin-independent restriction permits any origin"
+        );
+    }
+
+    /// CR 601.2b + CR 107.3a: "X can't be 0" bounds the announced X only. It
+    /// never gates when the spell may be cast (CR 601.3) nor where from.
+    #[test]
+    fn minimum_x_never_gates_timing_or_origin() {
+        let floor = [CastingRestriction::MinimumX { value: 1 }];
+        let me = PlayerId(0);
+        assert!(
+            restrictions_permit_cast_origin(&floor, me, None),
+            "an announcement floor permits any origin, even an unknown one"
+        );
+
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        let src = ObjectId(10);
+        state.active_player = me;
+        state.priority_player = me;
+        state.waiting_for = WaitingFor::Priority { player: me };
+        state.phase = Phase::DeclareBlockers;
+        // Reach guard: outside a main phase a timing restriction is refused here.
+        assert!(
+            check_casting_restrictions(&state, me, src, &[CastingRestriction::AsSorcery]).is_err(),
+            "AsSorcery must be refused in combat, or this state proves nothing"
+        );
+        assert!(
+            check_casting_restrictions(&state, me, src, &floor).is_ok(),
+            "an announcement floor is not a timing restriction"
         );
     }
 
@@ -4045,7 +4298,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
+            obj.set_power(Some(4));
         }
         let power_cond = ParsedCondition::CreaturesYouControlTotalPowerAtLeast { minimum: 4 };
 
@@ -4060,7 +4313,7 @@ mod tests {
             let obj = state.objects.get_mut(&goblin).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Goblin".to_string());
-            obj.power = Some(1);
+            obj.set_power(Some(1));
         }
         let other_goblin = create_object(
             &mut state,
@@ -4073,7 +4326,7 @@ mod tests {
             let obj = state.objects.get_mut(&other_goblin).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Goblin".to_string());
-            obj.power = Some(2);
+            obj.set_power(Some(2));
         }
         let subtype_count_cond = ParsedCondition::YouControlSubtypeCountAtLeast {
             subtype: "Goblin".to_string(),
@@ -4694,7 +4947,7 @@ mod tests {
             );
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
+            obj.set_power(Some(power));
         }
 
         assert!(parse_and_evaluate_condition(
@@ -4781,6 +5034,7 @@ mod tests {
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Grizzly Bears".to_string(),
                 core_types: vec![CoreType::Creature],
                 ..crate::types::game_state::ZoneChangeRecord::test_minimal(
@@ -4920,6 +5174,7 @@ mod tests {
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Skeleton".to_string(),
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Skeleton".to_string()],
@@ -4941,6 +5196,7 @@ mod tests {
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Vampire".to_string(),
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Vampire".to_string()],
@@ -4995,6 +5251,7 @@ mod tests {
             state
                 .zone_changes_this_turn
                 .push_back(crate::types::game_state::ZoneChangeRecord {
+                    departed_face_down: None,
                     name: format!("Card {}", i),
                     ..crate::types::game_state::ZoneChangeRecord::test_minimal(
                         ObjectId(100 + i),
@@ -5024,7 +5281,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&artifact).unwrap();
         obj.card_types.core_types.push(CoreType::Artifact);
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("oil".to_string()), 2);
 
         assert!(parse_and_evaluate_condition(
@@ -6330,5 +6587,113 @@ mod dandan_read_sweep_tests {
 
         assert!(holds(&state, P1, one.clone()));
         assert!(!holds(&state, P0, one));
+    }
+
+    fn tapped_creature_for_untap_cost(state: &mut crate::types::game_state::GameState) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(9_901),
+            PlayerId(0),
+            "Cost Creature".to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.tapped = true;
+        id
+    }
+
+    #[test]
+    fn untap_permanent_for_cost_untaps_plain_creature() {
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        let id = tapped_creature_for_untap_cost(&mut state);
+        let mut events = Vec::new();
+        untap_permanent_for_cost(&mut state, id, &mut events).expect("plain untap succeeds");
+        assert!(!state.objects[&id].tapped);
+        assert!(events.iter().any(
+            |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == id)
+        ));
+    }
+
+    #[test]
+    fn untap_permanent_for_cost_removes_one_stun_counter_and_stays_tapped() {
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        let id = tapped_creature_for_untap_cost(&mut state);
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 2);
+        let mut events = Vec::new();
+        untap_permanent_for_cost(&mut state, id, &mut events).expect("stun replacement pays");
+        assert!(
+            state.objects[&id].tapped,
+            "CR 122.1d keeps the permanent tapped"
+        );
+        assert_eq!(
+            state.objects[&id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun)
+                .copied(),
+            Some(1),
+            "exactly one stun counter was removed"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            GameEvent::CounterRemoved {
+                object_id,
+                counter_type: CounterType::Stun,
+                count: 1,
+                ..
+            } if *object_id == id
+        )));
+        assert!(!events.iter().any(
+            |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == id)
+        ));
+    }
+
+    #[test]
+    fn untap_permanent_for_cost_rejects_prevented_untap() {
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        let host = tapped_creature_for_untap_cost(&mut state);
+        let parsed = crate::parser::parse_oracle_text(
+            "Enchant creature\nWhen this Aura enters, tap enchanted creature.\nEnchanted creature can't become untapped and can't have counters put on it.",
+            "Blossombind",
+            &[],
+            &["Enchantment".to_string()],
+            &["Aura".to_string()],
+        );
+        assert!(parsed
+            .replacements
+            .iter()
+            .any(|def| def.event == crate::types::replacements::ReplacementEvent::Untap));
+        let aura = create_object(
+            &mut state,
+            CardId(9_902),
+            PlayerId(0),
+            "Blossombind".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&aura).unwrap();
+            obj.card_types.core_types.push(CoreType::Enchantment);
+            obj.card_types.subtypes.push("Aura".to_string());
+            obj.replacement_definitions = parsed.replacements.clone().into();
+            obj.attached_to = Some(host.into());
+        }
+        state.objects.get_mut(&host).unwrap().attachments.push(aura);
+        crate::game::layers::flush_layers(&mut state);
+        let mut events = Vec::new();
+        let upper = untap_permanent_for_cost(&mut state, host, &mut events);
+        assert!(upper.is_err(), "CR 614.17b rejects a prevented untap cost");
+        assert!(
+            state.objects[&host].tapped,
+            "the prevented permanent stays tapped"
+        );
+        assert!(
+            events.is_empty(),
+            "a rejected cost mutates and emits nothing"
+        );
     }
 }

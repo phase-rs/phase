@@ -1,3 +1,5 @@
+mod printed_clause;
+use crate::types::ability::PrintedProducer;
 use std::{borrow::Cow, num::NonZeroU8, ops::ControlFlow};
 
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
@@ -18,12 +20,12 @@ use crate::types::ability::{
     AdditionalCost, CardPlayMode, CastFromZoneDriver, CastManaSpentMetric, CastTimingPermission,
     CastingPermission, CastingRestriction, ChoiceType, ChosenSubtypeKind, ContinuousModification,
     ControllerRef, CostReduction, CounterSourceRider, DamageRedirectTarget,
-    DelayedTriggerCondition, Duration, Effect, EffectScope, FilterProp, GuardReading,
-    LingeringCastBudget, ModalChoice, ParitySource, ParsedCondition, PermissionGrantee,
-    PlayerFilter, QuantityExpr, QuantityRef, ReplacementDefinition, ReplacementMode,
-    ResolutionCastWindow, SolveCondition, SpellCastingOption, StaticCondition, StaticDefinition,
-    SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter,
-    TypedFilter, UnloweredGuard, VoteSubject,
+    DelayedTriggerCondition, DelayedTriggerLifetime, Duration, Effect, EffectScope, FilterProp,
+    GuardReading, LingeringCastBudget, ModalChoice, ParitySource, ParsedCondition,
+    PermissionGrantee, PlayerFilter, QuantityExpr, QuantityRef, ReplacementDefinition,
+    ReplacementMode, ResolutionCastWindow, SolveCondition, SpellCastingOption, StaticCondition,
+    StaticDefinition, SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition,
+    TriggerDefinition, TypeFilter, TypedFilter, UnloweredGuard, VoteSubject,
 };
 use crate::types::ability_visit::{
     granter_symbols, visit_ability_def_scoped, visit_direct_effect_ability_payloads,
@@ -48,7 +50,8 @@ use super::oracle_nom::condition::{parse_graveyard_keyword_grant_sentence, parse
 use super::oracle_nom::prevention::has_each_time_event_relative_prevention;
 use super::oracle_nom::primitives::{
     parse_number as nom_parse_number, parse_object_recipient_pronoun, parse_period_sentences,
-    scan_at_word_boundaries, scan_contains, scan_preceded,
+    scan_at_word_boundaries, scan_contains, scan_last_at_word_boundaries_with_offset,
+    scan_preceded,
 };
 
 use super::oracle_attraction::parse_attraction_visit_triggers;
@@ -92,8 +95,8 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::parsed_clause;
 use super::oracle_ir::context::{
-    ChainPriorPublishers, ParseContext, PrintedActivationBody, ResolvedChainRoot,
-    SpellAnaphorBinding,
+    sole_single_object_cost_binding, ChainPriorPublishers, ParseContext, PrintedActivationBody,
+    ResolvedChainRoot, SpellAnaphorBinding,
 };
 use super::oracle_ir::diagnostic::ClauseGapKind;
 use super::oracle_ir::diagnostic::OracleDiagnostic;
@@ -152,7 +155,8 @@ use super::oracle_static::{
     parse_flashback_trailing_self_spell_cost_reduction, parse_spells_alternative_cost,
     parse_static_line, parse_static_line_multi, try_parse_exclusive_own_cast_permission,
     try_parse_graveyard_keyword_grant_clause, try_parse_graveyard_keyword_grant_static,
-    try_parse_top_of_library_cast_permission, GrantedCastKeywordKind,
+    try_parse_parenthesized_own_cast_zone_rule, try_parse_top_of_library_cast_permission,
+    GrantedCastKeywordKind,
 };
 use super::oracle_target::LinkedExileReturnHost;
 use super::oracle_trigger::{
@@ -831,39 +835,63 @@ fn emit_enters_with_clause_gap(
     true
 }
 
-fn try_parse_opening_hand_reveal_delayed_trigger(
-    line: &str,
-    lower: &str,
-) -> Option<crate::parser::oracle_ir::history_provenance::Lowered<AbilityDefinition>> {
-    let (condition, rest) = nom_on_lower(line, lower, |input| {
-        let (input, _) =
-            tag("you may reveal this card from your opening hand. if you do, ").parse(input)?;
-        let (input, condition) = alt((
-            value(
-                DelayedTriggerCondition::AtNextPhaseForPlayer {
-                    phase: Phase::Upkeep,
-                    player: PlayerId(0),
-                    gate: crate::types::ability::TurnGate::None,
-                    binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
-                },
-                tag("at the beginning of your first upkeep, "),
+fn opening_hand_delay_phrase(input: &str) -> OracleResult<'_, DelayedTriggerCondition> {
+    preceded(
+        tag("at the beginning of "),
+        alt((
+            preceded(
+                tag("your first "),
+                map(
+                    alt((
+                        value(Phase::Upkeep, tag("upkeep")),
+                        // CR 505.1a: The first main phase of the turn is precombat.
+                        value(Phase::PreCombatMain, tag("main phase of the game")),
+                    )),
+                    |phase| DelayedTriggerCondition::AtNextPhaseForPlayer {
+                        phase,
+                        player: PlayerId(0),
+                        gate: crate::types::ability::TurnGate::None,
+                        binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
+                    },
+                ),
             ),
             value(
                 DelayedTriggerCondition::AtNextPhase {
                     phase: Phase::Upkeep,
                 },
-                tag("at the beginning of the first upkeep, "),
+                tag("the first upkeep"),
             ),
-        ))
-        .parse(input)?;
-        Ok((input, condition))
+        )),
+    )
+    .parse(input)
+}
+
+fn try_parse_opening_hand_reveal_delayed_trigger(
+    line: &str,
+    lower: &str,
+) -> Option<crate::parser::oracle_ir::history_provenance::Lowered<AbilityDefinition>> {
+    let (clause, _) = tag::<_, _, OracleError<'_>>(
+        "you may reveal this card from your opening hand. if you do, ",
+    )
+    .parse(lower)
+    .ok()?;
+    let original_clause = &line[lower.len() - clause.len()..];
+    let (condition, body) = nom_on_lower(original_clause, clause, |input| {
+        terminated(opening_hand_delay_phrase, tag(", ")).parse(input)
+    })
+    .or_else(|| {
+        let (offset, condition, _) = scan_last_at_word_boundaries_with_offset(clause, |input| {
+            all_consuming(terminated(opening_hand_delay_phrase, opt(tag(".")))).parse(input)
+        })?;
+        let body = original_clause[..offset].trim_end();
+        (!body.is_empty()).then_some((condition, body))
     })?;
 
     // CR 603.7 + CR 608.2k: delayed body, no announced parent target. Keep the
     // Standalone lowering mode this builder already used.
     let mut lowered = crate::parser::oracle_effect::lower_ability_ir_with_provenance(
         &crate::parser::oracle_effect::parse_ability_ir_standalone_with_spell_anaphor(
-            rest,
+            body,
             AbilityKind::Spell,
             SpellAnaphorBinding::EventSource,
         ),
@@ -2410,7 +2438,11 @@ fn quantity_expr_uses_chosen_filter(expr: &QuantityExpr) -> bool {
     quantity_expr_uses_filter_prop(expr, &|prop| {
         matches!(
             prop,
-            FilterProp::IsChosenCreatureType | FilterProp::IsChosenColor
+            FilterProp::IsChosenCreatureType {
+                chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source
+            } | FilterProp::IsChosenColor {
+                chosen_by: crate::types::ability::ChosenColorBy::Source
+            }
         )
     })
 }
@@ -2508,6 +2540,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
@@ -2532,6 +2565,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
@@ -2546,7 +2580,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -2570,6 +2604,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -3404,6 +3439,9 @@ fn coordinated_exile_play_effect(effect: &Effect) -> Option<Effect> {
                     mana_spend_permission: _,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     invalidation: None,
+                    // No printed card pairs a play window with the "play lands
+                    // and cast spells" merge; a windowed grant is not merged.
+                    play_window: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 },
             target: TargetFilter::TrackedSet { .. },
@@ -3996,6 +4034,9 @@ fn upgrade_host_bound_phase_out_at_head(def: &mut AbilityDefinition) {
         Effect::create_delayed_trigger(
             DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: TargetFilter::SelfRef,
+                // CR 603.7b: "until this enchantment leaves the battlefield"
+                // states no duration.
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             return_ability,
             None,
@@ -5101,6 +5142,7 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
         .iter()
         .any(|item| matches!(item.node, OracleNodeIr::Modal(_)));
     let mut history_provenance = Vec::new();
+    let mut printed_candidates = Vec::new();
     let mut host_reference_candidates = HostReferenceCandidates::default();
     for item in &ir.items {
         match &item.node {
@@ -5116,6 +5158,16 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
                     }
                 }));
                 if !owns_modal_modes {
+                    if def.kind == AbilityKind::Spell {
+                        printed_candidates.extend(printed_clause::Candidate::capture(
+                            ir,
+                            item,
+                            PrintedProducer::Spell(printed_ability_slot),
+                            &ability_ir.body.clauses,
+                            &def,
+                            None,
+                        ));
+                    }
                     host_reference_candidates.abilities.push((
                         item.id,
                         crate::parser::oracle_effect::PrintedTargetWord::from_clauses(
@@ -5186,6 +5238,16 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
                 // their targets.
                 if let TriggerNodeIr::Parsed(trigger_ir) = trigger_node {
                     if let Some(TriggerBody::EffectChain(chain_ir)) = &trigger_ir.body {
+                        if let Some(root) = def.execute.as_deref() {
+                            printed_candidates.extend(printed_clause::Candidate::capture(
+                                ir,
+                                item,
+                                PrintedProducer::Trigger(result.triggers.len()),
+                                &chain_ir.clauses,
+                                root,
+                                Some(&def),
+                            ));
+                        }
                         host_reference_candidates.triggers.push((
                             item.id,
                             crate::parser::oracle_effect::PrintedTargetWord::from_clauses(
@@ -5406,6 +5468,9 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
         &ability_ids,
         &trigger_ids,
     );
+    for candidate in printed_candidates {
+        candidate.publish(&mut result, &ability_ids, &trigger_ids);
+    }
     demote_refused_granter_names(&mut result, ir, &tracks);
 
     // The doc IR's diagnostics channel is the single source of parse warnings.
@@ -6908,12 +6973,16 @@ fn parse_normalized_oracle_ir(
     // the card's spell is not rewritten at cast:
     // - fuse (CR 702.102d): the right half follows the left half;
     // - splice (CR 702.47a): the card's text is added to another spell;
-    // - gift (CR 702.174j for a spell: the gift effect happens first): the
-    //   engine wraps the card's first ability, a spell or an activated ability
-    //   (triggers are kept apart in `face.triggers`), under a `GiftDelivery`
-    //   root (`synthesize_gift`, an engine behaviour rather than a rule). It keys on the MTGJSON gift keyword, and the keyword router
-    //   cannot type every printed gift line ("Gift an Octopus", "Gift a Rhystic
-    //   Study"), so a gift card is read from either source;
+    // - gift on an instant or sorcery card (CR 702.174j: the gift effect happens
+    //   first): the engine wraps the card's first ability, a spell or an
+    //   activated ability (triggers are kept apart in `face.triggers`), under a
+    //   `GiftDelivery` root (`synthesize_gift`, an engine behaviour rather than
+    //   a rule). A card with a permanent card type gets a separate entry trigger
+    //   instead (CR 702.174b), so its spell line is not rewritten by the gift.
+    //   The engine keys on the router-typed gift keyword; this read stays
+    //   conservative and also counts an untyped printed gift line ("Gift an
+    //   Octopus", "Gift a Rhystic Study") as a gift card from its MTGJSON name,
+    //   so a gift card is read from either source;
     // - overload (CR 702.96b): the overloaded spell requires no targets;
     // - awaken (CR 702.113a): the awaken spell ability is appended below it;
     // - an Arcane spell (CR 702.47b): the spliced text is appended below it.
@@ -6965,11 +7034,13 @@ fn parse_normalized_oracle_ir(
     } else {
         ResolvedChainRoot::Proven
     };
-    // The engine wraps a gift card's FIRST ability, a spell or an activated
-    // ability, under a `GiftDelivery` root (`synthesize_gift`), so a gift
-    // card's activated ability is no resolved root either. The other rewrites
-    // above touch only the spell ability.
-    ctx.activated_chain_root = if gift_card {
+    // For instants/sorceries with gift, the engine wraps the first spell ability
+    // under a `GiftDelivery` root (`synthesize_gift`; CR 702.174j), so the spell
+    // ability is not a resolved root. For permanents with gift, the engine creates
+    // an ETB trigger for the gift (CR 702.174b), so the permanent's activated
+    // abilities (like Equip) remain resolved roots. The `activated_chain_root`
+    // is only Unproven for instants/sorceries with gift.
+    ctx.activated_chain_root = if gift_card && ctx.source_is_instant_or_sorcery() {
         ResolvedChainRoot::Unproven
     } else {
         ResolvedChainRoot::Proven
@@ -7373,6 +7444,22 @@ fn parse_normalized_oracle_ir(
             } else {
                 lines[i].trim()
             };
+        // CR 601.3 + CR 113.6f: "(Cast only from your graveyard. Then exile it.)"
+        // (Dark Tutor) is a face's only statement of its own cast-zone rule — its
+        // spell type has no Comprehensive Rules entry — so it is read before
+        // `strip_reminder_text` erases it. It lowers like Haakon's exclusive
+        // permission below: the face's own permission plus its zone restriction.
+        if let Some((permission, restriction)) =
+            try_parse_parenthesized_own_cast_zone_rule(dispatch_line)
+        {
+            emitter.static_ir_at(
+                item_line,
+                StaticIr::from_definition(dispatch_line, permission),
+            );
+            emitter.casting_restriction_at(item_line, restriction);
+            i += 1;
+            continue;
+        }
         let line = strip_reminder_text(dispatch_line);
         let ability_cant_be_copied = x_annotation_marks_ability_uncopyable(&line);
         let min_x_value = x_annotation_min_value(&line);
@@ -7680,6 +7767,7 @@ fn parse_normalized_oracle_ir(
                 if let Some(cost) = parse_kicker_additional_cost_line(&line, &lower) {
                     merge_kicker_additional_cost(&mut result.additional_cost, cost);
                     additional_cost_line.get_or_insert(item_line);
+                    emit_kicker_x_floor(&mut emitter, item_line, min_x_value);
                 }
                 for __item in extracted {
                     emitter.keyword_at(item_line, __item);
@@ -7687,6 +7775,12 @@ fn parse_normalized_oracle_ir(
                 i += 1;
                 continue;
             }
+        }
+
+        if let Some(gift) = super::oracle_keyword::parse_untyped_gift_declaration(&line) {
+            emitter.keyword_at(item_line, gift);
+            i += 1;
+            continue;
         }
 
         // Normalize card self-references for static parsing (replace card name with ~).
@@ -9068,7 +9162,7 @@ fn parse_normalized_oracle_ir(
             // at resolution time the resolver reads ChosenAttribute::Color from
             // the source object and converts to a concrete HasColor filter.
             let mut source_filter = TypedFilter::default();
-            source_filter.properties.push(FilterProp::IsChosenColor);
+            source_filter.properties.push(FilterProp::CHOSEN_COLOR);
             let def = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Choose {
@@ -9581,6 +9675,7 @@ fn parse_normalized_oracle_ir(
             if let Some(cost) = parse_kicker_additional_cost_line(&line, &lower) {
                 merge_kicker_additional_cost(&mut result.additional_cost, cost);
                 additional_cost_line.get_or_insert(item_line);
+                emit_kicker_x_floor(&mut emitter, item_line, min_x_value);
                 recorded = true;
             }
             if let Some(kw) = parse_router_keyword_fragment(&lower) {
@@ -9775,7 +9870,7 @@ fn parse_normalized_oracle_ir(
             // parsing would mis-parse "Each opponent separates ..." as
             // Unimplemented{separate} followed by a stray Sacrifice
             // sub-ability with a `repeat_for` rider.
-            let mut ability_ir = if let Some(pile) =
+            let mut ability_ir = if let Some((pile, tail)) =
                 crate::parser::oracle_separate_piles::parse_separate_into_piles_ir(
                     parse_line,
                     AbilityKind::Spell,
@@ -9783,7 +9878,15 @@ fn parse_normalized_oracle_ir(
                 ) {
                 AbilityIr {
                     source_text: parse_line.to_string(),
-                    body: pile.effect_chain(AbilityKind::Spell),
+                    body: if tail.is_empty() {
+                        pile.effect_chain(AbilityKind::Spell)
+                    } else {
+                        crate::parser::oracle_effect::parse_effect_chain_ir_ability_root(
+                            parse_line,
+                            AbilityKind::Spell,
+                            &mut ctx,
+                        )
+                    },
                     shell: AbilityShellIr::default(),
                     die_results: vec![],
                     root_transforms: vec![],
@@ -9921,6 +10024,28 @@ fn parse_normalized_oracle_ir(
 
             if is_instead || is_cross_line_dig_alt || is_instead_replacement_line(&effect_line) {
                 if binds_override {
+                    // CR 601.2c + CR 614.15: The alternate damage uses the
+                    // original recipient. Until the compound recipient and its
+                    // prevention rider can be lowered together, keep the whole
+                    // alternative as a gap to avoid adding an announcement slot.
+                    if scan_at_word_boundaries(&parse_line.to_lowercase(), |input| {
+                        (
+                            tag("damage to "),
+                            tag("that permanent or player"),
+                            tag(" and "),
+                            alt((tag("the damage "), tag("that damage "))),
+                            alt((tag("can't be prevented"), tag("cannot be prevented"))),
+                        )
+                            .parse(input)
+                    })
+                    .is_some()
+                    {
+                        apply_instead_override_residual_floor(
+                            &mut ability_ir,
+                            &description,
+                            ResidualConditionPolicy::Preserve,
+                        );
+                    }
                     let base = emitter
                         .last_ability_id()
                         .expect("a bound override has a preceding ability");
@@ -10472,9 +10597,16 @@ fn parse_activated_ability_ir(
     // "the discarded card" / "the sacrificed creature" name a cost-paid object
     // only when this ability's one slot-binding payment discards / sacrifices.
     // Restored beside the exile zone.
-    let prev_cost_components = std::mem::replace(
-        &mut ctx.current_ability_cost_components,
-        cost.component_categories(),
+    let cost_components = cost.component_categories();
+    let single_object_cost_binding = sole_single_object_cost_binding(&cost);
+    let prev_cost_components =
+        std::mem::replace(&mut ctx.current_ability_cost_components, cost_components);
+    // CR 608.2k + CR 701.26b: expose the singular-object untap signal beside
+    // the component categories so "that land" lowers only when runtime capture
+    // can bind one snapshot. Restored beside the components.
+    let prev_single_object_cost_binding = std::mem::replace(
+        &mut ctx.current_ability_single_object_cost_binding,
+        single_object_cost_binding,
     );
     // CR 707.9a: thread the activated-ability index so "except it has this
     // ability" inside the effect body resolves to RetainPrintedAbilityFromSource.
@@ -10490,6 +10622,7 @@ fn parse_activated_ability_ir(
 
     ctx.current_ability_exile_cost_zone = prev_exile_zone;
     ctx.current_ability_cost_components = prev_cost_components;
+    ctx.current_ability_single_object_cost_binding = prev_single_object_cost_binding;
     ctx.current_ability_index = prev_ability_index;
     let lowered_for_activation_zone = lower_ability_ir(&ir);
     // Three-authority precedence for the activation zone. The ORDER IS A RULES
@@ -10796,6 +10929,8 @@ fn stays_on_resolution_line(def: &AbilityDefinition) -> bool {
         target_prompt: _,
         activation_restrictions: _,
         activation_mana_payment_restriction: _,
+        activation_mana_spend_concession: _,
+        activated_ability_grant: _,
         activator_filter: _,
         activation_zone: _,
         ability_tag: _,
@@ -10824,6 +10959,7 @@ fn stays_on_resolution_line(def: &AbilityDefinition) -> bool {
         linked_exile_role: _,
         face_down_in_exile: _,
         granting_object: _,
+        printed_clause: _,
         grant_chain: _,
     } = def;
     condition
@@ -11860,7 +11996,7 @@ fn resolve_guards_in_continuous_mod(modification: &mut ContinuousModification) {
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -12898,7 +13034,7 @@ fn demote_lifetimes_in_modification(modification: &mut ContinuousModification) {
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -13523,7 +13659,7 @@ pub fn render_modification_descriptions(
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -15236,6 +15372,18 @@ fn x_annotation_min_value(line: &str) -> u32 {
     }
 }
 
+/// CR 601.2b + CR 107.3a: a kicker line's "X can't be 0." ("Kicker {X}. X can't be
+/// 0.", Thieving Skydiver) floors the X announced for the kicker. The line is
+/// consumed as a keyword plus an additional cost and a permanent spell has no
+/// spell node to carry the floor, so it rides the object as
+/// `CastingRestriction::MinimumX`. Only the kicker consumers call this: a Suspend
+/// X annotation bounds the X of the suspend special action (CR 107.3d + CR 116.2f).
+fn emit_kicker_x_floor(emitter: &mut DocEmitter<'_>, line: usize, min_x_value: u32) {
+    if min_x_value > 0 {
+        emitter.casting_restriction_at(line, CastingRestriction::MinimumX { value: min_x_value });
+    }
+}
+
 /// Primary nom-based dispatcher for Oracle text lines.
 ///
 /// Lower an `OracleNodeIr::Unsupported` residual to the definition it stands for.
@@ -15624,6 +15772,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(failure()),
@@ -15640,6 +15791,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(clean()),
@@ -15716,6 +15870,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(clean()),
@@ -15787,6 +15944,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             },
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: payload("chosen"),

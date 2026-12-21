@@ -21,6 +21,59 @@ fn authority_matrix() -> Value {
         "../fixtures/cr733/authority_matrix.json.gz"
     )))
     .expect("CR733 authority matrix fixture must be valid JSON");
+    // CR 733.1: the committed damage command owns both journals. The
+    // decode-only carrier is consumed before a restored game can be played.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "player_damage_history",
+            "classification": "proposed_authority",
+            "reason": "The DamageDealt ledger applier calls GameState::record_player_damage_history for the physical insertion.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/ledger.rs",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "ResolvedLedgerEdit::DamageDealt records the recipient, kind, damage-time characteristics and source provenance."
+            }],
+            "composition_policy": "Idempotent insertion per distinct game-long entry, independent of amount. No turn reset.",
+            "census_site_count": 7,
+            "reachable_site_count": 4,
+            "reroute_site_ids": [
+                "crates/engine/src/types/game_state.rs:4549:record_player_damage_history:borrow"
+            ],
+            "excluded_clone_site_ids": [
+                "crates/engine/src/analysis/repetition_delta.rs:785:compare:destructure",
+                "crates/engine/src/analysis/resource.rs:9892:project_out_resources:assign",
+                "crates/engine/src/game/visibility.rs:6342:redact_hidden_identity_side_tables:borrow",
+                "crates/engine/src/types/game_state.rs:52420:collect_reference:borrow"
+            ],
+            "excluded_non_gamestate_site_ids": [
+                "crates/engine/src/types/game_state.rs:52654:_loop_incarnation_carriers_are_classified:destructure",
+                "crates/engine/src/types/game_state.rs:54399:_gamestate_partition_is_total:destructure"
+            ]
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "missing_player_damage_history",
+            "classification": "out_of_reachable_closure",
+            "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
+        }));
+    // The decode-only previous-turn damage-history carrier records field absence
+    // at persistence ingress and is consumed after rehydration; no rules-resolution
+    // writer.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "legacy_unrecorded_damage_last_turn",
+            "classification": "out_of_reachable_closure",
+            "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
+        }));
     // The compressed P0 snapshot predates the dealt-life receipt. Classify the
     // setup-only field in the expected matrix, not as a census exclusion.
     matrix["fields"]
@@ -98,6 +151,43 @@ fn authority_matrix() -> Value {
                 "crates/engine/src/types/game_state.rs:51621:_gamestate_partition_is_total:destructure"
             ]
         }));
+    // The compressed P0 snapshot also predates the die-result ledger. The roll
+    // writes it and the stack-entry boundaries clear it; later clauses of the
+    // same resolution read it ("for each even result", "if you rolled 6 exactly
+    // seven times").
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "die_results_this_resolution",
+            "classification": "proposed_authority",
+            "reason": "Later clauses of the same stack resolution read the surviving die results. The roll writes them, and the start and end of a stack-entry resolution clear them.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/ledger.rs",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "surviving post-modifier die results of the latest roll, scoped to the resolving stack entry."
+            }],
+            "composition_policy": "Each roll replaces the results; a prevented or zero-dice roll and the stack-entry boundaries clear them. Nested depth-0 chains inside the resolution leave them intact.",
+            "census_site_count": 8,
+            "reachable_site_count": 6,
+            "reroute_site_ids": [
+                "crates/engine/src/game/effects/roll_die.rs:350:resolve_step:mut_method:clear",
+                "crates/engine/src/game/effects/roll_die.rs:501:execute_roll:mut_method:clear",
+                "crates/engine/src/game/effects/roll_die.rs:1087:resume_after_ignore:assign",
+                "crates/engine/src/game/stack.rs:118:finish_resolving_stack_entry:mut_method:clear",
+                "crates/engine/src/game/stack.rs:2908:resolve_top:mut_method:clear"
+            ],
+            "excluded_clone_site_ids": [
+                "crates/engine/src/analysis/repetition_delta.rs:883:compare:destructure"
+            ],
+            "excluded_non_gamestate_site_ids": [
+                "crates/engine/src/types/game_state.rs:54595:_loop_incarnation_carriers_are_classified:destructure",
+                "crates/engine/src/types/game_state.rs:56045:_gamestate_partition_is_total:destructure"
+            ]
+        }));
     // The compressed P0 snapshot also predates the reaction-aware Pass turn
     // record. Its writers are the direct auto-pass install (a player's own
     // action) and the scrubs that end the request with it (cancel, finish, turn
@@ -113,6 +203,59 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Written by a player's own SetAutoPass install or CancelAutoPass (which keeps the record for a held window, surviving deliberate actions) and otherwise cleared with the request it rides on (cancel, finish, turn start, elimination, a deliberate action, probe clear) or by a step or stop-list change, and the action boundary marks the held entry when the seat starts a mana ability, which the seat's pass clears; a pass records the opposing trigger it passed, which a deliberate action from a priority window, a pass over a spell or ability, a land play or a new step forgets, and a cancel at a held window keeps the record for that window; no writer inside ability-cost, mana-ability or replacement resolution."
         }));
+    // The compressed P0 snapshot also predates the AutoPass return memory. It is
+    // a seat's own preference state: written by that seat's mode selection,
+    // consumed when the mode ends at a turn start or between games, replaced by
+    // a rewind's preference carry and cleared by a probe.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "priority_passing_returns",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written only by a player's own SetPriorityPassingMode, the turn-start and between-games end of a standing AutoPass, a rewind's preference carry and the probe clear; no ability-cost, mana-ability or replacement-resolution writer."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "arranged_libraries_this_resolution",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::engine_resolution_choices::handle_resolution_choice",
+            "derivability": "The chosen Dig order supplies DisplayOnly evidence for prompt wording. Shuffling that library or ending the resolution clears the evidence. Only the library order itself affects rules state."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "viewer_serialization",
+            "classification": "out_of_closure_clone",
+            "clone_site_ids": ["crates/engine/src/game/visibility.rs:1892:filter_state_for_scope:assign"],
+            "provenance_ref": "crates/engine/src/game/visibility.rs::filter_state_for_scope",
+            "reason": "Only the filtered clone receives the serialization policy, including for unseated viewers. The comparison destructure ignores it. Neither site writes authoritative game state."
+        }));
+    // The compressed P0 snapshot also predates the previous-turn damage ledger
+    // (`damage_dealt_last_turn`), which rotates from `damage_dealt_this_turn`
+    // at `turns::begin_next_turn` after turn-skip exits and shares its P2
+    // ledger command family.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "damage_dealt_last_turn",
+            "classification": "proposed_authority",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit (P2, new)",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "previous-turn damage ledger rotated from damage_dealt_this_turn at committed turn boundaries."
+            }],
+            "composition_policy": "semantic keyed edit; rotate from damage_dealt_this_turn only at a committed turn boundary after turn-skip exits."
+        }));
+    // The resolution_stack row owns the rules operands of frame transitions.
+    // The nested pending_look, predecessor_look and completed_look are derived
+    // DisplayOnly values. record_frame_transition omits them from the journal
+    // (see private_look_is_live_only_in_the_frame_that_owns_it).
     matrix
 }
 
@@ -182,6 +325,25 @@ fn non_write_site_identity(site: &Value) -> String {
             .as_bool()
             .expect("CR733 side-effect site must name its reachability"),
     )
+}
+
+/// The function names a `final_authority` path names: its last segment, or each member of a
+/// trailing `{a, b}` group; a parenthesised status suffix is dropped.
+fn authority_fns(path: &str) -> BTreeSet<String> {
+    let path = path.split(" (").next().unwrap_or(path);
+    match path.split_once('{') {
+        Some((_, group)) => group
+            .trim_end_matches('}')
+            .split(',')
+            .map(|function| function.trim().to_owned())
+            .collect(),
+        None => path
+            .rsplit("::")
+            .next()
+            .map(str::to_owned)
+            .into_iter()
+            .collect(),
+    }
 }
 
 #[test]
@@ -427,6 +589,96 @@ fn cr733_authority_matrix_covers_the_fresh_write_census() {
             "new reachable CR733 write-family field {field:?} is unmapped"
         );
     }
+
+    // A `landed` row's field is written, at every reachable site, only inside its final
+    // authority or at one of its excluded clone sites, and the authority itself writes it.
+    let mut landed_rows = 0;
+    for entry in matrix["fields"]
+        .as_array()
+        .expect("CR733 authority matrix must contain a fields array")
+        .iter()
+        .filter(|entry| entry["authority_status"].as_str() == Some("landed"))
+    {
+        landed_rows += 1;
+        let field = entry["field"].as_str().expect("landed row names its field");
+        let authority = authority_fns(
+            entry["final_authority"]
+                .as_str()
+                .expect("landed row names its final authority"),
+        );
+        let excluded: BTreeSet<(String, String)> = entry["excluded_clone_site_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|id| {
+                let mut parts = id.as_str().expect("site ids are strings").splitn(4, ':');
+                let file = parts.next().unwrap_or_default().to_owned();
+                let function = parts.nth(1).unwrap_or_default().to_owned();
+                (file, function)
+            })
+            .collect();
+        // A row whose exclusions name receivers (`file:line:fn:receiver:pattern`) is checked at
+        // every census site, keyed by `(file, fn, receiver)`; the rest at reachable `(file, fn)`.
+        let receiver_excluded: BTreeSet<(String, String, String)> = entry
+            ["excluded_non_gamestate_site_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|id| {
+                let mut parts = id.as_str().expect("site ids are strings").splitn(5, ':');
+                let file = parts.next().unwrap_or_default().to_owned();
+                let function = parts.nth(1).unwrap_or_default().to_owned();
+                let receiver = parts.next().unwrap_or_default().to_owned();
+                (file, function, receiver)
+            })
+            .collect();
+        let every_site = !receiver_excluded.is_empty();
+        let sites: Vec<(String, String, String, bool)> = census["sites"]
+            .as_array()
+            .expect("fresh CR733 census must contain a sites array")
+            .iter()
+            .filter(|site| {
+                site["family"].as_str() == Some("write")
+                    && site["field"].as_str() == Some(field)
+                    && (every_site || site["reachable"].as_bool() == Some(true))
+            })
+            .map(|site| {
+                (
+                    site["file"].as_str().unwrap_or_default().to_owned(),
+                    site["fn"].as_str().unwrap_or_default().to_owned(),
+                    site["receiver"].as_str().unwrap_or_default().to_owned(),
+                    site["reachable"].as_bool() == Some(true),
+                )
+            })
+            .collect();
+        let stray: Vec<_> = sites
+            .iter()
+            .filter(|(file, function, receiver, _)| {
+                !authority.contains(function)
+                    && if every_site {
+                        !receiver_excluded.contains(&(
+                            file.clone(),
+                            function.clone(),
+                            receiver.clone(),
+                        ))
+                    } else {
+                        !excluded.contains(&(file.clone(), function.clone()))
+                    }
+            })
+            .map(|(file, function, receiver, _)| (file, function, receiver))
+            .collect();
+        assert!(
+            stray.is_empty(),
+            "landed field {field:?} is written outside its authority {authority:?}: {stray:?}"
+        );
+        assert!(
+            sites
+                .iter()
+                .any(|(_, function, _, reachable)| *reachable && authority.contains(function)),
+            "landed field {field:?} has no reachable write inside its authority {authority:?}"
+        );
+    }
+    assert!(landed_rows > 0, "at least one CR733 matrix row is landed");
 
     // Everything below pins exact census counts and site identities (including
     // line numbers) for every scanned engine file. Running those pins

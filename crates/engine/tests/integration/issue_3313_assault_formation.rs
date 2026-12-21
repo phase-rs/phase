@@ -7,6 +7,7 @@
 //!   didn't have defender.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -33,12 +34,13 @@ fn assault_formation_assigns_combat_damage_from_toughness() {
     evaluate_layers(runner.state_mut());
 
     let obj = runner.state().objects.get(&attacker).expect("attacker");
-    assert!(
-        obj.assigns_damage_from_toughness,
+    assert_eq!(
+        obj.damage_assignment_basis,
+        Some(engine::types::ability::DamageAssignmentBasis::Toughness),
         "Assault Formation should make creatures assign damage from toughness"
     );
-    assert_eq!(obj.power, Some(1));
-    assert_eq!(obj.toughness, Some(4));
+    assert_eq!(obj.power(Reader::Outside), Some(1));
+    assert_eq!(obj.toughness(Reader::Outside), Some(4));
 
     run_combat(&mut runner, vec![attacker], vec![]);
 
@@ -95,7 +97,7 @@ fn assault_formation_green_ability_lets_defender_attack_for_toughness_damage() {
 #[test]
 fn assault_formation_static_parses_assign_damage_from_toughness() {
     use engine::parser::oracle_static::parse_static_line_multi;
-    use engine::types::ability::ContinuousModification;
+    use engine::types::ability::{ContinuousModification, DamageAssignmentBasis};
 
     let defs = parse_static_line_multi(
         "Each creature you control assigns combat damage equal to its toughness rather than its power.",
@@ -108,7 +110,9 @@ fn assault_formation_static_parses_assign_damage_from_toughness() {
     assert!(
         defs[0]
             .modifications
-            .contains(&ContinuousModification::AssignDamageFromToughness),
+            .contains(&ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness
+            }),
         "Assault Formation static must assign damage from toughness"
     );
 }

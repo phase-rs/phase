@@ -10,6 +10,7 @@
 //! triggered ability started resolving, you can't pay {1} and won't create a
 //! token."
 
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -245,7 +246,7 @@ fn wolf_of_devils_breach_with_empty_hand_is_not_offered() {
     assert_eq!(untapped_lands(&runner, &lands), 2, "{{1}}{{R}} is not paid");
     assert_eq!(runner.state().objects[&bear].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         0,
         "the \"If you do\" damage does not happen"
     );
@@ -552,14 +553,19 @@ fn float_land(runner: &mut GameRunner, land: ObjectId) {
         engine::game::mana_sources::activatable_mana_actions_for_player(runner.state(), P0)
             .into_iter()
             .find_map(|action| match action {
-                GameAction::TapLandForMana { selection } if selection.source.object_id == land => {
+                GameAction::TapLandForMana { selection, .. }
+                    if selection.source.object_id == land =>
+                {
                     Some(selection)
                 }
                 _ => None,
             })
             .expect("the land exposes a mana action");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
         .expect("float the land's mana");
     assert_eq!(
         runner.state().players[P0.0 as usize].mana_pool.total(),

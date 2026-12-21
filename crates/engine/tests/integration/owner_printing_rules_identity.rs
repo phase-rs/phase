@@ -380,12 +380,15 @@ fn tap(runner: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine offers the land's mana ability while paying");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap the land");
 }
 
@@ -2015,13 +2018,16 @@ fn an_invalid_occurrence_stamp_is_repaired_as_today() {
     }
 }
 
-fn committed_dump(name: &str) -> &'static [u8] {
+fn committed_test_scenario(name: &str) -> Value {
     match name {
-        "dellian_emblem_conqueror_4p" => {
-            include_bytes!("../fixtures/dellian_emblem_conqueror_4p.json.gz").as_slice()
-        }
+        "dellian_emblem_conqueror_4p" => engine::types::game_state::dellian_loop_test_scenario(),
         "tenacity_exquisite_blood_4p" => {
-            include_bytes!("../fixtures/tenacity_exquisite_blood_4p.json.gz").as_slice()
+            let json = gunzip(include_bytes!(
+                "../fixtures/tenacity_exquisite_blood_4p.json.gz"
+            ));
+            let mut envelope: Value = serde_json::from_str(&json).unwrap();
+            engine::types::game_state::record_captured_onsets(&mut envelope);
+            envelope
         }
         other => panic!("no committed dump named {other}"),
     }
@@ -2049,14 +2055,7 @@ fn live_record_stamps(state: &GameState) -> Vec<(Vec<String>, Value, Value)> {
 #[test]
 fn real_saves_reconcile_as_before() {
     for name in ["dellian_emblem_conqueror_4p", "tenacity_exquisite_blood_4p"] {
-        let mut json = String::new();
-        flate2::read::GzDecoder::new(committed_dump(name))
-            .read_to_string(&mut json)
-            .expect("fixture .json.gz inflates to UTF-8 JSON");
-        let mut envelope: Value =
-            serde_json::from_str(&json).expect("dump envelope parses as JSON");
-        // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
-        engine::types::game_state::record_captured_onsets(&mut envelope);
+        let envelope = committed_test_scenario(name);
         let loaded = serde_json::from_value::<PersistedGameState>(envelope["gameState"].clone())
             .expect("gameState deserializes through the production decoder")
             .into_game_state()
@@ -2343,10 +2342,7 @@ fn prompt_identity_priority_native_vector() {
 
 #[test]
 fn prompt_identity_matches_real_delivered_trigger_for_every_viewer() {
-    let mut envelope: Value =
-        serde_json::from_str(&gunzip(committed_dump("dellian_emblem_conqueror_4p"))).unwrap();
-    // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
-    engine::types::game_state::record_captured_onsets(&mut envelope);
+    let envelope = engine::types::game_state::dellian_loop_test_scenario();
     let state = serde_json::from_value::<PersistedGameState>(envelope["gameState"].clone())
         .unwrap()
         .into_game_state()
@@ -2394,7 +2390,7 @@ fn prompt_identity_ignores_nested_printing_but_not_lki_power() {
         if let Some(code) = code {
             stamp(&mut state, bear, code);
         }
-        state.objects.get_mut(&bear).unwrap().power = Some(power);
+        state.objects.get_mut(&bear).unwrap().set_power(Some(power));
         let record = state.objects[&bear].snapshot_for_zone_change(
             bear,
             Some(Zone::Battlefield),

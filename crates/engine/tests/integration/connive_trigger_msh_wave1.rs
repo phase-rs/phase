@@ -13,6 +13,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::triggers::process_triggers;
 use engine::parser::oracle::parse_oracle_text;
@@ -272,7 +273,7 @@ fn modok_activation_pays_3_life_and_self_connives() {
     let idx = modok_connive_index(&runner, id);
     assert_eq!(
         runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -291,7 +292,7 @@ fn modok_activation_pays_3_life_and_self_connives() {
     // CR 701.50a: nonland discard places one +1/+1 counter on the SELF conviver.
     assert_eq!(
         outcome.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

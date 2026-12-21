@@ -333,7 +333,7 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.addInitScript(({ language, dock, dx, dy, logPanelLastChoice, scale, motion }) => {
-    // Seed schema 41 so the board also exercises the 41 -> 42 preferences migration.
+    // Seed schema 41 so the board also exercises the 41 -> 43 preferences migration.
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
       language, stackDockSide: dock, logPanelLastChoice: logPanelLastChoice ?? "open", cardSize: "small", multiplayerBoardLayout: "focused",
       multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: motion ? 1 : 0,
@@ -454,6 +454,8 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
         observation.stackReviewCompletedMessages.includes(action));
   })).toBe(true);
   await page.mouse.move(0, 0);
+  // Opening the callout and moving focus above may have scrolled the board (see resetBoardScroll).
+  await resetBoardScroll(page);
   // A pre-cast board has no stack yet; its caster waits for the panel after casting.
   if (custom?.count === 0) return;
   await waitForStackPanel(page);
@@ -471,6 +473,8 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
       }).click();
     }
     await expectLogState(page, logPanelLastChoice, language);
+    // The menu clicks may have scrolled the board again (see resetBoardScroll).
+    await resetBoardScroll(page);
     await waitForStill(page.getByTestId("stack-panel"));
     await page.mouse.move(0, 0);
   }
@@ -682,7 +686,7 @@ for (const dock of ["left", "right"] as const) {
     expect(await page.evaluate(() => {
       const saved = JSON.parse(localStorage.getItem("phase-preferences")!);
       return { version: saved.version, dock: saved.state.stackDockSide, offset: saved.state.flexLayout.widgets.stackPanel };
-    })).toEqual({ version: 42, dock, offset: { dx, dy: 0 } });
+    })).toEqual({ version: 43, dock, offset: { dx, dy: 0 } });
     const measureExpanded = () => panel.evaluate((element, dockSide) => {
       const widget = element.closest<HTMLElement>('[data-flex-zone="stackPanel"]');
       const board = widget?.closest<HTMLElement>(".contain-paint");
@@ -1112,12 +1116,26 @@ async function castOptPair(page: Page, options: CastOptions = {}) {
   return page.locator("[data-stack-entry]").first();
 }
 
+/** Puts every paint-contained board back at its scroll origin so geometry checks start from it.
+ *  The board hides its overflow, so a wheel or touch drag cannot scroll it, but focus can, and
+ *  Playwright scrolls such a box to bring a control into view before it clicks (the hand card's
+ *  double click moved the board 192px sideways or 84px down on a 1920x1080 page), and the stack
+ *  panel then sits that far off from where its layout puts it: hit tests and gaps measured
+ *  against it fail only in the runs where the click scrolled. */
+async function resetBoardScroll(page: Page) {
+  await page.evaluate(() => {
+    document.querySelectorAll<HTMLElement>(".contain-paint").forEach((board) => board.scrollTo(0, 0));
+  });
+}
+
 async function castOnBoard(page: Page, { viewport, ...options }: CastOptions, state: unknown, cast: (language: "en" | "ja") => Promise<void>, count = 1) {
   // Cast at a desktop size where the hand fan and every target stay clear of even a 2x stack card,
   // then show the stack at the test's size.
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, { ...options, custom: { state, count: 0 } });
   await cast(options.language ?? "en");
+  // The clicks above may have scrolled the board (see resetBoardScroll).
+  await resetBoardScroll(page);
   await expect(page.locator("[data-stack-entry]")).toHaveCount(count);
   // Leave no hovered card inspected: at a phone size an inspected card opens as a modal preview.
   const preview = page.locator("[data-card-preview]");
@@ -1320,7 +1338,7 @@ for (const { label, viewport, scale, cardHeight } of [
 }
 
 test("third review F4: a tap in the top-left corner of a x2 row's name button reaches the button", async ({ page }) => {
-  const row = await castOptPair(page, { viewport: { width: 390, height: 660 } });
+  const row = await castOptPair(page, { viewport: { width: 390, height: 620 } });
   // Both engine-cast Opts are in this one row.
   await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
   const badge = row.getByTestId("stack-group-count");
@@ -1700,10 +1718,13 @@ for (const dock of ["left", "right"] as const) {
     // below the 400px board, while scrollEnd incorrectly remains zero.
     await expectBoundedHeader(page, 0, "2");
     const nextController = entries[1].getByTestId("stack-controller-name");
-    // With the mode buttons gone from the action rail, the two 48px rows and
-    // their card fit this board whole on either dock: the controller is in view.
+    // This touch viewport gives the rail's combat steps 44px targets, so the
+    // right dock (which stops at the rail's top) holds the pile shorter and the
+    // second controller starts below the fold: it stays reachable by scrolling
+    // (with the two-row corner panel it starts 42px below it). Docked left the
+    // two 48px rows and their card fit whole.
     if (dock === "right") {
-      await expectReachableInPile(page, nextController, { clippedAtStart: false });
+      await expectReachableInPile(page, nextController, { clippedAtStart: true });
     } else {
       await expect(page.getByTestId("stack-pile-scroller")).toHaveCSS("overflow-y", "hidden");
       expect(await clippedByPile(nextController), "premise: the whole pile fits docked left").toBe(0);
@@ -2918,7 +2939,7 @@ for (const table of ["two seats", "three-seat free-for-all", "two-headed giant, 
       const resolvingStack = page.getByRole("button", { name: "Resolving Stack...", exact: true });
       const resolve = page.getByRole("button", { name: "Resolve", exact: true });
 
-      await page.getByRole("button", { name: /^Resolve All/ }).click();
+      await page.getByRole("button", { name: /^Resolve all/ }).click();
       for (const remaining of [3, 2, 1]) {
         // The run waits on this player's own pass: both controls are offered.
         await expect(page.locator("[data-stack-entry]")).toHaveCount(remaining);

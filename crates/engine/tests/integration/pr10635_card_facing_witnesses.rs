@@ -2,6 +2,7 @@
 //! York's Vehicle animation, the exact-two "other target" untap/tap cards, and
 //! Mojave Desert's per-player shuffle.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -65,7 +66,13 @@ fn new_new_york_makes_noncreature_artifacts_vehicles_that_become_creatures_only_
         object.card_types.subtypes.iter().any(|s| s == "Vehicle"),
         "the Treasure became a Vehicle"
     );
-    assert_eq!((object.power, object.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
     assert!(object.has_keyword(&Keyword::Flying));
     assert!(object.has_keyword(&Keyword::Haste));
     assert!(

@@ -8,6 +8,7 @@ import {
   CombatPhaseIndicator,
   PhaseIndicatorLeft,
   PhaseIndicatorRight,
+  PhaseTickTrack,
 } from "../PhaseStopBar.tsx";
 
 describe("PhaseStopBar", () => {
@@ -398,5 +399,131 @@ describe("PhaseStopBar", () => {
     expect(outer).not.toHaveBeenCalled();
     fireEvent.keyDown(tile, { key: "Escape" });
     expect(outer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PhaseTickTrack", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("marks only the eligible inline tile across phase changes, never a seat or popover copy", () => {
+    useGameStore.setState({ gameState: buildGameState({ phase: "Draw" }) });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    const { container } = render(
+      <>
+        <div data-testid="seat"><PhaseIndicatorLeft /></div>
+        <div data-testid="inline"><PhaseTickTrack><PhaseIndicatorLeft /></PhaseTickTrack></div>
+        <div data-testid="popover"><PhaseIndicatorLeft /></div>
+      </>,
+    );
+    const tick = () => container.querySelector<HTMLElement>(".phase-tick");
+    const expectInline = (name: RegExp) => {
+      expect(container.querySelectorAll("[data-phase-current]")).toHaveLength(3);
+      expect(container.querySelectorAll(".phase-tick")).toHaveLength(1);
+      const current = screen.getByTestId("inline").querySelector("[data-phase-current]");
+      expect(current).toHaveAccessibleName(name);
+      expect(tick()?.parentElement).toBe(current);
+      for (const copy of ["seat", "popover"]) expect(screen.getByTestId(copy)).not.toContainElement(tick());
+    };
+    expectInline(/Draw step/);
+    act(() => useGameStore.setState({ gameState: buildGameState({ phase: "PreCombatMain" }) }));
+    expectInline(/First main phase/);
+    act(() => useGameStore.setState({ gameState: buildGameState({ phase: "Untap" }) }));
+    expect(tick()).toBeNull();
+  });
+
+  it("cancels a flight when its track leaves and suppresses it for speed zero and reduced motion", () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", () => media);
+    // Tiles drawn at twice their layout size: the flight still covers screen px.
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(20);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const draw = this.getAttribute("aria-label")?.includes("Draw step");
+      const shifted = this.parentElement?.firstElementChild?.hasAttribute("data-phase-current");
+      return new DOMRect(draw ? (shifted ? 180 : 100) : 20, 50, 40, 30);
+    });
+    const cancel = vi.fn();
+    const animate = vi.fn(() => ({ cancel }));
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+      useGameStore.setState({ gameState: buildGameState({ phase: "Upkeep" }) });
+      const view = render(<PhaseTickTrack><PhaseIndicatorLeft /></PhaseTickTrack>);
+      act(() => useGameStore.setState({ gameState: buildGameState({ phase: "Draw" }) }));
+      expect(animate).toHaveBeenCalledTimes(1);
+      act(() => useGameStore.setState({ gameState: buildGameState({ phase: "Upkeep" }) }));
+      expect(animate).toHaveBeenLastCalledWith([
+        { transform: "translate(80px, 0px)" },
+        expect.anything(),
+        { transform: "translate(0, 0)" },
+      ], expect.anything());
+      cancel.mockClear();
+      view.rerender(<PhaseTickTrack enabled={false}><PhaseIndicatorLeft /></PhaseTickTrack>);
+      expect(cancel).toHaveBeenCalled();
+      expect(view.container.querySelector(".phase-tick")).toBeNull();
+      view.rerender(<PhaseTickTrack><PhaseIndicatorLeft /></PhaseTickTrack>);
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 0 }));
+      act(() => useGameStore.setState({ gameState: buildGameState({ phase: "PreCombatMain" }) }));
+      media.matches = true;
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 1 }));
+      act(() => useGameStore.setState({ gameState: buildGameState({ phase: "Draw" }) }));
+      expect(animate).toHaveBeenCalledTimes(2);
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "animate", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    }
+  });
+
+  it("starts a flight where the tick was drawn after its widget is rescaled with no resize to observe", () => {
+    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
+    // A widget 200px wide drawn at `scale`: tiles keep their layout spots and are drawn scaled.
+    let scale = 1;
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-flex-zone") ? 200 : 20;
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-flex-zone")) return new DOMRect(0, 0, 200 * scale, 50 * scale);
+      const left = this.getAttribute("aria-label")?.includes("Draw step") ? 120 : 20;
+      return new DOMRect(left * scale, 10 * scale, 40 * scale, 30 * scale);
+    });
+    const animate = vi.fn(() => ({ cancel: vi.fn() }));
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+      useGameStore.setState({ gameState: buildGameState({ phase: "Upkeep" }) });
+      render(<div data-flex-zone="actionRail"><PhaseTickTrack><PhaseIndicatorLeft /></PhaseTickTrack></div>);
+      // The rail is shrunk by a transform: nothing a ResizeObserver sees changes.
+      scale = 0.5;
+      act(() => useGameStore.setState({ gameState: buildGameState({ phase: "Draw" }) }));
+      // The upkeep tile is now drawn at 20px (its centre, 40, at half size) and the draw tile at 70px:
+      // the tick starts 50px left of its new tile, where it was last drawn, not 30px (the old scale).
+      expect(animate).toHaveBeenLastCalledWith([
+        { transform: "translate(-50px, 0px)" },
+        expect.anything(),
+        { transform: "translate(0, 0)" },
+      ], expect.anything());
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "animate", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    }
+  });
+
+  it("reads no document-wide tile and starts no timer", () => {
+    vi.useFakeTimers();
+    try {
+      useGameStore.setState({ gameState: buildGameState({ phase: "Draw" }) });
+      const search = vi.spyOn(document, "querySelectorAll");
+      const { container } = render(<PhaseTickTrack><PhaseIndicatorLeft /></PhaseTickTrack>);
+      expect(container.querySelector(".phase-tick")).not.toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(search.mock.calls.filter(([selector]) => selector.includes("data-phase-current"))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

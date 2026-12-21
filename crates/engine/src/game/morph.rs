@@ -5,7 +5,10 @@ use crate::types::ability::{
 };
 use crate::types::card_type::{CardType, CoreType};
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, PendingCostMoveResume, TurnFaceUpMoveKind, WaitingFor};
+use crate::types::game_state::{
+    GameState, ManaAmountComposition, PayableResource, PendingCostMoveResume, TurnFaceUpMoveKind,
+    WaitingFor,
+};
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaCost;
@@ -100,7 +103,8 @@ pub(crate) fn turn_face_up_offer(
             )
             .then_some(())?;
             Some(if super::casting_costs::cost_has_x(&cost) {
-                TurnFaceUpOffer::RequiresChosenX
+                x_zero_goes_through(state, player, object_id).then_some(())?;
+                TurnFaceUpOffer::RequiresChosenX(cost)
             } else {
                 TurnFaceUpOffer::Ready
             })
@@ -130,13 +134,27 @@ pub(crate) fn turn_face_up_offer(
     }
 }
 
-/// The shape of an available turn-face-up action. `RequiresChosenX` carries no
-/// value on purpose: CR 107.3d says the player chooses X immediately before
+/// CR 107.3d: whether announcing X can lead anywhere. The affordability preview does not see
+/// everything a payment does, and a prompt that no answer completes would strand an AI seat, which
+/// is not offered Cancel. So the cheapest answer is run once on a copy, in a lifecycle frame of its
+/// own so nothing it installs is reported by an action in progress.
+fn x_zero_goes_through(state: &GameState, player: PlayerId, object_id: ObjectId) -> bool {
+    let _probe = super::engine::SimulationProbeGuard::enter();
+    let frame = super::lifecycle::enter_action_frame();
+    super::perf_counters::record_state_clone_for_legality();
+    let mut trial = state.clone();
+    let accepted = handle_turn_face_up(&mut trial, player, object_id, 0, &mut Vec::new()).is_ok();
+    frame.discard();
+    accepted
+}
+
+/// The shape of an available turn-face-up action. `RequiresChosenX` carries
+/// the reduced cost but no chosen value: CR 107.3d says the player chooses X immediately before
 /// paying, so neither the progress gate nor the offer list may guess one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TurnFaceUpOffer {
     Ready,
-    RequiresChosenX,
+    RequiresChosenX(ManaCost),
 }
 
 /// Enumerates the current holder's face-up special-action outcomes in
@@ -152,7 +170,7 @@ pub(in crate::game) fn priority_turn_face_up_candidates(
         .copied()
         .filter_map(|object_id| {
             Some(match turn_face_up_offer(state, player, object_id)? {
-                TurnFaceUpOffer::RequiresChosenX => PriorityTurnFaceUpCandidate::RequiresChosenX,
+                TurnFaceUpOffer::RequiresChosenX(_) => PriorityTurnFaceUpCandidate::RequiresChosenX,
                 TurnFaceUpOffer::Ready => PriorityTurnFaceUpCandidate::Ready(
                     PriorityTurnFaceUpAnnouncement::new(object_id),
                 ),
@@ -166,7 +184,7 @@ pub(in crate::game) fn priority_turn_face_up_candidates(
     for &object_id in &state.command_zone {
         if let Some(offer) = turn_face_up_offer(state, player, object_id) {
             candidates.push(match offer {
-                TurnFaceUpOffer::RequiresChosenX => PriorityTurnFaceUpCandidate::RequiresChosenX,
+                TurnFaceUpOffer::RequiresChosenX(_) => PriorityTurnFaceUpCandidate::RequiresChosenX,
                 TurnFaceUpOffer::Ready => PriorityTurnFaceUpCandidate::Ready(
                     PriorityTurnFaceUpAnnouncement::new(object_id),
                 ),
@@ -294,12 +312,12 @@ pub fn apply_face_down_creature_characteristics(
         ),
         FaceDownBody::Noncreature => (profile.power, profile.toughness),
     };
-    obj.power = power;
-    obj.toughness = toughness;
-    obj.base_power = power;
-    obj.base_toughness = toughness;
-    obj.layer_base_power = power;
-    obj.layer_base_toughness = toughness;
+    obj.set_power(power);
+    obj.set_toughness(toughness);
+    obj.set_copiable_base_power(power);
+    obj.set_copiable_base_toughness(toughness);
+    obj.set_layer_base_power(power);
+    obj.set_layer_base_toughness(toughness);
     obj.card_types = CardType {
         supertypes: vec![],
         core_types,
@@ -351,11 +369,11 @@ pub fn apply_face_down_creature_characteristics(
     // `base_*` twins must blank too: the layer reset writes them back into the
     // live fields on every evaluation. The real values are preserved in
     // `back_face` (snapshotted BEFORE this runs) and restored on turn-up.
-    obj.loyalty = None;
+    obj.set_loyalty(None);
     obj.base_loyalty = None;
     obj.printed_loyalty = None;
     obj.base_printed_loyalty = None;
-    obj.defense = None;
+    obj.set_defense(None);
     obj.base_defense = None;
     // Face-down install rewrites the printed base: restore the derived art
     // baseline (a face-down token renders its face-down body, never the
@@ -586,6 +604,55 @@ pub(crate) fn turn_face_up_prepare(
         .ok_or_else(|| {
             EngineError::InvalidAction("Card cannot be turned face up (no morph cost)".to_string())
         })
+}
+
+/// CR 107.3d + CR 702.37e / CR 702.168d: request X privately, without
+/// paying or revealing the permanent. The answer takes the special action.
+pub(super) fn begin_turn_face_up(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> Result<WaitingFor, EngineError> {
+    let Some(TurnFaceUpOffer::RequiresChosenX(base_cost)) =
+        turn_face_up_offer(state, player, object_id)
+    else {
+        return Err(EngineError::InvalidAction(
+            "No payable turn-face-up X cost".to_string(),
+        ));
+    };
+    // CR 106.6 + CR 118.3: `max_x_value` is an arithmetic ceiling that counts mana a special
+    // action may not spend, so the published maximum is the largest X the turn-up payment preview
+    // itself accepts. Payability only falls as X rises.
+    let max = super::casting_costs::largest_x_satisfying_at_most(
+        super::casting_costs::max_x_value(state, player, &base_cost, None),
+        |x| {
+            let mut cost = base_cost.clone();
+            cost.concretize_x(x);
+            super::casting::can_pay_special_action_mana_cost_after_auto_tap(
+                state,
+                player,
+                Some(object_id),
+                &cost,
+                crate::types::mana::SpecialAction::TurnFaceUp,
+                super::casting::PausedManaPayment::Resumable,
+            )
+        },
+    );
+    Ok(WaitingFor::PayAmountChoice {
+        player,
+        min: 0,
+        max,
+        resource: PayableResource::Mana {
+            base_cost,
+            composition: ManaAmountComposition::ConcretizeX,
+            turn_face_up: Some(ObjectIncarnationRef::from_object(
+                &state.objects[&object_id],
+            )),
+        },
+        accumulated: 0,
+        source_id: object_id,
+        pending_mana_ability: None,
+    })
 }
 
 /// CR 116.2b + CR 702.37e / CR 702.168d / CR 701.40b: take the turn-face-up
@@ -953,6 +1020,7 @@ pub(crate) fn resume_turn_face_up_cost_move(
         remaining_cost,
         deferred_cost_events,
         departure_record_indices,
+        departure_snapshots,
     }) = state.pending_cost_move_resume.take()
     else {
         return Ok(state.waiting_for.clone());
@@ -970,7 +1038,11 @@ pub(crate) fn resume_turn_face_up_cost_move(
             start_at_index: paused_at_index + 1,
             remaining_cost,
         },
-        CostMoveLedger::resumed(deferred_cost_events, departure_record_indices),
+        CostMoveLedger::resumed(
+            deferred_cost_events,
+            departure_record_indices,
+            departure_snapshots,
+        ),
         cost_event_start,
         events,
     )
@@ -1014,14 +1086,24 @@ pub(crate) fn move_turn_face_up_cost_objects(
         start_at_index,
         remaining_cost,
     } = request;
+    if start_at_index == 0 {
+        ledger.capture_departures(state, &chosen);
+    }
     for (index, &object_id) in chosen.iter().enumerate().skip(start_at_index) {
-        let Some(choice_player) =
-            pay_turn_face_up_cost_object(state, player, source, move_kind, object_id, events)?
+        let Some(choice_player) = crate::game::zones::with_departure_snapshot(
+            state,
+            ledger.departure_snapshots(),
+            object_id,
+            |state| {
+                pay_turn_face_up_cost_object(state, player, source, move_kind, object_id, events)
+            },
+        )?
         else {
             continue;
         };
         let withhold = ledger.retain_paused_fragment(state, &events[cost_event_start..], &chosen);
-        let (deferred_cost_events, departure_record_indices) = ledger.into_parts();
+        let (deferred_cost_events, departure_record_indices, departure_snapshots) =
+            ledger.into_parts();
         state.pending_cost_move_resume = Some(PendingCostMoveResume::TurnFaceUpCostMove {
             player,
             source,
@@ -1032,6 +1114,7 @@ pub(crate) fn move_turn_face_up_cost_objects(
             remaining_cost,
             deferred_cost_events,
             departure_record_indices,
+            departure_snapshots,
         });
         if state.pending_replacement.is_some() {
             super::costs::pause_cost_payment_for_replacement_choice(state, choice_player);
@@ -1149,7 +1232,7 @@ pub(crate) fn finish_paid_turn_face_up(
         .get(&source.object_id)
         .is_some_and(|obj| obj.incarnation == source.incarnation && obj.zone == Zone::Battlefield);
     if !original_still_on_battlefield {
-        state.waiting_for = WaitingFor::Priority { player };
+        state.set_waiting_for(WaitingFor::Priority { player });
         return Ok(state.waiting_for.clone());
     }
 
@@ -1197,7 +1280,7 @@ pub(crate) fn finish_paid_turn_face_up(
     // same lifecycle as `announced_source_x`; a following paid flip
     // overwrites it before ITS commit.
     state.turn_up_paid_cost_source = Some((source.object_id, cost_source));
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     turn_face_up(state, player, source.object_id, events)?;
     // CR 603.2 + CR 603.3b: when the pipeline paused, the reducer's settled
     // epilogue will not run for this action, so the `TurnedFaceUp` observer
@@ -1436,6 +1519,7 @@ pub fn manifest(
 mod tests {
     use super::super::printed_cards::snapshot_object_face;
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::QuantityExpr;
     use crate::types::identifiers::CardId;
@@ -1450,8 +1534,8 @@ mod tests {
             Zone::Hand,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(4);
-        obj.toughness = Some(5);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(5));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -1488,8 +1572,8 @@ mod tests {
         assert!(obj.face_down);
         assert_eq!(obj.zone, Zone::Battlefield);
         assert_eq!(obj.name, "");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
         assert!(obj.card_types.subtypes.is_empty());
         assert!(obj.keywords.is_empty());
@@ -1770,8 +1854,16 @@ mod tests {
             obj.face_down,
             "resumed morph entry must be FACE DOWN (CR 708.3) — face-up resume leaks the hidden card"
         );
-        assert_eq!(obj.power, Some(2), "vanilla 2/2 face-down profile");
-        assert_eq!(obj.toughness, Some(2), "vanilla 2/2 face-down profile");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            Some(2),
+            "vanilla 2/2 face-down profile"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(2),
+            "vanilla 2/2 face-down profile"
+        );
         assert_eq!(obj.name, "", "face-down profile hides the printed name");
         assert!(obj.card_types.subtypes.is_empty());
         assert!(
@@ -1857,8 +1949,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.face_down);
         assert_eq!(obj.name, "Secret Creature");
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(5));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(5));
         assert!(obj.card_types.subtypes.iter().any(|i| i == "Beast"));
         assert!(obj.keywords.contains(&Keyword::Trample));
         assert!(obj
@@ -2006,7 +2098,7 @@ mod tests {
         // five +1/+1 counters (and there is no stack trigger / response window).
         assert_eq!(
             state.objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -2063,7 +2155,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -2182,8 +2274,8 @@ mod tests {
             Zone::Library,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -2199,8 +2291,8 @@ mod tests {
         assert!(obj.face_down);
         assert_eq!(obj.zone, Zone::Battlefield);
         assert_eq!(obj.name, "");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert!(obj.keywords.is_empty());
 
         // Original data preserved
@@ -2222,8 +2314,8 @@ mod tests {
             Zone::Library,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -2239,7 +2331,7 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.face_down);
         assert_eq!(obj.name, "Manifest Target");
-        assert_eq!(obj.power, Some(5));
+        assert_eq!(obj.power(Reader::Outside), Some(5));
     }
 
     #[test]
@@ -2255,8 +2347,8 @@ mod tests {
             Zone::Library,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -2294,8 +2386,8 @@ mod tests {
             Zone::Library,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -2353,8 +2445,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(obj.face_down);
         assert_eq!(obj.name, "");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         // CR 708.2a: Creature always present; Artifact added (CR 205.1a).
         assert_eq!(
             obj.card_types.core_types,

@@ -17,6 +17,7 @@ use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{PlayerLeaveMove, ResolvedRulesJournal};
 use crate::types::stickers::StickerKind;
+use crate::types::triggers::ExploredCard;
 use crate::types::zones::Zone;
 
 /// Resolve a batch of events into structured log entries.
@@ -64,8 +65,23 @@ pub fn resolve_log_entries(
                 && !is_player_leave_move(events, index, &batch)
                 && !is_concealed_move(events, index, &batch, after))
             .then(|| {
-                let mut segments = format_segments(event, after);
+                let preserve_public_departure_name = matches!(
+                    event,
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(from),
+                        record,
+                        ..
+                    } if departed_face_up(*from, record)
+                        && arrived_face_down(&batch, *object_id, index, after)
+                );
+                let mut segments =
+                    format_segments_inner(event, after, preserve_public_departure_name);
                 name_ability_entries_by_source(&mut segments, before, after);
+                // CR 406.3 + CR 701.24a: a later face-down departure of the same
+                // object in this batch (a shuffled face-down pile manifested or
+                // cloaked) clears the name, so the public row cannot tie the card
+                // to the face-down permanent it became.
                 name_at_event_time(&mut segments, &batch, index + 1);
                 (!segments.is_empty()).then(|| GameLogEntry {
                     seq: 0, // Assigned by frontend
@@ -232,9 +248,7 @@ impl<'a> BatchIndex<'a> {
 }
 
 fn departed_face_down(record: &ZoneChangeRecord) -> bool {
-    record
-        .trigger_source_context()
-        .is_some_and(|context| context.face_down)
+    record.departed_face_down()
 }
 
 /// CR 400.2 + CR 406.3 + CR 708.9: whether the card's face was public as it left `from`.
@@ -440,6 +454,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         // CR 701.17a + CR 701.17c: never narrated, because the paired `ZoneChanged`
         // already names the milled card and this event exists for mill triggers.
         GameEvent::Milled { .. }
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::ExtraTurnCreated { .. }
         | GameEvent::PriorityPassed { .. }
@@ -455,6 +470,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::PermanentTapped { .. }
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::MulliganStarted
@@ -469,6 +485,8 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
+        // A cast cancellation has no narrated log entry.
+        | GameEvent::SpellCastCancelled { .. }
         // CR 714.2: bookkeeping the engine publishes so meta-triggers can
         // observe a chapter ability finishing; the chapter's own effects carry
         // the player-visible signal.
@@ -587,6 +605,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::SpeedChanged { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::DieRolled { .. }
         | GameEvent::DieRollIgnored { .. }
         | GameEvent::CoinFlipped { .. }
@@ -610,6 +629,7 @@ fn tone(event: &GameEvent) -> LogTone {
         GameEvent::Milled { .. }
         | GameEvent::LifeChanged { .. }
         | GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::CreatureExploited { .. }
         | GameEvent::TurnStarted { .. }
@@ -642,6 +662,8 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
+        // CR 733.1: undoing a cast is neutral bookkeeping, not damage or loss.
+        | GameEvent::SpellCastCancelled { .. }
         // CR 714.2: neither good nor bad news on its own — the drain or token
         // the observing trigger produces is what carries tone.
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -771,6 +793,8 @@ fn should_exclude_event(event: &GameEvent) -> bool {
         GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. } => true,
+        // CR 733.1: a cancelled cast is not narrated; its undo has no log line.
+        GameEvent::SpellCastCancelled { .. } => true,
         // ReplacementApplied is engine bookkeeping. The resulting life,
         // counter, zone, or damage event carries the player-facing outcome.
         GameEvent::ReplacementApplied { .. } => true,
@@ -967,6 +991,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         // already names the milled card and this event exists for mill triggers.
         GameEvent::Milled { .. }
         | GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::GameOver { .. }
         // CR 732.2: a halted runaway resolution is game-flow control, grouped
@@ -997,6 +1022,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::StackResolved { .. }
         // CR 714.2: a chapter ability finishing resolution is a stack event.
         | GameEvent::SagaChapterAbilityResolved { .. }
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::SpellCountered { .. } => LogCategory::Stack,
 
         GameEvent::AttackersDeclared { .. }
@@ -1076,7 +1102,9 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::Augmented { .. }
         | GameEvent::BecomesPlotted { .. } => LogCategory::State,
 
-        GameEvent::SpeedChanged { .. } | GameEvent::ArmyAmassed { .. } => LogCategory::Special,
+        GameEvent::SpeedChanged { .. }
+        | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. } => LogCategory::Special,
 
         GameEvent::TokenCreated { .. } | GameEvent::ObjectConjured { .. } => LogCategory::Token,
         GameEvent::CardCopyCreated { .. } => LogCategory::Token,
@@ -1154,9 +1182,35 @@ fn categorize(event: &GameEvent) -> LogCategory {
 }
 
 /// Exhaustive segment formatting for all event variants.
+#[cfg(test)]
 fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
+    format_segments_inner(event, state, false)
+}
+
+fn format_segments_inner(
+    event: &GameEvent,
+    state: &GameState,
+    use_public_departure_name: bool,
+) -> Vec<LogSegment> {
     match event {
         GameEvent::GameStarted => vec![text("Game started")],
+        GameEvent::LibraryPileDisclosed(disclosure) => {
+            use crate::types::events::LibraryPileOperation;
+            let count = disclosure.private_cards.len();
+            let description = match disclosure.operation {
+                LibraryPileOperation::Partition => format!(
+                    " separated the cards into piles of {count} face down and {} face up",
+                    disclosure.face_up_names.len(),
+                ),
+                LibraryPileOperation::BottomOrder | LibraryPileOperation::GraveyardOrder => {
+                    format!(" ordered {count} cards")
+                }
+                LibraryPileOperation::BottomPlacement => {
+                    format!(" put {count} cards on the bottom of their library")
+                }
+            };
+            vec![player_seg(state, disclosure.player), text(&description)]
+        }
         GameEvent::HiddenSearchViewed { .. } => vec![],
         GameEvent::ExtraTurnCreated { .. } => vec![],
         // CR 701.17a + CR 701.17c: never narrated, because the paired `ZoneChanged`
@@ -1297,6 +1351,8 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
                 // CR 702.6a: Equip activation.
                 AbilityTag::Equip => " activates equip: ",
                 AbilityTag::Augment => " activates augment: ",
+                // CR 702.43a: Modular's tagged ability is triggered — it never emits a KeywordAbilityActivated event, so this arm is unreachable.
+                AbilityTag::Modular => " activates modular: ",
             };
             vec![
                 player_seg(state, *player_id),
@@ -1330,6 +1386,19 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             vec![card_seg(state, *object_id), text(" is amassed")]
         }
 
+        // CR 701.44a + CR 701.44b: name the branch the revealed card took. A
+        // snapshot dropped from a viewer's copy (CR 400.2) names no card.
+        GameEvent::Explored { explorer, revealed } => explorer
+            .as_deref()
+            .map(|explorer| card_seg(state, explorer.identity.object_id))
+            .into_iter()
+            .chain(std::iter::once(text(match revealed {
+                Some(ExploredCard::Land) => " explores a land card",
+                Some(ExploredCard::Nonland) => " explores a nonland card",
+                None => " explores",
+            })))
+            .collect(),
+
         GameEvent::StackPushed { object_id } => {
             vec![card_seg(state, *object_id), text(" added to stack")]
         }
@@ -1355,6 +1424,9 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             text(" counters "),
             card_seg(state, *object_id),
         ],
+
+        // A cast cancellation has no narrated log entry.
+        GameEvent::SpellCastCancelled { .. } => vec![],
 
         GameEvent::Attached {
             attachment_id,
@@ -1408,14 +1480,40 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             object_id,
             from: Some(from),
             to,
-            ..
-        } => vec![
-            card_seg(state, *object_id),
-            text(" moves from "),
-            LogSegment::Zone(*from),
-            text(" to "),
-            LogSegment::Zone(*to),
-        ],
+            record,
+        } => {
+            // CR 400.2 + CR 406.3: if the card left a public zone face up, its
+            // identity was public. However, if the card arrives face up (e.g. an
+            // adventure spell exiled as a creature), the log should show the name
+            // it has in the destination zone (the after-state name). If it arrives
+            // face down (e.g. Yedora's graveyard return), the after-state name is
+            // empty, so we must use the move's recorded name. As a defense against
+            // snapshots taken after the face-down profile cleared the name, fall
+            // back to the trigger-source LKI snapshot when the record name is empty.
+            let name_seg = if use_public_departure_name {
+                let name = if record.name.is_empty() {
+                    record
+                        .trigger_source_context()
+                        .and_then(|ctx| (!ctx.lki.name.is_empty()).then_some(ctx.lki.name.clone()))
+                        .unwrap_or_default()
+                } else {
+                    record.name.clone()
+                };
+                LogSegment::CardName {
+                    name,
+                    object_id: *object_id,
+                }
+            } else {
+                card_seg(state, *object_id)
+            };
+            vec![
+                name_seg,
+                text(" moves from "),
+                LogSegment::Zone(*from),
+                text(" to "),
+                LogSegment::Zone(*to),
+            ]
+        }
         GameEvent::ZoneChanged {
             object_id,
             from: None,
@@ -1441,7 +1539,9 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             vec![player_seg(state, *player_id), text(" draws a card")]
         }
 
-        GameEvent::CardsDrawn { player_id, count } => vec![
+        GameEvent::CardsDrawn {
+            player_id, count, ..
+        } => vec![
             player_seg(state, *player_id),
             text(" draws "),
             num(*count as i32),
@@ -1520,6 +1620,10 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             text(" life to mana burn"),
         ],
 
+        // CR 702.179b: speed belongs to a player, who has none until a rule or
+        // effect sets it, so the line names it as that player's speed. The log
+        // shows an absent speed as 0, the value CR 702.179f gives it for effects
+        // that refer to speed.
         GameEvent::SpeedChanged {
             player,
             old_speed,
@@ -1529,7 +1633,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             let new_speed = i32::from(new_speed.unwrap_or(0));
             vec![
                 player_seg(state, *player),
-                text(" speed changes from "),
+                text("'s speed changes from "),
                 num(old_speed),
                 text(" to "),
                 num(new_speed),
@@ -1933,6 +2037,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
         GameEvent::PermanentSacrificed {
             object_id,
             player_id,
+            ..
         } => vec![
             player_seg(state, *player_id),
             text(" sacrifices "),
@@ -2183,9 +2288,13 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
                     text(" energy"),
                 ]
             } else {
+                // CR 107.14: paying {E} removes energy counters, and an effect such
+                // as Final Act's "Each opponent loses all counters" removes them
+                // without a payment. `EnergyChanged` does not say which, so the
+                // removal reads as a loss, which is true of both.
                 vec![
                     player_seg(state, *player),
-                    text(" pays "),
+                    text(" loses "),
                     num(-*delta),
                     text(" energy"),
                 ]
@@ -2246,8 +2355,13 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
         ],
 
         GameEvent::VehicleCrewed {
-            vehicle_id,
+            vehicle_id: None, ..
+        }
+        | GameEvent::Saddled { mount_id: None, .. } => vec![],
+        GameEvent::VehicleCrewed {
+            vehicle_id: Some(vehicle_id),
             creatures,
+            ..
         } => {
             let mut segs = vec![card_seg(state, *vehicle_id), text(" crewed by ")];
             for (i, cid) in creatures.iter().enumerate() {
@@ -2271,8 +2385,9 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             text(" charge)"),
         ],
         GameEvent::Saddled {
-            mount_id,
+            mount_id: Some(mount_id),
             creatures,
+            ..
         } => {
             let mut segs = vec![card_seg(state, *mount_id), text(" saddled by ")];
             for (i, cid) in creatures.iter().enumerate() {
@@ -2516,6 +2631,42 @@ mod tests {
     use crate::types::match_config::{MatchConfig, MatchPhase, MatchType};
     use crate::types::resolved_commands::RulesExecutionNodeRef;
 
+    /// CR 107.14 + CR 122.1: an energy decrease is narrated as a loss, since the same event
+    /// records both a payment of {E} and Final Act's "Each opponent loses all counters"; an
+    /// increase is still narrated as getting energy.
+    #[test]
+    fn energy_decrease_reads_as_a_loss_and_increase_as_a_gain() {
+        let state = GameState::new_two_player(42);
+        let words = |delta: i32| -> Vec<LogSegment> {
+            format_segments(
+                &GameEvent::EnergyChanged {
+                    player: PlayerId(1),
+                    delta,
+                },
+                &state,
+            )
+            .into_iter()
+            .filter(|segment| !matches!(segment, LogSegment::PlayerName { .. }))
+            .collect()
+        };
+        assert_eq!(
+            words(-3),
+            vec![
+                LogSegment::Text(" loses ".to_string()),
+                LogSegment::Number(3),
+                LogSegment::Text(" energy".to_string()),
+            ]
+        );
+        assert_eq!(
+            words(2),
+            vec![
+                LogSegment::Text(" gets ".to_string()),
+                LogSegment::Number(2),
+                LogSegment::Text(" energy".to_string()),
+            ]
+        );
+    }
+
     /// CR 701.17a + CR 701.17c: the paired `ZoneChanged` names the milled card, so the
     /// trigger-facing mill event is dropped rather than narrated twice.
     #[test]
@@ -2740,6 +2891,63 @@ mod tests {
                 LogSegment::Text(")".to_string()),
                 LogSegment::Text(": ".to_string()),
                 LogSegment::Text("Create a Treasure token.".to_string()),
+            ]
+        );
+    }
+
+    /// A player's speed change logs possessively ("Bob's speed changes from 2
+    /// to 3"), with the player kept as a structured segment.
+    #[test]
+    fn speed_changed_log_line_is_possessive() {
+        let mut state = GameState::new_two_player(42);
+        state.log_player_names = vec!["Alice".to_string(), "Bob".to_string()];
+
+        let entries = resolve_log_entries(
+            &[GameEvent::SpeedChanged {
+                player: PlayerId(1),
+                old_speed: Some(2),
+                new_speed: Some(3),
+            }],
+            &state,
+            &state,
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].segments,
+            vec![
+                LogSegment::PlayerName {
+                    name: "Bob".to_string(),
+                    player_id: PlayerId(1),
+                },
+                LogSegment::Text("'s speed changes from ".to_string()),
+                LogSegment::Number(2),
+                LogSegment::Text(" to ".to_string()),
+                LogSegment::Number(3),
+            ]
+        );
+
+        // CR 704.5aa + CR 702.179b: a first-time gain starts from no speed, shown as 0.
+        let entries = resolve_log_entries(
+            &[GameEvent::SpeedChanged {
+                player: PlayerId(0),
+                old_speed: None,
+                new_speed: Some(1),
+            }],
+            &state,
+            &state,
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].segments,
+            vec![
+                LogSegment::PlayerName {
+                    name: "Alice".to_string(),
+                    player_id: PlayerId(0),
+                },
+                LogSegment::Text("'s speed changes from ".to_string()),
+                LogSegment::Number(0),
+                LogSegment::Text(" to ".to_string()),
+                LogSegment::Number(1),
             ]
         );
     }
@@ -3209,10 +3417,10 @@ mod tests {
             crate::types::game_state::LKISnapshot {
                 name: "Grizzly Bears".to_string(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -3222,7 +3430,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -4113,6 +4321,83 @@ mod tests {
             .count()
     }
 
+    /// The name the `from -> to` move line gives `id`, if the batch logged that move.
+    fn move_line_name(
+        entries: &[GameLogEntry],
+        id: ObjectId,
+        from: Zone,
+        to: Zone,
+    ) -> Option<String> {
+        entries.iter().find_map(|entry| match entry.segments.as_slice() {
+            [LogSegment::CardName { object_id, name }, LogSegment::Text(_), LogSegment::Zone(logged_from), LogSegment::Text(_), LogSegment::Zone(logged_to)]
+                if *object_id == id && *logged_from == from && *logged_to == to =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+    }
+
+    /// CR 400.2 + CR 406.3 + CR 701.24a: a card that leaves a public zone into a face-down pile
+    /// keeps its public row, but when the same batch takes it out of that pile face down (a
+    /// shuffled pile manifested), the row carries no name, so that batch's rows do not tie the
+    /// card to the face-down permanent it became. The control leaves a face-up exile, and its
+    /// rows stay named.
+    #[test]
+    fn pile_entry_row_is_unnamed_when_the_card_leaves_the_pile_face_down() {
+        let mut state = GameState::new_two_player(42);
+        let pile = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Probe Pile".to_string(),
+            Zone::Graveyard,
+        );
+        let open = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Probe Open".to_string(),
+            Zone::Graveyard,
+        );
+        let into_pile = snapshot_move(&state, pile, Zone::Graveyard, Zone::Exile);
+        let into_exile = snapshot_move(&state, open, Zone::Graveyard, Zone::Exile);
+        // The pile card lies face down in exile; the control stays face up.
+        set_face_down(&mut state, pile, true);
+        let manifest = snapshot_move(&state, pile, Zone::Exile, Zone::Battlefield);
+        let mut returned = snapshot_move(&state, open, Zone::Exile, Zone::Battlefield);
+        if let GameEvent::ZoneChanged { record, .. } = &mut returned {
+            // Delivery's restored departure face for a face-up exile.
+            record.departed_face_down = Some(crate::types::game_state::FaceState::FaceUp);
+        }
+        for id in [pile, open] {
+            set_face_down(&mut state, id, true);
+            state.objects.get_mut(&id).unwrap().name.clear();
+        }
+
+        let entries =
+            resolve_log_entries(&[into_pile, into_exile, manifest, returned], &state, &state);
+        assert_eq!(
+            move_line_name(&entries, pile, Zone::Graveyard, Zone::Exile).as_deref(),
+            Some(""),
+            "{entries:?}"
+        );
+        assert!(
+            !has_move_line(&entries, pile, Zone::Exile, Zone::Battlefield),
+            "{entries:?}"
+        );
+        for (from, to) in [
+            (Zone::Graveyard, Zone::Exile),
+            (Zone::Exile, Zone::Battlefield),
+        ] {
+            assert_eq!(
+                move_line_name(&entries, open, from, to).as_deref(),
+                Some("Probe Open"),
+                "{entries:?}"
+            );
+        }
+    }
+
     /// CR 406.3: a card exiled face down and moved on to a hidden zone in one batch never showed
     /// its face.
     #[test]
@@ -4232,6 +4517,72 @@ mod tests {
             has_move_line(&entries, card, Zone::Battlefield, Zone::Hand),
             "{entries:?}"
         );
+    }
+
+    /// CR 400.2 + CR 406.3 + CR 708.3 + CR 708.9: the departure stamp captured
+    /// before the face-down entry pre-flag decides naming in both directions —
+    /// a face-up public departure whose polluted context reads face down stays
+    /// named, and a genuine face-down departure whose context reads face up
+    /// stays hidden.
+    #[test]
+    fn departure_stamp_beats_polluted_context_in_both_directions() {
+        use crate::types::game_state::FaceState;
+
+        let mut state = GameState::new_two_player(42);
+        let returned = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Probe Returned".to_string(),
+            Zone::Graveyard,
+        );
+        let manifested = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Probe Manifested".to_string(),
+            Zone::Exile,
+        );
+        // Yedora shape: snapshot taken after the arrival pre-flag polluted the
+        // context to face down; the stamp says the graveyard departure was face up.
+        // In the after-state the returned permanent stays face down with its live
+        // name cleared (matching `apply_face_down_entry_profile`), so only the
+        // departure stamp can admit the row and only `record.name` can name it.
+        set_face_down(&mut state, returned, true);
+        let mut return_move = snapshot_move(&state, returned, Zone::Graveyard, Zone::Battlefield);
+        if let GameEvent::ZoneChanged { record, .. } = &mut return_move {
+            record.departed_face_down = Some(FaceState::FaceUp);
+        }
+        state.objects.get_mut(&returned).unwrap().name.clear();
+        // Ghastly shape: context reads face up, but the stamp says the card
+        // really left a face-down pile; the after-state is face down on arrival.
+        let mut manifest_move = snapshot_move(&state, manifested, Zone::Exile, Zone::Battlefield);
+        if let GameEvent::ZoneChanged { record, .. } = &mut manifest_move {
+            record.departed_face_down = Some(FaceState::FaceDown);
+        }
+        set_face_down(&mut state, manifested, true);
+        state.objects.get_mut(&manifested).unwrap().name.clear();
+
+        let entries = resolve_log_entries(&[return_move, manifest_move], &state, &state);
+        assert!(
+            entries.iter().any(|entry| matches!(
+                entry.segments.as_slice(),
+                [
+                    LogSegment::CardName { object_id, name },
+                    LogSegment::Text(_),
+                    LogSegment::Zone(Zone::Graveyard),
+                    LogSegment::Text(_),
+                    LogSegment::Zone(Zone::Battlefield),
+                ] if *object_id == returned && name == "Probe Returned"
+            )),
+            "public-return stamp must admit the row and format the recorded name: {entries:?}"
+        );
+        assert_eq!(naming_count(&entries, returned), 1, "{entries:?}");
+        assert!(
+            !has_move_line(&entries, manifested, Zone::Exile, Zone::Battlefield),
+            "{entries:?}"
+        );
+        assert_eq!(naming_count(&entries, manifested), 0, "{entries:?}");
     }
 
     #[test]
@@ -4368,6 +4719,38 @@ mod counter_count_log_tests {
             "Astral Cornucopia".to_string(),
             Zone::Battlefield,
         )
+    }
+
+    /// CR 701.44a + CR 701.44b: the explore log line names the explorer and the
+    /// branch the revealed card took; an explore that revealed nothing says so
+    /// by naming no card.
+    #[test]
+    fn explored_event_names_the_revealed_branch() {
+        let mut state = GameState::new_two_player(7);
+        let explorer = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Battlefield,
+        );
+        let snapshot = state.capture_event_object_snapshot(explorer).map(Box::new);
+        for (revealed, tail) in [
+            (Some(ExploredCard::Land), " explores a land card"),
+            (Some(ExploredCard::Nonland), " explores a nonland card"),
+            (None, " explores"),
+        ] {
+            assert_eq!(
+                format_segments(
+                    &GameEvent::Explored {
+                        explorer: snapshot.clone(),
+                        revealed,
+                    },
+                    &state
+                ),
+                vec![card_seg(&state, explorer), text(tail)]
+            );
+        }
     }
 
     /// CR 107.1 + CR 122.1: a count above `i32::MAX` logs its exact value as

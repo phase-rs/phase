@@ -13,6 +13,7 @@
 
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -270,6 +271,7 @@ fn team_tactics_with_teamwork_grants_double_strike_and_trample() {
             kind:
                 PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                    ..
                 },
             choices,
             ..
@@ -965,7 +967,7 @@ fn helicarrier_damage_after_cast(pay_teamwork: bool) -> u32 {
     }
 
     assert!(runner.state().stack.is_empty(), "Helicarrier must resolve");
-    runner.state().objects[&attacker].damage_marked
+    runner.state().objects[&attacker].damage_marked(Reader::Outside)
 }
 
 #[test]
@@ -1165,7 +1167,7 @@ fn setup_beast_mode() -> (GameRunner, ObjectId, ObjectId) {
 
 fn beast_mode_counters(runner: &GameRunner, target: ObjectId) -> u32 {
     runner.state().objects[&target]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

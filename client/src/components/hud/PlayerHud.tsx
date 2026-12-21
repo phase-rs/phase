@@ -8,6 +8,7 @@ import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -21,7 +22,7 @@ import { LifeBarTrack } from "../controls/LifeBar.tsx";
 import { useLifeBarModel } from "../../hooks/useLifeBar.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { ManaPoolSummary } from "./ManaPoolSummary.tsx";
-import { PhaseIndicatorLeft, PhaseIndicatorRight, CombatPhaseIndicator } from "../controls/PhaseStopBar.tsx";
+import { PhaseIndicatorLeft, PhaseIndicatorRight, CombatPhaseIndicator, PhaseTickTrack } from "../controls/PhaseStopBar.tsx";
 import { CityBlessingBadge, ConditionBadge, CounterBadge, DungeonBadge, EnduringStoryBadge, InitiativeBadge, MonarchBadge, PendingSpellBadge, PoisonCounterBadge, RingBenefitsBadge, StatusBadge, UnboundedBadge } from "./HudBadges.tsx";
 import { EnchantmentsBadge } from "./EnchantmentsBadge.tsx";
 import { HudPlate } from "./HudPlate.tsx";
@@ -135,6 +136,8 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
   const waitingFor = useGameStore((s) => s.waitingFor);
   const dispatch = useGameStore((s) => s.dispatch);
   const isMobile = useIsMobile();
+  // The query the stacked row's CSS reads (`lg:flex`), so its tick shows only where the row does.
+  const stackedRowShown = useMediaQuery("(width >= 64rem)");
   const isCompactHeight = useIsCompactHeight();
   const lifeBarFits = useLifeBarFits();
   // Decided from the model, not the element: a seat with no bar (∞, Horde, no published
@@ -236,7 +239,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
       ))}
       {designations.unboundedFamilies.map(
         (u) => (
-          <UnboundedBadge key={u.family} family={u.family} state={u.state} touch={badgeTouch} />
+          <UnboundedBadge key={u.family} family={u.family} published touch={badgeTouch} />
         ),
       )}
     </>
@@ -269,7 +272,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
       data-phased-out={isPhasedOut ? "true" : undefined}
       className={slimBar
         ? `relative z-20 inline-flex min-w-0 max-w-full shrink-0 flex-row items-center ${isPhasedOut ? "opacity-40 grayscale" : ""}`
-        : `relative z-20 flex shrink-0 flex-row flex-nowrap items-center justify-center ${compact ? "gap-1 px-0.5 py-0.5" : "gap-1.5 px-1 py-1 lg:gap-2 lg:px-2"} ${
+        : `relative z-20 flex shrink-0 flex-row flex-nowrap items-center justify-center gap-1 px-0.5 py-0.5 ${
             isPhasedOut ? "opacity-40 grayscale" : ""
           }`}
     >
@@ -303,9 +306,11 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
               className={`absolute bottom-full left-1/2 z-30 mb-1 hidden -translate-x-1/2 flex-col items-center gap-1 lg:flex`}
             >
               <div data-testid="hud-phase-groups" className="flex items-center gap-1.5">
-                <PhaseIndicatorLeft />
-                <CombatPhaseIndicator />
-                <PhaseIndicatorRight />
+                <PhaseTickTrack enabled={stackedRowShown}>
+                  <PhaseIndicatorLeft />
+                  <CombatPhaseIndicator />
+                  <PhaseIndicatorRight />
+                </PhaseTickTrack>
               </div>
             </div>
           )}
@@ -319,10 +324,10 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
             playerId={playerId}
             turnActive={isMyTurn}
             turnSeatColor={seatColor}
-            density={compact ? "compact" : "default"}
+            density="compact"
             onClick={targetClick}
             cornerBadge={nextUp}
-            life={<LifeTotal playerId={playerId} size={compact ? "sm" : "lg"} hideLabel pop />}
+            life={<LifeTotal playerId={playerId} size="sm" hideLabel pop />}
             lifeBar={lifeBarFits && lifeBarModelForSeat ? <LifeBarTrack model={lifeBarModelForSeat} /> : undefined}
             trailing={badges}
           >

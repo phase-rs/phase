@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
@@ -20,9 +20,10 @@ import {
   type BoardChoiceView,
 } from "../../viewmodel/gameStateView.ts";
 import { renderDescription } from "../../utils/description.ts";
-import type { GameEvent, GameObject, TargetChoiceKind, TargetObjectCategory } from "../../adapter/types.ts";
+import type { CopyRetargetKeepLabel, GameEvent, GameObject, TargetChoiceKind, TargetObjectCategory } from "../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { flattenRichLabel, RichLabel } from "../mana/RichLabel.tsx";
+import { PriorZoneChoices } from "../modal/PriorZoneChoices.tsx";
 
 /** Ties the disclosure button to the panel it opens (`aria-controls`). */
 const DESCRIPTION_PANEL_ID = "targeting-description-panel";
@@ -118,7 +119,164 @@ export const TARGET_NOUN_SLUG: Record<TargetObjectCategory, TargetNounSlug> = {
   Object: "target",
 };
 
-export function TargetingOverlay() {
+const COPY_RETARGET_KEEP_LABEL_KEY = {
+  Remaining: "targeting.keepRemainingCopyTargets",
+  CurrentAndContinue: "targeting.keepCurrentTargetAndContinue",
+  Current: "targeting.keepCurrentTarget",
+} as const satisfies Record<CopyRetargetKeepLabel, string>;
+
+/**
+ * Where the board-choice buttons go: this overlay is portaled over the whole
+ * window, but they belong over the board column (a docked log narrows it) and
+ * above the local player's plate, which grows with the screen.
+ */
+function useBoardChoiceAnchor(
+  actionsRef: RefObject<HTMLDivElement | null>,
+  promptRef: RefObject<HTMLDivElement | null>,
+  boardRef: RefObject<HTMLDivElement | null> | undefined,
+  plate: HTMLElement | null | undefined,
+  visible: boolean,
+) {
+  useLayoutEffect(() => {
+    const actions = actionsRef.current;
+    const prompt = promptRef.current;
+    const column = boardRef?.current;
+    if (!visible || !actions || !column) return;
+    let frame = 0;
+    let left = -1;
+    let right = -1;
+    let clearance = -1;
+    let nudge = 0;
+    // How far the choices' tap areas reach past their faces (an uncapped touch-phone area grows to 44px from
+    // the padding box, index.css), worked out again only when a choice changes size or the choices
+    // change. Wrapped lines keep that much between them (at least main's 1rem), so no choice's tap
+    // area reaches over a choice in the line above or below (Cancel reaches down).
+    // A phone's layout zoom is 1, so the area's px are the row's.
+    let reach = 0;
+    let placed = "";
+    let scanned = 0;
+    const readReach = () => {
+      reach = Math.max(0, ...Array.from(actions.querySelectorAll<HTMLElement>(":scope > button"), (choice) =>
+        getComputedStyle(choice, "::before").position === "absolute" ? 44 - choice.clientHeight : 0));
+      const rowGap = reach > 0 ? `max(1rem, ${Math.ceil(reach)}px)` : "";
+      if (actions.style.rowGap !== rowGap) actions.style.rowGap = rowGap;
+      placed = "";
+    };
+    const sized = new ResizeObserver(readReach);
+    const watchChoices = () => {
+      sized.disconnect();
+      for (const choice of actions.querySelectorAll(":scope > button")) sized.observe(choice);
+      readReach();
+    };
+    const changed = new MutationObserver(watchChoices);
+    changed.observe(actions, { childList: true });
+    watchChoices();
+    const measure = () => {
+      const board = column.getBoundingClientRect();
+      const hud = plate?.getBoundingClientRect();
+      const nextLeft = board.width ? Math.round(board.left) : 0;
+      const nextRight = board.width ? Math.round(window.innerWidth - board.right) : 0;
+      // A plate dragged to the top edge must not push the choices off screen
+      // or over the instruction: the row stays below the prompt's bottom edge.
+      const promptBottom = prompt?.getBoundingClientRect().bottom ?? 0;
+      const nextClearance = hud?.height
+        ? Math.max(0, Math.min(
+          Math.ceil(window.innerHeight - hud.top) + 8,
+          window.innerHeight - actions.offsetHeight - 8 - Math.max(promptBottom, 0),
+        ))
+        : 0;
+      if (nextLeft !== left) {
+        actions.style.left = `${nextLeft}px`;
+        if (prompt) prompt.style.left = `${nextLeft}px`;
+      }
+      if (nextRight !== right) {
+        actions.style.right = `${nextRight}px`;
+        if (prompt) prompt.style.right = `${nextRight}px`;
+      }
+      if (nextClearance !== clearance) actions.style.setProperty("--board-choice-plate-clearance", `${nextClearance}px`);
+      // An uncapped phone choice grows its tap area upward to 44px (index.css), so the row is placed with
+      // that reach counted. Where the plate, a control or a card sits within the reach above the row
+      // (and not lower), the row moves down by the overlap (a few px at most), so it keeps every tap
+      // on its own face and the uncapped choice keeps its 44px. A control or card the row's own faces
+      // already lie over (the action rail beside a phone on its side, a stack card under the row)
+      // cannot be cleared that way: the choices over it grow no tap area, as on main, rather than
+      // take what is left of its taps.
+      // Looked at again when the row or the plate moves or resizes, and a few times a second for
+      // cards and controls arriving around it, not on every frame.
+      const row = actions.getBoundingClientRect();
+      const restingTop = row.top - nudge;
+      const reachTop = restingTop - reach;
+      const key = [row.left, restingTop, row.right, row.bottom - nudge, hud?.left ?? 0, hud?.top ?? 0, hud?.right ?? 0, hud?.bottom ?? 0, reach].map(Math.round).join();
+      const now = performance.now();
+      if (key !== placed || now - scanned >= RESCAN_MS) {
+        placed = key;
+        scanned = now;
+        let overlap = hud?.height && hud.left < row.right && hud.right > row.left && hud.bottom <= restingTop
+          ? hud.bottom - reachTop : 0;
+        for (const choice of actions.querySelectorAll<HTMLElement>(":scope > button")) {
+          // Each choice by its own reach; Cancel reaches down, not up.
+          const area = getComputedStyle(choice, "::before");
+          const own = area.position === "absolute" && !((Number.parseFloat(area.bottom) || 0) < 0)
+            ? 44 - choice.clientHeight : 0;
+          let behind = false;
+          if (own > 0) {
+            const face = choice.getBoundingClientRect();
+            const top = face.top - nudge;
+            // Every 8px across, so a control as narrow as a phase chip is found.
+            for (let x = face.left + 2; x <= face.right - 2; x += Math.min(8, Math.max(1, face.width - 4))) {
+              const other = document.elementsFromPoint(x, top - own + 0.5)
+                .map((element) => element.closest<HTMLElement>("button, [role='button'], [role='tab'], [role='switch'], [data-player-hud], [data-object-id]"))
+                .find((element) => element && !actions.contains(element));
+              if (!other) continue;
+              const bottom = other.getBoundingClientRect().bottom;
+              if (bottom <= top + 0.5) overlap = Math.max(overlap, bottom - (top - own));
+              else behind = true;
+            }
+          }
+          const cap = behind ? "0px" : "";
+          if (choice.style.getPropertyValue("--board-choice-reach") !== cap) choice.style.setProperty("--board-choice-reach", cap);
+        }
+        // Never below the screen's bottom edge.
+        const nextNudge = Math.max(0, Math.min(Math.ceil(overlap), Math.floor(window.innerHeight - (row.bottom - nudge))));
+        if (nextNudge !== nudge) actions.style.translate = nextNudge ? `0 ${nextNudge}px` : "";
+        nudge = nextNudge;
+      }
+      left = nextLeft;
+      right = nextRight;
+      clearance = nextClearance;
+      // A band resize, a reflow in an adjacent row, or a HUD drag can move the
+      // plate without resizing it. Follow the rendered position while choices
+      // are mounted, without rerendering the prompt on each frame.
+      frame = requestAnimationFrame(measure);
+    };
+    measure();
+    return () => {
+      cancelAnimationFrame(frame);
+      sized.disconnect();
+      changed.disconnect();
+      actions.style.rowGap = "";
+      actions.style.translate = "";
+      for (const choice of actions.querySelectorAll<HTMLElement>(":scope > button")) choice.style.removeProperty("--board-choice-reach");
+    };
+  }, [actionsRef, promptRef, boardRef, plate, visible]);
+}
+
+// A phone's Cancel reaches down by what it lacks of 44px, and no further. On a phone on its side it can share the
+// target buttons' row, where its face already lies over the foot of the hand button above and the top of the action
+// panel below. What it lacks goes downward, onto the panel's button, which is idle while a target is chosen.
+/** How often the choices look again for cards and controls arriving around them. */
+const RESCAN_MS = 250;
+
+const CANCEL_CLASS =
+  "phone-hit touch-phone:before:!top-0 touch-phone:before:!bottom-[min(0px,calc(100%-44px))] pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600";
+
+export function TargetingOverlay({
+  boardRef,
+  playerHud,
+}: {
+  boardRef?: RefObject<HTMLDivElement | null>;
+  playerHud?: HTMLElement | null;
+}) {
   const { t } = useTranslation(["game", "common"]);
   const canActForWaitingState = useCanActForWaitingState();
   const localPlayerId = usePlayerId();
@@ -128,6 +286,7 @@ export function TargetingOverlay() {
   const stack = useGameStore((s) => s.gameState?.stack);
   const seatOrder = useGameStore((s) => s.gameState?.seat_order);
   const targetKind = useGameStore((s) => s.gameState?.derived?.current_target_kind);
+  const copyRetargetKeepControls = useGameStore((s) => s.gameState?.derived?.copy_retarget_keep_controls);
   const legalActions = useGameStore((s) => s.legalActions);
   const allowsCancelCast = useGameStore((s) => s.gameState?.allows_cancel_cast);
   const selectedCardIds = useUiStore((s) => s.selectedCardIds);
@@ -136,11 +295,6 @@ export function TargetingOverlay() {
   const isTargetSelection = waitingFor?.type === "TargetSelection" || waitingFor?.type === "TriggerTargetSelection";
   const isCopyTargetChoice = waitingFor?.type === "CopyTargetChoice";
   const isCopyRetarget = waitingFor?.type === "CopyRetarget";
-  // CR 707.10c: both keep permissions are engine-derived (keeping still has a
-  // legal completion); the overlay only renders them.
-  const canKeepCurrentTargets = isCopyRetarget && waitingFor.data.can_keep_rest === true;
-  const canKeepCurrentTarget = isCopyRetarget
-    && waitingFor.data.target_slots[waitingFor.data.current_slot ?? 0]?.can_keep === true;
   const isExploreChoice = waitingFor?.type === "ExploreChoice";
   const isEquipTarget = waitingFor?.type === "EquipTarget";
   // CR 701.36a: Populate — choose a creature token you control to copy.
@@ -281,6 +435,12 @@ export function TargetingOverlay() {
   const enginePrompt = triggerDescription ?? spellTargetDescription;
   const descriptionLineRef = useRef<HTMLDivElement>(null);
   const [descriptionOverflows, setDescriptionOverflows] = useState(false);
+  const showOverlay = canActForWaitingState && (isTargetSelection || isCopyTargetChoice ||
+    isCopyRetarget || isExploreChoice || isEquipTarget || isPopulateChoice || isReturnAsAuraTarget ||
+    isChooseTokenHost || isChooseObjectsSinglePick || isRetargetChoice || isTapCreatureChoice || isBoardChoice);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const promptBlockRef = useRef<HTMLDivElement | null>(null);
+  useBoardChoiceAnchor(actionsRef, promptBlockRef, boardRef, playerHud, showOverlay);
   // Offer the disclosure only when the collapsed caption actually clips. This
   // keeps short engine descriptions from presenting a control with no visible
   // effect, while measuring the live line preserves the existing truncation
@@ -367,7 +527,6 @@ export function TargetingOverlay() {
   // which sees what changes without a commit, such as the viewport width
   // re-wrapping the instruction.
   const setPromptEdges = useTargetingPromptStore((s) => s.setEdges);
-  const promptBlockRef = useRef<HTMLDivElement | null>(null);
   const measurePromptEdges = useCallback(() => {
     const block = promptBlockRef.current;
     if (!block) return;
@@ -436,10 +595,7 @@ export function TargetingOverlay() {
     return () => clearSelectedCards();
   }, [clearSelectedCards, isBoardChoice, waitingFor]);
 
-  if (!isTargetSelection && !isCopyTargetChoice && !isCopyRetarget && !isExploreChoice && !isEquipTarget && !isPopulateChoice && !isReturnAsAuraTarget && !isChooseTokenHost && !isChooseObjectsSinglePick && !isRetargetChoice && !isTapCreatureChoice && !isBoardChoice) return null;
-
-  // Only show targeting UI for the human player
-  if (!canActForWaitingState) return null;
+  if (!showOverlay) return null;
 
   // Everything that qualifies the instruction without being the instruction.
   // These share one caption line instead of each taking a row of their own —
@@ -705,11 +861,20 @@ export function TargetingOverlay() {
                 )}
               </div>
             )}
+            {!!boardChoice?.priorChoices?.length && (
+              <div
+                role="region"
+                aria-label={t("priorZoneChoices.heading")}
+                tabIndex={0}
+                className="pointer-events-auto max-h-[min(8rem,20dvh)] max-w-full overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-cyan-400"
+              >
+                <PriorZoneChoices choices={boardChoice.priorChoices} />
+              </div>
+            )}
           </div>
           {enginePrompt && descriptionExpanded && (
-            // Its own scroll container, and the only part of the block besides
-            // the disclosure that takes pointer events, so the scrollbar is
-            // operable without the block eating board clicks around it.
+            // Only the scroll panels and disclosure take pointer events so
+            // board clicks around them still reach the cards.
             <div
               id={DESCRIPTION_PANEL_ID}
               className="pointer-events-auto max-h-24 max-w-md overflow-y-auto rounded-md bg-gray-800/90 px-4 py-1 text-center text-xs text-gray-300 shadow"
@@ -737,9 +902,10 @@ export function TargetingOverlay() {
             GamePage, so the controls remain visible without guessing from the
             number or rotation of cards in hand. */}
         <div
+          ref={actionsRef}
           data-board-choice-actions
-          className="absolute left-0 right-0 flex flex-wrap justify-center gap-4 px-2"
-          style={{ bottom: "var(--game-board-choice-bottom)" }}
+          className="absolute inset-x-0 flex flex-wrap justify-center gap-4 px-2"
+          style={{ bottom: "max(var(--game-board-choice-bottom), var(--board-choice-plate-clearance, 0px))" }}
         >
           {legalPlayerTargets.map((targetPlayerId) => {
             const seatColor = getSeatColor(targetPlayerId, seatOrder);
@@ -748,7 +914,7 @@ export function TargetingOverlay() {
                 key={targetPlayerId}
                 onClick={() => handlePlayerTarget(targetPlayerId)}
                 style={{ borderColor: seatColor, color: seatColor }}
-                className="pointer-events-auto rounded-lg border bg-gray-900/90 px-6 py-2 font-semibold shadow-lg transition hover:bg-gray-800"
+                className="game-scaled-chrome pointer-events-auto rounded-lg border bg-gray-900/90 px-6 py-2 font-semibold shadow-lg transition hover:bg-gray-800"
               >
                 {t("targeting.choosePlayerTarget", {
                   name: targetPlayerId === localPlayerId
@@ -765,7 +931,7 @@ export function TargetingOverlay() {
               waitingFor.data.resume.type === "Spell")) && (
             <button
               onClick={handleCancel}
-              className="pointer-events-auto rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className={CANCEL_CLASS}
             >
               {t("common:actions.cancel")}
             </button>
@@ -773,7 +939,7 @@ export function TargetingOverlay() {
           {isEquipTarget && canCancel && (
             <button
               onClick={handleCancel}
-              className="pointer-events-auto rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className={CANCEL_CLASS}
             >
               {t("common:actions.cancel")}
             </button>
@@ -795,7 +961,7 @@ export function TargetingOverlay() {
           {boardChoice?.cancelAction && canCancel && (
             <button
               onClick={handleCancelBoardChoice}
-              className="pointer-events-auto rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className={CANCEL_CLASS}
             >
               {t("common:actions.cancel")}
             </button>
@@ -817,31 +983,19 @@ export function TargetingOverlay() {
               {boardChoiceSkipLabel(boardChoice, t)}
             </button>
           )}
-          {canKeepCurrentTargets && (
+          {isCopyRetarget && copyRetargetKeepControls?.map((control) => (
             <button
-              onClick={() =>
-                dispatch({
-                  type: "KeepAllCopyTargets",
-                })
-              }
-              className="pointer-events-auto rounded-lg bg-emerald-700 px-6 py-2 font-semibold text-white shadow-lg transition hover:bg-emerald-600"
+              key={control.label}
+              onClick={() => dispatch(control.action)}
+              className={`pointer-events-auto rounded-lg px-6 py-2 font-semibold text-white shadow-lg transition ${
+                control.action.type === "KeepAllCopyTargets"
+                  ? "bg-emerald-700 hover:bg-emerald-600"
+                  : "bg-emerald-800 hover:bg-emerald-700"
+              }`}
             >
-              {t("targeting.keepCurrentTargets")}
+              {t(COPY_RETARGET_KEEP_LABEL_KEY[control.label])}
             </button>
-          )}
-          {canKeepCurrentTarget && (
-            <button
-              onClick={() =>
-                dispatch({
-                  type: "ChooseTarget",
-                  data: { target: null },
-                })
-              }
-              className="pointer-events-auto rounded-lg bg-emerald-800 px-6 py-2 font-semibold text-white shadow-lg transition hover:bg-emerald-700"
-            >
-              {t("targeting.keepCurrentTarget")}
-            </button>
-          )}
+          ))}
           {(isOptionalCurrentSlot || canSkipObjectChoice) && (
             <button
               onClick={handleSkip}

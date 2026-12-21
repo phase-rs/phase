@@ -9,6 +9,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::dungeon::DungeonId;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -31,8 +32,8 @@ fn zombie_giant_tokens(state: &engine::types::game_state::GameState) -> usize {
                 o.is_token
                     && o.card_types.subtypes.iter().any(|s| s == "Zombie")
                     && o.card_types.subtypes.iter().any(|s| s == "Giant")
-                    && o.power == Some(5)
-                    && o.toughness == Some(5)
+                    && o.power(Reader::Outside) == Some(5)
+                    && o.toughness(Reader::Outside) == Some(5)
             })
         })
         .count()
@@ -415,6 +416,10 @@ fn plus_one_counters(runner: &GameRunner, id: engine::types::identifiers::Object
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }

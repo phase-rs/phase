@@ -19,6 +19,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -100,7 +101,7 @@ fn stacked_triggers_of(runner: &GameRunner, source: ObjectId) -> usize {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -157,7 +158,7 @@ fn add_instant(s: &mut GameScenario, name: &str, text: &str) -> ObjectId {
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .power
+        .power(Reader::Outside)
         .expect("creature has power")
 }
 
@@ -901,7 +902,7 @@ fn panoptic_projektor_doubles_a_turned_face_up_trigger() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: phoenix,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn the Phoenix face up");
     drive(&mut runner, false);

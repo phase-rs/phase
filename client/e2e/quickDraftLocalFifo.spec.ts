@@ -27,6 +27,21 @@ const SET_CODE = "TST";
 const SET_NAME = "Proof Set";
 const SPELLS = ["Alpha", "Beta", "Gamma", "Delta"];
 const BASICS = ["Plains", "Island", "Swamp", "Mountain", "Forest"];
+/**
+ * Every basic land a standard event authorizes: the picker reads "Add Lands"
+ * only once the card data confirms each of them is a land.
+ */
+const ADDABLE_BASICS = [...BASICS, "Wastes", ...BASICS.map((name) => `Snow-Covered ${name}`)];
+/** A basic land's type line: Basic (and Snow), Land, and its basic land type. */
+function basicCardType(name: string): Record<string, string[]> {
+  const snow = name.startsWith("Snow-Covered ");
+  const landType = name.replace("Snow-Covered ", "");
+  return {
+    supertypes: snow ? ["Basic", "Snow"] : ["Basic"],
+    core_types: ["Land"],
+    subtypes: BASICS.includes(landType) ? [landType] : [],
+  };
+}
 /** Each booster of the set: four commons. */
 const CARDS_PER_BOOSTER = 4;
 
@@ -60,12 +75,12 @@ function draftPools(): Record<string, unknown> {
 
 /** card-data.json for the cards in play: the commons as vanilla 1/1s, and the basic lands. */
 function cardDatabase(): Record<string, unknown> {
-  return Object.fromEntries([...SPELLS, ...BASICS].map((name) => {
-    const basic = BASICS.includes(name);
+  return Object.fromEntries([...SPELLS, ...ADDABLE_BASICS].map((name) => {
+    const basic = ADDABLE_BASICS.includes(name);
     return [name.toLowerCase(), {
       name,
       mana_cost: { type: "NoCost" },
-      card_type: { supertypes: basic ? ["Basic"] : [], core_types: [basic ? "Land" : "Creature"], subtypes: [] },
+      card_type: basic ? basicCardType(name) : { supertypes: [], core_types: ["Creature"], subtypes: [] },
       power: basic ? null : "1",
       toughness: basic ? null : "1",
       loyalty: null,
@@ -228,10 +243,7 @@ async function serveFoilDraftData(page: Page): Promise<void> {
   } }));
   const basics = cardDatabase();
   await page.route((url) => url.pathname === "/card-data.json", (route) => route.fulfill({ json: {
-    ...Object.fromEntries(BASICS.map((name) => [name.toLowerCase(), {
-      ...(basics[name.toLowerCase()] as object),
-      card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
-    }])),
+    ...Object.fromEntries(ADDABLE_BASICS.map((name) => [name.toLowerCase(), basics[name.toLowerCase()]])),
     forest: {
       ...(basics.forest as object), scryfall_oracle_id: FOREST_ORACLE,
       card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
@@ -318,8 +330,15 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
   await page.getByRole("button", { name: "Start Draft", exact: true }).click();
   await page.getByRole("button", { name: "Start Drafting", exact: true }).click();
 
+  // The exact copies this test drafts for their finishes, read live at the pick.
+  const draftedFoils: string[] = [];
   const selectSlot = async (slot: number) => {
-    await page.locator(`[data-instance-id$="-${slot}"] [data-pack-card-activation]`).first().click();
+    const copy = page.locator(`[data-instance-id$="-${slot}"]`)
+      .filter({ has: page.locator("[data-pack-card-activation]") }).first();
+    const id = await copy.getAttribute("data-instance-id");
+    if (id === null) throw new Error(`Pack slot ${slot} carries no instance id`);
+    if (!draftedFoils.includes(id)) draftedFoils.push(id);
+    await copy.locator("[data-pack-card-activation]").first().click();
     await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
   };
   await expect(position(page, "Pack 1 Pick 1")).toBeVisible();
@@ -333,8 +352,43 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
     else await pickFirstCard(page);
   }
 
+  // Picks open in the Pool: move exactly the drafted foil copies into the Deck
+  // through their real Pool cards, and see each land there by identity.
+  expect(draftedFoils).toHaveLength(3);
+  const builder = page.locator('[data-responsive-builder-layout="desktop"]');
+  const pool = builder.locator('[data-zone="sideboard"]');
+  const deck = builder.locator('[data-zone="deck"]');
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(0);
+  for (const id of draftedFoils) {
+    // This run shows no owner printings, so the finish is read from the frozen
+    // printing rows below rather than from a card face.
+    const activation = pool.locator(`[data-instance-id="${id}"] > button`);
+    await activation.scrollIntoViewIfNeeded();
+    // Park the mouse off the board: a hovered stack card lifts above its
+    // neighbours and would cover the copy being addressed.
+    await page.mouse.move(0, 0);
+    // The first point of the card the stack leaves exposed to hit testing.
+    const point = await activation.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const top = Math.max(0, rect.top);
+      const bottom = Math.min(window.innerHeight, rect.bottom);
+      for (let y = top + 2; y < bottom; y += 3) {
+        for (const x of [rect.left + 12, rect.left + rect.width / 2, rect.right - 12]) {
+          if (element.contains(document.elementFromPoint(x, y))) return { x, y };
+        }
+      }
+      return null;
+    });
+    if (point === null) throw new Error(`Pool copy ${id} exposes no clickable area`);
+    await page.mouse.click(point.x, point.y);
+    await expect(deck.locator(`[data-instance-id="${id}"]`)).toHaveCount(1);
+    await expect(pool.locator(`[data-instance-id="${id}"]`)).toHaveCount(0);
+  }
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(3);
+
   await page.getByRole("button", { name: "Add Lands", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add Lands" });
+  await expect(dialog.getByRole("button", { name: "Add Forest", exact: true })).toBeEnabled();
   await dialog.getByRole("button", { name: "Add Forest", exact: true }).evaluate((button) => {
     for (let copy = 0; copy < 40; copy++) (button as HTMLButtonElement).click();
   });
@@ -540,4 +594,47 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
       expect(printing?.finish).toBeUndefined();
     }
   }
+});
+
+test("Confirm Pick takes a click while it sits under the shell's sticky top row", async ({ page }) => {
+  test.setTimeout(240_000);
+  await serveFoilDraftData(page);
+  await page.goto("/draft");
+  await page.getByRole("button", { name: /^Quick Draft/ }).click();
+  await page.getByRole("button", { name: "Add a pack of Innistrad" }).click();
+  await page.getByRole("button", { name: "Start Draft", exact: true }).click();
+  await page.getByRole("button", { name: "Start Drafting", exact: true }).click();
+  await expect(position(page, "Pack 1 Pick 1")).toBeVisible();
+
+  // Pick Walking Corpse, then scroll the page until the middle of Confirm Pick
+  // lies in the bottom edge of the sticky row (the row's transparent band below
+  // its controls), where the row, not the button, used to take the click.
+  await page.locator('[data-instance-id$="-1"] [data-pack-card-activation]').first().click();
+  const confirm = page.getByRole("button", { name: "Confirm Pick", exact: true });
+  await expect(confirm).toBeEnabled();
+  const point = await page.evaluate(() => {
+    const row = document.querySelector("[data-shell-top-row]")!;
+    const button = document.querySelector("[data-confirm-pick]")!;
+    const y = row.getBoundingClientRect().bottom - 3;
+    const middle = () => {
+      const box = button.getBoundingClientRect();
+      return box.top + box.height / 2;
+    };
+    window.scrollBy(0, middle() - y);
+    const box = button.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    const controls = Array.from(row.querySelectorAll("a, button, input")).some((control) => {
+      const at = control.getBoundingClientRect();
+      return x >= at.left && x <= at.right && y >= at.top && y <= at.bottom;
+    });
+    return { x, y, scrolled: window.scrollY > 0, onButton: Math.abs(middle() - y) <= 1, onControl: controls };
+  });
+  expect(point.scrolled).toBe(true);
+  expect(point.onButton).toBe(true);
+  expect(point.onControl).toBe(false);
+
+  // A viewport click, not `confirm.click()`: that one refuses to fire while
+  // another element covers the button, which is the failure under test.
+  await page.mouse.click(point.x, point.y);
+  await expect(position(page, "Pack 1 Pick 2")).toBeVisible();
 });

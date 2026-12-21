@@ -1,17 +1,23 @@
 import { sleeveAsset } from "../../../../services/sleeves";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createRef, StrictMode } from "react";
-import type { Mesh, Object3D, Points, Scene, ShaderMaterial, Texture } from "three";
+import { type Mesh, type Object3D, type Points, type Scene, type ShaderMaterial, Texture } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { GameObject } from "../../../../adapter/types.ts";
 import { useCardBackImage, useCardImage } from "../../../../hooks/useCardImage.ts";
 import { useGameSleeveImage } from "../../../../services/gameSleeves";
 import { CARD_BACK_URL } from "../../../../services/scryfall.ts";
 import { assetKey, catalogRoot, packId } from "../../../../services/visualPacks/types.ts";
 import { DAMAGE_CAUSE_IMPACT_MS } from "../../../../animation/types.ts";
-import { useAnimationStore } from "../../../../stores/animationStore.ts";
+import { BOARD_CAST_MS, type BoardFlightTiming } from "../../../../animation/boardMotion.ts";
+import { cancelPresentationTails, discardPresentationTail, presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
+import { flightVeilCovers, useAnimationStore } from "../../../../stores/animationStore.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../../stores/uiStore.ts";
+import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
+import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import type { AnimationImageSnapshot } from "../../ResolvedAnimationImage.tsx";
 import {
   ABANDON_FADE_MS,
@@ -23,6 +29,8 @@ import {
   SETTLE_MS,
 } from "../cardFlight.ts";
 import type { CardFlightRoute, CardFlightSpec, SweepSpec } from "../cardFlightSpecs.ts";
+import { QUIET_REMOVAL_DRAIN_MS, QUIET_REMOVAL_FLIGHT_MS, QUIET_REMOVAL_GROW, QUIET_REMOVAL_LEAD_MS,
+  QUIET_REMOVAL_LIFT_MS, QUIET_REMOVAL_LIFT_PX } from "../../../../animation/quietRemoval.ts";
 import {
   CARD_FLIGHT_FACE_READY_MAX_MS,
   CardVfxLayer,
@@ -41,7 +49,11 @@ import type {
   DamageStrikeTarget,
   ExileDissolveSpec,
 } from "../cardVfxSpecs.ts";
+import { cardVfxSpecFor } from "../cardVfxSpecs.ts";
 import { HIT_S } from "../damageStrike.ts";
+import * as damageStrike from "../damageStrike.ts";
+import { applyCardSlam, cancelCardSlams } from "../../CardSlamAnimation.tsx";
+import { COMBAT_STRIKE_BANDS } from "../../../../animation/combatStrike.ts";
 import { DISSOLVE_CROSS_S, DISSOLVE_LIFT_S, DISSOLVE_TRAVEL_S } from "../exileDissolve.ts";
 
 interface RecordedChild {
@@ -170,13 +182,39 @@ function spec(
     owningStepMs,
     snapshotSeq: queuedSeq(),
     delayMs: 0,
-    wash: null,
     sweep: null,
   };
 }
 
 const CAST: CardFlightRoute = { from: "Hand", to: "Stack", ownerId: 0 };
 const RESOLVE: CardFlightRoute = { from: "Stack", to: "Battlefield", ownerId: 0 };
+
+/** A library-to-hand draw spec whose face still has to load. */
+function drawSpec(objectId: number, cardName = "Forest"): CardFlightSpec {
+  const pose = { x: 40, y: 700, w: CARD_W, h: CARD_H, angleDeg: 0 };
+  return {
+    ...spec(objectId, { from: "Library", to: "Hand", ownerId: 0 }, {
+      startFace: null, endFace: face(objectId, cardName),
+    }),
+    draw: {
+      anchors: { from: pose, to: pose, layer: "board" },
+      timing: { ownerId: 0, slotIndex: 0, drawCount: 1, delayMs: 0, pace: 1 },
+      snapshot: null,
+      projectionEpoch: 0,
+      startsFaceUp: false,
+      cancelEpoch: presentationCancelEpoch(),
+    },
+  };
+}
+
+function committedBoard(specification: CardFlightSpec, mode: NonNullable<CardFlightSpec["board"]>["mode"]) {
+  const controller = new AbortController();
+  const complete = vi.fn();
+  const from = { x: 70, y: 140, w: 80, h: 112, angleDeg: 0 };
+  const to = { x: 270, y: 360, w: 98, h: 63, angleDeg: 90 };
+  const board = { mode, from, aim: () => to, signal: controller.signal, complete };
+  return { flight: { ...specification, board }, to, controller, complete };
+}
 
 /** Adds a laid-out anchor node: happy-dom reports zero size for every node. */
 function anchor(attributes: Record<string, string>, left = 40, top = 600) {
@@ -270,6 +308,10 @@ function faceLoader(cardName = "Llanowar Elves") {
   return document.querySelector<HTMLImageElement>(`img[src="${cardName}.png"]`);
 }
 
+function faceLoaders(cardName = "Llanowar Elves") {
+  return [...document.querySelectorAll<HTMLImageElement>(`img[src="${cardName}.png"]`)];
+}
+
 async function renderLayer({ tier = "full", strict = false }: { tier?: "full" | "reduced"; strict?: boolean } = {}) {
   const ref = createRef<CardVfxLayerHandle>();
   const tree = <CardVfxLayer ref={ref} tier={tier} />;
@@ -311,6 +353,9 @@ beforeEach(() => {
   // overridden back source would leak into every later test.
   vi.mocked(useCardBackImage).mockReturnValue(DEFAULT_BACK);
   vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  // The animation store's watermarks outlive `clearQueue()`, and the game sequence restarts at 0:
+  // a snapshot an earlier test abandoned would read as abandoned here.
+  useAnimationStore.setState({ presentationSnapshotSeq: 0, abandonedSnapshotSeq: 0 });
   unveilSpy = vi.spyOn(useAnimationStore.getState(), "unveilFlight");
 });
 
@@ -469,6 +514,112 @@ describe("CardVfxLayer present contract", () => {
     );
     expect(firstYRender).toBeGreaterThan(faceUpload);
     expect(classic).not.toHaveBeenCalled();
+  });
+
+  const zoneCard = (zone: "Hand" | "Graveyard" | "Stack", objectId: number) => zone === "Hand"
+    ? handCard(objectId)
+    : zone === "Stack"
+      ? anchor({ "data-stack-entry": String(objectId) })
+      : anchor({ "data-zone-fan-card": zone, "data-object-id": String(objectId) });
+
+  it.each([
+    ["a hand cast", "Hand", false],
+    ["a graveyard wing cast", "Graveyard", false],
+    ["a cast joined by its resolution", "Hand", true],
+  ] as const)("V3-1f: %s takes off from where its card settled while the face loaded", async (_name, zone, joined) => {
+    const { present } = await readyLayer();
+    // X settles 200px to the right while its face loads; Y's card is gone by
+    // then, so Y keeps the pose it was offered from, which is where X began.
+    const moving = zoneCard(zone, X);
+    const leaving = zoneCard(zone, Y);
+    for (const [id, name] of [[X, "Llanowar Elves"], [Y, "Grizzly Bears"]] as const) {
+      const faces = { startFace: face(id, name), endFace: face(id, name) };
+      present(spec(id, { ...CAST, from: zone }, faces));
+      if (joined) present(spec(id, RESOLVE, faces));
+    }
+
+    moving.getBoundingClientRect = () => new DOMRect(240, 600, CARD_W, CARD_H);
+    leaving.remove();
+    await act(async () => {
+      for (const name of ["Llanowar Elves", "Grizzly Bears"]) {
+        const loader = faceLoader(name);
+        if (loader) fireEvent.load(loader);
+      }
+    });
+    await frames(1);
+
+    const flights = last(flightRenders())?.children?.filter((child) => child.name === "card-flight") ?? [];
+    expect(flights).toHaveLength(2);
+    expect(flights[0].position[0] - flights[1].position[0]).toBeGreaterThan(100);
+  });
+
+  it("V3-1f: a resolving spell keeps its offered pose when the stack moves while its face loads", async () => {
+    const { present } = await readyLayer();
+    const moving = zoneCard("Stack", X);
+    zoneCard("Stack", Y);
+    for (const [id, name] of [[X, "Llanowar Elves"], [Y, "Grizzly Bears"]] as const) {
+      present(spec(id, RESOLVE, { startFace: face(id, name), endFace: face(id, name) }));
+    }
+
+    moving.getBoundingClientRect = () => new DOMRect(1040, 600, CARD_W, CARD_H);
+    await act(async () => {
+      for (const name of ["Llanowar Elves", "Grizzly Bears"]) {
+        const loader = faceLoader(name);
+        if (loader) fireEvent.load(loader);
+      }
+    });
+    await frames(1);
+
+    const flights = last(flightRenders())?.children?.filter((child) => child.name === "card-flight") ?? [];
+    expect(flights).toHaveLength(2);
+    expect(Math.abs(flights[0].position[0] - flights[1].position[0])).toBeLessThan(100);
+  });
+
+  it("renders a committed landing from its captured source without an outgoing DOM node", async () => {
+    const { present } = await readyLayer();
+    // Llanowar Elves — “{T}: Add {G}.”
+    const image = face(X);
+    const { flight, to, complete } = committedBoard(
+      spec(X, RESOLVE, { startFace: image, endFace: image }, 0), "resolve-permanent",
+    );
+    commitEngine();
+    canvas().getBoundingClientRect = () => new DOMRect(10, 20, 800, 600);
+    const fallback = present(flight);
+    await frames(2); // Decode is allowed even though the pre-commit step was zero.
+    const loader = faceLoader();
+    if (!loader) throw new Error("no face loader for committed flight");
+    await act(async () => fireEvent.load(loader));
+    await frames(1);
+    expect(last(flightRenders())?.children?.find((child) => child.name === "card-flight")?.position)
+      .toEqual([60, -120, 0]);
+    to.x = 290;
+    await frames(20);
+    const landed = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
+    expect(landed?.position).toEqual([280, -340, 0]);
+    expect(landed?.object.quaternion.z).toBeCloseTo(-Math.SQRT1_2);
+    expect(landed?.object.scale.x).toBeGreaterThan(to.w);
+    expect(landed?.object.scale.y).toBeLessThan(to.h);
+    expect(complete).not.toHaveBeenCalled();
+    await frames(8);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it.each(["timeout", "abort"] as const)("settles a committed cast that cannot decode (%s)", async (reason) => {
+    const { present } = await readyLayer();
+    const image = face(X);
+    const { flight, controller, complete } = committedBoard(
+      spec(X, CAST, { startFace: image, endFace: image }, 0), "cast",
+    );
+    commitEngine();
+    const fallback = present(flight);
+    expect(faceLoader()).not.toBeNull();
+    if (reason === "abort") act(() => controller.abort());
+    await advance(160);
+    expect(fallback).toHaveBeenCalledTimes(reason === "timeout" ? 1 : 0);
+    expect(faceLoader()).toBeNull();
+    expect(flightRenders()).toEqual([]);
+    expect(complete).not.toHaveBeenCalled(); // The commit owner handles abort or Classic.
   });
 
   it("V3-1g (i): a second present for a flying object hands off from its pose with no unveil between", async () => {
@@ -762,6 +913,45 @@ describe("CardVfxLayer present contract", () => {
     expect(gl.constructed).toBe(1);
   });
 
+  it("continues an unfinished board flight in Classic on context loss with the same absolute timing", async () => {
+    const { present, ref } = await readyLayer();
+    const { flight, complete } = committedBoard(spec(X, CAST), "cast");
+    const timing: BoardFlightTiming = { leaveAtMs: performance.now() };
+    const classic = vi.fn();
+    commitEngine();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+
+    present({ ...flight, board: { ...flight.board, timing } }, classic);
+    await frames(2);
+    expect(timing.startedAtMs).toEqual(expect.any(Number));
+
+    act(() => {
+      canvas().dispatchEvent(new Event("webglcontextlost"));
+    });
+    expect(classic).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
+    expect(ref.current).not.toBeNull();
+  });
+
+  it("does nothing on context loss after a board flight has landed", async () => {
+    const { present } = await readyLayer();
+    const { flight, complete } = committedBoard(spec(X, CAST), "cast");
+    const timing: BoardFlightTiming = { leaveAtMs: performance.now() };
+    const classic = vi.fn();
+    commitEngine();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+
+    present({ ...flight, board: { ...flight.board, timing } }, classic);
+    await frames(Math.ceil(BOARD_CAST_MS / FRAME_MS) + 4);
+    expect(complete).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      canvas().dispatchEvent(new Event("webglcontextlost"));
+    });
+    expect(classic).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
   it("V3-1k: many flights share the one renderer", async () => {
     const { present } = await readyLayer();
     for (let id = 10; id < 16; id += 1) {
@@ -959,6 +1149,115 @@ describe("CardVfxLayer present contract", () => {
     await advance(DRAW_FLIGHT_MS + LAND_STATIONARY_WAIT_MAX_MS + 10 * FRAME_MS);
     expect(veiled(X)).toBe(false);
     expect(unveilSpy).toHaveBeenCalledWith(X);
+  });
+
+  it("releases a draw's hand veil when its flight is disposed synchronously while it starts", async () => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene;
+    anchor({ "data-library-pile": "0" }, 40, 700);
+    const pose = { x: 40, y: 700, w: CARD_W, h: CARD_H, angleDeg: 0 };
+    const draw = {
+      anchors: { from: pose, to: pose, layer: "board" as const },
+      timing: { ownerId: 0, slotIndex: 0, drawCount: 1, delayMs: 0, pace: 1 },
+      snapshot: null,
+      projectionEpoch: 0,
+      startsFaceUp: false,
+      cancelEpoch: presentationCancelEpoch(),
+    };
+    const start = scene.startCardFlight.bind(scene);
+    vi.spyOn(scene, "startCardFlight").mockImplementation((request) => {
+      const started = start(request);
+      // A flight disposed synchronously before startCardFlight returns.
+      request.draw?.dispose(false);
+      return started;
+    });
+
+    present({ ...spec(X, { from: "Library", to: "Hand", ownerId: 0 }), draw });
+
+    expect(useAnimationStore.getState().drawVeils.has(X)).toBe(false);
+  });
+
+  it("F1: a cancelled draw waiting for its face starts no flight and holds no veil when the face arrives", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-library-pile": "0" }, 40, 700);
+    const card = handCard(X);
+    const classic = present(drawSpec(X));
+    const loader = faceLoader("Forest");
+    expect(loader).not.toBeNull();
+
+    act(() => cancelPresentationTails());
+    await act(async () => { if (loader) fireEvent.load(loader); });
+    await frames(2);
+
+    expect(classic).not.toHaveBeenCalled();
+    expect(flightRenders()).toHaveLength(0);
+    expect(useAnimationStore.getState().drawVeils.has(X)).toBe(false);
+    expect(veiled(X)).toBe(false);
+    expect(card).toBeVisible();
+  });
+
+  it("hands a draw into an opponent's row to Classic, which passes it under their life plate", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-library-pile": "0" }, 40, 700);
+    const own = drawSpec(X);
+    const opponent = drawSpec(X + 1);
+    opponent.draw = { ...opponent.draw!, anchors: { ...opponent.draw!.anchors, opponentRow: true } };
+
+    const ownClassic = present(own);
+    const opponentClassic = present(opponent);
+
+    // The canvas above the board would paint the card over the plate; only Classic clips around it.
+    expect(opponentClassic).toHaveBeenCalledTimes(1);
+    expect(ownClassic).not.toHaveBeenCalled();
+  });
+
+  it("hands a board flight into an opponent's row to Classic, which passes it under their life plate", async () => {
+    const { present } = await readyLayer();
+    // Lightning Bolt, returned to its owner's hand by Remand.
+    const { flight } = committedBoard(spec(X, { from: "Stack", to: "Hand", ownerId: 1 }), "stack-transfer");
+    commitEngine();
+
+    const classic = present({ ...flight, board: { ...flight.board, opponentRow: true } });
+
+    // New cannot cut under the plate; Classic mounts the same clip and turn as a draw.
+    expect(classic).toHaveBeenCalledTimes(1);
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+  });
+
+  it("F1: a cancelled draw whose face times out runs no Classic fallback", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-library-pile": "0" }, 40, 700);
+    const card = handCard(X);
+    const classic = present(drawSpec(X));
+    expect(faceLoader("Forest")).not.toBeNull();
+
+    act(() => cancelPresentationTails());
+    await advance(CARD_FLIGHT_FACE_READY_MAX_MS);
+    await frames(2);
+
+    expect(classic).not.toHaveBeenCalled();
+    expect(flightRenders()).toHaveLength(0);
+    expect(useAnimationStore.getState().drawVeils.has(X)).toBe(false);
+    expect(veiled(X)).toBe(false);
+    expect(card).toBeVisible();
+  });
+
+  it("F1: a draw presented after a cancel has the new epoch and still flies", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-library-pile": "0" }, 40, 700);
+    handCard(X);
+    act(() => cancelPresentationTails());
+    const classic = present(drawSpec(X));
+    const loader = faceLoader("Forest");
+    expect(loader).not.toBeNull();
+
+    await act(async () => { if (loader) fireEvent.load(loader); });
+    await frames(2);
+
+    expect(classic).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().drawVeils.has(X)).toBe(true);
+    expect(flightRenders().length).toBeGreaterThan(0);
   });
 
   it("V4-2: casts and graveyard landings kick up no dust", async () => {
@@ -1304,6 +1603,124 @@ describe("CardVfxLayer present contract", () => {
   });
 });
 
+it("keeps a normal Hand->Battlefield flight's veil over the arriving permanent until it lands", async () => {
+  const { present } = await readyLayer();
+  handCard(X);
+  anchor({ "data-permanent-card": String(X) }, 300, 400);
+  present(spec(X, { from: "Hand", to: "Battlefield", ownerId: 0 }, { startFace: null, endFace: null }));
+  expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+  expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+
+  commitEngine();
+  await advance(RESOLVE_FLIGHT_MS / 2);
+  expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+  await advance(RESOLVE_FLIGHT_MS / 2 + SETTLE_MS + 10 * FRAME_MS);
+  expect(veiled(X)).toBe(false);
+});
+
+describe("CardVfxLayer per-slot veil holds", () => {
+  async function loadFace() {
+    const loader = faceLoader();
+    expect(loader).not.toBeNull();
+    await act(async () => {
+      if (loader) fireEvent.load(loader);
+    });
+  }
+
+  const quietGraveyardFlight = (to: "Battlefield" | "Exile" = "Battlefield"): CardFlightSpec => ({
+    ...spec(X, { from: "Graveyard", to, ownerId: 0 }, { startFace: face(X), endFace: null }),
+    removal: { departingSurface: "Graveyard" },
+  });
+
+  const boardStrike = (): DamageStrikeSpec => ({
+    kind: "damage",
+    snapshotSeq: queuedSeq(),
+    cause: "fire",
+    origin: { zone: "Stack", objectId: 20, ownerId: 0 },
+    target: { kind: "permanent", objectId: X, face: face(X) },
+    amount: 3,
+    pace: 1,
+    owningStepMs: 900,
+  });
+
+  it("keeps a board 'all' hold from hiding a later quiet Graveyard hold's arrival surface", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    anchor({ "data-stack-entry": "20" }, 600, 300);
+    addFace(anchor({ "data-permanent-card": String(X) }, 300, 100));
+
+    present(boardStrike());
+    await loadFace();
+    await advance(DAMAGE_CAUSE_IMPACT_MS + 6 * FRAME_MS);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+
+    // The object is also quietly leaving the graveyard in the same batch.
+    // Its source must lie inside the stubbed 1024×768 canvas: a clipped
+    // quiet removal source presents Classic.
+    anchor({ "data-zone-fan-card": "Graveyard", "data-object-id": String(X) }, 40, 600);
+    anchor({ "data-exile-pile": "0" }, 100, 600);
+    const quietClassic = present(quietGraveyardFlight());
+    expect(quietClassic).not.toHaveBeenCalled();
+    await loadFace();
+    await frames(1);
+    // Both holds stand: the board's "all" still covers everything.
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Graveyard")).toBe(true);
+
+    // The hit ends and releases only its own "all" hold.
+    await advance(HIT_S * 1000 + 4 * FRAME_MS);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Graveyard")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+  });
+
+  it("covers the Battlefield for a normal Hand->Battlefield flight after a quiet Graveyard hold", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    // Inside the stubbed canvas bounds: a clipped quiet removal source
+    // presents Classic instead of starting a WebGL flight.
+    anchor({ "data-zone-fan-card": "Graveyard", "data-object-id": String(X) }, 40, 600);
+    anchor({ "data-exile-pile": "0" }, 100, 600);
+    present(quietGraveyardFlight());
+    await loadFace();
+    await frames(1);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Graveyard")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+
+    handCard(X);
+    anchor({ "data-permanent-card": String(X) }, 300, 400);
+    const classic = present(spec(X, { from: "Hand", to: "Battlefield", ownerId: 0 }));
+    expect(classic).not.toHaveBeenCalled();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+  });
+
+  it("takes the object-wide hold for a quiet Graveyard->Exile flight until it lands", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    anchor({ "data-zone-fan-card": "Graveyard", "data-object-id": String(X) }, 40, 600);
+    anchor({ "data-exile-pile": "0" }, 100, 600);
+    const classic = present(quietGraveyardFlight("Exile"));
+    expect(classic).not.toHaveBeenCalled();
+    await loadFace();
+    await frames(1);
+    // The "all" hold hides every surface while the flight stands, not only the Graveyard it left.
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(true);
+
+    // The commit mounts the card's Exile ghost under its holder while the flight still carries it.
+    commitEngine();
+    anchor({ "data-exile-ghost": String(X) }, 510, 420);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+
+    await advance(RESOLVE_FLIGHT_MS + LAND_STATIONARY_WAIT_MAX_MS + 10 * FRAME_MS);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(false);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+    expect(veiled(X)).toBe(false);
+  });
+});
+
 describe("CardVfxLayer tiers", () => {
   function pointer(coarse: boolean) {
     vi.stubGlobal("matchMedia", (query: string) => ({
@@ -1494,8 +1911,8 @@ describe("CardVfxLayer exile dissolve", () => {
     snapshotSeq: queuedSeq(),
   });
 
-  async function loadFace() {
-    const loader = faceLoader();
+  async function loadFace(cardName = "Llanowar Elves") {
+    const loader = faceLoader(cardName);
     expect(loader).not.toBeNull();
     await act(async () => {
       if (loader) fireEvent.load(loader);
@@ -1525,6 +1942,47 @@ describe("CardVfxLayer exile dissolve", () => {
     expect(veiled(X)).toBe(false);
   });
 
+  it("V9-6: a quiet held exile dissolve hides its holder's Exile ghost until its flakes arrive", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const old = anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400);
+    addFace(old);
+    // Oblivion Ring holds the exiled Grizzly Bears under its own permanent.
+    anchor({ "data-permanent-card": "3" }, 500, 400);
+    const creature = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2);
+    const before = creature.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+    const after: GameObject = { ...before, zone: "Exile" };
+    const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+    const unheld = buildGameState({ objects: buildObjectMap(after) });
+    const removal = cardVfxSpecFor(exile, {
+      pre: buildGameState({ objects: buildObjectMap(before) }),
+      post: { ...unheld, derived: { ...unheld.derived, linked_exile_ids: { "3": [X] } } },
+      stepEvents: [exile],
+      pace: 1, owningStepMs: 500, snapshotSeq: queuedSeq(),
+    });
+    expect(removal).toMatchObject({ kind: "dissolve", holderId: 3, removal: { departingSurface: "Battlefield" } });
+
+    const classic = present(removal!);
+    await loadFace("Grizzly Bears");
+    expect(classic).not.toHaveBeenCalled();
+    expect(veiled(X)).toBe(true);
+    await frames(2);
+
+    // The commit retires the old permanent and mounts the ghost under its holder while the dissolve continues.
+    commitEngine();
+    old.remove();
+    anchor({ "data-exile-ghost": String(X) }, 510, 420);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(true);
+
+    // Past half the flakes' travel, still before GHOST_ARRIVAL.
+    await advance((DISSOLVE_LIFT_S + DISSOLVE_CROSS_S + DISSOLVE_TRAVEL_S * 0.5) * 1000);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(true);
+
+    await advance(DISSOLVE_TRAVEL_S * 0.5 * 1000 + 4 * FRAME_MS);
+    expect(veiled(X)).toBe(false);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(false);
+  });
+
   it("V9-6: a permanent with no face on the board presents Classic", async () => {
     const { present } = await readyLayer();
     anchor({ "data-permanent-card": String(X) }, 300, 400);
@@ -1548,6 +2006,379 @@ describe("CardVfxLayer exile dissolve", () => {
     expect(classic).not.toHaveBeenCalled();
     expect(veiled(X)).toBe(true);
     expect(unveilSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(["blink", "later return"] as const)(
+    "does not keep a successor permanent veiled after a %s",
+    async (kind) => {
+      const { present } = await readyLayer();
+      canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+      const old = anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400);
+      addFace(old);
+      const creature = gameObjectFactory.withId(X).named("Llanowar Elves").creature(1, 1);
+      const before = creature.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+      const after: GameObject = { ...before, incarnation: 6, zone: kind === "blink" ? "Battlefield" : "Exile" };
+      const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+      const removal = cardVfxSpecFor(exile, {
+        pre: buildGameState({ objects: buildObjectMap(before) }),
+        post: buildGameState({ objects: buildObjectMap(after) }),
+        stepEvents: [exile],
+        pace: 1, owningStepMs: 500, snapshotSeq: queuedSeq(),
+      });
+
+      const classic = present(removal!);
+      await loadFace();
+      await advance((DISSOLVE_LIFT_S + DISSOLVE_CROSS_S + DISSOLVE_TRAVEL_S * 1.3) * 1000 + 5 * FRAME_MS);
+      expect(classic).not.toHaveBeenCalled();
+      expect(veiled(X)).toBe(true);
+      const returnCard = () => anchor({ "data-permanent-card": String(X), "data-object-incarnation": "6" }, 400, 400);
+      if (kind === "blink") {
+        returnCard(); // The exiting old node is still mounted.
+        commitEngine();
+      } else {
+        commitEngine();
+        expect(veiled(X)).toBe(true);
+        returnCard();
+        old.remove();
+        await frames(1);
+      }
+      expect(veiled(X)).toBe(false);
+    },
+  );
+
+  it("releases a quiet dissolve's veil when a later commit returns the card before it arrives", async () => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+    if (!scene) throw new Error("no scene");
+    let dissolve: Parameters<CardVfxScene["startDissolve"]>[0] | undefined;
+    const startDissolve = scene.startDissolve.bind(scene);
+    vi.spyOn(scene, "startDissolve").mockImplementation((request) => {
+      dissolve = request;
+      startDissolve(request);
+    });
+
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const old = anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400);
+    addFace(old);
+    const creature = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2);
+    const before = creature.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+    const after: GameObject = { ...before, zone: "Exile" };
+    const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+    const seq = queuedSeq();
+    const removal = cardVfxSpecFor(exile, {
+      pre: buildGameState({ objects: buildObjectMap(before) }),
+      post: buildGameState({ objects: buildObjectMap(after) }),
+      stepEvents: [exile],
+      pace: 1, owningStepMs: 500, snapshotSeq: seq,
+    });
+    expect(removal).toMatchObject({
+      kind: "dissolve",
+      removal: { departingSurface: "Battlefield", departingIncarnation: 4 },
+    });
+
+    const classic = present(removal!);
+    await loadFace("Grizzly Bears");
+    await frames(2);
+    expect(classic).not.toHaveBeenCalled();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    expect(dissolve?.cancelled?.()).toBe(false);
+
+    // The departure's own commit leaves the dissolve running.
+    commitEngine();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    expect(dissolve?.cancelled?.()).toBe(false);
+
+    // A later board update returns the card with a new incarnation while the
+    // dissolve is still playing, before onArrive.
+    const returned: GameObject = { ...before, incarnation: 6, zone: "Battlefield" };
+    act(() => {
+      useGameStore.setState((state) => ({
+        gameState: buildGameState({ objects: buildObjectMap(returned) }),
+        engineCommitEpoch: state.engineCommitEpoch + 1,
+        lastCommittedSeq: state.lastCommittedSeq + 1,
+      }));
+    });
+    expect(useGameStore.getState().lastCommittedSeq).toBe(seq + 1);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+    expect(dissolve?.cancelled?.()).toBe(true);
+  });
+
+  it("releases a quiet dissolve's veil when a later commit returns the card while its face loads", async () => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+    if (!scene) throw new Error("no scene");
+    let dissolve: Parameters<CardVfxScene["startDissolve"]>[0] | undefined;
+    const startDissolve = scene.startDissolve.bind(scene);
+    vi.spyOn(scene, "startDissolve").mockImplementation((request) => {
+      dissolve = request;
+      startDissolve(request);
+    });
+
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    addFace(anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400));
+    const creature = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2);
+    const before = creature.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+    const after: GameObject = { ...before, zone: "Exile" };
+    const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+    const seq = queuedSeq();
+    const removal = cardVfxSpecFor(exile, {
+      pre: buildGameState({ objects: buildObjectMap(before) }),
+      post: buildGameState({ objects: buildObjectMap(after) }),
+      stepEvents: [exile],
+      pace: 1, owningStepMs: 500, snapshotSeq: seq,
+    });
+
+    const classic = present(removal!);
+    // The departure and a later return commit both land while the face loads.
+    commitEngine();
+    const returned: GameObject = { ...before, incarnation: 6, zone: "Battlefield" };
+    act(() => {
+      useGameStore.setState((state) => ({
+        gameState: buildGameState({ objects: buildObjectMap(returned) }),
+        engineCommitEpoch: state.engineCommitEpoch + 1,
+        lastCommittedSeq: state.lastCommittedSeq + 1,
+      }));
+    });
+    expect(useGameStore.getState().lastCommittedSeq).toBe(seq + 1);
+
+    await loadFace("Grizzly Bears");
+    expect(classic).not.toHaveBeenCalled();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+    expect(dissolve?.cancelled?.()).toBe(true);
+  });
+
+  it("stops a held quiet dissolve and releases its veil when speed turns zero mid-play", async () => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+    if (!scene) throw new Error("no scene");
+    let dissolve: Parameters<CardVfxScene["startDissolve"]>[0] | undefined;
+    const startDissolve = scene.startDissolve.bind(scene);
+    vi.spyOn(scene, "startDissolve").mockImplementation((request) => {
+      dissolve = request;
+      startDissolve(request);
+    });
+
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const old = anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400);
+    addFace(old);
+    anchor({ "data-permanent-card": "3" }, 500, 400);
+    const creature = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2);
+    const before = creature.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+    const after: GameObject = { ...before, zone: "Exile" };
+    const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+    const unheld = buildGameState({ objects: buildObjectMap(after) });
+    const onQuietRemovalLanded = vi.fn();
+    const removal = cardVfxSpecFor(exile, {
+      pre: buildGameState({ objects: buildObjectMap(before) }),
+      post: { ...unheld, derived: { ...unheld.derived, linked_exile_ids: { "3": [X] } } },
+      stepEvents: [exile],
+      pace: 1, owningStepMs: 500, snapshotSeq: queuedSeq(),
+      onQuietRemovalLanded,
+    });
+    expect(removal).toMatchObject({ kind: "dissolve", holderId: 3 });
+    expect((removal as ExileDissolveSpec).removal?.onLanded).toBe(onQuietRemovalLanded);
+
+    const classic = present(removal!);
+    await loadFace("Grizzly Bears");
+    expect(classic).not.toHaveBeenCalled();
+    expect(veiled(X)).toBe(true);
+    await frames(2);
+    expect(dissolve?.cancelled?.()).toBe(false);
+
+    const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      await frames(1);
+      expect(dissolve?.cancelled?.()).toBe(true);
+      expect(veiled(X)).toBe(false);
+      expect(onQuietRemovalLanded).toHaveBeenCalledTimes(1);
+    } finally {
+      usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+    }
+  });
+
+  it.each(["face loads", "deadline passes"] as const)(
+    "settles Final Judgment's quiet dissolve immediately when speed turns zero while its face is pending (%s)",
+    async (outcome) => {
+      const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+      const { present } = await readyLayer();
+      const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+      if (!scene) throw new Error("no scene");
+      const startDissolve = vi.spyOn(scene, "startDissolve");
+
+      canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+      const old = anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400);
+      addFace(old);
+      const elves = gameObjectFactory.withId(X).named("Llanowar Elves").creature(1, 1);
+      const before = elves.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+      const after: GameObject = { ...before, zone: "Exile" };
+      const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+      const onQuietRemovalLanded = vi.fn();
+      const removal = cardVfxSpecFor(exile, {
+        pre: buildGameState({ objects: buildObjectMap(before) }),
+        post: buildGameState({ objects: buildObjectMap(after) }),
+        stepEvents: [exile],
+        pace: 1, owningStepMs: 500, snapshotSeq: queuedSeq(),
+        onQuietRemovalLanded,
+      });
+      expect(removal).toMatchObject({ kind: "dissolve", removal: expect.anything() });
+      const classic = present(removal!);
+      expect(faceLoader("Llanowar Elves")).not.toBeNull();
+      expect(onQuietRemovalLanded).not.toHaveBeenCalled();
+
+      const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+      try {
+        usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+        act(() => cancelPresentationTails());
+        expect(onQuietRemovalLanded).toHaveBeenCalledTimes(1);
+
+        if (outcome === "face loads") await loadFace("Llanowar Elves");
+        else await advance(CARD_FLIGHT_FACE_READY_MAX_MS);
+        await frames(2);
+
+        expect(startDissolve).not.toHaveBeenCalled();
+        expect(classic).not.toHaveBeenCalled();
+        expect(onQuietRemovalLanded).toHaveBeenCalledTimes(1);
+      } finally {
+        usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+      }
+    },
+  );
+
+  it("declines a quiet dissolve when its seat's scrollport clips the card", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const scroller = anchor({ "data-opponent-rows-scroller": "" }, 300, 100);
+    const card = anchor({ "data-permanent-card": String(X) }, 300, 400);
+    addFace(card);
+    scroller.append(card);
+    const classic = present({ ...dissolve(X), removal: { delayMs: 0 } });
+    expect(classic).toHaveBeenCalledTimes(1);
+    expect(veiled(X)).toBe(false);
+  });
+
+  it("uses the board bounds rather than the canvas for a quiet removal source", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    // Inside the canvas but outside the board column.
+    addFace(anchor({ "data-permanent-card": String(X) }, 700, 400));
+    const bounds = { left: 0, top: 0, right: 600, bottom: 768 };
+    const classic = present({ ...dissolve(X), removal: { delayMs: 0, bounds } });
+    expect(classic).toHaveBeenCalledTimes(1);
+    expect(veiled(X)).toBe(false);
+  });
+
+  it("measures a carried quiet hand departure against the viewport instead of the board bounds", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const source = handCard(X);
+    addFace(source);
+    const bounds = { left: 0, top: 0, right: 600, bottom: 768 };
+    const classic = present({
+      ...spec(X, { from: "Hand", to: "Exile", ownerId: 1 }, { startFace: face(X), endFace: null }),
+      removal: { bounds },
+    });
+    expect(classic).not.toHaveBeenCalled();
+
+    // Outside the board column, still wholly inside the viewport.
+    source.getBoundingClientRect = () =>
+      new DOMRect(window.innerWidth - CARD_W, window.innerHeight - CARD_H, CARD_W, CARD_H);
+    const loader = faceLoader();
+    expect(loader).not.toBeNull();
+    await act(async () => {
+      if (loader) fireEvent.load(loader);
+    });
+    await frames(1);
+    expect(classic).not.toHaveBeenCalled();
+    expect(veiled(X)).toBe(true);
+    expect(flightRenders().length).toBeGreaterThan(0);
+  });
+
+  it("anchors a quiet hand removal with 40% visible at the viewport edge on the card", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const source = handCard(X);
+    addFace(source);
+    Object.defineProperties(source, {
+      offsetWidth: { configurable: true, value: 100 },
+      offsetHeight: { configurable: true, value: 100 },
+    });
+    source.getBoundingClientRect = () =>
+      new DOMRect(window.innerWidth - 100, window.innerHeight - 40, 100, 100);
+    const bounds = { left: 0, top: 0, right: 600, bottom: 768 };
+    const classic = present({
+      ...spec(X, { from: "Hand", to: "Exile", ownerId: 1 }, { startFace: face(X), endFace: null }),
+      removal: { bounds },
+    });
+    expect(classic).not.toHaveBeenCalled();
+
+    const loader = faceLoader();
+    expect(loader).not.toBeNull();
+    await act(async () => {
+      if (loader) fireEvent.load(loader);
+    });
+    await frames(1);
+    expect(classic).not.toHaveBeenCalled();
+    expect(veiled(X)).toBe(true);
+    expect(flightRenders().length).toBeGreaterThan(0);
+  });
+
+  it("cancels a quiet dissolve at commit when its permanent returned to the battlefield", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const old = anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400);
+    addFace(old);
+    const creature = gameObjectFactory.withId(X).named("Llanowar Elves").creature(1, 1);
+    const before = creature.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+    const after: GameObject = { ...before, incarnation: 6 };
+    const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+    const removal = cardVfxSpecFor(exile, {
+      pre: buildGameState({ objects: buildObjectMap(before) }),
+      post: buildGameState({ objects: buildObjectMap(after) }),
+      stepEvents: [exile],
+      pace: 1, owningStepMs: 500, snapshotSeq: queuedSeq(),
+    });
+    const classic = present(removal!);
+    await loadFace();
+    await frames(2);
+    expect(classic).not.toHaveBeenCalled();
+    expect(veiled(X)).toBe(true);
+    expect(calls("render").some((call) => hasVisible(call, "exile-dissolve"))).toBe(true);
+
+    const rendersBefore = calls("render").length;
+    commitEngine();
+    expect(veiled(X)).toBe(false);
+    await frames(2);
+    const afterCommit = calls("render").slice(rendersBefore);
+    expect(afterCommit.some((call) => hasVisible(call, "exile-dissolve"))).toBe(false);
+  });
+
+  it("keeps a non-returning quiet dissolve veiled at commit", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const old = anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400);
+    addFace(old);
+    const creature = gameObjectFactory.withId(X).named("Llanowar Elves").creature(1, 1);
+    const before = creature.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+    const after: GameObject = { ...before, zone: "Exile" };
+    const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+    const removal = cardVfxSpecFor(exile, {
+      pre: buildGameState({ objects: buildObjectMap(before) }),
+      post: buildGameState({ objects: buildObjectMap(after) }),
+      stepEvents: [exile],
+      pace: 1, owningStepMs: 500, snapshotSeq: queuedSeq(),
+    });
+    present(removal!);
+    await loadFace();
+    await frames(2);
+    expect(veiled(X)).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(false);
+
+    commitEngine();
+    expect(veiled(X)).toBe(true);
   });
 });
 
@@ -1590,6 +2421,50 @@ describe("CardVfxLayer damage strike", () => {
     await advance(4 * FRAME_MS);
     expect(onImpact).toHaveBeenCalledTimes(1);
     expect(classic).not.toHaveBeenCalled();
+  });
+
+  it("lands a player strike on the visible band edge when the life readout scrolls behind it", async () => {
+    const { present } = await readyLayer();
+    const create = vi.spyOn(damageStrike, "createDamageStrike");
+    const canvasEl = document.querySelector("canvas")!;
+    canvasEl.getBoundingClientRect = () => new DOMRect(10, 30, 800, 600);
+    anchor({ "data-stack-entry": String(SPELL) }, 600, 300);
+
+    const band = document.createElement("div");
+    band.setAttribute("data-split-seats", "");
+    Object.defineProperties(band, {
+      offsetWidth: { configurable: true, value: 400 },
+      offsetHeight: { configurable: true, value: 200 },
+      clientWidth: { configurable: true, value: 400 },
+      clientHeight: { configurable: true, value: 200 },
+      clientLeft: { configurable: true, value: 0 },
+      clientTop: { configurable: true, value: 0 },
+    });
+    band.getBoundingClientRect = () => new DOMRect(0, 100, 400, 200);
+    const plate = anchor({ "data-player-hud": "1" }, 50, 100);
+    const life = document.createElement("div");
+    life.dataset.lifeTotal = "1";
+    Object.defineProperties(life, {
+      offsetWidth: { configurable: true, value: 100 },
+      offsetHeight: { configurable: true, value: 80 },
+    });
+    life.getBoundingClientRect = () => new DOMRect(50, 60, 100, 80);
+    plate.append(life);
+    band.append(plate);
+    document.body.append(band);
+
+    present(atPlayer);
+    const clipped = create.mock.calls.at(-1)?.[1].to;
+    // The visible band is y=100..140, so its centre is y=120; relative to the
+    // canvas origin (10, 30) that is (90, 90). The HUD's measured dimensions
+    // are kept for the effect size.
+    expect(clipped).toMatchObject({ x: 90, y: 90, w: CARD_W, h: CARD_H });
+
+    life.getBoundingClientRect = () => new DOMRect(50, 120, 100, 80);
+    present(atPlayer);
+    const unclipped = create.mock.calls.at(-1)?.[1].to;
+    // An unclipped readout keeps its measured centre.
+    expect(unclipped).toMatchObject({ x: 90, y: 130, w: CARD_W, h: CARD_H });
   });
 
   it("V10-8: a struck permanent is veiled from the impact until its copy has rocked back to rest", async () => {
@@ -1729,6 +2604,19 @@ describe("CardVfxLayer damage strike", () => {
     expect(veiled(Y)).toBe(false);
   });
 
+  it("uses the resolved combat point for a blow rather than the clipped card centre", async () => {
+    const { present } = await readyLayer();
+    const create = vi.spyOn(damageStrike, "createDamageBlow");
+    anchor({ "data-permanent-card": String(Y) }, 300, 400);
+    const canvas = document.querySelector("canvas")!;
+    canvas.getBoundingClientRect = () => new DOMRect(10, 30, 800, 600);
+    present({
+      kind: "blow", sourceId: X, target: { Object: Y }, amount: 3, pace: 1,
+      startMs: performance.now(), impactDelayMs: 300, impactPosition: { x: 331.5, y: 409 },
+    });
+    expect(create.mock.calls.at(-1)?.[1].to).toMatchObject({ x: 321.5, y: 379 });
+  });
+
   it("does not replay a slam's blow on a frame after the slam has settled", async () => {
     const { present } = await readyLayer();
     anchor({ "data-permanent-card": String(X) }, 40, 600);
@@ -1748,6 +2636,62 @@ describe("CardVfxLayer damage strike", () => {
     expect(classic).not.toHaveBeenCalled();
     expect(calls("render").length).toBeGreaterThan(drawn);
     expect(last(calls("render"))?.children?.filter((child) => child.name === "damage-blow")).toHaveLength(0);
+  });
+
+  it.each([true, false])("uses the swinging attacker as the mask and declines a second knockback during return (lifted: %s)", async (lifted) => {
+    const { present } = await readyLayer();
+    const create = vi.spyOn(damageStrike, "createDamageKnockback");
+    const attacker = anchor({ "data-permanent-card": String(X) }, 40, 400);
+    if (lifted) anchor({ "data-card-swing-clip": "" }).append(attacker);
+    addFace(attacker);
+    attacker.style.borderTopLeftRadius = "4px";
+    addFace(anchor({ "data-permanent-card": String(Y) }, 300, 400));
+    const knock = (sourceId: number, objectId: number) => present({
+      kind: "knockback", objectId, face: face(objectId), sourceId, amount: 2, pace: 1,
+      owningStepMs: 510, startMs: performance.now(), impactDelayMs: 360,
+    });
+    try {
+      applyCardSlam(attacker, 330, 440, 1, vi.fn(), performance.now(), COMBAT_STRIKE_BANDS.medium);
+      const sprite = lifted ? document.querySelector<HTMLElement>("[data-card-swing-surface]")! : attacker;
+      // A lifted copy is sized in screen pixels, here of a seat drawn at double size.
+      if (lifted) stubBox(sprite, 2 * CARD_W, 2 * CARD_H);
+      knock(X, Y);
+      const loader = faceLoader();
+      await act(async () => { if (loader) fireEvent.load(loader); });
+      await frames(2);
+      sprite.getBoundingClientRect = () => new DOMRect(300, 400, CARD_W, CARD_H);
+      const mask = create.mock.calls.at(-1)?.[1].occluder;
+      const masked = mask?.(new DOMRect(0, 0, 800, 600));
+      expect(masked?.pose.x).toBeCloseTo(300 + CARD_W / 2);
+      expect(masked?.radius).toBeCloseTo((4 * masked!.pose.w) / CARD_W);
+      await advance(510);
+      expect(knock(Y, X)).toHaveBeenCalledOnce();
+      expect(veiled(X)).toBe(false);
+    } finally {
+      cancelCardSlams();
+    }
+  });
+
+  it("disposes a loaded knockback face if its target began swinging during decode", async () => {
+    const { present } = await readyLayer();
+    const target = anchor({ "data-permanent-card": String(Y) }, 300, 400);
+    addFace(target);
+    const classic = present({
+      kind: "knockback", objectId: Y, face: face(Y), sourceId: X, amount: 2, pace: 1,
+      owningStepMs: 510, startMs: performance.now(), impactDelayMs: 360,
+    });
+    const dispose = vi.spyOn(Texture.prototype, "dispose");
+    try {
+      applyCardSlam(target, 40, 400, 1, vi.fn(), performance.now());
+      await act(async () => { fireEvent.load(faceLoader()!); });
+      await frames(2);
+      expect(classic).toHaveBeenCalledOnce();
+      const uploaded = last(calls("initTexture"))?.arg;
+      expect(dispose.mock.contexts.filter((instance) => instance === uploaded)).toHaveLength(1);
+      expect(veiled(Y)).toBe(false);
+    } finally {
+      cancelCardSlams();
+    }
   });
 
   it("V16-7: a struck permanent stays itself until the slam lands, then its copy rocks back in its place", async () => {
@@ -1953,7 +2897,6 @@ describe("CardVfxLayer counter ripple", () => {
     targetId: X,
     look: "water",
     pace: 1,
-    leaveMs: 600,
   };
   const rippleRenders = () => calls("render").filter((call) => hasVisible(call, "counter-ripple"));
   const TO_GRAVEYARD: CardFlightRoute = { from: "Stack", to: "Graveyard", ownerId: 0 };
@@ -1971,17 +2914,16 @@ describe("CardVfxLayer counter ripple", () => {
     expect(classic).not.toHaveBeenCalled();
   });
 
-  it("V14-6: a countered spell's wait and wash count from its presentation, however long its face takes", async () => {
+  it("V14-6: a committed flight keeps its pre-commit wash clock through delayed face readiness", async () => {
     const { present } = await readyLayer();
-    anchor({ "data-stack-entry": String(X) }, 700, 200);
-    addFace(anchor({ "data-graveyard-pile": "0", "data-grouped-ids": String(X) }, 40, 700));
-    const leaving = {
-      ...spec(X, TO_GRAVEYARD, { startFace: face(X), endFace: face(X) }),
-      delayMs: 300,
-      wash: { atMs: 100, durationMs: 100, look: "water" as const },
-    };
-    present(leaving);
+    const offeredAt = performance.now();
     await advance(80);
+    const { flight: committed } = committedBoard(spec(X, TO_GRAVEYARD, { startFace: face(X), endFace: face(X) }), "resolve-spell");
+    present({ ...committed, board: {
+      ...committed.board,
+      timing: { leaveAtMs: offeredAt + 300, wash: { startMs: offeredAt + 130, durationMs: 100, look: "water" } },
+    } });
+    await advance(60);
     const loader = faceLoader();
     await act(async () => {
       if (loader) fireEvent.load(loader);
@@ -1989,36 +2931,13 @@ describe("CardVfxLayer counter ripple", () => {
     await frames(2);
     const flight = () => last(flightRenders())?.children?.find((child) => child.name === "card-flight");
     const resting = flight()?.position;
-    // Half way through its wash, 150 ms after it was presented.
-    await advance(150 - 80 - 2 * FRAME_MS);
+    // Half way through its wash, 180 ms after the pre-commit offer.
+    await advance(180 - 140 - 2 * FRAME_MS);
     const uniforms = (flight()?.object as Mesh<never, ShaderMaterial>).material.uniforms;
     expect(uniforms.uWash.value).toBeGreaterThan(0.2);
     expect(uniforms.uWash.value).toBeLessThan(0.8);
     // Still resting just before 300 ms; on its way just after.
-    await advance(300 - 150 - 2 * FRAME_MS);
-    expect(flight()?.position).toEqual(resting);
-    await advance(5 * FRAME_MS);
-    expect(flight()?.position).not.toEqual(resting);
-  });
-
-  it("V14-8: the counter leaves only once its ripple's wash is done, though its move comes a step later", async () => {
-    const { present } = await readyLayer();
-    anchor({ "data-stack-entry": String(X) }, 700, 200);
-    anchor({ "data-stack-entry": String(COUNTER) }, 700, 320);
-    addFace(anchor({ "data-graveyard-pile": "0", "data-grouped-ids": String(COUNTER) }, 40, 700));
-    present(ripple);
-    // The countered spell's step ends; the counter's move is the next step's.
-    await advance(400);
-    present(spec(COUNTER, TO_GRAVEYARD, { startFace: face(COUNTER), endFace: face(COUNTER) }));
-    const loader = faceLoader();
-    await act(async () => {
-      if (loader) fireEvent.load(loader);
-    });
-    await frames(2);
-    const flight = () => last(flightRenders())?.children?.find((child) => child.name === "card-flight");
-    const resting = flight()?.position;
-    // Still resting just before 600 ms from the ripple; on its way just after.
-    await advance(600 - 400 - 4 * FRAME_MS);
+    await advance(300 - 180 - 2 * FRAME_MS);
     expect(flight()?.position).toEqual(resting);
     await advance(5 * FRAME_MS);
     expect(flight()?.position).not.toEqual(resting);
@@ -2078,7 +2997,7 @@ describe("CardVfxLayer board sweep", () => {
     expect(cracked(450)).toBeGreaterThan(0);
   });
 
-  it("V15-5: a wave sends each card home as it reaches it", async () => {
+  it.each([false, true])("V15-5: a wave sends each card home as it reaches it (surfaces move while loading: %s)", async (move) => {
     const { present } = await readyLayer();
     const TO_HAND: CardFlightRoute = { from: "Battlefield", to: "Hand", ownerId: 0 };
     anchor({ "data-player-hud": "0" }, 400, 700);
@@ -2092,6 +3011,13 @@ describe("CardVfxLayer board sweep", () => {
     // Each loads its face, and its art-crop tile to rest as while it waits.
     const sizes = vi.mocked(useCardImage).mock.calls.map(([name, options]) => [name, options?.size]);
     expect(sizes).toEqual(expect.arrayContaining([["Hill Giant", "normal"], ["Hill Giant", "art_crop"]]));
+    // A card resting as a tile leaves from where the tile is drawn.
+    if (move) {
+      for (const node of document.querySelectorAll<HTMLElement>("[data-permanent-card]")) {
+        const { left, top } = node.getBoundingClientRect();
+        node.getBoundingClientRect = () => new DOMRect(left + 1000, top, CARD_W, CARD_H);
+      }
+    }
     await loadFaces("Llanowar Elves", "Hill Giant");
     await frames(2);
     expect(fronts()).toHaveLength(1);
@@ -2106,6 +3032,7 @@ describe("CardVfxLayer board sweep", () => {
     await advance(300);
     expect(shown("card-flight-rest")).toEqual([upper]);
     expect(shown("card-flight")).toHaveLength(1);
+    expect(shown("card-flight")[0][0]).toBeLessThan(600);
   });
 
   it("V16-2: destructions one snapshot reports in two steps sweep a front over each", async () => {
@@ -2163,10 +3090,6 @@ describe("CardVfxLayer board sweep", () => {
 
 describe("CardVfxLayer abandoned commits", () => {
   const TO_EXILE: CardFlightRoute = { from: "Hand", to: "Exile", ownerId: 1 };
-
-  beforeEach(() => {
-    useAnimationStore.setState({ presentationSnapshotSeq: 0, abandonedSnapshotSeq: 0 });
-  });
 
   /** Records `seq` as the newest snapshot the presentation was handed, then
    *  abandons it, exactly as a kept game-over clear does. */
@@ -2234,4 +3157,262 @@ describe("CardVfxLayer abandoned commits", () => {
     expect(veiled(X)).toBe(false);
     expect(unveilSpy).toHaveBeenCalledTimes(1);
   });
+});
+
+it.each(["abandoned", "refused"] as const)("releases a landed graveyard flight when its snapshot is %s", async (reason) => {
+  const { present } = await readyLayer();
+  const rect = new DOMRect(0, 0, 1024, 768);
+  canvas().getBoundingClientRect = () => rect;
+  const source = anchor({ "data-permanent-card": String(X) }, 400, 400);
+  anchor({ "data-player-hud": "0" }, 700, 100);
+  const onLanded = vi.fn();
+  const request: CardFlightSpec = {
+    ...spec(X, { from: "Battlefield", to: "Graveyard", ownerId: 0 }),
+    delayMs: QUIET_REMOVAL_LEAD_MS,
+    removal: { onLanded, departingZone: "Battlefield" },
+    drain: {
+      delayMs: 0, durationMs: QUIET_REMOVAL_DRAIN_MS, riseMs: QUIET_REMOVAL_LIFT_MS,
+      grow: QUIET_REMOVAL_GROW, risePx: QUIET_REMOVAL_LIFT_PX,
+    },
+  };
+  const classic = present(request);
+  await advance(QUIET_REMOVAL_FLIGHT_MS + 4 * FRAME_MS);
+  expect(classic).not.toHaveBeenCalled();
+  expect(onLanded).toHaveBeenCalledTimes(1);
+  expect(veiled(X)).toBe(true);
+  if (reason === "refused") {
+    act(() => discardPresentationTail(request.snapshotSeq));
+    expect(veiled(X)).toBe(false);
+    expect(onLanded).toHaveBeenCalledTimes(1);
+    return;
+  }
+  commitEngine();
+  expect(veiled(X)).toBe(true); // React has not retired the old surface yet.
+  const previous = useAnimationStore.getState().abandonedSnapshotSeq;
+  try {
+    act(() => useAnimationStore.setState({ abandonedSnapshotSeq: request.snapshotSeq }));
+    expect(veiled(X)).toBe(false);
+    source.remove();
+    await frames(2);
+    expect(unveilSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    useAnimationStore.setState({ abandonedSnapshotSeq: previous });
+  }
+});
+
+it("presents a quiet removal from the open mobile drawer hand as Classic, never as a WebGL flight", async () => {
+  const { present } = await readyLayer();
+  canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+  const drawer = document.createElement("div");
+  drawer.setAttribute("data-draw-drawer-hand", "1");
+  Object.defineProperty(drawer, "offsetWidth", { configurable: true, value: 400 });
+  Object.defineProperty(drawer, "offsetHeight", { configurable: true, value: 300 });
+  drawer.getBoundingClientRect = () => new DOMRect(0, 400, 400, 300);
+  const card = document.createElement("div");
+  card.setAttribute("data-draw-hand-card", String(X));
+  card.setAttribute("data-object-id", String(X));
+  Object.defineProperty(card, "offsetWidth", { configurable: true, value: CARD_W });
+  Object.defineProperty(card, "offsetHeight", { configurable: true, value: CARD_H });
+  card.getBoundingClientRect = () => new DOMRect(40, 440, CARD_W, CARD_H);
+  drawer.append(card);
+  document.body.append(drawer);
+  anchor({ "data-exile-pile": "1" }, 250, 600);
+  const onLanded = vi.fn();
+  const request: CardFlightSpec = {
+    ...spec(X, { from: "Hand", to: "Exile", ownerId: 1 }, { startFace: face(X), endFace: face(X) }),
+    removal: { onLanded, departingZone: "Hand" },
+  };
+  try {
+    useUiStore.setState({ mobileHandOpen: true });
+    const classic = present(request);
+    expect(classic).toHaveBeenCalledTimes(1);
+    expect(faceLoader("Llanowar Elves")).toBeNull();
+    await frames(2);
+    expect(flightRenders()).toHaveLength(0);
+    expect(veiled(X)).toBe(false);
+  } finally {
+    useUiStore.setState({ mobileHandOpen: false });
+  }
+});
+
+it.each(["face loads", "deadline passes"] as const)(
+  "settles a quiet flight's removal immediately when speed turns zero while its face is pending (%s)",
+  async (outcome) => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    handCard(X);
+    anchor({ "data-exile-pile": "1" }, 250, 600);
+    const onLanded = vi.fn();
+    const request: CardFlightSpec = {
+      ...spec(X, { from: "Hand", to: "Exile", ownerId: 1 }, { startFace: face(X), endFace: face(X) }),
+      removal: { onLanded, departingZone: "Hand" },
+    };
+    const classic = present(request);
+    expect(faceLoader("Llanowar Elves")).not.toBeNull();
+    expect(onLanded).not.toHaveBeenCalled();
+
+    const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      act(() => cancelPresentationTails());
+      expect(onLanded).toHaveBeenCalledTimes(1);
+
+      if (outcome === "face loads") {
+        const loader = faceLoader("Llanowar Elves");
+        await act(async () => { if (loader) fireEvent.load(loader); });
+      } else {
+        await advance(CARD_FLIGHT_FACE_READY_MAX_MS);
+      }
+      await frames(2);
+
+      expect(classic).not.toHaveBeenCalled();
+      expect(flightRenders()).toHaveLength(0);
+      expect(veiled(X)).toBe(false);
+      expect(onLanded).toHaveBeenCalledTimes(1);
+    } finally {
+      usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+    }
+  },
+);
+
+it.each(["tile loads", "deadline passes"] as const)(
+  "settles a quiet graveyard flight during its battlefield tile wait when speed turns zero (%s)",
+  async (outcome) => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+    if (!scene) throw new Error("no scene");
+    const startCardFlight = vi.spyOn(scene, "startCardFlight");
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    // Toxic Deluge: "All creatures get -X/-X until end of turn." Llanowar Elves dies (a quiet departure).
+    addFace(anchor({ "data-permanent-card": String(X) }, 300, 400));
+    anchor({ "data-graveyard-pile": "0", "data-grouped-ids": String(X) }, 40, 700);
+    anchor({ "data-player-hud": "0" }, 700, 100);
+    const onLanded = vi.fn();
+    const request: CardFlightSpec = {
+      ...spec(X, { from: "Battlefield", to: "Graveyard", ownerId: 0 },
+        { startFace: face(X, "Llanowar Elves"), endFace: face(X, "Llanowar Elves") }),
+      delayMs: QUIET_REMOVAL_LEAD_MS,
+      removal: { onLanded, departingZone: "Battlefield" },
+      drain: {
+        delayMs: 0, durationMs: QUIET_REMOVAL_DRAIN_MS, riseMs: QUIET_REMOVAL_LIFT_MS,
+        grow: QUIET_REMOVAL_GROW, risePx: QUIET_REMOVAL_LIFT_PX,
+      },
+    };
+    const classic = present(request);
+    const covered = present({ kind: "covered", objectId: X });
+    const loaders = faceLoaders();
+    expect(loaders).toHaveLength(2);
+    const faceLoad = loaders[0];
+    if (!faceLoad) throw new Error("no face loader");
+    // Load the flight's card face; the board tile request is still pending.
+    await act(async () => { fireEvent.load(faceLoad); });
+    expect(faceLoaders()).toHaveLength(1);
+    expect(onLanded).not.toHaveBeenCalled();
+
+    const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      act(() => cancelPresentationTails());
+      expect(onLanded).toHaveBeenCalledTimes(1);
+
+      if (outcome === "tile loads") {
+        const tile = faceLoaders()[0];
+        if (!tile) throw new Error("no tile loader");
+        await act(async () => { fireEvent.load(tile); });
+      } else {
+        await advance(CARD_FLIGHT_FACE_READY_MAX_MS);
+      }
+      await frames(2);
+
+      expect(classic).not.toHaveBeenCalled();
+      expect(covered).toHaveBeenCalledTimes(1);
+      expect(startCardFlight).not.toHaveBeenCalled();
+      expect(flightRenders()).toHaveLength(0);
+      expect(veiled(X)).toBe(false);
+      expect(onLanded).toHaveBeenCalledTimes(1);
+    } finally {
+      usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+    }
+  },
+);
+
+it.each(["face loads", "deadline passes"] as const)(
+  "settles a quiet graveyard flight during its face wait when speed turns zero after the battlefield tile loaded (%s)",
+  async (outcome) => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+    if (!scene) throw new Error("no scene");
+    const startCardFlight = vi.spyOn(scene, "startCardFlight");
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    addFace(anchor({ "data-permanent-card": String(X) }, 300, 400));
+    anchor({ "data-graveyard-pile": "0", "data-grouped-ids": String(X) }, 40, 700);
+    anchor({ "data-player-hud": "0" }, 700, 100);
+    const onLanded = vi.fn();
+    const request: CardFlightSpec = {
+      ...spec(X, { from: "Battlefield", to: "Graveyard", ownerId: 0 },
+        { startFace: face(X, "Llanowar Elves"), endFace: face(X, "Llanowar Elves") }),
+      delayMs: QUIET_REMOVAL_LEAD_MS,
+      removal: { onLanded, departingZone: "Battlefield" },
+      drain: {
+        delayMs: 0, durationMs: QUIET_REMOVAL_DRAIN_MS, riseMs: QUIET_REMOVAL_LIFT_MS,
+        grow: QUIET_REMOVAL_GROW, risePx: QUIET_REMOVAL_LIFT_PX,
+      },
+    };
+    const classic = present(request);
+    const loaders = faceLoaders();
+    expect(loaders).toHaveLength(2);
+    const tileLoad = loaders[1];
+    if (!tileLoad) throw new Error("no tile loader");
+    // Load the board tile first; the flight's card face stays pending.
+    await act(async () => { fireEvent.load(tileLoad); });
+    expect(faceLoaders()).toHaveLength(1);
+    expect(onLanded).not.toHaveBeenCalled();
+
+    const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      act(() => cancelPresentationTails());
+      expect(onLanded).toHaveBeenCalledTimes(1);
+
+      if (outcome === "face loads") {
+        const faceRequest = faceLoaders()[0];
+        if (!faceRequest) throw new Error("no face loader");
+        await act(async () => { fireEvent.load(faceRequest); });
+      } else {
+        await advance(CARD_FLIGHT_FACE_READY_MAX_MS);
+      }
+      await frames(2);
+
+      expect(classic).not.toHaveBeenCalled();
+      expect(startCardFlight).not.toHaveBeenCalled();
+      expect(flightRenders()).toHaveLength(0);
+      expect(veiled(X)).toBe(false);
+      expect(onLanded).toHaveBeenCalledTimes(1);
+    } finally {
+      usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+    }
+  },
+);
+
+it("does not veil a back-only quiet flight if animation speed is now zero", async () => {
+  const { present } = await readyLayer();
+  canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+  handCard(X);
+  anchor({ "data-exile-pile": "1" }, 250, 600);
+  const request: CardFlightSpec = {
+    ...spec(X, { from: "Hand", to: "Exile", ownerId: 1 }),
+    removal: {},
+  };
+  const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+  try {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    present(request);
+    expect(veiled(X)).toBe(false);
+    await frames(2);
+    expect(flightRenders()).toHaveLength(0);
+  } finally {
+    usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+  }
 });

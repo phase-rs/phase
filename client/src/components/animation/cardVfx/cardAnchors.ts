@@ -1,6 +1,31 @@
-import type { ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
+import type { GameState, ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
+import { carryFace } from "../../../animation/cardCarry.ts";
+import { skipsDrawMotion } from "../../../animation/cardFlightTiming.ts";
+import { useAnimationStore } from "../../../stores/animationStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
+import { selectCastableZoneObjects } from "../../../hooks/useCastableZoneObjects.ts";
+import { isCompactHeightViewport } from "../../../hooks/useIsCompactHeight.ts";
+import { getPerspectivePlayerId } from "../../../hooks/usePlayerId.ts";
+import {
+  DRAWER_CARD_BOX_CLASS,
+  DRAWER_REORDER_BUTTON_BOX_CLASS,
+  DRAWER_REORDER_STRIP_CLASS,
+  drawerOrderIsEditable,
+  handFanGeometry,
+  handFanVerticalMetrics,
+  MULLIGAN_REVIEW_OVERLAP,
+  OPPONENT_HAND_COUNT_BADGE_CLASS,
+  OPPONENT_HAND_VERTICAL_SCALE,
+  opponentHandShowsCount,
+  playerHandFanSizingStyle,
+} from "../../hand/handFanPresentation.ts";
+import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, visibleRect } from "../../../utils/visibleRect.ts";
+import { playerStruckSelectors } from "../../../utils/objectAnchorSelector.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
+import { pendingCastForSeat, stillPendingCastId } from "../../../viewmodel/pendingCast.ts";
 import type { CardFlightRoute, FlightDestination } from "./cardFlightSpecs.ts";
 
 /** A card's on-screen pose in canvas-local CSS px: centre, laid-out size with
@@ -29,16 +54,24 @@ export type Aim =
  *  pips cover under 0.01. */
 export const FACE_IMAGE_MIN_AREA_FRACTION = 0.25;
 
-/** The 2D linear part of a node's own transforms: its `rotate` and `scale`
- *  properties, applied after its `transform` (CSS Transforms 2), or `null`
- *  when it has none. A 3D `rotate` (an axis and an angle) is left out. */
-function nodeLinear(style: CSSStyleDeclaration): DOMMatrixReadOnly | null {
+/** The 2D linear part of a node's own zoom and transforms: its `zoom`, then
+ *  its `rotate` and `scale` properties, applied after its `transform` (CSS
+ *  Transforms 2), or `null` when it has none. A 3D `rotate` (an axis and an angle) is left out. */
+function nodeLinear(style: CSSStyleDeclaration): Pick<DOMMatrixReadOnly, "a" | "b" | "c" | "d"> | null {
   const { transform } = style;
   const rotate = style.getPropertyValue("rotate");
   const scale = style.getPropertyValue("scale");
   const has = (value: string) => value !== "" && value !== "none";
-  if (!has(transform) && !has(rotate) && !has(scale)) return null;
-  let m = new DOMMatrix();
+  const zoomText = style.getPropertyValue("zoom");
+  const zoom = parseFloat(zoomText) / (zoomText.endsWith("%") ? 100 : 1) || 1;
+  if (!has(transform) && !has(rotate) && !has(scale)) {
+    return zoom === 1 ? null : { a: zoom, b: 0, c: 0, d: zoom };
+  }
+  if (!has(rotate) && !has(scale) && transform.startsWith("matrix(")) {
+    const [a, b, c, d] = transform.slice(7, -1).split(",").map(Number);
+    return { a: a * zoom, b: b * zoom, c: c * zoom, d: d * zoom };
+  }
+  let m = new DOMMatrix().scale(zoom);
   if (has(rotate) && /^-?[\d.]+deg$/.test(rotate)) m = m.rotate(parseFloat(rotate));
   if (has(scale)) {
     const [sx, sy = sx] = scale.split(" ").map(Number);
@@ -49,15 +82,83 @@ function nodeLinear(style: CSSStyleDeclaration): DOMMatrixReadOnly | null {
 
 /** Measures `el` relative to `origin` (the overlay canvas rect). The centre
  *  comes from the viewport rect; size and angle come from layout size and the
- *  2D linear part of every transform from `el` up to the root, so a fanned,
- *  tapped, scaled or slamming card reports its own geometry rather than its
- *  bounding box.
+ *  accumulated zoom and the 2D linear part of every transform from `el` up
+ *  to the root, so a fanned, tapped, scaled or slamming card reports its own
+ *  geometry rather than its bounding box.
  *  `opacity` is the product of every node's computed opacity from `el` up. */
 export function measureSurface(
   el: HTMLElement,
   origin: DOMRectReadOnly,
 ): { pose: CardPose; opacity: number } {
-  const rect = el.getBoundingClientRect();
+  return measureCardSurface(el, origin, { kind: "any" });
+}
+
+export function measureUnclippedCardPose(
+  el: HTMLElement,
+  origin: DOMRectReadOnly,
+  bounds: PresentingBounds = origin,
+): CardPose | null {
+  return measureCardSurface(el, origin, { kind: "unclipped", bounds })?.pose ?? null;
+}
+
+/** The clip a quiet-removal hand card must show through: the viewport, and for
+ *  a card in the mobile hand drawer, also the drawer's scroll grid it lies in. */
+function quietRemovalHandClip(el: HTMLElement): PresentingBounds {
+  const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  const grid = isDrawerHandCard(el) ? el.closest<HTMLElement>("[data-draw-drawer-hand]") : null;
+  if (!grid) return viewport;
+  const box = grid.getBoundingClientRect();
+  return {
+    left: Math.max(viewport.left, box.left),
+    top: Math.max(viewport.top, box.top),
+    right: Math.min(viewport.right, box.right),
+    bottom: Math.min(viewport.bottom, box.bottom),
+  };
+}
+
+/** A quiet removal's departure pose: a hand card is clipped by the viewport
+ *  (and, inside the mobile drawer, by its grid) and needs enough of itself
+ *  visible; every other zone must fit wholly inside `bounds`. */
+export function measureQuietRemovalCardPose(
+  el: HTMLElement,
+  origin: DOMRectReadOnly,
+  from: Zone,
+  bounds: PresentingBounds,
+): CardPose | null {
+  return from === "Hand"
+    ? measureCardSurface(el, origin, { kind: "visible", clip: quietRemovalHandClip(el) })?.pose ?? null
+    : measureUnclippedCardPose(el, origin, bounds);
+}
+
+type MeasuredSurface = { pose: CardPose; opacity: number };
+type CardAnchorRule =
+  | { kind: "any" }
+  | { kind: "unclipped"; bounds: PresentingBounds }
+  | { kind: "visible"; clip: PresentingBounds }
+  /** Any part of the card on screen. */
+  | { kind: "onScreen" };
+
+function measureCardSurface(el: HTMLElement, origin: DOMRectReadOnly, anchor: { kind: "any" }): MeasuredSurface;
+function measureCardSurface(
+  el: HTMLElement, origin: DOMRectReadOnly, anchor: Exclude<CardAnchorRule, { kind: "any" }>,
+): MeasuredSurface | null;
+function measureCardSurface(
+  el: HTMLElement,
+  origin: DOMRectReadOnly,
+  anchor: CardAnchorRule,
+): MeasuredSurface | null {
+  // Register and veil the slot, but measure the child that actually carries the
+  // face of a hand or wing card. Its transform already includes the fan angle.
+  const carried = el.matches("[data-hand-card], [data-zone-fan-card], [data-held-hand-card], [data-command-card]")
+    ? carryFace(el) : null;
+  // A hand card also slides aside inside its carry while another is reordered.
+  const face = carried?.querySelector<HTMLElement>("[data-hand-card-face]")?.parentElement ?? carried;
+  let rect = face?.getBoundingClientRect();
+  if (face && rect?.width && rect.height) el = face;
+  else rect = el.getBoundingClientRect();
+  if (anchor.kind === "unclipped" && !hasUnclippedAnchor(el, anchor.bounds, rect)) return null;
+  if (anchor.kind === "visible" && !hasVisibleCardAnchor(rect, anchor.clip)) return null;
+  if (anchor.kind === "onScreen" && !rectOnScreen(rect)) return null;
   // Accumulated 2D linear map [[a c], [b d]]; an ancestor applies after its descendant.
   let a = 1;
   let b = 0;
@@ -102,6 +203,13 @@ export function measureSurface(
       }
     }
   }
+  // Some surfaces expose a viewport box before layout metrics are available.
+  // Recover their untransformed dimensions from that box when the axes permit it.
+  const determinant = Math.abs(a) * Math.abs(d) - Math.abs(b) * Math.abs(c);
+  if ((!layoutW || !layoutH) && Math.abs(determinant) > 1e-6) {
+    layoutW ||= Math.max(0, (rect.width * Math.abs(d) - rect.height * Math.abs(c)) / determinant);
+    layoutH ||= Math.max(0, (rect.height * Math.abs(a) - rect.width * Math.abs(b)) / determinant);
+  }
   return {
     pose: {
       x: rect.left + rect.width / 2 - origin.left,
@@ -116,6 +224,20 @@ export function measureSurface(
 
 export function measureCardPose(el: HTMLElement, origin: DOMRectReadOnly): CardPose {
   return measureSurface(el, origin).pose;
+}
+
+/** A viewport displacement in the axes CSS translate uses on `el`.
+ * Translate precedes the element's own transform, so invert only ancestors. */
+export function viewportVector(el: HTMLElement, x: number, y: number) {
+  let a = 1, b = 0, c = 0, d = 1;
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const m = nodeLinear(getComputedStyle(node));
+    if (m) [a, b, c, d] = [m.a * a + m.c * b, m.b * a + m.d * b, m.a * c + m.c * d, m.b * c + m.d * d];
+  }
+  const determinant = a * d - b * c;
+  return determinant === 0
+    ? { x: 0, y: 0 }
+    : { x: (d * x - c * y) / determinant, y: (a * y - b * x) / determinant };
 }
 
 /** Whether `el` shows its face: it holds at least one face `<img>` (one whose
@@ -144,10 +266,15 @@ export const CARD_SURFACE_IDENTITY_ATTRIBUTES = [
   "data-zone-fan-card",
   "data-hand-card",
   "data-opponent-hand-card",
+  "data-draw-hand-card",
   "data-library-pile",
   "data-graveyard-pile",
   "data-exile-pile",
   "data-stack-entry",
+  "data-pending-cast-hold",
+  "data-held-hand-card",
+  "data-drawer-card",
+  "data-command-card",
   "data-player-hud",
   "data-card-hover",
   "data-card-preview",
@@ -176,7 +303,7 @@ export function faceImages(el: HTMLElement): HTMLImageElement[] {
  *  Laid out is not the same as on screen: a collapsed stack translates its
  *  entries off its docked edge while their width stays positive, so a caller
  *  aiming at something visible must intersect the rect with its presenting
- *  frame (see `classic.stackPosition`). */
+ *  frame (see `stackCardPose`). */
 export function firstRendered(selector: string): HTMLElement | null {
   for (const el of document.querySelectorAll<HTMLElement>(selector)) {
     if (el.offsetWidth > 0) return el;
@@ -210,11 +337,10 @@ const permanentSelectors = (id: ObjectId) => [
 
 // Zone-scoped anchors (the phase 1 anchor contract). The generic
 // `[data-object-id]` matches one object in several zones at once.
-/** The selectors, in priority order, for object `id`'s surface in each zone.
- *  A zone with none (the command zone) has no surface to fly from or to. A
- *  hidden library card shows as its pile (the holder's, in a shared-zone format). */
+/** Per-zone selectors in priority order. A hidden library card shows as its
+ * pile, using the engine's shared-pile seat when supplied. */
 const ZONE_SURFACES: Record<Zone, (id: ObjectId, ownerId: PlayerId) => readonly string[]> = {
-  Hand: (id) => [`[data-hand-card][data-object-id="${id}"]`, `[data-opponent-hand-card="${id}"]`],
+  Hand: (id) => [`[data-pending-cast-hold="${id}"]`, `[data-held-hand-card="${id}"]`, `[data-drawer-card="${id}"]`, `[data-hand-card][data-object-id="${id}"]`, `[data-opponent-hand-card="${id}"]`],
   Library: (id, ownerId) => [
     `[data-library-pile] [data-grouped-ids~="${id}"]`,
     `[data-library-pile="${pileSeat("library", ownerId)}"]`,
@@ -231,7 +357,7 @@ const ZONE_SURFACES: Record<Zone, (id: ObjectId, ownerId: PlayerId) => readonly 
   ],
   Stack: (id) => [`[data-stack-entry="${id}"]`, `[data-stack-entry][data-grouped-ids~="${id}"]`],
   Battlefield: permanentSelectors,
-  Command: () => [],
+  Command: (id) => [`[data-command-card="${id}"]`],
 };
 
 /** Permanent `id`'s own laid-out surface, never a collapsed group's
@@ -247,9 +373,32 @@ export function permanentSurface(id: ObjectId): HTMLElement | null {
   return firstRenderedOf(permanentSelectors(id));
 }
 
+/** The button standing for the creatures of a pile that have no card of their own. */
+export function creaturePileButton(id: ObjectId): HTMLElement | null {
+  return firstRendered(`[data-creature-pile-launcher][data-grouped-ids~="${id}"]`);
+}
+
+/** A collapsed battlefield zone or a creature pile's button, never another zone's pile or a card to veil. */
+export function battlefieldSummary(id: ObjectId): HTMLElement | null {
+  return creaturePileButton(id) ?? firstRendered(`[data-zone-summary] > button[data-grouped-ids~="${id}"]`);
+}
+
 /** Player `id`'s HUD, where damage to them lands. */
 export function playerHudSurface(id: PlayerId): HTMLElement | null {
   return firstRendered(`[data-player-hud="${id}"]`);
+}
+
+/** Where an attack on player `id` lands: their life total, else the plate of a
+ *  seat that shows none. The viewer's plate is the whole bottom bar, whose middle
+ *  is the phase button. */
+export function playerStruckSurface(id: PlayerId): HTMLElement | null {
+  return firstRenderedOf(playerStruckSelectors(id));
+}
+
+/** The part of that surface that shows. A seat scrolled out of the split band is hit at the band's edge, where its arrow ends. */
+export function playerStruckRect(id: PlayerId): DOMRect | null {
+  const struck = playerStruckSurface(id);
+  return struck && visibleRect(struck);
 }
 
 /** Object `id`'s ghost under the permanent holding it in exile, veil-aware. */
@@ -266,18 +415,20 @@ const PROVISIONAL_SURFACES: Record<FlightDestination, (ownerId: PlayerId) => HTM
   // Their own surfaces fall back to the owner's pile, which stands in for itself.
   Library: () => null,
   Exile: () => null,
+  Command: () => null,
 };
 
 /** Object `id`'s laid-out surface in `zone`: its veil-aware card, or the
  *  owner's pile standing in for it. */
 export function zoneSurface(zone: Zone, id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  if (zone === "Hand") {
+    const card = drawerHandCard(id, ownerId);
+    if (card) return card;
+  }
   return firstRenderedOf(ZONE_SURFACES[zone](id, ownerId));
 }
 
-/** The surface a flight on `route` starts from: its source object's (the card
- *  itself, or a token's source) in the route's origin zone. `null` (a pending
- *  cast already on the stack, a command-zone cast, the held mobile card)
- *  presents Classic. */
+/** The card or token source in the flight's origin zone, if laid out. */
 export function sourceElement(route: CardFlightRoute, sourceId: ObjectId): HTMLElement | null {
   return zoneSurface(route.from, sourceId, route.from === "Library" ? route.libraryPileSeat ?? route.ownerId : route.ownerId);
 }
@@ -291,6 +442,438 @@ export function ownNode(route: CardFlightRoute, id: ObjectId): HTMLElement | nul
 /** A node that stands in for the destination before the own node exists. */
 export function provisionalNode(route: CardFlightRoute): HTMLElement | null {
   return PROVISIONAL_SURFACES[route.to](route.ownerId);
+}
+
+const viewportOrigin = { left: 0, top: 0 } as DOMRectReadOnly;
+
+function rectOnScreen({ left, top, right, bottom, width, height }: DOMRectReadOnly): boolean {
+  return width > 0 && height > 0 && right > 0 && bottom > 0 && left < window.innerWidth && top < window.innerHeight;
+}
+
+export function onScreen(el: HTMLElement): boolean {
+  return rectOnScreen(el.getBoundingClientRect());
+}
+
+export function viewportCardPose(el: HTMLElement | null): CardPose | null {
+  const pose = el && measureCardSurface(el, viewportOrigin, { kind: "onScreen" })?.pose;
+  return pose && pose.w > 0 && pose.h > 0 ? pose : null;
+}
+
+/** A destination that is not rendered falls back to the seat's HUD; only a hand
+ *  destination may also fall back to the hand. */
+function seatFallbackPose(ownerId: PlayerId, toHand: boolean): CardPose | null {
+  const hand = toHand ? firstRendered(`[data-draw-hand="${ownerId}"]`) : null;
+  const seat = viewportCardPose(hand) ?? viewportCardPose(playerHudSurface(ownerId));
+  if (!seat) return null;
+  const w = Math.min(80, seat.w);
+  return { x: seat.x, y: seat.y, w, h: w * 1.4, angleDeg: 0 };
+}
+
+/** A seat-local pile, hand, or HUD—not the viewer's endpoint for a hidden seat.
+ *  A hand return lands only inside the layer chosen at launch: above the open
+ *  drawer or the review panel it lands in that layer's own card, never on the
+ *  board hand or HUD hidden behind it. */
+export function boardFlightEndpoint(route: CardFlightRoute, id: ObjectId, layer?: DrawHandLayer): CardPose | null {
+  if (route.to === "Hand" && layer !== undefined) {
+    const ownerId = route.ownerId;
+    if (layer === "review") return viewportCardPose(reviewHandCard(id, ownerId));
+    if (layer === "drawer") return viewportCardPose(drawerHandCard(id, ownerId));
+    const own = boardHandSurface(id, ownerId);
+    if (own) return viewportCardPose(own);
+    const node = ownNode(route, id);
+    if (node && !isDrawerHandCard(node)) return viewportCardPose(node);
+    return seatFallbackPose(ownerId, true);
+  }
+  const own = route.to === "Hand" ? drawHandSurface(id, route.ownerId) ?? ownNode(route, id) : ownNode(route, id);
+  const target = viewportCardPose(own) ?? viewportCardPose(provisionalNode(route));
+  if (target) return target;
+  return seatFallbackPose(route.ownerId, route.to === "Hand");
+}
+
+const reviewHandSelector = (ownerId: PlayerId) =>
+  `[data-mulligan-panel="open"] [data-draw-review-hand="${ownerId}"]`;
+const drawerHandSelector = (ownerId: PlayerId) => `[data-draw-drawer-hand="${ownerId}"]`;
+const drawerCardSelector = (ownerId: PlayerId, id: ObjectId) =>
+  `${drawerHandSelector(ownerId)} [data-draw-hand-card="${id}"]`;
+
+function drawerOpenFor(ownerId: PlayerId): boolean {
+  return useUiStore.getState().mobileHandOpen && ownerId === getPerspectivePlayerId();
+}
+
+/** Whether `el` is a card in the mobile hand drawer, which paints above the
+ *  board's overlays. */
+export function isDrawerHandCard(el: HTMLElement): boolean {
+  return el.closest("[data-draw-drawer-hand]") !== null;
+}
+
+function mulliganPhase(post: GameState | null | undefined, ownerId: PlayerId) {
+  const waiting = post?.waiting_for;
+  if (waiting?.type !== "MulliganDecision") return undefined;
+  return waiting.data.pending.find((entry) => entry.player === ownerId)?.phase;
+}
+
+/** Whether `post` leaves this seat at a mulligan prompt (CR 103.5): the
+ *  review row (`data-draw-review-hand`) or the bottom-cards prompt, never the
+ *  board hand behind the overlay. */
+function awaitsMulliganReview(post: GameState | null | undefined, ownerId: PlayerId): boolean {
+  return mulliganPhase(post, ownerId) !== undefined;
+}
+
+export function drawerHand(ownerId: PlayerId): HTMLElement | null {
+  if (!useUiStore.getState().mobileHandOpen) return null;
+  const grid = firstRendered(drawerHandSelector(ownerId));
+  return grid && onScreen(grid) ? grid : null;
+}
+
+/** Wait for the drawer to mount and slide in. A card clipped by the scroll
+ * grid won't become visible just because the grid and card translate together. */
+export function handReturnAwaitingDrawer(ownerId: PlayerId, id: ObjectId): boolean {
+  if (!drawerOpenFor(ownerId)) return false;
+  const drawer = firstRendered(drawerHandSelector(ownerId));
+  if (!drawer) return true;
+  const card = firstRendered(drawerCardSelector(ownerId, id));
+  if (card) return card.getBoundingClientRect().top >= window.innerHeight && inDrawerViewport(card, drawer);
+  return drawer.getBoundingClientRect().top >= window.innerHeight;
+}
+
+function drawerHandCard(id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  const drawer = drawerHand(ownerId);
+  if (!drawer) return null;
+  const card = firstRendered(drawerCardSelector(ownerId, id));
+  return card && onScreen(card) && inDrawerViewport(card, drawer) ? card : null;
+}
+
+function inDrawerViewport(card: HTMLElement, grid: HTMLElement): boolean {
+  const box = card.getBoundingClientRect();
+  const clip = grid.getBoundingClientRect();
+  return box.bottom > clip.top && box.top < clip.bottom && box.right > clip.left && box.left < clip.right;
+}
+
+export type DrawHandLayer = "board" | "review" | "drawer";
+
+function reviewHandCard(id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  const card = firstRendered(`${reviewHandSelector(ownerId)} [data-draw-hand-card="${id}"]`);
+  return card && onScreen(card) ? card : null;
+}
+
+/** The card on the board: the bottom hand's fan card, or an opponent row's card back. */
+function boardHandSurface(id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  const fan = firstRendered(`[data-draw-hand="${ownerId}"] [data-draw-hand-card="${id}"]`);
+  if (fan) return onScreen(fan) && !fan.closest("[data-hand-held-source]") ? fan : null;
+  const opponent = firstRendered(`[data-opponent-hand="${ownerId}"] [data-opponent-hand-card="${id}"]`);
+  return opponent && onScreen(opponent) ? opponent : null;
+}
+
+export function drawHandSurface(id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  const review = reviewHandCard(id, ownerId);
+  if (review) return review;
+  if (drawerHand(ownerId)) return drawerHandCard(id, ownerId);
+  // An opponent's hand is a row of card backs, not the local fan.
+  return boardHandSurface(id, ownerId);
+}
+
+export function measureDrawHandCard(el: HTMLElement, origin = viewportOrigin) {
+  return measureSurface(el, origin);
+}
+
+function measureReviewHand(ownerId: PlayerId, ids: readonly ObjectId[], poses: Map<ObjectId, CardPose>): boolean {
+  const live = firstRendered(reviewHandSelector(ownerId));
+  const sample = live?.querySelector<HTMLElement>("[data-draw-hand-card]");
+  if (!live || !onScreen(live) || !sample?.offsetWidth || !live.parentElement) return false;
+  const row = live.cloneNode(false) as HTMLElement;
+  row.removeAttribute("data-draw-review-hand");
+  row.inert = true;
+  Object.assign(row.style, { position: "absolute", top: "0", left: "0", visibility: "hidden" });
+  const slots = ids.map((_, index) => {
+    const slot = document.createElement("div");
+    slot.style.width = `${sample.offsetWidth}px`;
+    slot.style.height = `${sample.offsetHeight}px`;
+    slot.style.flexShrink = "0";
+    slot.style.marginLeft = index ? MULLIGAN_REVIEW_OVERLAP : "0";
+    return slot;
+  });
+  row.append(...slots);
+  live.parentElement.append(row);
+  try {
+    for (const [index, slot] of slots.entries()) {
+      if (onScreen(slot)) poses.set(ids[index], measureCardPose(slot, viewportOrigin));
+    }
+  } finally {
+    row.remove();
+  }
+  return true;
+}
+
+/** Project the organized hand into the live drawer grid's width and scroll position. */
+function measureDrawerHand(
+  grid: HTMLElement, ids: readonly ObjectId[], reorderStrip: HTMLElement | null, poses: Map<ObjectId, CardPose>,
+): void {
+  const projected = grid.cloneNode(false) as HTMLElement;
+  projected.removeAttribute("data-draw-drawer-hand");
+  projected.removeAttribute("data-aim-scroll");
+  projected.inert = true;
+  Object.assign(projected.style, { position: "absolute", top: "0", left: "0", right: "0", visibility: "hidden" });
+  const cards = ids.map(() => {
+    const slot = document.createElement("div");
+    slot.className = "min-w-0";
+    const card = document.createElement("div");
+    card.className = DRAWER_CARD_BOX_CLASS;
+    slot.append(card);
+    if (reorderStrip) slot.append(reorderStrip.cloneNode(true));
+    projected.append(slot);
+    return card;
+  });
+  grid.append(projected);
+  // The drawer may gain another row at commit, so the panel bounds the
+  // prediction rather than the still-short pre-commit grid.
+  const panel = grid.parentElement ?? grid;
+  try {
+    for (const [i, card] of cards.entries()) {
+      if (onScreen(card) && inDrawerViewport(card, panel)) {
+        poses.set(ids[i], measureCardPose(card, viewportOrigin));
+      }
+    }
+  } finally {
+    projected.remove();
+  }
+}
+
+/** An opponent's committed hand row: one card back per engine-ordered hand object, laid out by
+ *  the same fan geometry as `OpponentHand`, measured from an inert row inside the live container
+ *  so the seat's own CSS sizing variables apply. */
+function measureOpponentHand(container: HTMLElement, ids: readonly ObjectId[], poses: Map<ObjectId, CardPose>): void {
+  if (ids.length === 0) return;
+  const metrics = handFanVerticalMetrics(isCompactHeightViewport(), OPPONENT_HAND_VERTICAL_SCALE);
+  const fan = handFanGeometry(ids.length, "--opponent-hand-card-w", metrics.arcScale);
+  const row = document.createElement("div");
+  row.inert = true;
+  row.setAttribute("aria-hidden", "true");
+  Object.assign(row.style, {
+    display: "flex",
+    alignItems: "start",
+    justifyContent: "center",
+    position: "absolute",
+    left: "0",
+    right: "0",
+    top: getComputedStyle(container).paddingTop,
+    height: "var(--opponent-hand-card-h)",
+    visibility: "hidden",
+    pointerEvents: "none",
+  });
+  const slots = ids.map((_, index) => {
+    const slot = document.createElement("div");
+    Object.assign(slot.style, {
+      flexShrink: "0",
+      width: "var(--opponent-hand-card-w)",
+      height: "var(--opponent-hand-card-h)",
+      marginLeft: index > 0 ? fan.overlap : "0",
+      transform: `translateY(${-(metrics.restingY + fan.arc(index))}px) rotate(${-fan.rotation(index)}deg)`,
+    });
+    row.append(slot);
+    return slot;
+  });
+  // The count badge beside a large hand shifts the centred fan, so the prediction carries one too.
+  if (opponentHandShowsCount(ids.length)) {
+    const badge = document.createElement("span");
+    badge.className = OPPONENT_HAND_COUNT_BADGE_CLASS;
+    badge.textContent = String(ids.length);
+    row.append(badge);
+  }
+  container.append(row);
+  try {
+    for (const [index, slot] of slots.entries()) {
+      const pose = measureCardPose(slot, viewportOrigin);
+      if (pose.w > 0 && pose.h > 0) poses.set(ids[index], pose);
+    }
+  } finally {
+    row.remove();
+  }
+}
+
+/** The predicted committed hand, measured without touching the live cards or
+ * their pointer capture. The inert row stays in the seat's own CSS context. */
+export function measureDrawHand(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose> {
+  return measureDrawHandPoses(ownerId);
+}
+
+function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose> {
+  const poses = new Map<ObjectId, CardPose>();
+  const { animationNewState: post, animationLegalActionsByObject: actions } = useAnimationStore.getState();
+  const player = post?.players[ownerId];
+  if (!post || !player) return poses;
+  // A redraw bound for the review prompt has no board destination: before the
+  // prompt mounts its row is absent, and the review plays its own entrance.
+  // Once the new snapshot is at BottomCards the review row is departing, so
+  // the old row is no destination either.
+  const phase = mulliganPhase(post, ownerId);
+  if (phase) {
+    if (phase.type !== "BottomCards") measureReviewHand(ownerId, player.hand, poses);
+    return poses;
+  }
+  if (measureReviewHand(ownerId, player.hand, poses)) return poses;
+  const drawer = drawerHand(ownerId);
+  const opponentRow = drawer ? null : firstRendered(`[data-opponent-hand="${ownerId}"]`);
+  if (opponentRow && onScreen(opponentRow)) {
+    measureOpponentHand(opponentRow, player.hand.filter((id) => post.objects[id]), poses);
+    return poses;
+  }
+  const container = drawer ?? firstRendered(`[data-draw-hand="${ownerId}"]`);
+  if (!container || !onScreen(container) || (!drawer && !container.hasAttribute("data-player-hand"))) return poses;
+  const waiting = post.waiting_for;
+  const { handSort: sort, animationSpeedMultiplier } = usePreferencesStore.getState();
+  // With motion on the targeted card keeps its place in the hand until the cast is confirmed.
+  const stillPendingId = skipsDrawMotion() || animationSpeedMultiplier <= 0 ? stillPendingCastId(waiting) : null;
+  const filter = useUiStore.getState().handFilter;
+  const ids = organizeCards(player.hand.filter((id) => post.objects[id] && id !== stillPendingId), post.objects, {
+    sort,
+    filter,
+    group: "none",
+    query: "",
+    playableIds: new Set(Object.keys(actions ?? {}).map(Number)),
+    manaValues: post.derived?.mana_values ?? {},
+  }).ordered;
+  if (drawer) {
+    let reorderStrip: HTMLElement | null = null;
+    // The drawer's own lock: only this seat's cast hides its reorder strip.
+    const locked = pendingCastForSeat(post, ownerId) !== null;
+    if (!locked && ids.length === player.hand.length && drawerOrderIsEditable(sort, filter, ids.length)) {
+      reorderStrip = document.createElement("div");
+      reorderStrip.className = DRAWER_REORDER_STRIP_CLASS;
+      for (let control = 0; control < 3; control++) {
+        const button = document.createElement("div");
+        button.className = DRAWER_REORDER_BUTTON_BOX_CLASS;
+        reorderStrip.append(button);
+      }
+    }
+    measureDrawerHand(drawer, ids, reorderStrip, poses);
+    return poses;
+  }
+  const handCount = ids.length;
+  if (handCount === 0) return poses;
+  const wings = [
+    selectCastableZoneObjects(post, actions, "exile", ownerId).length,
+    handCount,
+    selectCastableZoneObjects(post, actions, "graveyard", ownerId).length,
+    player.companion && !player.companion.used ? 1 : 0,
+  ];
+  const total = wings.reduce((sum, count) => sum + count, 0);
+  const sections = wings.filter((count) => count > 0).length;
+  const metrics = handFanVerticalMetrics(isCompactHeightViewport());
+  // Main lays the slim-bar hand out with the same resting fan as any other.
+  // The peeking hand's per-card drop and --hand-card-peek probe return with #12132.
+  const fan = handFanGeometry(total, "--hand-card-w", metrics.arcScale, sections);
+  const row = document.createElement("div");
+  row.inert = true;
+  row.setAttribute("aria-hidden", "true");
+  const containerStyle = getComputedStyle(container);
+  const lift = container.querySelector<HTMLElement>("[data-hand-lift]");
+  const liftStyle = lift && getComputedStyle(lift);
+  const topShift = parseFloat(liftStyle?.top ?? "") || 0;
+  Object.assign(row.style, {
+    display: "flex",
+    alignItems: "end",
+    justifyContent: "center",
+    position: "absolute",
+    left: "0",
+    right: "0",
+    // The real hand grows to its card row, but an empty hand's container is
+    // still collapsed to its min-height and the player row is top-anchored.
+    // Anchor the prediction to the same top + padding the grown container
+    // will share, with the row's own height, so the empty container's
+    // collapsed bottom never pulls the predicted slot upward.
+    top: `${(parseFloat(containerStyle.paddingTop) || 0) + topShift}px`,
+    height: "var(--hand-card-h)",
+    transform: liftStyle?.transform || "none",
+    visibility: "hidden",
+    pointerEvents: "none",
+  });
+  for (const [key, value] of Object.entries(playerHandFanSizingStyle(total, sections))) {
+    row.style.setProperty(key, String(value));
+  }
+  const slots: { el: HTMLElement; position: number }[] = [];
+  let position = 0;
+  for (const [section, count] of wings.entries()) {
+    for (let i = 0; i < count; i++, position++) {
+      const slot = document.createElement("div");
+      Object.assign(slot.style, {
+        flexShrink: "0",
+        width: "var(--hand-card-w)",
+        height: "var(--hand-card-h)",
+        marginLeft: i === 0 ? "0" : fan.overlap,
+      });
+      row.append(slot);
+      if (section === 1) slots.push({ el: slot, position });
+    }
+  }
+  container.append(row);
+  try {
+    for (const [i, { el: slot, position }] of slots.entries()) {
+      const id = ids[i];
+      const rotation = fan.rotation(position);
+      const y = metrics.restingY + fan.arc(position);
+      slot.style.transform = `translateY(${y}px) rotate(${rotation}deg)`;
+      const pose = measureCardPose(slot, viewportOrigin);
+      if (pose.w > 0 && pose.h > 0) poses.set(id, pose);
+    }
+  } finally {
+    row.remove();
+  }
+  return poses;
+}
+
+export interface DrawAnchors {
+  from: CardPose | null;
+  to: CardPose;
+  layer: DrawHandLayer;
+  /** The card lands in an opponent's row on the board: it passes under their life plate and turns as
+   *  their resting cards do, which only the Classic flight does. */
+  opponentRow?: boolean;
+}
+
+/** Draws use the same on-screen drawer as the pose prediction. A commit-owned
+ *  return can instead reserve the drawer layer and wait for it to slide in. */
+export function handLandingLayer(ownerId: PlayerId, arrival: "draw" | "return" = "draw"): DrawHandLayer {
+  const review = firstRendered(reviewHandSelector(ownerId));
+  const reviewBound = awaitsMulliganReview(useAnimationStore.getState().animationNewState, ownerId);
+  if ((review && onScreen(review)) || reviewBound) return "review";
+  const landsInDrawer = arrival === "return" ? drawerOpenFor(ownerId) : drawerHand(ownerId) !== null;
+  return landsInDrawer ? "drawer" : "board";
+}
+
+/** Whether `ownerId`'s hand is on screen as an opponent row. */
+export function opponentHandRow(ownerId: PlayerId): boolean {
+  return firstRendered(`[data-opponent-hand="${ownerId}"]`) !== null;
+}
+
+/** Use the actual library pile (including the engine's shared pile seat).
+ * A missing pile can still show a local cue; a missing hand has no flight. */
+export function drawAnchors(route: CardFlightRoute, id: ObjectId, to: CardPose): DrawAnchors {
+  const source = sourceElement(route, id);
+  const layer = handLandingLayer(route.ownerId);
+  // Whose row the card lands in comes from the board, not from the viewer's seat: a spectator or a
+  // controlled turn puts another seat's hand at the bottom.
+  const opponentRow = layer === "board" && opponentHandRow(route.ownerId);
+  return {
+    from: source && onScreen(source) ? measureCardPose(source, viewportOrigin) : null,
+    to,
+    layer,
+    ...(opponentRow && { opponentRow }),
+  };
+}
+
+export function resolveDrawAim(
+  route: CardFlightRoute,
+  id: ObjectId,
+  origin: DOMRectReadOnly,
+  committed: boolean,
+  to: CardPose,
+): Aim {
+  const own = committed ? drawHandSurface(id, route.ownerId) : null;
+  if (own) {
+    const measured = measureDrawHandCard(own, origin);
+    return { kind: "own", el: own, ...measured, faceImagesSettled: faceImagesSettled(own) };
+  }
+  return { kind: "provisional", el: null, pose: { ...to, x: to.x - origin.left, y: to.y - origin.top } };
 }
 
 /** This frame's aim for object `id` on `route`: its own node, else a

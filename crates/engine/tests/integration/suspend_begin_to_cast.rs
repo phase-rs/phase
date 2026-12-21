@@ -9,6 +9,7 @@ use engine::ai_support::{
 use engine::game::casting::can_cast_object_now;
 use engine::game::keywords::effective_sneak_cost;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::restrictions::{
     ability_confined_to_sorcery_timing, check_activation_restrictions,
     spell_confined_to_sorcery_timing,
@@ -210,7 +211,7 @@ fn suspended(r: &GameRunner, card: ObjectId) -> Option<GameRunner> {
     assert_eq!(copy.state().stack, r.state().stack);
     if accepted {
         assert!(!object.face_down);
-        assert!(object.counters[&CounterType::Time] > 0);
+        assert!(object.counters(Reader::Outside)[&CounterType::Time] > 0);
     }
     accepted.then_some(copy)
 }
@@ -867,7 +868,7 @@ fn mana_ability(r: &GameRunner, object: ObjectId) -> GameAction {
         .into_iter()
         .find(|action| match action {
             GameAction::ActivateAbility { source_id, .. } => *source_id == object,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
             | GameAction::ActivateManaSource { selection } => selection.source.object_id == object,
             _ => false,
         })
@@ -892,7 +893,7 @@ fn check_suspend_delivery(r: &GameRunner, card: ObjectId, count: u32) {
     let object = &r.state().objects[&card];
     assert_eq!(object.zone, Zone::Exile);
     assert!(!object.face_down);
-    assert_eq!(object.counters[&CounterType::Time], count);
+    assert_eq!(object.counters(Reader::Outside)[&CounterType::Time], count);
     assert!(r.state().stack.is_empty());
     assert!(matches!(
         r.state().waiting_for,
@@ -1211,7 +1212,7 @@ fn suspend_payment_offers_a_hand_source_even_above_the_witness_limit() {
         for (id, incarnation) in [(card, card_incarnation), (guide, guide_incarnation)] {
             assert_eq!(r.state().objects[&id].zone, Zone::Hand);
             assert_eq!(r.state().objects[&id].incarnation, incarnation);
-            assert!(r.state().objects[&id].counters.is_empty());
+            assert!(r.state().objects[&id].counters(Reader::Outside).is_empty());
         }
         assert!(matches!(
             r.state().waiting_for,
@@ -1224,7 +1225,9 @@ fn suspend_payment_offers_a_hand_source_even_above_the_witness_limit() {
         r.act(mana_ability(&r, guide)).unwrap();
         assert_eq!(payment_pool(&r).count_color(ManaType::Red), 1);
         assert_eq!(r.state().objects[&guide].zone, Zone::Exile);
-        assert!(r.state().objects[&guide].counters.is_empty());
+        assert!(r.state().objects[&guide]
+            .counters(Reader::Outside)
+            .is_empty());
         let finished = r.act(GameAction::PassPriority).unwrap();
         check_suspend_delivery(&r, card, 10);
         assert_counter_event(&finished.events, card, 10);
@@ -1665,7 +1668,10 @@ fn manual_suspend_life_payment_triggers_vilis() {
     assert_eq!(r.state().players[0].life, life - 2);
     assert_eq!(payment_pool(&r).total(), 0);
     assert_eq!(r.state().objects[&card].zone, Zone::Exile);
-    assert_eq!(r.state().objects[&card].counters[&CounterType::Time], 3);
+    assert_eq!(
+        r.state().objects[&card].counters(Reader::Outside)[&CounterType::Time],
+        3
+    );
     assert_counter_event(&events, card, 3);
 
     let stack = &r.state().stack;

@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use engine::game::combat::{
@@ -112,7 +113,6 @@ const NUMERIC_MAP_ROUND_TRIP_OWNERS: &[NumericRoundTripOwner] = &[
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::prepaid_mulligan_bottoms", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::loyalty_abilities_activated_this_turn", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::extra_loyalty_activations_this_turn", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
-    NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::object_tap_count_this_turn", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::object_counter_placement_count_this_turn", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::cards_exiled_with_source_this_turn", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::first_card_drawn_this_turn", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
@@ -161,6 +161,7 @@ const NUMERIC_MAP_ROUND_TRIP_OWNERS: &[NumericRoundTripOwner] = &[
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareBlockers::blocker_constraints", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareBlockers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareBlockers::must_be_blocked_targets", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareBlockers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareBlockers::block_capacities", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareBlockers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
+    NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareBlockers::block_draft_rooms", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareBlockers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
 ];
 
 fn owner_id(file: &str, owner: &str, variant: Option<&str>, field: &str) -> String {
@@ -309,7 +310,6 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         "prepaid_mulligan_bottoms",
         "loyalty_abilities_activated_this_turn",
         "extra_loyalty_activations_this_turn",
-        "object_tap_count_this_turn",
         "object_counter_placement_count_this_turn",
         "cards_exiled_with_source_this_turn",
         "first_card_drawn_this_turn",
@@ -497,6 +497,13 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             "im::HashMap",
             "with=\"tuple_key_map\"",
         ),
+        // CR 400.7: the tap tally is keyed by object incarnation and names its
+        // own `"<id>#<incarnation>"` string-key adapter.
+        (
+            "object_tap_count_this_turn",
+            "HashMap",
+            "with=\"object_incarnation_tally_map\"",
+        ),
     ] {
         add_spec(
             &mut specs,
@@ -550,6 +557,8 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         ("PublicStateDirty", "dirty_players", "HashSet"),
         ("TriggerIndex", "by_key", "im::HashMap"),
         ("ReplacementIndex", "by_event", "im::HashMap"),
+        // A lexical capture held only while one staged member delivers.
+        ("StagedLibraryShuffleCapture", "rider_applied", "HashSet"),
     ] {
         add_spec(
             &mut specs,
@@ -559,17 +568,6 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             field,
             shape,
             Classification::DeserializeOnlyOrRuntime,
-        );
-    }
-    for owner in ["LKISnapshot", "CounterAddedRecord"] {
-        add_spec(
-            &mut specs,
-            game_state,
-            owner,
-            None,
-            "counters",
-            "HashMap",
-            Classification::Canonical("with=\"counter_map_serde\""),
         );
     }
 
@@ -620,6 +618,13 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             "WaitingFor",
             Some("DeclareBlockers"),
             "block_capacities",
+            "HashMap",
+            HASH_MAP,
+        ),
+        (
+            "WaitingFor",
+            Some("DeclareBlockers"),
+            "block_draft_rooms",
             "HashMap",
             HASH_MAP,
         ),
@@ -720,12 +725,12 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::Canonical(HASH_MAP),
         ),
         (
-            "src/types/events.rs",
-            "EventObjectSnapshot",
+            "src/game/object_reads.rs",
+            "SnapshotCounters",
             None,
-            "counters",
+            "map",
             "HashMap",
-            Classification::Canonical("with=\"crate::types::counter::counter_map_serde\""),
+            Classification::Canonical("with=\"counter_map_serde\""),
         ),
         (
             "src/types/ability.rs",
@@ -918,6 +923,62 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             "must_be_sole",
             "HashSet",
             Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/game/combat.rs",
+            "SearchPruneBounds",
+            None,
+            "committed_per_attacker",
+            "HashMap",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/game/combat.rs",
+            "SearchPruneBounds",
+            None,
+            "committed_blockers",
+            "HashSet",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/game/combat.rs",
+            "SearchPruneBounds",
+            None,
+            "max_per_attacker",
+            "HashMap",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/game/combat.rs",
+            "ProbeSkipCache",
+            None,
+            "limits",
+            "HashMap",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/game/combat.rs",
+            "ProbeSkipCache",
+            None,
+            "maxed",
+            "HashSet",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/types/game_state.rs",
+            "BlockDeclarationBackup",
+            None,
+            "blocked_attackers_this_turn",
+            "HashSet",
+            Classification::Canonical(HASH_SET),
+        ),
+        (
+            "src/types/game_state.rs",
+            "BlockDeclarationBackup",
+            None,
+            "blocked_this_turn",
+            "HashSet",
+            Classification::Canonical(HASH_SET),
         ),
         (
             "src/game/zone_pipeline.rs",
@@ -1273,6 +1334,10 @@ fn discovered_manifest() -> BTreeMap<String, DiscoveredOwner> {
             include_str!("../../src/game/game_object.rs"),
         ),
         (
+            "src/game/object_reads.rs",
+            include_str!("../../src/game/object_reads.rs"),
+        ),
+        (
             "src/game/combat.rs",
             include_str!("../../src/game/combat.rs"),
         ),
@@ -1572,10 +1637,10 @@ fn build_populated_state(reverse: bool) -> GameState {
         );
         attacker.card_types.core_types.push(CoreType::Creature);
         attacker.base_card_types = attacker.card_types.clone();
-        attacker.power = Some(2);
-        attacker.toughness = Some(3);
-        attacker.base_power = Some(2);
-        attacker.base_toughness = Some(3);
+        attacker.set_power(Some(2));
+        attacker.set_toughness(Some(3));
+        attacker.set_copiable_base_power(Some(2));
+        attacker.set_copiable_base_toughness(Some(3));
         attacker.base_characteristics_initialized = true;
         objects.push(attacker);
     }
@@ -1589,9 +1654,11 @@ fn build_populated_state(reverse: bool) -> GameState {
         );
         walker.card_types.core_types.push(CoreType::Planeswalker);
         walker.base_card_types = walker.card_types.clone();
-        walker.loyalty = Some(5);
+        walker.set_loyalty(Some(5));
         walker.base_loyalty = Some(5);
-        walker.counters.insert(CounterType::Loyalty, 5);
+        walker
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 5);
         walker.base_characteristics_initialized = true;
         walker.incarnation = incarnation;
         objects.push(walker);
@@ -1766,9 +1833,18 @@ fn assert_representative_membership(state: &GameState) {
         );
         assert_eq!(source.card_types.core_types, vec![CoreType::Creature]);
         assert_eq!(source.base_card_types, source.card_types);
-        assert_eq!((source.power, source.toughness), (Some(2), Some(3)));
         assert_eq!(
-            (source.base_power, source.base_toughness),
+            (
+                source.power(Reader::Outside),
+                source.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(3))
+        );
+        assert_eq!(
+            (
+                source.copiable_base_power(Reader::Outside),
+                source.copiable_base_toughness(Reader::Outside)
+            ),
             (Some(2), Some(3))
         );
         let object = &state.objects[&destination];
@@ -1781,8 +1857,11 @@ fn assert_representative_membership(state: &GameState) {
         assert_eq!(object.card_types.core_types, vec![CoreType::Planeswalker]);
         assert_eq!(object.base_card_types, object.card_types);
         assert_eq!(object.incarnation, incarnation);
-        assert_eq!((object.base_loyalty, object.loyalty), (Some(5), Some(5)));
-        assert_eq!(object.counters[&CounterType::Loyalty], 5);
+        assert_eq!(
+            (object.base_loyalty, object.loyalty(Reader::Outside)),
+            (Some(5), Some(5))
+        );
+        assert_eq!(object.counters(Reader::Outside)[&CounterType::Loyalty], 5);
         let expected = ObjectIncarnationRef {
             object_id: destination,
             incarnation,
@@ -2021,7 +2100,10 @@ fn build_all_direct_numeric_maps_state() -> GameState {
     state.loyalty_abilities_activated_this_turn =
         HashMap::from([(PlayerId(0), 1), (PlayerId(1), 2)]);
     state.extra_loyalty_activations_this_turn = HashMap::from([(PlayerId(0), 2), (PlayerId(1), 3)]);
-    state.object_tap_count_this_turn = HashMap::from([(ObjectId(1), 1), (ObjectId(2), 2)]);
+    state.object_tap_count_this_turn = HashMap::from([
+        (ObjectIncarnationRef::of(ObjectId(1), 1), 1),
+        (ObjectIncarnationRef::of(ObjectId(2), 3), 2),
+    ]);
     state.object_counter_placement_count_this_turn =
         HashMap::from([(ObjectId(1), 3), (ObjectId(2), 4)]);
     state.cards_exiled_with_source_this_turn = HashMap::from([
@@ -2776,6 +2858,7 @@ fn declare_blockers_numeric_maps_round_trip_through_value_bare_raw_and_trusted()
             (ObjectId(4), vec![ObjectId(1)]),
         ]),
         block_capacities: HashMap::from([(ObjectId(3), Some(1)), (ObjectId(4), None)]),
+        block_draft_rooms: HashMap::from([(ObjectId(3), vec![1]), (ObjectId(4), vec![2, 1])]),
     };
     let value = waiting_value(&waiting);
     for field in [
@@ -2784,6 +2867,7 @@ fn declare_blockers_numeric_maps_round_trip_through_value_bare_raw_and_trusted()
         "blocker_constraints",
         "must_be_blocked_targets",
         "block_capacities",
+        "block_draft_rooms",
     ] {
         assert_eq!(
             value["data"][field].as_object().map(serde_json::Map::len),
@@ -2806,6 +2890,7 @@ fn declare_blockers_numeric_maps_round_trip_through_value_bare_raw_and_trusted()
         blocker_constraints: HashMap::new(),
         must_be_blocked_targets: HashMap::new(),
         block_capacities: HashMap::new(),
+        block_draft_rooms: HashMap::new(),
     };
     let empty_value = waiting_value(&empty);
     assert_eq!(

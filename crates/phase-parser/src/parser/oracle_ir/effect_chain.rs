@@ -6,6 +6,10 @@
 //! list and performs all assembly operations (continuation patching, condition lifting,
 //! delayed-trigger wrapping, sub_ability chain wiring).
 
+use nom::branch::alt;
+use nom::bytes::complete::tag;
+use nom::combinator::{all_consuming, opt, value};
+use nom::Parser;
 use serde::Serialize;
 
 use super::ast::{with_clause_chain_duration, ClauseBoundary, ContinuationAst, ParsedEffectClause};
@@ -13,20 +17,46 @@ use super::context::PlayerAntecedents;
 use super::doc::{OracleDocBuilder, OracleSourceSpan, OracleUnitSource};
 use crate::parser::oracle_effect::lower::strip_trailing_duration;
 use crate::parser::oracle_nom::condition::AffirmativeReflexiveConnector;
+use crate::parser::oracle_nom::error::OracleResult;
 use crate::parser::oracle_nom::filter::ChosenColorGrantReference;
 use crate::parser::oracle_nom::primitives::scan_at_word_boundaries;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
     ActivationManaPaymentRestriction, ActivationRestriction, ChoiceType, ChosenGroupId,
-    ControllerRef, CostReduction, DelayedTriggerCondition, Duration, Effect, InstructionJoin,
-    InstructionResultRead, ManaSpendPermission, MultiTargetSpec, OpponentMayScope, PlayerFilter,
-    QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SiblingCondition, SubAbilityLink,
-    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetSelectionMode, TurnOrderAnchor,
-    UnlessPayModifier,
+    ControllerRef, CostReduction, DelayedTriggerCondition, Duration, Effect, ExileConcealment,
+    InstructionJoin, InstructionResultRead, ManaSpendPermission, MultiTargetSpec, OpponentMayScope,
+    PlayerFilter, QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SiblingCondition,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetSelectionMode,
+    TurnOrderAnchor, UnlessPayModifier,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaExpiry;
 use crate::types::zones::Zone;
+
+fn effect_has_unbound_instruction_amount(effect: &Effect) -> bool {
+    let mut found = false;
+    effect.for_each_quantity_expr(&mut |expr| {
+        found |= expr.any_ref(&mut |qty| {
+            matches!(qty, QuantityRef::InstructionResultAmount { producer: None })
+        });
+    });
+    effect.for_each_nested_definition(&mut |_, def| {
+        found |= def_has_unbound_instruction_amount(def);
+    });
+    found
+}
+
+fn def_has_unbound_instruction_amount(def: &AbilityDefinition) -> bool {
+    effect_has_unbound_instruction_amount(&def.effect)
+        || def
+            .sub_ability
+            .as_deref()
+            .is_some_and(def_has_unbound_instruction_amount)
+        || def
+            .else_ability
+            .as_deref()
+            .is_some_and(def_has_unbound_instruction_amount)
+}
 
 /// Chain-level IR: the complete parsed representation of an effect chain before assembly.
 ///
@@ -1025,6 +1055,12 @@ pub(crate) struct ClauseIr {
     /// targeted "of their choice" controlled by the phase-trigger active player.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) target_chooser: Option<TargetFilter>,
+    /// CR 608.2d: The named player an optional subject ("its owner may",
+    /// "its controller may") selects as the announcer even when the clause's
+    /// effect has no player slot to carry the anaphor (e.g. an optional
+    /// `PutAtLibraryPosition`). Lowering-only; never serialized into the trace.
+    #[serde(skip)]
+    pub(crate) optional_player_actor: Option<TargetFilter>,
     /// CR 115.10a + CR 701.41a: producer-declared target-choice timing captured
     /// from `ParseContext` after this chunk was parsed. When `Some`, it outranks
     /// the text-scan ladder in `lower::target_choice_timing_for_clause`, which
@@ -1084,6 +1120,14 @@ pub(crate) struct ClauseIr {
     /// nothing to distribute, including for a clause whose window is trailing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) head_window: Option<Duration>,
+    /// CR 406.3 + CR 701.24a: whether this clause's head exile moves its cards into
+    /// a face-down pile ("exile all creature cards from target player's graveyard in
+    /// a face-down pile"). Derived once at [`ClauseDraft::push`] from the clause's
+    /// printed text (`conceal_face_down_exile_pile`), which also conceals the
+    /// instruction's further list slots on `parsed.sub_ability`; assembly stamps it
+    /// onto the head definition's `face_down_in_exile`.
+    #[serde(default, skip_serializing_if = "ExileConcealment::is_public")]
+    pub(crate) exile_concealment: ExileConcealment,
     /// Construction seal: a private field forces all construction through
     /// [`ClauseIrBuilder`], so no call site can mint a clause without identity,
     /// source, disposition, and provenance (Plan 01 §5 construction gate).
@@ -1191,12 +1235,14 @@ impl ClauseIr {
             unless_pay,
             target_selection_mode,
             target_chooser,
+            optional_player_actor,
             declared_target_choice_timing,
             printed_color_choice,
             declared_player_group,
             chosen_color_grant,
             placement,
             head_window,
+            exile_concealment,
             _sealed: _,
         } = self;
         *declares_chosen_clause = None;
@@ -1232,17 +1278,19 @@ impl ClauseIr {
         *unless_pay = None;
         *target_selection_mode = TargetSelectionMode::Chosen;
         *target_chooser = None;
+        *optional_player_actor = None;
         *declared_target_choice_timing = None;
         *printed_color_choice = None;
         *declared_player_group = None;
         *chosen_color_grant = None;
         *placement = ClausePlacement::Sibling;
         *head_window = None;
+        *exile_concealment = ExileConcealment::Public;
     }
 }
 
 impl ClauseDisposition {
-    fn is_plain_emit(&self) -> bool {
+    pub(crate) fn is_plain_emit(&self) -> bool {
         matches!(
             self,
             Self::Emit {
@@ -1422,6 +1470,7 @@ impl ClauseIrBuilder {
             unless_pay: None,
             target_selection_mode: TargetSelectionMode::Chosen,
             target_chooser: None,
+            optional_player_actor: None,
             declared_target_choice_timing: None,
             printed_color_choice: None,
             declared_player_group: None,
@@ -1517,6 +1566,7 @@ impl ClauseIrBuilder {
         .unless_pay(c.unless_pay)
         .target_selection_mode(c.target_selection_mode)
         .target_chooser(c.target_chooser)
+        .optional_player_actor(c.optional_player_actor)
         .declared_target_choice_timing(c.declared_target_choice_timing)
         .printed_color_choice(c.printed_color_choice)
         .declared_player_group(c.declared_player_group)
@@ -1617,6 +1667,7 @@ pub(crate) struct ClauseDraft<'a> {
     unless_pay: Option<UnlessPayModifier>,
     target_selection_mode: TargetSelectionMode,
     target_chooser: Option<TargetFilter>,
+    optional_player_actor: Option<TargetFilter>,
     declared_target_choice_timing: Option<TargetChoiceTiming>,
     printed_color_choice: Option<ChoiceType>,
     declared_player_group: Option<ChosenGroupId>,
@@ -1788,6 +1839,10 @@ impl ClauseDraft<'_> {
     }
     pub(crate) fn target_chooser(mut self, v: Option<TargetFilter>) -> Self {
         self.target_chooser = v;
+        self
+    }
+    pub(crate) fn optional_player_actor(mut self, v: Option<TargetFilter>) -> Self {
+        self.optional_player_actor = v;
         self
     }
     /// CR 115.10a + CR 701.41a: declare THIS clause's target-choice timing
@@ -2099,6 +2154,35 @@ impl ClauseDraft<'_> {
                 self.parsed.effect = Effect::unimplemented("create", &self.source_text);
             }
         }
+        // CR 608.2c + CR 608.2h: the compound's shared amount is the
+        // result of one preceding removal instruction in this chain.
+        if effect_has_unbound_instruction_amount(&self.parsed.effect)
+            || self
+                .parsed
+                .sub_ability
+                .as_deref()
+                .is_some_and(def_has_unbound_instruction_amount)
+        {
+            let qualifier = crate::parser::oracle_effect::shared_counter_removal_qualifier(
+                &self.source_text.to_ascii_lowercase(),
+            );
+            let mut producers = self.builder.clauses.iter().filter_map(|clause| {
+                let Effect::RemoveCounter { counter_type, .. } = &clause.parsed.effect else {
+                    return None;
+                };
+                Some((clause.id, counter_type))
+            });
+            let first = producers.next().filter(|(_, counter_type)| {
+                qualifier.is_some_and(|kind| kind.is_none() || &kind == *counter_type)
+            });
+            if let (Some((producer, _)), None) = (first, producers.next()) {
+                reads_return_result = Some((producer, InstructionResultRead::Amount));
+            } else {
+                self.parsed.effect =
+                    Effect::unimplemented("shared_equal_to_quantity_compound", &self.source_text);
+                self.parsed.sub_ability = None;
+            }
+        }
         let span = self.builder.locate(&self.source_text);
         // `allocate_with_span` validates containment + fragment/precision. A
         // ChainRelative child of the chain item always satisfies both by
@@ -2126,6 +2210,7 @@ impl ClauseDraft<'_> {
         }
         self.builder.next_clause_id += 1;
         let token_creation_result = self.declare_token_creation_result();
+        let exile_concealment = conceal_face_down_exile_pile(&self.source_text, &mut self.parsed);
         let (repeat_for, repeat_timing) = RepeatCount::into_parts(self.repeat_for);
         self.builder.clauses.push(ClauseIr {
             id,
@@ -2158,6 +2243,7 @@ impl ClauseDraft<'_> {
             unless_pay: self.unless_pay,
             target_selection_mode: self.target_selection_mode,
             target_chooser: self.target_chooser,
+            optional_player_actor: self.optional_player_actor,
             declared_target_choice_timing: self.declared_target_choice_timing,
             printed_color_choice: self.printed_color_choice,
             chosen_color_grant: crate::parser::oracle_nom::filter::classify_chosen_color_grant(
@@ -2166,8 +2252,77 @@ impl ClauseDraft<'_> {
             declared_player_group: self.declared_player_group,
             placement: self.placement,
             head_window: self.head_window,
+            exile_concealment,
             _sealed: (),
         });
+    }
+}
+
+/// CR 406.3: the trailing "in a face-down pile" / "in another face-down pile"
+/// modifier of an exile instruction, anchored at the end of the clause.
+fn parse_face_down_pile_tail(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("in "),
+            alt((tag("a "), tag("another "))),
+            tag("face-down pile"),
+            opt(tag(".")),
+        )),
+    )
+    .parse(input)
+}
+
+/// CR 406.3 + CR 608.2c: a clause printing "exile … in a face-down pile" exiles
+/// every card its instruction names face down — the head and each further list
+/// slot of the same instruction ("exile it and the top card of your library in a
+/// face-down pile", Jeskai Infiltrator). Conceals the list slots on
+/// `parsed.sub_ability` in place and returns the head exile's concealment, which
+/// assembly stamps onto the head definition. A clause whose head is not an exile
+/// is left untouched, so a pile phrase on another verb never conceals a move.
+fn conceal_face_down_exile_pile(
+    source_text: &str,
+    parsed: &mut ParsedEffectClause,
+) -> ExileConcealment {
+    let lower = source_text.trim().to_ascii_lowercase();
+    if scan_at_word_boundaries(&lower, parse_face_down_pile_tail).is_none() {
+        return ExileConcealment::Public;
+    }
+    let Some(head) = conceal_exile_slot(&mut parsed.effect) else {
+        return ExileConcealment::Public;
+    };
+    let mut slot = parsed.sub_ability.as_deref_mut();
+    while let Some(def) = slot {
+        if def.instruction_join != InstructionJoin::ListSlot {
+            break;
+        }
+        if let Some(concealment) = conceal_exile_slot(&mut def.effect) {
+            def.face_down_in_exile = concealment;
+        }
+        slot = def.sub_ability.as_deref_mut();
+    }
+    head
+}
+
+/// CR 406.3: conceal one exile slot. A top-of-library exile carries the face-down
+/// mark on its own effect; a `ChangeZone`/`ChangeZoneAll` into exile carries it on
+/// its definition, so the returned concealment is what that definition takes.
+/// `None` when the effect is not an exile.
+fn conceal_exile_slot(effect: &mut Effect) -> Option<ExileConcealment> {
+    match effect {
+        Effect::ExileTop { face_down, .. } => {
+            *face_down = true;
+            Some(ExileConcealment::Public)
+        }
+        Effect::ChangeZone {
+            destination: Zone::Exile,
+            ..
+        }
+        | Effect::ChangeZoneAll {
+            destination: Zone::Exile,
+            ..
+        } => Some(ExileConcealment::FaceDown),
+        _ => None,
     }
 }
 

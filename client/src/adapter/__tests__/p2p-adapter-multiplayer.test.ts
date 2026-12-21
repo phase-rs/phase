@@ -14,18 +14,20 @@ import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react
 import type Peer from "peerjs";
 import type { DataConnection } from "peerjs";
 
+import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_dig_choice.json";
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { useContestStore } from "../../stores/contestStore";
 import { useGameStore } from "../../stores/gameStore";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import { P2PGuestAdapter, P2PHostAdapter, playerSlotsFromSeatView, type P2PAdapterEvent } from "../p2p-adapter";
-import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type EngineSnapshot, type FormatConfig, type GameAction, type GameEvent, type GameLogEntry, type GameState, type PersistedGameState, type RestoredGameStateResult, type TakebackReply, type TakebackVote } from "../types";
+import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type EngineSnapshot, type FormatConfig, type GameAction, type GameEvent, type GameLogEntry, type GameState, type PersistedGameState, type WaitingFor, type RestoredGameStateResult, type TakebackReply, type TakebackVote } from "../types";
 import { PROTOCOL_VERSION, type WsAdapterEvent } from "../ws-adapter";
 import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "../generated/interaction";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
 import type { SeatKind, SeatState } from "../../multiplayer/seatTypes";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
-import { PEER_CONNECT_OPTIONS } from "../../network/connection";
+import { PEER_CONNECT_OPTIONS, peerIdForRoom, RECONNECT_DIAL_TIMEOUT_MS } from "../../network/connection";
+import { draftRoomHostProof, type DraftRoomBinding } from "../../network/draftProtocol";
 import { WIRE_PROTOCOL_VERSION, encodeWireMessage, type P2PMessage } from "../../network/protocol";
 import type * as Protocol from "../../network/protocol";
 import { buildGameObject } from "../../test/factories/gameObjectFactory";
@@ -38,6 +40,10 @@ import { submitDeckList, type SubmissionDeck } from "../../services/deckSubmissi
 import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
+import { kickerActions } from "./kickerFixture";
+import { declarationCases, declarationProjection } from "./buybackFixture";
+import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
+import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 
 const ownerArt = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn() }));
 vi.mock("../../services/scryfall", async (original) => ({
@@ -1208,6 +1214,76 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each(["valid", "invalid"] as const)("retries reserved admission after a proof timeout and checks the next %s proof", async (proofKind) => {
+    const endpoint = {
+      roomId: "draft-endpoint-10000000-0000-4000-8000-000000000001",
+      proofKey: "20000000-0000-4000-8000-000000000002",
+    };
+    const binding: DraftRoomBinding = {
+      route: "OrdinaryLimited", roomCode: "ABCDE", lifetime: crypto.randomUUID(), hostEndpoint: endpoint,
+      match: {
+        podId: "pod", matchId: "match", round: 1, sessionKey: "match-session", lease: "lease",
+        nonce: "nonce", revision: 1, matchAuthoritySeat: 0,
+      },
+      minimumDeckSize: 40, gameToPod: [0, 1], podToGame: { 0: 0, 1: 1 },
+    };
+    const hostPeerId = peerIdForRoom(endpoint.roomId);
+    const guestPeerId = "returning-guest";
+    const first = Object.assign(new FakeDataConnection(), { peer: hostPeerId });
+    const retry = Object.assign(new FakeDataConnection(), { peer: hostPeerId });
+    const peer = Object.assign(createFakePeer().peer, { id: guestPeerId, connect: vi.fn(() => retry) });
+    const token = "retained-seat-token";
+    const credential = "private-credential";
+    const guest = new P2PGuestAdapter(
+      { player: { main_deck: ["Forest"], sideboard: [] } }, peer as unknown as Peer,
+      hostPeerId, first as unknown as DataConnection, token, undefined, credential,
+      undefined, undefined, false, { playerId: 1, binding },
+    );
+    const events = vi.fn();
+    guest.onEvent(events);
+    const setup = guest.initializeGame();
+    void setup.catch(() => {});
+    const challengeWithoutAdmission = (conn: FakeDataConnection) => vi.waitFor(async () => {
+      const sent = await conn.getSentMessages() as P2PMessage[];
+      const challenge = sent.find((message) => message.type === "draft_room_challenge");
+      if (!challenge) throw new Error("Expected the proof challenge");
+      expect(sent).not.toContainEqual(expect.objectContaining({ type: "guest_deck" }));
+      expect(sent).not.toContainEqual(expect.objectContaining({ type: "reconnect" }));
+      expect(JSON.stringify(sent)).not.toContain(token);
+      expect(JSON.stringify(sent)).not.toContain(credential);
+      return challenge;
+    });
+    try {
+      await guest.initialize();
+      await challengeWithoutAdmission(first);
+      await vi.advanceTimersByTimeAsync(RECONNECT_DIAL_TIMEOUT_MS + 1_000);
+      expect(peer.connect).toHaveBeenCalledOnce();
+      expect(events).toHaveBeenCalledWith({ type: "reconnecting", attempt: 1 });
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "reconnectFailed" }));
+      const { challenge } = await challengeWithoutAdmission(retry);
+      const proof = proofKind === "valid"
+        ? await draftRoomHostProof(binding, challenge, guestPeerId) : "0".repeat(64);
+      await retry.simulateData({ type: "draft_room_proof", challenge, proof });
+      if (proofKind === "invalid") {
+        await expect(setup).rejects.toThrow("host proof");
+        expect(await retry.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "reconnect" }));
+        return;
+      }
+      await vi.waitFor(async () => expect(await retry.getSentMessages()).toContainEqual(expect.objectContaining({
+        type: "reconnect", playerToken: token,
+      })));
+      await retry.simulateData({
+        type: "reconnect_ack", assignedPlayerId: 1, wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+        state: remoteState("restored"), legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [],
+        authority: { sessionKey: "restored-session", hostIncarnation: "restored-host" },
+      });
+      await expect(setup).resolves.toEqual({ events: [] });
+      expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "bootstrapDelivered" }));
+    } finally {
+      guest.dispose();
+    }
   });
 
   it("exposes decision diagnostics only on the browser WASM host", () => {
@@ -3061,6 +3137,41 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     adapter.dispose();
   });
 
+  it("lapses a restored overdue spoken payment on its own clock while the payer is away", async () => {
+    // Toy Boat's payment was mid-window when the host page closed. The payer
+    // (seat 1) never returns; the resumed authority must still lapse it.
+    const overdue = {
+      players: [],
+      objects: {},
+      waiting_for: { type: "UnlessPayment", data: { player: 1 } },
+      say_payment: { id: 9, owed: 2, said: 1, clock_ms: 0, last_seq: 1, deadline_ms: Date.now() - 1 },
+    };
+    mocks.getState.mockResolvedValue(overdue as never);
+    // The engine lapses the payment on the authority's expiry report.
+    mocks.submitAction.mockImplementationOnce(async () => {
+      mocks.getState.mockResolvedValue({
+        players: [],
+        objects: {},
+        waiting_for: { type: "Priority", data: { player: 0 } },
+      });
+      return { events: [] };
+    });
+    const { adapter } = makeResumedHost();
+    try {
+      await adapter.initialize();
+      await vi.waitFor(() => expect(mocks.submitAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "SayPhrase",
+          data: expect.objectContaining({ payment: 9, seq: 0, report: "Expiry" }),
+        }),
+        1,
+      ));
+      expect(mocks.submitAction).toHaveBeenCalledTimes(1);
+    } finally {
+      adapter.dispose();
+    }
+  });
+
   // Issue #9527: a refreshed host labelled its guest "Opp 2" because the
   // guest's join-time display name was never persisted and the resumed host
   // never re-announced seat names to its own UI.
@@ -4567,6 +4678,20 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(mockSubmitAction).not.toHaveBeenCalled();
   });
 
+  it.each([0, 1])("routes kicker declarations and cancellation from seat %i", async (seat) => {
+    const { adapter, emitConnection } = makeHost(2);
+    await adapter.initialize();
+    const guest = await joinGuest(emitConnection, {
+      type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } },
+    });
+    await adapter.initializeGame();
+    for (const action of kickerActions) {
+      if (seat === 0) await adapter.submitAction(action, seat);
+      else await guest.simulateData({ type: "action", senderPlayerId: seat, action });
+      expect(mocks.submitAction).toHaveBeenLastCalledWith(action, seat);
+    }
+  });
+
   it("routes an open guest connection by its current seat after pregame renumbering", async () => {
     const { adapter, emitConnection } = makeHost(3);
     await adapter.initialize();
@@ -5316,6 +5441,71 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.dispose();
     },
   );
+
+  it("keeps a Manual land tap's payment mode from the guest's submission to the host engine", async () => {
+    // An engine-offered Overflowing Basin tap ("{1}, {T}: Add {G}{U}."),
+    // stamped Manual the way the client stamps it.
+    const manualLandTap: GameAction = {
+      type: "TapLandForMana",
+      data: {
+        selection: {
+          source: { object_id: 9, incarnation: 0 },
+          ability_index: 0,
+          mana_type: "Green",
+          output: { type: "Concrete", data: "Green" },
+          atomic_combination: ["Green", "Blue"],
+          restrictions: [],
+          penalty: "None",
+          taps_for_mana: [],
+        },
+        payment_mode: { type: "Manual" },
+      },
+    };
+    const { adapter, emitConnection } = makeHost(2);
+    const conn = new FakeDataConnection();
+    const guest = new P2PGuestAdapter(
+      { player: { main_deck: [], sideboard: [] } },
+      createFakePeer().peer as unknown as Peer,
+      "host-peer",
+      conn as unknown as DataConnection,
+    );
+    const wire = await vi.importActual<typeof Protocol>("../../network/protocol");
+    try {
+      await adapter.initialize();
+      const seat = await joinGuest(emitConnection, { type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } } });
+      await adapter.initializeGame();
+      await guest.initialize();
+      const setup = ((await seat.getSentMessages()) as P2PMessage[]).find((frame) => frame.type === "game_setup");
+      expect(setup).toBeDefined();
+      await conn.simulateData(setup);
+      await guest.initializeGame();
+
+      // The positive reach guard (PassPriority) and the Manual land tap take
+      // the same path: the guest's own submission, its sent frame re-encoded
+      // by the real wire codec, and the production host handler.
+      let after = 0;
+      for (const action of [{ type: "PassPriority" } as GameAction, manualLandTap]) {
+        mockSubmitAction.mockClear();
+        void guest.submitAction(action, 1).catch(() => undefined);
+        const requestId = await lastRequestId(conn, "action", after);
+        after = requestId;
+        const frame = ((await conn.getSentMessages()) as P2PMessage[]).find((sent) =>
+          sent.type === "action" && sent.requestId === requestId);
+        expect(frame).toMatchObject({ type: "action", action });
+        const bytes = await wire.encodeWireMessage(frame as P2PMessage);
+        // The real envelope (raw or gzipped by size), not the suite's sentinel codec.
+        expect(bytes[0]).not.toBe(0xff);
+        await seat.simulateData(bytes);
+
+        expect(mockSubmitAction).toHaveBeenCalledExactlyOnceWith(action, 1);
+      }
+      const delivered = mockSubmitAction.mock.calls[0][0] as GameAction;
+      expect(delivered.type === "TapLandForMana" && delivered.data.payment_mode).toEqual({ type: "Manual" });
+    } finally {
+      guest.dispose();
+      adapter.dispose();
+    }
+  });
 
   it("holds the seat on guest disconnect and NEVER auto-concedes on grace expiry", async () => {
     const { adapter, emitConnection } = makeHost(3, 5_000);
@@ -6353,7 +6543,16 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   // because those dispatch as plain GameActions, which is why the original
   // bug evaded detection for so long. This test locks in the fix at every
   // wire site so a future refactor cannot silently regress.
-  it.each([0, 2])("wire protocol round-trips legal projections on every send site (normal total=%d)", async (normalTotal) => {
+  it.each([
+    { normalTotal: 0, chooser: 1 },
+    { normalTotal: 2, chooser: 0 },
+    ...declarationCases.map((payment) => ({ normalTotal: 2, chooser: declarationProjection(payment).chooser, payment })),
+    { normalTotal: 0, chooser: 1, payment: true },
+    { normalTotal: 2, chooser: 0, payment: true },
+  ])("wire protocol round-trips legal projections on every send site (normal total=$normalTotal, chooser=$chooser, payment=$payment)", async ({ normalTotal, chooser, payment }) => {
+    const { deriveChoice, expectChoice } = typeof payment === "string"
+      ? declarationProjection(payment)
+      : { deriveChoice: payment ? paymentDerived : ponderDerived, expectChoice: payment ? expectPaymentView : expectPonderView };
     // Seed the mocked engine's legal-actions response with non-empty
     // per-object grouping and spell costs. The host adapter is expected to
     // forward these verbatim to every guest via game_setup, state_update,
@@ -6390,6 +6589,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
           combat_damage_normal_total: normalTotal,
           copied_permanents: copiedPermanents,
           legend_candidate_identities: legendCandidateIdentities,
+          ...deriveChoice(pid, chooser),
         },
       },
       actions: [
@@ -6435,6 +6635,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(setup!.spellCosts).toEqual(spellCosts);
     expect(setup!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
     expect(setup!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
+    expectChoice(setup!.state, chooser === 1);
     expect(setup!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(setup!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
     const playerToken = setup!.playerToken;
@@ -6464,6 +6665,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(stateUpdate!.spellCosts).toEqual(spellCosts);
     expect(stateUpdate!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
     expect(stateUpdate!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
+    expectChoice(stateUpdate!.state, chooser === 1);
     expect(stateUpdate!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(stateUpdate!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
 
@@ -6499,6 +6701,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(ack!.spellCosts).toEqual(spellCosts);
     expect(ack!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
     expect(ack!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
+    expectChoice(ack!.state, chooser === 1);
     expect(ack!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(ack!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
   });
@@ -8541,6 +8744,47 @@ describe("P2P wire-protocol version gate", () => {
       (m) => typeof m === "object" && m !== null && (m as { type: string }).type === type,
     ) as { type: string; reason?: string; wireProtocolVersion?: number } | undefined;
 
+  it("delivers activation preview text from the host projection to the guest on setup and update", async () => {
+    const setup = { 73: { 0: "{T}, Sacrifice ~: Add one mana of any color" } };
+    const update = {
+      ...setup,
+      42: { 1: "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery." },
+    };
+    let text = setup;
+    mockGetViewerSnapshot.mockImplementation(async (pid: number) => ({
+      state: {
+        ...remoteState("preview"), filteredFor: pid, players: [],
+        derived: { activation_preview_text: structuredClone(text) },
+      },
+      actions: [], autoPassRecommended: false,
+    }));
+    const host = makeHost(2);
+    const guest = makeGuest();
+    try {
+      await host.adapter.initialize();
+      await guest.adapter.initialize();
+      const connection = await joinGuest(host.emitConnection, {
+        type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } },
+      });
+      await host.adapter.initializeGame();
+      const first = await sentOfType(connection, "game_setup");
+      expect(first).toBeDefined();
+      await guest.conn.simulateData(first);
+      await guest.adapter.initializeGame();
+      expect((await guest.adapter.getState()).derived?.activation_preview_text).toEqual(setup);
+
+      text = update;
+      await host.adapter.submitAction({ type: "PassPriority" }, 0);
+      const next = await sentOfType(connection, "state_update");
+      expect(next).toBeDefined();
+      await guest.conn.simulateData(next);
+      expect((await guest.adapter.getSnapshot()).state.derived?.activation_preview_text).toEqual(update);
+    } finally {
+      guest.adapter.dispose();
+      host.adapter.dispose();
+    }
+  });
+
   // Relocated here from `protocol.test.ts`, where this pair guarded
   // `validateMessage`. The version rule now lives solely in
   // `P2PGuestAdapter.handleHostMessage`, so an instrument pointed at the
@@ -9666,6 +9910,54 @@ describe("P2PHostAdapter — native withheld delivery", () => {
       expect(deliveries(real.events).slice(-1)[0]).toEqual({ type: "stateDelivery", withheld: null });
       expect(hostEvents.slice(-2).map((e) => e.type === "stateDelivery" ? `stateDelivery:${e.withheld}` : e.type))
         .toEqual(["stateDelivery:null", "stateChanged"]);
+    } finally {
+      real.guest.dispose();
+      adapter.dispose();
+    }
+  });
+
+  it("carries a saying's ownership from the submitting seat's withheld reply into the fan-out", async () => {
+    const { adapter, guests: [conn], seats } = await startMockedNativeGame(2);
+    const real = await realGuest();
+    try {
+      await real.feed(await gameFrames(conn));
+      await real.guest.initializeGame();
+
+      // Park the guest's ordinary submission at the host as well as on the
+      // guest, so the saying's withheld reply has a real command to leave
+      // waiting and the command's own reply is what settles it.
+      const submitted = deferred<{ events: [] }>();
+      nativeWebSocketMocks.submitAction.mockImplementationOnce(async () => submitted.promise);
+      const parked = track(real.guest.submitAction({ type: "PassPriority" }, 1));
+      const requestId = await lastRequestId(real.conn, "action");
+      const sending = conn.simulateData({ type: "action", senderPlayerId: 1, requestId, action: { type: "PassPriority" } });
+      await flushPromises(30);
+
+      // Only the submitting seat's client matched the saying's command, so only
+      // its withheld notice is marked; the host seat's view of the same
+      // revision is an ordinary-looking publication.
+      seats[0](viewReport(2, "host view"));
+      seats[1]({ type: "stateDelivery", withheld: notice(2), saying: true });
+      await vi.waitFor(async () => expect((await gameFrames(conn)).slice(-1)[0])
+        .toMatchObject({ type: "state_withheld", revision: 2 }));
+      const sayingFrame = (await gameFrames(conn)).slice(-1)[0];
+      expect(sayingFrame).toMatchObject({ saying: true });
+      await real.feed([sayingFrame]);
+      await flushPromises();
+      expect(parked.settled).toBe(false);
+
+      // The parked submission's own (unmarked) reply still settles it.
+      nativeWebSocketMocks.settledRevisions.set(1, 3);
+      for (const seat of seats) seat(withheldReport(3));
+      submitted.resolve({ events: [] });
+      await sending;
+      await vi.waitFor(async () => expect((await gameFrames(conn)).slice(-1)[0])
+        .toMatchObject({ type: "state_withheld", revision: 3 }));
+      const ownFrame = (await gameFrames(conn)).slice(-1)[0];
+      expect(ownFrame).not.toHaveProperty("saying");
+      await real.feed([ownFrame]);
+      await flushPromises();
+      expect(parked).toEqual({ settled: true, value: { events: [], log_entries: [], delivery: "withheld" } });
     } finally {
       real.guest.dispose();
       adapter.dispose();
@@ -13303,9 +13595,13 @@ describe("P2P takeback transport", () => {
       if (typeof secondCommand?.command_id !== "number") throw new Error("Missing second loopback command id");
       const secondEvents: GameEvent[] = [{ type: "PriorityPassed", data: { player_id: 0 } }];
       const logEntries = [debugLogEntry("second pass")];
+      const nextState: GameState = {
+        ...remoteState("second pass"),
+        waiting_for: digChoiceFixture as WaitingFor,
+      };
       for (const socket of [host, first, second]) {
         socket.frame("StateUpdate", {
-          state_revision: 3, state: remoteState("second pass"), events: secondEvents,
+          state_revision: 3, state: nextState, events: secondEvents,
           log_entries: logEntries, full_key: t.fullKey,
         }, socket === second ? secondCommand.command_id : undefined);
       }
@@ -13338,7 +13634,7 @@ describe("P2P takeback transport", () => {
         .filter((frame) => frame.type === "state_update" || frame.type === "state_withheld")).toEqual([]);
       expect(resolved).toHaveBeenCalledOnce();
       expect(rejected).not.toHaveBeenCalled();
-      expect(await guest.getState()).toEqual(remoteState("second pass"));
+      expect(await guest.getState()).toEqual(nextState);
     } finally {
       guest.dispose();
       hostAdapter?.dispose();
@@ -13411,6 +13707,9 @@ describe("P2P takeback transport", () => {
       command.command_id);
       await sending;
       const frames = await t.p1.getSentMessages();
+      // An ordinary command keeps `main`'s contract: a stale reply that cannot
+      // fan out is answered with `action_noop`. Only a saying interaction is
+      // answered as recovery (see the saying-lane overlap tests).
       expect(frames).toEqual([expect.objectContaining({ type: "action_noop", requestId })]);
       expect(await t.p2.getSentMessages()).not.toContainEqual(expect.objectContaining({ requestId }));
       for (const frame of frames) await conn.simulateData(frame);
@@ -13439,6 +13738,1061 @@ describe("P2P takeback transport", () => {
       t.adapter.dispose();
     }
   });
+
+  it.each(["delivered", "withheld", "overtaken"] as const)(
+    "binds a guest's raw saying completion to its native state publication preserving delivery (%s)",
+    async (mode) => {
+      const t = await nativeTable(true);
+      const conn = new FakeDataConnection();
+      const guest = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } },
+        createFakePeer().peer as unknown as Peer,
+        "host-peer",
+        conn as unknown as DataConnection,
+      );
+      try {
+        await guest.initialize();
+        const setup = (await t.p1.getSentMessages()).find((frame) => (frame as P2PMessage).type === "game_setup");
+        expect(setup).toBeDefined();
+        await conn.simulateData(setup);
+        await guest.initializeGame();
+        t.p1.stopAcking();
+        for (const frame of (await conn.getSentMessages()) as P2PMessage[]) {
+          if (frame.type === "state_ack") await t.p1.simulateData(frame);
+        }
+        conn.sent.length = 0;
+        t.p1.sent.length = 0;
+        t.p2.sent.length = 0;
+
+        const guestEvents: P2PAdapterEvent[] = [];
+        guest.onEvent((event) => guestEvents.push(event));
+
+        const saying: GameAction = {
+          type: "SayPhrase",
+          data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+        };
+        const sayingResolved = vi.fn();
+        const sayingRejected = vi.fn();
+        let boardAtSayingSettlement: GameState | null = null;
+        void guest.submitAction(saying, 1).then(async (result) => {
+          boardAtSayingSettlement = await guest.getState();
+          sayingResolved(result);
+        }, sayingRejected);
+        // The guest's ordinary command is waiting alongside the saying: both
+        // frames are sent, and the host takes them in order on the seat's
+        // serialized ingress.
+        const ordinaryResolved = vi.fn();
+        const ordinaryRejected = vi.fn();
+        void guest.submitAction({ type: "PassPriority" }, 1).then(ordinaryResolved, ordinaryRejected);
+        const requestId = await lastRequestId(conn, "action");
+        const outbound = (await conn.getSentMessages()) as P2PMessage[];
+        const sayingFrame = outbound.find((frame) => frame.type === "action" && frame.action.type === "SayPhrase");
+        const ordinaryFrame = outbound.find((frame) => frame.type === "action" && frame.requestId === requestId);
+        if (!sayingFrame || !ordinaryFrame) throw new Error("Missing the guest's outbound frames");
+
+        const sendingSaying = t.p1.simulateData(sayingFrame);
+        const sendingOrdinary = t.p1.simulateData(ordinaryFrame);
+        const submitting = AuditSocket.sockets[1];
+        const commands = () => submitting.sent.filter((frame) => frame.type === "Action");
+        await vi.waitFor(() => expect(commands()).toHaveLength(1));
+        const sayingCommand = commands()[0];
+        if (typeof sayingCommand.command_id !== "number") throw new Error("Missing loopback command id");
+
+        const saidEvent = { type: "PhraseSaid", data: { player: 1, phrase: "Toy Boat" } } as unknown as GameEvent;
+        const saidLog = debugLogEntry("said-toy-boat");
+
+        if (mode === "overtaken") {
+          // A newer board arrives on every seat before the saying's stale
+          // correlated reply lands on seat 1.
+          for (const socket of AuditSocket.sockets) {
+            t.stateUpdate(socket, 3, remoteState("newer-board"));
+          }
+          await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+            type: "state_update", revision: 3,
+          })));
+          for (const frame of await t.p1.getSentMessages()) await conn.simulateData(frame);
+          for (const frame of (await conn.getSentMessages()) as P2PMessage[]) {
+            if (frame.type === "state_ack" && frame.revision === 3) await t.p1.simulateData(frame);
+          }
+          t.p1.sent.length = 0;
+          conn.sent.length = 0;
+          guestEvents.length = 0;
+          submitting.frame("StateUpdate", {
+            state_revision: 2,
+            state: remoteState("stale-said"),
+            events: [saidEvent],
+            log_entries: [saidLog],
+            full_key: t.fullKey,
+          }, sayingCommand.command_id);
+          await sendingSaying;
+        } else {
+          // Deliver the submitting seat's loopback reply FIRST while deliberately
+          // delaying the other seats' reports. The native revision barrier has not
+          // published rev 2 yet, so the host must not acknowledge the saying early.
+          submitting.frame(mode === "delivered" ? "StateUpdate" : "StateWithheld", mode === "delivered"
+            ? {
+              state_revision: 2,
+              state: remoteState("said"),
+              events: [saidEvent],
+              log_entries: [saidLog],
+              full_key: t.fullKey,
+            }
+            : { state_revision: 2, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey },
+          sayingCommand.command_id);
+          await sendingSaying;
+          await flushPromises(20);
+          expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "saying_result" }));
+          expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ revision: 2 }));
+          expect(sayingResolved).not.toHaveBeenCalled();
+          expect(await guest.getState()).not.toEqual(remoteState("said"));
+
+          // Now release the delayed reports on the other seats so the barrier publishes rev 2.
+          for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
+            t.stateUpdate(socket, 2, remoteState("said"));
+          }
+        }
+
+        const expectedDelivery = mode === "delivered"
+          ? undefined
+          : mode === "withheld"
+            ? "withheld"
+            : "advanced";
+        const expectedType = mode === "withheld" ? "state_withheld" : "state_update";
+        const expectedRev = mode === "overtaken" ? 3 : 2;
+        const expectedCompletion = {
+          payment: 7,
+          seq: 1,
+          ...(expectedDelivery !== undefined ? { delivery: expectedDelivery } : {}),
+        };
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: expectedType,
+          revision: expectedRev,
+          completedSayings: [expectedCompletion],
+        })));
+        const framesForSaying = (await t.p1.getSentMessages()) as P2PMessage[];
+        // Completion rides atomically on the state publication, never on a
+        // separate revision-less `saying_result` that could settle ahead of decode.
+        expect(framesForSaying).not.toContainEqual(expect.objectContaining({ type: "saying_result" }));
+        expect(framesForSaying).not.toContainEqual(expect.objectContaining({ type: "action_noop" }));
+        expect(framesForSaying).not.toContainEqual(expect.objectContaining({ requestId }));
+        for (const frame of framesForSaying) await conn.simulateData(frame);
+        t.p1.sent.length = 0;
+
+        await vi.waitFor(() => expect(sayingResolved).toHaveBeenCalledExactlyOnceWith({
+          events: [],
+          log_entries: [],
+          ...(expectedDelivery !== undefined ? { delivery: expectedDelivery } : {}),
+        }));
+        expect(sayingRejected).not.toHaveBeenCalled();
+
+        // Guest ACKs the saying completion so the host retires its echo.
+        const sayingAck = ((await conn.getSentMessages()) as P2PMessage[]).find(
+          (frame): frame is Extract<P2PMessage, { type: "state_ack" }> =>
+            frame.type === "state_ack" && frame.revision === expectedRev && Boolean(frame.ackedSayings?.length),
+        );
+        expect(sayingAck).toEqual(expect.objectContaining({
+          type: "state_ack",
+          revision: expectedRev,
+          ackedSayings: [{ payment: 7, seq: 1 }],
+        }));
+        if (sayingAck) await t.p1.simulateData(sayingAck);
+        (t.adapter as unknown as { queueLaggingRedeliveries: () => void }).queueLaggingRedeliveries();
+        await flushPromises(20);
+        expect(((await t.p1.getSentMessages()) as P2PMessage[]).filter(
+          (frame) => frame.type === "state_update" || frame.type === "state_withheld",
+        )).toEqual([]);
+
+        // Events travel exclusively on the revision publication path, presented once,
+        // and for a delivered saying the guest could already read its new board when settled:
+        const stateChanges = guestEvents.filter((event) => event.type === "stateChanged");
+        if (mode === "delivered") {
+          expect(boardAtSayingSettlement).toEqual(remoteState("said"));
+          expect(stateChanges).toEqual([expect.objectContaining({
+            type: "stateChanged",
+            events: [saidEvent],
+            logEntries: [saidLog],
+          })]);
+        } else if (mode === "withheld") {
+          expect(stateChanges).toEqual([]);
+          expect(guestEvents).toContainEqual(expect.objectContaining({
+            type: "stateDelivery",
+            withheld: expect.objectContaining({ revision: 2 }),
+          }));
+        } else {
+          expect(boardAtSayingSettlement).toEqual(remoteState("newer-board"));
+          expect(stateChanges).toEqual([]);
+          expect(await guest.getState()).toEqual(remoteState("newer-board"));
+        }
+
+        // The saying's reply and its revision's fan-out left the ordinary
+        // command waiting for its own reply.
+        await flushPromises(20);
+        expect(ordinaryResolved).not.toHaveBeenCalled();
+        expect(ordinaryRejected).not.toHaveBeenCalled();
+
+        // The host now forwards the ordinary command; its own reply settles it.
+        const ordinaryRev = mode === "overtaken" ? 4 : 3;
+        await vi.waitFor(() => expect(commands()).toHaveLength(2));
+        const ordinaryCommand = commands()[1];
+        if (typeof ordinaryCommand.command_id !== "number") throw new Error("Missing loopback command id");
+        for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
+          t.stateUpdate(socket, ordinaryRev, remoteState("passed"));
+        }
+        submitting.frame(mode === "withheld" ? "StateWithheld" : "StateUpdate", mode === "withheld"
+          ? { state_revision: ordinaryRev, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey }
+          : { state_revision: ordinaryRev, state: remoteState("passed"), events: [], full_key: t.fullKey },
+        ordinaryCommand.command_id);
+        await sendingOrdinary;
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          revision: ordinaryRev, requestId,
+        })));
+        for (const frame of await t.p1.getSentMessages()) await conn.simulateData(frame);
+        await vi.waitFor(() => expect(ordinaryResolved).toHaveBeenCalledOnce());
+        expect(ordinaryRejected).not.toHaveBeenCalled();
+        expect(sayingResolved).toHaveBeenCalledOnce();
+      } finally {
+        guest.dispose();
+        t.adapter.dispose();
+      }
+    },
+  );
+
+  it.each(["delivered", "withheld", "overtaken-after-drop"] as const)(
+    "keeps a native direct saying pending across a dropped first board frame until redelivery applies (%s)",
+    async (mode) => {
+      const t = await nativeTable(true);
+      const conn = new FakeDataConnection();
+      const guest = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } },
+        createFakePeer().peer as unknown as Peer,
+        "host-peer",
+        conn as unknown as DataConnection,
+      );
+      try {
+        await guest.initialize();
+        const setup = (await t.p1.getSentMessages()).find((frame) => (frame as P2PMessage).type === "game_setup");
+        expect(setup).toBeDefined();
+        await conn.simulateData(setup);
+        await guest.initializeGame();
+        t.p1.stopAcking();
+        for (const frame of (await conn.getSentMessages()) as P2PMessage[]) {
+          if (frame.type === "state_ack") await t.p1.simulateData(frame);
+        }
+        conn.sent.length = 0;
+        t.p1.sent.length = 0;
+        t.p2.sent.length = 0;
+
+        const preSayingBoard = await guest.getState();
+        const guestEvents: P2PAdapterEvent[] = [];
+        guest.onEvent((event) => guestEvents.push(event));
+
+        const saying: GameAction = {
+          type: "SayPhrase",
+          data: { payment: 9, seq: 1, at_ms: 100, report: "Saying" },
+        };
+        const sayingResolved = vi.fn();
+        const sayingRejected = vi.fn();
+        let boardAtSayingSettlement: GameState | null = null;
+        void guest.submitAction(saying, 1).then(async (result) => {
+          boardAtSayingSettlement = await guest.getState();
+          sayingResolved(result);
+        }, sayingRejected);
+
+        const sayingFrame = await vi.waitFor(async () => {
+          const outbound = (await conn.getSentMessages()) as P2PMessage[];
+          const frame = outbound.find((m) => m.type === "action" && m.action.type === "SayPhrase");
+          expect(frame).toBeDefined();
+          return frame!;
+        });
+        const sendingSaying = t.p1.simulateData(sayingFrame);
+        const submitting = AuditSocket.sockets[1];
+        await vi.waitFor(() => expect(submitting.sent.filter((frame) => frame.type === "Action")).toHaveLength(1));
+        const sayingCommand = submitting.sent.find((frame) => frame.type === "Action")!;
+        if (typeof sayingCommand.command_id !== "number") throw new Error("Missing loopback command id");
+
+        const saidEvent = { type: "PhraseSaid", data: { player: 1, phrase: "Toy Boat" } } as unknown as GameEvent;
+        const saidLog = debugLogEntry("said-dropped");
+
+        // Submitting seat reports rev 2 first while other seats are delayed.
+        submitting.frame(
+          mode === "withheld" ? "StateWithheld" : "StateUpdate",
+          mode === "withheld"
+            ? { state_revision: 2, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey }
+            : {
+              state_revision: 2,
+              state: remoteState("said-after-drop"),
+              events: [saidEvent],
+              log_entries: [saidLog],
+              full_key: t.fullKey,
+            },
+          sayingCommand.command_id,
+        );
+        await sendingSaying;
+        await flushPromises(20);
+        expect(await t.p1.getSentMessages()).toEqual([]);
+        expect(sayingResolved).not.toHaveBeenCalled();
+
+        // Release the delayed other-seat reports so the host emits rev 2.
+        for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
+          t.stateUpdate(socket, 2, remoteState("said-after-drop"));
+        }
+        const firstType = mode === "withheld" ? "state_withheld" : "state_update";
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: firstType,
+          revision: 2,
+          completedSayings: [{
+            payment: 9,
+            seq: 1,
+            ...(mode === "withheld" ? { delivery: "withheld" } : {}),
+          }],
+        })));
+        // No out-of-band saying_result frame was sent alongside the board.
+        expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "saying_result" }));
+
+        // Simulate the seated guest dropping that first board frame during decode:
+        // session stays open, no board applies, and the saying MUST stay pending.
+        t.p1.sent.length = 0;
+        await conn.simulateData(new Uint8Array([0x00]));
+        await flushPromises(20);
+        expect(conn.open).toBe(true);
+        expect(sayingResolved).not.toHaveBeenCalled();
+        expect(sayingRejected).not.toHaveBeenCalled();
+        expect(await guest.getState()).toEqual(preSayingBoard);
+
+        if (mode === "overtaken-after-drop") {
+          // Before redelivery, a later revision lands on every seat; the guest
+          // receives rev 3 and must settle the dropped saying as `advanced`.
+          for (const socket of AuditSocket.sockets) {
+            t.stateUpdate(socket, 3, remoteState("later-board"));
+          }
+          await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+            type: "state_update",
+            revision: 3,
+            completedSayings: [{ payment: 9, seq: 1, delivery: "advanced" }],
+          })));
+        } else {
+          // Host redelivery sweep resends the rev 2 board (or withheld notice)
+          // carrying the unacked saying completion.
+          (t.adapter as unknown as { queueLaggingRedeliveries: () => void }).queueLaggingRedeliveries();
+          await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+            type: firstType,
+            revision: 2,
+            completedSayings: [{
+              payment: 9,
+              seq: 1,
+              ...(mode === "withheld" ? { delivery: "withheld" } : {}),
+            }],
+          })));
+        }
+
+        const recoveredFrames = [...(await t.p1.getSentMessages())] as P2PMessage[];
+        expect(recoveredFrames).not.toContainEqual(expect.objectContaining({ type: "saying_result" }));
+        t.p1.sent.length = 0;
+        for (const frame of recoveredFrames) await conn.simulateData(frame);
+
+        const expectedDelivery = mode === "delivered"
+          ? undefined
+          : mode === "withheld"
+            ? "withheld"
+            : "advanced";
+        await vi.waitFor(() => expect(sayingResolved).toHaveBeenCalledExactlyOnceWith({
+          events: [],
+          log_entries: [],
+          ...(expectedDelivery !== undefined ? { delivery: expectedDelivery } : {}),
+        }));
+        expect(sayingRejected).not.toHaveBeenCalled();
+
+        if (mode === "delivered") {
+          expect(boardAtSayingSettlement).toEqual(remoteState("said-after-drop"));
+        } else if (mode === "overtaken-after-drop") {
+          expect(boardAtSayingSettlement).toEqual(remoteState("later-board"));
+        } else {
+          expect(guestEvents).toContainEqual(expect.objectContaining({
+            type: "stateDelivery",
+            withheld: expect.objectContaining({ revision: 2 }),
+          }));
+        }
+
+        // Guest ACKs the recovered frame; host retires the saying echo and stops resending.
+        const ackRev = mode === "overtaken-after-drop" ? 3 : 2;
+        const recoveryAck = ((await conn.getSentMessages()) as P2PMessage[]).find(
+          (frame): frame is Extract<P2PMessage, { type: "state_ack" }> =>
+            frame.type === "state_ack" && frame.revision === ackRev && Boolean(frame.ackedSayings?.length),
+        );
+        expect(recoveryAck).toEqual(expect.objectContaining({
+          type: "state_ack",
+          revision: ackRev,
+          ackedSayings: [{ payment: 9, seq: 1 }],
+        }));
+        if (recoveryAck) await t.p1.simulateData(recoveryAck);
+        (t.adapter as unknown as { queueLaggingRedeliveries: () => void }).queueLaggingRedeliveries();
+        await flushPromises(20);
+        expect(((await t.p1.getSentMessages()) as P2PMessage[]).filter(
+          (frame) => frame.type === "state_update" || frame.type === "state_withheld",
+        )).toEqual([]);
+      } finally {
+        guest.dispose();
+        t.adapter.dispose();
+      }
+    },
+  );
+
+  it("does not let a prior withheld saying's revision falsely claim a back-to-back native saying on replacement StateUpdate", async () => {
+    const t = await nativeTable(true);
+    const conn = new FakeDataConnection();
+    const guest = new P2PGuestAdapter(
+      { player: { main_deck: [], sideboard: [] } },
+      createFakePeer().peer as unknown as Peer,
+      "host-peer",
+      conn as unknown as DataConnection,
+    );
+    try {
+      await guest.initialize();
+      const setup = (await t.p1.getSentMessages()).find((frame) => (frame as P2PMessage).type === "game_setup");
+      expect(setup).toBeDefined();
+      await conn.simulateData(setup);
+      await guest.initializeGame();
+      t.p1.stopAcking();
+      for (const frame of (await conn.getSentMessages()) as P2PMessage[]) {
+        if (frame.type === "state_ack") await t.p1.simulateData(frame);
+      }
+      conn.sent.length = 0;
+      t.p1.sent.length = 0;
+
+      const firstPromise = guest.submitAction(
+        { type: "SayPhrase", data: { payment: 12, seq: 1, at_ms: 100, report: "Saying" } },
+        1,
+      );
+      const secondPromise = guest.submitAction(
+        { type: "SayPhrase", data: { payment: 12, seq: 2, at_ms: 200, report: "Saying" } },
+        1,
+      );
+      const secondRejected = vi.fn();
+      const secondResolved = vi.fn();
+      void secondPromise.then(secondResolved, secondRejected);
+
+      const outbound = await vi.waitFor(async () => {
+        const frames = ((await conn.getSentMessages()) as P2PMessage[])
+          .filter((frame) => frame.type === "action" && frame.action.type === "SayPhrase");
+        expect(frames).toHaveLength(2);
+        return frames;
+      });
+      const [firstFrame, secondFrame] = outbound;
+
+      // Hold saying #2 inside the bridge's pre-submit await (`ensureAttached`,
+      // which reattaches a detached seat over the network). In that window the
+      // host has already opened saying #2's echo, but seat 1's socket has not
+      // yet been handed the command, so a seat-1 report landing there is the
+      // ambient view the settlement marker must not mistake for saying #2.
+      const bridge = (t.adapter as unknown as {
+        nativeBridge: { ensureAttached: (playerId: number) => Promise<void> };
+      }).nativeBridge;
+      const ensureAttached = bridge.ensureAttached.bind(bridge);
+      let holdNextSeat1Attach = false;
+      let secondSayingHeld = false;
+      let releaseSecondSaying!: () => void;
+      const secondSayingGate = new Promise<void>((resolve) => { releaseSecondSaying = resolve; });
+      bridge.ensureAttached = async (playerId: number) => {
+        if (holdNextSeat1Attach && playerId === 1) {
+          holdNextSeat1Attach = false;
+          secondSayingHeld = true;
+          await secondSayingGate;
+        }
+        return ensureAttached(playerId);
+      };
+
+      const sendingFirst = t.p1.simulateData(firstFrame);
+      const sendingSecond = t.p1.simulateData(secondFrame);
+
+      const submitting = AuditSocket.sockets[1];
+      const commands = () => submitting.sent.filter((frame) => frame.type === "Action");
+      await vi.waitFor(() => expect(commands()).toHaveLength(1));
+      const firstCmd = commands()[0];
+      if (typeof firstCmd.command_id !== "number") throw new Error("Missing first command id");
+      holdNextSeat1Attach = true;
+
+      // Saying #1 settles on StateWithheld(rev=2); seat 1's cachedStateRevision stays 1.
+      submitting.frame("StateWithheld", {
+        state_revision: 2,
+        withheld: { type: "StateUpdate" },
+        reason: "too large",
+        full_key: t.fullKey,
+      }, firstCmd.command_id);
+      for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
+        t.stateUpdate(socket, 2, remoteState("rev2"));
+      }
+      await sendingFirst;
+      await vi.waitFor(() => expect(secondSayingHeld).toBe(true));
+      expect(commands()).toHaveLength(1);
+
+      // Deliver a replacement StateUpdate(rev=2) on seat 1 after saying #2's
+      // echo opened and before saying #2 reaches the server. Saying #1's
+      // settlement revision is scoped to its own emit, so this ambient rev-2
+      // view must NOT claim saying #2 into sayingEchoes.
+      submitting.frame("StateUpdate", {
+        state_revision: 2,
+        state: remoteState("rev2-replacement"),
+        events: [],
+        full_key: t.fullKey,
+      });
+      await flushPromises(20);
+      releaseSecondSaying();
+
+      await vi.waitFor(() => expect(commands()).toHaveLength(2));
+      const secondCmd = commands()[1];
+      if (typeof secondCmd.command_id !== "number") throw new Error("Missing second command id");
+      await flushPromises(20);
+
+      // Saying #2 is still pending at the server. The host holds an echo only
+      // for saying #1; a falsely claimed saying #2 would wait here for the
+      // seat's next publication, where no flush-time check could see it.
+      const host = t.adapter as unknown as {
+        sayingEchoes: Map<number, Map<string, unknown>>;
+        queueLaggingRedeliveries: () => void;
+      };
+      expect([...(host.sayingEchoes.get(1)?.keys() ?? [])]).toEqual(["12:1"]);
+
+      // Drive the seat's next publication while saying #2 is pending: the
+      // redelivery sweep resends the rev-2 notice the guest has not acked. It
+      // completes saying #1 and must not claim saying #2.
+      host.queueLaggingRedeliveries();
+      const redelivered = await vi.waitFor(async () => {
+        const frames = ((await t.p1.getSentMessages()) as P2PMessage[]).filter(
+          (frame) => (frame.type === "state_update" || frame.type === "state_withheld") && frame.revision === 2,
+        );
+        expect(frames.length).toBeGreaterThanOrEqual(2);
+        return frames;
+      });
+      for (const frame of redelivered) {
+        if (frame.type !== "state_update" && frame.type !== "state_withheld") continue;
+        expect(frame.completedSayings).toEqual([{ payment: 12, seq: 1, delivery: "withheld" }]);
+      }
+      const beforeRejection = [...(await t.p1.getSentMessages())] as P2PMessage[];
+      t.p1.sent.length = 0;
+      for (const frame of beforeRejection) await conn.simulateData(frame);
+      await expect(firstPromise).resolves.toEqual({ events: [], log_entries: [], delivery: "withheld" });
+      await flushPromises(20);
+      expect(secondResolved).not.toHaveBeenCalled();
+      expect(secondRejected).not.toHaveBeenCalled();
+
+      // Server rejects saying #2.
+      submitting.frame("ActionRejected", {
+        rejection: {
+          code: "action_not_allowed",
+          disposition: "unavailable",
+          message: "Payment already expired",
+          related_object_ids: [],
+        },
+        full_key: t.fullKey,
+      }, secondCmd.command_id);
+      await sendingSecond;
+      host.queueLaggingRedeliveries();
+      await flushPromises(20);
+
+      const sentToGuest = [...(await t.p1.getSentMessages())] as P2PMessage[];
+      // Saying #2 must NOT appear in any state_update/state_withheld completedSayings.
+      for (const frame of sentToGuest) {
+        if (frame.type === "state_update" || frame.type === "state_withheld") {
+          expect(frame.completedSayings ?? []).not.toContainEqual(expect.objectContaining({ payment: 12, seq: 2 }));
+        }
+      }
+      for (const frame of sentToGuest) await conn.simulateData(frame);
+
+      await expect(firstPromise).resolves.toEqual({ events: [], log_entries: [], delivery: "withheld" });
+      await vi.waitFor(() => expect(secondRejected).toHaveBeenCalledOnce());
+      expect(secondResolved).not.toHaveBeenCalled();
+    } finally {
+      guest.dispose();
+      t.adapter.dispose();
+    }
+  });
+
+  it(
+    "classifies a stale native guest saying interaction as advanced instead of action_noop while keeping an unrelated guest command parked",
+    async () => {
+      const t = await nativeTable(true);
+      const conn1 = new FakeDataConnection();
+      const conn2 = new FakeDataConnection();
+      const guest1 = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } },
+        createFakePeer().peer as unknown as Peer,
+        "host-peer",
+        conn1 as unknown as DataConnection,
+      );
+      const guest2 = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } },
+        createFakePeer().peer as unknown as Peer,
+        "host-peer",
+        conn2 as unknown as DataConnection,
+      );
+      try {
+        await guest1.initialize();
+        await guest2.initialize();
+        const setup1 = (await t.p1.getSentMessages()).find((m) => (m as P2PMessage).type === "game_setup");
+        const setup2 = (await t.p2.getSentMessages()).find((m) => (m as P2PMessage).type === "game_setup");
+        if (!setup1 || !setup2) throw new Error("Missing game_setup frames");
+        await conn1.simulateData(setup1);
+        await conn2.simulateData(setup2);
+        await guest1.initializeGame();
+        await guest2.initializeGame();
+        t.p1.sent.length = 0;
+        t.p2.sent.length = 0;
+
+        const guest1Events: P2PAdapterEvent[] = [];
+        guest1.onEvent((event) => guest1Events.push(event));
+
+        // Guest 2 parks an ordinary preference command.
+        const guest2Resolved = vi.fn();
+        const guest2Rejected = vi.fn();
+        void guest2.submitAction({ type: "SetPhaseStops", data: { stops: [] } }, 2).then(
+          guest2Resolved,
+          guest2Rejected,
+        );
+        const guest2RequestId = await lastRequestId(conn2, "action");
+        const guest2Frame = ((await conn2.getSentMessages()) as P2PMessage[]).find(
+          (frame) => frame.type === "action" && frame.requestId === guest2RequestId,
+        );
+        if (!guest2Frame) throw new Error("Missing guest 2 action frame");
+
+        // Guest 1 submits Toy Boat's projected saying interaction.
+        const submission: InteractionSubmission = {
+          interactionId: "say-boat-stale-native" as InteractionId,
+          response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
+        };
+        const stalePromise = guest1.submitInteraction(submission, 1);
+        const guest1RequestId = await lastRequestId(conn1, "interaction");
+        const guest1Frame = ((await conn1.getSentMessages()) as P2PMessage[]).find(
+          (frame) => frame.type === "interaction" && frame.requestId === guest1RequestId,
+        );
+        if (!guest1Frame) throw new Error("Missing guest 1 interaction frame");
+
+        const sendingInteraction = t.p1.simulateData(guest1Frame);
+        const socket1 = AuditSocket.sockets[1];
+        const interactions = () => socket1.sent.filter((frame) => frame.type === "Interaction");
+        await vi.waitFor(() => expect(interactions()).toHaveLength(1));
+        const sayingCommand = interactions()[0];
+        if (typeof sayingCommand.command_id !== "number") throw new Error("Missing loopback command id");
+
+        // A newer board (rev 3) overtakes the saying across all seats before
+        // seat 1's stale correlated rev-2 reply arrives on the loopback socket.
+        for (const socket of AuditSocket.sockets) {
+          t.stateUpdate(socket, 3, remoteState("native-newer-board"));
+        }
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "state_update", revision: 3,
+        })));
+        for (const frame of await t.p1.getSentMessages()) await conn1.simulateData(frame);
+        for (const frame of await t.p2.getSentMessages()) await conn2.simulateData(frame);
+        t.p1.sent.length = 0;
+        t.p2.sent.length = 0;
+        guest1Events.length = 0;
+
+        // Forward guest 1's ACK for rev 3 so its acked revision is already caught up.
+        for (const ack of ((await conn1.getSentMessages()) as P2PMessage[]).filter((m) => m.type === "state_ack")) {
+          await t.p1.simulateData(ack);
+        }
+
+        // Now deliver seat 1's stale correlated StateUpdate (rev 2 < rev 3).
+        const saidEvent = { type: "PhraseSaid", data: { player: 1, phrase: "Toy Boat" } } as unknown as GameEvent;
+        socket1.frame("StateUpdate", {
+          state_revision: 2,
+          state: remoteState("native-stale-said"),
+          events: [saidEvent],
+          saying: true,
+          full_key: t.fullKey,
+        }, sayingCommand.command_id);
+
+        await sendingInteraction;
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "state_update",
+          revision: 3,
+          completedRequestId: guest1RequestId,
+        })));
+        const staleFrames = (await t.p1.getSentMessages()) as P2PMessage[];
+        expect(staleFrames).not.toContainEqual(expect.objectContaining({ type: "action_noop" }));
+        for (const frame of staleFrames) await conn1.simulateData(frame);
+        t.p1.sent.length = 0;
+
+        await expect(stalePromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          delivery: "advanced",
+        });
+        expect(guest1Events.filter((event) => event.type === "stateChanged")).toEqual([]);
+        expect(await guest1.getState()).toEqual(remoteState("native-newer-board"));
+
+        // Retire the host's recovery echo via guest 1's state_ack.
+        for (const ack of ((await conn1.getSentMessages()) as P2PMessage[]).filter(
+          (m) => m.type === "state_ack" && m.completedRequestId === guest1RequestId,
+        )) {
+          await t.p1.simulateData(ack);
+        }
+
+        // Guest 2's unrelated command is still parked.
+        await flushPromises(20);
+        expect(guest2Resolved).not.toHaveBeenCalled();
+        expect(guest2Rejected).not.toHaveBeenCalled();
+
+        // A genuine native ActionNoOp still resolves distinctly as `delivery: "no-op"`.
+        const noopPromise = guest1.submitInteraction(submission, 1);
+        const noopRequestId = await lastRequestId(conn1, "interaction", guest1RequestId);
+        const noopFrame = ((await conn1.getSentMessages()) as P2PMessage[]).find(
+          (frame) => frame.type === "interaction" && frame.requestId === noopRequestId,
+        );
+        if (!noopFrame) throw new Error("Missing guest 1 noop interaction frame");
+        const sendingNoop = t.p1.simulateData(noopFrame);
+        await vi.waitFor(() => expect(interactions()).toHaveLength(2));
+        const noopCommand = interactions()[1];
+        if (typeof noopCommand.command_id !== "number") throw new Error("Missing noop loopback command id");
+        socket1.frame("ActionNoOp", {}, noopCommand.command_id);
+        await sendingNoop;
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "action_noop",
+          requestId: noopRequestId,
+        })));
+        for (const frame of await t.p1.getSentMessages()) await conn1.simulateData(frame);
+        t.p1.sent.length = 0;
+        await expect(noopPromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          delivery: "no-op",
+        });
+
+        // Guest 2's unrelated command settles only on its own receipt.
+        expect(guest2Resolved).not.toHaveBeenCalled();
+        const sendingGuest2 = t.p2.simulateData(guest2Frame);
+        const socket2 = AuditSocket.sockets[2];
+        await vi.waitFor(() => expect(socket2.sent.some((frame) => frame.type === "Action")).toBe(true));
+        const guest2Command = socket2.sent.find((frame) => frame.type === "Action");
+        if (typeof guest2Command?.command_id !== "number") throw new Error("Missing guest 2 loopback command id");
+        for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[1]]) {
+          t.stateUpdate(socket, 4, remoteState("guest2-stops-saved"));
+        }
+        socket2.frame("StateUpdate", {
+          state_revision: 4,
+          state: remoteState("guest2-stops-saved"),
+          events: [],
+          full_key: t.fullKey,
+        }, guest2Command.command_id);
+        await sendingGuest2;
+        await vi.waitFor(async () => expect(await t.p2.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "state_update",
+          revision: 4,
+          requestId: guest2RequestId,
+        })));
+        for (const frame of await t.p2.getSentMessages()) await conn2.simulateData(frame);
+        await vi.waitFor(() => expect(guest2Resolved).toHaveBeenCalledOnce());
+        expect(guest2Rejected).not.toHaveBeenCalled();
+      } finally {
+        guest1.dispose();
+        guest2.dispose();
+        t.adapter.dispose();
+      }
+    },
+  );
+
+  it(
+    "delivers a late native recovery echo without deadlocking deliveryQueue when a stale completion arrives mid-publication",
+    async () => {
+      const t = await nativeTable(true);
+      const conn1 = new FakeDataConnection();
+      const guest1 = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } },
+        createFakePeer().peer as unknown as Peer,
+        "host-peer",
+        conn1 as unknown as DataConnection,
+      );
+      try {
+        await guest1.initialize();
+        const setup1 = (await t.p1.getSentMessages()).find((m) => (m as P2PMessage).type === "game_setup");
+        if (!setup1) throw new Error("Missing game_setup frame");
+        await conn1.simulateData(setup1);
+        await guest1.initializeGame();
+        for (const ack of ((await conn1.getSentMessages()) as P2PMessage[]).filter((m) => m.type === "state_ack")) {
+          await t.p1.simulateData(ack);
+        }
+        t.p1.sent.length = 0;
+
+        // Guest 1 submits a saying interaction.
+        const submission: InteractionSubmission = {
+          interactionId: "say-boat-inflight-recovery" as InteractionId,
+          response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
+        };
+        const stalePromise = guest1.submitInteraction(submission, 1);
+        const guest1RequestId = await lastRequestId(conn1, "interaction");
+        const guest1Frame = ((await conn1.getSentMessages()) as P2PMessage[]).find(
+          (frame) => frame.type === "interaction" && frame.requestId === guest1RequestId,
+        );
+        if (!guest1Frame) throw new Error("Missing guest 1 interaction frame");
+
+        const sendingInteraction = t.p1.simulateData(guest1Frame);
+        const socket1 = AuditSocket.sockets[1];
+        await vi.waitFor(() => expect(socket1.sent.some((frame) => frame.type === "Interaction")).toBe(true));
+        const sayingCommand = socket1.sent.find((frame) => frame.type === "Interaction");
+        if (typeof sayingCommand?.command_id !== "number") throw new Error("Missing loopback command id");
+
+        // Park handleNativeRevision's sendStatePublication for rev 3 so the stale
+        // rev-2 completion claims its recovery echo while handleNativeRevision is
+        // suspended inside deliveryQueue.
+        let parkNextSend = true;
+        const gate: { onParked: (() => void) | null; release: (() => void) | null } = {
+          onParked: null,
+          release: null,
+        };
+        const parked = new Promise<void>((resolve) => {
+          gate.onParked = resolve;
+        });
+        const hostSessions = (t.adapter as unknown as {
+          guestSessions: Map<number, { send: (msg: P2PMessage) => Promise<boolean> }>;
+        }).guestSessions;
+        const session1 = hostSessions.get(1)!;
+        const origSessionSend = session1.send.bind(session1);
+        session1.send = vi.fn(async (msg: P2PMessage) => {
+          if (parkNextSend && msg.type === "state_update" && msg.revision === 3) {
+            parkNextSend = false;
+            const accepted = await origSessionSend(msg);
+            await new Promise<void>((resolve) => {
+              gate.release = resolve;
+              gate.onParked?.();
+            });
+            return accepted;
+          }
+          return origSessionSend(msg);
+        });
+
+        // Trigger rev 3 across all seats; handleNativeRevision parks inside Promise.all(sends).
+        for (const socket of AuditSocket.sockets) {
+          t.stateUpdate(socket, 3, remoteState("inflight-rev-3"));
+        }
+        await parked;
+
+        // While rev 3 is mid-publication, seat 1's stale rev-2 correlated reply arrives.
+        socket1.frame("StateUpdate", {
+          state_revision: 2,
+          state: remoteState("stale-rev-2"),
+          events: [],
+          saying: true,
+          full_key: t.fullKey,
+        }, sayingCommand.command_id);
+        await sendingInteraction;
+
+        // Release rev 3's parked send: handleNativeRevision must trigger the
+        // recovery redelivery directly without deadlocking deliveryQueue.
+        gate.release?.();
+
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "state_update",
+          revision: 3,
+          completedRequestId: guest1RequestId,
+        })));
+        for (const frame of await t.p1.getSentMessages()) await conn1.simulateData(frame);
+        t.p1.sent.length = 0;
+
+        await expect(stalePromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          delivery: "advanced",
+        });
+
+        // Prove deliveryQueue and revisionQueue are not wedged: rev 4 still publishes to all seats.
+        for (const socket of AuditSocket.sockets) {
+          t.stateUpdate(socket, 4, remoteState("post-recovery-rev-4"));
+        }
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "state_update",
+          revision: 4,
+          state: remoteState("post-recovery-rev-4"),
+        })));
+      } finally {
+        guest1.dispose();
+        t.adapter.dispose();
+      }
+    },
+  );
+
+  it.each(["delivered", "withheld", "overtaken"] as const)(
+    "preserves the sidecar's delivery disposition on a native host's direct saying with events presented once (%s)",
+    async (mode) => {
+      const t = await nativeTable(true);
+      try {
+        const hostEvents: P2PAdapterEvent[] = [];
+        t.adapter.onEvent((event) => hostEvents.push(event));
+
+        const saying: GameAction = {
+          type: "SayPhrase",
+          data: { payment: 9, seq: 1, at_ms: 250, report: "Saying" },
+        };
+        const hostSocket = AuditSocket.sockets[0];
+        const submitPromise = t.adapter.submitAction(saying, 0);
+        await vi.waitFor(() => expect(hostSocket.sent.some((frame) => frame.type === "Action")).toBe(true));
+        const sayingCommand = hostSocket.sent.find((frame) => frame.type === "Action");
+        if (typeof sayingCommand?.command_id !== "number") throw new Error("Missing host loopback command id");
+
+        const saidEvent = { type: "PhraseSaid", data: { player: 0, phrase: "Toy Boat" } } as unknown as GameEvent;
+        const saidLog = debugLogEntry("host-said-toy-boat");
+
+        if (mode === "overtaken") {
+          for (const socket of AuditSocket.sockets) {
+            t.stateUpdate(socket, 3, remoteState("host-newer-board"));
+          }
+          await vi.waitFor(() => expect(hostEvents).toContainEqual(expect.objectContaining({
+            type: "stateChanged",
+          })));
+          hostEvents.length = 0;
+          hostSocket.frame("StateUpdate", {
+            state_revision: 2,
+            state: remoteState("host-stale-said"),
+            events: [saidEvent],
+            log_entries: [saidLog],
+            full_key: t.fullKey,
+          }, sayingCommand.command_id);
+        } else {
+          for (const socket of [AuditSocket.sockets[1], AuditSocket.sockets[2]]) {
+            t.stateUpdate(socket, 2, remoteState("host-said"));
+          }
+          hostSocket.frame(mode === "delivered" ? "StateUpdate" : "StateWithheld", mode === "delivered"
+            ? {
+              state_revision: 2,
+              state: remoteState("host-said"),
+              events: [saidEvent],
+              log_entries: [saidLog],
+              full_key: t.fullKey,
+            }
+            : { state_revision: 2, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey },
+          sayingCommand.command_id);
+        }
+
+        const expectedDelivery = mode === "delivered"
+          ? undefined
+          : mode === "withheld"
+            ? "withheld"
+            : "advanced";
+        await expect(submitPromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          ...(expectedDelivery !== undefined ? { delivery: expectedDelivery } : {}),
+        });
+
+        await flushPromises(20);
+        const stateChanges = hostEvents.filter((event) => event.type === "stateChanged");
+        if (mode === "delivered") {
+          expect(stateChanges).toEqual([expect.objectContaining({
+            type: "stateChanged",
+            events: [saidEvent],
+            logEntries: [saidLog],
+          })]);
+        } else if (mode === "withheld") {
+          expect(stateChanges).toEqual([]);
+          expect(hostEvents).toContainEqual(expect.objectContaining({
+            type: "stateDelivery",
+            withheld: expect.objectContaining({ revision: 2 }),
+          }));
+        } else {
+          expect(stateChanges).toEqual([]);
+          expect(await t.adapter.getState()).toEqual(remoteState("host-newer-board"));
+        }
+      } finally {
+        t.adapter.dispose();
+      }
+    },
+  );
+
+  it.each(["delivered", "withheld", "overtaken"] as const)(
+    "preserves the sidecar's delivery disposition on a native host's saying interaction with events presented once (%s)",
+    async (mode) => {
+      const t = await nativeTable(true);
+      try {
+        const hostEvents: P2PAdapterEvent[] = [];
+        t.adapter.onEvent((event) => hostEvents.push(event));
+
+        const submission: InteractionSubmission = {
+          interactionId: "say-boat-host" as InteractionId,
+          response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
+        };
+        const hostSocket = AuditSocket.sockets[0];
+        const submitPromise = t.adapter.submitInteraction(submission, 0);
+        await vi.waitFor(() => expect(hostSocket.sent.some((frame) => frame.type === "Interaction")).toBe(true));
+        const sayingCommand = hostSocket.sent.find((frame) => frame.type === "Interaction");
+        if (typeof sayingCommand?.command_id !== "number") throw new Error("Missing host loopback command id");
+
+        const saidEvent = { type: "PhraseSaid", data: { player: 0, phrase: "Toy Boat" } } as unknown as GameEvent;
+        const saidLog = debugLogEntry("host-interaction-said-toy-boat");
+
+        if (mode === "overtaken") {
+          for (const socket of AuditSocket.sockets) {
+            t.stateUpdate(socket, 3, remoteState("host-interaction-newer"));
+          }
+          await vi.waitFor(() => expect(hostEvents).toContainEqual(expect.objectContaining({
+            type: "stateChanged",
+          })));
+          hostEvents.length = 0;
+          hostSocket.frame("StateUpdate", {
+            state_revision: 2,
+            state: remoteState("host-interaction-stale-said"),
+            events: [saidEvent],
+            log_entries: [saidLog],
+            saying: true,
+            full_key: t.fullKey,
+          }, sayingCommand.command_id);
+        } else {
+          for (const socket of [AuditSocket.sockets[1], AuditSocket.sockets[2]]) {
+            t.stateUpdate(socket, 2, remoteState("host-interaction-said"));
+          }
+          hostSocket.frame(mode === "delivered" ? "StateUpdate" : "StateWithheld", mode === "delivered"
+            ? {
+              state_revision: 2,
+              state: remoteState("host-interaction-said"),
+              events: [saidEvent],
+              log_entries: [saidLog],
+              saying: true,
+              full_key: t.fullKey,
+            }
+            : {
+              state_revision: 2,
+              withheld: { type: "StateUpdate" },
+              reason: "too large",
+              saying: true,
+              full_key: t.fullKey,
+            },
+          sayingCommand.command_id);
+        }
+
+        const expectedDelivery = mode === "delivered"
+          ? undefined
+          : mode === "withheld"
+            ? "withheld"
+            : "advanced";
+        // The native revision barrier (`handleNativeRevision`) is the single presenter
+        // for host sayings, so submitInteraction returns empty events/logs and preserves delivery.
+        await expect(submitPromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          ...(expectedDelivery !== undefined ? { delivery: expectedDelivery } : {}),
+        });
+
+        await flushPromises(20);
+        const stateChanges = hostEvents.filter((event) => event.type === "stateChanged");
+        if (mode === "delivered") {
+          expect(stateChanges).toEqual([expect.objectContaining({
+            type: "stateChanged",
+            events: [saidEvent],
+            logEntries: [saidLog],
+          })]);
+        } else if (mode === "withheld") {
+          expect(stateChanges).toEqual([]);
+          expect(hostEvents).toContainEqual(expect.objectContaining({
+            type: "stateDelivery",
+            withheld: expect.objectContaining({ revision: 2 }),
+          }));
+        } else {
+          expect(stateChanges).toEqual([]);
+          expect(await t.adapter.getState()).toEqual(remoteState("host-interaction-newer"));
+        }
+      } finally {
+        t.adapter.dispose();
+      }
+    },
+  );
 
   it("N1: every takeback control reaches the seat's own loopback socket with no target", async () => {
     const t = await nativeTable();
@@ -13877,4 +15231,239 @@ it("reads but preserves projected finishes received in the guest's admitted setu
   } finally {
     guest.dispose();
   }
+});
+
+describe("P2PHostAdapter — a saying's owed AI turn across a pause (browser host)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const fourSeatFormat: FormatConfig = {
+    format: "FreeForAll",
+    starting_life: 20,
+    min_players: 2,
+    max_players: 4,
+    deck_size: { type: "Minimum", data: 60 },
+    singleton: false,
+    command_zone: false,
+    commander_damage_threshold: null,
+    range_of_influence: null,
+    team_based: false,
+    uses_commander: false,
+    allow_debug_actions: false,
+  } as unknown as FormatConfig;
+
+  /** The host, two joined guests, and an AI in seat 3. */
+  async function fourSeatTable() {
+    const { adapter, emitConnection } = makeHost(4);
+    await adapter.initialize();
+    mocks.applySeatMutation.mockResolvedValueOnce({
+      state: {
+        seats: [
+          { type: "HostHuman" },
+          { type: "WaitingHuman" },
+          { type: "WaitingHuman" },
+          { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+        ],
+        tokens: ["host", "", "", ""],
+        format: fourSeatFormat,
+        gameStarted: false,
+      },
+      delta: {
+        mutatedSeats: [3],
+        invalidatedTokens: [],
+        removedAi: [],
+        newAi: [[3, "Medium", { main_deck: [], sideboard: [], commander: [] }]],
+        renumbering: null,
+        nowStarted: false,
+      },
+    } as never);
+    await adapter.applySeatMutation({
+      type: "SetKind",
+      data: { seatIndex: 3, kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } } },
+    });
+    const payer = await joinGuest(emitConnection, { type: "guest_deck", deckData: { player: { main_deck: ["Plains"], sideboard: [] } } });
+    const other = await joinGuest(emitConnection, { type: "guest_deck", deckData: { player: { main_deck: ["Island"], sideboard: [] } } });
+    await adapter.initializeGame();
+    return { adapter, payer, other };
+  }
+
+  it("resumes the AI turn a late saying left owed with its marker, after a later preference that waited for its own reply", async () => {
+    const { adapter, payer, other } = await fourSeatTable();
+    const guestConn = new FakeDataConnection();
+    const guest = new P2PGuestAdapter(
+      { player: { main_deck: [], sideboard: [] } },
+      createFakePeer().peer as unknown as Peer,
+      "host-peer",
+      guestConn as unknown as DataConnection,
+    );
+    try {
+      // Seat 2 is a production guest fed exactly the frames the host sends it.
+      await guest.initialize();
+      const stateFrames = async (conn: FakeDataConnection) =>
+        ((await conn.getSentMessages()) as P2PMessage[]).filter((m) =>
+          m.type === "game_setup" || m.type === "state_update" || m.type === "state_withheld");
+      let fed = 0;
+      const feedGuest = async () => {
+        const frames = await stateFrames(other);
+        for (const frame of frames.slice(fed)) await guestConn.simulateData(frame);
+        fed = frames.length;
+      };
+      await feedGuest();
+      await guest.initializeGame();
+
+      // The engine: once the late saying lapses, Toy Boat is sacrificed and
+      // the AI's Blood Artist trigger needs a target; the AI's choice ends it.
+      let aiTargetOwed = false;
+      mocks.getState.mockImplementation(async () => (aiTargetOwed
+        ? {
+          ...remoteState("blood artist trigger"),
+          waiting_for: { type: "TargetSelection", data: { player: 3 } },
+          priority_player: 3,
+        }
+        : remoteState("priority")) as never);
+      mockGetAiActionProposal.mockResolvedValue({
+        token: "blood-artist-target",
+        semanticOwner: 3,
+        actor: 3,
+        action: { type: "SelectTargets", data: { targets: [{ Player: 1 }] } },
+      });
+      mocks.submitAiActionProposal.mockImplementation(async () => {
+        aiTargetOwed = false;
+        return { status: "applied", result: { events: [], log_entries: [] } };
+      });
+      const sayingApplied = deferred<{ events: [] }>();
+      const preferenceApplied = deferred<{ events: [] }>();
+      mockSubmitAction
+        .mockImplementationOnce(async () => {
+          const result = await sayingApplied.promise;
+          aiTargetOwed = true;
+          return result;
+        })
+        .mockImplementationOnce(async () => preferenceApplied.promise);
+
+      // Both commands are admitted while the table runs: the payer's last
+      // saying (late), and the other guest's priority-passing preference.
+      const sendingSaying = payer.simulateData({
+        type: "action",
+        senderPlayerId: 1,
+        action: { type: "SayPhrase", data: { payment: 7, seq: 2, at_ms: 1, report: "Saying" } },
+      });
+      await vi.waitFor(() => expect(mockSubmitAction).toHaveBeenCalledTimes(1));
+      const preference = guest.submitAction({ type: "SetPhaseStops", data: { stops: [] } }, 2);
+      let preferenceSettled = false;
+      void preference.then(() => { preferenceSettled = true; }, () => { preferenceSettled = true; });
+      const requestId = await lastRequestId(guestConn, "action");
+      const preferenceFrame = ((await guestConn.getSentMessages()) as P2PMessage[])
+        .find((frame) => frame.type === "action" && frame.requestId === requestId);
+      const sendingPreference = other.simulateData(preferenceFrame);
+      await vi.waitFor(() => expect(mockSubmitAction).toHaveBeenCalledTimes(2));
+
+      // The host pauses while both are in flight.
+      adapter.requestPause();
+
+      // The saying commits first and is published as a spoken transaction.
+      sayingApplied.resolve({ events: [] });
+      await sendingSaying;
+      await vi.waitFor(async () => expect((await stateFrames(other)).slice(-1)[0])
+        .toMatchObject({ type: "state_update", saying: true }));
+      await feedGuest();
+      await flushPromises(20);
+      expect(preferenceSettled).toBe(false);
+
+      // The preference is published last, on its own reply.
+      preferenceApplied.resolve({ events: [] });
+      await sendingPreference;
+      await vi.waitFor(async () => expect((await stateFrames(other)).slice(-1)[0])
+        .toMatchObject({ type: "state_update", requestId }));
+      expect((await stateFrames(other)).slice(-1)[0]).not.toHaveProperty("saying");
+      await feedGuest();
+      await vi.waitFor(() => expect(preferenceSettled).toBe(true));
+      // Nothing drove the engine while paused.
+      expect(mocks.submitAiActionProposal).not.toHaveBeenCalled();
+
+      // Resume: the AI's owed choice goes out still marked as following the
+      // saying, even though the preference was the last command published.
+      const before = (await stateFrames(payer)).length;
+      adapter.requestResume();
+      await vi.waitFor(() => expect(mocks.submitAiActionProposal).toHaveBeenCalledTimes(1));
+      await vi.waitFor(async () => expect((await stateFrames(payer)).length).toBe(before + 1));
+      expect((await stateFrames(payer)).slice(-1)[0]).toMatchObject({ type: "state_update", saying: true });
+      await vi.waitFor(async () => expect((await stateFrames(other)).slice(-1)[0])
+        .toMatchObject({ type: "state_update", saying: true }));
+      expect((await stateFrames(other)).slice(-1)[0]).not.toHaveProperty("requestId");
+      await feedGuest();
+      // The AI's marked update settled nothing new: the preference kept the
+      // answer of its own reply.
+      await expect(preference).resolves.toMatchObject({ events: [] });
+    } finally {
+      guest.dispose();
+      adapter.dispose();
+    }
+  });
+});
+
+describe("browser-hosted 2HG AI teammate attack scheduling (CR 805.10b)", () => {
+  async function started2HGHostWithAiTeammate() {
+    const { adapter } = makeHost(4, 5_000, twoHeadedGiantConfig());
+    await adapter.initialize();
+    await adapter.applySeatMutation({
+      type: "SetKind",
+      data: {
+        seatIndex: 1,
+        kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+      },
+    } as never);
+    await adapter.initializeGame();
+    (mocks.getAiActionProposal as ReturnType<typeof vi.fn>).mockReset();
+    mocks.submitAiActionProposal.mockClear();
+    (mocks.getState as ReturnType<typeof vi.fn>).mockReset();
+    return adapter;
+  }
+
+  it("requests and applies the AI teammate's attack proposal on a prompt parked on human P0", async () => {
+    const adapter = await started2HGHostWithAiTeammate();
+    const attackParked = {
+      waiting_for: {
+        type: "DeclareAttackers",
+        data: { player: 0, valid_attacker_ids: [11] },
+      },
+      priority_player: 0,
+      derived: {
+        declare_attackers_decision_bindings: [
+          { semantic_owner: 0, authorized_actor: 0 },
+          { semantic_owner: 1, authorized_actor: 1 },
+        ],
+      },
+    };
+    let aiActed = false;
+    (mocks.getState as ReturnType<typeof vi.fn>).mockImplementation(async () =>
+      aiActed
+        ? { waiting_for: { type: "Priority", data: { player: 0 } }, priority_player: 0 }
+        : attackParked,
+    );
+    mockGetAiActionProposal.mockResolvedValueOnce({
+      token: "proposal-attack",
+      semanticOwner: 1,
+      actor: 1,
+      action: { type: "DeclareAttackers", data: { attacks: [[11, 2]], bands: [] } },
+    });
+    (mocks.submitAiActionProposal as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      aiActed = true;
+      return { status: "applied", result: { events: [], log_entries: [] } };
+    });
+
+    await adapter.submitAction({ type: "PassPriority" } as never, 0);
+
+    // Revert-probe target: without the attack-bindings branch the parked
+    // human idles the loop (actor resolves to seat 0, a human) and no
+    // proposal is requested → both assertions fail.
+    expect(mockGetAiActionProposal).toHaveBeenCalledWith("Medium", 1);
+    expect(mocks.submitAiActionProposal).toHaveBeenCalledWith(
+      expect.objectContaining({ token: "proposal-attack" }),
+    );
+  });
 });

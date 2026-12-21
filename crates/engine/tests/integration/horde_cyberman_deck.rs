@@ -72,10 +72,10 @@ fn add_library_token(
     obj.is_horde_deck_token = true;
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(p);
-    obj.toughness = Some(t);
-    obj.base_power = Some(p);
-    obj.base_toughness = Some(t);
+    obj.set_power(Some(p));
+    obj.set_toughness(Some(t));
+    obj.set_copiable_base_power(Some(p));
+    obj.set_copiable_base_toughness(Some(t));
     id
 }
 
@@ -90,10 +90,10 @@ fn add_library_creature(state: &mut GameState, owner: PlayerId, name: &str, mv: 
         shards: vec![],
         generic: mv,
     };
-    obj.power = Some(mv as i32);
-    obj.toughness = Some(mv as i32);
-    obj.base_power = Some(mv as i32);
-    obj.base_toughness = Some(mv as i32);
+    obj.set_power(Some(mv as i32));
+    obj.set_toughness(Some(mv as i32));
+    obj.set_copiable_base_power(Some(mv as i32));
+    obj.set_copiable_base_toughness(Some(mv as i32));
     id
 }
 

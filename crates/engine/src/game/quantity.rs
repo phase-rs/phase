@@ -4,15 +4,18 @@
 //! against the current game state at resolution time. Used by effect resolvers
 //! to support "for each [X]" patterns on Draw, DealDamage, GainLife, LoseLife, Mill.
 
+use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use crate::game::arithmetic::{
-    i64_to_i32_saturating, sum_saturating_i32, u32_to_i32_saturating, usize_to_i32_saturating,
+    i64_to_i32_saturating, i64_to_u32_saturating, sum_exact_i64, sum_saturating_i32,
+    u32_to_i32_saturating, usize_to_i32_saturating,
 };
+use crate::game::extremum::{greatest, least};
 use crate::game::filter::{
     matches_target_filter, matches_target_filter_on_attack_declaration_record,
     matches_target_filter_on_counter_added_record, matches_target_filter_on_damage_record_source,
-    matches_target_filter_on_zone_change_record, player_matches_target_filter_in_state,
+    matches_target_filter_on_zone_change_record, player_matches_target_filter_in_context,
     shared_quality_characteristic_reads, spell_record_matches_filter,
     target_filter_characteristic_reads_at, type_filter_matches, CharacteristicKinds, FilterContext,
     ParkedTargets,
@@ -22,6 +25,7 @@ use crate::game::speed::effective_speed;
 use crate::game::targeting::StackTriggerContext;
 use crate::game::targeting::TriggeringSpell;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     filter_recipient_read, quantity_ref_object_scope_read, AbilityCondition, AbilityCost,
     AbilityDefinition, AggregateFunction, BasicLandType, CardTypeSetSource, CastManaObjectScope,
@@ -33,13 +37,13 @@ use crate::types::ability::{
     SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
     TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause, TrackedAnaphorSource,
     TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
-    ZoneRef,
+    ZoneChangeOccurrence, ZoneRef,
 };
 use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::{positive_counter_types, CounterType};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BattlefieldDepartureSourceContext, CastOccurrence, DamageRecord, GameState,
+    BattlefieldDepartureSourceContext, CastOccurrence, DamageKind, DamageRecord, GameState,
     LinkedExileSnapshot, TargetSelectionConstraint, TriggerSourceContext,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -107,6 +111,10 @@ pub struct QuantityContext<'a> {
     /// CR 201.5a: the granter stamped on the definition this quantity is read for,
     /// when no resolving ability is in scope to carry it.
     pub granting_object: Option<ObjectIncarnationRef>,
+    /// CR 400.7: the incarnation of `source` a turn-window play grant latched
+    /// when it was made. A top-level `SelfRef` attack-history read names only
+    /// that incarnation's declarations. `None` everywhere else.
+    pub source_incarnation: Option<u64>,
 }
 
 impl<'a> QuantityContext<'a> {
@@ -125,6 +133,7 @@ impl<'a> QuantityContext<'a> {
             spell: None,
             event_amount: None,
             granting_object: None,
+            source_incarnation: None,
         }
     }
 
@@ -185,12 +194,16 @@ fn source_counters_lki_for_context(
     ctx: &QuantityContext,
 ) -> Option<HashMap<CounterType, u32>> {
     let Some(source) = ctx.trigger_source.as_ref() else {
-        return source_lki_for_context(state, ctx).map(|lki| lki.counters);
+        return source_lki_for_context(state, ctx)
+            .map(|mut lki| std::mem::take(lki.counters.read_mut(Reader::Ability)));
     };
     Some(match source.source_read(state) {
-        crate::types::game_state::TriggerSourceRead::ExactLive(object) => {
-            object.snapshot_public_characteristics().counters
-        }
+        crate::types::game_state::TriggerSourceRead::ExactLive(object) => std::mem::take(
+            object
+                .snapshot_public_characteristics()
+                .counters
+                .read_mut(Reader::Ability),
+        ),
         crate::types::game_state::TriggerSourceRead::Latched(context) => {
             latched_source_counters(state, context).clone()
         }
@@ -205,13 +218,20 @@ pub(crate) fn latched_source_counters<'a>(
     state: &'a GameState,
     context: &'a crate::types::game_state::TriggerSourceContext,
 ) -> &'a HashMap<CounterType, u32> {
-    &crate::game::filter::exit_lki_for_incarnation(
-        state,
-        context.identity.reference.object_id,
-        context.identity.reference.incarnation,
-    )
-    .unwrap_or(&context.lki)
-    .counters
+    latched_source_lki(state, context)
+        .counters
+        .read(Reader::Ability)
+}
+
+/// CR 608.2h + CR 400.7: prefer the triggered source's exact exit snapshot
+/// over its trigger-time snapshot when reading a characteristic at resolution.
+fn latched_source_lki<'a>(
+    state: &'a GameState,
+    context: &'a crate::types::game_state::TriggerSourceContext,
+) -> &'a crate::types::game_state::LKISnapshot {
+    let reference = context.identity.reference;
+    crate::game::filter::exit_lki_for_incarnation(state, reference.object_id, reference.incarnation)
+        .unwrap_or(&context.lki)
 }
 
 /// Digital-only Alchemy: the intensity of the resolving ability's source, read
@@ -239,11 +259,9 @@ fn source_intensity(
     if let Some(source) = ctx.trigger_source.as_ref() {
         return match source.source_read(state) {
             crate::types::game_state::TriggerSourceRead::ExactLive(object) => object.intensity,
-            crate::types::game_state::TriggerSourceRead::Latched(context) => exit_intensity(
-                context.identity.reference.object_id,
-                context.identity.reference.incarnation,
-            )
-            .unwrap_or(context.lki.intensity),
+            crate::types::game_state::TriggerSourceRead::Latched(context) => {
+                latched_source_lki(state, context).intensity
+            }
         };
     }
     let live = state.objects.get(&ctx.source);
@@ -294,7 +312,7 @@ fn ability_source_incarnation_counters<'s>(
     })?;
     let live = state.objects.get(&ctx.source);
     if let Some(object) = live.filter(|object| object.incarnation == incarnation) {
-        return Some(&object.counters);
+        return Some(object.counters(Reader::Ability));
     }
     // CR 400.7j: the ability's own resolution moved its source; the effect can
     // still find the moved object for the rest of that resolution.
@@ -304,10 +322,10 @@ fn ability_source_incarnation_counters<'s>(
             && live.is_some_and(|object| relatch.current_incarnation == object.incarnation)
     });
     if is_relatched {
-        return live.map(|object| &object.counters);
+        return live.map(|object| object.counters(Reader::Ability));
     }
     crate::game::filter::exit_lki_for_incarnation(state, ctx.source, incarnation)
-        .map(|lki| &lki.counters)
+        .map(|lki| lki.counters.read(Reader::Ability))
 }
 
 /// Returns a live source only when it is the exact observed trigger source.
@@ -379,7 +397,7 @@ fn cards_exiled_this_turn_for_context(state: &GameState, ctx: &QuantityContext) 
 /// non-object population feed characteristic extraction without smuggling
 /// history into `TargetFilter` (which is object/zone-oriented and is consumed by
 /// targeting legality, the layer system, and combat).
-enum CharacteristicView<'a> {
+pub(super) enum CharacteristicView<'a> {
     Object(&'a crate::game::game_object::GameObject),
     Lki(&'a crate::types::game_state::LKISnapshot),
     AttackDeclaration(Box<crate::types::game_state::AttackDeclarationRecord>),
@@ -430,10 +448,12 @@ impl<'a> CharacteristicView<'a> {
     /// Reads the characteristic supplied by this population member. In
     /// particular, an attack declaration record must not be re-resolved through
     /// the live object: Pack Tactics is defined by the declaration event.
-    fn property_value(&self, property: ObjectProperty) -> Option<i32> {
+    pub(super) fn property_value(&self, property: ObjectProperty) -> Option<i32> {
         match (self, property) {
-            (CharacteristicView::Object(obj), ObjectProperty::Power) => obj.power,
-            (CharacteristicView::Object(obj), ObjectProperty::Toughness) => obj.toughness,
+            (CharacteristicView::Object(obj), ObjectProperty::Power) => obj.power(Reader::Ability),
+            (CharacteristicView::Object(obj), ObjectProperty::Toughness) => {
+                obj.toughness(Reader::Ability)
+            }
             (CharacteristicView::Object(obj), ObjectProperty::ManaValue) => {
                 Some(u32_to_i32_saturating(obj.effective_mana_value()))
             }
@@ -442,17 +462,21 @@ impl<'a> CharacteristicView<'a> {
                     crate::game::devotion::count_cost_color_symbols(&obj.mana_cost, color),
                 ))
             }
-            (CharacteristicView::Lki(lki), ObjectProperty::Power) => lki.power,
-            (CharacteristicView::Lki(lki), ObjectProperty::Toughness) => lki.toughness,
+            (CharacteristicView::Lki(lki), ObjectProperty::Power) => {
+                lki.power.read(Reader::Ability)
+            }
+            (CharacteristicView::Lki(lki), ObjectProperty::Toughness) => {
+                lki.toughness.read(Reader::Ability)
+            }
             (CharacteristicView::Lki(lki), ObjectProperty::ManaValue) => {
                 Some(u32_to_i32_saturating(lki.mana_value))
             }
             (CharacteristicView::Lki(_), ObjectProperty::ManaSymbolCount(_)) => None,
             (CharacteristicView::AttackDeclaration(record), ObjectProperty::Power) => {
-                record.lki.power
+                record.lki.power.read(Reader::Ability)
             }
             (CharacteristicView::AttackDeclaration(record), ObjectProperty::Toughness) => {
-                record.lki.toughness
+                record.lki.toughness.read(Reader::Ability)
             }
             (CharacteristicView::AttackDeclaration(record), ObjectProperty::ManaValue) => {
                 Some(u32_to_i32_saturating(record.lki.mana_value))
@@ -475,11 +499,16 @@ fn characteristic_view_for_object(
     object_id: ObjectId,
 ) -> Option<CharacteristicView<'_>> {
     match state.objects.get(&object_id) {
-        Some(object) if object.power.is_none() && object.toughness.is_none() => state
-            .lki_cache
-            .get(&object_id)
-            .map(CharacteristicView::Lki)
-            .or(Some(CharacteristicView::Object(object))),
+        Some(object)
+            if object.power(Reader::Ability).is_none()
+                && object.toughness(Reader::Ability).is_none() =>
+        {
+            state
+                .lki_cache
+                .get(&object_id)
+                .map(CharacteristicView::Lki)
+                .or(Some(CharacteristicView::Object(object)))
+        }
         Some(object) => Some(CharacteristicView::Object(object)),
         None => state.lki_cache.get(&object_id).map(CharacteristicView::Lki),
     }
@@ -491,7 +520,7 @@ fn characteristic_view_for_object(
 /// latest older departure by storage id.
 enum TrackedMemberRead<'s> {
     /// Stamped producing transition with a recorded departure snapshot.
-    Snapshot(&'s crate::types::game_state::LKISnapshot),
+    Snapshot(&'s crate::types::game_state::LKISnapshot, u64),
     /// Stamped producing transition from a zone that records no LKI
     /// (hand/library/graveyard): the live object is authoritative — the
     /// legacy cache slot necessarily describes an EARLIER, unrelated
@@ -527,7 +556,7 @@ fn tracked_member_read_authority(
             .get(&object_id)
             .and_then(|history| history.get(&origin.departure_incarnation))
         {
-            Some(lki) => TrackedMemberRead::Snapshot(lki),
+            Some(lki) => TrackedMemberRead::Snapshot(lki, origin.departure_incarnation),
             // A recording origin with no record is a data gap (legacy save,
             // pruned history): best-effort legacy behavior. A non-recording
             // origin has no snapshot BY CONSTRUCTION, so live is
@@ -553,7 +582,7 @@ fn tracked_member_characteristic_view<'s>(
     object_id: ObjectId,
 ) -> Option<CharacteristicView<'s>> {
     match tracked_member_read_authority(state, set_id, object_id) {
-        TrackedMemberRead::Snapshot(lki) => Some(CharacteristicView::Lki(lki)),
+        TrackedMemberRead::Snapshot(lki, _) => Some(CharacteristicView::Lki(lki)),
         TrackedMemberRead::Live => state
             .objects
             .get(&object_id)
@@ -779,18 +808,21 @@ fn visit_characteristic_leaf<'s>(
             {
                 return;
             }
-            let tracked: Vec<(Option<crate::types::identifiers::TrackedSetId>, ObjectId)> =
-                match set {
-                    TrackedAnaphorSource::ChainSet => state
-                        .tracked_object_sets
-                        .iter()
-                        .max_by_key(|(id, _)| id.0)
-                        .map(|(set_id, ids)| ids.iter().map(|&id| (Some(*set_id), id)).collect())
-                        .unwrap_or_default(),
-                    TrackedAnaphorSource::TriggeringBatch => unreachable!(
-                        "TriggeringBatch is handled above so declaration LKI is preserved"
-                    ),
-                };
+            #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
+            let tracked: Vec<(
+                Option<crate::types::identifiers::TrackedSetId>,
+                ObjectId,
+            )> = match set {
+                TrackedAnaphorSource::ChainSet => state
+                    .tracked_object_sets
+                    .iter()
+                    .max_by_key(|(id, _)| id.0)
+                    .map(|(set_id, ids)| ids.iter().map(|&id| (Some(*set_id), id)).collect())
+                    .unwrap_or_default(),
+                TrackedAnaphorSource::TriggeringBatch => {
+                    unreachable!("TriggeringBatch is handled above so declaration LKI is preserved")
+                }
+            };
             for (set_id, oid) in tracked {
                 let cause_ok = match caused_by {
                     None => true,
@@ -809,9 +841,9 @@ fn visit_characteristic_leaf<'s>(
                 let filter_ok = match filter {
                     None => true,
                     Some(filter) => match tracked_member_read_authority(state, set_id, oid) {
-                        TrackedMemberRead::Snapshot(lki) => {
-                            crate::game::filter::matches_target_filter_on_lki_snapshot(
-                                state, oid, lki, filter, filter_ctx,
+                        TrackedMemberRead::Snapshot(lki, incarnation) => {
+                            crate::game::filter::matches_target_filter_on_lki_snapshot_for_incarnation(
+                                state, oid, lki, filter, filter_ctx, incarnation,
                             )
                         }
                         TrackedMemberRead::Live => crate::game::filter::matches_target_filter(
@@ -1218,6 +1250,8 @@ pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefini
         target_prompt: _,
         activation_restrictions,
         activation_mana_payment_restriction,
+        activation_mana_spend_concession: _,
+        activated_ability_grant: _,
         activator_filter,
         activation_zone,
         ability_tag: _,
@@ -1265,6 +1299,7 @@ pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefini
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // quantity — cannot make a definition cast-unstable.
+        printed_clause: _,
         grant_chain: _,
     } = definition;
 
@@ -1365,6 +1400,8 @@ pub fn ability_definition_has_only_unbound_variable_quantities_for_pre_cast(
         target_prompt: _,
         activation_restrictions,
         activation_mana_payment_restriction: None,
+        activation_mana_spend_concession: _,
+        activated_ability_grant: _,
         activator_filter: None,
         activation_zone: None,
         ability_tag: _,
@@ -1411,6 +1448,7 @@ pub fn ability_definition_has_only_unbound_variable_quantities_for_pre_cast(
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // quantity payload.
+        printed_clause: _,
         grant_chain: _,
     } = definition
     else {
@@ -1589,7 +1627,7 @@ fn duration_is_cast_stable_for_pre_cast(duration: &Duration) -> bool {
 
 fn target_constraint_is_cast_stable_for_pre_cast(constraint: &TargetSelectionConstraint) -> bool {
     match constraint {
-        TargetSelectionConstraint::TotalManaValue { value, .. } => {
+        TargetSelectionConstraint::Total { value, .. } => {
             quantity_is_cast_stable_for_pre_cast(value)
         }
         TargetSelectionConstraint::DifferentTargetPlayers
@@ -1712,6 +1750,7 @@ pub fn casting_permission_is_cast_stable_for_pre_cast(permission: &CastingPermis
         CastingPermission::PlayFromExile {
             card_filter,
             alt_ability_cost,
+            play_window,
             ..
         } => {
             card_filter
@@ -1720,6 +1759,11 @@ pub fn casting_permission_is_cast_stable_for_pre_cast(permission: &CastingPermis
                 && alt_ability_cost
                     .as_ref()
                     .is_none_or(ability_cost_is_cast_stable_for_pre_cast)
+                // CR 601.3: the play window's condition gates the cast; delegate
+                // to the condition stability authority.
+                && play_window
+                    .as_ref()
+                    .is_none_or(|window| static_condition_is_cast_stable_for_pre_cast(&window.condition))
         }
         CastingPermission::ExileWithAltAbilityCost {
             cost, constraint, ..
@@ -1837,6 +1881,7 @@ pub fn trigger_definition_is_cast_stable_for_pre_cast(definition: &TriggerDefini
         expend_threshold: _,
         attack_target_filter: _,
         attack_declaration_ordinal: _,
+        zone_change_occurrence: None | Some(ZoneChangeOccurrence::Any),
         // CR 509.3e: a blocker filter, checked like the other matcher filters.
         blocker_count,
         player_actions: _,
@@ -2626,12 +2671,14 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
         | QuantityRef::PartySize { .. }
         | QuantityRef::Speed { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
@@ -2642,7 +2689,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -2673,6 +2720,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
@@ -2752,7 +2800,7 @@ pub(crate) fn continuous_modification_dynamic_quantity(
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -2853,6 +2901,7 @@ pub(crate) fn static_condition_uses_unspent_mana(condition: &StaticCondition) ->
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::CastingAsVariant { .. }
         | StaticCondition::PlayerAttackedPlayer { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -2981,11 +3030,13 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
         | QuantityRef::Speed { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
@@ -2996,7 +3047,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -3026,6 +3077,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -3311,12 +3363,14 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         // text-changing effects (CR 613.1c), so no layer-writable
         // characteristic is read.
         | QuantityRef::NameStickerLetterCount { .. }
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
         | QuantityRef::UnspentMana { .. }
         | QuantityRef::Speed { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         // CR 117.1: spell-cast journals store each spell's cast-time
@@ -3331,7 +3385,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -3366,6 +3420,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         // CR 903.4: color identity is fixed by the printed card.
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => CharacteristicKinds::EMPTY,
     }
 }
@@ -3620,11 +3675,13 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
         | QuantityRef::Speed { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
@@ -3635,7 +3692,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -3665,6 +3722,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -3735,7 +3793,9 @@ fn fold_compose(expr: &QuantityExpr, recurse: impl Fn(&QuantityExpr) -> i32) -> 
         // current Oracle users are the zero-floor "beyond the first" class.
         QuantityExpr::ClampMin { inner, minimum } => recurse(inner).max(*minimum),
         QuantityExpr::Multiply { factor, inner } => factor.saturating_mul(recurse(inner)),
-        QuantityExpr::Sum { exprs } => exprs.iter().map(&recurse).sum(),
+        // CR 107.1: individually representable terms can overflow when summed
+        // ("its power plus its toughness").
+        QuantityExpr::Sum { exprs } => sum_saturating_i32(exprs.iter().map(&recurse)),
         // CR 107.3: `base ^ exponent` with the exponent resolved from a
         // QuantityExpr (typically the X variable on a cost). The exponent is
         // clamped to a non-negative u32 because `i32::saturating_pow` requires
@@ -3779,10 +3839,34 @@ fn fold_compose(expr: &QuantityExpr, recurse: impl Fn(&QuantityExpr) -> i32) -> 
         // amounts" precedent for taking a maximum over multiple computed
         // values; "whichever is greater" itself has no dedicated CR number.
         // CR 107.2: an empty operand list (undeterminable) resolves to 0.
-        QuantityExpr::Max { exprs } => exprs.iter().map(&recurse).max().unwrap_or(0),
+        QuantityExpr::Max { exprs } => greatest(exprs.iter().map(&recurse)).unwrap_or(0),
         QuantityExpr::Fixed { .. } | QuantityExpr::Ref { .. } => {
             unreachable!("fold_compose called on leaf variant — caller must dispatch leaves first")
         }
+    }
+}
+
+/// CR 107.1: an expression's exact value. Sums and exact leaves add in
+/// i64; every other operator is its i32 reading (`fallback`).
+fn exact_quantity(
+    expr: &QuantityExpr,
+    leaf: &impl Fn(&QuantityRef) -> i64,
+    fallback: &impl Fn(&QuantityExpr) -> i32,
+) -> i64 {
+    match expr {
+        QuantityExpr::Ref { qty } => leaf(qty),
+        QuantityExpr::Sum { exprs } => exprs.iter().fold(0i64, |total, term| {
+            total.saturating_add(exact_quantity(term, leaf, fallback))
+        }),
+        QuantityExpr::Fixed { .. }
+        | QuantityExpr::DivideRounded { .. }
+        | QuantityExpr::Offset { .. }
+        | QuantityExpr::ClampMin { .. }
+        | QuantityExpr::Multiply { .. }
+        | QuantityExpr::Power { .. }
+        | QuantityExpr::UpTo { .. }
+        | QuantityExpr::Difference { .. }
+        | QuantityExpr::Max { .. } => i64::from(fallback(expr)),
     }
 }
 
@@ -3976,8 +4060,9 @@ pub fn detection_trigger_event() -> Option<crate::types::events::GameEvent> {
 // construction (`build_target_slots`) and subject-count freezing
 // (`freeze_reflexive_event_count`) in one shot, regardless of which of the
 // ~7 `resolve_quantity*` entry points either path happens to use, because the
-// gate lives in the `EventContextAmount` cascade (`event_context_amount`) — the
-// single shared consumption point all of them funnel into.
+// gate lives in the `EventContextAmount` cascade (`event_context_amount_exact`) — the
+// single shared consumption point all of them funnel into. A zone-change
+// reflexive also owns its trigger event's count, which its "that many" names.
 //
 // CR 614.6 + CR 615.5: a replacement's own action is the other nested scope. It
 // suppresses the same enclosing-trigger tiers and also owns the amount its
@@ -3992,11 +4077,13 @@ std::thread_local! {
 enum NestedAmountScope {
     /// Outside any nested scope: every tier of the cascade is live.
     Enclosing,
-    /// CR 603.12: a reflexive triggered ability's own target slots and frozen count.
-    Reflexive,
+    /// CR 603.12: a reflexive triggered ability's own target slots and frozen count,
+    /// with the count of the trigger event it was created from (`None` when its
+    /// creation gate names no counted event).
+    Reflexive { amount: Option<i32> },
     /// CR 614.6 + CR 615.5: a replacement's own action, with the amount of the event it
     /// replaced or prevented (`None` when that event had no amount).
-    ReplacementAction { amount: Option<i32> },
+    ReplacementAction(crate::types::game_state::ReplacementActionScope),
 }
 
 /// Run `f` in `scope`, restoring the previous scope afterwards. Mirrors
@@ -4013,9 +4100,11 @@ fn with_nested_amount_scope<R>(scope: NestedAmountScope, f: impl FnOnce() -> R) 
 }
 
 /// CR 603.12: Run `f` with the enclosing trigger's own event context
-/// suppressed from the `EventContextAmount` cascade.
-pub(crate) fn with_reflexive_resolution_scope<R>(f: impl FnOnce() -> R) -> R {
-    with_nested_amount_scope(NestedAmountScope::Reflexive, f)
+/// suppressed from the `EventContextAmount` cascade. `amount` is the
+/// reflexive's own "that many": the count of the trigger event it was created
+/// from (CR 603.12 + CR 608.2c), `None` when its creation gate names none.
+pub(crate) fn with_reflexive_resolution_scope<R>(amount: Option<i32>, f: impl FnOnce() -> R) -> R {
+    with_nested_amount_scope(NestedAmountScope::Reflexive { amount }, f)
 }
 
 /// CR 614.6 + CR 615.5: Run a replacement's own action (a post-replacement continuation,
@@ -4025,18 +4114,37 @@ pub(crate) fn with_reflexive_resolution_scope<R>(f: impl FnOnce() -> R) -> R {
 /// modified event that occurs instead (CR 614.1a), not one of the instructions of the spell
 /// or ability resolving around it (CR 608.2c). The enclosing-trigger tiers stay suppressed
 /// when `amount` is `None`, as in the reflexive scope.
+#[cfg(test)]
 pub(crate) fn with_replacement_action_scope<R>(amount: Option<i32>, f: impl FnOnce() -> R) -> R {
-    with_nested_amount_scope(NestedAmountScope::ReplacementAction { amount }, f)
+    with_captured_replacement_action(
+        crate::types::game_state::ReplacementActionScope {
+            amount,
+            damage_offered: None,
+        },
+        f,
+    )
+}
+
+pub(crate) fn with_captured_replacement_action<R>(
+    scope: crate::types::game_state::ReplacementActionScope,
+    f: impl FnOnce() -> R,
+) -> R {
+    with_nested_amount_scope(NestedAmountScope::ReplacementAction(scope), f)
 }
 
 fn enclosing_trigger_event_amount_suppressed() -> bool {
     NESTED_AMOUNT_SCOPE.with(|c| !matches!(c.get(), NestedAmountScope::Enclosing))
 }
 
-/// CR 614.6 + CR 615.5: the amount the replacement action now running owns, if any.
-/// `None` outside a replacement's action, and inside a reflexive ability created within one.
-fn replacement_action_amount() -> Option<i32> {
-    current_replacement_action().and_then(|action| action.amount)
+/// The amount the nested scope now running owns, if any: a replacement action's
+/// (CR 614.6 + CR 615.5) or a reflexive ability's trigger-event count (CR 603.12).
+/// `None` outside a nested scope.
+fn nested_scope_owned_amount() -> Option<i32> {
+    NESTED_AMOUNT_SCOPE.with(|c| match c.get() {
+        NestedAmountScope::Reflexive { amount } => amount,
+        NestedAmountScope::ReplacementAction(scope) => scope.amount,
+        NestedAmountScope::Enclosing => None,
+    })
 }
 
 /// CR 614.6 + CR 615.5: Work left for a later `apply()` retains the replacement
@@ -4044,10 +4152,8 @@ fn replacement_action_amount() -> Option<i32> {
 pub(crate) fn current_replacement_action(
 ) -> Option<crate::types::game_state::ReplacementActionScope> {
     NESTED_AMOUNT_SCOPE.with(|c| match c.get() {
-        NestedAmountScope::ReplacementAction { amount } => {
-            Some(crate::types::game_state::ReplacementActionScope { amount })
-        }
-        NestedAmountScope::Enclosing | NestedAmountScope::Reflexive => None,
+        NestedAmountScope::ReplacementAction(scope) => Some(scope),
+        NestedAmountScope::Enclosing | NestedAmountScope::Reflexive { .. } => None,
     })
 }
 
@@ -4074,11 +4180,7 @@ pub(crate) fn resume_replacement_action(
 ) -> ResumedReplacementAction {
     ResumedReplacementAction {
         previous: action.map(|action| {
-            NESTED_AMOUNT_SCOPE.with(|c| {
-                c.replace(NestedAmountScope::ReplacementAction {
-                    amount: action.amount,
-                })
-            })
+            NESTED_AMOUNT_SCOPE.with(|c| c.replace(NestedAmountScope::ReplacementAction(action)))
         }),
     }
 }
@@ -4087,34 +4189,36 @@ pub(crate) fn resume_replacement_action(
 /// Suppressed inside `with_reflexive_resolution_scope` and
 /// `with_replacement_action_scope` so a reflexive trigger or a replacement's
 /// action cannot inherit its enclosing trigger's batched-event count.
-fn enclosing_trigger_match_count(state: &GameState) -> Option<i32> {
+/// A batched damage or counter count is a magnitude
+/// (`trigger_matchers.rs::count_trigger_subjects_in_batch`), read whole.
+fn enclosing_trigger_match_count(state: &GameState) -> Option<i64> {
     if enclosing_trigger_event_amount_suppressed() {
         return None;
     }
-    state.current_trigger_match_count.map(u32_to_i32_saturating)
+    state.current_trigger_match_count.map(i64::from)
 }
 
 /// CR 603.12 + CR 603.2c/603.4: The enclosing trigger's scalar event amount.
 /// Suppressed inside `with_reflexive_resolution_scope` so a reflexive trigger
 /// falls through to the action that created it, and inside
 /// `with_replacement_action_scope` (CR 614.6).
-fn enclosing_trigger_event_amount(state: &GameState) -> Option<i32> {
+fn enclosing_trigger_event_amount(state: &GameState) -> Option<i64> {
     if enclosing_trigger_event_amount_suppressed() {
         return None;
     }
     state
         .current_trigger_damage_total
-        .map(u32_to_i32_saturating)
+        .map(i64::from)
         .or_else(|| {
             state
                 .current_trigger_event
                 .as_ref()
-                .and_then(crate::game::targeting::extract_amount_from_event)
+                .and_then(crate::game::targeting::extract_amount_from_event_exact)
         })
         .or_else(|| {
             detection_trigger_event()
                 .as_ref()
-                .and_then(crate::game::targeting::extract_amount_from_event)
+                .and_then(crate::game::targeting::extract_amount_from_event_exact)
         })
 }
 
@@ -4132,6 +4236,22 @@ pub(crate) fn triggering_event_player(state: &GameState) -> Option<PlayerId> {
         .cloned()
         .or_else(detection_trigger_event)
         .and_then(|e| crate::game::targeting::extract_player_from_event(&e, state))
+}
+
+/// CR 603.2 + CR 115.7d: [`triggering_event_player`] for a read that may be
+/// bound to one stack entry. A bound entry names only the player of its own
+/// event, never the ambient or detection-time one, so changing that entry's
+/// targets reads the trigger being changed rather than the resolving spell.
+pub(crate) fn triggering_event_player_in(
+    state: &GameState,
+    stack_trigger_context: Option<StackTriggerContext<'_>>,
+) -> Option<PlayerId> {
+    match stack_trigger_context {
+        Some(context) => context
+            .event
+            .and_then(|event| crate::game::targeting::extract_player_from_event(event, state)),
+        None => triggering_event_player(state),
+    }
 }
 
 /// Engine contract: resolve the object targeted or receiving the current trigger
@@ -4480,7 +4600,53 @@ fn ability_quantity_context(ability: &ResolvedAbility) -> QuantityContext<'_> {
         event_amount: None,
         spell: None,
         granting_object: None,
+        source_incarnation: None,
     }
+}
+
+/// CR 107.1 + CR 107.1b: an ability's quantity as an amount. `Sum` terms and
+/// the property Sum aggregates add exactly, and "that much"/"that many"
+/// (`EventContextAmount`) is read exactly; every other operator is its i32
+/// reading (`exact_quantity`). The result saturates at u32::MAX, and a
+/// negative total is 0.
+pub(crate) fn resolve_amount_with_targets(
+    state: &GameState,
+    expr: &QuantityExpr,
+    ability: &ResolvedAbility,
+) -> u32 {
+    let controller = ability.original_controller.unwrap_or(ability.controller);
+    let leaf = |qty: &QuantityRef| {
+        resolve_ref_exact(
+            state,
+            qty,
+            controller,
+            ability_quantity_context(ability),
+            &ability.targets,
+            ability.chosen_x,
+            Some(ability),
+            None,
+        )
+    };
+    let fallback = |inner: &QuantityExpr| resolve_quantity_with_targets(state, inner, ability);
+    i64_to_u32_saturating(exact_quantity(expr, &leaf, &fallback))
+}
+
+/// CR 107.1 + CR 107.1b + CR 614.1c: a quantity read with an explicit
+/// context (an entering object's enters-with-counters count) as an amount.
+/// Same exact composition as `resolve_amount_with_targets`; saturates at
+/// u32::MAX, and a negative total is 0.
+pub(crate) fn resolve_amount_with_ctx(
+    state: &GameState,
+    expr: &QuantityExpr,
+    controller: PlayerId,
+    ctx: QuantityContext,
+) -> u32 {
+    let leaf = |qty: &QuantityRef| {
+        resolve_ref_exact(state, qty, controller, ctx.clone(), &[], None, None, None)
+    };
+    let fallback =
+        |inner: &QuantityExpr| resolve_quantity_with_ctx(state, inner, controller, ctx.clone());
+    i64_to_u32_saturating(exact_quantity(expr, &leaf, &fallback))
 }
 
 /// CR 603.7a + CR 608.2h: The amount "that many" / "that much"
@@ -4662,6 +4828,7 @@ pub fn resolve_quantity_with_parked_targets(
                 spell: None,
                 event_amount: None,
                 granting_object: None,
+                source_incarnation: None,
             },
             &[],
             None,
@@ -4894,8 +5061,8 @@ pub(crate) fn aggregate_property_over(
 
 fn object_property_value(state: &GameState, id: ObjectId, property: ObjectProperty) -> Option<i32> {
     let live = state.objects.get(&id).and_then(|obj| match property {
-        ObjectProperty::Power => obj.power,
-        ObjectProperty::Toughness => obj.toughness,
+        ObjectProperty::Power => obj.power(Reader::Ability),
+        ObjectProperty::Toughness => obj.toughness(Reader::Ability),
         // CR 202.3e: include X when on the stack (cost_x_paid).
         ObjectProperty::ManaValue => Some(u32_to_i32_saturating(obj.effective_mana_value())),
         // CR 107.4a + CR 107.4e + CR 202.1: colored mana symbols of `color`;
@@ -4906,8 +5073,8 @@ fn object_property_value(state: &GameState, id: ObjectId, property: ObjectProper
     });
     live.or_else(|| {
         state.lki_cache.get(&id).and_then(|lki| match property {
-            ObjectProperty::Power => lki.power,
-            ObjectProperty::Toughness => lki.toughness,
+            ObjectProperty::Power => lki.power.read(Reader::Ability),
+            ObjectProperty::Toughness => lki.toughness.read(Reader::Ability),
             ObjectProperty::ManaValue => Some(u32_to_i32_saturating(lki.mana_value)),
             ObjectProperty::ManaSymbolCount(_) => None,
         })
@@ -4916,9 +5083,10 @@ fn object_property_value(state: &GameState, id: ObjectId, property: ObjectProper
 
 fn reduce_property_values(values: impl Iterator<Item = i32>, function: AggregateFunction) -> i32 {
     match function {
-        AggregateFunction::Max => values.max().unwrap_or(0),
-        AggregateFunction::Min => values.min().unwrap_or(0),
-        AggregateFunction::Sum => values.sum(),
+        AggregateFunction::Max => greatest(values).unwrap_or(0),
+        AggregateFunction::Min => least(values).unwrap_or(0),
+        // CR 107.1: individually representable values can overflow when summed.
+        AggregateFunction::Sum => sum_saturating_i32(values),
     }
 }
 
@@ -5455,9 +5623,35 @@ fn filtered_tracked_set_size(
     if crate::types::ability::member_filter_has_unsupported_selected_ref(filter) {
         return 0;
     }
+    let counts_cards = filter_names_cards(filter);
     let count = ids
         .iter()
         .filter(|&&oid| {
+            // CR 730.2 + CR 730.3: a merged permanent is one permanent, so
+            // permanent/object-noun counts collapse its absorbed components
+            // (they carry `split_from_merge_survivor`) and count the survivor
+            // once. Card-noun counts ("for each card exiled this way") can
+            // include each component that is a card and matches the count's
+            // filter (CR 108.2b: a token component is not a card).
+            if !counts_cards
+                && state
+                    .objects
+                    .get(&oid)
+                    .and_then(|obj| obj.split_from_merge_survivor)
+                    .is_some_and(|pin| {
+                        state
+                            .tracked_object_sets
+                            .get(&set_id)
+                            .is_some_and(|members| members.contains(&pin.object_id))
+                            && crate::game::merge::member_departure_successor(
+                                state,
+                                set_id,
+                                pin.object_id,
+                            ) == Some(pin)
+                    })
+            {
+                return false;
+            }
             // CR 608.2c + CR 614.6: an action-bound count ("the number of
             // creatures sacrificed this way") tallies only members whose
             // recorded producer action equals the bound cause —
@@ -5480,13 +5674,20 @@ fn filtered_tracked_set_size(
             // unrelated departure.
             let read_live =
                 |oid| crate::game::filter::matches_target_filter(state, oid, filter, filter_ctx);
-            let read_snapshot = |oid, lki| {
-                crate::game::filter::matches_target_filter_on_lki_snapshot(
-                    state, oid, lki, filter, filter_ctx,
+            let read_snapshot = |oid, lki, incarnation| {
+                crate::game::filter::matches_target_filter_on_lki_snapshot_for_incarnation(
+                    state,
+                    oid,
+                    lki,
+                    filter,
+                    filter_ctx,
+                    incarnation,
                 )
             };
             let matches_filter = match tracked_member_read_authority(state, Some(set_id), oid) {
-                TrackedMemberRead::Snapshot(lki) => read_snapshot(oid, lki),
+                TrackedMemberRead::Snapshot(lki, incarnation) => {
+                    read_snapshot(oid, lki, incarnation)
+                }
                 TrackedMemberRead::Live => read_live(oid),
                 TrackedMemberRead::Legacy
                     if state.battlefield.contains(&oid)
@@ -5499,10 +5700,14 @@ fn filtered_tracked_set_size(
                 }
                 // CR 608.2h: an unstamped member that left the
                 // battlefield is filtered by last-known information.
-                TrackedMemberRead::Legacy => state
-                    .lki_cache
-                    .get(&oid)
-                    .map_or_else(|| read_live(oid), |lki| read_snapshot(oid, lki)),
+                TrackedMemberRead::Legacy => state.lki_cache.get(&oid).map_or_else(
+                    || read_live(oid),
+                    |lki| {
+                        crate::game::filter::matches_target_filter_on_lki_snapshot(
+                            state, oid, lki, filter, filter_ctx,
+                        )
+                    },
+                ),
             };
             // CR 614.6 + CR 701.17c: a destination-named count ("put into
             // a graveyard this way") counts only members that actually
@@ -5549,8 +5754,50 @@ pub(super) fn creating_mill_graveyard_count(
     )
 }
 
+/// CR 608.2h: Read the value determined by the producer in this occurrence.
+pub(crate) fn read_instruction_result_amount(
+    state: &GameState,
+    producer: Option<crate::types::ability::ReturnResultId>,
+) -> Option<i32> {
+    use crate::types::game_state::InstructionResult;
+    let frame = state
+        .return_result_frames
+        .get(&state.active_return_result_occurrence?)?;
+    match frame.get(&producer?)? {
+        InstructionResult::Amount(amount) => Some(*amount),
+        InstructionResult::Choice(_) | InstructionResult::ZoneChanges(_) => None,
+    }
+}
+
+/// The i32 reading of a quantity reference: its exact value, saturated.
 #[allow(clippy::too_many_arguments)]
 fn resolve_ref(
+    state: &GameState,
+    qty: &QuantityRef,
+    controller: PlayerId,
+    ctx: QuantityContext,
+    targets: &[TargetRef],
+    chosen_x: Option<u32>,
+    ability: Option<&ResolvedAbility>,
+    ability_targets: Option<ParkedTargets<'_>>,
+) -> i32 {
+    i64_to_i32_saturating(resolve_ref_exact(
+        state,
+        qty,
+        controller,
+        ctx,
+        targets,
+        chosen_x,
+        ability,
+        ability_targets,
+    ))
+}
+
+/// CR 107.1: a quantity reference's exact value. The power/toughness Sum
+/// aggregates and the event-context amount are exact; every other arm is its
+/// i32 value, widened.
+#[allow(clippy::too_many_arguments)]
+fn resolve_ref_exact(
     state: &GameState,
     qty: &QuantityRef,
     controller: PlayerId,
@@ -5564,7 +5811,7 @@ fn resolve_ref(
     // `None` in every other context — in particular the combat-tax slice
     // entry keeps its own meaning for `targets` and never feeds this.
     ability_targets: Option<ParkedTargets<'_>>,
-) -> i32 {
+) -> i64 {
     // CR 614.12 + CR 614.1c: a quantity read for an ENTERING object's replacement
     // counts the pre-entry rules view, in which a permanent entering in the same
     // simultaneous event has no static effect yet (a co-entering March of the
@@ -5577,7 +5824,7 @@ fn resolve_ref(
                 crate::game::engine_replacement::pre_entry_rules_view(state, snapshot)
             })
         {
-            return resolve_ref(
+            return resolve_ref_exact(
                 &view,
                 qty,
                 controller,
@@ -5640,7 +5887,7 @@ fn resolve_ref(
         .entering
         .and(state.active_pre_entry_battlefield_snapshot());
     let player = state.players.iter().find(|p| p.id == controller);
-    match qty {
+    let value: i32 = match qty {
         // CR 402: hand size for the scoped player(s).
         QuantityRef::HandSize { player: scope } => {
             // CR 608.2e: a cross-player `AllPlayers` hand extremum is the
@@ -5654,7 +5901,7 @@ fn resolve_ref(
                     .as_ref()
                     .and_then(|s| s.get(qty))
                 {
-                    return v;
+                    return i64::from(v);
                 }
             }
             // CR 601.2a: a spell being cast has moved to the stack, though its
@@ -5975,16 +6222,12 @@ fn resolve_ref(
             }
 
             match aggregate {
-                AggregateFunction::Max => buckets
-                    .values()
-                    .map(HashSet::len)
-                    .max()
-                    .map_or(0, usize_to_i32_saturating),
-                AggregateFunction::Min => buckets
-                    .values()
-                    .map(HashSet::len)
-                    .min()
-                    .map_or(0, usize_to_i32_saturating),
+                AggregateFunction::Max => {
+                    greatest(buckets.values().map(HashSet::len)).map_or(0, usize_to_i32_saturating)
+                }
+                AggregateFunction::Min => {
+                    least(buckets.values().map(HashSet::len)).map_or(0, usize_to_i32_saturating)
+                }
                 AggregateFunction::Sum => {
                     let unique_objects: HashSet<ObjectId> = buckets
                         .values()
@@ -6088,8 +6331,8 @@ fn resolve_ref(
             ctx,
             targets,
             ability,
-            |obj| obj.power,
-            |lki| lki.power,
+            |obj| obj.power(Reader::Ability),
+            |lki| lki.power.read(Reader::Ability),
         ),
         // CR 208.4b + CR 613.4a-b: base power is the current layer-7a/7b
         // value, before counters and other power-modifying effects in layer 7c.
@@ -6099,8 +6342,8 @@ fn resolve_ref(
             ctx,
             targets,
             ability,
-            |obj| obj.layer_base_power.or(obj.base_power),
-            |lki| lki.base_power,
+            |obj| obj.effective_base_power(Reader::Ability),
+            |lki| lki.base_power.read(Reader::Ability),
         ),
         QuantityRef::Intensity {
             scope: ObjectScope::Source,
@@ -6121,8 +6364,8 @@ fn resolve_ref(
             ctx,
             targets,
             ability,
-            |obj| obj.toughness,
-            |lki| lki.toughness,
+            |obj| obj.toughness(Reader::Ability),
+            |lki| lki.toughness.read(Reader::Ability),
         ),
         QuantityRef::ObjectManaValue { scope } => {
             resolve_object_mana_value(state, *scope, ctx, targets, ability)
@@ -6255,7 +6498,14 @@ fn resolve_ref(
                     }
                 },
             );
-            reduce_property_values(values.into_iter(), aggregate.function())
+            // CR 107.1: a total of power and/or toughness is exact here;
+            // `resolve_ref` narrows it for i32 readers.
+            match aggregate.function() {
+                AggregateFunction::Sum => return sum_exact_i64(values),
+                function @ (AggregateFunction::Max | AggregateFunction::Min) => {
+                    reduce_property_values(values.into_iter(), function)
+                }
+            }
         }
         // CR 107.1 + CR 700.1: min/max across players of the count of
         // battlefield objects matching `filter` each player controls.
@@ -6273,7 +6523,7 @@ fn resolve_ref(
                 .as_ref()
                 .and_then(|s| s.get(qty))
             {
-                return v;
+                return i64::from(v);
             }
             // Battlefield-scoped: this variant carries no zone axis.
             let zone_ids = crate::game::targeting::zone_object_ids(
@@ -6350,10 +6600,10 @@ fn resolve_ref(
                         &filter_ctx,
                     ) {
                         state.objects.get(&id).map(|obj| match counter_type {
-                            Some(ct) => {
-                                u32_to_i32_saturating(obj.counters.get(ct).copied().unwrap_or(0))
-                            }
-                            None => counter_count_from_map(&obj.counters, None),
+                            Some(ct) => u32_to_i32_saturating(
+                                obj.counters(Reader::Ability).get(ct).copied().unwrap_or(0),
+                            ),
+                            None => counter_count_from_map(obj.counters(Reader::Ability), None),
                         })
                     } else {
                         None
@@ -6619,7 +6869,7 @@ fn resolve_ref(
             match exiled_cards.get(*index as usize) {
                 Some(card_id) => {
                     let card = state.objects.get(card_id);
-                    card.and_then(|obj| obj.power).unwrap_or(0)
+                    card.and_then(|obj| obj.power(Reader::Ability)).unwrap_or(0)
                 }
                 None => 0,
             }
@@ -6682,6 +6932,14 @@ fn resolve_ref(
             }
             count
         }
+        QuantityRef::InstructionResultAmount { producer } => {
+            let amount = read_instruction_result_amount(state, *producer);
+            debug_assert!(
+                amount.is_some(),
+                "instruction amount was not published in this occurrence"
+            );
+            amount.unwrap_or(0)
+        }
         // CR 608.2c + CR 608.2i: a "this way" look-back at the numeric result of
         // the preceding instruction in this resolution. `channel` selects WHICH
         // tally that instruction left behind; `aggregate` selects how the
@@ -6704,7 +6962,7 @@ fn resolve_ref(
                 .as_ref()
                 .and_then(|s| s.get(qty))
             {
-                return v;
+                return i64::from(v);
             }
             match channel {
                 DamageChannel::Total => {
@@ -6743,8 +7001,8 @@ fn resolve_ref(
                         // consumer in the IMMEDIATELY following link, so no B can
                         // interpose; and `Sum` is unaffected either way because it
                         // reads `last_effect_amount`, exactly as before this change.
-                        AggregateFunction::Max => per_player.max().unwrap_or(total),
-                        AggregateFunction::Min => per_player.min().unwrap_or(total),
+                        AggregateFunction::Max => greatest(per_player).unwrap_or(total),
+                        AggregateFunction::Min => least(per_player).unwrap_or(total),
                     }
                 }
                 // CR 120.10: only the damage dealt BEYOND lethal — "the amount of
@@ -6764,6 +7022,7 @@ fn resolve_ref(
         // `effects::publish_tracked_set`. Deliberately not routed through
         // `targeting::resolve_tracked_set_id`: that authority SKIPS empty sets, and
         // under mode scoping not skipping is the correct semantics here.
+        #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
         QuantityRef::TrackedSetSize => {
             // CR 608.2c + CR 109.5: a player-scoped reveal fan-out publishes
             // one clause-wide tracked set, but each seat's later continuation
@@ -6773,7 +7032,7 @@ fn resolve_ref(
             if let Some(player) = ctx.scoped_player {
                 if let Some((generation, ids)) = state.scoped_reveal_sets.get(&player) {
                     if *generation == state.tracked_set_publication_generation {
-                        return usize_to_i32_saturating(ids.len());
+                        return i64::from(usize_to_i32_saturating(ids.len()));
                     }
                 }
             }
@@ -6798,27 +7057,19 @@ fn resolve_ref(
             caused_by,
             destination,
         } => {
-            if let Some(results) = state.settled_discards_this_way.as_ref().filter(|_| {
+            if let Some(results) = state.settled_discards_this_way.as_deref().filter(|_| {
                 *caused_by == Some(crate::types::ability::ThisWayCause::Discarded)
                     && destination.is_none()
             }) {
-                if **filter == TargetFilter::Typed(TypedFilter::card()) {
-                    return usize_to_i32_saturating(results.len());
-                }
-                return usize_to_i32_saturating(
-                    results
-                        .iter()
-                        .filter_map(|result| result.public_departure.as_deref())
-                        .filter(|record| {
-                            crate::game::filter::matches_target_filter_on_zone_change_record(
-                                state,
-                                record,
-                                filter,
-                                &filter_ctx,
-                            )
-                        })
-                        .count(),
-                );
+                return i64::from(usize_to_i32_saturating(
+                    crate::game::filter::count_settled_discards_for_player(
+                        state,
+                        results,
+                        ability.and_then(crate::game::effects::discard_receipt_reader_scope),
+                        filter,
+                        &filter_ctx,
+                    ),
+                ));
             }
             let scoped_ids = if caused_by.is_none() && destination.is_none() {
                 ctx.scoped_player.and_then(|player| {
@@ -6833,6 +7084,7 @@ fn resolve_ref(
             } else {
                 None
             };
+            #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
             let Some((set_id, members)) =
                 state.tracked_object_sets.iter().max_by_key(|(id, _)| id.0)
             else {
@@ -6855,11 +7107,17 @@ fn resolve_ref(
         QuantityRef::ExiledFromHandThisResolution => {
             u32_to_i32_saturating(state.exiled_from_hand_this_resolution)
         }
-        // CR 603.2c: Numeric value carried by the triggering event (see
-        // `event_context_amount`); an undetermined amount reads as 0.
+        // CR 603.2c + CR 107.1: Numeric value carried by the triggering event (see
+        // `event_context_amount_exact`), read whole; an undetermined amount reads as 0.
         QuantityRef::EventContextAmount => {
-            event_context_amount(state, &ctx, chosen_x, ability).unwrap_or(0)
+            return event_context_amount_exact(state, &ctx, chosen_x, ability).unwrap_or(0);
         }
+        QuantityRef::PreventionDamageAmount { basis } => current_replacement_action()
+            .and_then(|action| match basis {
+                crate::types::ability::PreventionDamageBasis::Offered => action.damage_offered,
+                crate::types::ability::PreventionDamageBasis::Prevented => action.amount,
+            })
+            .unwrap_or(0),
         // CR 608.2c: If an earlier effect in this same resolution captured an
         // explicit object context, use that object before the original trigger
         // event. This covers "sacrifice another creature. ... that creature's
@@ -6916,7 +7174,7 @@ fn resolve_ref(
                     }
                 });
                 if let Some(total) = cast_total {
-                    return total;
+                    return i64::from(total);
                 }
             }
             let cast_object = match scope {
@@ -6935,12 +7193,12 @@ fn resolve_ref(
                 // CR 602.2b: the payment record rides on the resolving
                 // activation, not on any object.
                 CastManaObjectScope::ResolvingActivation => {
-                    return resolve_activation_mana_spent_metric(
+                    return i64::from(resolve_activation_mana_spent_metric(
                         state,
                         ability,
                         metric,
                         &filter_ctx,
-                    );
+                    ));
                 }
             };
             cast_object
@@ -7027,6 +7285,18 @@ fn resolve_ref(
                 .last_vote_ballots
                 .iter()
                 .filter(|(_, ballot_choice)| *ballot_choice == *choice_index)
+                .count(),
+        ),
+        // CR 706.4 + CR 706.6 + CR 608.2c: count the individual results of the
+        // most recent completed roll instruction in this resolution that pass
+        // `filter` — "for each even result", "if you rolled 6 exactly seven
+        // times". The ledger holds post-modifier results (CR 706.2) of the
+        // surviving dice only.
+        QuantityRef::DieResultCount { filter } => usize_to_i32_saturating(
+            state
+                .die_results_this_resolution
+                .iter()
+                .filter(|&&result| filter.matches(result))
                 .count(),
         ),
         // CR 305.6: Count distinct basic land types among lands controlled by
@@ -7272,9 +7542,19 @@ fn resolve_ref(
         QuantityRef::BendTypesThisTurn => player.map_or(0, |p| {
             usize_to_i32_saturating(p.bending_types_this_turn.len())
         }),
+        // CR 119.9 + CR 603.12 + CR 608.2c: the named gain belongs to the
+        // preserved trigger event, even when paying for a reflexive ability
+        // produced another amount (for example, a mana ability's die roll).
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
+        } => {
+            return enclosing_trigger_event_amount(state).unwrap_or(0);
+        }
         // CR 119.3 + CR 800.4i: Life gained this turn, including departed players,
         // scoped via PlayerScope (Π-4).
-        QuantityRef::LifeGainedThisTurn { player } => resolve_per_player_history_scalar(
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(player),
+        } => resolve_per_player_history_scalar(
             state,
             player,
             controller,
@@ -7415,23 +7695,26 @@ fn resolve_ref(
                         )
                 })
                 .filter_map(|record| match property {
-                    ObjectProperty::Power => record.power,
-                    ObjectProperty::Toughness => record.toughness,
+                    ObjectProperty::Power => record.power.read(Reader::Ability),
+                    ObjectProperty::Toughness => record.toughness.read(Reader::Ability),
                     ObjectProperty::ManaValue => Some(u32_to_i32_saturating(record.mana_value)),
                     // Damage records do not retain the source's individual mana
                     // symbols; symbol-count aggregation is not defined over them.
                     ObjectProperty::ManaSymbolCount(_) => None,
                 });
             match function {
-                AggregateFunction::Max => vals.max().unwrap_or(0),
-                AggregateFunction::Min => vals.min().unwrap_or(0),
-                AggregateFunction::Sum => vals.sum(),
+                AggregateFunction::Max => greatest(vals).unwrap_or(0),
+                AggregateFunction::Min => least(vals).unwrap_or(0),
+                // CR 107.1: a total of power and/or toughness is exact here;
+                // `resolve_ref` narrows it for i32 readers.
+                AggregateFunction::Sum => return sum_exact_i64(vals),
             }
         }
-        // CR 120.1 + CR 120.9 + CR 603.4: Damage dealt this turn matching the
-        // supplied source/target filters. `group_by` selects whether records are
-        // partitioned (per CR 120.9 "by a specific source") before `aggregate`
-        // collapses each group's sum into a single value.
+        // CR 120.1 + CR 120.9 + CR 500.1 + CR 500.7 + CR 603.4 + CR 614.10:
+        // Damage dealt during `window` matching the supplied source/target
+        // filters. `group_by` selects whether records are partitioned (per
+        // CR 120.9 "by a specific source") before `aggregate` collapses each
+        // group's sum into a single value.
         QuantityRef::DamageDealtThisTurn {
             source,
             target,
@@ -7439,6 +7722,7 @@ fn resolve_ref(
             group_by,
             damage_kind,
             channel,
+            window,
         } => resolve_damage_dealt_this_turn(
             state,
             controller,
@@ -7451,6 +7735,7 @@ fn resolve_ref(
             *group_by,
             *damage_kind,
             *channel,
+            *window,
         ),
         // CR 500: Cumulative turns taken by this player.
         QuantityRef::TurnsTaken => player.map_or(0, |p| u32_to_i32_saturating(p.turns_taken)),
@@ -7492,28 +7777,44 @@ fn resolve_ref(
         // CR 508.1a: Count creatures that attacked this turn. Declaration-time
         // records are the authority for every scoped form so attackers that
         // left the battlefield still count.
-        QuantityRef::AttackedThisTurn { scope, filter } => usize_to_i32_saturating(
-            state
-                .attacker_declarations_this_turn
-                .iter()
-                .filter(|record| {
-                    count_scope_actor_matches(
-                        state,
-                        scope,
-                        ctx.clone(),
-                        controller,
-                        record.lki.controller,
-                    ) && filter.as_ref().is_none_or(|filter| {
-                        matches_target_filter_on_attack_declaration_record(
+        QuantityRef::AttackedThisTurn { scope, filter } => {
+            // CR 400.7 + CR 508.6: "you attacked with this creature" on a
+            // turn-window play grant names the exact object that made the grant.
+            // A later object reusing the id is a different creature, so with a
+            // latched incarnation the declaration record is matched by identity;
+            // a legacy record without a stamp keeps the object-id-only match.
+            let latched_self = ctx
+                .source_incarnation
+                .filter(|_| matches!(filter, Some(TargetFilter::SelfRef)));
+            usize_to_i32_saturating(
+                state
+                    .attacker_declarations_this_turn
+                    .iter()
+                    .filter(|record| {
+                        count_scope_actor_matches(
                             state,
-                            record,
-                            filter,
-                            &filter_ctx,
-                        )
+                            scope,
+                            ctx.clone(),
+                            controller,
+                            record.lki.controller,
+                        ) && match latched_self {
+                            Some(incarnation) => {
+                                record.object_id == source_id
+                                    && record.incarnation.is_none_or(|stamp| stamp == incarnation)
+                            }
+                            None => filter.as_ref().is_none_or(|filter| {
+                                matches_target_filter_on_attack_declaration_record(
+                                    state,
+                                    record,
+                                    filter,
+                                    &filter_ctx,
+                                )
+                            }),
+                        }
                     })
-                })
-                .count(),
-        ),
+                    .count(),
+            )
+        }
         // CR 700.11: whether the controller descended this turn (a permanent card was
         // put into their graveyard from anywhere this turn); 0/1.
         QuantityRef::DescendedThisTurn => {
@@ -7551,10 +7852,10 @@ fn resolve_ref(
                     .flatten()
                     .filter(|record| {
                         let in_window = match window {
-                            crate::types::ability::CyclingHistoryWindow::ThisTurn => {
+                            crate::types::ability::HistoryWindow::ThisTurn => {
                                 record.turn == state.turn_number
                             }
-                            crate::types::ability::CyclingHistoryWindow::ThisGame => true,
+                            crate::types::ability::HistoryWindow::ThisGame => true,
                         };
                         // CR 201.2 + CR 201.2a: Compare the recorded English name.
                         in_window
@@ -7904,7 +8205,8 @@ fn resolve_ref(
                             .is_some_and(|pid| pid == snap.controller),
                         // CR 603.2 + CR 109.4: Attachment controlled by the triggering player.
                         Some(ControllerRef::TriggeringPlayer) => {
-                            triggering_event_player(state).is_some_and(|pid| pid == snap.controller)
+                            triggering_event_player_in(state, ctx.stack_trigger_context)
+                                .is_some_and(|pid| pid == snap.controller)
                         }
                         // CR 303.4b: Resolve enchanted player for quantity counting.
                         Some(ControllerRef::EnchantedPlayer) => {
@@ -7920,7 +8222,8 @@ fn resolve_ref(
                     .count(),
             )
         }
-    }
+    };
+    i64::from(value)
 }
 
 fn scoped_player_or_controller(
@@ -7943,7 +8246,11 @@ fn damage_source_controller_matches(
 ) -> bool {
     match expected {
         ControllerRef::You => actual == controller,
-        ControllerRef::Opponent => actual != controller,
+        // CR 102.3 + CR 800.4i: Use the team-aware opponent relation so
+        // teammates in Two-Headed Giant / team formats are not treated as
+        // opponents while departed opponents remain opponents (team_id is pure
+        // seat/topology arithmetic and never filters on is_alive).
+        ControllerRef::Opponent => crate::game::topology::is_opponent(state, controller, actual),
         ControllerRef::ScopedPlayer => {
             actual == scoped_player_or_controller(ctx.scoped_player, ability, controller)
         }
@@ -7998,7 +8305,8 @@ fn damage_source_controller_matches(
             .is_some_and(|player| actual == player),
         // CR 603.2 + CR 109.4: Damage source controlled by the triggering player.
         ControllerRef::TriggeringPlayer => {
-            triggering_event_player(state).is_some_and(|player| actual == player)
+            triggering_event_player_in(state, ctx.stack_trigger_context)
+                .is_some_and(|player| actual == player)
         }
         // CR 303.4b: Resolve enchanted player for quantity counting.
         ControllerRef::EnchantedPlayer => {
@@ -8075,7 +8383,7 @@ fn scoped_players_matching<'a>(
 ) -> impl Iterator<Item = &'a crate::types::player::Player> + 'a {
     let scoped_player = ctx
         .scoped_player
-        .or_else(|| triggering_event_player(state))
+        .or_else(|| triggering_event_player_in(state, ctx.stack_trigger_context))
         .unwrap_or(controller);
     state.players.iter().filter(move |p| match scope {
         CountScope::Controller | CountScope::Owner => p.id == controller,
@@ -8257,11 +8565,18 @@ pub(crate) fn damage_record_matches_kind(
     record: &crate::types::game_state::DamageRecord,
     damage_kind: crate::types::ability::DamageKindFilter,
 ) -> bool {
+    damage_kind_matches(record.kind(), damage_kind)
+}
+
+fn damage_kind_matches(
+    kind: DamageKind,
+    damage_kind: crate::types::ability::DamageKindFilter,
+) -> bool {
     use crate::types::ability::DamageKindFilter;
     match damage_kind {
         DamageKindFilter::Any => true,
-        DamageKindFilter::CombatOnly => record.is_combat,
-        DamageKindFilter::NoncombatOnly => !record.is_combat,
+        DamageKindFilter::CombatOnly => kind == DamageKind::Combat,
+        DamageKindFilter::NoncombatOnly => kind == DamageKind::Noncombat,
     }
 }
 
@@ -8282,19 +8597,23 @@ fn aggregate_per_group<'a, K: Eq + std::hash::Hash>(
             .or_insert(record.amount);
     }
     let aggregated: Option<u32> = match aggregate {
-        AggregateFunction::Max => totals.values().copied().max(),
-        AggregateFunction::Min => totals.values().copied().min(),
-        AggregateFunction::Sum => Some(totals.values().copied().sum()),
+        AggregateFunction::Max => greatest(totals.values().copied()),
+        AggregateFunction::Min => least(totals.values().copied()),
+        // Saturate at the engine's u32 limit instead of overflowing.
+        AggregateFunction::Sum => Some(totals.values().copied().fold(0, u32::saturating_add)),
     };
     aggregated.map(u32_to_i32_saturating).unwrap_or(0)
 }
 
-/// CR 120.1 + CR 120.9 + CR 603.4: Resolver for `QuantityRef::DamageDealtThisTurn`.
+/// CR 120.1 + CR 120.9 + CR 500.1 + CR 500.7 + CR 603.4 + CR 614.10 + CR 800.4i:
+/// Resolver for `QuantityRef::DamageDealtThisTurn`.
 ///
-/// Walks `state.damage_dealt_this_turn`, filters records whose source/target
-/// match the supplied filters, then either sums every match (no `group_by`) or
-/// partitions by the group key, sums each partition, and applies `aggregate`
-/// across the per-group sums.
+/// Walks the damage ledger selected by `window` (`state.damage_dealt_this_turn`
+/// for `TurnWindow::ThisTurn` or `state.damage_dealt_last_turn` for
+/// `TurnWindow::LastTurn`), filters records whose source/target match the
+/// supplied filters, then either sums every match (no `group_by`) or partitions
+/// by the group key, sums each partition, and applies `aggregate` across the
+/// per-group sums.
 ///
 /// Two grouping axes exist — one partition of the same record stream per
 /// participant role, each under its own authority (CR 120.9 for the source
@@ -8322,6 +8641,7 @@ fn resolve_damage_dealt_this_turn(
     // lethal/loyalty/defense. Used by the "was dealt excess damage this turn"
     // intervening-if condition class (Maarika, Rith, etc.).
     channel: DamageChannel,
+    window: TurnWindow,
 ) -> i32 {
     use crate::types::ability::DamageGroupKey;
 
@@ -8336,7 +8656,12 @@ fn resolve_damage_dealt_this_turn(
     let source_matches =
         |record: &DamageRecord| damage_record_source_matches(state, record, source, filter_ctx);
 
-    let matching = state.damage_dealt_this_turn.iter().filter(|record| {
+    let ledger = match window {
+        TurnWindow::ThisTurn => &state.damage_dealt_this_turn,
+        TurnWindow::LastTurn => &state.damage_dealt_last_turn,
+    };
+
+    let matching = ledger.iter().filter(|record| {
         // CR 120.10: the Excess channel gates on the per-record excess amount
         // captured at damage time, so a "was dealt excess damage" query never
         // double-counts separate non-overkill hits to the same target.
@@ -8358,7 +8683,10 @@ fn resolve_damage_dealt_this_turn(
         // No grouping: every matching record is a single bucket, so `aggregate`
         // collapses to a sum (Max/Min/Sum over a one-element set all coincide
         // with the total sum).
-        None => u32_to_i32_saturating(matching.map(|record| record.amount).sum()),
+        // Saturate at the engine's u32 limit instead of overflowing.
+        None => u32_to_i32_saturating(
+            matching.fold(0u32, |total, record| total.saturating_add(record.amount)),
+        ),
         // CR 120.9: per-source partitioning — "the most damage dealt by any
         // single source".
         Some(DamageGroupKey::SourceId) => {
@@ -8488,13 +8816,7 @@ fn damage_record_target_matches(
                 }
             }
             let remainder: &TargetFilter = stripped.as_ref().unwrap_or(filter);
-            player_matches_target_filter_in_state(
-                state,
-                remainder,
-                player_id,
-                filter_ctx.source_controller,
-                Some(filter_ctx.source_id),
-            )
+            player_matches_target_filter_in_context(state, remainder, player_id, filter_ctx)
         }
     }
 }
@@ -8718,6 +9040,7 @@ pub(crate) fn distinct_counter_kinds_among(
             event_amount: None,
             // CR 201.5a: the definition's granter stamp, as every filter-derived read carries it.
             granting_object: filter_ctx.granting_object,
+            source_incarnation: None,
         };
         let targets = filter_ctx
             .ability
@@ -8768,7 +9091,7 @@ pub(crate) fn distinct_counter_kinds_among(
     };
     for id in object_ids {
         if let Some(obj) = state.objects.get(&id) {
-            for counter_type in positive_counter_types(&obj.counters) {
+            for counter_type in positive_counter_types(obj.counters(Reader::Ability)) {
                 seen.insert(counter_type);
             }
         }
@@ -8805,8 +9128,9 @@ fn current_or_detection_trigger_event(state: &GameState) -> Option<GameEvent> {
 /// look-back read names. A phase-delayed ability created under a battlefield
 /// departure carries that departure (`SpellContext::creation_lookback_event`),
 /// because the phase event that fires it names no object. Every other ability
-/// reads the event that fired it. Player reads keep `current_trigger_event`;
-/// only object-subject reads go through here.
+/// reads the event that fired it. Player reads resolve elsewhere
+/// ([`triggering_event_player_in`] when bound to a stack entry); only
+/// object-subject reads go through here.
 fn object_lookback_event(
     state: &GameState,
     ability: Option<&ResolvedAbility>,
@@ -8924,19 +9248,23 @@ fn battlefield_departure_counter_context(
 /// tier determined one. `resolve_ref` reads `None` as 0; callers that must tell an
 /// undetermined amount from a determined zero (a delayed trigger freezing its
 /// creation-time amount, CR 603.7a) use `determined_event_context_amount`.
+/// Every tier is read at its source's width (CR 107.1); `event_context_amount`
+/// is its i32 reading.
 /// Resolution-precedence ordered, after the proposed event's own amount
 /// (`ctx.event_amount`):
 ///
-///   0. CR 614.6 + CR 615.5: the amount a replacement's own action owns
-///      (`with_replacement_action_scope`) — the amount of the event it
-///      replaced or prevented. Inside that scope the enclosing-trigger tiers
-///      (1 and 4) are suppressed as well.
+///   0. the amount the nested scope owns: a replacement's action (CR 614.6 +
+///      CR 615.5; `with_replacement_action_scope`) — the amount of the event it
+///      replaced or prevented — or a reflexive ability's trigger-event count
+///      (CR 603.12; `with_reflexive_resolution_scope`). Inside either scope the
+///      enclosing-trigger tiers (1 and 4) are suppressed as well.
 ///   1. `current_trigger_match_count` — the filtered subject count of a
 ///      batched trigger ("one or more <FILTER> <verb>"), set by
 ///      `stack::resolve_top` for the resolution. This is the canonical
 ///      "that many" for Ur-Dragon-style batched triggers; without it
-///      the `extract_amount_from_event` cascade below falls through to
-///      0 on `AttackersDeclared` and similar batched events.
+///      the `extract_amount_from_event_exact` cascade below can read only the
+///      attacker IDs carried by `AttackersDeclared` and similar batched
+///      events, not the filtered subject count.
 ///   2. CR 706.4: `die_result_this_resolution` — die results recorded
 ///      earlier in THIS resolution (no results table) outrank the
 ///      triggering event's own amount, so "roll one or more dice.
@@ -8951,12 +9279,12 @@ fn battlefield_departure_counter_context(
 ///      continuation fallbacks (e.g. "discard up to N, then draw that
 ///      many"; "dealt excess damage this way, add that much {R}").
 ///   6. `None` — undetermined.
-fn event_context_amount(
+fn event_context_amount_exact(
     state: &GameState,
     ctx: &QuantityContext,
     chosen_x: Option<u32>,
     ability: Option<&ResolvedAbility>,
-) -> Option<i32> {
+) -> Option<i64> {
     ctx
         // CR 121.2a + CR 614.1a: a replacement condition evaluated against a
         // proposed event reads that event's own amount ("would draw two or
@@ -8964,18 +9292,21 @@ fn event_context_amount(
         // replacement-condition context, so every other caller falls through
         // to the cascade below unchanged.
         .event_amount
+        .map(i64::from)
         // CR 614.6 + CR 615.5: a replacement's own action reads the amount of the
         // event it replaced or prevented, ahead of the die result and the trigger
         // tiers of the resolution around it. Farideh's Fireball's "deals 2 damage to
         // each opponent" under Delaying Shield puts 2 delay counters on it, not the
-        // d20 face. `None` outside that scope, so every other reader is unchanged.
-        .or_else(replacement_action_amount)
+        // d20 face. CR 603.12: a zone-change reflexive's "that many" reads the
+        // count of its own trigger event the same way. `None` outside both
+        // scopes, so every other reader is unchanged.
+        .or_else(|| nested_scope_owned_amount().map(i64::from))
         .or_else(|| enclosing_trigger_match_count(state))
         // CR 706.4: Die results recorded earlier in THIS resolution
         // outrank the triggering event's own amount, so "roll one or more
         // dice. <effect> equal to the result(s)" consumes the roll total,
         // not the combat damage / life change that triggered it.
-        .or(state.die_result_this_resolution)
+        .or(state.die_result_this_resolution.map(i64::from))
         // CR 608.2c + CR 109.5: A scoped continuation's per-player
         // accounting binds "that many" to its current recipient before a
         // scalar enclosing trigger/event can shadow the recipient's own
@@ -8984,11 +9315,13 @@ fn event_context_amount(
         .or_else(|| {
             ctx.scoped_player.and_then(|player| {
                 (!state.last_effect_counts_by_player.is_empty()).then(|| {
-                    state
-                        .last_effect_counts_by_player
-                        .get(&player)
-                        .copied()
-                        .unwrap_or(0)
+                    i64::from(
+                        state
+                            .last_effect_counts_by_player
+                            .get(&player)
+                            .copied()
+                            .unwrap_or(0),
+                    )
                 })
             })
         })
@@ -9001,13 +9334,13 @@ fn event_context_amount(
         // ability's nor a replacement action's "that many" reads the event of
         // the trigger resolving around it.
         .or_else(|| enclosing_trigger_event_amount(state))
-        .or(state.last_effect_count)
-        .or(state.last_effect_amount)
+        .or(state.last_effect_count.map(i64::from))
+        .or(state.last_effect_amount.map(i64::from))
         // CR 107.3a + CR 601.2b + CR 602.2b: If "that many" has no live
         // trigger/effect context, it may refer to the variable count chosen
         // for the spell or activated ability's cost (for example, "Remove
         // any number of counters: Create that many tokens.").
-        .or_else(|| chosen_x.map(u32_to_i32_saturating))
+        .or_else(|| chosen_x.map(i64::from))
         // CR 603.10 + CR 608.2h + CR 122.2: A "leaves the battlefield / dies,
         // if it had one or more <X> counters on it, put that many <X> counters
         // on …" look-back (Reyhan, Last of the Abzan) resolves "that many" to
@@ -9020,7 +9353,18 @@ fn event_context_amount(
         // effect (Whirlpool Drake: "shuffle the cards from your hand into your
         // library, then draw that many cards") is a non-counter effect, so it
         // resolves via `last_effect_count`/`last_effect_amount` above.
-        .or_else(|| event_context_counter_count_from_lki(state, ability))
+        .or_else(|| event_context_counter_count_from_lki(state, ability).map(i64::from))
+}
+
+/// The i32 reading of the `EventContextAmount` cascade: its exact value
+/// (`event_context_amount_exact`), saturated (CR 107.1).
+fn event_context_amount(
+    state: &GameState,
+    ctx: &QuantityContext,
+    chosen_x: Option<u32>,
+    ability: Option<&ResolvedAbility>,
+) -> Option<i32> {
+    event_context_amount_exact(state, ctx, chosen_x, ability).map(i64_to_i32_saturating)
 }
 
 /// CR 603.10 + CR 608.2h + CR 122.2: For a battlefield-departure look-back
@@ -9053,13 +9397,15 @@ fn event_context_counter_count_from_lki(
     };
     let event = object_lookback_event(state, ability, None)?;
     let count = match battlefield_departure_counter_context(&event) {
-        BattlefieldDepartureCounterContext::Present { context } => {
-            counter_count_from_map(&context.lki.counters, Some(counter_type))
+        BattlefieldDepartureCounterContext::Present { context } => counter_count_from_map(
+            context.lki.counters.read(Reader::Ability),
+            Some(counter_type),
+        ),
+        BattlefieldDepartureCounterContext::Absent { object_id } => {
+            state.lki_cache.get(&object_id).map(|lki| {
+                counter_count_from_map(lki.counters.read(Reader::Ability), Some(counter_type))
+            })?
         }
-        BattlefieldDepartureCounterContext::Absent { object_id } => state
-            .lki_cache
-            .get(&object_id)
-            .map(|lki| counter_count_from_map(&lki.counters, Some(counter_type)))?,
         // A malformed record must not consume a newer incarnation's cache.
         BattlefieldDepartureCounterContext::Malformed
         | BattlefieldDepartureCounterContext::NotBattlefieldDeparture => return None,
@@ -9122,10 +9468,10 @@ fn read_counters_on_live_or_lki_object<T>(
     let on_battlefield = live.is_some_and(|obj| obj.zone == Zone::Battlefield);
     if !on_battlefield {
         if let Some(lki) = state.lki_cache.get(&object_id) {
-            return Some(read(&lki.counters));
+            return Some(read(lki.counters.read(Reader::Ability)));
         }
     }
-    live.map(|obj| read(&obj.counters))
+    live.map(|obj| read(obj.counters(Reader::Ability)))
 }
 
 /// CR 201.5a: the incarnation stamped on the definition read — the resolving
@@ -9184,12 +9530,12 @@ fn read_counters_on_scope<T>(
                 .unwrap_or(BattlefieldDepartureCounterContext::NotBattlefieldDeparture)
             {
                 BattlefieldDepartureCounterContext::Present { context } => {
-                    Some(read(&context.lki.counters))
+                    Some(read(context.lki.counters.read(Reader::Ability)))
                 }
                 BattlefieldDepartureCounterContext::Absent { object_id } => state
                     .lki_cache
                     .get(&object_id)
-                    .map(|lki| read(&lki.counters)),
+                    .map(|lki| read(lki.counters.read(Reader::Ability))),
                 BattlefieldDepartureCounterContext::Malformed => None,
                 BattlefieldDepartureCounterContext::NotBattlefieldDeparture => {
                     let object_id = event
@@ -9215,12 +9561,11 @@ fn read_counters_on_scope<T>(
         ObjectScope::BatchSource => {
             read_counters_on_live_or_lki_scope(state, scope, ctx, targets, read)
         }
-        ObjectScope::RingBearer => {
-            object_for_scope(state, scope, ctx, targets).map(|object| read(&object.counters))
-        }
+        ObjectScope::RingBearer => object_for_scope(state, scope, ctx, targets)
+            .map(|object| read(object.counters(Reader::Ability))),
         ObjectScope::CostPaidObject => ability
             .and_then(|ability| ability.cost_paid_object.as_ref())
-            .map(|snapshot| read(&snapshot.lki.counters)),
+            .map(|snapshot| read(snapshot.lki.counters.read(Reader::Ability))),
         ObjectScope::AmassedArmy => ability
             .and_then(|ability| ability.amassed_army_object.as_ref())
             .map(|snapshot| {
@@ -9233,7 +9578,7 @@ fn read_counters_on_scope<T>(
                     .and_then(|id| state.objects.get(&id))
                     .filter(|obj| obj.zone == crate::types::zones::Zone::Battlefield);
                 let counters = match live_on_battlefield {
-                    Some(obj) => &obj.counters,
+                    Some(obj) => obj.counters(Reader::Ability),
                     // CR 608.2h + CR 400.7: departure-time counters for THIS
                     // incarnation. The id-keyed `state.lki_cache` is overwritten
                     // on every departure, so it would report a later
@@ -9245,7 +9590,9 @@ fn read_counters_on_scope<T>(
                         .lki_by_incarnation
                         .get(&snapshot.object_id)
                         .and_then(|history| history.get(&snapshot.incarnation))
-                        .map_or(&snapshot.lki.counters, |lki| &lki.counters),
+                        .map_or(snapshot.lki.counters.read(Reader::Ability), |lki| {
+                            lki.counters.read(Reader::Ability)
+                        }),
                 };
                 read(counters)
             }),
@@ -9277,9 +9624,16 @@ fn read_counters_on_scope<T>(
                 let live = state.objects.get(&id);
                 let on_battlefield = live.is_some_and(|obj| obj.zone == Zone::Battlefield);
                 let departed = (!on_battlefield)
-                    .then(|| state.lki_cache.get(&id).map(|lki| &lki.counters))
+                    .then(|| {
+                        state
+                            .lki_cache
+                            .get(&id)
+                            .map(|lki| lki.counters.read(Reader::Ability))
+                    })
                     .flatten();
-                departed.or_else(|| live.map(|obj| &obj.counters)).map(read)
+                departed
+                    .or_else(|| live.map(|obj| obj.counters(Reader::Ability)))
+                    .map(read)
             }),
         // CR 201.5a: the stamped granter; unbound, the symbol reads the ability's source (CR 113.7).
         ObjectScope::GrantingObject => read_counters_on_scope(
@@ -9292,12 +9646,15 @@ fn read_counters_on_scope<T>(
         ),
         // CR 400.7 + CR 608.2h + CR 122.2: the bound incarnation's counters; once it has
         // changed zones its counters ceased to exist, so only a resolution reads its LKI.
-        ObjectScope::SpecificObject { object } => {
-            read_specific_object(state, object, ability, &|o| Some(read(&o.counters)), &|l| {
-                Some(read(&l.counters))
-            })
-        }
-        _ => object_for_scope(state, scope, ctx, targets).map(|obj| read(&obj.counters)),
+        ObjectScope::SpecificObject { object } => read_specific_object(
+            state,
+            object,
+            ability,
+            &|o| Some(read(o.counters(Reader::Ability))),
+            &|l| Some(read(l.counters.read(Reader::Ability))),
+        ),
+        _ => object_for_scope(state, scope, ctx, targets)
+            .map(|obj| read(obj.counters(Reader::Ability))),
     }
 }
 
@@ -9724,10 +10081,16 @@ where
         // call with no ability (statics, whose source is on the battlefield, and
         // direct unit reads) defaults to the look-back read.
         ObjectScope::Source => {
-            if ctx.trigger_source.is_some() {
-                return source_lki_for_context(state, &ctx)
-                    .and_then(|lki| lki_extract(&lki))
-                    .unwrap_or(0);
+            if let Some(source) = ctx.trigger_source.as_ref() {
+                return match source.source_read(state) {
+                    crate::types::game_state::TriggerSourceRead::ExactLive(object) => {
+                        obj_extract(object)
+                    }
+                    crate::types::game_state::TriggerSourceRead::Latched(context) => {
+                        lki_extract(latched_source_lki(state, context))
+                    }
+                }
+                .unwrap_or(0);
             }
             let expects_battlefield = ability.is_none_or(|a| a.trigger_source.is_some());
             if expects_battlefield {
@@ -10794,7 +11157,9 @@ fn player_filter_reads_life_history(filter: &PlayerFilter) -> bool {
         PlayerFilter::PlayerAttribute { attr, .. } => matches!(
             attr.as_ref(),
             QuantityRef::LifeLost { .. }
-                | QuantityRef::LifeGainedThisTurn { .. }
+                | QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(_)
+                }
                 | QuantityRef::SpellsCast {
                     window: TurnWindow::LastTurn,
                     ..
@@ -10878,8 +11243,8 @@ where
 {
     let values = players.into_iter().filter_map(&mut extract);
     match aggregate {
-        AggregateFunction::Max => values.max().unwrap_or(0),
-        AggregateFunction::Min => values.min().unwrap_or(0),
+        AggregateFunction::Max => greatest(values).unwrap_or(0),
+        AggregateFunction::Min => least(values).unwrap_or(0),
         AggregateFunction::Sum => values.sum(),
     }
 }
@@ -10986,8 +11351,8 @@ where
 {
     let values = players.into_iter().map(&mut extract);
     match aggregate {
-        AggregateFunction::Max => values.max().unwrap_or(0),
-        AggregateFunction::Min => values.min().unwrap_or(0),
+        AggregateFunction::Max => greatest(values).unwrap_or(0),
+        AggregateFunction::Min => least(values).unwrap_or(0),
         // CR 107.1: Individually representable tallies can overflow when summed.
         AggregateFunction::Sum => sum_saturating_i32(values),
     }
@@ -11042,7 +11407,7 @@ pub(crate) fn compute_party_size(state: &GameState, player: PlayerId) -> i32 {
 
     // CR 700.8b: try every permutation of the 4 slot indices and assign each
     // creature to the first slot in the permutation it satisfies. Take the
-    // maximum across all permutations.
+    // greatest count across all permutations.
     let permutations: [[u8; 4]; 24] = [
         [0, 1, 2, 3],
         [0, 1, 3, 2],
@@ -11069,10 +11434,9 @@ pub(crate) fn compute_party_size(state: &GameState, player: PlayerId) -> i32 {
         [3, 2, 0, 1],
         [3, 2, 1, 0],
     ];
-    let mut best: u32 = 0;
-    for perm in &permutations {
+    let count_under = |perm: &[u8; 4]| {
         let mut filled: u8 = 0;
-        let mut count: u32 = 0;
+        let mut count: i32 = 0;
         for &m in &masks {
             for &slot in perm {
                 let bit = 1u8 << slot;
@@ -11086,20 +11450,27 @@ pub(crate) fn compute_party_size(state: &GameState, player: PlayerId) -> i32 {
                 break;
             }
         }
-        if count > best {
-            best = count;
-            if best == 4 {
-                break;
-            }
-        }
-    }
-    best as i32
+        count
+    };
+    greatest(permutations.iter().map(count_under)).unwrap_or(0)
+}
+
+/// CR 608.2i + CR 201.2a: the same damage-time evidence determines
+/// both resolution and which lifetime answers distinguish loop frames.
+pub(crate) fn lifetime_source_matches(
+    record: &crate::types::game_state::PlayerDamageHistoryEntry,
+    kind: crate::types::ability::DamageKindFilter,
+    name: &str,
+) -> bool {
+    damage_kind_matches(record.kind, kind)
+        && record.source_core_types.contains(&CoreType::Creature)
+        && crate::game::filter::card_names_match(&record.source_name, name)
 }
 
 /// CR 120.1 + CR 510.1 + CR 120.9 + CR 608.2i + CR 120.2a/120.2b: Single
 /// authority for `PlayerFilter::OpponentDealtDamage` matching. `player` (in
-/// `relation` to `controller`) was dealt damage this turn when a
-/// `damage_dealt_this_turn` record targets it, its combat status matches `kind`
+/// `relation` to `controller`) was dealt damage in the selected window when a
+/// record targets it, its combat status matches `kind`
 /// (CR 120.2a combat / CR 120.2b noncombat / `Any` = either), AND its source
 /// matches `source`. `source = None` accepts any source (Tymna the Weaver);
 /// otherwise (CR 120.9) the record's CR 608.2i look-back source snapshot is
@@ -11116,6 +11487,7 @@ pub(crate) fn opponent_dealt_damage_matches(
     // payload rides as the whole filter (not four flat params) so the next
     // field does not re-trip `too_many_arguments`.
     let PlayerFilter::OpponentDealtDamage {
+        window,
         kind,
         source,
         min_sources,
@@ -11127,24 +11499,28 @@ pub(crate) fn opponent_dealt_damage_matches(
     let kind = *kind;
     let min_sources = *min_sources;
     let relation = *relation;
-    // CR 102.2 + CR 608.2c: `relation` gates the candidate population. `All`
-    // (clauses with no opponent word, e.g. Steel Hellkite) skips the gate so a
-    // damaged player who later controls the source still qualifies. `Opponent`
-    // keeps the HISTORICAL `player != controller` gate verbatim — deliberately
-    // not `is_opponent`, so team-game behavior for existing cards is unchanged
-    // (teammate refinement is a separate unit).
-    match relation {
-        crate::types::ability::PlayerRelation::All => {}
-        crate::types::ability::PlayerRelation::Opponent => {
-            if player == controller {
-                return false;
-            }
-        }
-        crate::types::ability::PlayerRelation::Controller => {
-            if player != controller {
-                return false;
-            }
-        }
+    use crate::types::ability::{lifetime_damage_source_name, HistoryWindow, PlayerRelation};
+
+    // CR 608.2i + CR 201.2a: Read the damage-time creature name and core type
+    // directly so the matcher observes only fields retained in lifetime facts.
+    if *window == HistoryWindow::ThisGame {
+        let Some(name) = lifetime_damage_source_name(source.as_deref(), min_sources) else {
+            return false;
+        };
+        return crate::game::players::matches_relation(state, player, controller, relation)
+            && state.player_damage_history.iter().any(|record| {
+                record.recipient == player && lifetime_source_matches(record, kind, name)
+            });
+    }
+
+    let records = &state.damage_dealt_this_turn;
+    let in_relation = match relation {
+        PlayerRelation::All => true,
+        PlayerRelation::Opponent => player != controller,
+        PlayerRelation::Controller => player == controller,
+    };
+    if !in_relation {
+        return false;
     }
     let ctx = FilterContext::from_source_with_controller(ability_source_id, controller)
         .for_quantity_population();
@@ -11160,20 +11536,16 @@ pub(crate) fn opponent_dealt_damage_matches(
             }
     };
     // CR 120.9: the fast, allocation-free `≥1` path for the common `min_sources
-    // == 1` case (every existing card). Only "N or more <source>" clauses
+    // == 1` case. Only "N or more <source>" clauses
     // (min_sources > 1, Admiral Beckett Brass) need to count DISTINCT sources.
     if min_sources <= 1 {
-        return state.damage_dealt_this_turn.iter().any(record_matches);
+        return records.iter().any(record_matches);
     }
     // CR 120.9 + CR 608.2i: count DISTINCT damaging sources by `source_id` (a
     // single Pirate dealing combat damage across two combat steps is ONE source,
     // not two), then require at least `min_sources` of them.
     let mut distinct: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
-    for r in state
-        .damage_dealt_this_turn
-        .iter()
-        .filter(|r| record_matches(r))
-    {
+    for r in records.iter().filter(|r| record_matches(r)) {
         distinct.insert(r.source_id);
         if distinct.len() as u32 >= min_sources {
             return true;
@@ -11208,6 +11580,7 @@ pub(crate) fn possessed_tracked_set_member(
     // `effects::publish_tracked_set`. Deliberately not routed through
     // `targeting::resolve_tracked_set_id`: that authority SKIPS empty sets, and
     // under mode scoping not skipping is the correct semantics here.
+    #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
     let Some((set_id, ids)) = state.tracked_object_sets.iter().max_by_key(|(id, _)| id.0) else {
         return false;
     };
@@ -11429,13 +11802,7 @@ pub(crate) fn player_count_matching_ids(
                         state, p.id, filter, controller, source_id,
                     ),
                     PlayerFilter::HighestSpeed => {
-                        let highest_speed = state
-                            .players
-                            .iter()
-                            .map(|player| effective_speed(state, player.id))
-                            .max()
-                            .unwrap_or(0);
-                        effective_speed(state, p.id) == highest_speed
+                        effective_speed(state, p.id) == crate::game::speed::highest_speed(state)
                     }
                     PlayerFilter::ZoneChangedThisWay => state
                         .last_zone_changed_ids
@@ -11684,8 +12051,8 @@ mod tests {
     use crate::types::events::{GameEvent, PlayerActionKind};
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
-        DamageRecord, ExileLink, ExileLinkKind, ManaSpentSourceSnapshot, WaitingFor,
-        ZoneChangeRecord,
+        AttackDeclarationRecord, DamageRecord, ExileLink, ExileLinkKind, ManaSpentSourceSnapshot,
+        WaitingFor, ZoneChangeRecord,
     };
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::keywords::Keyword;
@@ -11780,7 +12147,13 @@ mod tests {
         // Reach guard / control: 20 minus the highest total (15) is 5.
         let (state, scourge) = scourge_after_state_based_actions([12, 15], false);
         let object = &state.objects[&scourge];
-        assert_eq!((object.power, object.toughness), (Some(5), Some(5)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(5), Some(5))
+        );
 
         // Control: without the Platinum Angels the check eliminates both
         // players, so the elimination assertion below can fail.
@@ -11802,7 +12175,10 @@ mod tests {
             state.waiting_for
         );
         assert_eq!(
-            (object.power, object.toughness),
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
             (Some(i32::MAX), Some(i32::MAX))
         );
     }
@@ -11865,7 +12241,10 @@ mod tests {
             let mut runner = scenario.build();
             crate::game::layers::flush_layers(runner.state_mut());
             let object = &runner.state().objects[&valkyrie];
-            (object.power, object.toughness)
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside),
+            )
         };
 
         // Reach guard: 27 is 7 more than 20, so the bonus applies.
@@ -12078,7 +12457,8 @@ mod tests {
         };
         definition
             .target_constraints
-            .push(TargetSelectionConstraint::TotalManaValue {
+            .push(TargetSelectionConstraint::Total {
+                property: crate::types::ability::ObjectProperty::ManaValue,
                 comparator: Comparator::LE,
                 value: graveyard_count.clone(),
             });
@@ -12754,10 +13134,10 @@ mod tests {
         let creature_lki = |name: &str, controller: PlayerId| LKISnapshot {
             name: name.to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller,
             owner: controller,
@@ -12767,7 +13147,7 @@ mod tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
@@ -12808,6 +13188,55 @@ mod tests {
             2,
             "global creature attacker count must include every player's attackers"
         );
+    }
+
+    /// CR 400.7 + CR 508.6: with a latched source incarnation, "you attacked
+    /// with this creature" counts only the declaration of that exact object.
+    /// Two records share one `ObjectId` (a creature that died and was recast);
+    /// each latched incarnation counts only its own record.
+    #[test]
+    fn attacked_this_turn_self_ref_with_latched_incarnation_counts_only_that_object() {
+        let mut state = GameState::new_two_player(42);
+        let researcher = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Goblin Researcher".to_string(),
+            Zone::Battlefield,
+        );
+        let earlier = state.objects[&researcher].snapshot_for_attack_declaration(researcher);
+        let first = earlier
+            .incarnation
+            .expect("declaration snapshots stamp the incarnation");
+        let recast = first + 3;
+        state.attacker_declarations_this_turn = vec![
+            earlier.clone(),
+            AttackDeclarationRecord {
+                incarnation: Some(recast),
+                ..earlier
+            },
+        ];
+        let attacked_with_self = QuantityExpr::Ref {
+            qty: QuantityRef::AttackedThisTurn {
+                scope: CountScope::Controller,
+                filter: Some(TargetFilter::SelfRef),
+            },
+        };
+        for latched in [first, recast] {
+            assert_eq!(
+                resolve_quantity_with_ctx(
+                    &state,
+                    &attacked_with_self,
+                    PlayerId(0),
+                    QuantityContext {
+                        source_incarnation: Some(latched),
+                        ..QuantityContext::new(researcher)
+                    },
+                ),
+                1,
+                "latched incarnation {latched} must count only its own declaration"
+            );
+        }
     }
 
     #[test]
@@ -13260,7 +13689,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&perm_a).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Plus1Plus1, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
         // Controller's permanent B: Lore counter (distinct kind).
         let perm_b = create_object(
@@ -13273,7 +13703,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&perm_b).unwrap();
             obj.card_types.core_types.push(CoreType::Enchantment);
-            obj.counters.insert(CounterType::Lore, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Lore, 1);
         }
         // Controller's permanent C: another +1/+1 (same kind as A — counts once).
         let perm_c = create_object(
@@ -13286,8 +13717,9 @@ mod tests {
         {
             let obj = state.objects.get_mut(&perm_c).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Plus1Plus1, 3);
-            obj.counters
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 3);
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("charge".to_string()), 0);
         }
         // OPPONENT's permanent: Stun counter — MUST be excluded (CR 109.4).
@@ -13301,7 +13733,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&opp_perm).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Stun, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Stun, 1);
         }
 
         let filter = TargetFilter::Typed(TypedFilter {
@@ -13365,19 +13798,19 @@ mod tests {
             .objects
             .get_mut(&exiled)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         state
             .objects
             .get_mut(&graveyard)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 1);
         state
             .objects
             .get_mut(&battlefield)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Loyalty, 1);
 
         let filter = TargetFilter::Typed(TypedFilter {
@@ -13440,7 +13873,7 @@ mod tests {
             .objects
             .get_mut(&exiled)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state
             .objects
@@ -13453,7 +13886,7 @@ mod tests {
             .objects
             .get_mut(&graveyard)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 1);
         state
             .objects
@@ -13466,7 +13899,7 @@ mod tests {
             .objects
             .get_mut(&battlefield)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         state
             .objects
@@ -13479,7 +13912,7 @@ mod tests {
             .objects
             .get_mut(&graveyard_creature)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Loyalty, 1);
 
         let filter = TargetFilter::Or {
@@ -13609,20 +14042,20 @@ mod tests {
             .objects
             .get_mut(&excluded_member)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state.objects.get_mut(&included_member).unwrap().color = vec![ManaColor::Green];
         state
             .objects
             .get_mut(&included_member)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 1);
         state
             .objects
             .get_mut(&battlefield_nonmember)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         let tracked = TrackedSetId(1);
@@ -13719,7 +14152,7 @@ mod tests {
                 object.card_types.core_types.push(CoreType::Creature);
                 object.base_card_types = object.card_types.clone();
                 object.color = vec![color];
-                object.counters.insert(counter_type, 1);
+                object.counters_mut(Reader::Outside).insert(counter_type, 1);
                 id
             };
         let excluded_red = add_member(
@@ -13765,7 +14198,7 @@ mod tests {
             .objects
             .get_mut(&outsider)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
 
         let tracked = TrackedSetId(11);
@@ -13850,19 +14283,19 @@ mod tests {
             .objects
             .get_mut(&exiled)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state
             .objects
             .get_mut(&graveyard)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 1);
         state
             .objects
             .get_mut(&battlefield)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         let zone_filter = |zone| {
@@ -13909,13 +14342,13 @@ mod tests {
             .objects
             .get_mut(&first)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state
             .objects
             .get_mut(&second)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         let root = ResolvedAbility::new(
@@ -14294,6 +14727,7 @@ mod tests {
                 group_by: None,
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
             QuantityRef::DamageDealtThisTurn {
                 source: Box::new(TargetFilter::Any),
@@ -14302,6 +14736,7 @@ mod tests {
                 group_by: None,
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
             QuantityRef::PropertyAggregate(
                 crate::types::ability::PropertyAggregate::new(
@@ -14700,8 +15135,8 @@ mod tests {
             let object = state.objects.get_mut(&id).unwrap();
             object.card_types.core_types = vec![core_type];
             object.base_card_types = object.card_types.clone();
-            object.power = Some(3);
-            object.toughness = Some(3);
+            object.set_power(Some(3));
+            object.set_toughness(Some(3));
             id
         };
         let source = add(&mut state, "Source creature", CoreType::Creature);
@@ -14896,13 +15331,15 @@ mod tests {
             let object = state.objects.get_mut(&id).unwrap();
             object.card_types.core_types = vec![CoreType::Creature];
             object.base_card_types = object.card_types.clone();
-            object.power = Some(i32::try_from(value).unwrap());
-            object.base_power = object.power;
-            object.toughness = Some(4);
-            object.base_toughness = object.toughness;
+            object.set_power(Some(i32::try_from(value).unwrap()));
+            object.set_copiable_base_power(object.power(Reader::Outside));
+            object.set_toughness(Some(4));
+            object.set_copiable_base_toughness(object.toughness(Reader::Outside));
             object.mana_cost = ManaCost::generic(value);
             if value != 0 {
-                object.counters.insert(CounterType::Time, value);
+                object
+                    .counters_mut(Reader::Outside)
+                    .insert(CounterType::Time, value);
             }
             id
         };
@@ -14979,6 +15416,28 @@ mod tests {
             assert_eq!(values, [2, 2],
                 "A and B meet the source-relative threshold; a leaked artifact recipient would leave only B: {outer:?}");
         }
+    }
+
+    /// CR 700.8b: the party size is the highest count over the slot assignments, an extremum read.
+    #[test]
+    fn compute_party_size_is_an_extremum_read() {
+        let mut state = GameState::new_two_player(42);
+        for subtype in ["Cleric", "Wizard"] {
+            let id = create_object(
+                &mut state,
+                CardId(100),
+                PlayerId(0),
+                "Test Creature".to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types = vec![CoreType::Creature];
+            obj.card_types.subtypes = vec![subtype.to_string()];
+        }
+        let (size, read) = crate::game::extremum::record_extremum_reads(|| {
+            compute_party_size(&state, PlayerId(0))
+        });
+        assert_eq!((size, read), (2, true));
     }
 
     /// CR 700.8 + CR 700.8b: party size — building-block test exercising
@@ -17484,16 +17943,19 @@ mod tests {
             Zone::Graveyard,
         );
         let zubera = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Zubera".to_string(), "Spirit".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let non_zubera = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Human".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let zubera_bounced = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Zubera".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(12), Some(Zone::Battlefield), Zone::Hand)
@@ -17523,6 +17985,7 @@ mod tests {
             Zone::Battlefield,
         );
         let p0_owned = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17533,6 +17996,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Hand), Zone::Graveyard)
         };
         let p0_owned_stolen = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Artifact],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17543,6 +18007,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let p1_owned_stolen_by_p0 = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(1),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17553,6 +18018,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(12), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let token = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17564,6 +18030,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(13), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let nonpermanent = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Instant],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17612,21 +18079,24 @@ mod tests {
             Zone::Battlefield,
         );
         let dalek_a = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Dalek".to_string()],
-            power: Some(3),
+            power: (Some(3)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let dalek_b = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Dalek".to_string()],
-            power: Some(3),
+            power: (Some(3)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let non_dalek = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Human".to_string()],
-            power: Some(7),
+            power: (Some(7)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(12), Some(Zone::Battlefield), Zone::Graveyard)
         };
         state
@@ -17670,6 +18140,73 @@ mod tests {
         assert_eq!(
             resolve_quantity(&state, &none_match, PlayerId(0), source),
             0
+        );
+    }
+
+    /// CR 107.1: no rule bounds the total, so two death-time power snapshots
+    /// that each fit `i32` can sum past it; the i32 reading saturates for i32
+    /// readers; the amount reading is exact.
+    ///
+    /// Genesis of the Daleks, chapter IV: "Target opponent faces a villainous
+    /// choice — Destroy all Dalek creatures and each of your opponents loses
+    /// life equal to the total power of Daleks that died this turn, or destroy
+    /// all non-Dalek creatures." Maskwood Nexus: "Creatures you control are
+    /// every creature type. The same is true for creature spells you control
+    /// and creature cards you own that aren't on the battlefield." Serra
+    /// Avatar: "Serra Avatar's power and toughness are each equal to your life
+    /// total." Two Serra Avatars that die as Daleks at 1,342,177,280 life have
+    /// total power 2,684,354,560.
+    #[test]
+    fn zone_change_aggregate_sum_saturates_past_i32() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1000),
+            PlayerId(0),
+            "Genesis of the Daleks".to_string(),
+            Zone::Battlefield,
+        );
+        let dalek_a = ZoneChangeRecord {
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Dalek".to_string()],
+            power: (Some(1_342_177_280)).into(),
+            ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Battlefield), Zone::Graveyard)
+        };
+        let dalek_b = ZoneChangeRecord {
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Dalek".to_string()],
+            power: (Some(1_342_177_280)).into(),
+            ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
+        };
+        state.zone_changes_this_turn.extend([dalek_a, dalek_b]);
+
+        let dalek_filter = TargetFilter::Typed(TypedFilter::default().subtype("Dalek".to_string()));
+
+        let sum = QuantityExpr::Ref {
+            qty: QuantityRef::ZoneChangeAggregateThisTurn {
+                from: Some(Zone::Battlefield),
+                to: Some(Zone::Graveyard),
+                filter: dalek_filter,
+                function: AggregateFunction::Sum,
+                property: ObjectProperty::Power,
+            },
+        };
+        assert_eq!(
+            resolve_quantity(&state, &sum, PlayerId(0), source),
+            i32::MAX
+        );
+        let ability = ResolvedAbility::new(
+            Effect::LoseLife {
+                amount: sum.clone(),
+                target: None,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        assert_eq!(
+            resolve_amount_with_targets(&state, &sum, &ability),
+            2_684_354_560
         );
     }
 
@@ -17755,6 +18292,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 5);
@@ -17810,6 +18348,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 1);
@@ -17852,6 +18391,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 1);
@@ -17907,6 +18447,7 @@ mod tests {
                 group_by: None,
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(
@@ -18030,6 +18571,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         // P0's single largest source contribution is 5 (Lightning Rig: 3+2),
@@ -18067,6 +18609,7 @@ mod tests {
                     group_by,
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Total,
+                    window: TurnWindow::ThisTurn,
                 },
             };
 
@@ -18288,6 +18831,7 @@ mod tests {
                 group_by: Some(DamageGroupKey::Target),
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(
@@ -18308,6 +18852,7 @@ mod tests {
                 group_by: Some(DamageGroupKey::Target),
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(
@@ -18387,6 +18932,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         // P0 still sees their 4 damage even though the live source is now P1's.
@@ -18441,6 +18987,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
 
@@ -18503,6 +19050,7 @@ mod tests {
                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(
@@ -18534,6 +19082,7 @@ mod tests {
                 group_by,
                 damage_kind,
                 channel,
+                window,
             } => {
                 assert_eq!(*source, TargetFilter::Any);
                 assert_eq!(*target, TargetFilter::SelfRef);
@@ -18545,6 +19094,11 @@ mod tests {
                     DamageChannel::Total,
                     "legacy JSON should default channel to Total"
                 );
+                assert_eq!(
+                    window,
+                    TurnWindow::ThisTurn,
+                    "legacy JSON should default window to ThisTurn"
+                );
                 // Sanity: an explicit Max+SourceId still round-trips.
                 let new_form = QuantityRef::DamageDealtThisTurn {
                     source: Box::new(TargetFilter::Any),
@@ -18554,6 +19108,7 @@ mod tests {
                     damage_kind: DamageKindFilter::Any,
 
                     channel: DamageChannel::Total,
+                    window: TurnWindow::ThisTurn,
                 };
                 let round_trip: QuantityRef =
                     serde_json::from_str(&serde_json::to_string(&new_form).unwrap()).unwrap();
@@ -18561,6 +19116,94 @@ mod tests {
             }
             other => panic!("expected DamageDealtThisTurn, got {other:?}"),
         }
+    }
+
+    /// CR 120.1 + CR 120.2a + CR 120.2b + CR 500.1: `TurnWindow::ThisTurn` and
+    /// `TurnWindow::LastTurn` read strictly isolated damage ledgers and apply
+    /// `DamageKindFilter` independently on each ledger.
+    #[test]
+    fn resolve_damage_dealt_isolates_this_turn_and_last_turn_ledgers() {
+        use crate::types::ability::DamageKindFilter;
+        use crate::types::game_state::DamageRecord;
+
+        let mut state = GameState::new_two_player(42);
+        state.damage_dealt_this_turn.push_back(DamageRecord {
+            source_id: ObjectId(1),
+            target: TargetRef::Player(PlayerId(1)),
+            amount: 5,
+            is_combat: false,
+            ..Default::default()
+        });
+        state.damage_dealt_last_turn.push_back(DamageRecord {
+            source_id: ObjectId(2),
+            target: TargetRef::Player(PlayerId(1)),
+            amount: 2,
+            is_combat: false,
+            ..Default::default()
+        });
+        state.damage_dealt_last_turn.push_back(DamageRecord {
+            source_id: ObjectId(3),
+            target: TargetRef::Player(PlayerId(1)),
+            amount: 7,
+            is_combat: true,
+            ..Default::default()
+        });
+
+        let query = |window: TurnWindow, damage_kind: DamageKindFilter| QuantityExpr::Ref {
+            qty: QuantityRef::DamageDealtThisTurn {
+                source: Box::new(TargetFilter::Any),
+                target: Box::new(TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::Player,
+                        TargetFilter::Typed(
+                            TypedFilter::default().controller(ControllerRef::Opponent),
+                        ),
+                    ],
+                }),
+                aggregate: AggregateFunction::Sum,
+                group_by: None,
+                damage_kind,
+                channel: DamageChannel::Total,
+                window,
+            },
+        };
+
+        assert_eq!(
+            resolve_quantity(
+                &state,
+                &query(TurnWindow::ThisTurn, DamageKindFilter::NoncombatOnly),
+                PlayerId(0),
+                ObjectId(99),
+            ),
+            5
+        );
+        assert_eq!(
+            resolve_quantity(
+                &state,
+                &query(TurnWindow::LastTurn, DamageKindFilter::NoncombatOnly),
+                PlayerId(0),
+                ObjectId(99),
+            ),
+            2
+        );
+        assert_eq!(
+            resolve_quantity(
+                &state,
+                &query(TurnWindow::LastTurn, DamageKindFilter::CombatOnly),
+                PlayerId(0),
+                ObjectId(99),
+            ),
+            7
+        );
+        assert_eq!(
+            resolve_quantity(
+                &state,
+                &query(TurnWindow::LastTurn, DamageKindFilter::Any),
+                PlayerId(0),
+                ObjectId(99),
+            ),
+            9
+        );
     }
 
     // CR 603.10a + CR 603.6e: Hateful Eidolon's "for each Aura you controlled that
@@ -18576,6 +19219,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let dying_id = ObjectId(200);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             attachments: vec![
                 AttachmentSnapshot {
                     object_id: ObjectId(301),
@@ -19323,7 +19967,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&land_with_two).unwrap();
             obj.card_types.core_types.push(CoreType::Land);
-            obj.counters.insert(CounterType::Plus1Plus1, 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 2);
         }
 
         let other_land = create_object(
@@ -19390,9 +20035,9 @@ mod tests {
         {
             let obj = state.objects.get_mut(&counted).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("charge".to_string()), u32::MAX);
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("oil".to_string()), 1);
         }
 
@@ -19438,7 +20083,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&counted).unwrap();
             obj.controller = PlayerId(1);
-            obj.counters.insert(CounterType::Plus1Plus1, 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 2);
         }
 
         let expr = QuantityExpr::Ref {
@@ -19791,6 +20437,7 @@ mod tests {
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::PlayerCount {
                 filter: PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind: DamageKindFilter::CombatOnly,
                     source: None,
 
@@ -19843,6 +20490,7 @@ mod tests {
                 &QuantityExpr::Ref {
                     qty: QuantityRef::PlayerCount {
                         filter: PlayerFilter::OpponentDealtDamage {
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             kind,
                             source: None,
                             min_sources: 1,
@@ -19884,6 +20532,7 @@ mod tests {
         assert_eq!(
             legacy,
             PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: DamageKindFilter::CombatOnly,
                 source: None,
                 min_sources: 1,
@@ -19897,6 +20546,7 @@ mod tests {
         assert_eq!(
             any,
             PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: DamageKindFilter::Any,
                 source: None,
                 min_sources: 1,
@@ -19904,6 +20554,39 @@ mod tests {
             }
         );
         let reser = serde_json::to_string(&any).unwrap();
+        assert_eq!(reser, r#"{"type":"OpponentDealtDamage","kind":"Any"}"#);
+        let lifetime = PlayerFilter::OpponentDealtDamage {
+            window: crate::types::ability::HistoryWindow::ThisGame,
+            kind: DamageKindFilter::CombatOnly,
+            source: Some(Box::new(TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Creature).properties(vec![FilterProp::Named {
+                    name: "Gollum, Obsessed Stalker".to_owned(),
+                }]),
+            ))),
+            min_sources: 1,
+            relation: crate::types::ability::PlayerRelation::Opponent,
+        };
+        let lifetime_json = serde_json::to_value(&lifetime).unwrap();
+        assert_eq!(lifetime_json["window"], "ThisGame");
+        assert_eq!(
+            serde_json::from_value::<PlayerFilter>(lifetime_json.clone()).unwrap(),
+            lifetime
+        );
+        // A lifetime read without its named creature source is rejected.
+        let mut sourceless = lifetime_json;
+        sourceless.as_object_mut().unwrap().remove("source");
+        assert!(serde_json::from_value::<PlayerFilter>(sourceless).is_err());
+        let mut cycling = serde_json::to_value(QuantityRef::CardsCycled {
+            scope: CountScope::Controller,
+            window: crate::types::ability::HistoryWindow::ThisTurn,
+            name: None,
+        })
+        .unwrap();
+        assert_eq!(
+            cycling.as_object_mut().unwrap().remove("window").unwrap(),
+            "ThisTurn"
+        );
+        assert!(serde_json::from_value::<QuantityRef>(cycling).is_err());
         let back: PlayerFilter = serde_json::from_str(&reser).unwrap();
         assert_eq!(any, back);
 
@@ -19923,6 +20606,7 @@ mod tests {
         assert_eq!(
             all,
             PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: DamageKindFilter::CombatOnly,
                 source: None,
                 min_sources: 1,
@@ -19947,6 +20631,7 @@ mod tests {
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::PlayerCount {
                 filter: PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind: DamageKindFilter::CombatOnly,
                     source: None,
 
@@ -19996,6 +20681,7 @@ mod tests {
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::PlayerCount {
                 filter: PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind: DamageKindFilter::CombatOnly,
                     source: Some(Box::new(dragon_filter)),
 
@@ -20040,6 +20726,7 @@ mod tests {
                 &QuantityExpr::Ref {
                     qty: QuantityRef::PlayerCount {
                         filter: PlayerFilter::OpponentDealtDamage {
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             kind: DamageKindFilter::CombatOnly,
                             source: Some(Box::new(source)),
 
@@ -20107,6 +20794,7 @@ mod tests {
                         damage_kind: DamageKindFilter::Any,
 
                         channel: DamageChannel::Total,
+                        window: TurnWindow::ThisTurn,
                     },
                 },
                 PlayerId(0),
@@ -20583,7 +21271,7 @@ mod tests {
 
     /// CR 119.3: the gained-direction sibling reads each candidate's
     /// `life_gained_this_turn` through `candidate_player_scalar` — the arm this
-    /// change adds. Before the arm, `PlayerAttribute` with `LifeGainedThisTurn`
+    /// change adds. Before the arm, `PlayerAttribute` with `LifeGained`
     /// failed the candidate predicate closed and resolved to 0 (a false green
     /// for a parsed "for each player who gained life this turn").
     #[test]
@@ -20600,8 +21288,10 @@ mod tests {
             qty: QuantityRef::PlayerCount {
                 filter: PlayerFilter::PlayerAttribute {
                     relation: PlayerRelation::All,
-                    attr: Box::new(QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::ScopedPlayer,
+                    attr: Box::new(QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::ScopedPlayer,
+                        ),
                     }),
                     comparator: Comparator::GE,
                     value: Box::new(QuantityExpr::Fixed { value: 1 }),
@@ -20852,7 +21542,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Loyalty, 4);
 
         let expr = QuantityExpr::Ref {
@@ -20878,7 +21568,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 3);
         let lki = state.objects[&source].snapshot_for_mana_spent();
         state.lki_cache.insert(source, lki);
@@ -20907,7 +21597,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 3);
 
         let mut events = Vec::new();
@@ -20970,7 +21660,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 3);
 
         let mut events = Vec::new();
@@ -21024,7 +21714,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 3);
 
         let mut events = Vec::new();
@@ -21032,7 +21722,7 @@ mod tests {
         assert_eq!(
             state.lki_cache.get(&source).map(|lki| {
                 counter_count_from_map(
-                    &lki.counters,
+                    lki.counters.read(Reader::Outside),
                     Some(&CounterType::Generic("charge".to_string())),
                 )
             }),
@@ -21098,9 +21788,9 @@ mod tests {
         // Sum across distinct counter types — Gemstone Mine prints "mining",
         // depletion-land cycle prints "depletion", etc. The any-type resolver
         // must aggregate every present type, not just one canonical kind.
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("mining".to_string()), 2);
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 3);
 
         let expr = QuantityExpr::Ref {
@@ -21133,10 +21823,10 @@ mod tests {
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 0);
     }
 
-    /// CR 119.4 (Π-4): `LifeGainedThisTurn { Opponent { Sum } }` sums life
+    /// CR 119.3 (Π-4): `LifeGained` with `ThisTurn(Opponent { Sum })` sums life
     /// gained across opponents, excluding the controller. Locks in the
     /// opponent-axis semantic introduced by Π-4 (no pre-Π-4 equivalent —
-    /// `LifeGainedThisTurn` was unit-variant controller-only before).
+    /// `LifeGained` was unit-variant controller-only before).
     #[test]
     fn resolve_quantity_opponent_life_gained_this_turn_sum() {
         use crate::types::format::FormatConfig;
@@ -21147,10 +21837,10 @@ mod tests {
         state.players[2].life_gained_this_turn = 2;
 
         let expr = QuantityExpr::Ref {
-            qty: QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Opponent {
+            qty: QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Opponent {
                     aggregate: AggregateFunction::Sum,
-                },
+                }),
             },
         };
         // Controller = player 0: opponents are 1 and 2 → 7 + 2 = 9.
@@ -22184,8 +22874,8 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&source).unwrap();
-        obj.power = Some(5);
-        obj.toughness = Some(3);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(3));
         obj.card_types.core_types.push(CoreType::Creature);
 
         let expr = QuantityExpr::Ref {
@@ -22308,13 +22998,13 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&target).unwrap();
-            obj.power = Some(5);
-            obj.toughness = Some(5);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(5));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         let mut stale_lki = state.objects[&target].snapshot_public_characteristics();
-        stale_lki.power = Some(2);
-        stale_lki.toughness = Some(2);
+        stale_lki.power = (Some(2)).into();
+        stale_lki.toughness = (Some(2)).into();
         state.lki_cache.insert(target, stale_lki);
 
         let expr = QuantityExpr::Ref {
@@ -22359,16 +23049,16 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1); // layer-7 already reverted to base on exit
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1)); // layer-7 already reverted to base on exit
+            obj.set_toughness(Some(1));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         // Buffed last-known-information from while it was on the battlefield (3/3).
         let mut lki = state.objects[&source].snapshot_public_characteristics();
-        lki.power = Some(3);
-        lki.toughness = Some(3);
+        lki.power = (Some(3)).into();
+        lki.toughness = (Some(3)).into();
         state.lki_cache.insert(source, lki);
 
         let power = QuantityExpr::Ref {
@@ -22411,13 +23101,13 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         let mut stale_lki = state.objects[&source].snapshot_public_characteristics();
-        stale_lki.power = Some(1);
-        stale_lki.toughness = Some(1);
+        stale_lki.power = (Some(1)).into();
+        stale_lki.toughness = (Some(1)).into();
         state.lki_cache.insert(source, stale_lki);
 
         let power = QuantityExpr::Ref {
@@ -22456,16 +23146,16 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         // Stale buffed battlefield LKI from when the creature died earlier this step.
         let mut lki = state.objects[&source].snapshot_public_characteristics();
-        lki.power = Some(3);
-        lki.toughness = Some(3);
+        lki.power = (Some(3)).into();
+        lki.toughness = (Some(3)).into();
         state.lki_cache.insert(source, lki);
 
         let power = QuantityExpr::Ref {
@@ -22511,15 +23201,15 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         let mut lki = state.objects[&source].snapshot_public_characteristics();
-        lki.power = Some(5);
-        lki.toughness = Some(5);
+        lki.power = (Some(5)).into();
+        lki.toughness = (Some(5)).into();
         state.lki_cache.insert(source, lki);
         state.current_trigger_event = Some(crate::types::events::GameEvent::ZoneChanged {
             object_id: source,
@@ -22563,12 +23253,12 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.base_power = Some(1);
-            obj.power = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_power(Some(1));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         let mut lki = state.objects[&source].snapshot_public_characteristics();
-        lki.power = Some(6);
+        lki.power = (Some(6)).into();
         state.lki_cache.insert(source, lki);
         state.current_trigger_event = Some(crate::types::events::GameEvent::ZoneChanged {
             object_id: source,
@@ -22975,8 +23665,8 @@ mod tests {
                 Zone::Battlefield,
             );
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(*pwr);
-            obj.toughness = Some(1);
+            obj.set_power(Some(*pwr));
+            obj.set_toughness(Some(1));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         let source = create_object(
@@ -23018,8 +23708,8 @@ mod tests {
                 Zone::Battlefield,
             );
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(*pwr);
-            obj.toughness = Some(1);
+            obj.set_power(Some(*pwr));
+            obj.set_toughness(Some(1));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         let source = create_object(
@@ -23044,6 +23734,125 @@ mod tests {
             ),
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 10);
+    }
+
+    /// Oversimplify: "Exile all creatures. Each player creates a 0/0 green and
+    /// blue Fractal creature token and puts a number of +1/+1 counters on it
+    /// equal to the total power of creatures they controlled that were exiled
+    /// this way." reads a `PropertyAggregate` Sum of power. CR 107.1: the total
+    /// is exact in the amount reading and saturates in the i32 reading. This
+    /// test checks the amount reading only.
+    #[test]
+    fn aggregate_sum_power_amount_is_exact_past_i32() {
+        use crate::types::ability::AggregateFunction;
+        use crate::types::ability::ObjectProperty;
+
+        let mut state = GameState::new_two_player(42);
+        for i in 0..2u64 {
+            let id = create_object(
+                &mut state,
+                CardId(i + 1),
+                PlayerId(0),
+                format!("Creature {i}"),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.set_power(Some(1_342_177_280));
+            obj.set_toughness(Some(1));
+            obj.card_types.core_types.push(CoreType::Creature);
+        }
+        let source = create_object(
+            &mut state,
+            CardId(10),
+            PlayerId(0),
+            "Source".to_string(),
+            Zone::Battlefield,
+        );
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::PropertyAggregate(
+                crate::types::ability::PropertyAggregate::new(
+                    AggregateFunction::Sum,
+                    ObjectProperty::Power,
+                    crate::types::ability::CardTypeSetSource::Objects {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::creature().controller(ControllerRef::You),
+                        ),
+                    },
+                )
+                .expect("statically valid property aggregate"),
+            ),
+        };
+        assert_eq!(
+            resolve_quantity(&state, &expr, PlayerId(0), source),
+            i32::MAX
+        );
+        let ability = ResolvedAbility::new(
+            Effect::LoseLife {
+                amount: expr.clone(),
+                target: None,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        assert_eq!(
+            resolve_amount_with_targets(&state, &expr, &ability),
+            2_684_354_560
+        );
+    }
+
+    /// Phthisis: "Destroy target creature. Its controller loses life equal to
+    /// its power plus its toughness." is a `QuantityExpr::Sum`. CR 107.1b + the
+    /// Phthisis ruling ("If that total is negative, its controller doesn't gain
+    /// or lose any life."): a negative total is 0.
+    #[test]
+    fn amount_reading_sums_exactly_and_floors_at_zero() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Phthisis".to_string(),
+            Zone::Stack,
+        );
+        let fixed = |value: i32| QuantityExpr::Fixed { value };
+        let sum = |values: &[i32]| QuantityExpr::Sum {
+            exprs: values.iter().copied().map(fixed).collect(),
+        };
+        let amount = |expr: &QuantityExpr| {
+            let ability = ResolvedAbility::new(
+                Effect::LoseLife {
+                    amount: expr.clone(),
+                    target: None,
+                },
+                vec![],
+                source,
+                PlayerId(0),
+            );
+            resolve_amount_with_targets(&state, expr, &ability)
+        };
+
+        let two_max = sum(&[i32::MAX, i32::MAX]);
+        assert_eq!(amount(&two_max), 4_294_967_294);
+        assert_eq!(
+            resolve_quantity(&state, &two_max, PlayerId(0), source),
+            i32::MAX,
+            "the i32 reading of the same sum saturates"
+        );
+        assert_eq!(amount(&sum(&[i32::MAX, i32::MAX, i32::MAX])), u32::MAX);
+        // CR 107.1b: the release base wraps this total to a positive
+        // 1,610,612,736; the exact total is negative, so the amount is 0.
+        assert_eq!(amount(&sum(&[-1_342_177_280, -1_342_177_280])), 0);
+        assert_eq!(amount(&sum(&[-5, 2])), 0);
+        // Every operator other than `Sum` is its i32 reading.
+        assert_eq!(
+            amount(&QuantityExpr::Multiply {
+                factor: 2,
+                inner: Box::new(fixed(i32::MAX)),
+            }),
+            2_147_483_647
+        );
+        assert_eq!(amount(&fixed(7)), 7);
     }
 
     #[test]
@@ -23142,7 +23951,7 @@ mod tests {
             );
             let object = state.objects.get_mut(&id).unwrap();
             object.card_types.core_types = vec![CoreType::Creature];
-            object.power = Some(power);
+            object.set_power(Some(power));
         }
         let artifact = create_object(
             &mut state,
@@ -23153,7 +23962,7 @@ mod tests {
         );
         let object = state.objects.get_mut(&artifact).unwrap();
         object.card_types.core_types = vec![CoreType::Artifact];
-        object.power = Some(100);
+        object.set_power(Some(100));
 
         for (function, expected) in [
             (AggregateFunction::Sum, 7),
@@ -23198,7 +24007,7 @@ mod tests {
         );
         let object = state.objects.get_mut(&departed).unwrap();
         object.card_types.core_types = vec![CoreType::Creature];
-        object.power = Some(6);
+        object.set_power(Some(6));
         state.last_zone_changed_ids = vec![departed];
 
         let expr = QuantityExpr::Ref {
@@ -23243,7 +24052,11 @@ mod tests {
             "Chain member".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&chain_member).unwrap().power = Some(2);
+        state
+            .objects
+            .get_mut(&chain_member)
+            .unwrap()
+            .set_power(Some(2));
         let batch_member = create_object(
             &mut state,
             CardId(522),
@@ -23251,7 +24064,11 @@ mod tests {
             "Batch member".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&batch_member).unwrap().power = Some(5);
+        state
+            .objects
+            .get_mut(&batch_member)
+            .unwrap()
+            .set_power(Some(5));
 
         let set_id = crate::types::identifiers::TrackedSetId(state.next_tracked_set_id);
         state.next_tracked_set_id += 1;
@@ -23447,18 +24264,18 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&oak).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(3);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(3));
             obj.incarnation = 3;
             obj.card_types.core_types = vec![CoreType::Creature];
         }
         let pumped = LKISnapshot {
             name: "Oak".to_string(),
             token_image_ref: None,
-            power: Some(5),
-            toughness: Some(6),
-            base_power: Some(2),
-            base_toughness: Some(3),
+            power: (Some(5)).into(),
+            toughness: (Some(6)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(3)).into(),
             mana_value: 3,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -23667,7 +24484,11 @@ mod tests {
             // the requested incarnation, and pin the origin to it.
             state.lki_by_incarnation.clear();
             let pumped = state.lki_cache.get(&oak).expect("staged pump").clone();
-            assert_eq!(pumped.power, Some(5), "staged pump shape");
+            assert_eq!(
+                pumped.power.read(Reader::Outside),
+                Some(5),
+                "staged pump shape"
+            );
             state
                 .lki_by_incarnation
                 .entry(oak)
@@ -23759,7 +24580,7 @@ mod tests {
                 );
             if record != Record::Nothing {
                 let mut departed = state.objects[&member].clone();
-                departed.power = Some(5);
+                departed.set_power(Some(5));
                 state
                     .lki_by_incarnation
                     .entry(member)
@@ -24052,7 +24873,11 @@ mod tests {
         let oak = state.tracked_object_sets.get(&set).expect("staged set")[0];
         state.lki_by_incarnation.clear();
         let pumped = state.lki_cache.get(&oak).expect("staged pump").clone();
-        assert_eq!(pumped.power, Some(5), "staged pump shape");
+        assert_eq!(
+            pumped.power.read(Reader::Outside),
+            Some(5),
+            "staged pump shape"
+        );
         state
             .lki_by_incarnation
             .entry(oak)
@@ -24234,7 +25059,7 @@ mod tests {
             "Brute".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&brute).unwrap().power = Some(5);
+        state.objects.get_mut(&brute).unwrap().set_power(Some(5));
         let mut ability = ResolvedAbility::new(
             Effect::TargetOnly {
                 target: TargetFilter::Any,
@@ -24257,7 +25082,7 @@ mod tests {
         // The test-helper move does not run the production battlefield-exit
         // revert; model it explicitly so the live return reads base 2 while
         // the recorded departure keeps pumped 5.
-        state.objects.get_mut(&brute).unwrap().power = Some(2);
+        state.objects.get_mut(&brute).unwrap().set_power(Some(2));
         ability.replace_target_occurrences(vec![
             (TargetRef::Object(brute), Some(current)),
             (TargetRef::Object(brute), Some(stale)),
@@ -24304,7 +25129,7 @@ mod tests {
             "Brute".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&brute).unwrap().power = Some(5);
+        state.objects.get_mut(&brute).unwrap().set_power(Some(5));
         let mut ability = ResolvedAbility::new(
             Effect::TargetOnly {
                 target: TargetFilter::Any,
@@ -24324,7 +25149,7 @@ mod tests {
             state.objects.get(&brute).expect("brute returned"),
         );
         assert_ne!(stale, current, "reach guard: divergent pins required");
-        state.objects.get_mut(&brute).unwrap().power = Some(2);
+        state.objects.get_mut(&brute).unwrap().set_power(Some(2));
         ability.replace_target_occurrences(vec![
             (TargetRef::Object(brute), Some(current)),
             (TargetRef::Object(brute), Some(stale)),
@@ -24374,6 +25199,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets,
             trigger_context: None,
@@ -24433,7 +25259,7 @@ mod tests {
             "Brute".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&brute).unwrap().power = Some(5);
+        state.objects.get_mut(&brute).unwrap().set_power(Some(5));
         let mut ability = ResolvedAbility::new(
             Effect::TargetOnly {
                 target: TargetFilter::Any,
@@ -24451,7 +25277,7 @@ mod tests {
             state.objects.get(&brute).expect("brute returned"),
         );
         assert_ne!(stale, current, "reach guard: divergent pins required");
-        state.objects.get_mut(&brute).unwrap().power = Some(2);
+        state.objects.get_mut(&brute).unwrap().set_power(Some(2));
         ability.replace_target_occurrences(vec![
             (TargetRef::Object(brute), Some(current)),
             (TargetRef::Object(brute), Some(stale)),
@@ -24498,7 +25324,7 @@ mod tests {
             "Brute".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&brute).unwrap().power = Some(5);
+        state.objects.get_mut(&brute).unwrap().set_power(Some(5));
         let mut ability = ResolvedAbility::new(
             Effect::TargetOnly {
                 target: TargetFilter::Any,
@@ -24516,7 +25342,7 @@ mod tests {
             state.objects.get(&brute).expect("brute returned"),
         );
         assert_ne!(stale, current, "reach guard: divergent pins required");
-        state.objects.get_mut(&brute).unwrap().power = Some(2);
+        state.objects.get_mut(&brute).unwrap().set_power(Some(2));
         ability.replace_target_occurrences(vec![
             (TargetRef::Object(brute), Some(current)),
             (TargetRef::Object(brute), Some(stale)),
@@ -24567,6 +25393,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets,
             trigger_context: None,
@@ -24625,7 +25452,7 @@ mod tests {
             "Brute".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&brute).unwrap().power = Some(5);
+        state.objects.get_mut(&brute).unwrap().set_power(Some(5));
         let mut ability = ResolvedAbility::new(
             Effect::TargetOnly {
                 target: TargetFilter::Any,
@@ -24724,6 +25551,7 @@ mod tests {
                 next_index: 0,
                 running_total: 0,
                 rolled_any: false,
+                rolled_results: Vec::new(),
                 forced_ignored: vec![],
                 chain_root_targets: ability.context.chain_root_targets.clone(),
                 trigger_context: None,
@@ -24837,6 +25665,7 @@ mod tests {
                 next_index: 0,
                 running_total: 0,
                 rolled_any: false,
+                rolled_results: Vec::new(),
                 forced_ignored: vec![],
                 chain_root_targets: ability.context.chain_root_targets.clone(),
                 trigger_context: None,
@@ -24908,12 +25737,12 @@ mod tests {
         );
         {
             let brute_obj = state.objects.get_mut(&brute).unwrap();
-            brute_obj.power = Some(5);
+            brute_obj.set_power(Some(5));
             brute_obj.card_types.core_types = vec![crate::types::card_type::CoreType::Creature];
         }
         {
             let bauble_obj = state.objects.get_mut(&bauble).unwrap();
-            bauble_obj.power = Some(7);
+            bauble_obj.set_power(Some(7));
             bauble_obj.card_types.core_types = vec![crate::types::card_type::CoreType::Artifact];
         }
         let mut ability = ResolvedAbility::new(
@@ -25010,6 +25839,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: ability.context.chain_root_targets.clone(),
             trigger_context: None,
@@ -25082,12 +25912,12 @@ mod tests {
         );
         {
             let brute_obj = state.objects.get_mut(&brute).unwrap();
-            brute_obj.power = Some(5);
+            brute_obj.set_power(Some(5));
             brute_obj.card_types.core_types = vec![crate::types::card_type::CoreType::Creature];
         }
         {
             let bauble_obj = state.objects.get_mut(&bauble).unwrap();
-            bauble_obj.power = Some(7);
+            bauble_obj.set_power(Some(7));
             bauble_obj.card_types.core_types = vec![crate::types::card_type::CoreType::Artifact];
         }
         let mut ability = ResolvedAbility::new(
@@ -25236,6 +26066,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: ability.context.chain_root_targets.clone(),
             trigger_context: None,
@@ -25463,7 +26294,7 @@ mod tests {
         {
             let object = state.objects.get_mut(&attacker).unwrap();
             object.card_types.core_types = vec![CoreType::Creature];
-            object.power = Some(99);
+            object.set_power(Some(99));
         }
         let record_with_power = |power| AttackDeclarationRecord {
             object_id: attacker,
@@ -25471,7 +26302,7 @@ mod tests {
             ordinal_this_turn: None,
             lki: {
                 let mut lki = state.objects[&attacker].snapshot_public_characteristics();
-                lki.power = Some(power);
+                lki.power = (Some(power)).into();
                 lki
             },
             is_token: false,
@@ -25501,7 +26332,7 @@ mod tests {
                 lki: {
                     let mut lki =
                         state.objects[&unrelated_attacker].snapshot_public_characteristics();
-                    lki.power = Some(100);
+                    lki.power = (Some(100)).into();
                     lki
                 },
                 is_token: false,
@@ -25560,12 +26391,12 @@ mod tests {
             "Departed".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&departed).unwrap().power = Some(4);
+        state.objects.get_mut(&departed).unwrap().set_power(Some(4));
         let departed_lki = state.objects[&departed].snapshot_public_characteristics();
         state.lki_cache.insert(departed, departed_lki);
         let departed_object = state.objects.get_mut(&departed).unwrap();
         departed_object.zone = Zone::Graveyard;
-        departed_object.power = None;
+        departed_object.set_power(None);
         state.battlefield.retain(|&id| id != departed);
 
         let ceased = create_object(
@@ -25575,7 +26406,7 @@ mod tests {
             "Ceased".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&ceased).unwrap().power = Some(7);
+        state.objects.get_mut(&ceased).unwrap().set_power(Some(7));
         let ceased_lki = state.objects[&ceased].snapshot_public_characteristics();
         state.lki_cache.insert(ceased, ceased_lki);
         state.objects.remove(&ceased);
@@ -25942,6 +26773,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 linked_exile_snapshot: vec![
                     crate::types::game_state::LinkedExileSnapshot {
                         exiled_id: exiled_a,
@@ -26240,6 +27072,115 @@ mod tests {
         }
     }
 
+    /// CR 603.2c + CR 107.1: the cascade reads a u32 tier whole as an amount and
+    /// as i32::MAX in its i32 reading, with the same tier precedence and scope
+    /// suppression in both readings.
+    #[test]
+    fn event_context_amount_reads_wide_tiers_whole_as_an_amount() {
+        const W: u32 = 3_000_000_000;
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        };
+        let ability = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Any,
+            },
+            vec![],
+            ObjectId(1),
+            PlayerId(0),
+        );
+        let damage_dealt = |amount: u32| crate::types::events::GameEvent::DamageDealt {
+            source_id: ObjectId(1),
+            target: TargetRef::Player(PlayerId(1)),
+            amount,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+            target_incarnation: None,
+        };
+
+        // Wide rows: each tier alone carries W.
+        let mut match_count = GameState::new_two_player(42);
+        match_count.current_trigger_match_count = Some(W);
+        let mut damage_total = GameState::new_two_player(42);
+        damage_total.current_trigger_damage_total = Some(W);
+        let mut trigger_event = GameState::new_two_player(42);
+        trigger_event.current_trigger_event = Some(damage_dealt(W));
+        let empty = GameState::new_two_player(42);
+        let mut chosen_x_ability = ability.clone();
+        chosen_x_ability.chosen_x = Some(W);
+        for (row, state, ability) in [
+            ("(a) match count", &match_count, &ability),
+            ("(b) damage total", &damage_total, &ability),
+            ("(c) trigger event", &trigger_event, &ability),
+            ("(d) chosen X", &empty, &chosen_x_ability),
+        ] {
+            assert_eq!(
+                resolve_amount_with_targets(state, &expr, ability),
+                3_000_000_000,
+                "{row}: amount"
+            );
+            assert_eq!(
+                resolve_quantity_with_targets(state, &expr, ability),
+                i32::MAX,
+                "{row}: i32 reading"
+            );
+            assert_eq!(
+                determined_event_context_amount(state, ability),
+                Some(i32::MAX),
+                "{row}: determined i32 reading"
+            );
+        }
+
+        // (e) Precedence: the batched match count outranks the event in both readings.
+        let mut precedence = GameState::new_two_player(42);
+        precedence.current_trigger_match_count = Some(5);
+        precedence.current_trigger_event = Some(damage_dealt(W));
+        assert_eq!(resolve_amount_with_targets(&precedence, &expr, &ability), 5);
+        assert_eq!(
+            resolve_quantity_with_targets(&precedence, &expr, &ability),
+            5
+        );
+
+        // (f) CR 603.12: inside a reflexive scope the enclosing event is suppressed
+        // and `last_effect_count` is read in both readings; outside it the event wins.
+        let mut reflexive = GameState::new_two_player(42);
+        reflexive.current_trigger_event = Some(damage_dealt(W));
+        reflexive.last_effect_count = Some(2);
+        assert_eq!(
+            with_reflexive_resolution_scope(None, || {
+                resolve_amount_with_targets(&reflexive, &expr, &ability)
+            }),
+            2
+        );
+        assert_eq!(
+            with_reflexive_resolution_scope(None, || {
+                resolve_quantity_with_targets(&reflexive, &expr, &ability)
+            }),
+            2
+        );
+        assert_eq!(
+            resolve_amount_with_targets(&reflexive, &expr, &ability),
+            3_000_000_000
+        );
+
+        // (g) CR 614.6 + CR 615.5: a replacement's action reads the amount it owns.
+        let mut replacement = GameState::new_two_player(42);
+        replacement.current_trigger_event = Some(damage_dealt(W));
+        assert_eq!(
+            with_replacement_action_scope(Some(2), || {
+                resolve_amount_with_targets(&replacement, &expr, &ability)
+            }),
+            2
+        );
+
+        // (h) In range, both readings agree.
+        let mut in_range = GameState::new_two_player(42);
+        in_range.current_trigger_event = Some(damage_dealt(7));
+        assert_eq!(resolve_amount_with_targets(&in_range, &expr, &ability), 7);
+        assert_eq!(resolve_quantity_with_targets(&in_range, &expr, &ability), 7);
+    }
+
     /// CR 603.2c: When the batched-trigger subject count is set,
     /// `EventContextAmount` reads it ahead of any event-extracted amount
     /// (issue #707).
@@ -26424,13 +27365,40 @@ mod tests {
 
         // Inside the reflexive scope: the enclosing-event tiers are suppressed,
         // so the cascade falls through to the resolution-local sacrifice count.
-        let inner = with_reflexive_resolution_scope(|| {
+        let inner = with_reflexive_resolution_scope(None, || {
             resolve_quantity(&state, &expr, PlayerId(0), ObjectId(1))
         });
         assert_eq!(
             inner, 2,
             "inside reflexive scope the enclosing event is suppressed and \
              last_effect_count (the sacrifice count) is read instead"
+        );
+    }
+
+    /// CR 603.12 + CR 608.2c: a reflexive created from a zone-change event owns
+    /// that event's count, and its "that many" reads it ahead of the creating
+    /// resolution's `last_effect_count`. After a player-iterated instruction
+    /// ("each player exiles a card from their graveyard") `last_effect_count`
+    /// is only the last player's count, while the trigger event counted every
+    /// player's cards. With no owned amount the existing cascade is unchanged.
+    #[test]
+    fn event_context_amount_inside_reflexive_scope_reads_the_owned_event_count() {
+        let mut state = GameState::new_two_player(42);
+        state.last_effect_count = Some(1);
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        };
+        let read = |state: &GameState| resolve_quantity(state, &expr, PlayerId(0), ObjectId(1));
+
+        assert_eq!(
+            with_reflexive_resolution_scope(None, || read(&state)),
+            1,
+            "no owned amount: the cascade falls through to last_effect_count"
+        );
+        assert_eq!(
+            with_reflexive_resolution_scope(Some(2), || read(&state)),
+            2,
+            "the reflexive's owned trigger-event count outranks last_effect_count"
         );
     }
 
@@ -26453,7 +27421,7 @@ mod tests {
             "outside reflexive scope the enclosing batched trigger count wins"
         );
 
-        let inner = with_reflexive_resolution_scope(|| {
+        let inner = with_reflexive_resolution_scope(None, || {
             resolve_quantity(&state, &expr, PlayerId(0), ObjectId(1))
         });
         assert_eq!(
@@ -26497,7 +27465,7 @@ mod tests {
         );
         assert_eq!(
             with_replacement_action_scope(Some(2), || {
-                with_reflexive_resolution_scope(|| read(&state))
+                with_reflexive_resolution_scope(None, || read(&state))
             }),
             17,
             "a reflexive ability inside the action reads its own cascade"
@@ -26545,6 +27513,7 @@ mod tests {
             let guard =
                 resume_replacement_action(Some(crate::types::game_state::ReplacementActionScope {
                     amount: Some(7),
+                    damage_offered: None,
                 }));
             let resumed = read(&state);
             drop(guard);
@@ -26558,7 +27527,7 @@ mod tests {
 
         assert_eq!(
             with_replacement_action_scope(Some(2), || {
-                with_reflexive_resolution_scope(|| read(&state))
+                with_reflexive_resolution_scope(None, || read(&state))
             }),
             17,
             "a reflexive ability inside the action reads its own cascade"
@@ -26602,8 +27571,12 @@ mod tests {
             "Creature".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&source).unwrap().power = Some(4);
-        state.objects.get_mut(&source).unwrap().toughness = Some(3);
+        state.objects.get_mut(&source).unwrap().set_power(Some(4));
+        state
+            .objects
+            .get_mut(&source)
+            .unwrap()
+            .set_toughness(Some(3));
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
@@ -26636,10 +27609,10 @@ mod tests {
             LKISnapshot {
                 name: String::new(),
                 token_image_ref: None,
-                power: Some(6),
-                toughness: Some(5),
-                base_power: Some(6),
-                base_toughness: Some(5),
+                power: (Some(6)).into(),
+                toughness: (Some(5)).into(),
+                base_power: (Some(6)).into(),
+                base_toughness: (Some(5)).into(),
                 mana_value: 3,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -26649,7 +27622,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -26662,6 +27635,7 @@ mod tests {
         state.current_trigger_event = Some(crate::types::events::GameEvent::CreatureDestroyed {
             object_id: dead_id,
             source_id: None,
+            incarnation: None,
         });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::Power {
@@ -26710,10 +27684,10 @@ mod tests {
             lki: LKISnapshot {
                 name: "Regal Force".to_string(),
                 token_image_ref: None,
-                power: Some(5),
-                toughness: Some(5),
-                base_power: Some(5),
-                base_toughness: Some(5),
+                power: (Some(5)).into(),
+                toughness: (Some(5)).into(),
+                base_power: (Some(5)).into(),
+                base_toughness: (Some(5)).into(),
                 mana_value: 6,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -26723,7 +27697,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![ManaColor::Green],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -26789,7 +27763,7 @@ mod tests {
             "Greater Good".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&source).unwrap().power = Some(7);
+        state.objects.get_mut(&source).unwrap().set_power(Some(7));
         let ability = ResolvedAbility::new(
             Effect::Draw {
                 count: QuantityExpr::Ref {
@@ -26839,7 +27813,11 @@ mod tests {
             "Triggering Creature".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&trigger_source).unwrap().power = Some(3);
+        state
+            .objects
+            .get_mut(&trigger_source)
+            .unwrap()
+            .set_power(Some(3));
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
             source_id: trigger_source,
             target: TargetRef::Player(PlayerId(1)),
@@ -26872,10 +27850,10 @@ mod tests {
             lki: LKISnapshot {
                 name: "Sacrificed Hulk".to_string(),
                 token_image_ref: None,
-                power: Some(99),
-                toughness: Some(99),
-                base_power: Some(99),
-                base_toughness: Some(99),
+                power: (Some(99)).into(),
+                toughness: (Some(99)).into(),
+                base_power: (Some(99)).into(),
+                base_toughness: (Some(99)).into(),
                 mana_value: 99,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -26885,7 +27863,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -26932,8 +27910,8 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&trigger_source).unwrap();
-            source.power = Some(2);
-            source.toughness = Some(2);
+            source.set_power(Some(2));
+            source.set_toughness(Some(2));
             source.mana_cost = ManaCost::generic(8);
         }
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
@@ -26962,10 +27940,10 @@ mod tests {
             lki: LKISnapshot {
                 name: "Effect-Sacrificed Creature".to_string(),
                 token_image_ref: None,
-                power: Some(5),
-                toughness: Some(5),
-                base_power: Some(5),
-                base_toughness: Some(5),
+                power: (Some(5)).into(),
+                toughness: (Some(5)).into(),
+                base_power: (Some(5)).into(),
+                base_toughness: (Some(5)).into(),
                 mana_value: 4,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -26975,7 +27953,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -27031,6 +28009,7 @@ mod tests {
         let object = state.objects.get_mut(&source).unwrap();
         object.mana_cost = ManaCost::generic(3);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             entered_incarnation: Some(object.incarnation),
             ..ZoneChangeRecord::test_minimal(source, None, Zone::Exile)
         };
@@ -27083,10 +28062,10 @@ mod tests {
             lki: LKISnapshot {
                 name: "Sacrificed Creature".to_string(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 3,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -27096,7 +28075,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -27155,10 +28134,10 @@ mod tests {
             lki: LKISnapshot {
                 name: name.to_string(),
                 token_image_ref: None,
-                power: Some(1),
-                toughness: Some(1),
-                base_power: Some(1),
-                base_toughness: Some(1),
+                power: (Some(1)).into(),
+                toughness: (Some(1)).into(),
+                base_power: (Some(1)).into(),
+                base_toughness: (Some(1)).into(),
                 mana_value,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -27168,7 +28147,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -27224,10 +28203,10 @@ mod tests {
             lki: LKISnapshot {
                 name: "Revealed Card".to_string(),
                 token_image_ref: None,
-                power: Some(0),
-                toughness: Some(0),
-                base_power: Some(0),
-                base_toughness: Some(0),
+                power: (Some(0)).into(),
+                toughness: (Some(0)).into(),
+                base_power: (Some(0)).into(),
+                base_toughness: (Some(0)).into(),
                 mana_value: 3,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -27237,7 +28216,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -27286,10 +28265,10 @@ mod tests {
             lki: LKISnapshot {
                 name: name.to_string(),
                 token_image_ref: None,
-                power: Some(1),
-                toughness: Some(1),
-                base_power: Some(1),
-                base_toughness: Some(1),
+                power: (Some(1)).into(),
+                toughness: (Some(1)).into(),
+                base_power: (Some(1)).into(),
+                base_toughness: (Some(1)).into(),
                 mana_value,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -27299,7 +28278,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -27371,10 +28350,10 @@ mod tests {
             lki: LKISnapshot {
                 name: name.to_string(),
                 token_image_ref: None,
-                power: Some(power),
-                toughness: Some(toughness),
-                base_power: Some(power),
-                base_toughness: Some(toughness),
+                power: (Some(power)).into(),
+                toughness: (Some(toughness)).into(),
+                base_power: (Some(power)).into(),
+                base_toughness: (Some(toughness)).into(),
                 mana_value: 0,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -27384,7 +28363,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -27450,8 +28429,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&ability_source).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(3);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(3));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         // A batch member with power 5, distinct from the ability source (4) —
@@ -27465,8 +28444,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&member).unwrap();
-            obj.power = Some(5);
-            obj.toughness = Some(5);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(5));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         let ability = ResolvedAbility::new(
@@ -27503,15 +28482,15 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&member).unwrap();
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         let mut lki = state.objects[&member].snapshot_public_characteristics();
-        lki.power = Some(6);
-        lki.toughness = Some(6);
+        lki.power = (Some(6)).into();
+        lki.toughness = (Some(6)).into();
         state.lki_cache.insert(member, lki);
         let ability = ResolvedAbility::new(
             Effect::GainLife {
@@ -27625,8 +28604,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&member).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(3);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(3));
             obj.card_types.core_types.push(CoreType::Creature);
         }
         let ability = ResolvedAbility::new(
@@ -28096,10 +29075,10 @@ mod tests {
             LKISnapshot {
                 name: String::new(),
                 token_image_ref: None,
-                power: Some(3),
-                toughness: Some(3),
-                base_power: Some(3),
-                base_toughness: Some(3),
+                power: (Some(3)).into(),
+                toughness: (Some(3)).into(),
+                base_power: (Some(3)).into(),
+                base_toughness: (Some(3)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -28109,7 +29088,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -28342,8 +29321,8 @@ mod tests {
         for (id, p, t) in [(c1, 2i32, 2i32), (c2, 4, 4), (triggering, 6, 6)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(p);
-            obj.toughness = Some(t);
+            obj.set_power(Some(p));
+            obj.set_toughness(Some(t));
         }
         // Set the triggering event to be the entering of `triggering`.
         state.current_trigger_event = Some(crate::types::events::GameEvent::ZoneChanged {
@@ -28920,8 +29899,8 @@ mod tests {
             // creature unsets `power` because the layer system stops applying).
             {
                 let obj = state.objects.get_mut(&exiled).unwrap();
-                obj.power = None;
-                obj.toughness = None;
+                obj.set_power(None);
+                obj.set_toughness(None);
                 obj.card_types.core_types.push(CoreType::Creature);
             }
             state.lki_cache.insert(
@@ -28929,10 +29908,10 @@ mod tests {
                 crate::types::game_state::LKISnapshot {
                     name: format!("Exiled {card_id}"),
                     token_image_ref: None,
-                    power: Some(power),
-                    toughness: Some(toughness),
-                    base_power: Some(power),
-                    base_toughness: Some(toughness),
+                    power: (Some(power)).into(),
+                    toughness: (Some(toughness)).into(),
+                    base_power: (Some(power)).into(),
+                    base_toughness: (Some(toughness)).into(),
                     mana_value: 0,
                     controller: PlayerId(0),
                     owner: PlayerId(0),
@@ -29838,8 +30817,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&target).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
-            obj.counters.insert(CounterType::Plus1Plus1, 2);
-            obj.counters.insert(CounterType::Generic("oil".into()), 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Generic("oil".into()), 1);
         }
 
         let mut ability = ResolvedAbility::new(
@@ -29875,7 +30856,7 @@ mod tests {
         // Positive reach-guard: the live map really holds 3 counters of 2 kinds.
         assert_eq!(
             state.objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .values()
                 .copied()
                 .sum::<u32>(),
@@ -29922,14 +30903,14 @@ mod tests {
         {
             let obj = state.objects.get_mut(&target).unwrap();
             obj.zone = Zone::Graveyard;
-            obj.counters.clear();
+            obj.counters_mut(Reader::Outside).clear();
         }
         state.lki_cache.insert(target, lki);
 
         // Positive reach-guards: the live map is now EMPTY and the LKI holds 3.
         assert_eq!(
             state.objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .values()
                 .copied()
                 .sum::<u32>(),
@@ -29939,6 +30920,7 @@ mod tests {
         assert_eq!(
             state.lki_cache[&target]
                 .counters
+                .read(Reader::Outside)
                 .values()
                 .copied()
                 .sum::<u32>(),
@@ -30142,7 +31124,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&target).unwrap();
             obj.zone = Zone::Graveyard;
-            obj.counters.clear();
+            obj.counters_mut(Reader::Outside).clear();
         }
         state.lki_cache.insert(target, lki);
 
@@ -30334,7 +31316,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&recipient]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -30419,8 +31401,9 @@ mod tests {
             modifier: None,
             die_result: None,
             next_index: 1,
-            running_total: 0,
+            running_total: 3,
             rolled_any: true,
+            rolled_results: vec![3],
             forced_ignored: Vec::new(),
             chain_root_targets: root.context.chain_root_targets.clone(),
             trigger_context: None,
@@ -30445,7 +31428,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&recipient]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -30534,7 +31517,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&recipient]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -30608,7 +31591,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&recipient]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -30802,12 +31785,13 @@ mod dandan_scoped_zone_tests {
     fn graveyard_power_leaving_this_turn(state: &GameState, owner: PlayerId) -> i32 {
         let mut state = state.clone();
         state.zone_changes_this_turn.push_back(ZoneChangeRecord {
+            departed_face_down: None,
             owner,
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner,
                 controller: PlayerId(0),
             },
-            power: Some(3),
+            power: (Some(3)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(50), Some(Zone::Graveyard), Zone::Hand)
         });
         let expr = QuantityExpr::Ref {

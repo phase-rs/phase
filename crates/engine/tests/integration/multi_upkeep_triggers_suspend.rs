@@ -23,6 +23,7 @@
 //! work-in-progress branch — `CardDatabase::from_export` returns an error in
 //! that window, which would otherwise mask the bug under an early-return.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::scenario::{GameRunner, GameScenario, P0};
@@ -53,7 +54,7 @@ fn build_suspend_upkeep_removal_trigger() -> TriggerDefinition {
             counter_type: Some(CounterType::Time),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SelfRef,
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
     );
     let mut trigger = TriggerDefinition::new(TriggerMode::Phase)
@@ -99,7 +100,8 @@ fn add_suspended_card(
     obj.base_keywords.push(suspend_kw);
     obj.trigger_definitions.push(trigger.clone());
     Arc::make_mut(&mut obj.base_trigger_definitions).push(trigger);
-    obj.counters.insert(CounterType::Time, time_counters);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Time, time_counters);
 
     id
 }
@@ -134,7 +136,7 @@ fn multiple_suspended_cards_each_remove_time_counter() {
         state
             .objects
             .get(&id)
-            .and_then(|o| o.counters.get(&CounterType::Time).copied())
+            .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Time).copied())
             .unwrap_or(0)
     };
     assert_eq!(
@@ -202,7 +204,7 @@ fn suspended_cards_tick_beside_exiled_cards_without_exile_triggers() {
         .objects
         .get_mut(&granted)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Time, 4);
     state
         .add_transient_continuous_effect(
@@ -234,7 +236,8 @@ fn suspended_cards_tick_beside_exiled_cards_without_exile_triggers() {
         let obj = state.objects.get_mut(&battlefield_only).unwrap();
         obj.trigger_definitions.push(battlefield_upkeep.clone());
         Arc::make_mut(&mut obj.base_trigger_definitions).push(battlefield_upkeep);
-        obj.counters.insert(CounterType::Time, 4);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Time, 4);
     }
 
     let card_id = CardId(state.next_object_id);
@@ -259,7 +262,7 @@ fn suspended_cards_tick_beside_exiled_cards_without_exile_triggers() {
         state
             .objects
             .get(&id)
-            .and_then(|o| o.counters.get(&CounterType::Time).copied())
+            .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Time).copied())
             .unwrap_or(0)
     };
     // CR 702.62a: each suspended card's upkeep trigger removes one time counter.

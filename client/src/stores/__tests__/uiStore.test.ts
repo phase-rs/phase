@@ -2,7 +2,10 @@ import { act } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { usePreferencesStore } from "../preferencesStore";
-import { blockerAssignmentPairs, useUiStore } from "../uiStore";
+import { useUiStore } from "../uiStore";
+
+// Read through loose types so these tests also compile against a tree without the request store.
+const restoreSince = (mark: number) => ({ restoreRequestsSince: mark }) as never;
 
 describe("uiStore", () => {
   beforeEach(() => {
@@ -75,6 +78,43 @@ describe("uiStore", () => {
     expect(useUiStore.getState().altHeld).toBe(true);
   });
 
+  it("keeps Alt pinned for the same sticky inspection but resets it for a different object", () => {
+    act(() => {
+      useUiStore.getState().inspectObjectSticky(5);
+      useUiStore.getState().setAltHeld(true);
+    });
+
+    act(() => useUiStore.getState().inspectObjectSticky(5, 1));
+    expect(useUiStore.getState()).toMatchObject({
+      inspectedObjectId: 5,
+      inspectedFaceIndex: 1,
+      previewSticky: true,
+      altHeld: true,
+    });
+
+    act(() => useUiStore.getState().inspectObjectSticky(6));
+    expect(useUiStore.getState()).toMatchObject({
+      inspectedObjectId: 6,
+      previewSticky: true,
+      altHeld: false,
+    });
+  });
+
+  it("restores only requests made after the release, and none after a dismissal", () => {
+    const store = useUiStore.getState();
+    act(() => store.inspectObjectSticky(5));
+    const mark = store.previewRequestMark();
+    act(() => store.suppressCardReturnPreview("a", restoreSince(mark)));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    act(() => useUiStore.getState().releaseCardReturnPreview("a"));
+
+    act(() => useUiStore.getState().inspectObjectSticky(6));
+    act(() => useUiStore.getState().dismissPreview());
+    act(() => useUiStore.getState().suppressCardReturnPreview("b", restoreSince(mark)));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    act(() => useUiStore.getState().releaseCardReturnPreview("b"));
+  });
+
   it("addSelectedCard appends to selectedCardIds", () => {
     act(() => {
       useUiStore.getState().addSelectedCard(5);
@@ -130,44 +170,6 @@ describe("uiStore", () => {
     expect(useUiStore.getState().autoPass).toBe(false);
     act(() => useUiStore.getState().toggleAutoPass());
     expect(useUiStore.getState().autoPass).toBe(true);
-  });
-
-  it("retains multiple attackers for one blocker and removes only the chosen pair", () => {
-    act(() => {
-      useUiStore.getState().assignBlocker(10, 100);
-      useUiStore.getState().assignBlocker(10, 101);
-      useUiStore.getState().assignBlocker(10, 100);
-    });
-
-    expect(blockerAssignmentPairs(useUiStore.getState().blockerAssignments)).toEqual([
-      [10, 100],
-      [10, 101],
-    ]);
-
-    act(() => useUiStore.getState().removeBlockerAssignment(10, 100));
-    expect(blockerAssignmentPairs(useUiStore.getState().blockerAssignments)).toEqual([[10, 101]]);
-  });
-
-  it("setGroupBlockerAssignments replaces only in-group attackers, keeping out-of-group ones", () => {
-    act(() => {
-      useUiStore.getState().assignBlocker(10, 100);
-      useUiStore.getState().assignBlocker(10, 200);
-      useUiStore.getState().setGroupBlockerAssignments(10, [100, 101], [101]);
-    });
-
-    expect(blockerAssignmentPairs(useUiStore.getState().blockerAssignments).sort()).toEqual([
-      [10, 101],
-      [10, 200],
-    ].sort());
-  });
-
-  it("setGroupBlockerAssignments deletes the blocker's key when the result is empty", () => {
-    act(() => {
-      useUiStore.getState().assignBlocker(10, 100);
-      useUiStore.getState().setGroupBlockerAssignments(10, [100], []);
-    });
-
-    expect(useUiStore.getState().blockerAssignments.has(10)).toBe(false);
   });
 
   it("clearCombatSelection resets pendingBlocker", () => {

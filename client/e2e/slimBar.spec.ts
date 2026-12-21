@@ -201,7 +201,7 @@ for (const [width, height, log, seats] of [
     }));
     await expect(buttons).toHaveCount(0);
     // Passing priority once makes Undo available; Manual now lives on the bar.
-    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(buttons).toHaveCount(1);
     await expect.poll(clickable).toEqual([true]);
     const bar = page.locator("[data-player-bar-layout]");
@@ -276,7 +276,7 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
       const panelBox = (await page.locator("[data-mobile-action-right]").boundingBox())!;
       expect(panelBox.x - (barBox.x + barBox.width)).toBeGreaterThanOrEqual(6);
       const appearance = chromeBoxes(page, 60);
-      await rail.getByRole("button", { name: "Begin Combat", exact: true }).click();
+      await rail.getByRole("button", { name: "Go to Combat", exact: true }).click();
       await expect(undo).toBeVisible();
       // In the rail where the slot is narrow, else beside the bar.
       const docked = (await host.locator("[data-undo-button]").count()) > 0;
@@ -315,7 +315,7 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
     await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
     const rail = page.locator('[data-flex-zone="actionRail"]');
     const undo = page.locator("[data-undo-button]");
-    await rail.getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await rail.getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(rail.locator("[data-undo-button]")).toBeVisible();
     const home = (await undo.boundingBox())!;
     const railHome = (await rail.boundingBox())!;
@@ -373,7 +373,7 @@ test.describe("on a touch tablet", () => {
         return `${node.textContent?.trim() || node.getAttribute("aria-label")}: ${height >= 44 ? "ok" : `${height}px`}`;
       });
       const targets = {
-        actions: rail.getByRole("button", { name: /^(Begin Combat|Pass turn)$/ }),
+        actions: rail.getByRole("button", { name: /^(Go to Combat|End turn)$/ }),
         hand: rail.getByRole("button", { name: /hand/i }),
       };
       await expect(targets.actions).toHaveCount(2);
@@ -521,7 +521,7 @@ test.describe("the bar's controls on a touch tablet", () => {
     for (const log of ["open", "closed"] as const) {
       test(`take a finger at ${width}x${height} with the log ${log}`, async ({ page }) => {
         await load(page, width, height, log);
-        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
         const bar = page.locator("[data-player-bar-layout]");
         const side = page.locator("[data-player-hud-side-controls] button");
         await expect(side).toHaveCount(1);
@@ -571,7 +571,7 @@ test.describe("beside the plate on a portrait touch tablet", () => {
   for (const [width, height] of [[744, 1133], [820, 1180]] as const) {
     test(`Manual and Undo take a finger at ${width}x${height}`, async ({ page }) => {
       await load(page, width, height, "closed");
-      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
       const side = page.locator("[data-player-hud-side-controls] button");
       await expect(side).toHaveCount(1);
       await expectReach44(side);
@@ -720,7 +720,7 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
     // The one-time first-run hint sits under Undo in the rail and comes and goes.
     await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
     // Measure the stable HUD once the first undoable action exposes Undo.
-    await page.getByTestId("action-column").getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await page.getByTestId("action-column").getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(page.locator("[data-undo-button]")).toBeVisible();
     const action = page.getByTestId("action-column").locator("> :last-child");
 
@@ -819,7 +819,7 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
     await page.waitForTimeout(1500);
     await expect(page.locator("[data-undo-button]")).toHaveCount(0);
     const before = await read();
-    await page.getByTestId("action-column").getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await page.getByTestId("action-column").getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(page.locator("[data-undo-button]")).toBeVisible();
     await expect.poll(read).toEqual(before);
   });
@@ -847,7 +847,7 @@ test("Undo stays on screen when the action rail is dragged to the top", async ({
   }));
   await page.waitForTimeout(500);
   const before = await read();
-  const begin = rail.getByRole("button", { name: "Begin Combat", exact: true });
+  const begin = rail.getByRole("button", { name: "Go to Combat", exact: true });
   await begin.click();
   await expect(undo).toBeVisible();
   await expect(undo).toBeInViewport({ ratio: 1 });
@@ -905,3 +905,287 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
   }).toEqual([]);
   for (const control of controls) await control.click({ trial: true });
 });
+
+// One bar, one width. Mana in the pool, a poison badge, whose turn it is and
+// what the step is must not widen or narrow it: they fill the room inside it.
+const pooled = (count: number) => Array.from({ length: count }, (_, index) => ({
+  color: index % 2 ? "Blue" : "Green", source_id: 1, pip_id: index + 1, snow: false, restrictions: [],
+}));
+const withSeat0 = (state: ReturnType<typeof stateWithHand>, change: Record<string, unknown>) => ({
+  ...state,
+  players: state.players.map((player, seat) => (seat === 0 ? { ...player, ...change } : player)),
+});
+const widthStates: [string, (state: ReturnType<typeof stateWithHand>) => unknown][] = [
+  ["my main", (state) => state],
+  ["the opponent's turn", (state) => ({ ...state, active_player: 1, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } })],
+  ["my end step", (state) => ({ ...state, phase: "End" })],
+  ["1 mana in the pool", (state) => withSeat0(state, { mana_pool: { mana: pooled(1) } })],
+  ["3 mana in the pool", (state) => withSeat0(state, { mana_pool: { mana: pooled(3) } })],
+  ["7 mana in the pool", (state) => withSeat0(state, { mana_pool: { mana: pooled(7) } })],
+  ["3 poison counters", (state) => withSeat0(state, { poison_counters: 3 })],
+];
+for (const [width, height] of [[1366, 768], [1920, 1080], [2560, 1440], [3840, 2160]] as const) {
+  test(`the bar keeps one width in every game state at ${width}x${height}`, async ({ page }) => {
+    test.setTimeout(180_000);
+    await load(page, width, height, "closed");
+    const widths = new Map<string, number>();
+    for (const [name, make] of widthStates) {
+      await page.goto("/");
+      await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+      await page.getByRole("textbox").fill(JSON.stringify(make(stateWithHand(7))));
+      await page.getByRole("button", { name: "Load", exact: true }).click();
+      await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+      await page.waitForTimeout(800);
+      widths.set(name, (await page.locator("[data-player-bar-layout]").boundingBox())!.width);
+    }
+    const all = [...widths.values()];
+    test.info().annotations.push({ type: "bar width by state", description: JSON.stringify([...widths]) });
+    expect(Math.max(...all) - Math.min(...all)).toBeLessThanOrEqual(1);
+  });
+}
+
+// The wash that shows who the table waits on starts at the true bottom of the
+// screen, under the hand and the bar, in every bottom-side tone: the box ends at
+// the screen's edge and the paint reaches it (an ancestor's clip can cut a box
+// that sits where it should).
+const BOTTOM_TONES = ["emerald", "amber", "rose"] as const;
+for (const [width, height] of [[1024, 768], [1920, 1080], [2560, 1440], [3840, 2160]] as const) {
+  for (const tone of BOTTOM_TONES) {
+    test(`the ${tone} table wash starts at the bottom of the screen at ${width}x${height}`, async ({ page }) => {
+      await load(page, width, height, "closed");
+      await expect(page.locator('.state-light[data-state-lit="true"]')).toHaveCount(1);
+      // Light the tone under test on the bottom side, and no other.
+      await page.evaluate((lit) => {
+        document.querySelectorAll<HTMLElement>(".state-light").forEach((wash) => {
+          const on = wash.dataset.stateTone === lit;
+          wash.style.transition = "none";
+          wash.dataset.stateLit = on ? "true" : "false";
+          if (on) wash.dataset.stateSide = "bottom";
+        });
+      }, tone);
+      await page.waitForTimeout(600);
+      const wash = (await page.locator(`.state-light[data-state-tone="${tone}"]`).boundingBox())!;
+      const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
+      expect(Math.abs(wash.y + wash.height - height)).toBeLessThanOrEqual(1);
+      expect(wash.y).toBeLessThan(board.y + board.height);
+      // Paint: the very last pixel row of the screen, clear of the hand and the
+      // bar, differs with the wash and without it.
+      const strip = () => page.screenshot({ animations: "disabled", clip: { x: width * 0.02, y: height - 1, width: width * 0.1, height: 1 } });
+      const lit = await strip();
+      await page.addStyleTag({ content: ".state-light { display: none !important }" });
+      expect((await strip()).equals(lit)).toBe(false);
+    });
+  }
+}
+
+// Reset in Customize Layout moves the board rows back without resizing the board
+// row, so the wash has to measure again: it must still reach the screen's edge.
+test("a game with no commander keeps no room for the commander's home", async ({ page }) => {
+  await load(page, 1366, 768, "closed");
+  const home = page.locator("[data-commander-home]");
+  await expect(home).toHaveCount(1);
+  // Not just empty: an empty box would still take a gap in the rail's column.
+  expect(await home.evaluate((box) => getComputedStyle(box).display)).toBe("none");
+});
+
+test("the table wash still reaches the bottom of the screen after Customize Layout is reset", async ({ page }) => {
+  await load(page, 1920, 1080, "closed");
+  const wash = page.locator('.state-light[data-state-lit="true"]');
+  await expect(wash).toHaveCount(1);
+  const gap = async () => { const box = (await wash.boundingBox())!; return Math.abs(box.y + box.height - 1080); };
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Control+Shift+L");
+  const drag = async (side: "top" | "bottom", dy: number) => {
+    const handle = page.locator(`[data-flex-splitter="${side}"]`);
+    await expect(handle).toBeVisible();
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + dy, { steps: 6 });
+    await page.mouse.up();
+  };
+  const battlefield = page.locator('[data-flex-zone="battlefield"]');
+  const home = (await battlefield.boundingBox())!;
+  await drag("top", 30);
+  await drag("bottom", 30);
+  await expect.poll(async () => Math.abs((await battlefield.boundingBox())!.y - home.y)).toBeGreaterThan(5);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  // The lower band grown past its default: the paint, not just the box, still
+  // reaches the last pixel row of the screen.
+  const strip = () => page.screenshot({ animations: "disabled", clip: { x: 1920 * 0.02, y: 1080 - 1, width: 1920 * 0.1, height: 1 } });
+  const paintReachesEdge = async () => {
+    const lit = await strip();
+    const hide = await page.addStyleTag({ content: ".state-light { display: none !important }" });
+    const bare = await strip();
+    await hide.evaluate((node) => (node as HTMLElement).remove());
+    return !bare.equals(lit);
+  };
+  // How much screen lies below the board: the lower band's real size.
+  const lowerRoom = async () => {
+    const box = (await battlefield.boundingBox())!;
+    return 1080 - (box.y + box.height);
+  };
+  const defaultRoom = 1080 - (home.y + home.height);
+  await drag("bottom", -110);
+  // The drag must really grow the band past its default, or the paint check
+  // below would only be testing a band the old clip also covered.
+  await expect.poll(lowerRoom).toBeGreaterThan(defaultRoom + 20);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  expect(await paintReachesEdge()).toBe(true);
+  await page.getByRole("button", { name: "Reset layout", exact: true }).click();
+  await expect.poll(async () => Math.abs((await battlefield.boundingBox())!.y - home.y)).toBeLessThanOrEqual(1);
+  // Reset gives the lower band back too, not only the upper track.
+  await expect.poll(async () => Math.abs((await lowerRoom()) - defaultRoom)).toBeLessThanOrEqual(1);
+  await page.waitForTimeout(500);
+  expect(await gap()).toBeLessThanOrEqual(1);
+  expect(await paintReachesEdge()).toBe(true);
+});
+
+// Measure the stylesheet fallbacks on isolated desktop bottom-side washes
+// without a published `--wash-below`. Amber and rose spill 8% of the board's
+// height, and emerald ends at the board's edge.
+for (const [tone, spill] of [["amber", 0.08], ["rose", 0.08], ["emerald", 0]] as const) {
+  test(`a lit bottom-side ${tone} wash with no published room ${spill ? "keeps its 8% spill" : "ends at the board's edge"}`, async ({ page }) => {
+    await load(page, 1920, 1080, "closed");
+    const read = await page.evaluate((lit) => {
+      const board = document.createElement("div");
+      board.style.cssText = "position:fixed;left:0;top:0;width:1000px;height:1000px;visibility:hidden";
+      const wash = document.createElement("div");
+      wash.className = "state-light pointer-events-none";
+      wash.dataset.stateLit = "true";
+      wash.dataset.stateTone = lit;
+      wash.dataset.stateSide = "bottom";
+      board.appendChild(wash);
+      document.body.appendChild(board);
+      const style = getComputedStyle(wash);
+      const out = { published: getComputedStyle(wash).getPropertyValue("--wash-below"), bottom: Number.parseFloat(style.bottom), height: Number.parseFloat(style.height) };
+      board.remove();
+      return out;
+    }, tone);
+    expect(read.published.trim()).toBe("");
+    const tall = tone === "emerald" ? 580 : 500;
+    expect(Math.abs(read.bottom + spill * 1000)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(read.height - (tall + spill * 1000))).toBeLessThanOrEqual(0.5);
+  });
+}
+
+// The desktop replay renders an inline GameBoard without `--wash-below`.
+// This fixture lights the bottom acting seat’s rose wash and measures its
+// spill against the rendered board.
+test("the replay board's lit bottom-side wash spills 8% of its board below it", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest, island } }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  const replay = {
+    format_version: 8,
+    header: {
+      format_config: native.format_config, match_config: { match_type: "Bo1" },
+      player_count: 2, first_player: 0, seed: 1, deck_data: null,
+    },
+    actions: [],
+  };
+  await page.goto("/replay");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "replay.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(replay)),
+  });
+  // Preconditions: the viewer is up with its board, and a wash is lit on the bottom side.
+  await expect(page.locator(".state-light").first()).toBeAttached();
+  const lit = page.locator('.state-light[data-state-lit="true"][data-state-side="bottom"]');
+  await expect(lit, "a bottom-side wash is lit on the replay board").toHaveCount(1);
+  const read = await lit.evaluate((wash) => {
+    const board = (wash as HTMLElement).offsetParent as HTMLElement;
+    const box = wash.getBoundingClientRect();
+    const own = board.getBoundingClientRect();
+    return {
+      tone: (wash as HTMLElement).dataset.stateTone, act: (wash as HTMLElement).dataset.stateAct,
+      published: getComputedStyle(wash).getPropertyValue("--wash-below").trim(),
+      spill: box.bottom - own.bottom, height: box.height, board: own.height,
+    };
+  });
+  test.info().annotations.push({ type: "replay wash", description: JSON.stringify(read) });
+  expect(read.published).toBe("");
+  expect(read.tone === "rose" || read.tone === "amber").toBe(true);
+  expect(read.board).toBeGreaterThan(300);
+  expect(Math.abs(read.spill - 0.08 * read.board)).toBeLessThanOrEqual(1);
+  expect(Math.abs(read.height - 0.58 * read.board)).toBeLessThanOrEqual(1);
+});
+
+// The bar's width follows the chrome scale like the rest of the chrome: 800px
+// times `--screen-scale`, and it gives way only to the slot it sits in.
+for (const [width, height, touch] of [
+  [1024, 768, false], [1180, 820, true], [1366, 1024, true], [1366, 768, false], [1440, 900, false],
+  [1920, 1080, false], [2560, 1440, false], [3200, 1800, false], [3840, 2160, false],
+  [1600, 900, false], [1600, 900, true], [1920, 1080, true], [2560, 1440, true], [3840, 2160, true],
+] as const) test.describe(`bar width at the chrome scale, ${width}x${height}${touch ? " touch" : ""}`, () => {
+  test.use({ hasTouch: touch });
+  for (const log of ["closed", "open"] as const) test(`is 800px (970px on a touch tablet) times the scale, or its slot, with the log ${log}`, async ({ page }) => {
+    await load(page, width, height, log);
+    await expect(page.locator("[data-player-bar-layout]")).toBeVisible();
+    // The setup did what the case says: the docked log panel is up or absent
+    // before the bar is measured.
+    await expect(page.getByRole("region", { name: "Game log panel" })).toHaveCount(log === "open" ? 1 : 0);
+    await page.waitForTimeout(400);
+    const read = await page.evaluate(() => {
+      const bar = document.querySelector("[data-player-bar-layout]")!;
+      const frame = bar.parentElement!;
+      // The room the frame can take: ask for far more and let its max-width
+      // answer, so the reading does not depend on what the bar holds.
+      const own = frame.style.width;
+      frame.style.width = "100000px";
+      const frameRoom = frame.getBoundingClientRect().width;
+      frame.style.width = own;
+      // The slot's own content box, which does not depend on the frame's cap:
+      // a frame that clamps itself too early would otherwise pass as slot pressure.
+      const slotEl = document.querySelector("[data-player-bar-slot]")!;
+      const slotStyle = getComputedStyle(slotEl);
+      const slotContent = slotEl.clientWidth - Number.parseFloat(slotStyle.paddingLeft) - Number.parseFloat(slotStyle.paddingRight);
+      const room = Math.min(frameRoom, slotContent);
+      if (Math.abs(frameRoom - slotContent) > 1) throw new Error(`frame room ${frameRoom}px differs from the slot's content width ${slotContent}px`);
+      const scale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale"));
+      const touchTablet = matchMedia("(pointer: coarse) and (min-width: 700px) and (min-height: 700px)").matches;
+      return { scale, touchTablet, bar: bar.getBoundingClientRect().width, slot: room };
+    });
+    // The case's own pointer decides the width it is held to, not the other way round.
+    expect(read.touchTablet).toBe(touch && width >= 700 && height >= 700);
+    const nominal = (touch ? 970 : 800) * read.scale;
+    // Where the table is far wider than the bar, only the nominal width will do:
+    // a frame that clamps itself would otherwise be its own oracle.
+    // At 1600 the open log can legitimately take the room, so there the nominal
+    // width is asserted only where the slot has it to give.
+    if (width >= 1920 || read.slot >= nominal) expect(Math.abs(read.bar - nominal)).toBeLessThanOrEqual(1);
+    const expected = Math.min(nominal, read.slot);
+    test.info().annotations.push({ type: "bar, scale, room", description: `${read.bar}px, ${read.scale}, ${read.slot}px` });
+    expect(Math.abs(read.bar - expected)).toBeLessThanOrEqual(1);
+  });
+});
+
+// A touch screen needs 44px targets and an 18px gap between the phase tiles, so
+// its full arrangement is wider. Where the room is there, the eleven tiles stay in
+// the row in every game state, and the bar keeps one width.
+for (const [width, height] of [[1600, 900], [1920, 1080], [2560, 1440], [3840, 2160]] as const) {
+  test.describe(`touch bar at ${width}x${height}`, () => {
+    test.use({ hasTouch: true });
+    test("keeps the full phase row and one width in every game state", async ({ page }) => {
+      test.setTimeout(180_000);
+      await load(page, width, height, "closed");
+      const seen: [string, string | null, number][] = [];
+      for (const [name, make] of widthStates) {
+        await page.goto("/");
+        await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+        await page.getByRole("textbox").fill(JSON.stringify(make(stateWithHand(7))));
+        await page.getByRole("button", { name: "Load", exact: true }).click();
+        await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+        await page.waitForTimeout(800);
+        const bar = page.locator("[data-player-bar-layout]");
+        seen.push([name, await bar.getAttribute("data-player-bar-layout"), (await bar.boundingBox())!.width]);
+      }
+      test.info().annotations.push({ type: "layout and width by state", description: JSON.stringify(seen) });
+      expect(seen.map(([, layout]) => layout)).toEqual(seen.map(() => "full"));
+      const widths = seen.map(([, , w]) => w);
+      expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
+    });
+  });
+}

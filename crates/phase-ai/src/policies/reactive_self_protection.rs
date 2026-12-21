@@ -53,6 +53,17 @@ impl TacticalPolicy for ReactiveSelfProtectionPolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        self.verdict_in_sweep(
+            ctx,
+            &mut super::context::PolicySweep::new(ctx.state, ctx.decision),
+        )
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut super::context::PolicySweep<'_>,
+    ) -> PolicyVerdict {
         if let GameAction::ActivateAbility { source_id, .. } = &ctx.candidate.action {
             let Some(ability) = ctx.effective_activated_ability() else {
                 return PolicyVerdict::neutral(PolicyReason::new("reactive_self_protection_na"));
@@ -64,7 +75,7 @@ impl TacticalPolicy for ReactiveSelfProtectionPolicy {
                 return PolicyVerdict::neutral(PolicyReason::new("reactive_self_protection_na"));
             }
             return match self_protection_activation_payoff(
-                ctx.state,
+                &mut sweep.stack,
                 ctx.ai_player,
                 *source_id,
                 &ability,
@@ -125,6 +136,7 @@ mod tests {
     use super::super::self_protection_classify::THREAT_FLOOR;
     use super::*;
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
+    use engine::game::object_reads::Reader;
     use engine::game::scenario::GameScenario;
     use engine::game::zones::create_object;
     use engine::types::ability::{
@@ -228,6 +240,168 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         ReactiveSelfProtectionPolicy.verdict(&ctx)
+    }
+
+    #[test]
+    fn adanto_vanguard_can_survive_marked_damage_after_torment_shrinks_it() {
+        use engine::game::scenario::{GameRunner, P0, P1};
+        use engine::types::counter::CounterType;
+        use engine::types::game_state::CastPaymentMode;
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+
+        for anthem in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+            );
+            let vanguard = scenario.add_creature_from_oracle(
+                P0, "Adanto Vanguard", 1, 1,
+                "As long as this creature is attacking, it gets +2/+0.\nPay 4 life: This creature gains indestructible until end of turn. (Damage and effects that say \"destroy\" don't destroy it.)",
+            ).id();
+            if anthem {
+                scenario.add_enchantment_from_oracle(
+                    P0,
+                    "Glorious Anthem",
+                    "Creatures you control get +1/+1.",
+                );
+            }
+            let ballista = scenario.add_creature_from_oracle(
+                P1, "Walking Ballista", 0, 0,
+                "This creature enters with X +1/+1 counters on it.\n{4}: Put a +1/+1 counter on this creature.\nRemove a +1/+1 counter from this creature: It deals 1 damage to any target.",
+            ).as_artifact_creature().with_plus_counters(3).id();
+            let torment = scenario.add_enchantment_to_hand_from_oracle(
+                P0, "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            ).with_mana_cost(parse_mtgjson_mana_cost("{2}{B/R}")).id();
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            let ping_index = runner.state().objects[&ballista]
+                .abilities
+                .iter()
+                .position(|ability| matches!(ability.effect.as_ref(), Effect::DealDamage { .. }))
+                .expect("Ballista has a damage activation");
+            let announce_ping = |runner: &mut GameRunner| {
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("give Ballista's controller priority");
+                runner
+                    .act(GameAction::ActivateAbility {
+                        source_id: ballista,
+                        ability_index: ping_index,
+                        payment_mode: CastPaymentMode::Auto,
+                    })
+                    .expect("announce Ballista's ping");
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(vanguard)),
+                    })
+                    .expect("target the Vanguard");
+                assert_eq!(runner.state().stack.len(), 1);
+                assert_eq!(runner.state().stack[0].source_id, ballista);
+            };
+            if anthem {
+                announce_ping(&mut runner);
+                runner.resolve_top();
+                assert_eq!(
+                    runner.state().objects[&vanguard].damage_marked(Reader::Outside),
+                    1
+                );
+                assert_eq!(
+                    runner.state().objects[&vanguard].toughness(Reader::Outside),
+                    Some(2)
+                );
+            }
+            runner
+                .cast(torment)
+                .resolve()
+                .assert_zone(&[torment], Zone::Battlefield);
+            announce_ping(&mut runner);
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            ) {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("give the Vanguard's controller priority");
+            }
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            let index = runner.state().objects[&vanguard]
+                .abilities
+                .iter()
+                .position(|ability| ability.kind == AbilityKind::Activated)
+                .expect("Vanguard has a protection activation");
+            let action = GameAction::ActivateAbility {
+                source_id: vanguard,
+                ability_index: index,
+                payment_mode: CastPaymentMode::Auto,
+            };
+            let decision = engine::ai_support::build_decision_context(runner.state());
+            let candidate = decision
+                .candidates
+                .iter()
+                .find(|candidate| candidate.action == action)
+                .expect("Vanguard's activation is legal");
+            let config = AiConfig::default();
+            let context = AiContext::empty(&config.weights);
+            let verdict = ReactiveSelfProtectionPolicy.verdict(&PolicyContext {
+                state: runner.state(),
+                decision: &decision,
+                candidate,
+                ai_player: AI,
+                config: &config,
+                context: &context,
+                cast_facts: None,
+                search_depth: crate::policies::context::SearchDepth::Root,
+            });
+            if anthem {
+                assert!(matches!(verdict, PolicyVerdict::Score { reason, .. }
+                    if reason.kind == "reactive_self_protection_unmodeled"
+                    || reason.kind == "reactive_self_protection_exact_payoff"));
+            } else {
+                assert!(matches!(verdict, PolicyVerdict::Reject { reason }
+                    if reason.kind == "reactive_self_protection_no_payoff"));
+            }
+            let mut unprotected = GameRunner::from_state(runner.state().clone());
+            unprotected.resolve_top();
+            assert_eq!(unprotected.state().objects[&vanguard].zone, Zone::Graveyard);
+            runner.activate(vanguard, index).resolve();
+            runner.advance_until_stack_empty();
+            assert!(runner.state().stack.is_empty());
+            assert_eq!(runner.state().players[0].life, 16);
+            assert_eq!(
+                runner.state().objects[&vanguard].zone,
+                if anthem {
+                    Zone::Battlefield
+                } else {
+                    Zone::Graveyard
+                }
+            );
+            if anthem {
+                assert_eq!(
+                    runner.state().objects[&vanguard]
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Minus1Minus1),
+                    Some(&1)
+                );
+                assert_eq!(
+                    runner.state().objects[&vanguard].damage_marked(Reader::Outside),
+                    1
+                );
+                assert_eq!(
+                    runner.state().objects[&vanguard].toughness(Reader::Outside),
+                    Some(1)
+                );
+            }
+        }
     }
 
     fn cast_verdict(state: &GameState, object_id: ObjectId) -> PolicyVerdict {
@@ -949,7 +1123,7 @@ mod tests {
             &mut state,
             grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible),
         );
-        state.objects.get_mut(&id).unwrap().toughness = Some(3);
+        state.objects.get_mut(&id).unwrap().set_toughness(Some(3));
         let opp = PlayerId(1);
         let spell_id = create_object(
             &mut state,
@@ -996,7 +1170,7 @@ mod tests {
             &mut state,
             grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible),
         );
-        state.objects.get_mut(&id).unwrap().toughness = Some(3);
+        state.objects.get_mut(&id).unwrap().set_toughness(Some(3));
         let opp = PlayerId(1);
         let spell_id = create_object(&mut state, CardId(99), opp, "Ping".to_string(), Zone::Stack);
         let ability = ResolvedAbility::new(
@@ -1040,8 +1214,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(14);
-        obj.toughness = Some(14);
+        obj.set_power(Some(14));
+        obj.set_toughness(Some(14));
         id
     }
 

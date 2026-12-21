@@ -226,4 +226,111 @@ describe("saved grid boundary", () => {
       else Reflect.deleteProperty(window, "innerWidth");
     }
   });
+
+  it("stops resizing when the pointer is cancelled, so a later move leaves the band alone", () => {
+    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const before = usePreferencesStore.getState().flexLayout.gridBands.top;
+    fireEvent.pointerDown(separator, { pointerId: 3, clientY: 500 });
+    fireEvent.pointerMove(separator, { pointerId: 3, clientY: 530 });
+    const dragged = usePreferencesStore.getState().flexLayout.gridBands.top;
+    expect(dragged).not.toEqual(before);
+
+    // The browser takes the touch over: only a cancel arrives, no pointerup.
+    fireEvent.pointerCancel(separator, { pointerId: 3, clientY: 530 });
+    fireEvent.pointerMove(separator, { pointerId: 3, clientY: 600 });
+    expect(usePreferencesStore.getState().flexLayout.gridBands.top).toEqual(dragged);
+  });
+
+  it("keeps the active pointer resizing when a different pointer is cancelled, and stops when the active one is", () => {
+    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const bands = () => usePreferencesStore.getState().flexLayout.gridBands.top;
+    const before = bands();
+
+    // A mouse presses the separator, then a pen presses it and becomes the drag's origin.
+    fireEvent.pointerDown(separator, { pointerId: 4, pointerType: "mouse", clientY: 500 });
+    fireEvent.pointerDown(separator, { pointerId: 5, pointerType: "pen", clientY: 520 });
+    fireEvent.pointerMove(separator, { pointerId: 5, pointerType: "pen", clientY: 550 });
+    const dragged = bands();
+    expect(dragged).not.toEqual(before);
+
+    // The mouse stream is cancelled; the pen's drag must carry on from its own origin.
+    fireEvent.pointerCancel(separator, { pointerId: 4, pointerType: "mouse", clientY: 550 });
+    fireEvent.pointerMove(separator, { pointerId: 5, pointerType: "pen", clientY: 580 });
+    const carriedOn = bands();
+    expect(carriedOn).not.toEqual(dragged);
+
+    // Cancelling the pen itself ends the drag.
+    fireEvent.pointerCancel(separator, { pointerId: 5, pointerType: "pen", clientY: 580 });
+    fireEvent.pointerMove(separator, { pointerId: 5, pointerType: "pen", clientY: 650 });
+    expect(bands()).toEqual(carriedOn);
+  });
+
+  it("ignores another pointer's move and release while the active one drags", () => {
+    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const bands = () => usePreferencesStore.getState().flexLayout.gridBands.top;
+
+    fireEvent.pointerDown(separator, { pointerId: 6, clientY: 500 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 530 });
+    const dragged = bands();
+    fireEvent.pointerMove(separator, { pointerId: 9, clientY: 650 });
+    expect(bands(), "another pointer's move leaves the band alone").toEqual(dragged);
+    fireEvent.pointerUp(separator, { pointerId: 9, clientY: 650 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 580 });
+    expect(bands(), "another pointer's release leaves the drag running").not.toEqual(dragged);
+  });
+
+  it("ends the drag when the primary button is released while another is held", () => {
+    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const bands = () => usePreferencesStore.getState().flexLayout.gridBands.top;
+
+    fireEvent.pointerDown(separator, { pointerId: 6, clientY: 500 });
+    const before = bands();
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 530, buttons: 3 });
+    const dragged = bands();
+    expect(dragged, "both buttons held still resizes").not.toEqual(before);
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 600, buttons: 2 });
+    // Pressing the primary button again over the held one arrives as a move too: the ended drag does not come back.
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 620, buttons: 3 });
+    expect(bands(), "moves after the release leave the band alone").toEqual(dragged);
+  });
+
+  it("stops on a lost pointer capture and ignores a secondary button's press", () => {
+    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const bands = () => usePreferencesStore.getState().flexLayout.gridBands.top;
+
+    fireEvent.pointerDown(separator, { pointerId: 6, clientY: 500 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 530 });
+    const dragged = bands();
+    fireEvent.lostPointerCapture(separator, { pointerId: 6 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 600 });
+    expect(bands(), "a move after the capture is lost leaves the band alone").toEqual(dragged);
+
+    fireEvent(separator, new MouseEvent("pointerdown", { bubbles: true, button: 2, clientY: 500 }));
+    expect(separator.setPointerCapture).toHaveBeenCalledTimes(1);
+  });
 });

@@ -10,6 +10,7 @@ use engine::game::effects;
 use engine::game::effects::attach::attach_to;
 use engine::game::effects::flip_coin;
 use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::stack::stack_display_groups;
 use engine::game::visibility::filter_state_for_viewer;
@@ -17,11 +18,12 @@ use engine::parser::parse_oracle_text;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, AttachSelection, AttachmentReferent, ChoiceType,
     CoinFlipResult, CoinFlipRun, Comparator, ControllerRef, CopyRetargetPermission,
-    CostPaidObjectSnapshot, DelayedTriggerCondition, Effect, EffectError, EffectKind, FilterProp,
-    MultiTargetSpec, ObjectScope, PileSource, PlayerFilter, PlayerScope, PreventionAmount, PtStat,
-    PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition, ResolvedAbility, SharedQuality,
-    SharedQualityRelation, StackAbilityKind, SubAbilityLink, TargetChoiceTiming, TargetFilter,
-    TargetRef, TargetSelectionMode, TriggerDefinition, TypeFilter, TypedFilter, VoterScope,
+    CostPaidObjectSnapshot, DelayedTriggerCondition, DelayedTriggerLifetime, Effect, EffectError,
+    EffectKind, FilterProp, MultiTargetSpec, ObjectScope, PileSource, PlayerFilter, PlayerScope,
+    PreventionAmount, PtStat, PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition,
+    ResolvedAbility, SharedQuality, SharedQualityRelation, StackAbilityKind, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetRef, TargetSelectionMode, TriggerDefinition,
+    TypeFilter, TypedFilter, VoterScope,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -54,7 +56,6 @@ fn pin_outcomes(runner: &mut GameRunner, outcomes: &[bool]) {
         .expect("bounded seed search finds the requested outcome sequence");
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -891,14 +892,20 @@ fn text_substitution_reaches_both_live_coin_branch_filters() {
                 let chosen_object = &runner.state().objects[&chosen];
                 assert_eq!(
                     (
-                        chosen_object.power.unwrap(),
-                        chosen_object.toughness.unwrap()
+                        chosen_object.power(Reader::Outside).unwrap(),
+                        chosen_object.toughness(Reader::Outside).unwrap()
                     ),
                     (expected, expected),
                     "won={won}, changed={changed}, color={chosen_color:?}"
                 );
                 let other = &runner.state().objects[&distractor];
-                assert_eq!((other.power.unwrap(), other.toughness.unwrap()), (4, 4));
+                assert_eq!(
+                    (
+                        other.power(Reader::Outside).unwrap(),
+                        other.toughness(Reader::Outside).unwrap()
+                    ),
+                    (4, 4)
+                );
                 assert_finished(&runner);
             }
         }
@@ -1031,7 +1038,6 @@ fn installed_coin_replacements_round_trip_and_execute_the_selected_bound_branch(
                     .expect("seed pins planar symbol followed by coin outcome");
                 let state = runner.state_mut();
                 state.rng_seed = seed;
-                state.rng_word_pos = 0;
                 state.rng = GameRng::seed_from_u64(seed);
                 events.extend(
                     runner
@@ -1154,7 +1160,7 @@ fn delayed_parent_referent_never_reads_an_unselected_coin_siblings_declaration()
         // object announced solely for the other random outcome.
         assert_eq!(
             runner.state().objects[&sibling]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1162,7 +1168,7 @@ fn delayed_parent_referent_never_reads_an_unselected_coin_siblings_declaration()
         );
         assert_eq!(
             runner.state().objects[&ancestor]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1388,7 +1394,7 @@ fn typed_owner_coin_binding_scenario(remove_b: bool, delayed_phase: Option<Phase
     for id in [a, b, ally, h] {
         assert_eq!(
             runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1451,6 +1457,7 @@ fn delayed_death_condition_never_widens_an_unavailable_announcement() {
             Effect::CreateDelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::ParentTarget,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 effect: Box::new(AbilityDefinition::new(
                     AbilityKind::Spell,
@@ -1572,7 +1579,9 @@ fn delayed_death_condition_never_widens_an_unavailable_announcement() {
             assert_eq!(runner.state().objects[&b].zone, Zone::Exile);
         }
         assert_eq!(runner.state().objects[&a].zone, Zone::Battlefield);
-        assert!(runner.state().objects[&a].counters.is_empty());
+        assert!(runner.state().objects[&a]
+            .counters(Reader::Outside)
+            .is_empty());
         assert_finished(&runner);
     }
 }
@@ -2161,7 +2170,7 @@ fn empty_coin_binding_scenario(
             | EmptyCoinRider::OptionalCounter
             | EmptyCoinRider::NestedCoinCounter => assert_eq!(
                 runner.state().objects[&id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -2890,10 +2899,13 @@ fn repeated_bound_branch_recomputes_counter_quantity_from_a_pristine_template() 
             }
         );
         assert_eq!(
-            runner.state().objects[&target].counters[&CounterType::Plus1Plus1],
+            runner.state().objects[&target].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             16
         );
-        assert_eq!(runner.state().objects[&distractor].power, Some(7));
+        assert_eq!(
+            runner.state().objects[&distractor].power(Reader::Outside),
+            Some(7)
+        );
         assert_eq!(coin_terminals(outcome.events(), spell), 1);
         assert_finished(&runner);
     }
@@ -2938,7 +2950,10 @@ fn independent_coin_declaration_owns_its_pins_even_when_incoming_id_is_reused() 
         assert_eq!(flips(&events), if stale { vec![] } else { vec![true] });
         let pt = |id: ObjectId| {
             let object = &runner.state().objects[&id];
-            (object.power.unwrap(), object.toughness.unwrap())
+            (
+                object.power(Reader::Outside).unwrap(),
+                object.toughness(Reader::Outside).unwrap(),
+            )
         };
         // Chaotic Strike's win pumps +1/+1 until end of turn; a stale pin pumps nothing.
         assert_eq!(pt(target), if stale { (2, 2) } else { (3, 3) });
@@ -4315,6 +4330,9 @@ fn separate_piles_materializes_targetless_coin_children_before_execution() {
             .add_spell_to_hand(P0, "Synthetic pile coin", false)
             .with_ability(Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Typed(TypedFilter::creature()),
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(coin),
@@ -5378,8 +5396,14 @@ fn both_coin_branch_targets_emit_events_and_the_heroic_target_triggers_once() {
     finish(&mut runner, &mut events);
     assert_eq!(runner.life(P0), 22, "one heroic reward");
     assert_eq!(flips(&events), vec![true]);
-    assert_eq!(runner.state().objects[&hero].power, Some(3));
-    assert_eq!(runner.state().objects[&other].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&hero].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&other].power(Reader::Outside),
+        Some(3)
+    );
     assert_finished(&runner);
 }
 
@@ -5886,12 +5910,12 @@ fn non_coin_forwarded_parent_target_resolution_rider_keeps_its_bound_object() {
     );
     assert_eq!(
         runner.state().objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
     assert!(!runner.state().objects[&other]
-        .counters
+        .counters(Reader::Outside)
         .contains_key(&CounterType::Plus1Plus1));
     assert_finished(&runner);
 }
@@ -6085,7 +6109,7 @@ fn coin_lost_numbered_reference_keeps_branch_base_and_outer_legality_across_rest
             {
                 assert_eq!(
                     runner.state().objects[&target]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0),
@@ -6142,7 +6166,7 @@ fn declaring_root_delayed_pin_still_guards_its_inherited_counter_rider() {
         .unwrap();
         assert_eq!(
             runner.state().objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7942,7 +7966,7 @@ fn choose_then_flip_outcome_reads_the_published_choice() {
         counted: TargetFilter::Typed(
             TypedFilter::creature()
                 .controller(ControllerRef::You)
-                .properties(vec![FilterProp::IsChosenCreatureType]),
+                .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
         ),
         board: vec![
             ("Chosen type A", vec!["Wolf"]),
@@ -9188,7 +9212,7 @@ fn divided_damage_coin_chain_is_refused_not_mis_assigned_when_the_pool_caps_the_
         );
         for (id, name) in [(damage_target, "damage target"), (distractor, "distractor")] {
             assert_eq!(
-                runner.state().objects[&id].damage_marked,
+                runner.state().objects[&id].damage_marked(Reader::Outside),
                 0,
                 "{label}: {name} was not damaged"
             );

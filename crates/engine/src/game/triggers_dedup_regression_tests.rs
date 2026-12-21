@@ -1,4 +1,5 @@
 use super::*;
+use crate::game::object_reads::Reader;
 use crate::game::zones::create_object;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
@@ -50,10 +51,10 @@ fn make_creature(
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.base_power = Some(power);
-    obj.base_toughness = Some(toughness);
-    obj.power = Some(power);
-    obj.toughness = Some(toughness);
+    obj.set_copiable_base_power(Some(power));
+    obj.set_copiable_base_toughness(Some(toughness));
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(toughness));
     id
 }
 
@@ -194,7 +195,7 @@ fn singleton_attack_events_retain_duplicate_declaration_records() {
     let attacker = make_creature(&mut state, PlayerId(0), "Attacker", 2, 2);
     let first = state.objects[&attacker].snapshot_for_attack_declaration(attacker);
     let mut second = first.clone();
-    second.lki.power = Some(4);
+    second.lki.power = (Some(4)).into();
 
     let events = singleton_attack_events(
         PlayerId(1),
@@ -215,7 +216,7 @@ fn singleton_attack_events_retain_duplicate_declaration_records() {
     assert_eq!(
         declaration_records
             .iter()
-            .map(|record| record.lki.power)
+            .map(|record| record.lki.power.read(Reader::Outside))
             .collect::<Vec<_>>(),
         vec![Some(2), Some(4)],
         "record-level filtering must not deduplicate declarations by object id"
@@ -913,6 +914,7 @@ fn sacrifice_observer_fires_once_per_event() {
     let event = GameEvent::PermanentSacrificed {
         object_id: victim,
         player_id: PlayerId(0),
+        incarnation: None,
     };
 
     process_triggers(&mut state, &[event]);
@@ -973,6 +975,7 @@ fn landfall_fires_once_per_land_etb() {
         from: Some(Zone::Hand),
         to: Zone::Battlefield,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Mountain".to_string(),
             core_types: vec![CoreType::Land],
             subtypes: vec!["Mountain".to_string()],
@@ -1054,6 +1057,7 @@ fn panharmonicon_still_doubles_after_dedup() {
         from: Some(Zone::Hand),
         to: Zone::Battlefield,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Entering Creature".to_string(),
             core_types: vec![CoreType::Creature],
             ..ZoneChangeRecord::test_minimal(new_etb, Some(Zone::Hand), Zone::Battlefield)
@@ -1143,6 +1147,7 @@ fn gandalf_doubles_legendary_etb_triggers() {
         from: Some(Zone::Exile),
         to: Zone::Battlefield,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Norin the Wary".to_string(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![Supertype::Legendary],
@@ -1196,6 +1201,7 @@ fn gandalf_doubles_artifact_etb_triggers() {
         from: Some(Zone::Hand),
         to: Zone::Battlefield,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Genesis Chamber".to_string(),
             core_types: vec![CoreType::Artifact],
             ..ZoneChangeRecord::test_minimal(genesis, Some(Zone::Hand), Zone::Battlefield)
@@ -1248,6 +1254,7 @@ fn gandalf_does_not_double_ordinary_creature_etb_triggers() {
         from: Some(Zone::Hand),
         to: Zone::Battlefield,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Gala Greeters".to_string(),
             core_types: vec![CoreType::Creature],
             ..ZoneChangeRecord::test_minimal(greeter, Some(Zone::Hand), Zone::Battlefield)
@@ -1345,6 +1352,7 @@ fn isshin_does_not_double_etb_triggers() {
         from: Some(Zone::Hand),
         to: Zone::Battlefield,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Entering Creature".to_string(),
             core_types: vec![CoreType::Creature],
             ..ZoneChangeRecord::test_minimal(new_etb, Some(Zone::Hand), Zone::Battlefield)
@@ -1806,8 +1814,8 @@ fn delney_parsed_static_doubles_low_power_creature_trigger() {
     {
         let obj = state.objects.get_mut(&observer).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
 
     let _delney = install_delney(&mut state);
@@ -1843,8 +1851,8 @@ fn delney_parsed_static_does_not_double_high_power_creature_trigger() {
     {
         let obj = state.objects.get_mut(&observer).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
     }
 
     let _delney = install_delney(&mut state);
@@ -1991,6 +1999,7 @@ fn drivnod_doubles_dies_triggers() {
         from: Some(Zone::Battlefield),
         to: Zone::Graveyard,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Dying Creature".to_string(),
             core_types: vec![CoreType::Creature],
             ..ZoneChangeRecord::test_minimal(dying, Some(Zone::Battlefield), Zone::Graveyard)
@@ -2643,6 +2652,7 @@ fn issue_451_who_controls_sacrifice_trigger_gates_at_runtime() {
     let sac_event = GameEvent::PermanentSacrificed {
         object_id: ObjectId(777),
         player_id: sacrificer,
+        incarnation: None,
     };
 
     // No one controls an artifact → the who-controls intervening-if fails.
@@ -3842,6 +3852,7 @@ fn deferred_zone_change_witness_does_not_alias_the_next_turns_ledger_index() {
     let old_event = recorded_zone_change_event(&mut state, ObjectId(7));
     state
         .deferred_triggers
+        .projection_mut()
         .push(queued_context_for(old_event.clone()));
 
     assert!(
@@ -3949,7 +3960,10 @@ fn owner_collected_filter_consumes_one_witness_per_queued_context() {
     let mut state = setup();
     let event = zone_change_event(ObjectId(7));
     let events = vec![event.clone(), event.clone()];
-    state.deferred_triggers.push(queued_context_for(event));
+    state
+        .deferred_triggers
+        .projection_mut()
+        .push(queued_context_for(event));
 
     assert_eq!(
         zone_change_count(&events),
@@ -4014,6 +4028,7 @@ fn owner_collected_filter_never_drops_non_zone_change_events() {
     let events = vec![zone_change.clone(), life.clone()];
     state
         .deferred_triggers
+        .projection_mut()
         .push(queued_context_for(zone_change));
 
     let survivors = filter_already_collected_trigger_events_from(&state, &events, 0, &[]);
@@ -4065,8 +4080,12 @@ fn owner_collected_filter_counts_contexts_not_occurrences() {
     let events = vec![event.clone(), event.clone()];
     state
         .deferred_triggers
+        .projection_mut()
         .push(queued_context_for(event.clone()));
-    state.deferred_triggers.push(queued_context_for(event));
+    state
+        .deferred_triggers
+        .projection_mut()
+        .push(queued_context_for(event));
 
     assert_eq!(
         zone_change_count(&events),
@@ -4128,6 +4147,7 @@ fn occurrence_exact_witness_consumes_the_occurrence_its_witness_names() {
         from: Some(Zone::Library),
         to: Zone::Battlefield,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             turn_zone_change_index: 0,
             ..ZoneChangeRecord::test_minimal(ObjectId(7), Some(Zone::Library), Zone::Battlefield)
         }),
@@ -4137,6 +4157,7 @@ fn occurrence_exact_witness_consumes_the_occurrence_its_witness_names() {
         from: Some(Zone::Library),
         to: Zone::Battlefield,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             turn_zone_change_index: 1,
             ..ZoneChangeRecord::test_minimal(ObjectId(7), Some(Zone::Library), Zone::Battlefield)
         }),
@@ -4171,6 +4192,7 @@ fn occurrence_exact_witness_consumes_the_occurrence_its_witness_names() {
     // The witness names the SECOND occurrence.
     state
         .deferred_triggers
+        .projection_mut()
         .push(queued_context_for(second_event.clone()));
 
     let survivors = filter_already_collected_trigger_events_from(&state, &events, 0, &[]);

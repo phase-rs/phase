@@ -1,6 +1,6 @@
 import type { ParseKeys, TFunction } from "i18next";
 import type { Phase, PhaseStop, PhaseStopScope } from "../../adapter/types";
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createContext, Fragment, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useGameStore } from "../../stores/gameStore";
@@ -173,7 +173,7 @@ export function usePhaseStopCycle(phase: Phase): {
  * - `row`: the landscape-phone combat group behind the action rail's "more"
  *   control; the current tile widens to name its step.
  * - `bar`: the desktop slim bar's ten tiles (28px); the current one widens to
- *   name its step, and the single global `PhaseTick` draws the amber mark.
+ *   name its step. Inside a `PhaseTickTrack` the current tile carries the mark.
  *
  * Progress (mock-up `progress`): a tile is filled with a thin underline only
  * when the engine's own `steps_started_this_turn` tally reports that step
@@ -262,6 +262,7 @@ function PhaseDot({
       className={`group relative flex items-center justify-center border transition-colors duration-150 ${sizing} ${border} ${fill} ${dimmed} ${flash ? "phase-tile-flash" : ""}`}
       style={flash ? { animationDuration: `${PHASE_FLASH_MS * speed}ms` } : undefined}
     >
+      {isActive && <PhaseTickMark key={phase} phase={phase} speed={speed} />}
       <PhaseIconFor phase={phase} className={iconClass} />
       {isActive && (
         <span
@@ -372,86 +373,76 @@ export function CombatPhaseIndicator() {
   );
 }
 
+/** Where the last tick was painted, from its widget's corner in the widget's own
+ *  px: a resized widget changes its scale without changing its observed size, so a
+ *  flight converts the spot with the scale it has when it starts. The tick undoes
+ *  its tile's scale, so the flight itself is in screen px. */
+type TickAnchor = { phase: Phase; x: number; y: number };
+const TickContext = createContext<RefObject<TickAnchor | null> | null>(null);
+
 /**
- * One amber tick that glides between the three phase groups. The groups live
- * in different widgets (left of the plate, beside the action dock, right of
- * the plate), so the mark is measured from whichever tile carries
- * `data-phase-current`. The measured arc plays once per phase; the coarse
- * poll only picks up geometry changes the HUD's observers cannot see.
+ * Lets the current tile inside it carry the amber tick. Only the inline strip on
+ * screen gets one: popover and sheet copies sit outside any track, and a strip
+ * that keeps a hidden arrangement mounted passes `enabled` for the shown one.
+ * The tile owns its mark, so the tick needs no search for its place, and it goes
+ * wherever its tile is dragged, scrolled or held.
  */
-export function PhaseTick() {
+export function PhaseTickTrack({ children, enabled = true }: { children: ReactNode; enabled?: boolean }) {
+  const prior = useRef<TickAnchor | null>(null);
   const phase = useGameStore((s) => s.gameState?.phase);
-  const speed = usePreferencesStore((s) => s.animationSpeedMultiplier);
-  const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
-  const marker = useRef<HTMLDivElement>(null);
-  const prior = useRef<{ phase: Phase; left: number; top: number } | null>(null);
+  // Tiles commit first. A step with no tile here leaves nothing to glide from.
+  useLayoutEffect(() => {
+    if (prior.current?.phase !== phase) prior.current = null;
+  }, [phase]);
+  return <TickContext.Provider value={enabled ? prior : null}>{children}</TickContext.Provider>;
+}
 
-  useEffect(() => {
-    if (!phase) {
-      setPosition(null);
-      prior.current = null;
-      return;
+function PhaseTickMark({ phase, speed }: { phase: Phase; speed: number }) {
+  const prior = useContext(TickContext);
+  const marker = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const tile = marker.current?.parentElement;
+    if (!tile || !prior) return;
+    const widget = tile.closest<HTMLElement>("[data-flex-zone]");
+    const scaleOf = () => {
+      const drawn = widget?.getBoundingClientRect().width ?? 0;
+      return widget?.offsetWidth && drawn ? drawn / widget.offsetWidth : 1;
+    };
+    // Saved while the tile is current: the commit that moves the turn on also
+    // resizes its siblings, which is too late to read where this one was.
+    const remember = () => {
+      const rect = tile.getBoundingClientRect();
+      const origin = widget?.getBoundingClientRect();
+      const scale = scaleOf();
+      prior.current = rect.width > 0
+        ? { phase, x: (rect.left + rect.width / 2 - (origin?.left ?? 0)) / scale, y: (rect.top - (origin?.top ?? 0)) / scale }
+        : null;
+      return prior.current;
+    };
+    const previous = prior.current;
+    const next = remember();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(remember);
+    observer?.observe(tile);
+    if (widget) observer?.observe(widget);
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    let flight: Animation | undefined;
+    if (previous && next && previous.phase !== phase && speed > 0 && !reduced?.matches) {
+      const scale = scaleOf();
+      const x = (previous.x - next.x) * scale;
+      const y = (previous.y - next.y) * scale;
+      flight = marker.current?.animate?.([
+        { transform: `translate(${x}px, ${y}px)` },
+        { transform: `translate(${x / 2}px, ${Math.min(y, 0) - 26}px)`, offset: 0.5 },
+        { transform: "translate(0, 0)" },
+      ], { duration: 420 * speed, easing: "cubic-bezier(.3,.7,.3,1)" });
     }
-    const measure = () => {
-      // The slim bar renders the wide and narrow tile sets together and lets a
-      // container query pick one; only the displayed tile has a layout box, so
-      // skip hidden candidates instead of giving up on the first.
-      let rect: DOMRect | null = null;
-      for (const tile of document.querySelectorAll<HTMLElement>(
-        '[data-phase-current="true"]',
-      )) {
-        const candidate = tile.getBoundingClientRect();
-        if (candidate.width > 0 && candidate.height > 0) {
-          rect = candidate;
-          break;
-        }
-      }
-      if (!rect) {
-        setPosition(null);
-        return;
-      }
-      const box = rect;
-      const next = { left: box.left + box.width / 2, top: box.top - 5 };
-      const previous = prior.current;
-      prior.current = { phase, ...next };
-      if (previous && previous.phase !== phase && speed > 0 &&
-        !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-        marker.current?.animate?.([
-          { left: `${previous.left}px`, top: `${previous.top}px` },
-          { left: `${(previous.left + next.left) / 2}px`, top: `${Math.min(previous.top, next.top) - 26}px`, offset: 0.5 },
-          { left: `${next.left}px`, top: `${next.top}px` },
-        ], { duration: 420 * speed, easing: "cubic-bezier(.3,.7,.3,1)" });
-      }
-      setPosition((previous) =>
-        previous
-        && Math.abs(previous.left - next.left) < 0.5
-        && Math.abs(previous.top - next.top) < 0.5
-          ? previous
-          : next,
-      );
-    };
-
-    measure();
-    const frame = requestAnimationFrame(measure);
-    const interval = window.setInterval(measure, 500);
-    window.addEventListener("resize", measure);
+    const cancel = () => flight?.cancel();
+    reduced?.addEventListener?.("change", cancel);
     return () => {
-      cancelAnimationFrame(frame);
-      clearInterval(interval);
-      window.removeEventListener("resize", measure);
+      cancel();
+      reduced?.removeEventListener?.("change", cancel);
+      observer?.disconnect();
     };
-  }, [phase, speed]);
-
-  if (!position) return null;
-  return (
-    <div
-      aria-hidden
-      ref={marker}
-      className="phase-tick"
-      style={{
-        left: `${position.left}px`,
-        top: `${position.top}px`,
-      }}
-    />
-  );
+  }, [phase, prior, speed]);
+  return prior ? <span ref={marker} aria-hidden className="phase-tick" /> : null;
 }

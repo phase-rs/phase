@@ -1127,8 +1127,10 @@ fn stamp_permission_printed_slot(
 /// Rewrite the printed slot on the retain modifications for `kind`.
 ///
 /// A trigger item only ever holds `RetainPrintedTriggerFromSource`, an ability
-/// item only `RetainPrintedAbilityFromSource` — `parse_has_this_ability` selects
-/// the variant from whichever `ParseContext` index is set — so the stamp is
+/// item only `RetainPrintedAbilityFromSource` — `parse_this_ability_retain`
+/// (reached from the pronoun arm `parse_has_this_ability` and the has-list
+/// member reader `has_list_modifications`) selects the variant from whichever
+/// `ParseContext` index is set — so the stamp is
 /// keyed on `kind`. The modification-variant match keeps a `_` arm on purpose:
 /// only two of `ContinuousModification`'s many variants carry a printed slot.
 fn stamp_retained_mods(mods: &mut [ContinuousModification], slot: usize, kind: PrintedItemKind) {
@@ -1405,7 +1407,9 @@ fn stamp_effect_printed_slot(effect: &mut Effect, slot: usize, kind: PrintedItem
         // `parse_effect_chain` (a `Box<AbilityDefinition>`), and
         // `oracle_replacement::parse_planar_die_planeswalk_replacement` via
         // `parse_effect` (a `Box<Effect>`, `ParseContext::default()`).
-        // `parse_has_this_ability` reads `ctx.current_{trigger,ability}_index`, both
+        // `parse_this_ability_retain` (the sole producer, reached from
+        // `parse_has_this_ability` and `has_list_modifications`) reads
+        // `ctx.current_{trigger,ability}_index`, both
         // `None` there, so it declines and no `RetainPrinted*FromSource` can be
         // produced past this boundary; the `=> {}` is correct, not a missed carrier.
         //

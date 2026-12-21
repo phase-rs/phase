@@ -209,7 +209,11 @@ pub fn resolve(
                     chosen: Vec::new(),
                 })
             }
-            Some(InstructionResultDeclaration::ZoneChanges(_)) | None => None,
+            Some(
+                InstructionResultDeclaration::ZoneChanges(_)
+                | InstructionResultDeclaration::Amount(_),
+            )
+            | None => None,
         };
         let anchor = match chooser {
             ZoneChoiceChooser::Each(_) => distributed_choice_anchor(state, ability),
@@ -295,13 +299,13 @@ pub fn resolve(
             })
             .collect();
         if candidates.len() >= 2 {
-            state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                 prior_choices: Default::default(),
                 player: ability.controller,
                 candidates,
                 ability: Box::new(ability.clone()),
                 purpose: crate::types::game_state::ZoneOpponentChooserPurpose::Ordinary,
-            };
+            });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::ChooseFromZone,
                 source_id: ability.source_id,
@@ -503,7 +507,7 @@ fn present_zone_choice(
             trigger_context.or_else(|| frame.pending.trigger_context.clone());
     }
 
-    state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+    state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
         prior_choices: Default::default(),
         player: choosing_player,
         cards,
@@ -512,7 +516,7 @@ fn present_zone_choice(
         constraint,
         source_id: ability.source_id,
         reciprocal_role,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChooseFromZone,
@@ -639,7 +643,7 @@ fn prompt_next_category_member(
         let count = 1usize;
         let choosing_player = resolve_chooser(state, ability, chooser.into())?;
 
-        state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+        state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
             prior_choices: Default::default(),
             player: choosing_player,
             cards,
@@ -648,7 +652,7 @@ fn prompt_next_category_member(
             constraint: None,
             source_id: ability.source_id,
             reciprocal_role: None,
-        };
+        });
         state.push_per_category_zone_choice(
             crate::types::game_state::PendingPerCategoryZoneChoice {
                 ability: Box::new(ability.clone()),
@@ -1142,7 +1146,13 @@ impl PerPlayerSpec {
                 })
                 .map(|reference| reference.object_id)
                 .collect();
-            return retain_matching_candidates(state, ability, candidates, self.filter.as_ref());
+            // CR 608.2c: "that player" is the iterated player, as in `pool`.
+            return retain_matching_candidates(
+                state,
+                &ability.scoped_to_player(owner),
+                candidates,
+                self.filter.as_ref(),
+            );
         }
         let mut cards = self.pool(state, ability, owner, iteration.tracked_pool);
         if matches!(self.chooser, ZoneChoiceChooser::Each(choice)
@@ -1166,6 +1176,13 @@ impl PerPlayerSpec {
         if self.count == 0 {
             return Vec::new();
         }
+        // CR 608.2c: within one iterated player's pool, "that player" is that player:
+        // the pool's filter, and any population it ranks against ("a creature with the
+        // greatest power among creatures that player controls" — Highcliff Felidar),
+        // reads `ControllerRef::ScopedPlayer` as `owner`. "You" stays the controller
+        // (CR 109.5).
+        let reader = ability.scoped_to_player(owner);
+        let ability = &reader;
         if self.zone_owner == ZoneOwner::AllOwners && self.zone == Zone::Battlefield {
             return retain_matching_candidates(
                 state,
@@ -1554,13 +1571,13 @@ fn advance_per_player_iteration(
                 }
                 NextPool::Elect { maker, candidates } => {
                     capture_per_player_trigger_context(state);
-                    state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                    state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                         prior_choices: prior_choices.clone(),
                         player: maker,
                         candidates,
                         ability: Box::new(ability.clone()),
                         purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
-                    };
+                    });
                     state.push_per_player_zone_choice(
                         PerPlayerCursor {
                             prior_choices,
@@ -1628,7 +1645,7 @@ fn advance_per_player_iteration(
     match maker {
         Some(maker) => {
             let cards = spec.reduced_pool(state, ability, owner, cursor.iteration());
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 prior_choices: cursor.prior_choices.clone(),
                 player: maker,
                 count: spec.count.min(cards.len()),
@@ -1637,7 +1654,7 @@ fn advance_per_player_iteration(
                 constraint: spec.constraint.clone(),
                 source_id: ability.source_id,
                 reciprocal_role: None,
-            };
+            });
         }
         None => {
             // CR 800.4g + CR 800.4h: the object requires this pick of a player
@@ -1658,13 +1675,13 @@ fn advance_per_player_iteration(
                     events,
                 );
             }
-            state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                 prior_choices: cursor.prior_choices.clone(),
                 player: election.elector,
                 candidates: election.candidates,
                 ability: Box::new(ability.clone()),
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
-            };
+            });
         }
     }
     state.push_per_player_zone_choice(cursor.park(ability));
@@ -2149,7 +2166,7 @@ pub(crate) fn settle_finished_per_player_iteration(
     } else {
         players::next_player_in_turn_order(state, controller)
     };
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     crate::game::engine::resume_pending_continuation_if_priority(state, events)
 }
 
@@ -2258,11 +2275,12 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         return Err("legacy per-player pool prompt is inconsistent with its owner".to_string());
     }
     let mut frame = state
+        .resolution_stack
         .take_active_per_player_zone_choice()
         .map_err(|e| e.to_string())?
         .expect("the active per-player frame was just read");
     frame.current = Some(owner);
-    state.push_per_player_zone_choice(frame);
+    state.resolution_stack.push_per_player_zone_choice(frame);
     Ok(())
 }
 
@@ -2907,7 +2925,8 @@ fn object_ids_in_player_zone(state: &GameState, player: PlayerId, zone: Zone) ->
 
 /// CR 608.2c-e: Resolve the `Chooser` enum to an actual `PlayerId`.
 /// For `Opponent`, first checks ability targets for a pre-targeted opponent player
-/// (handles "target opponent chooses"), then falls back to the first opponent in APNAP order.
+/// (definitions exported before "target opponent chooses" lowered to a
+/// `DeclaredPlayer` chooser), then falls back to the first opponent in APNAP order.
 fn resolve_chooser(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -2995,6 +3014,26 @@ pub fn selection_satisfies_constraint(
         Some(ChooseFromZoneConstraint::DistinctCardTypes { categories }) => {
             selected_cards_cover_distinct_card_types(state, chosen, categories)
         }
+        Some(ChooseFromZoneConstraint::SharesQualities {
+            qualities,
+            relation,
+        }) => qualities.iter().all(|quality| {
+            let sets = chosen
+                .iter()
+                .map(|id| {
+                    state.objects.get(id).map(|object| {
+                        crate::game::filter::object_shared_quality_values_public(
+                            object,
+                            quality,
+                            &state.all_creature_types,
+                        )
+                    })
+                })
+                .collect::<Option<Vec<_>>>();
+            sets.is_some_and(|sets| {
+                crate::game::filter::chosen_quality_sets_satisfy_relation(&sets, quality, *relation)
+            })
+        }),
         Some(ChooseFromZoneConstraint::TotalManaValue { comparator, value }) => {
             // CR 202.3 + CR 608.2d: validate the whole set before moving any
             // card. Missing objects and arithmetic overflow cannot authorize a pick.
@@ -3068,6 +3107,7 @@ fn assign_distinct_categories(card_options: &[Vec<usize>], used: &mut [bool], id
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{Chooser, TypeFilter, TypedFilter};
     use crate::types::counter::CounterType;
@@ -3228,7 +3268,8 @@ mod tests {
             // (the printed face), so the suspended card must carry Suspend there.
             obj.keywords.push(suspend_kw.clone());
             obj.base_keywords.push(suspend_kw);
-            obj.counters.insert(CounterType::Time, time_counters);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Time, time_counters);
             obj.card_types.core_types.push(CoreType::Sorcery);
             obj.base_card_types.core_types.push(CoreType::Sorcery);
 
@@ -3303,7 +3344,7 @@ mod tests {
         // and proves the §D rebinding put the counters on the chosen card, not Amy.
         assert_eq!(
             runner.state().objects[&suspended]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -3312,7 +3353,7 @@ mod tests {
         );
         assert_eq!(
             runner.state().objects[&amy]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -3352,7 +3393,7 @@ mod tests {
         // (CR 702.62a free-cast on last-counter removal is existing behavior).
         assert_eq!(
             runner.state().objects[&suspended]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),

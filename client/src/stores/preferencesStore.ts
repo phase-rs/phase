@@ -9,6 +9,7 @@ import type {
   MatchType,
   PhaseStop,
   PriorityPassingMode,
+  StandingPriorityMode,
 } from "../adapter/types";
 import { DEFAULT_CHALLENGE_DECK } from "../data/challengeDeckRegistry";
 import type { CommanderBracket } from "../types/bracket";
@@ -43,20 +44,28 @@ export type AiDeckSelection = typeof AI_DECK_RANDOM | string;
 export type AiArchetypeFilter = "Any" | DeckArchetype;
 export const DEFAULT_AI_COVERAGE_FLOOR = 90;
 
-/** Every standing priority-passing mode, in the order the Priority control shows
- *  them. The persisted preference is one of these; hydration rejects anything else. */
-export const PRIORITY_PASSING_MODES: readonly PriorityPassingMode[] = [
+/** The modes a player keeps as a preference; hydration rejects anything else. */
+const STANDING_PRIORITY_MODES: readonly StandingPriorityMode[] = [
   "FullControl",
   "Standard",
   "SkipLowUseWindows",
+];
+
+/** Every priority-passing mode, in the order the Priority control shows them. */
+export const PRIORITY_PASSING_MODES: readonly PriorityPassingMode[] = [
+  ...STANDING_PRIORITY_MODES,
   "AutoPass",
 ];
 
+function isStandingPriorityMode(value: unknown): value is StandingPriorityMode {
+  return (STANDING_PRIORITY_MODES as readonly unknown[]).includes(value);
+}
+
 /** CR 117.1: Full Control is the standing refusal to let any priority window
  *  pass, so the client's own auto-pass loop and attention cues stand down for it.
- *  The selected preference is the single source; there is no separate toggle. */
-export function holdsFullControl(state: { priorityPassingMode: PriorityPassingMode }): boolean {
-  return state.priorityPassingMode === "FullControl";
+ *  Pass the effective mode: a live Auto-pass outranks a saved Full Control. */
+export function holdsFullControl(mode: PriorityPassingMode): boolean {
+  return mode === "FullControl";
 }
 
 /** Per-seat AI preferences. Index 0 = first AI opponent. The `aiSeats` array
@@ -353,6 +362,7 @@ function buildDefaultPreferences(): PreferencesState {
     tapRotation: "mtga",
     spellPaymentMode: "auto",
     handSort: "none",
+    graveyardSort: "none",
     showKeywordStrip: true,
     battlefieldPeekOnHover: true,
     cardPreviewMode: "follow",
@@ -416,7 +426,7 @@ interface PreferencesState {
    *  and the matching multiplier scales its base duration. */
   pacingMultipliers: Record<PacingCategory, number>;
   phaseStops: PhaseStop[];
-  priorityPassingMode: PriorityPassingMode;
+  priorityPassingMode: StandingPriorityMode;
   /** Glow the turn-status pill and pass button (stronger once unanswered) when
    *  a meaningful priority window opens after you were waiting on someone else,
    *  and pulse the pill's border while the decision is yours (the border stays,
@@ -473,6 +483,11 @@ interface PreferencesState {
    *  "none" (insertion order, the prior behavior). The hide-filter is kept
    *  ephemeral per-game in `uiStore.handFilter`. */
   handSort: SortKey;
+  /** Persisted sort order for the graveyard viewer (display-only — never
+   *  reorders `player.graveyard`). Defaults to "none" (graveyard order). Its
+   *  hide-filter is local to the open viewer, so a leftover filter cannot hide
+   *  a choice when the viewer opens for one. */
+  graveyardSort: SortKey;
   showKeywordStrip: boolean;
   /** When true, hovering an unfocused opponent's tab opens a small popover
    *  previewing that opponent's nonland permanents. Disable for a quieter
@@ -573,7 +588,9 @@ interface PreferencesActions {
    *  reconnect state, which is owned by `multiplayerStore`. */
   resetAllPreferences: () => void;
   setPhaseStops: (stops: PhaseStop[]) => void;
-  setPriorityPassingMode: (mode: PriorityPassingMode) => void;
+  setPriorityPassingMode: (mode: StandingPriorityMode) => void;
+  /** Calls to `setPriorityPassingMode` this session. Not persisted. */
+  priorityPassingModePicks: number;
   setPriorityAlertVisual: (enabled: boolean) => void;
   setPriorityAlertSound: (enabled: boolean) => void;
   setPriorityAlertTitle: (enabled: boolean) => void;
@@ -600,6 +617,7 @@ interface PreferencesActions {
   setTapRotation: (rotation: TapRotation) => void;
   setSpellPaymentMode: (mode: SpellPaymentMode) => void;
   setHandSort: (sort: SortKey) => void;
+  setGraveyardSort: (sort: SortKey) => void;
   setShowKeywordStrip: (show: boolean) => void;
   setBattlefieldPeekOnHover: (enabled: boolean) => void;
   setCardPreviewMode: (mode: CardPreviewMode) => void;
@@ -741,9 +759,27 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           animationSpeedMultiplier: ANIMATION_SPEED_DEFAULT,
           pacingMultipliers: defaultPacingMultipliers(),
         }),
-      resetAllPreferences: () => set(buildDefaultPreferences()),
+      resetAllPreferences: () => {
+        // As for the priority mode below: a refused write throws after the values
+        // are reset, and Reset All still has a live Auto-pass to end.
+        try {
+          set(buildDefaultPreferences());
+        } catch (error) {
+          console.warn("[preferences] could not store the reset preferences", error);
+        }
+      },
       setPhaseStops: (stops) => set({ phaseStops: stops }),
-      setPriorityPassingMode: (mode) => set({ priorityPassingMode: mode }),
+      priorityPassingModePicks: 0,
+      setPriorityPassingMode: (mode) => {
+        // A full or blocked storage throws from the write, after the value is
+        // set. The pick stands for the session: the caller goes on, to end a live
+        // Auto-pass or to finish a load that would otherwise discard its save.
+        try {
+          set((state) => ({ priorityPassingMode: mode, priorityPassingModePicks: state.priorityPassingModePicks + 1 }));
+        } catch (error) {
+          console.warn("[preferences] could not store the priority mode", error);
+        }
+      },
       setPriorityAlertVisual: (enabled) => set({ priorityAlertVisual: enabled }),
       setPriorityAlertSound: (enabled) => set({ priorityAlertSound: enabled }),
       setPriorityAlertTitle: (enabled) => set({ priorityAlertTitle: enabled }),
@@ -782,6 +818,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       setTapRotation: (rotation) => set({ tapRotation: rotation }),
       setSpellPaymentMode: (mode) => set({ spellPaymentMode: mode }),
       setHandSort: (sort) => set({ handSort: sort }),
+      setGraveyardSort: (sort) => set({ graveyardSort: sort }),
       setShowKeywordStrip: (show) => set({ showKeywordStrip: show }),
       setBattlefieldPeekOnHover: (enabled) => set({ battlefieldPeekOnHover: enabled }),
       setCardPreviewMode: (mode) => set({ cardPreviewMode: mode }),
@@ -954,7 +991,8 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
     }),
     {
       name: "phase-preferences",
-      version: 42,
+      version: 43,
+      partialize: ({ priorityPassingModePicks: _session, ...stored }) => stored,
       // v0 → v1: flat aiDifficulty + aiDeckName become aiSeats[0].
       // v1 → v2: discrete animationSpeed/combatPacing enums become numeric
       //          animationSpeedMultiplier/combatPacingMultiplier.
@@ -1057,6 +1095,8 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       // v40 → v41: Add showOwnerPrintings; absent fields default to true via
       //          the shallow merge, while a saved false remains authoritative.
       // v41 → v42: Convert gallery IDs and local images to public patterns with optional overlays.
+      // v42 → v43: Add graveyardSort; legacy stores default to "none" (graveyard
+      //          order — the prior viewer behavior) via the shallow merge.
       migrate: (persisted: unknown, version: number) => {
         if (!persisted || typeof persisted !== "object") return persisted;
         let migrated = persisted as Record<string, unknown>;
@@ -1316,6 +1356,9 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
         return {
           ...current,
           ...saved,
+          // This session's count, never a stored one (an imported profile is
+          // external input).
+          priorityPassingModePicks: current.priorityPassingModePicks,
           flexLayout: {
             ...flexLayout,
             gridBands: {
@@ -1332,9 +1375,13 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide
             : "right",
-          priorityPassingMode: saved.priorityPassingMode !== undefined && PRIORITY_PASSING_MODES.includes(saved.priorityPassingMode)
-            ? saved.priorityPassingMode
-            : current.priorityPassingMode,
+          // Auto-pass used to be saved; it is now chosen per turn cycle, so a
+          // saved one loads as Normal.
+          priorityPassingMode: (saved.priorityPassingMode as unknown) === "AutoPass"
+            ? "Standard"
+            : isStandingPriorityMode(saved.priorityPassingMode)
+              ? saved.priorityPassingMode
+              : current.priorityPassingMode,
           humanPoolSelection: saved.humanPoolSelection === undefined
             ? current.humanPoolSelection
             : normalizePoolSelection(saved.humanPoolSelection),

@@ -2,6 +2,10 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEf
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { BOARD_STACK_SLIDE_MS, clearStackSlideWait, recordStackSlideWait, stackSlideCue } from "../../animation/boardMotion.ts";
+import { onScreen } from "../animation/cardVfx/cardAnchors.ts";
+import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
+import { useAnimationStore } from "../../stores/animationStore.ts";
 import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { StackEntry } from "./StackEntry.tsx";
 import {
@@ -84,6 +88,23 @@ const MIN_PANEL_HEIGHT = PANEL_HEADER_HEIGHT + PANEL_BORDER_HEIGHT;
 // this file and GamePage give their DraggableWidgets.
 const STACK_PANEL_ZONE = "stackPanel";
 const ACTION_RAIL_SELECTOR = '[data-flex-zone="actionRail"]';
+/** The rail parts the stack keeps clear of: the status line and buttons, and Undo (its host is
+ *  zero-width, so Undo counts by itself). Not the commander's home: as on main, where the
+ *  commander is a board card, an open stack floats over the commander. */
+const ACTION_RAIL_PARTS = "[data-player-hud-side-host] > *, [data-mobile-action-left], [data-mobile-action-right]";
+
+/** The top of those rail parts the stack panel would cover (they overlap it across), in the
+ *  board's coordinates; null when none does. */
+function railTopUnder(rail: HTMLElement | null, panelRect: DOMRect, originTop: number): number | null {
+  if (!rail) return null;
+  const parts = Array.from(rail.querySelectorAll<HTMLElement>(ACTION_RAIL_PARTS), (part) => part.getBoundingClientRect())
+    .filter((part) => part.width > 0 && part.height > 0);
+  // A rail drawn without these parts counts as one box.
+  const tops = (parts.length ? parts : [rail.getBoundingClientRect()])
+    .filter((part) => part.left < panelRect.right && part.right > panelRect.left)
+    .map((part) => part.top);
+  return tops.length ? Math.min(...tops) - originTop : null;
+}
 
 function getViewportSize() {
   if (typeof window === "undefined") {
@@ -130,7 +151,6 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
     const style = getComputedStyle(panel);
     const safe = (edge: string) => Number.parseFloat(style.getPropertyValue(`--stack-safe-${edge}`)) || 0;
     const rail = document.querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
-    const railRect = rail?.getBoundingClientRect();
     const menuRect = board?.querySelector<HTMLElement>("[data-game-menu-anchor]")?.getBoundingClientRect();
     const panelRect = panel.getBoundingClientRect();
     const left = Number.parseFloat(style.left);
@@ -152,8 +172,7 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
       anchorLeft: Number.isFinite(left) ? left
         : Number.isFinite(right) ? width - right - panelRect.width : panel.offsetLeft,
       anchorWidth: panelRect.width,
-      railTop: railRect && railRect.left < panelRect.right && railRect.right > panelRect.left
-        ? railRect.top - originTop : null,
+      railTop: railTopUnder(rail, panelRect, originTop),
     };
     setBounds((current) => current && (Object.keys(next) as Array<keyof StackBoardBounds>).every((key) => {
       const a = current[key];
@@ -262,6 +281,14 @@ export function StackDisplay({
   const { t } = useTranslation("game");
   const shouldReduceMotion = useReducedMotion() === true;
   const gameState = useGameStore((s) => s.gameState);
+  const commitSeq = useGameStore((s) => s.lastCommittedSeq);
+  const generation = useGameStore((s) => s.gameSessionGeneration);
+  const activeStep = useAnimationStore((s) => s.activeStep);
+  const cancellation = useAnimationStore((s) => s.presentationCancellationGeneration);
+  const abandonedSeq = useAnimationStore((s) => s.abandonedSnapshotSeq);
+  const instant = usePreferencesStore((s) => s.animationSpeedMultiplier <= 0);
+  const pace = usePresentationPace();
+  const [reserved, reserve] = useState<{ seq: number; depth: number; pace: number; generation: number; cancellation: number }>();
   const stack = gameState?.stack ?? EMPTY_STACK;
   // Engine-authored stack grouping rides on the same state snapshot that
   // carries `state.stack` (see `engine::game::derived_views`). Reading
@@ -516,6 +543,59 @@ export function StackDisplay({
     }
   }
   const displayStack = groupedStack.map((g) => g.entry);
+  const depth = displayStack.length;
+  const lastSettledSeq = Math.max(commitSeq, abandonedSeq);
+  const reservation = reserved && !isCollapsed && !shouldReduceMotion && !instant &&
+    reserved.generation === generation && reserved.cancellation === cancellation && reserved.seq > lastSettledSeq &&
+    (!activeStep || activeStep.snapshotSeq === reserved.seq) ? reserved : undefined;
+  // The reservation outlives a beat; read it without re-running the effect
+  // when its timer sets or refreshes it.
+  const reservationRef = useRef(reservation);
+  reservationRef.current = reservation;
+  useLayoutEffect(() => {
+    if (!activeStep) return;
+    const noSlide = () => recordStackSlideWait(activeStep, 0);
+    const panel = stackPanelRef.current;
+    if (!panel || !onScreen(panel) || activeStep.snapshotSeq <= lastSettledSeq
+      || shouldReduceMotion || instant || isCollapsed || depth === 0) {
+      noSlide();
+      return;
+    }
+    const cue = stackSlideCue(activeStep.effects);
+    const next = useAnimationStore.getState().animationNewState;
+    if (!cue || !next || !(pace * cue.pacing > 0)) {
+      noSlide();
+      return;
+    }
+    const groups = next.derived?.stack_display_groups;
+    const details = next.derived?.stack_entry_details ?? EMPTY_DETAILS;
+    const choices = new Set(getWaitingForObjectChoiceIds(next.waiting_for));
+    const nextDepth = groups?.length ? groups.reduce((count, group) => count +
+      (shouldSplitStackGroup(group, group.member_ids.filter((id) => choices.has(id)), details, showOwnerPrintings) ? group.member_ids.length : 1), 0)
+      : next.stack.length;
+    if (nextDepth < 1 || Math.sign(nextDepth - depth) !== cue.delta) {
+      noSlide();
+      return;
+    }
+    // A later beat of the same snapshot whose reserved depth already equals
+    // this target has no slide of its own to wait for.
+    if (reservationRef.current?.depth === nextDepth) {
+      noSlide();
+      return;
+    }
+    const timeScale = pace * cue.pacing;
+    // The slide this render schedules is the only board-flight wait the step shows.
+    recordStackSlideWait(activeStep, (cue.delay + BOARD_STACK_SLIDE_MS) * cue.pacing);
+    const timer = setTimeout(() => reserve({
+      seq: activeStep.snapshotSeq, depth: nextDepth, pace: timeScale, generation, cancellation,
+    }), cue.delay * timeScale);
+    return () => {
+      clearStackSlideWait(activeStep);
+      clearTimeout(timer);
+    };
+  }, [activeStep, cancellation, depth, generation, instant, isCollapsed, lastSettledSeq, pace, shouldReduceMotion, showOwnerPrintings]);
+  const layoutDepth = reservation?.depth ?? depth;
+  const stackSlide = reservation ? `${BOARD_STACK_SLIDE_MS * reservation.pace}ms cubic-bezier(.3,.7,.25,1)` : undefined;
   const displayIdsKey = displayStack.map((entry) => entry.id).join(" ");
   useLayoutEffect(() => {
     const ids = new Set(displayIdsKey === "" ? [] : displayIdsKey.split(" ").map(Number));
@@ -601,7 +681,7 @@ export function StackDisplay({
     : viewport.width < 640 ? 0.38 :
       viewport.width < 1024 ? 0.43 : 0.5;
 
-  const gaps = Math.max(0, displayStack.length - 1);
+  const gaps = Math.max(0, layoutDepth - 1);
   const preferredPanelWidth = Math.max(
     200, preferredCardSize.width + preferredStaggerX * gaps + panelPaddingX * 2 + 2,
   );
@@ -623,9 +703,9 @@ export function StackDisplay({
   const fanStep = stackFanStepPx(cardSize.height);
   const entryTops = displayStack.map((_, index) => index * fanStep);
   const pileWidth = cardSize.width + staggerX * gaps;
-  const pileHeight = cardSize.height + (entryTops.at(-1) ?? 0);
-  // The height that shows the whole pile.
-  const fullPanelHeight = pileHeight + panelPaddingY * 2 + PANEL_HEADER_HEIGHT;
+  // Keep outgoing entries inside the scroller while its frame reflows.
+  const pileHeight = cardSize.height + Math.max(depth - 1, layoutDepth - 1) * fanStep;
+  const fullPanelHeight = cardSize.height + gaps * fanStep + panelPaddingY * 2 + PANEL_HEADER_HEIGHT;
   const collapsedOffset = Math.max(0, panelWidth - COLLAPSED_PEEK_PX);
   // Collapse slides the panel out toward its docked edge: right dock → positive
   // x (off the right), left dock → negative x (off the left).
@@ -705,6 +785,7 @@ export function StackDisplay({
     "--stack-safe-bottom": "env(safe-area-inset-bottom, 0px)",
     "--stack-safe-left": "env(safe-area-inset-left, 0px)",
     "--stack-safe-right": "env(safe-area-inset-right, 0px)",
+    transition: stackSlide ? `top ${stackSlide}, width ${stackSlide}` : undefined,
     width: preferredPanelWidth,
     maxWidth: `calc(100% - var(--stack-safe-left) - var(--stack-safe-right) - ${rightOffsetPx}px - ${dockedLeft ? "0px" : "var(--game-right-rail-offset, 0px)"})`,
     ...(dockedLeft
@@ -805,9 +886,9 @@ export function StackDisplay({
         <motion.div
           key="stack-container"
           ref={attachPanel}
-          initial={{ opacity: 0, x: dockedLeft ? -60 : 60 }}
+          initial={shouldReduceMotion || pace <= 0 ? false : { opacity: 0, x: dockedLeft ? -60 : 60 }}
           animate={{ opacity: 1, x: 0 }}
-          exit={shouldReduceMotion
+          exit={shouldReduceMotion || pace <= 0
             ? { opacity: 0, transition: { duration: 0 } }
             : { opacity: 0, x: dockedLeft ? -60 : 60 }}
           transition={{ type: "spring", stiffness: 300, damping: 30 }}
@@ -829,13 +910,15 @@ export function StackDisplay({
             }
           }}
           className="relative outline-none"
-          style={{ width: panelWidth, height: panelHeight }}
+          style={{ width: panelWidth, height: panelHeight, transition: stackSlide ? `height ${stackSlide}, width ${stackSlide}` : undefined }}
         >
           {isCollapsed ? (
             <button
               type="button"
               ref={toggleRef}
               data-testid="stack-collapsed-tab"
+              // A moved-aside dialog's restore tab on the left edge stands past this one (`PEEK_RESTORE_TAB`).
+              data-dock={dockedLeft ? "left" : "right"}
               data-collapsed-peek={COLLAPSED_PEEK_PX}
               onClick={(event) => toggleCollapsed(event.currentTarget)}
               className={`pointer-events-auto absolute top-1/2 z-20 flex h-16 w-11 -translate-y-1/2 flex-col items-center justify-center gap-1 border border-white/12 bg-gray-950 text-gray-300 shadow-[0_8px_18px_rgba(0,0,0,0.36)] transition-colors hover:bg-gray-900 hover:text-white ${dockedLeft ? "right-0 rounded-r-[8px]" : "left-0 rounded-l-[8px]"}`}
@@ -904,7 +987,7 @@ export function StackDisplay({
             <StackPileScroller
               nextToResolveId={displayStack[displayStack.length - 1]?.id}
               pileHeight={pileHeight}
-              scrollEnd={fullPanelHeight - panelHeight}
+              scrollEnd={pileHeight + panelPaddingY * 2 + PANEL_HEADER_HEIGHT - panelHeight}
             >
               {/* The pile's box runs on below its last card by the bottom
                   padding, less the 2px the panel's border takes from its
