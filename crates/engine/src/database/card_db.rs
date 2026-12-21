@@ -461,8 +461,7 @@ impl CardDatabase {
             // loaders observably disagree (e.g. the Marang River Regent pair,
             // which shares an oracle id at face order 0).
             keys.sort_by(|a, b| {
-                let order =
-                    |key: &String| face_order_index.get(key).copied().unwrap_or(usize::MAX);
+                let order = |key: &String| face_order_index.get(key).copied().unwrap_or(usize::MAX);
                 order(a).cmp(&order(b)).then_with(|| a.cmp(b))
             });
         }
@@ -2538,9 +2537,7 @@ mod tests {
         let backfilled = CardDatabase::from_json_str(fieldless).unwrap();
         assert_eq!(backfilled.bracket_lists_version(), bundled.version);
         assert!(
-            backfilled
-                .bracket_signals_for("Rhystic Study")
-                .game_changer,
+            backfilled.bracket_signals_for("Rhystic Study").game_changer,
             "a field-less export backfills curated signals from the bundled lists"
         );
 
@@ -3226,7 +3223,12 @@ mod tests {
     #[test]
     fn oracle_id_index_breaks_face_order_ties_on_the_key() {
         let json = export_json(&[
-            ("marang river regent", "Marang River Regent", Some("o-mr"), Some(0)),
+            (
+                "marang river regent",
+                "Marang River Regent",
+                Some("o-mr"),
+                Some(0),
+            ),
             (
                 "marang river regent [o-mr]",
                 "Marang River Regent",
@@ -3242,8 +3244,7 @@ mod tests {
         ];
         for _ in 0..25 {
             let eager = CardDatabase::from_json_str(&json).unwrap();
-            let lazy =
-                CardDatabase::from_export_text_typing_faces_on_read(json.clone()).unwrap();
+            let lazy = CardDatabase::from_export_text_typing_faces_on_read(json.clone()).unwrap();
             for db in [&eager, &lazy] {
                 assert_eq!(
                     db.oracle_id_index.get("o-mr"),
