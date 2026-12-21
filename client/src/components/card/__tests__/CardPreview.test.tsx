@@ -1603,6 +1603,7 @@ describe("battlefield preview scrolling", () => {
     const { container, unmount } = render(
       <>
         <div data-permanent-card={object.id} />
+        <div role="region" tabIndex={0} aria-label="Game log" className="overflow-y-auto" />
         <input />
         <CardPreview cardName={object.name} objectId={object.id} dockSide />
       </>,
@@ -1625,6 +1626,12 @@ describe("battlefield preview scrolling", () => {
     expect(info.scrollTop).toBeLessThanOrEqual(100);
     expect(page("PageUp")).toBe(false);
     expect(info.scrollTop).toBe(0);
+    const log = screen.getByRole("region", { name: "Game log" });
+    log.focus();
+    expect(fireEvent.keyDown(log, { key: "PageDown" })).toBe(true);
+    expect(fireEvent.keyDown(log, { key: "PageUp" })).toBe(true);
+    expect(info.scrollTop).toBe(0);
+    log.blur();
     expect(fireEvent.keyDown(screen.getByRole("textbox"), { key: "PageDown" })).toBe(true);
     expect(fireEvent.keyDown(window, { key: "PageDown", ctrlKey: true })).toBe(true);
     const wheel = (target: Element) => fireEvent.wheel(target, { deltaY: 40, cancelable: true });

@@ -1633,7 +1633,9 @@ function CardImagePreview({
 
   return (
     <div
-      className={`${containerClass} border border-gray-600 overflow-hidden shadow-2xl ${renderInfoPanel ? "flex flex-col rounded-t-[4%] rounded-b-lg bg-gray-900" : "rounded-[4%]"}`}
+      className={`${containerClass} overflow-hidden shadow-2xl ${renderInfoPanel
+        ? "flex flex-col rounded-t-[4%] rounded-b-lg bg-gray-900 outline outline-1 -outline-offset-1 outline-gray-600"
+        : "rounded-[4%] border border-gray-600"}`}
       style={fitted ? { width: fittedWidth } : renderInfoPanel ? { maxHeight: maxPreviewHeight } : undefined}
     >
       <div
@@ -1941,7 +1943,7 @@ function PreviewInfoScroll({ objectId, children }: { objectId: number; children:
       if (event.key !== "PageDown" && event.key !== "PageUp") return;
       if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
       const target = event.target;
-      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select, [role=dialog]"))) return;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select, [role=dialog], [role=region][tabindex]"))) return;
       event.preventDefault();
       panel.scrollTop += event.key === "PageDown" ? pageSize() : -pageSize();
     }
