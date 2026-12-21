@@ -10449,6 +10449,8 @@ fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
         replacement_definitions,
         static_definitions,
         prepare_face,
+        solve_condition,
+        spellbook: _,
     } = values;
     let mut acc = Axes::NONE;
     for keyword in keywords {
@@ -10477,6 +10479,9 @@ fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
     }
     if let Some(face) = prepare_face {
         acc = acc.or(scan_back_face_data(face, mode));
+    }
+    if let Some(condition) = solve_condition {
+        acc = acc.or(scan_solve_condition(condition, mode));
     }
     acc
 }
@@ -18495,6 +18500,8 @@ mod comparator_query_tests {
             static_definitions: std::sync::Arc::new(vec![]),
             room_halves: None,
             prepare_face: None,
+            solve_condition: None,
+            spellbook: None,
             name_origin: CopiedNameOrigin::Source,
         }
     }

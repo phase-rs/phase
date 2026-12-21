@@ -1374,6 +1374,9 @@ pub struct LKISnapshot {
     /// pre-existing saved states deserialize to 0, the pre-change read.
     #[serde(default)]
     pub intensity: u32,
+    /// Alchemy: the spellbook seen by a trigger at its source observation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spellbook: Option<Arc<Vec<String>>>,
 }
 
 /// Complete event-time authority for a triggered ability's source.
@@ -2193,11 +2196,12 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
         }
     }
 
-    pub fn case_state(self) -> Option<CaseState> {
+    pub(crate) fn case_is_solved(self) -> bool {
         match self {
-            Self::ExactLive(object) => object.case_state.clone(),
-            Self::Latched(context) => context.case_state.clone(),
+            Self::ExactLive(object) => object.case_state.as_ref(),
+            Self::Latched(context) => context.case_state.as_ref(),
         }
+        .is_some_and(|case| case.is_solved)
     }
 
     pub fn entered_battlefield_turn(self) -> Option<u32> {
@@ -44184,6 +44188,7 @@ impl GameStateDecode {
         migrate_legacy_spell_cost_elections(value)?;
         migrate_legacy_graveyard_paid_cast_cleanup(value)?;
         migrate_legacy_mana_spend_restriction_properties(value);
+        migrate_legacy_copy_printed_base(value);
         // The v1 reader owns the v1 delivery-owner roots, so it runs this
         // migration itself (`resolution.rs`); no other mode has such roots.
         if !matches!(mode, GameStateDecodeMode::ResolutionWireV1) {
@@ -44225,6 +44230,67 @@ impl GameStateDecode {
             state.ring_tempt_count = completed_counts;
         }
         Ok(state)
+    }
+}
+
+fn migrate_legacy_copy_printed_base(value: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    let mut recipients = HashMap::new();
+    for effect in value["transient_continuous_effects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let affected = &effect["affected"];
+        let recipient = match affected["type"].as_str() {
+            Some("SpecificObject") => affected["id"].as_u64(),
+            Some("SelfRef") => effect["source_id"].as_u64(),
+            _ => None,
+        };
+        let Some(recipient) = recipient else { continue };
+        for modification in effect["modifications"].as_array().into_iter().flatten() {
+            if modification["type"] == "CopyValues" {
+                // v0.1.35 left the recipient's reference untouched. Later writers
+                // always emit the copy's key, even when null; do not elide it.
+                let legacy = modification.get("printed_ref").is_none();
+                recipients
+                    .entry(recipient)
+                    .and_modify(|all| *all &= legacy)
+                    .or_insert(legacy);
+            }
+        }
+    }
+
+    let Some(objects) = value.get_mut("objects").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (id, legacy) in recipients {
+        if !legacy {
+            continue;
+        }
+        let Some(object) = objects
+            .get_mut(&id.to_string())
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        if object.get("zone").and_then(Value::as_str) != Some("Battlefield")
+            || object.get("is_token").and_then(Value::as_bool) == Some(true)
+            || object.get("face_down").and_then(Value::as_bool) == Some(true)
+            || object
+                .get("base_printed_ref")
+                .is_some_and(|reference| !reference.is_null())
+        {
+            continue;
+        }
+        if let Some(reference) = object
+            .get("printed_ref")
+            .filter(|reference| reference.is_object())
+            .cloned()
+        {
+            object.insert("base_printed_ref".to_owned(), reference);
+        }
     }
 }
 
@@ -55254,6 +55320,7 @@ impl GameState {
                 attachments,
                 produceable_mana_types: _,
                 intensity: _,
+                spellbook: _,
             } = lki;
             attachment_incarnations(attachments, f);
             for attribute in chosen_attributes {
@@ -71475,6 +71542,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             }
         }
 
@@ -71600,6 +71668,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             }
         }
 
@@ -72023,6 +72092,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             }
         }
 
@@ -76497,6 +76567,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             }
         }
         fn optional_frame(trigger_events: Vec<GameEvent>) -> ResolutionFrame {
@@ -76830,6 +76901,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
+            spellbook: None,
         };
         let position = |incarnation: u64| {
             let parked = PendingManaAbility {

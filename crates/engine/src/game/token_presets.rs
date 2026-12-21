@@ -261,63 +261,72 @@ fn find_token_ref_with_mode(
         return None;
     }
 
+    let live_copy = || {
+        source.is_some_and(|object| {
+            object.is_phased_in_permanent() && object.layer1_copy_effect.is_some()
+        })
+    };
     if !related_ids.is_empty() {
-        let related_presets: Vec<_> = related_ids
-            .iter()
-            .filter_map(|id| known_token_preset_by_id(id))
-            .collect();
+        let linked = (|| {
+            let related_presets: Vec<_> = related_ids
+                .iter()
+                .filter_map(|id| known_token_preset_by_id(id))
+                .collect();
 
-        if matches!(mode, TokenRefMatchMode::Exact) {
-            if let [preset] = related_presets.as_slice() {
-                let source_matches = source_oracle.is_some_and(|oracle_id| {
-                    token_preset_has_source_ref(preset, oracle_id, source_face)
-                });
-                let match_mode = if source_matches {
+            if matches!(mode, TokenRefMatchMode::Exact) {
+                if let [preset] = related_presets.as_slice() {
+                    let source_matches = source_oracle.is_some_and(|oracle_id| {
+                        token_preset_has_source_ref(preset, oracle_id, source_face)
+                    });
+                    let match_mode = if source_matches {
+                        TokenRefMatchMode::SourceLinkedExact
+                    } else {
+                        TokenRefMatchMode::Exact
+                    };
+                    if (source_matches || source_oracle.is_none())
+                        && token_preset_body_matches(preset, body, match_mode)
+                    {
+                        return preset.token_image_ref.clone();
+                    }
+                    return None;
+                }
+            }
+
+            let matches: Vec<_> = if let Some(oracle_id) = source_oracle {
+                let match_mode = if matches!(mode, TokenRefMatchMode::Exact) {
                     TokenRefMatchMode::SourceLinkedExact
                 } else {
-                    TokenRefMatchMode::Exact
+                    mode
                 };
-                if (source_matches || source_oracle.is_none())
-                    && token_preset_body_matches(preset, body, match_mode)
-                {
-                    return preset.token_image_ref.clone();
-                }
-                return None;
-            }
-        }
-
-        let matches: Vec<_> = if let Some(oracle_id) = source_oracle {
-            let match_mode = if matches!(mode, TokenRefMatchMode::Exact) {
-                TokenRefMatchMode::SourceLinkedExact
+                related_presets
+                    .into_iter()
+                    .filter(|preset| token_preset_has_source_ref(preset, oracle_id, source_face))
+                    .filter(|preset| token_preset_body_matches(preset, body, match_mode))
+                    .collect()
             } else {
-                mode
+                related_presets
+                    .into_iter()
+                    .filter(|preset| token_body_matches(&preset.body, body))
+                    .collect()
             };
-            related_presets
-                .into_iter()
-                .filter(|preset| token_preset_has_source_ref(preset, oracle_id, source_face))
-                .filter(|preset| token_preset_body_matches(preset, body, match_mode))
-                .collect()
-        } else {
-            related_presets
-                .into_iter()
-                .filter(|preset| token_body_matches(&preset.body, body))
-                .collect()
-        };
-        let first = matches.first()?;
-        if !matches
-            .iter()
-            .skip(1)
-            .all(|preset| token_preset_semantics_match(first, preset))
-        {
-            return None;
+            semantically_unique_ref(&matches)
+        })();
+        // Keep any existing linked art, including source-defined token bodies.
+        // A live copy can also make a token linked only to the shown card.
+        if linked.is_some() || !live_copy() {
+            return linked;
         }
-        return first.token_image_ref.clone();
     }
 
+    let shown_face_mode = if matches!(mode, TokenRefMatchMode::Exact) && live_copy() {
+        TokenRefMatchMode::SourceLinkedExact
+    } else {
+        mode
+    };
     let source_gated: Vec<&TokenPreset> = known_token_presets()
         .iter()
         .filter(|preset| {
-            if !token_body_matches(&preset.body, body) {
+            if !token_preset_body_matches(preset, body, shown_face_mode) {
                 return false;
             }
             if let Some(oracle_id) = source_oracle {
@@ -339,6 +348,9 @@ fn find_token_ref_with_mode(
         // silently resolving nothing (a Role exists on two flip sheets, so a
         // source listed on both used to land here).
         return semantically_unique_ref(&source_gated);
+    }
+    if !related_ids.is_empty() {
+        return None;
     }
 
     // No preset lists this source. When EVERY body-matching preset is

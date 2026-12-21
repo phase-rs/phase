@@ -3,10 +3,11 @@ use crate::database::synthesis::KeywordTriggerInstaller;
 use crate::database::CardDatabase;
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    AbilityDefinition, ChoiceType, ConjureSource, ContinuousModification, CopiableValues, Effect,
-    PtValue, QuantityExpr, ReplacementCondition, ReplacementDefinition, ReplacementMode,
-    RestrictionExpiry, StaticDefinition, TargetFilter, TriggerDefinition,
-    TriggerDefinitionOccurrenceRef,
+    AbilityDefinition, AbilityProvenance, CharacteristicSetRef, ChoiceType, ConjureSource,
+    ContinuousModification, CopiableValues, CopyEffectInstanceRef, Effect, PtValue, QuantityExpr,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, ResolvedAbility,
+    RestrictionExpiry, SolveCondition, StaticDefinition, TargetFilter, TriggerCondition,
+    TriggerDefinition, TriggerDefinitionOccurrenceRef,
 };
 // `VoteSubject` is NOT re-imported here: `mod tests`'s only use of it
 // (`crate::types::ability::VoteSubject::Named`) is fully qualified, so a gated
@@ -22,8 +23,10 @@ use crate::types::card::{CardFace, CardLayout, LayoutKind, PrintedCardRef, Print
 use crate::types::card_type::{CardType, CoreType};
 use crate::types::counter::CounterType;
 use crate::types::format::GameFormat;
-use crate::types::game_state::{GameState, MeldPairRecord, OutsideGameFaces, StackEntryKind};
-use crate::types::identifiers::ObjectId;
+use crate::types::game_state::{
+    GameState, MeldPairRecord, OutsideGameFaces, PendingCastOwner, StackEntryKind,
+};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use crate::types::replacements::ReplacementEvent;
@@ -33,7 +36,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use super::game_object::{BackFaceData, GameObject};
+use super::game_object::{BackFaceData, CaseState, GameObject};
 use super::layers::{filter_names_single_object, transient_effect_is_live};
 use super::morph::apply_face_down_creature_characteristics;
 use super::public_state::{
@@ -249,7 +252,7 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     // this each pass (see `game_object::base_printed_ref`).
     obj.base_printed_ref = obj.printed_ref.clone();
     obj.source_related_token_ids = card_face.metadata.related_token_ids.clone();
-    obj.spellbook = card_face.metadata.spellbook.clone();
+    obj.spellbook = nonempty_spellbook(&card_face.metadata.spellbook);
     // Evidence that this face's printed text did not parse cleanly. Carried onto
     // the object so a consumer can tell "this card has no such ability" apart from
     // "the parser could not read that clause".
@@ -308,15 +311,14 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
         }
     }
 
-    // CR 719.1: Initialize Case solve state from the card face.
-    if card_face.card_type.subtypes.iter().any(|s| s == "Case") {
-        if let Some(ref sc) = card_face.solve_condition {
-            obj.case_state = Some(super::game_object::CaseState {
-                is_solved: false,
-                solve_condition: sc.clone(),
-            });
-        }
-    }
+    // CR 719.3b: refreshing the face replaces the condition, not the designation.
+    obj.case_state = case_state_with_condition(
+        obj,
+        card_face
+            .solve_condition
+            .as_ref()
+            .map(|condition| Arc::new(condition.clone())),
+    );
     if card_face.card_type.subtypes.iter().any(|s| s == "Room") {
         obj.room_unlocks.get_or_insert_with(Default::default);
     }
@@ -737,6 +739,11 @@ pub fn intrinsic_copiable_values(obj: &GameObject) -> CopiableValues {
             .any(|s| s == "Room")
             .then(|| crate::game::room::own_room_halves(obj)),
         prepare_face: copiable_prepare_face(obj),
+        // CR 708.2: the face-down profile has neither of these abilities.
+        solve_condition: (!obj.face_down)
+            .then(|| obj.case_state.as_ref()?.solve_condition.clone())
+            .flatten(),
+        spellbook: (!obj.face_down).then(|| obj.spellbook.clone()).flatten(),
         // CR 707.9b exceptions are folded in by `compute_current_copiable_values`,
         // never by the printed form.
         name_origin: Default::default(),
@@ -780,6 +787,45 @@ pub(crate) fn effective_prepare_face(obj: &GameObject) -> Option<&BackFaceData> 
         return obj.copied_prepare_face.as_deref();
     }
     stored_alternative_face(obj).filter(|face| is_prepare_spell_face(face))
+}
+
+fn case_state_with_condition(
+    obj: &GameObject,
+    solve_condition: Option<Arc<SolveCondition>>,
+) -> Option<CaseState> {
+    let is_solved = obj.case_state.as_ref().is_some_and(|case| case.is_solved);
+    (is_solved || solve_condition.is_some()).then_some(CaseState {
+        is_solved,
+        solve_condition,
+    })
+}
+
+/// CR 707.2a + CR 719.3b: a copy replaces the condition, not the designation.
+pub(crate) fn effective_case_state(obj: &GameObject) -> Option<CaseState> {
+    let condition = if obj.face_down {
+        None
+    } else if obj.layer1_copy_effect.is_some() {
+        obj.copied_solve_condition.clone()
+    } else {
+        obj.case_state
+            .as_ref()
+            .and_then(|case| case.solve_condition.clone())
+    };
+    case_state_with_condition(obj, condition)
+}
+
+pub(crate) fn effective_spellbook(obj: &GameObject) -> Option<&Arc<Vec<String>>> {
+    if obj.face_down {
+        None
+    } else if obj.layer1_copy_effect.is_some() {
+        obj.copied_spellbook.as_ref()
+    } else {
+        obj.spellbook.as_ref()
+    }
+}
+
+fn nonempty_spellbook(names: &[String]) -> Option<Arc<Vec<String>>> {
+    (!names.is_empty()).then(|| Arc::new(names.to_vec()))
 }
 
 /// CR 722.2b: the prepare spell a database card face's printed card carries —
@@ -933,6 +979,11 @@ pub(crate) fn copiable_values_from_face(
         // draw via `printed_prepare_face`; a meld result is not a preparation
         // card and passes `None`).
         prepare_face,
+        solve_condition: result_face
+            .solve_condition
+            .as_ref()
+            .map(|condition| Arc::new(condition.clone())),
+        spellbook: nonempty_spellbook(&result_face.metadata.spellbook),
         name_origin: Default::default(),
         static_definitions: Arc::new(result_face.static_abilities.clone()),
     }
@@ -1031,6 +1082,9 @@ pub fn apply_copiable_values(
     // loses it). Layer-derived, not written into the stored `back_face`;
     // `effective_prepare_face` selects between the two.
     obj.copied_prepare_face = values.prepare_face.clone();
+    obj.copied_solve_condition
+        .clone_from(&values.solve_condition);
+    obj.copied_spellbook.clone_from(&values.spellbook);
     // CR 707.9b + CR 707.3 + CR 613.1a: EVERY applied copy assigns the name
     // origin — a later ordinary copy therefore resets an earlier exception,
     // and a chained copy of an exception-named copy keeps the folded
@@ -1106,6 +1160,12 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     if values.prepare_face.is_some() {
         obj.back_face = stored_alternative_of_values(values);
     }
+    // CR 707.2a + CR 719.3b: materialize the abilities, not the donor's designation.
+    obj.case_state = values.solve_condition.as_ref().map(|condition| CaseState {
+        is_solved: false,
+        solve_condition: Some(Arc::clone(condition)),
+    });
+    obj.spellbook.clone_from(&values.spellbook);
     // CR 707.9b: a folded name EXCEPTION is part of the materialized base —
     // the Step-1 seed restores the runtime marker from this every pass.
     obj.base_name_origin = (values.name_origin
@@ -1463,21 +1523,30 @@ fn walk_effect(effect: &Effect, out: &mut OutsideGameSeeds) {
 /// Collect every outside-the-game name seeded by the faces present in the game:
 /// each object's printed face (resolved via the database) plus every deck-pool
 /// face (carried inline as `DeckEntry.card`).
-///
-/// Boundary: only printed faces are seeds. A sourceless object (a token or
-/// emblem with no `printed_ref`) whose granted ability conjures would not seed
-/// its target. No current card hits this; revisit if a printed-faceless
-/// conjure source is ever added.
+/// Materialized and layered spellbooks also seed their choices, even without a printed ref.
 fn collect_seed_conjure_names(state: &GameState, db: &CardDatabase) -> OutsideGameSeeds {
     let mut names = OutsideGameSeeds::default();
 
     for object in state.objects.values() {
+        for book in [object.spellbook.as_ref(), object.copied_spellbook.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            names.digital.extend(book.iter().cloned());
+        }
         if let Some(printed_ref) = &object.printed_ref {
             if let Some(face) = db.get_face_by_printed_ref(printed_ref) {
                 collect_conjure_names_from_face(face, &mut names);
             }
         }
     }
+
+    // A pending spellbook instruction can outlive every object that held the book.
+    state.for_each_loop_ability_carrier(&mut |_, ability| {
+        if let Some(book) = super::effects::spellbook::source_spellbook(state, ability) {
+            names.digital.extend(book.iter().cloned());
+        }
+    });
 
     for pool in &state.deck_pools {
         let entry_lists = [
@@ -1867,6 +1936,7 @@ fn rehydrate_printed_faces(
     db: &CardDatabase,
     finalization: CardDbRehydrationFinalization,
 ) {
+    restore_legacy_copy_ability_data(state, db);
     restore_legacy_swap_snapshot_provenance(state);
     let (changed_any, changed_battlefield) = reapply_printed_faces_from_card_db(state, db);
     repair_battlefield_trigger_index_after_face_reapply(state, changed_battlefield);
@@ -1879,6 +1949,182 @@ fn rehydrate_printed_faces(
             finalize_public_state(state);
         }
     }
+}
+
+/// The display face is a candidate, not proof: restore only data for an
+/// ability stored in the copy.
+fn restore_legacy_copy_ability_data(state: &mut GameState, db: &CardDatabase) {
+    use super::effects::spellbook::{contains_draft, draft_effect};
+
+    let mut recovered_spellbooks = HashMap::new();
+    let mut books_by_copy = HashMap::new();
+    for effect in state.transient_continuous_effects.iter_mut() {
+        for (modification_index, modification) in effect.modifications.iter_mut().enumerate() {
+            let ContinuousModification::CopyValues { values, display } = modification else {
+                continue;
+            };
+            if values.solve_condition.is_some() && values.spellbook.is_some() {
+                continue;
+            }
+            let Some(reference) = &display.printed_ref else {
+                continue;
+            };
+            let Some(face) = db.get_face_by_printed_ref(reference) else {
+                continue;
+            };
+            let origins = &values.trigger_printed_origins;
+            let matching_trigger =
+                |saved: &TriggerDefinition, printed: &TriggerDefinition, index: usize| {
+                    saved == printed
+                        && origins
+                            .get(index)
+                            .and_then(Option::as_ref)
+                            .is_none_or(|origin| origin.printed_ref == *reference)
+                };
+            if values.solve_condition.is_none()
+                && face.solve_condition.is_some()
+                && face.triggers.iter().any(|printed| {
+                    matches!(printed.condition, Some(TriggerCondition::SolveConditionMet))
+                        && values
+                            .trigger_definitions
+                            .iter()
+                            .enumerate()
+                            .any(|(index, saved)| matching_trigger(saved, printed, index))
+                })
+            {
+                values.solve_condition = face
+                    .solve_condition
+                    .as_ref()
+                    .map(|condition| Arc::new(condition.clone()));
+            }
+            if values.spellbook.is_none()
+                && !face.metadata.spellbook.is_empty()
+                && (face.abilities.iter().any(|ability| {
+                    visit_ability_def(ability, &mut draft_effect).is_break()
+                        && values.abilities.contains(ability)
+                }) || face.triggers.iter().any(|trigger| {
+                    visit_trigger(trigger, &mut draft_effect).is_break()
+                        && values
+                            .trigger_definitions
+                            .iter()
+                            .enumerate()
+                            .any(|(index, saved)| matching_trigger(saved, trigger, index))
+                }) || face.replacements.iter().any(|replacement| {
+                    visit_replacement(replacement, &mut draft_effect).is_break()
+                        && values.replacement_definitions.contains(replacement)
+                }) || face.static_abilities.iter().any(|definition| {
+                    visit_static(definition, &mut draft_effect).is_break()
+                        && values.static_definitions.contains(definition)
+                }))
+            {
+                let book = Arc::new(face.metadata.spellbook.clone());
+                if let Some(recipient) = effect.affected_recipient {
+                    recovered_spellbooks
+                        .entry(recipient)
+                        .or_insert_with(Vec::new)
+                        .push((reference.clone(), Arc::clone(&book)));
+                }
+                books_by_copy.insert(
+                    CopyEffectInstanceRef {
+                        continuous_effect_id: effect.id,
+                        modification_index,
+                    },
+                    Arc::clone(&book),
+                );
+                values.spellbook = Some(book);
+            }
+        }
+    }
+    if recovered_spellbooks.is_empty() {
+        return;
+    }
+
+    // An older pending trigger from that copy may predate spellbook snapshots.
+    // Match the exact recipient and the face the trigger saw, not the face it shows now.
+    fn bind_trigger_book(
+        ability: &mut ResolvedAbility,
+        recipient: ObjectIncarnationRef,
+        face: &PrintedCardRef,
+        book: &Arc<Vec<String>>,
+    ) {
+        if let Some(source) = ability.trigger_source.as_mut().filter(|source| {
+            source.identity.reference == recipient && source.printed_ref.as_ref() == Some(face)
+        }) {
+            source.lki.spellbook.get_or_insert_with(|| Arc::clone(book));
+        }
+        for (_, child) in ability.child_links_mut() {
+            bind_trigger_book(child, recipient, face, book);
+        }
+    }
+
+    // CR 113.7a: an older activation carries no list either. Its saved provenance can name the
+    // copy effect its ability came from. Without that, use the list of the card its source shows.
+    let shown_books: HashMap<_, _> = recovered_spellbooks
+        .iter()
+        .filter_map(|(recipient, books): (&ObjectIncarnationRef, &Vec<_>)| {
+            let object = state.objects.get(&recipient.object_id)?;
+            (object.incarnation == recipient.incarnation).then_some(())?;
+            let (_, book) = books
+                .iter()
+                .find(|(face, _)| object.printed_ref.as_ref() == Some(face))?;
+            Some((*recipient, Arc::clone(book)))
+        })
+        .collect();
+    let bind_activation_book = |ability: &mut ResolvedAbility| {
+        if ability.context.announced_spellbook.is_some() || !contains_draft(ability) {
+            return;
+        }
+        let book = match ability.source_ability_provenance() {
+            Some(AbilityProvenance::Characteristic(CharacteristicSetRef::Copied(copy))) => {
+                books_by_copy.get(&copy)
+            }
+            Some(AbilityProvenance::Characteristic(CharacteristicSetRef::Own)) => None,
+            Some(AbilityProvenance::Granted) | None => ability
+                .announced_source_incarnation
+                .or(ability.source_incarnation)
+                .and_then(|incarnation| {
+                    shown_books.get(&ObjectIncarnationRef {
+                        object_id: ability.source_id,
+                        incarnation,
+                    })
+                }),
+        };
+        if let Some(book) = book {
+            ability.set_announced_spellbook_recursive(book);
+        }
+    };
+    // CR 602.2b + CR 601.2h: an announced activation can still be paying its costs.
+    for owner in PendingCastOwner::ALL {
+        state.edit_pending_cast_at(owner, |pending| bind_activation_book(&mut pending.ability));
+    }
+    if let Some(pending) = state
+        .payment_transaction
+        .as_deref_mut()
+        .and_then(|transaction| transaction.base_waiting_for.pending_cast_mut())
+    {
+        bind_activation_book(&mut pending.ability);
+    }
+
+    state.for_each_loop_ability_carrier_mut(&mut |_, ability| {
+        let Some(source) = ability.trigger_source.as_ref() else {
+            bind_activation_book(ability);
+            return;
+        };
+        if source.lki.spellbook.is_some() {
+            return;
+        }
+        let recipient = source.identity.reference;
+        let Some((face, book)) = recovered_spellbooks.get(&recipient).and_then(|books| {
+            books
+                .iter()
+                .find(|(face, _)| source.printed_ref.as_ref() == Some(face))
+        }) else {
+            return;
+        };
+        if contains_draft(ability) {
+            bind_trigger_book(ability, recipient, face, book);
+        }
+    });
 }
 
 /// A staged payment's recovery checkpoint is a second executable board: its

@@ -49690,6 +49690,12 @@ pub struct CopiableValues {
     /// source (and in pre-existing serialized snapshots, via the serde default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepare_face: Option<Arc<BackFaceData>>,
+    /// CR 707.2a + CR 719.3a: the copied "To solve" condition, not the designation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solve_condition: Option<Arc<SolveCondition>>,
+    /// Alchemy: the list used by copied spellbook instructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spellbook: Option<Arc<Vec<String>>>,
     /// CR 707.9b: where `name` came from — a folded copy-effect name
     /// EXCEPTION ("except its name is X") stays the copy's final name: a
     /// later copy of this copy keeps X (CR 707.3), and the Room door gate

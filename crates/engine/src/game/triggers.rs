@@ -26225,15 +26225,17 @@ fn evaluate_trigger_condition_with_source(
             count,
         } => attackers_declared_count(state, trigger_event, controller, source_context, subject)
             .is_some_and(|actual| comparator.evaluate(actual as i32, *count as i32)),
-        // CR 719.2: True when the source Case is unsolved and its solve condition is met.
+        // CR 603.4 + CR 719.3a: recheck the fired ability's condition, not any
+        // replacement text the permanent gained, and use its current designation.
         TriggerCondition::SolveConditionMet => source_context.is_some_and(|source| {
-            source
-                .source_read(state)
-                .case_state()
-                .is_some_and(|case_state| {
-                    !case_state.is_solved
-                        && evaluate_solve_condition(state, &case_state, controller, source)
-                })
+            !source.source_read(state).case_is_solved()
+                && source
+                    .case_state
+                    .as_ref()
+                    .and_then(|case| case.solve_condition.as_deref())
+                    .is_some_and(|condition| {
+                        evaluate_solve_condition(state, condition, controller, source)
+                    })
         }),
         // CR 716.2a: True when the source Class is at or above the specified level.
         // CR 716.2d: an absent stored level reads as 1 (`GameObject::level`).
@@ -28144,17 +28146,16 @@ fn stack_condition_for_trigger(
     }
 }
 
-/// CR 719.2: Evaluate a Case's solve condition against the current game state.
-/// Returns true when the Case is unsolved and its condition is currently met.
+/// CR 719.3a: Evaluate the "To solve" condition against the current game state.
 fn evaluate_solve_condition(
     state: &GameState,
-    cs: &crate::game::game_object::CaseState,
+    condition: &crate::types::ability::SolveCondition,
     controller: PlayerId,
     source_context: &TriggerSourceContext,
 ) -> bool {
     use crate::types::ability::SolveCondition;
 
-    match &cs.solve_condition {
+    match condition {
         SolveCondition::ObjectCount {
             filter,
             comparator,
@@ -28181,8 +28182,8 @@ fn evaluate_solve_condition(
         // controller's end step through the single condition
         // evaluator that powers intervening-ifs and static abilities.
         SolveCondition::Condition { condition } => {
-            // A Case's solve condition functions only while this exact Case is
-            // still present. Do not let a later same-id incarnation answer it.
+            // The condition can refer to its source. Do not let a later same-id
+            // incarnation answer it.
             match source_context.source_read(state) {
                 crate::types::game_state::TriggerSourceRead::ExactLive(source) => {
                     crate::game::layers::evaluate_condition(state, condition, controller, source.id)
@@ -36887,6 +36888,7 @@ pub mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             },
         );
 

@@ -392,11 +392,12 @@ pub enum PhaseOutCause {
     Indirectly,
 }
 
-/// CR 719.3b: Tracks the solve state of a Case enchantment.
+/// CR 719.3a + CR 719.3b: a permanent's designation and its own "To solve" condition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseState {
     pub is_solved: bool,
-    pub solve_condition: SolveCondition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solve_condition: Option<Arc<SolveCondition>>,
 }
 
 /// CR 709.5: where a Room object's door assignment comes from as it enters.
@@ -1242,11 +1243,9 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_related_token_ids: Vec<String>,
 
-    /// Alchemy spellbook — the fixed list of card names this object can draft
-    /// from, copied from `CardFace::metadata.spellbook`. Read by the
-    /// `DraftFromSpellbook` resolver to present the choice.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub spellbook: Vec<String>,
+    /// Alchemy: the object's own spellbook, from its face or materialized copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spellbook: Option<Arc<Vec<String>>>,
 
     /// Parser diagnostics for the DISPLAYED face, copied verbatim from
     /// `CardFace::parse_warnings` by `game::printed_cards`. A transform swaps this
@@ -1947,7 +1946,7 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "is_false")]
     pub assigns_no_combat_damage: bool,
 
-    /// CR 719.3b: Case enchantment solve state. Present only on Case permanents.
+    /// CR 719.3b: a permanent retains its solved designation even if it stops being a Case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_state: Option<CaseState>,
 
@@ -1972,6 +1971,11 @@ pub struct GameObject {
     /// object's own stored `back_face` while a copy effect applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied_prepare_face: Option<Arc<BackFaceData>>,
+    /// CR 707.2a: ability data from the winning Layer-1 copy, cleared when it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_solve_condition: Option<Arc<SolveCondition>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_spellbook: Option<Arc<Vec<String>>>,
 
     /// CR 707.9b: where the LAST Layer-1 copy naming of this object came
     /// from this pass — `None` when no copy effect named it. An `Exception`
@@ -2385,6 +2389,8 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         room_unlocks: _,
         copied_room_halves: _,
         copied_prepare_face: _,
+        copied_solve_condition: _,
+        copied_spellbook: _,
         layer1_name_origin: _,
         granted_abilities_from: _,
         layer1_copy_effect: _,
@@ -3550,7 +3556,10 @@ impl GameObject {
                     ObjectIncarnationRef::from_object(self),
                     from.unwrap_or(self.zone),
                 ),
-                lki: self.snapshot_public_characteristics(),
+                lki: LKISnapshot {
+                    spellbook: crate::game::printed_cards::effective_spellbook(self).cloned(),
+                    ..self.snapshot_public_characteristics()
+                },
                 card_id: self.card_id,
                 printed_ref: self.printed_ref.clone(),
                 printing: self.printing.clone(),
@@ -3568,7 +3577,7 @@ impl GameObject {
                 harnessed: self.harnessed,
                 saddled_by: self.saddled_by.clone(),
                 convoked_creatures: self.convoked_creatures.clone(),
-                case_state: self.case_state.clone(),
+                case_state: crate::game::printed_cards::effective_case_state(self),
                 class_level: self.class_level,
                 trigger_entries: self.trigger_definitions.iter_all().cloned().collect(),
                 timestamp: self.timestamp,
@@ -3834,7 +3843,7 @@ impl GameObject {
             token_image_ref: None,
             token_art: None,
             source_related_token_ids: Vec::new(),
-            spellbook: Vec::new(),
+            spellbook: None,
             parse_warnings: Vec::new(),
             back_face: None,
             double_faced_token_alternative: None,
@@ -3937,6 +3946,8 @@ impl GameObject {
             room_unlocks: None,
             copied_room_halves: None,
             copied_prepare_face: None,
+            copied_solve_condition: None,
+            copied_spellbook: None,
             layer1_name_origin: None,
             granted_abilities_from: None,
             layer1_copy_effect: None,
@@ -4031,6 +4042,7 @@ impl GameObject {
             // CR 608.2h: the trigger-time copy a latched source falls back to
             // when no exit record survives for its incarnation.
             intensity: self.intensity,
+            spellbook: None,
         }
     }
 
@@ -4506,6 +4518,8 @@ impl GameObject {
         self.granted_abilities_from = None;
         self.layer1_copy_effect = None;
         self.copied_prepare_face = None;
+        self.copied_solve_condition = None;
+        self.copied_spellbook = None;
         self.materialize_base_trigger_definitions();
         self.replacement_definitions = Arc::clone(&self.base_replacement_definitions).into();
         self.static_definitions = Arc::clone(&self.base_static_definitions).into();
@@ -4650,6 +4664,13 @@ impl GameObject {
     /// by `apply_zone_exit_cleanup` in zones.rs.
     pub fn reset_for_battlefield_exit(&mut self) {
         self.base_controller = Some(self.owner);
+        // CR 719.3b: keep the designation through copy changes, not through battlefield exit.
+        if let Some(case) = &mut self.case_state {
+            case.is_solved = false;
+            if case.solve_condition.is_none() {
+                self.case_state = None;
+            }
+        }
         // CR 400.7: Marked damage belongs to the departing battlefield object and
         // is not carried by the new object in its destination zone.
         self.damage_marked = 0;

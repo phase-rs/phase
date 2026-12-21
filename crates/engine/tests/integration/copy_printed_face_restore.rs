@@ -1,17 +1,19 @@
 use std::sync::{Arc, LazyLock};
 
 use engine::database::card_db::CardDatabase;
-use engine::game::game_object::GameObject;
+use engine::game::combat::AttackTarget;
+use engine::game::game_object::{DisplayIdentity, GameObject};
 use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
-    install_card_db, printed_ref_from_face, rehydrate_game_from_card_db_with_finalization,
-    CardDbRehydrationFinalization,
+    install_card_db, intrinsic_copiable_values, printed_ref_from_face,
+    rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ContinuousModification, TargetFilter, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::card::TokenImageRef;
 use engine::types::game_state::{
     CastingVariant, PersistedGameState, PersistedRestoreFinalization, ReplacementChoiceKind,
     WaitingFor,
@@ -24,6 +26,7 @@ use serde_json::Value;
 
 const LYNX: &str = "Steppe Lynx";
 const BEARS: &str = "Grizzly Bears";
+const BROODMASTER: &str = "Hydra Broodmaster";
 const CLONE: &str = "Clone";
 const DELVER: &str = "Delver of Secrets";
 const ABERRATION: &str = "Insectile Aberration";
@@ -164,6 +167,15 @@ fn assert_settled(runner: &GameRunner) {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
+}
+
+fn fund(runner: &mut GameRunner, color: ManaType, amount: usize) {
+    for _ in 0..amount {
+        runner
+            .state_mut()
+            .add_mana_to_pool(P0, ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .unwrap();
+    }
 }
 
 fn mirrorweave(runner: &mut GameRunner, spell: ObjectId, donor: ObjectId) {
@@ -672,4 +684,400 @@ fn assert_delver_upkeep_after_copy(
     assert!(object.transformed);
     assert_face(object, ABERRATION);
     assert_pt(object, 3, 2);
+}
+
+fn restore_saved_copy(saved: Value) -> GameRunner {
+    let state = serde_json::from_value::<PersistedGameState>(saved)
+        .expect("save decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("restore prepares")
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                db(),
+                CardDbRehydrationFinalization::Defer,
+            );
+            install_card_db(state, Arc::clone(db()));
+            Ok(())
+        })
+        .expect("restore finalizes");
+    GameRunner::from_state(state)
+}
+
+#[test]
+fn clone_recovers_its_own_reference_only_when_the_copy_key_is_absent() {
+    let mut scenario = scenario_at(Phase::PreCombatMain, 5);
+    let clone = scenario.add_real_card(P0, CLONE, Zone::Hand, db());
+    let lynx = scenario.add_real_card(P1, LYNX, Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P1, BEARS, Zone::Battlefield, db());
+    let bounce = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db());
+    let mut runner = build(scenario);
+    cast_clone_as(&mut runner, clone, lynx, bears, bears);
+    assert_face(&runner.state().objects[&clone], BEARS);
+    assert_pt(&runner.state().objects[&clone], 2, 2);
+
+    let mut saved = save(&runner);
+    let board = &mut saved["state"];
+    let object = board["objects"][clone.0.to_string()]
+        .as_object_mut()
+        .unwrap();
+    // v0.1.35's live copiable values changed the name and body, not the object's reference.
+    let own_ref = object.remove("base_printed_ref").unwrap();
+    object.insert("printed_ref".to_string(), own_ref);
+    object.remove("layer1_copy_effect");
+
+    let effects = board["transient_continuous_effects"]
+        .as_array_mut()
+        .unwrap();
+    let [effect] = effects.as_mut_slice() else {
+        panic!("expected Clone's one copy effect")
+    };
+    let modifications = effect["modifications"].as_array_mut().unwrap();
+    let [copy] = modifications.as_mut_slice() else {
+        panic!("expected one copy modification")
+    };
+    assert_eq!(copy["type"], "CopyValues");
+    assert_eq!(copy["values"]["name"], BEARS);
+    // v0.1.35 wrote only `type` and `values`, and no later fields in the value set.
+    copy.as_object_mut()
+        .unwrap()
+        .retain(|key, _| matches!(key.as_str(), "type" | "values"));
+    copy["values"].as_object_mut().unwrap().retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "name"
+                | "mana_cost"
+                | "color"
+                | "card_types"
+                | "power"
+                | "toughness"
+                | "loyalty"
+                | "keywords"
+                | "abilities"
+                | "trigger_definitions"
+                | "replacement_definitions"
+                | "static_definitions"
+        )
+    });
+
+    let mut with_null = saved.clone();
+    with_null["state"]["transient_continuous_effects"][0]["modifications"][0]["printed_ref"] =
+        Value::Null;
+    for (mut runner, repaired) in [
+        (restore_saved_copy(saved), true),
+        (restore_saved_copy(with_null), false),
+    ] {
+        let object = &runner.state().objects[&clone];
+        assert_eq!(object.name, BEARS);
+        assert_pt(object, 2, 2);
+        assert!(object.layer1_copy_effect.is_some());
+        runner
+            .cast(bounce)
+            .target_object(clone)
+            .resolve()
+            .assert_zone(&[clone], Zone::Hand);
+        assert_settled(&runner);
+        let object = &runner.state().objects[&clone];
+        assert_eq!(object.name, CLONE);
+        if repaired {
+            assert_face(object, CLONE);
+        } else {
+            assert!(object.printed_ref.is_none());
+        }
+    }
+}
+
+#[test]
+fn phased_out_gemrazer_top_merge_does_not_adopt_an_expired_copy_reference() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    let command = scenario.add_real_card(P0, "Krenko's Command", Zone::Hand, db());
+    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let weave = scenario.add_real_card(P0, "Mirrorweave", Zone::Hand, db());
+    let slip = scenario.add_real_card(P0, "Slip Out the Back", Zone::Hand, db());
+    let titan = scenario.add_real_card(P1, "Grave Titan", Zone::Battlefield, db());
+    for player in [P0, P1] {
+        scenario.add_real_card(player, "Forest", Zone::Library, db());
+    }
+    let mut runner = build(scenario);
+    // Fund each cast separately so a generic pip cannot spend the next spell's mana.
+    fund(&mut runner, ManaType::Red, 2);
+    runner
+        .cast(command)
+        .resolve()
+        .assert_zone(&[command], Zone::Graveyard);
+    let goblin = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            let object = &runner.state().objects[id];
+            object.is_token && object.name == "Goblin"
+        })
+        .expect("Krenko's Command creates Goblins");
+    fund(&mut runner, ManaType::Green, 3);
+    runner
+        .cast(gemrazer)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(goblin)
+        .commit();
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::MutateMergeChoice {
+        player: P0, merging_id, target_id
+    } if merging_id == gemrazer && target_id == goblin)
+    );
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        })
+        .unwrap();
+    runner.pass_both_players();
+    assert_settled(&runner);
+    let pile = &runner.state().objects[&goblin];
+    let merge_effect = pile.merge_layer_effect_id.unwrap();
+    assert_eq!(pile.merged_components.as_slice(), &[gemrazer, goblin]);
+    // CR 730.2d: a card on top makes the merged permanent a nontoken.
+    assert!(!pile.is_token);
+    assert!(pile.base_printed_ref.is_none());
+    assert_face(pile, "Gemrazer");
+    let gemrazer_ref = serde_json::to_value(&pile.printed_ref).unwrap();
+
+    fund(&mut runner, ManaType::Blue, 4);
+    mirrorweave(&mut runner, weave, titan);
+    assert_face(&runner.state().objects[&goblin], "Grave Titan");
+    assert!(!runner.state().objects[&goblin]
+        .trigger_definitions
+        .is_empty());
+    fund(&mut runner, ManaType::Blue, 1);
+    runner
+        .cast(slip)
+        .target_object(goblin)
+        .resolve()
+        .assert_zone(&[slip], Zone::Graveyard);
+    opponent_upkeep(&mut runner);
+    // CR 702.26f: Mirrorweave expired, but the phased-out pile still shows Titan.
+    let object = &runner.state().objects[&goblin];
+    assert!(object.is_phased_out_permanent());
+    assert_face(object, "Grave Titan");
+    assert!(!object.is_token);
+    assert!(object.base_printed_ref.is_none());
+    let saved = save(&runner);
+    let remaining_copy = saved["state"]["transient_continuous_effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|effect| effect["id"].as_u64() == Some(merge_effect))
+        .expect("merge persists while the pile is phased out");
+    let modification = &remaining_copy["modifications"][0];
+    assert_eq!(modification["type"], "CopyValues");
+    assert_eq!(modification["values"]["name"], "Gemrazer");
+    assert_eq!(
+        modification.get("printed_ref"),
+        Some(&gemrazer_ref),
+        "the merge's explicit copy key names Gemrazer, not the expired Titan copy"
+    );
+
+    let mut restored = restore_saved_copy(saved);
+    let object = &restored.state().objects[&goblin];
+    assert!(object.is_phased_out_permanent());
+    assert!(!object.is_token);
+    assert_face(object, "Grave Titan");
+    assert!(object.base_printed_ref.is_none());
+    next_own_main(&mut restored);
+    let object = &restored.state().objects[&goblin];
+    assert!(object.is_phased_in_permanent());
+    assert_face(object, "Gemrazer");
+    assert!(!object.is_token);
+    assert!(object.base_printed_ref.is_none());
+}
+
+fn token_art_for(runner: &GameRunner, subtype: &str, card_name: &str) -> Vec<TokenImageRef> {
+    runner
+        .state()
+        .battlefield
+        .iter()
+        .map(|id| &runner.state().objects[id])
+        .filter(|object| {
+            object.is_token
+                && object
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|token_subtype| token_subtype == subtype)
+                && object.controller == P0
+        })
+        .map(|object| {
+            let image = object
+                .token_image_ref
+                .as_ref()
+                .expect("token has catalog art");
+            let preset = engine::game::token_presets::known_token_preset_by_id(&image.preset_id)
+                .expect("art names a registered preset");
+            assert!(preset
+                .source_card_names
+                .iter()
+                .any(|source| source == card_name));
+            image.clone()
+        })
+        .collect()
+}
+
+#[test]
+fn grave_titan_copy_uses_zombie_art_after_restore() {
+    let mut scenario = scenario_at(Phase::PreCombatMain, 2);
+    let queen = scenario.add_real_card(P0, "Hornet Queen", Zone::Battlefield, db());
+    let titan = scenario.add_real_card(P1, "Grave Titan", Zone::Battlefield, db());
+    let aura = scenario.add_real_card(P0, "Metamorphic Alteration", Zone::Hand, db());
+    let mut runner = build(scenario);
+    runner
+        .cast(aura)
+        .target_object(queen)
+        .copy_target(titan)
+        .resolve()
+        .assert_zone(&[aura], Zone::Battlefield);
+    let mut restored = reload_copy(
+        save(&runner),
+        queen,
+        "Hornet Queen",
+        "Grave Titan",
+        CopySaveFormat::Stamped,
+    );
+    let source = &restored.state().objects[&queen];
+    assert_face(source, "Grave Titan");
+    assert!(
+        !source.source_related_token_ids.is_empty(),
+        "Queen's own links still take the first lookup"
+    );
+    assert!(token_art_for(&restored, "Zombie", "Grave Titan").is_empty());
+    // CR 508.1: the copied attack trigger creates Zombies, not the Queen's Insects.
+    restored.advance_to_phase(Phase::BeginCombat);
+    restored
+        .declare_attackers(&[(queen, AttackTarget::Player(P1))])
+        .unwrap();
+    assert_eq!(restored.state().stack.last().unwrap().source_id, queen);
+    restored.advance_until_stack_empty();
+    let art = token_art_for(&restored, "Zombie", "Grave Titan");
+    assert_eq!(art.len(), 2);
+}
+
+fn make_two_hydras(runner: &mut GameRunner, source: ObjectId) {
+    // {X}{X}{G} with X = 2. CR 701.37a: the source becomes monstrous, and its
+    // trigger creates two 2/2 Hydras.
+    fund(runner, ManaType::Green, 5);
+    runner.activate(source, 0).x(2).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(runner);
+}
+
+#[test]
+fn restored_broodmaster_copy_uses_linked_art_for_its_two_two_hydras() {
+    let mut scenario = scenario_at(Phase::PreCombatMain, 2);
+    let queen = scenario.add_real_card(P0, "Hornet Queen", Zone::Battlefield, db());
+    let broodmaster = scenario.add_real_card(P1, BROODMASTER, Zone::Battlefield, db());
+    let aura = scenario.add_real_card(P0, "Metamorphic Alteration", Zone::Hand, db());
+    let mut runner = build(scenario);
+    let queen_token_ids = runner.state().objects[&queen]
+        .source_related_token_ids
+        .clone();
+    assert!(!queen_token_ids.is_empty(), "Queen has her own token links");
+    runner
+        .cast(aura)
+        .target_object(queen)
+        .copy_target(broodmaster)
+        .resolve()
+        .assert_zone(&[aura], Zone::Battlefield);
+    assert_settled(&runner);
+    let mut restored = reload_copy(
+        save(&runner),
+        queen,
+        "Hornet Queen",
+        BROODMASTER,
+        CopySaveFormat::Stamped,
+    );
+    let source = &restored.state().objects[&queen];
+    assert_face(source, BROODMASTER);
+    assert!(source.layer1_copy_effect.is_some());
+    assert_eq!(source.source_related_token_ids, queen_token_ids);
+    assert!(token_art_for(&restored, "Hydra", BROODMASTER).is_empty());
+
+    make_two_hydras(&mut restored, queen);
+    assert_eq!(token_art_for(&restored, "Hydra", BROODMASTER).len(), 2);
+    let hydra = restored
+        .state()
+        .battlefield
+        .iter()
+        .map(|id| &restored.state().objects[id])
+        .find(|object| object.is_token && object.controller == P0)
+        .unwrap();
+    assert_pt(hydra, 2, 2);
+}
+
+#[test]
+fn mirrorweave_keeps_linked_art_for_source_defined_power_and_toughness() {
+    let mut scenario = scenario_at(Phase::PreCombatMain, 0);
+    let source = scenario.add_real_card(P0, BROODMASTER, Zone::Battlefield, db());
+    let donor = scenario.add_real_card(P1, BROODMASTER, Zone::Battlefield, db());
+    let weave = scenario.add_real_card(P0, "Mirrorweave", Zone::Hand, db());
+    let printed = build(scenario);
+    let mut copied = GameRunner::from_state(printed.state().clone());
+    fund(&mut copied, ManaType::Blue, 4);
+    mirrorweave(&mut copied, weave, donor);
+    let copy = &copied.state().objects[&source];
+    assert_face(copy, BROODMASTER);
+    assert!(copy.layer1_copy_effect.is_some());
+
+    let [printed_art, copied_art] = [printed, copied].map(|mut runner| {
+        make_two_hydras(&mut runner, source);
+        let art = token_art_for(&runner, "Hydra", BROODMASTER);
+        assert_eq!(art.len(), 2);
+        art
+    });
+    assert_eq!(printed_art, copied_art, "the copy keeps the linked preset");
+}
+
+#[test]
+fn transformed_nissa_keeps_her_linked_token_art() {
+    let mut scenario = scenario_at(Phase::PreCombatMain, 0);
+    let nissa = scenario.add_real_card(P0, "Nissa, Vastwood Seer", Zone::Battlefield, db());
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    }
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db());
+    let mut runner = build(scenario);
+    play_forest(&mut runner, forest);
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    let object = &runner.state().objects[&nissa];
+    assert!(object.transformed);
+    assert_face(object, "Nissa, Sage Animist");
+
+    let restored = restore_saved_copy(save(&runner));
+    let [live_art, restored_art] = [runner, restored].map(|mut runner| {
+        assert_face(&runner.state().objects[&nissa], "Nissa, Sage Animist");
+        runner.activate(nissa, 1).resolve();
+        assert_settled(&runner);
+        let art = token_art_for(&runner, "Elemental", "Nissa, Sage Animist");
+        assert_eq!(art.len(), 1);
+        art
+    });
+    assert_eq!(live_art, restored_art);
+}
+
+#[test]
+fn copy_effect_writes_an_empty_printed_reference_as_null() {
+    let mut scenario = GameScenario::new();
+    let donor = scenario.add_creature(P0, BEARS, 2, 2).id();
+    let runner = scenario.build();
+    let values = intrinsic_copiable_values(&runner.state().objects[&donor]);
+    let modification = ContinuousModification::CopyValues {
+        values: Box::new(values),
+        display: DisplayIdentity::default(),
+    };
+    let json = serde_json::to_value(&modification).unwrap();
+    // Loading a save uses a missing key to recognize copies written by v0.1.35
+    // and earlier, so the key must always be written.
+    assert_eq!(json.get("printed_ref"), Some(&Value::Null));
 }

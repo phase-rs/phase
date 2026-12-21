@@ -286,6 +286,7 @@ pub(super) fn capture_exit_lki(
             == Some(object_id))
         .then_some(obj.controller),
         intensity: obj.intensity,
+        spellbook: None,
         // CR 701.3d: the caller captures these before any attachment sever.
         attachments,
         produceable_mana_types: Vec::new(),

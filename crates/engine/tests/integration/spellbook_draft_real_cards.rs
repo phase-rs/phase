@@ -8,8 +8,8 @@
 //!
 //! Cards (verbatim Oracle text, MTGJSON AtomicCards):
 //!
-//! * Arms Scavenger — "At the beginning of your upkeep, draft a card from this
-//!   creature's spellbook, then exile it. Until end of turn, you may play that
+//! * Arms Scavenger — "At the beginning of your upkeep, draft a card from Arms
+//!   Scavenger's spellbook, then exile it. Until end of turn, you may play that
 //!   card.\nEquip abilities you activate cost {1} less to activate."
 //! * Tibalt, Wicked Tormentor — "[+1]: Add {R}{R}. Draft a card from Tibalt,
 //!   Wicked Tormentor's spellbook, then exile it. Until end of turn, you may
@@ -37,6 +37,14 @@
 //!   control.\nJump-start (You may cast this card from your graveyard by
 //!   discarding a card in addition to paying its other costs. Then exile this
 //!   card.)"
+//! * Key to the Archive — "This artifact enters tapped.\nWhen this artifact
+//!   enters, draft a card from Key to the Archive's spellbook, then discard a
+//!   card.\n{T}: Add two mana in any combination of colors."
+//! * Sculpting Steel — "You may have this artifact enter as a copy of any
+//!   artifact on the battlefield."
+//! * Disenchant — "Destroy target artifact or enchantment."
+//! * Cyber Conversion — "Turn target creature face down. It's a 2/2 Cyberman
+//!   artifact creature."
 //! * Shock — "Shock deals 2 damage to any target."
 //! * Basic lands (Forest, Island, Mountain) for mana and library padding.
 //!
@@ -49,22 +57,30 @@
 use engine::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
+use serde_json::Value;
+
+use engine::game::printed_cards::{
+    printed_ref_from_face, rehydrate_game_from_card_db_with_finalization,
+    CardDbRehydrationFinalization,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{
     CardPlayMode, CastingPermission, ChoiceType, ChosenAttribute, CopyTargetPurpose, Duration,
-    EffectKind, TargetRef,
+    Effect, EffectKind, TargetRef,
 };
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastPaymentMode, GameState, ManaChoice, PendingLiminalEntryResume, WaitingFor,
+    CastPaymentMode, GameState, ManaChoice, PayCostKind, PendingLiminalEntryResume,
+    PersistedGameState, PersistedRestoreFinalization, ReplacementChoiceKind, StackEntryKind,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::ProposedEvent;
@@ -1040,8 +1056,8 @@ fn names(book: &[&str]) -> Vec<String> {
 /// Reach-guard: the real data pipeline delivered the printed spellbook.
 fn assert_real_spellbook(runner: &GameRunner, source: ObjectId, book: &[&str]) {
     assert_eq!(
-        runner.state().objects[&source].spellbook,
-        names(book),
+        runner.state().objects[&source].spellbook.as_deref(),
+        Some(&names(book)),
         "the source must carry its printed MTGJSON spellbook"
     );
 }
@@ -1121,6 +1137,22 @@ fn assert_three_card_offer(options: &[String], book: &[&str]) {
         distinct.iter().all(|name| book.contains(name)),
         "every offered card is a member of the source's spellbook: {options:?}"
     );
+}
+
+/// CR 603.3: the specified permanent's draft trigger is pending, not resolving.
+fn assert_only_draft_trigger(state: &GameState, source: ObjectId) {
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(state.stack.len(), 1);
+    let trigger = state.stack.back().unwrap();
+    assert_eq!((trigger.controller, trigger.source_id), (P0, source));
+    assert!(matches!(
+        trigger.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    assert!(matches!(
+        trigger.ability().map(|ability| &ability.effect),
+        Some(Effect::DraftFromSpellbook { .. })
+    ));
 }
 
 fn submit(runner: &mut GameRunner, card: &str) -> Vec<GameEvent> {
@@ -1343,6 +1375,662 @@ fn the_draft_offer_is_hidden_from_other_viewers() {
     );
 }
 
+#[test]
+fn face_down_spellbook_sources_hide_their_books_and_do_not_pass_them_to_a_copy() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let arms = game.add_real_card(P0, "Arms Scavenger", Zone::Battlefield, db);
+    let mirror = game.add_real_card(P0, MIRROR_IMAGE, Zone::Hand, db);
+    let first = game.add_real_card(P0, "Cyber Conversion", Zone::Hand, db);
+    let second = game.add_real_card(P0, "Cyber Conversion", Zone::Hand, db);
+    let quasiduplicate = game.add_real_card(P0, "Quasiduplicate", Zone::Hand, db);
+    for _ in 0..10 {
+        game.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    let mut runner = build(game, db);
+    assert_real_spellbook(&runner, arms, &ARMS_SCAVENGER_SPELLBOOK);
+    runner
+        .cast(mirror)
+        .replacement_choice(0)
+        .copy_target(arms)
+        .resolve()
+        .assert_zone(&[mirror], Zone::Battlefield);
+    let copy = &runner.state().objects[&mirror];
+    assert_eq!(copy.name, "Arms Scavenger");
+    assert_eq!(copy.base_name, MIRROR_IMAGE);
+    assert_eq!(
+        copy.copied_spellbook.as_deref(),
+        Some(&names(&ARMS_SCAVENGER_SPELLBOOK))
+    );
+
+    // CR 708.2 + CR 708.5: neither the printed nor the copied book should
+    // identify the face under a face-down permanent to another player.
+    runner.cast(first).target_object(arms).resolve();
+    runner.cast(second).target_object(mirror).resolve();
+    assert!(settled(runner.state()));
+    assert_real_spellbook(&runner, arms, &ARMS_SCAVENGER_SPELLBOOK);
+    let opponent = filter_state_for_viewer(runner.state(), P1);
+    for id in [arms, mirror] {
+        assert!(runner.state().objects[&id].face_down);
+        let hidden = &opponent.objects[&id];
+        assert!(hidden.face_down);
+        assert!(hidden.spellbook.is_none());
+        assert!(hidden.copied_spellbook.is_none());
+    }
+    let projection = serde_json::to_value(&opponent).unwrap();
+    assert!(projection["transient_continuous_effects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .all(|effect| {
+            effect["modifications"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(|modification| {
+                    modification["type"] != "CopyValues"
+                        || modification["values"].get("spellbook").is_none()
+                })
+        }));
+
+    // CR 707.2 + CR 708.2: copy the visible Cyberman characteristics,
+    // not the book or upkeep trigger on the printed face underneath them.
+    runner.cast(quasiduplicate).target_object(arms).resolve();
+    assert!(settled(runner.state()));
+    let [token] = runner.state().last_created_token_ids.as_slice() else {
+        panic!("Quasiduplicate must have created one token");
+    };
+    let token = &runner.state().objects[token];
+    assert_eq!(token.zone, Zone::Battlefield);
+    assert!(token.is_token && !token.face_down);
+    assert!(token
+        .card_types
+        .subtypes
+        .iter()
+        .any(|name| name == "Cyberman"));
+    assert!(token.trigger_definitions.is_empty());
+    assert!(token.spellbook.is_none());
+    assert!(token.copied_spellbook.is_none());
+}
+
+const KEY: &str = "Key to the Archive";
+const STEEL: &str = "Sculpting Steel";
+
+#[test]
+fn weftwinders_granted_trigger_does_not_conjure_from_key_after_true_polymorph() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let key_book = &db.get_face_by_name(KEY).unwrap().metadata.spellbook;
+    assert_eq!(key_book.len(), 15);
+    let mut game = scenario(Phase::PreCombatMain, db);
+    game.add_real_card(P0, "Sliver Weftwinder", Zone::Battlefield, db);
+    let sliver = game.add_real_card(P0, "Predatory Sliver", Zone::Hand, db);
+    let key = game.add_real_card(P1, KEY, Zone::Battlefield, db);
+    let polymorph = game.add_real_card(P0, "True Polymorph", Zone::Hand, db);
+    for _ in 0..6 {
+        game.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    for _ in 0..2 {
+        game.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    let mut runner = build(game, db);
+
+    runner
+        .cast(sliver)
+        .alternative_cast(AlternativeCastDecision::Normal)
+        .commit();
+    runner.pass_both_players();
+    // CR 603.3: Weftwinder's granted ETB is on the stack with Predatory Sliver
+    // as its source, not the permanent that granted it.
+    assert_only_draft_trigger(runner.state(), sliver);
+    assert!(runner.state().objects[&sliver].spellbook.is_none());
+
+    runner
+        .cast(polymorph)
+        .target_objects(&[sliver, key])
+        .commit();
+    runner.pass_both_players();
+    // CR 707.2 + CR 113.7a: the source is now a copy of Key, but the
+    // trigger already on the stack still belongs to the original ability.
+    let copy = &runner.state().objects[&sliver];
+    assert_eq!(copy.name, KEY);
+    assert_eq!(copy.copied_spellbook.as_deref(), Some(key_book));
+    assert_only_draft_trigger(runner.state(), sliver);
+
+    let log = drive_until(&mut runner, settled);
+    assert!(
+        !log.events.iter().any(|event| matches!(
+            event, GameEvent::ObjectConjured { name, .. } if key_book.contains(name)
+        )),
+        "the granted Slivers Spellbook instruction must not conjure from Key"
+    );
+    // CR 608.2c + CR 121.1: the draw still happens. The granted ability
+    // ran even though the engine does not bind the separate Slivers book.
+    assert_eq!(
+        log.events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::CardDrawn { player_id: P0, .. }))
+            .count(),
+        1
+    );
+}
+
+const GOOSE: &str = "Gilded Goose";
+const LAZAV: &str = "Lazav, the Multifarious";
+
+fn oyaminartok_drafts_after_true_polymorph(copier: Option<&str>, final_form: &str) {
+    const BEAR: &str = "Oyaminartok, Polar Werebear";
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let book: Vec<&str> = db
+        .get_face_by_name(BEAR)
+        .unwrap()
+        .metadata
+        .spellbook
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(book.len(), 15);
+
+    let mut game = scenario(Phase::PreCombatMain, db);
+    // Lazav copies a creature card in his controller's graveyard; Clone, a permanent.
+    let (bear_player, bear_zone, copier_zone) = match copier {
+        None => (P0, Zone::Battlefield, Zone::Hand),
+        Some(LAZAV) => (P0, Zone::Graveyard, Zone::Battlefield),
+        Some(_) => (P1, Zone::Battlefield, Zone::Hand),
+    };
+    let bear = game.add_real_card(bear_player, BEAR, bear_zone, db);
+    let copier_id = copier.map(|name| game.add_real_card(P0, name, copier_zone, db));
+    // Lazav copies Arms Scavenger, which has another list, before Oyaminartok.
+    let scavenger = (copier == Some(LAZAV))
+        .then(|| game.add_real_card(P0, "Arms Scavenger", Zone::Graveyard, db));
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let donor = if final_form == GOOSE {
+        goose
+    } else {
+        game.add_real_card(P1, final_form, Zone::Battlefield, db)
+    };
+    let polymorph = game.add_real_card(P0, "True Polymorph", Zone::Hand, db);
+    // Goose ({G}), activation ({U}), Polymorph ({4}{U}{U}), optional Clone
+    // ({3}{U}) or Lazav ({X}, X = MV). Generic payments cannot spend a color needed later.
+    let clone_cost = usize::from(copier.is_some_and(|name| name != LAZAV));
+    let mana = std::iter::once(ManaType::Green)
+        .chain(std::iter::repeat_n(ManaType::Blue, 3 + clone_cost))
+        .chain(std::iter::repeat_n(ManaType::Colorless, 4 + 3 * clone_cost))
+        .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+        .collect();
+    game.with_mana_pool(P0, mana);
+    let mut runner = build(game, db);
+    assert_real_spellbook(&runner, bear, &book);
+    let source = if copier == Some(LAZAV) {
+        let lazav = copier_id.unwrap();
+        for copied in [scavenger.unwrap(), bear] {
+            let x = runner.state().objects[&copied].mana_cost.mana_value();
+            for _ in 0..x {
+                let mana = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+                runner.state_mut().add_mana_to_pool(P0, mana).unwrap();
+            }
+            let index = runner.state().objects[&lazav]
+                .abilities
+                .iter()
+                .position(|ability| matches!(ability.effect.as_ref(), Effect::BecomeCopy { .. }))
+                .expect("the copy keeps Lazav's ability (CR 707.9a)");
+            runner
+                .activate(lazav, index)
+                .x(x)
+                .target_object(copied)
+                .resolve();
+        }
+        let copy = &runner.state().objects[&lazav];
+        // CR 707.9b: the copy keeps Lazav's name.
+        assert_eq!(copy.name, LAZAV);
+        assert!(copy.copied_spellbook.is_some());
+        lazav
+    } else if let Some(clone) = copier_id {
+        runner
+            .cast(clone)
+            .replacement_choice(0)
+            .accept_optional()
+            .copy_target(bear)
+            .resolve()
+            .assert_zone(&[clone], Zone::Battlefield);
+        assert_eq!(runner.state().objects[&clone].name, BEAR);
+        clone
+    } else {
+        bear
+    };
+    runner
+        .cast(goose)
+        .resolve()
+        .assert_zone(&[goose], Zone::Battlefield);
+    assert!(settled(runner.state()));
+    let food = object_named(runner.state(), "Food");
+    assert!(runner.state().objects[&food].is_token);
+
+    let ability_index = runner.state().objects[&source]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.effect.as_ref(), Effect::DraftFromSpellbook { .. }))
+        .expect("the source has the draft ability");
+    // CR 602.2b + CR 601.2h: pay for the ability with the Food Goose made.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    let WaitingFor::PayCost {
+        player: P0,
+        kind: PayCostKind::Sacrifice,
+        choices,
+        count: 1,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Oyaminartok's Food sacrifice cost");
+    };
+    assert_eq!(choices.as_slice(), &[food]);
+    // An older save can also hold the activation while its cost is being paid.
+    let mut unpaid =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    strip_new_spellbook_keys(&mut unpaid);
+    let mut unpaid = restore_spellbook_game(unpaid, db);
+    unpaid
+        .act(GameAction::SelectCards { cards: vec![food] })
+        .unwrap();
+    if matches!(
+        unpaid.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ) {
+        unpaid.act(GameAction::PassPriority).unwrap();
+    }
+    unpaid.pass_both_players();
+    let (_, _, options) = pending_draft(unpaid.state());
+    assert_three_card_offer(&options, &book);
+
+    let payment = runner
+        .act(GameAction::SelectCards { cards: vec![food] })
+        .unwrap();
+    assert!(payment.events.iter().any(|event| matches!(
+        event, GameEvent::PermanentSacrificed { player_id: P0, object_id, .. }
+            if *object_id == food
+    )));
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ) {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(runner.state().stack.len(), 1);
+
+    // CR 702.11b: the source's controller can target their own Oyaminartok.
+    runner
+        .cast(polymorph)
+        .target_objects(&[source, donor])
+        .commit();
+    runner.pass_both_players();
+    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let restored = restore_spellbook_game(save.clone(), db);
+    let mut legacy_save = save;
+    strip_new_spellbook_keys(&mut legacy_save);
+    let legacy = restore_spellbook_game(legacy_save, db);
+    for (branch, mut runner) in [
+        ("live", runner),
+        ("restored", restored),
+        ("legacy save", legacy),
+    ] {
+        let copy = &runner.state().objects[&source];
+        assert_eq!(copy.name, final_form, "{branch}");
+        // Key brings its own list. The pending activation must not offer it.
+        assert_eq!(
+            copy.copied_spellbook.is_some(),
+            final_form == KEY,
+            "{branch}"
+        );
+        // Clone and Lazav have no own printed book to fall back to.
+        assert_eq!(copy.spellbook.is_some(), copier.is_none(), "{branch}");
+        assert_eq!(runner.state().stack.len(), 1, "{branch}");
+        let activation = runner.state().stack.back().unwrap();
+        assert_eq!((activation.controller, activation.source_id), (P0, source));
+        assert!(matches!(
+            activation.kind,
+            StackEntryKind::ActivatedAbility { .. }
+        ));
+        assert!(matches!(
+            activation.ability().map(|ability| &ability.effect),
+            Some(Effect::DraftFromSpellbook { .. })
+        ));
+
+        runner.pass_both_players();
+        let (player, draft_source, options) = pending_draft(runner.state());
+        assert_eq!((player, draft_source), (P0, source), "{branch}");
+        assert_three_card_offer(&options, &book);
+        submit(&mut runner, &options[0]);
+        let drafted = object_named(runner.state(), &options[0]);
+        assert_eq!(
+            runner.state().objects[&drafted].zone,
+            Zone::Hand,
+            "{branch}"
+        );
+        drive_until(&mut runner, settled);
+    }
+}
+
+#[test]
+fn native_oyaminartok_drafts_after_true_polymorph() {
+    oyaminartok_drafts_after_true_polymorph(None, GOOSE);
+}
+
+#[test]
+fn copied_oyaminartok_keeps_its_announced_spellbook_after_true_polymorph_and_restore() {
+    oyaminartok_drafts_after_true_polymorph(Some("Clone"), GOOSE);
+}
+
+#[test]
+fn lazav_drafts_from_the_copied_oyaminartoks_spellbook() {
+    oyaminartok_drafts_after_true_polymorph(Some(LAZAV), GOOSE);
+}
+
+#[test]
+fn oyaminartok_keeps_its_own_spellbook_after_becoming_key_to_the_archive() {
+    for copier in [None, Some("Clone")] {
+        oyaminartok_drafts_after_true_polymorph(copier, KEY);
+    }
+}
+
+/// Delete only the new spellbook keys. Key's own printed book and the copy
+/// effect's printed reference both existed in the old format.
+fn strip_new_spellbook_keys(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.remove("copied_spellbook");
+            fields.remove("announced_spellbook");
+            // LKISnapshot (including the pending trigger's source snapshot).
+            if fields.contains_key("mana_value") && fields.contains_key("base_power") {
+                fields.remove("spellbook");
+            }
+            if fields.get("type").and_then(Value::as_str) == Some("CopyValues") {
+                fields
+                    .get_mut("values")
+                    .and_then(Value::as_object_mut)
+                    .expect("CopyValues carries its copiable values")
+                    .remove("spellbook");
+            }
+            for field in fields.values_mut() {
+                strip_new_spellbook_keys(field);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_new_spellbook_keys(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn restore_spellbook_game(save: Value, db: &CardDatabase) -> GameRunner {
+    let state = serde_json::from_value::<PersistedGameState>(save)
+        .expect("save with a pending draft instruction decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("restore prepares")
+        .finalize_after_rehydration(|state| {
+            state.all_card_names = db.card_names();
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            Ok(())
+        })
+        .expect("restore finalizes");
+    GameRunner::from_state(state)
+}
+
+fn disenchant_artifact(runner: &mut GameRunner, disenchant: ObjectId, artifact: ObjectId) {
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    runner.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    runner.cast(disenchant).target_object(artifact).commit();
+    // CR 117.4: resolving Disenchant must leave the lower stack entry pending.
+    runner.pass_both_players();
+    // CR 701.8a: destroying the artifact moves it to its owner's graveyard.
+    assert_eq!(runner.state().objects[&artifact].zone, Zone::Graveyard);
+}
+
+fn finish_key_draft(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    filler: ObjectId,
+    book: &[&str],
+    branch: &str,
+) {
+    assert_only_draft_trigger(runner.state(), source);
+    runner.pass_both_players();
+    assert!(
+        at_draft(runner.state()),
+        "{branch}: Key must offer a draft, got {:?}",
+        runner.state().waiting_for
+    );
+    let (player, draft_source, options) = pending_draft(runner.state());
+    assert_eq!((player, draft_source), (P0, source), "{branch}");
+    assert_three_card_offer(&options, book);
+    submit(runner, &options[0]);
+    let drafted = object_named(runner.state(), &options[0]);
+    assert_eq!(
+        runner.state().objects[&drafted].zone,
+        Zone::Hand,
+        "{branch}"
+    );
+
+    // CR 608.2c + CR 701.9b: only after drafting does Key ask its
+    // controller to choose a card to discard.
+    let WaitingFor::DiscardChoice {
+        player: P0,
+        source_id,
+        count: 1,
+        up_to: false,
+        cards,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("{branch}: the draft must resume into a mandatory discard");
+    };
+    assert_eq!(*source_id, source, "{branch}");
+    assert_eq!(cards.len(), 2, "{branch}");
+    assert!(
+        cards.contains(&filler) && cards.contains(&drafted),
+        "{branch}"
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![filler],
+        })
+        .unwrap();
+    // CR 701.9a: the chosen card leaves hand; the other card stays.
+    assert_eq!(
+        runner.state().objects[&filler].zone,
+        Zone::Graveyard,
+        "{branch}"
+    );
+    assert_eq!(
+        runner.state().objects[&drafted].zone,
+        Zone::Hand,
+        "{branch}"
+    );
+    assert!(settled(runner.state()), "{branch}");
+}
+
+#[test]
+fn native_key_drafts_then_discards_from_legacy_save_after_disenchant() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let book: Vec<&str> = db
+        .get_face_by_name(KEY)
+        .unwrap()
+        .metadata
+        .spellbook
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let key = game.add_real_card(P0, KEY, Zone::Hand, db);
+    let filler = game.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let disenchant = game.add_real_card(P1, "Disenchant", Zone::Hand, db);
+    for _ in 0..4 {
+        game.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    for _ in 0..2 {
+        game.add_real_card(P1, "Plains", Zone::Battlefield, db);
+    }
+    let mut runner = build(game, db);
+    assert_real_spellbook(&runner, key, &book);
+
+    runner.cast(key).commit();
+    runner.pass_both_players();
+    assert_only_draft_trigger(runner.state(), key);
+    let battlefield_incarnation = runner.state().objects[&key].incarnation;
+    disenchant_artifact(&mut runner, disenchant, key);
+    assert_only_draft_trigger(runner.state(), key);
+
+    // CR 113.7a + CR 400.7: save after the source has left, while the
+    // trigger remains pending. The old format has no spellbook snapshot.
+    let mut save =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    strip_new_spellbook_keys(&mut save);
+    let mut restored = restore_spellbook_game(save, db);
+    let dead_key = &restored.state().objects[&key];
+    assert_eq!(dead_key.zone, Zone::Graveyard);
+    assert_ne!(dead_key.incarnation, battlefield_incarnation);
+    finish_key_draft(&mut restored, key, filler, &book, "legacy native Key");
+}
+
+fn key_copy_drafts_through_restore(destroy_in_response: bool) {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let key_face = db.get_face_by_name(KEY).unwrap();
+    let steel_face = db.get_face_by_name(STEEL).unwrap();
+    let book: Vec<&str> = key_face
+        .metadata
+        .spellbook
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(book.len(), 15, "the fixture carries the real Key spellbook");
+    let key_ref = printed_ref_from_face(key_face).expect("Key has a printed reference");
+    let steel_ref = printed_ref_from_face(steel_face).expect("Steel has a printed reference");
+
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let key = game.add_real_card(P1, KEY, Zone::Battlefield, db);
+    let steel = game.add_real_card(P0, STEEL, Zone::Hand, db);
+    let filler = game.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let disenchant = game.add_real_card(P1, "Disenchant", Zone::Hand, db);
+    for _ in 0..3 {
+        game.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    for _ in 0..2 {
+        game.add_real_card(P1, "Plains", Zone::Battlefield, db);
+    }
+    let mut control = build(game, db);
+    assert_real_spellbook(&control, key, &book);
+
+    // CR 614.1c + CR 614.12a: Steel's optional replacement and choice occur
+    // before it enters. CR 707.5: the resulting copy has Key's enters trigger.
+    control.cast(steel).commit();
+    control.pass_both_players();
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        kind: ReplacementChoiceKind::OptionalBranch,
+        candidates,
+        ..
+    } = &control.state().waiting_for
+    else {
+        panic!("expected Steel's optional copy replacement");
+    };
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates
+        .iter()
+        .all(|candidate| candidate.source_id == steel));
+    control
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap();
+    let WaitingFor::CopyTargetChoice {
+        player: P0,
+        source_id,
+        valid_targets,
+        ..
+    } = &control.state().waiting_for
+    else {
+        panic!("expected Steel's choice of artifact");
+    };
+    assert_eq!(*source_id, steel);
+    assert!(valid_targets.contains(&key));
+    control
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(key)),
+        })
+        .unwrap();
+    assert_only_draft_trigger(control.state(), steel);
+
+    let save = serde_json::to_value(PersistedGameState::capture(control.state().clone())).unwrap();
+    let restored = restore_spellbook_game(save.clone(), db);
+    let mut legacy_save = save;
+    strip_new_spellbook_keys(&mut legacy_save);
+    let legacy = restore_spellbook_game(legacy_save, db);
+    for (branch, mut runner) in [
+        ("no reload", control),
+        ("current save", restored),
+        ("legacy save", legacy),
+    ] {
+        assert_only_draft_trigger(runner.state(), steel);
+        let copy = &runner.state().objects[&steel];
+        assert_eq!(copy.zone, Zone::Battlefield, "{branch}");
+        assert_eq!(copy.name, KEY, "{branch}");
+        assert_eq!(copy.base_name, STEEL, "{branch}");
+        assert_eq!(copy.printed_ref.as_ref(), Some(&key_ref), "{branch}");
+        assert!(copy.tapped, "{branch}: the copy entered tapped");
+
+        if destroy_in_response {
+            // CR 113.7a: the trigger is independent of the source. The
+            // draft must not read the new graveyard object's printed face.
+            disenchant_artifact(&mut runner, disenchant, steel);
+        }
+        finish_key_draft(&mut runner, steel, filler, &book, branch);
+
+        if !destroy_in_response {
+            disenchant_artifact(&mut runner, disenchant, steel);
+        }
+        // CR 400.7: the card in the graveyard is Steel, not the battlefield copy.
+        let steel = &runner.state().objects[&steel];
+        assert_eq!(steel.zone, Zone::Graveyard, "{branch}");
+        assert_eq!(steel.name, STEEL, "{branch}");
+        assert_eq!(steel.printed_ref.as_ref(), Some(&steel_ref), "{branch}");
+        assert!(
+            steel.spellbook.is_none() && steel.copied_spellbook.is_none(),
+            "{branch}"
+        );
+        assert!(steel.trigger_definitions.is_empty(), "{branch}");
+        assert!(settled(runner.state()), "{branch}");
+    }
+}
+
+#[test]
+fn sculpting_steel_copy_of_key_drafts_then_discards_through_restore() {
+    key_copy_drafts_through_restore(false);
+}
+
+#[test]
+fn sculpting_steel_copy_of_key_drafts_after_it_is_destroyed_through_restore() {
+    key_copy_drafts_through_restore(true);
+}
+
 /// R6 + R7: Arms Scavenger drafts into hand, the exile instruction moves the
 /// drafted card from hand to exile (CR 608.2c + CR 701.13a), and "that card"
 /// is the card in exile (CR 400.7j), playable until end of turn (CR 611.2a).
@@ -1562,21 +2250,11 @@ fn two_sources_in_one_upkeep_each_grant_only_their_own_pick() {
 /// R13: "then exile it" reaches only what its own draft delivered — never an
 /// object an earlier instruction created, nor an earlier resolution's pick.
 ///
-/// Board: Quasiduplicate's token copy of Arms Scavenger. A copy acquires the
-/// copiable values of the printed card (CR 707.2) — including the draft
-/// instruction, whose "this creature's spellbook" names the copy itself
-/// (CR 201.5) — but the engine does not carry a spellbook through copies yet
-/// (F11), so the copy's draft delivers nothing today. Shock removes the
-/// original (CR 704.5g) so only the copy's upkeep trigger fires.
-///
-/// Outcome assertions (a)–(d) hold under both copy-path readings: whether the
-/// copy's draft delivers nothing or a new card that existed nowhere before
-/// this upkeep. Reach-guards (1)–(4) describe the board while copies carry no
-/// spellbook; reach-guard (1) is expected to fail when the copy fix lands, and
-/// this row then becomes the positive "a copy drafts from the copied card's
-/// book" row.
+/// CR 707.2 + CR 201.5: Quasiduplicate's token copy has Arms Scavenger's
+/// draft ability and uses its own copy of the spellbook. CR 704.5g: Shock
+/// removes the original so only the copy triggers next upkeep.
 #[test]
-fn an_empty_draft_exiles_and_grants_nothing() {
+fn arms_scavenger_copy_drafts_and_grants_only_its_own_pick() {
     let db = shared_card_db().expect("spellbook draft tests require the integration card database");
     let mut scenario = scenario(Phase::Untap, db);
     let arms = scenario.add_real_card(P0, "Arms Scavenger", Zone::Battlefield, db);
@@ -1613,7 +2291,11 @@ fn an_empty_draft_exiles_and_grants_nothing() {
             object.is_token && object.name == "Arms Scavenger"
         })
         .expect("Quasiduplicate creates a token copy of Arms Scavenger");
-    runner.cast(shock).target_object(arms).resolve();
+    runner
+        .cast(shock)
+        .target_object(arms)
+        .resolve()
+        .assert_zone(&[arms], Zone::Graveyard);
 
     // Advance through P1's turn to P0's next upkeep, the copy's trigger waiting.
     drive_until(&mut runner, |state| {
@@ -1623,37 +2305,9 @@ fn an_empty_draft_exiles_and_grants_nothing() {
             && !state.stack.is_empty()
     });
 
-    // Reach-guard (1), conditional on F11: the copy has Arms's draft trigger
-    // and no spellbook.
-    let token_object = &runner.state().objects[&token];
-    assert!(
-        token_object
-            .trigger_definitions
-            .iter_unchecked()
-            .any(
-                |entry| entry.definition.execute.as_deref().is_some_and(|execute| {
-                    matches!(
-                        &*execute.effect,
-                        engine::types::ability::Effect::DraftFromSpellbook { .. }
-                    )
-                })
-            ),
-        "reach-guard (1): the token copy has Arms Scavenger's upkeep draft"
-    );
-    assert!(
-        token_object.spellbook.is_empty(),
-        "reach-guard (1): copies carry no spellbook yet (F11)"
-    );
-    // Reach-guard (2): the hazard is live — the copy is the last created object.
+    assert_only_draft_trigger(runner.state(), token);
+    // The hazard is live: the copy is still the last created token.
     assert_eq!(runner.state().last_created_token_ids, vec![token]);
-    // Reach-guard (4): only the copy triggers.
-    assert!(
-        runner.state().players[0]
-            .graveyard
-            .iter()
-            .any(|id| runner.state().objects[id].name == "Arms Scavenger"),
-        "reach-guard (4): the original Arms Scavenger died to Shock"
-    );
 
     let permissions_before: HashMap<ObjectId, Vec<CastingPermission>> = runner
         .state()
@@ -1661,19 +2315,44 @@ fn an_empty_draft_exiles_and_grants_nothing() {
         .values()
         .map(|object| (object.id, object.casting_permissions.clone()))
         .collect();
-    let upkeep = drive_until(&mut runner, settled);
+    let mut upkeep = drive_until(&mut runner, |state| at_draft(state) || settled(state));
+    let (player, source, options) = pending_draft(runner.state());
+    assert_eq!((player, source), (P0, token));
+    assert_three_card_offer(&options, &ARMS_SCAVENGER_SPELLBOOK);
+    assert_real_spellbook(&runner, token, &ARMS_SCAVENGER_SPELLBOOK);
+    upkeep.events.extend(submit(&mut runner, &options[0]));
+    assert!(settled(runner.state()));
 
-    // Reach-guard (3): the copy's draft resolved (the empty-book arm).
+    // The picked card is a newly conjured object, even if an earlier draft
+    // happened to choose a card of the same name.
+    let mut conjured = upkeep.events.iter().filter_map(|event| match event {
+        GameEvent::ObjectConjured { object_id, name } => Some((*object_id, name)),
+        _ => None,
+    });
+    let (pick_b, name) = conjured
+        .next()
+        .expect("the token's draft must conjure the selected card");
+    assert_eq!(name, &options[0]);
+    assert!(
+        conjured.next().is_none(),
+        "only the token's pick was conjured"
+    );
+    assert!(!permissions_before.contains_key(&pick_b));
+    assert_eq!(runner.state().objects[&pick_b].zone, Zone::Exile);
+    assert_exiled_from_hand(&upkeep.events, pick_b);
+    assert_single_grant(runner.state(), pick_b, CardPlayMode::Play, token);
+
+    // A successful draft submits a Conjure, not the empty-book draft receipt.
     assert!(
         upkeep.events.iter().any(|event| matches!(
             event,
             GameEvent::EffectResolved {
-                kind: EffectKind::DraftFromSpellbook,
+                kind: EffectKind::Conjure,
                 source_id,
                 ..
             } if *source_id == token
         )),
-        "reach-guard (3): the token copy's draft resolved"
+        "the token's pick must have a successful Conjure receipt"
     );
 
     let state = runner.state();

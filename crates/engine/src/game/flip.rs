@@ -274,6 +274,9 @@ pub(crate) fn flipped_normal_copiable_values(obj: &GameObject) -> Option<Copiabl
         // A flip card is not a preparation card; its `back_face` holds the
         // stashed normal half, not a prepare spell.
         prepare_face: None,
+        // The stored normal face carries neither Case nor Alchemy data.
+        solve_condition: None,
+        spellbook: None,
         name_origin: Default::default(),
     })
 }

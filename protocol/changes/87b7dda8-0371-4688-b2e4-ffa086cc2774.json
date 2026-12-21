@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Copies carry Case conditions and spellbooks. Older peers drop the saved ability data and cannot resolve those copied abilities correctly."
+}

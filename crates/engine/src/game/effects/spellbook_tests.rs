@@ -16,6 +16,7 @@ use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
+use std::sync::Arc;
 
 fn draft_ability(
     source: crate::types::identifiers::ObjectId,
@@ -45,7 +46,8 @@ fn source_with_spellbook(
         "Adaptive Armorer".to_string(),
         Zone::Battlefield,
     );
-    state.objects.get_mut(&id).unwrap().spellbook = names.iter().map(|s| s.to_string()).collect();
+    state.objects.get_mut(&id).unwrap().spellbook =
+        (!names.is_empty()).then(|| Arc::new(names.iter().map(|s| s.to_string()).collect()));
     id
 }
 
@@ -337,7 +339,7 @@ fn spellbook_pick_drives_the_draft_and_conjures_the_chosen_card() {
         .objects
         .get_mut(&source)
         .unwrap()
-        .spellbook = list.iter().map(|s| s.to_string()).collect();
+        .spellbook = Some(Arc::new(list.iter().map(|s| s.to_string()).collect()));
 
     let outcome = runner
         .activate(source, 0)
@@ -400,7 +402,7 @@ fn random_spellbook_draft_conjures_without_pausing() {
         .objects
         .get_mut(&source)
         .unwrap()
-        .spellbook = vec!["Lion Sash".to_string()];
+        .spellbook = Some(Arc::new(vec!["Lion Sash".to_string()]));
 
     // No `.spellbook_pick(..)`: a random draft must resolve without pausing.
     let outcome = runner.activate(source, 0).resolve();
@@ -462,17 +464,20 @@ fn spellbook_draft_offers_only_the_activated_sources_list() {
         .objects
         .get_mut(&source_a)
         .unwrap()
-        .spellbook = vec!["Alpha One".to_string(), "Alpha Two".to_string()];
+        .spellbook = Some(Arc::new(vec![
+        "Alpha One".to_string(),
+        "Alpha Two".to_string(),
+    ]));
     runner
         .state_mut()
         .objects
         .get_mut(&source_b)
         .unwrap()
-        .spellbook = vec![
+        .spellbook = Some(Arc::new(vec![
         "Beta One".to_string(),
         "Beta Two".to_string(),
         "Beta Three".to_string(),
-    ];
+    ]));
 
     // Activate A with NO pick → the driver halts at the draft boundary.
     let outcome = runner.activate(source_a, 0).resolve();
@@ -742,7 +747,7 @@ fn brood_astronomer_etb_drafts_planet_onto_battlefield_tapped_and_remains_untapp
         .objects
         .get_mut(&astronomer)
         .unwrap()
-        .spellbook = planets;
+        .spellbook = Some(Arc::new(planets));
 
     let outcome = runner
         .cast(astronomer)
@@ -816,7 +821,7 @@ fn brood_astronomer_etb_decline_sacrifice_does_not_draft() {
         .objects
         .get_mut(&astronomer)
         .unwrap()
-        .spellbook = vec!["Susur Secundi, Void Altar".to_string()];
+        .spellbook = Some(Arc::new(vec!["Susur Secundi, Void Altar".to_string()]));
 
     let outcome = runner.cast(astronomer).decline_optional().resolve();
 

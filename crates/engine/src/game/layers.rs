@@ -3768,6 +3768,8 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     obj.copied_room_halves = None;
     // CR 722.2b + CR 613.1a: likewise the copied prepare spell.
     obj.copied_prepare_face = None;
+    obj.copied_solve_condition = None;
+    obj.copied_spellbook = None;
     // CR 707.9b: restore the persistent base origin (materialized exception
     // names); a Layer-1 copy application overwrites it within the pass.
     obj.layer1_name_origin = obj.base_name_origin;
@@ -15550,6 +15552,11 @@ fn compute_copiable_values_where(
             }
             _ => {}
         }
+    }
+    // CR 708.2: face-down characteristics override all Layer-1a ability data.
+    if obj.face_down {
+        values.solve_condition = None;
+        values.spellbook = None;
     }
     // CR 707.2: Copies must receive synthesized keyword companion triggers when
     // the copiable snapshot carries the keyword but omits its dies trigger.
@@ -34530,6 +34537,7 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             },
         );
 
@@ -34785,6 +34793,8 @@ mod tests {
             static_definitions: Default::default(),
             room_halves: None,
             prepare_face: None,
+            solve_condition: None,
+            spellbook: None,
             name_origin: Default::default(),
         };
         let _ = state
@@ -38058,6 +38068,8 @@ mod tests {
                     static_definitions: Arc::new(Vec::new()),
                     room_halves: None,
                     prepare_face: None,
+                    solve_condition: None,
+                    spellbook: None,
                     name_origin: Default::default(),
                 }),
                 display: Default::default(),

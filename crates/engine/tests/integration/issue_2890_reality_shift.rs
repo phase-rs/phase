@@ -168,6 +168,7 @@ fn reality_shift_manifest_resolves_via_effect_context_object_snapshot() {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
+            spellbook: None,
         },
         incarnation: 0,
     });

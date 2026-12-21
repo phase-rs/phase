@@ -11842,6 +11842,7 @@ impl<'a> SourceContext<'a> {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             },
             trigger_source: None,
             stack_trigger_context: None,
@@ -12100,6 +12101,7 @@ fn source_context_from_filter<'a>(
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             });
         (
             lki,
@@ -15470,6 +15472,7 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
+            spellbook: None,
         });
     SourceContext {
         threshold_binding: ThresholdBinding::Ability,
@@ -19961,6 +19964,7 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             },
         );
 
@@ -24901,6 +24905,7 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             },
             incarnation: departed.objects[&gone].incarnation,
         });
@@ -28954,6 +28959,7 @@ mod tests {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
+            spellbook: None,
         };
         let filter =
             TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::Cmc {
@@ -29006,6 +29012,7 @@ mod tests {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
+            spellbook: None,
         };
         let entrant = ObjectId(700);
         let filter = TargetFilter::Typed(
@@ -29149,6 +29156,7 @@ mod tests {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
+            spellbook: None,
         };
         let filter =
             TargetFilter::Typed(
@@ -29303,6 +29311,7 @@ mod tests {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
+            spellbook: None,
         };
 
         // Left the battlefield TAPPED.
@@ -30428,6 +30437,7 @@ mod tests {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
+            spellbook: None,
         };
         let land_lki = LKISnapshot {
             name: "Test Land".to_string(),
@@ -30453,6 +30463,7 @@ mod tests {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
+            spellbook: None,
         };
 
         let filter =
@@ -30599,6 +30610,7 @@ mod tests {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
+            spellbook: None,
         };
         let filter = TargetFilter::Typed(
             TypedFilter::default().properties(vec![FilterProp::SameNameAsParentTarget]),
@@ -30752,6 +30764,7 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             },
         );
 
@@ -30827,6 +30840,7 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             },
         );
 
@@ -34654,6 +34668,7 @@ mod attached_set_host_filter_tests {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
+            spellbook: None,
         }
     }
 
@@ -34868,6 +34883,7 @@ mod attached_set_host_filter_tests {
                 }],
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
+                spellbook: None,
             },
         );
         state.objects.remove(&host);

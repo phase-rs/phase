@@ -18,13 +18,15 @@
 //!   Battlefield destinations pass through outside-game entry replacement
 //!   consultation before the chosen face enters the game.
 //!
-//! The spellbook list itself is not in the Oracle text — it is carried on the
-//! source object (`GameObject::spellbook`, copied from
-//! `CardFace::metadata.spellbook`); the resolver reads it from the source.
+//! Triggers keep the spellbook they observed; activations bind it at announcement.
+//! Without a binding, use the source object's own book, as for spell instructions.
 
+use crate::types::ability_visit::visit_own_resolution_effects;
 use crate::types::game_state::RandomDraw;
 use rand::seq::IndexedRandom; // rand 0.9: `choose_multiple` on `[T]` lives here.
 use rand::Rng;
+use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use crate::types::ability::{
     ConjureCard, ConjureSource, Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility,
@@ -37,6 +39,33 @@ use crate::types::zones::Zone;
 /// Digital-only Alchemy (no CR entry): a draft shows three cards chosen at
 /// random from the spellbook. Each draft samples independently.
 const SPELLBOOK_DRAFT_OFFER_SIZE: usize = 3;
+
+pub(crate) fn draft_effect(effect: &Effect) -> ControlFlow<()> {
+    if matches!(effect, Effect::DraftFromSpellbook { .. }) {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
+}
+
+pub(crate) fn contains_draft(ability: &ResolvedAbility) -> bool {
+    visit_own_resolution_effects(&ability.effect, &mut draft_effect).is_break()
+        || ability
+            .child_links()
+            .any(|(_, child)| contains_draft(child))
+}
+
+pub(crate) fn source_spellbook<'a>(
+    state: &'a GameState,
+    ability: &'a ResolvedAbility,
+) -> Option<&'a Arc<Vec<String>>> {
+    ability
+        .trigger_source
+        .as_ref()
+        .and_then(|source| source.lki.spellbook.as_ref())
+        .or(ability.context.announced_spellbook.as_ref())
+        .or_else(|| state.objects.get(&ability.source_id)?.spellbook.as_ref())
+}
 
 /// Resolve [`Effect::DraftFromSpellbook`]: pick from the source card's
 /// spellbook list per its [`SpellbookSelection`] — raise the controller's choice
@@ -57,22 +86,15 @@ pub fn resolve(
         return Err(EffectError::MissingParam("DraftFromSpellbook".to_string()));
     };
 
-    // The spellbook list lives on the source object (from its card face). Read
-    // it from the source; an empty/missing list resolves as a no-op rather than
-    // pausing on an empty choice.
-    let spellbook = state
-        .objects
-        .get(&ability.source_id)
-        .map(|obj| obj.spellbook.clone())
-        .unwrap_or_default();
-
-    if spellbook.is_empty() {
+    let Some(spellbook) = source_spellbook(state, ability)
+        .filter(|book| !book.is_empty())
+        .cloned()
+    else {
         // A draft that delivers nothing publishes no created referent, so a
         // following "it" (the exile rider's `TargetFilter::LastCreated`) cannot
         // reach an object an earlier instruction created. The producer
         // convention of `conjure.rs` / `token.rs`: the ledger is ASSIGNED, never
-        // left stale. Reached by a token copy of a spellbook card, which carries
-        // no spellbook.
+        // left stale.
         state.last_created_token_ids = Vec::new();
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
@@ -80,7 +102,7 @@ pub fn resolve(
             subject: None,
         });
         return Ok(());
-    }
+    };
 
     let options = match selection {
         // "conjure a random card from ~'s spellbook": the engine picks one
@@ -105,7 +127,7 @@ pub fn resolve(
             );
         }
         // "conjure a card of your choice from ~'s spellbook": the whole book.
-        SpellbookSelection::Chosen => spellbook,
+        SpellbookSelection::Chosen => Arc::unwrap_or_clone(spellbook),
         // "draft a card from ~'s spellbook": a random three-card offer.
         SpellbookSelection::Draft => draft_offer(state, &spellbook),
     };
