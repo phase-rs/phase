@@ -5695,6 +5695,43 @@ fn rakdos_charm_shared_shield_only_asks_for_a_material_split() {
     }
 }
 
+/// CR 614.9 + CR 615.7: Pariah sends the Giant's hit to the Bears.
+/// P1 chooses for both recipients, but neither shield competes with the other.
+#[test]
+fn independent_full_shields_on_a_player_and_their_creature_need_no_split() {
+    let mut scenario = scenario();
+    scenario.add_creature(P0, "Hill Giant", 3, 3);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    scenario.add_creature(P1, "Walking Corpse", 2, 2);
+    let pariah = scenario
+        .add_enchantment_from_oracle(P0, "Pariah", PARIAH)
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"], PARIAH)
+        .id();
+    let player_shield = instant(&mut scenario, "Mending Hands", MENDING_HANDS);
+    let creature_shield = instant(&mut scenario, "Mending Hands", MENDING_HANDS);
+    let charm = instant(&mut scenario, "Rakdos Charm", RAKDOS_CHARM);
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), pariah, bears);
+    cast(&mut runner, player_shield, vec![player_target(P1)]);
+    cast(&mut runner, creature_shield, vec![object_target(bears)]);
+    let events = cast_rakdos_charm_damage_mode(&mut runner, charm);
+
+    assert_at_rest(&runner);
+    assert_eq!(dealt(&events), 0);
+    assert_eq!(prevented(&events), 2);
+    for (recipient, expected) in [(player_target(P1), 2), (object_target(bears), 1)] {
+        assert!(events.iter().any(|event| matches!(event,
+            GameEvent::DamagePrevented { target, amount, .. }
+                if *target == recipient && *amount == expected
+        )));
+    }
+    assert_eq!(life(&runner, P0), 20);
+    assert_eq!(life(&runner, P1), 20);
+    assert_eq!(damage(&runner, bears), 0);
+    assert_completes_once_after_its_damage(&events, EffectKind::EachSourceDealsDamage, charm);
+}
+
 /// CR 615.7 + CR 616.1: the player chooses which damage a shield prevents. Mending Hands ("Prevent
 /// the next 4 damage that would be dealt to any target this turn.") is on P1's Wall of Stone and
 /// Awe Strike on P0's Hill Giant; Allies at Last has the Giant and Rumbling Baloth deal damage
@@ -5705,6 +5742,20 @@ fn rakdos_charm_shared_shield_only_asks_for_a_material_split() {
 /// P1 may also split Mending Hands, 2 on each source (the Wall takes 2 and P0 gains 1).
 #[test]
 fn a_batch_keeps_a_shared_shield_for_the_players_choice() {
+    check_shared_shield_splits(EffectKind::EachDealsDamageEqualToPower, |scenario| {
+        instant(scenario, "Allies at Last", ALLIES_AT_LAST)
+    });
+}
+
+/// CR 615.7: the tapped sources must still share one prevention decision.
+#[test]
+fn coordinated_clobbering_splits_prevention_between_tapped_sources() {
+    check_shared_shield_splits(EffectKind::DealDamage, |scenario| {
+        sorcery(scenario, "Coordinated Clobbering", COORDINATED_CLOBBERING)
+    });
+}
+
+fn check_shared_shield_splits(kind: EffectKind, add_spell: impl Fn(&mut GameScenario) -> ObjectId) {
     for (baloth_first, giant_share) in [false, true]
         .into_iter()
         .flat_map(|first| (0..=3).map(move |n| (first, n)))
@@ -5723,13 +5774,13 @@ fn a_batch_keeps_a_shared_shield_for_the_players_choice() {
             .id();
         let hands = instant(&mut scenario, "Mending Hands", MENDING_HANDS);
         let awe = instant(&mut scenario, "Awe Strike", AWE_STRIKE);
-        let allies = instant(&mut scenario, "Allies at Last", ALLIES_AT_LAST);
+        let spell = add_spell(&mut scenario);
         let mut runner = scenario.build();
         cast(&mut runner, hands, vec![object_target(wall)]);
         cast(&mut runner, awe, vec![object_target(giant)]);
         let mut events = cast(
             &mut runner,
-            allies,
+            spell,
             // The batch replaces the sources in their selected order (CR 115.1).
             if baloth_first {
                 vec![
@@ -5746,6 +5797,12 @@ fn a_batch_keeps_a_shared_shield_for_the_players_choice() {
             },
         );
 
+        for source in [giant, baloth] {
+            assert_eq!(
+                runner.state().objects[&source].tapped,
+                kind == EffectKind::DealDamage
+            );
+        }
         if giant_share == 0 {
             assert_eq!(replacement_prompt(&runner).0, P1);
             choose(&mut runner, &mut events, |c| {
@@ -5777,11 +5834,14 @@ fn a_batch_keeps_a_shared_shield_for_the_players_choice() {
         assert_at_rest(&runner);
         assert_eq!(damage(&runner, wall), giant_share);
         assert_eq!(life(&runner, P0), 23 - giant_share as i32);
-        assert_completes_once_after_its_damage(
-            &events,
-            EffectKind::EachDealsDamageEqualToPower,
-            allies,
-        );
+        assert_eq!(dealt(&events), usize::from(giant_share > 0));
+        if giant_share > 0 {
+            assert!(events.iter().any(|event| matches!(event,
+                GameEvent::DamageDealt { source_id, target, amount, .. }
+                    if *source_id == baloth && *target == object_target(wall) && *amount == giant_share
+            )));
+        }
+        assert_completes_once_after_its_damage(&events, kind, spell);
     }
 }
 

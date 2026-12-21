@@ -8153,14 +8153,24 @@ struct DamageOffer<'a> {
 }
 
 impl DamageOffer<'_> {
-    /// CR 615.7 + CR 616.1: if this shield alone covers the entire tier,
+    /// CR 615.7 + CR 616.1: if this shield alone covers its recipient,
     /// each hit can be prevented in full. A competing operation can change
     /// the amount or destination before the next point is spent.
     fn contested_prevention(&self, offers: &[DamageOffer<'_>]) -> Option<u32> {
         let capacity = self.shared_prevention(offers)?;
+        let recipient = &self.members[0].leg.target;
         let covered = offers
             .iter()
-            .filter(|other| other.player == self.player)
+            // CR 614.9: a redirect may take damage away from this recipient
+            // or bring it here. Its members can span several recipients.
+            .filter(|other| {
+                other.player == self.player
+                    && (other.operation.destination.as_ref() == Some(recipient)
+                        || other
+                            .members
+                            .iter()
+                            .any(|member| &member.leg.target == recipient))
+            })
             .try_fold(capacity, |remaining, other| {
                 if other.operation.rid != self.operation.rid || other.prevention_capacity.is_none()
                 {
