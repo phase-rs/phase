@@ -93,6 +93,19 @@ export function useKeyboardShortcuts({
     const suppressedKeys = new Set<string>();
     let mounted = true;
     let tapping = false;
+    // Focus reached with Tab or an arrow key puts the player in keyboard mode:
+    // Enter and Space on a focused control belong to that control until the
+    // next pointer press leaves the mode. Known limit: a keyboard player's
+    // scripted focus (a drawer focusing its first control) keeps the mode;
+    // only a pointer press ends it.
+    let navKeyDown = false;
+    // A menu may focus its submenu control in a following frame, after the key
+    // that opened it is released; a short grace keeps that focus keyboard-owned.
+    let navKeyUpAt = -Infinity;
+    let keyboardMode = false;
+    // Controls activated by keyboard may unmount while their activation keys
+    // are still held; keep each held key's repeats inert until it is released.
+    const heldActivationCodes = new Set<string>();
 
     const handler = (e: KeyboardEvent) => {
       // Don't fire shortcuts when typing in input fields
@@ -106,8 +119,17 @@ export function useKeyboardShortcuts({
         return;
       }
 
+      const code = e.code || e.key;
       // Capture already cancelled any native activation of a held key.
-      if (suppressedKeys.has(e.code || e.key)) return;
+      if (suppressedKeys.has(code)) return;
+
+      // Auto-repeats of a key whose control unmounted stay inert and must not
+      // trigger its native effect either; a fresh press clears the memory.
+      if (e.repeat && heldActivationCodes.has(code)) {
+        e.preventDefault();
+        return;
+      }
+      if (!e.repeat) heldActivationCodes.delete(code);
 
       // Nested dialog/stack controls must not also invoke global game shortcuts. A stack
       // ability's callout is portaled to <body>, outside its entry, so it is named too.
@@ -117,6 +139,18 @@ export function useKeyboardShortcuts({
         target.closest("[role=dialog], [data-stack-entry], [data-stack-callout]") !== null
       ) {
         return;
+      }
+
+      // In keyboard mode a control owns Enter and Space: they press it and nothing else.
+      // The next pointer press leaves the mode, so the same keys keep passing after a
+      // click, as before.
+      if (isActivationKey(e.key) && keyboardMode && target instanceof Element) {
+        // Enter activates a focused link; Space only activates buttons (and role=button).
+        const selector = e.key === "Enter" ? "button, a[href], [role=button]" : "button, [role=button]";
+        if (target.closest(selector) !== null) {
+          heldActivationCodes.add(code);
+          return;
+        }
       }
 
       const {
@@ -409,16 +443,60 @@ export function useKeyboardShortcuts({
     // closed instead, cancel that release before it can click restored focus.
     // Capture also covers controls that stop bubbling.
     const keyupHandler = (e: KeyboardEvent) => {
+      heldActivationCodes.delete(e.code || e.key);
       if (suppressedKeys.delete(e.code || e.key)
         && useUiStore.getState().pendingAbilityChoice == null) {
         e.preventDefault();
       }
     };
-    const blurHandler = () => suppressedKeys.clear();
+    const blurHandler = () => {
+      suppressedKeys.clear();
+      navKeyDown = false;
+      navKeyUpAt = -Infinity;
+      heldActivationCodes.clear();
+    };
+
+    // Remember whether focus arrived via keyboard navigation so Enter/Space on
+    // the resulting control can be left to it.
+    const navKeyDownHandler = (e: KeyboardEvent) => {
+      if (e.key === "Tab" || e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        navKeyDown = true;
+      }
+    };
+    const navKeyUpHandler = (e: KeyboardEvent) => {
+      if (e.key === "Tab" || e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        if (navKeyDown) navKeyUpAt = performance.now();
+        navKeyDown = false;
+      }
+    };
+    const focusInHandler = (e: FocusEvent) => {
+      const viaKeyboard = navKeyDown || performance.now() - navKeyUpAt < 100;
+      // Tab inside a dialog (or a stack entry/callout) must not turn keyboard mode on:
+      // closing the dialog can script-focus a mouse-focused control back on the board.
+      if (
+        viaKeyboard
+        && e.target instanceof Element
+        && e.target.closest("[role=dialog], [data-stack-entry], [data-stack-callout]") === null
+      ) {
+        keyboardMode = true;
+      }
+      navKeyDown = false;
+    };
+    const pointerClearHandler = () => {
+      keyboardMode = false;
+      navKeyDown = false;
+      navKeyUpAt = -Infinity;
+    };
 
     window.addEventListener("keydown", captureHeldKeyHandler, true);
     window.addEventListener("keyup", keyupHandler, true);
     window.addEventListener("blur", blurHandler);
+    window.addEventListener("keydown", navKeyDownHandler, true);
+    window.addEventListener("keyup", navKeyUpHandler, true);
+    window.addEventListener("focusin", focusInHandler, true);
+    window.addEventListener("pointerdown", pointerClearHandler, true);
+    window.addEventListener("mousedown", pointerClearHandler, true);
+    window.addEventListener("touchstart", pointerClearHandler, true);
     window.addEventListener("keydown", handler);
     return () => {
       mounted = false;
@@ -426,6 +504,12 @@ export function useKeyboardShortcuts({
       window.removeEventListener("keydown", handler);
       window.removeEventListener("keyup", keyupHandler, true);
       window.removeEventListener("blur", blurHandler);
+      window.removeEventListener("keydown", navKeyDownHandler, true);
+      window.removeEventListener("keyup", navKeyUpHandler, true);
+      window.removeEventListener("focusin", focusInHandler, true);
+      window.removeEventListener("pointerdown", pointerClearHandler, true);
+      window.removeEventListener("mousedown", pointerClearHandler, true);
+      window.removeEventListener("touchstart", pointerClearHandler, true);
     };
   }, [sandboxToolsAvailable]);
 }
