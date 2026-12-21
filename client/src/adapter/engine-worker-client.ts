@@ -565,6 +565,13 @@ export class EngineWorkerClient {
   }
 
   /** Engine-owned tactical floor for a decision whose optional scorer timed out. */
+  async getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null> {
+    return this.request<AiActionProposal | null>(
+      { type: "getAiLoopKeyProposal", seats: [...seats] },
+      ENGINE_REQUEST_TIMEOUT_MS,
+    );
+  }
+
   async getAiTacticalActionProposal(
     difficulty: string,
     playerId: number,

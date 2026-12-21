@@ -15,6 +15,8 @@ export function loopDetectionModeFromQuery(value: string | null): LoopDetectionM
       return { type: "Interactive" };
     case "interactive":
       return { type: "Interactive" };
+    case "tournament":
+      return { type: "Tournament" };
     default:
       return { type: "Off" };
   }
@@ -26,6 +28,8 @@ export function loopDetectionModeToQuery(mode: LoopDetectionMode): string | null
       return null;
     case "Interactive":
       return "interactive";
+    case "Tournament":
+      return "tournament";
   }
 
   const unreachable: never = mode;

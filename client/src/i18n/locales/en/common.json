@@ -71,10 +71,13 @@
     "connection": "No network connection."
   },
   "comboDetector": {
-    "label": "Combo Detector (experimental)",
+    "label": "Combo Detector (beta)",
     "title": "Detect infinite loops: end mandatory loops automatically, offer shortcuts for loops a player controls, and show ∞ resources (off by default)",
     "off": "Off",
-    "interactive": "Interactive"
+    "interactive": "Interactive",
+    "tournament": "Tournament",
+    "interactiveTitle": "Any loop found in player actions will be offered.",
+    "tournamentTitle": "Hold Ctrl (⌘ on Mac) from a loop's first play until its last step resolves; only what happens while you hold it is checked, and a loop found there is offered. An AI player holds it through each of its own turns."
   },
   "gameMenu": {
     "sections": {

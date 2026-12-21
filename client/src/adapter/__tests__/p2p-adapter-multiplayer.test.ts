@@ -197,6 +197,7 @@ const mocks = vi.hoisted(() => {
       events,
     })),
     getAiActionProposal: vi.fn(async (_difficulty: string, _playerId: number) => null),
+    getAiLoopKeyProposal: vi.fn(async (_seats: readonly number[]) => null as unknown),
     submitAiActionProposal: vi.fn(async () => ({
       status: "applied",
       result: { events: [], log_entries: [] },
@@ -513,6 +514,7 @@ vi.mock("../wasm-adapter", () => {
     getViewerSnapshot: mocks.getViewerSnapshot,
     getViewerTransitionSnapshot: mocks.getViewerTransitionSnapshot,
     getAiActionProposal: mocks.getAiActionProposal,
+    getAiLoopKeyProposal: mocks.getAiLoopKeyProposal,
     submitAiActionProposal: mocks.submitAiActionProposal,
     exportPersistenceState: mocks.exportPersistenceState,
     driveContest: mocks.driveContest,
@@ -4493,6 +4495,33 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       expect(mocks.submitInteraction).toHaveBeenCalledOnce();
       // The board the store accepted is the AI's, not the host pass's.
       expect((useGameStore.getState().gameState as unknown as { marker: string }).marker).toBe("ai-follow-up");
+    });
+
+    it("reports an AI seat's due loop-recording key under Tournament while the host holds priority", async () => {
+      const adapter = await startedHost();
+      mockGetState.mockResolvedValue({
+        ...gameStateFactory.withPlayers(0, 1).onTurn(3).build(),
+        waiting_for: { type: "Priority", data: { player: 0 } },
+        priority_player: 0,
+        loop_detection: { type: "Tournament" },
+      });
+      const key = {
+        token: "proposal-key",
+        semanticOwner: 1,
+        actor: 1,
+        action: { type: "SetLoopRecordingKey", data: { key: "Released" } },
+      };
+      (mocks.getAiLoopKeyProposal as ReturnType<typeof vi.fn>)
+        .mockReset()
+        .mockResolvedValueOnce(key)
+        .mockResolvedValue(null);
+
+      const result = await adapter.submitAction({ type: "PassPriority" } as never, 0);
+
+      expect(mocks.getAiLoopKeyProposal).toHaveBeenCalledWith([1]);
+      expect(mocks.submitAiActionProposal).toHaveBeenCalledExactlyOnceWith(key);
+      expect(mocks.getAiActionProposal).not.toHaveBeenCalled();
+      expect(result.delivery).toBe("advanced");
     });
 
     it("leaves the result plain when the AI had nothing to add", async () => {

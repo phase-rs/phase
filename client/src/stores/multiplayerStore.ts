@@ -2830,7 +2830,9 @@ function finalizeRememberedHostConfig(
     : "Off";
   const loopDetection: LoopDetectionMode = loopDetectionType === "Interactive" || loopDetectionType === "On"
     ? { type: "Interactive" }
-    : { type: "Off" };
+    : loopDetectionType === "Tournament"
+      ? { type: "Tournament" }
+      : { type: "Off" };
   const aiSeats: AiSeatConfig[] = [];
   if (Array.isArray(persisted.aiSeats)) {
     for (const seat of persisted.aiSeats) {

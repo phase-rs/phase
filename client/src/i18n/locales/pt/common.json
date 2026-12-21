@@ -71,10 +71,13 @@
     "connection": "Sem conexão de rede."
   },
   "comboDetector": {
-    "label": "Detector de combos (experimental)",
+    "label": "Detector de combos (beta)",
     "title": "Detectar loops infinitos: encerrar loops obrigatórios automaticamente, oferecer atalhos para loops que um jogador controla e mostrar recursos ∞ (desativado por padrão)",
     "off": "Desligado",
-    "interactive": "Interativo"
+    "interactive": "Interativo",
+    "tournament": "Torneio",
+    "interactiveTitle": "Qualquer loop encontrado nas ações dos jogadores será oferecido.",
+    "tournamentTitle": "Segure Ctrl (⌘ no Mac) desde a primeira jogada de um loop até que sua última etapa seja resolvida; só é verificado o que acontece enquanto você o segura, e um loop encontrado ali é oferecido. Um jogador de IA o segura durante cada um de seus próprios turnos."
   },
   "gameMenu": {
     "sections": {

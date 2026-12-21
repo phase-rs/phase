@@ -71,10 +71,13 @@
     "connection": "Aucune connexion réseau."
   },
   "comboDetector": {
-    "label": "Détecteur de combos (expérimental)",
+    "label": "Détecteur de combos (bêta)",
     "title": "Détecter les boucles infinies : terminer automatiquement les boucles obligatoires, proposer des raccourcis pour les boucles qu'un joueur contrôle et afficher les ressources ∞ (désactivé par défaut)",
     "off": "Désactivé",
-    "interactive": "Interactif"
+    "interactive": "Interactif",
+    "tournament": "Tournoi",
+    "interactiveTitle": "Toute boucle trouvée dans les actions des joueurs sera proposée.",
+    "tournamentTitle": "Maintenez Ctrl (⌘ sur Mac) de la première action d'une boucle jusqu'à la résolution de sa dernière étape ; seul ce qui se passe pendant que vous la maintenez est vérifié, et une boucle trouvée ainsi est proposée. Un joueur IA la maintient pendant chacun de ses propres tours."
   },
   "gameMenu": {
     "sections": {

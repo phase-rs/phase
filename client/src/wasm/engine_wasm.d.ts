@@ -411,6 +411,12 @@ export function get_ai_action_proposal_from_scores_with_diagnostics(scores_json:
 export function get_ai_action_proposal_with_diagnostics(difficulty: string, player_id: number): any;
 
 /**
+ * Mint a proposal for the loop-recording key one of `seats` (the caller's AI seats) is due to
+ * report, or `null` when none is.
+ */
+export function get_ai_loop_key_proposal(seats: Uint8Array): any;
+
+/**
  * Score candidates inside an isolated AI worker. These are plain,
  * serializable hints rather than capabilities: they cannot cross the action
  * boundary until the live main engine reissues an exact proposal.
@@ -961,7 +967,7 @@ export function submit_ai_action_proposal(token: string, actor: number, action: 
  * materializes a `GameAction`; only a successful engine reducer result exposes
  * the exact action to the replay recorder.
  */
-export function submit_interaction_js(actor: number, submission: any, at_ms?: number): any;
+export function submit_interaction_js(actor: number, submission: any, at_ms?: number | null): any;
 
 /**
  * Drain the last captured panic message (consuming it). Returns `null` when
@@ -1040,6 +1046,7 @@ export interface InitOutput {
     readonly get_ai_action_proposal_from_scores: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
     readonly get_ai_action_proposal_from_scores_with_diagnostics: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
     readonly get_ai_action_proposal_with_diagnostics: (a: number, b: number, c: number) => [number, number, number];
+    readonly get_ai_loop_key_proposal: (a: number, b: number) => [number, number, number];
     readonly get_ai_scored_candidates: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly get_ai_tactical_action_proposal: (a: number, b: number, c: number) => [number, number, number];
     readonly get_ai_tactical_action_proposal_with_diagnostics: (a: number, b: number, c: number) => [number, number, number];
@@ -1108,7 +1115,7 @@ export interface InitOutput {
     readonly statecodechandle_with_revision: (a: number, b: bigint) => number;
     readonly submit_action: (a: number, b: any) => any;
     readonly submit_ai_action_proposal: (a: number, b: number, c: number, d: any) => any;
-    readonly submit_interaction_js: (a: number, b: any, c?: number) => any;
+    readonly submit_interaction_js: (a: number, b: any, c: number, d: number) => any;
     readonly take_last_panic_message: () => [number, number];
     readonly undo_to_checkpoint: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly validateLlmProbeResponse: (a: number, b: number, c: number, d: number, e: number) => any;

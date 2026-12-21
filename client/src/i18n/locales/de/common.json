@@ -71,10 +71,13 @@
     "connection": "Keine Netzwerkverbindung."
   },
   "comboDetector": {
-    "label": "Combo-Detektor (experimentell)",
+    "label": "Combo-Detektor (Beta)",
     "title": "Unendliche Schleifen erkennen: Pflichtschleifen automatisch beenden, Abkürzungen für Schleifen anbieten, die ein Spieler steuert, und ∞-Ressourcen anzeigen (standardmäßig aus)",
     "off": "Aus",
-    "interactive": "Interaktiv"
+    "interactive": "Interaktiv",
+    "tournament": "Turnier",
+    "interactiveTitle": "Jede in Spieleraktionen gefundene Schleife wird angeboten.",
+    "tournamentTitle": "Halte Strg (⌘ auf dem Mac) vom ersten Spielzug einer Schleife gedrückt, bis ihr letzter Schritt verrechnet ist; nur was geschieht, während du sie hältst, wird geprüft, und eine dort gefundene Schleife wird angeboten. Ein KI-Spieler hält sie während jedes seiner eigenen Züge."
   },
   "gameMenu": {
     "sections": {

@@ -857,6 +857,65 @@ describe("HostSetup", () => {
     );
   });
 
+  it("submits Tournament loop detection when selected", async () => {
+    const user = userEvent.setup();
+    const onHost = vi.fn();
+
+    render(
+      <HostSetup
+        preparationEpoch={testPreparationEpoch}
+        onHost={onHost}
+        onBack={vi.fn()}
+        connectionMode="server"
+        onConnectionModeChange={vi.fn()}
+      />,
+    );
+
+    const tournament = screen.getByRole("button", { name: "Tournament" });
+    expect(tournament).toHaveAttribute("title", i18n.t("common:comboDetector.tournamentTitle"));
+    await user.click(tournament);
+    await user.click(screen.getByRole("button", { name: "Host Game" }));
+
+    expect(onHost).toHaveBeenCalledWith(
+      expect.objectContaining({ loopDetection: { type: "Tournament" } }),
+      expect.any(String),
+    );
+  });
+
+  it("keeps Tournament selectable with an AI seat in the game", async () => {
+    const user = userEvent.setup();
+    useMultiplayerStore.setState({
+      lastHostConfig: {
+        format: "Standard",
+        formatConfig: FORMAT_DEFAULTS.Standard,
+        savedCustomFormatId: null,
+        playerCount: 2,
+        matchType: "Bo1",
+        loopDetection: { type: "Off" },
+        isPublic: true,
+        startWhenFull: false,
+        ranked: false,
+        aiSeats: [{ seatIndex: 1, difficulty: "Hard", deckName: null }],
+      },
+    });
+
+    render(
+      <HostSetup
+        preparationEpoch={testPreparationEpoch}
+        onHost={vi.fn()}
+        onBack={vi.fn()}
+        connectionMode="server"
+        onConnectionModeChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "AI difficulty" })).toBeInTheDocument();
+    const tournament = screen.getByRole("button", { name: "Tournament" });
+    expect(tournament).toBeEnabled();
+    await user.click(tournament);
+    expect(tournament).toHaveClass("bg-white/10");
+  });
+
   it("submits Two-Headed Giant as a four-seat human-only team format", async () => {
     const user = userEvent.setup();
     const onHost = vi.fn();

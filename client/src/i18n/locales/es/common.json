@@ -71,10 +71,13 @@
     "connection": "No hay conexión de red."
   },
   "comboDetector": {
-    "label": "Detector de combos (experimental)",
+    "label": "Detector de combos (beta)",
     "title": "Detectar bucles infinitos: terminar bucles obligatorios automáticamente, ofrecer atajos para los bucles que controla un jugador y mostrar recursos ∞ (desactivado por defecto)",
     "off": "Desactivado",
-    "interactive": "Interactivo"
+    "interactive": "Interactivo",
+    "tournament": "Torneo",
+    "interactiveTitle": "Se ofrecerá cualquier bucle encontrado en las acciones de los jugadores.",
+    "tournamentTitle": "Mantén pulsado Ctrl (⌘ en Mac) desde la primera jugada de un bucle hasta que se resuelva su último paso; solo se comprueba lo que ocurre mientras lo mantienes, y se ofrece un bucle encontrado ahí. Un jugador de IA lo mantiene durante cada uno de sus propios turnos."
   },
   "gameMenu": {
     "sections": {

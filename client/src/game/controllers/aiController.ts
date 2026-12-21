@@ -553,6 +553,46 @@ export function createAIController(config: AIControllerConfig): AIController {
     }
   }
 
+  /** The prompt whose loop-recording key check the engine answered with no proposal. */
+  let loopKeyCheckedPrompt: unknown = null;
+
+  function promptKey(state: GameState): unknown {
+    const fence = enginePromptFence(state);
+    return fence ? `${fence.identity}:${fence.revision}` : state;
+  }
+
+  /**
+   * CR 732.2a: under Tournament loop detection an AI seat reports its loop-recording key as a
+   * human client does; the engine decides which key is due. Returns whether a check started,
+   * so no decision is scheduled until the engine has no key proposal for this prompt.
+   */
+  function checkLoopKey(state: GameState): boolean {
+    if (state.loop_detection?.type !== "Tournament") return false;
+    const adapter = useGameStore.getState().adapter;
+    if (!adapter?.getAiLoopKeyProposal) return false;
+    const prompt = promptKey(state);
+    if (prompt === loopKeyCheckedPrompt) return false;
+    pending = true;
+    const generation = ++attemptGeneration;
+    void (async () => {
+      try {
+        const proposal = await adapter.getAiLoopKeyProposal!([...aiPlayerIds]);
+        if (!active || generation !== attemptGeneration) return;
+        if (proposal) await dispatchAiActionProposal(proposal);
+        else loopKeyCheckedPrompt = prompt;
+      } catch (e) {
+        debugLog(`AI loop-recording key check failed: ${e instanceof Error ? e.message : String(e)}`, "warn");
+        loopKeyCheckedPrompt = prompt;
+      } finally {
+        if (generation === attemptGeneration) {
+          pending = false;
+          if (active) checkAndSchedule();
+        }
+      }
+    })();
+    return true;
+  }
+
   function checkAndSchedule() {
     if (!active || pending) return;
 
@@ -571,6 +611,8 @@ export function createAIController(config: AIControllerConfig): AIController {
 
     // Game over -- stop scheduling
     if (waitingFor.type === "GameOver") return;
+
+    if (checkLoopKey(state)) return;
 
     // CR 103.5: Simultaneous mulligan — pending may contain multiple players;
     // route to the first AI seat that still owes a decision/bottom selection.

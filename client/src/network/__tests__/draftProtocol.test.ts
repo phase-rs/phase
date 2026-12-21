@@ -670,6 +670,31 @@ describe("draftProtocol", () => {
       })).toThrow("Invalid deck submission: submissionId");
     });
 
+    it("accepts a Tournament room loop detection and refuses an unknown one", () => {
+      const binding = {
+        podId: "pod", matchId: "match", round: 1, sessionKey: crypto.randomUUID(),
+        lease: crypto.randomUUID(), nonce: crypto.randomUUID(), revision: 0, matchAuthoritySeat: 0,
+      };
+      const room = {
+        route: "OrdinaryLimited", roomCode: "ABCDE", lifetime: crypto.randomUUID(), minimumDeckSize: 40,
+        hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
+        match: binding, gameToPod: [0, 1], podToGame: { 0: 0, 1: 1 },
+      };
+      const launch = (loopDetection: { type: string }) => ({
+        type: "HumanGuest", matchId: "match", round: 1, matchRoomCode: "ABCDE", matchHostPeerId: "ABCDE",
+        localSeat: 1, opponentSeat: 0, opponentName: "Host", binding,
+        matchConfig: { match_type: "Bo1", loop_detection: loopDetection },
+        localDeck: { main_deck: ["Forest"], sideboard: [], commander: [] },
+        roomAdmission: { binding: room, credential: crypto.randomUUID() },
+      });
+      expect(() => validateDraftMessage({
+        type: "draft_match_start", launch: launch({ type: "Tournament" }),
+      })).not.toThrow();
+      expect(() => validateDraftMessage({
+        type: "draft_match_start", launch: launch({ type: "Unknown" }),
+      })).toThrow("Invalid room loop detection");
+    });
+
     it("rejects a reserved launch without its match binding during wire validation", () => {
       const binding = {
         podId: "pod", matchId: "match", round: 1, sessionKey: crypto.randomUUID(),

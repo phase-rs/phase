@@ -4181,6 +4181,8 @@ export type GameAction =
   | { type: "UnAction"; data: { action: UnAction } }
   // CR 603.3b: mirror engine GameAction::SetTriggerOrderTemplate (PR-7 phase-2 boundary sync).
   | { type: "SetTriggerOrderTemplate"; data: { op: TriggerOrderTemplateOp } }
+  // CR 732.2a: mirror engine GameAction::SetLoopRecordingKey (Tournament loop detection).
+  | { type: "SetLoopRecordingKey"; data: { key: LoopRecordingKey } }
   | { type: "AssignCombatDamage"; data: { mode: CombatDamageAssignmentMode; assignments: [ObjectId, number][]; trample_damage: number; controller_damage: number } }
   // CR 510.1d + CR 702.22k: blocker's combat-damage division among the attackers it blocks.
   | { type: "AssignBlockerDamage"; data: { assignments: [ObjectId, number][] } }
@@ -5641,6 +5643,9 @@ export interface GameState {
   /** CR 732.2a: opt-in gate for the live combo-detector (default Off). Set from the
    *  match's immutable `MatchConfig` at game creation; not mutable mid-game. */
   loop_detection?: LoopDetectionMode;
+  /** CR 732.2a: the seats holding their loop-recording key under Tournament; the engine
+   *  shows each viewer only its own entry. Omitted when empty. */
+  loop_keys_held?: PlayerId[];
   /** CR 101.4 + CR 101.4b: engine-projected APNAP scoped-unless poll state.
    *  Public sacrifice selections keep their chosen object ids; discard card
    *  identities are redacted by the engine for non-owning viewers. */
@@ -6045,12 +6050,17 @@ export type AutoPassRequest =
 
 /**
  * CR 732.2a: user-controllable opt-in gate for the live combo (infinite-loop)
- * detector. `Off` (default) restores pre-detector behavior; `Interactive` enables it.
+ * detector. `Off` (default) restores pre-detector behavior; `Interactive` enables it;
+ * `Tournament` records play only while a seat holds its loop-recording key.
  * Mirrors `engine::types::game_state::LoopDetectionMode`.
  */
 export type LoopDetectionMode =
   | { type: "Off" }
-  | { type: "Interactive" };
+  | { type: "Interactive" }
+  | { type: "Tournament" };
+
+/** Mirrors `engine::types::game_state::LoopRecordingKey`. */
+export type LoopRecordingKey = "Held" | "Released";
 
 // ── Source attribution (CR 613 layers) ───────────────────────────────────
 
@@ -6949,6 +6959,8 @@ export interface EngineAdapter {
    * Used only to recover an AI seat whose normal proposal repeatedly failed.
    */
   getAiTacticalActionProposal?(difficulty: string, playerId: number): Promise<AiActionProposal | null> | AiActionProposal | null;
+  /** Returns a proposal for the loop-recording key one of `seats` (AI seats) is due to report. */
+  getAiLoopKeyProposal?(seats: readonly number[]): Promise<AiActionProposal | null>;
   /** Applies a proposal only if its authority token and exact action remain current. */
   submitAiActionProposal?(proposal: AiActionProposal): Promise<AiProposalSubmission> | AiProposalSubmission;
   /**

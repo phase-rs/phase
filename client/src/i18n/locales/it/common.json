@@ -71,10 +71,13 @@
     "connection": "Nessuna connessione di rete."
   },
   "comboDetector": {
-    "label": "Rilevatore di combo (sperimentale)",
+    "label": "Rilevatore di combo (beta)",
     "title": "Rileva i loop infiniti: termina automaticamente i loop obbligatori, offre scorciatoie per i loop controllati da un giocatore e mostra le risorse ∞ (disattivato per impostazione predefinita)",
     "off": "Disattivato",
-    "interactive": "Interattivo"
+    "interactive": "Interattivo",
+    "tournament": "Torneo",
+    "interactiveTitle": "Qualsiasi loop trovato nelle azioni dei giocatori verrà offerto.",
+    "tournamentTitle": "Tieni premuto Ctrl (⌘ su Mac) dalla prima giocata di un loop finché il suo ultimo passo non si risolve; viene controllato solo ciò che accade mentre lo tieni premuto, e un loop trovato lì viene offerto. Un giocatore IA lo tiene premuto durante ciascuno dei propri turni."
   },
   "gameMenu": {
     "sections": {

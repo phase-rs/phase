@@ -1289,10 +1289,19 @@ export function HostSetup({
                 </button>
                 <button
                   type="button"
+                  title={t("common:comboDetector.interactiveTitle")}
                   onClick={() => setLoopDetection({ type: "Interactive" })}
                   className={seg(loopDetection.type === "Interactive")}
                 >
                   {t("common:comboDetector.interactive")}
+                </button>
+                <button
+                  type="button"
+                  title={t("common:comboDetector.tournamentTitle")}
+                  onClick={() => setLoopDetection({ type: "Tournament" })}
+                  className={seg(loopDetection.type === "Tournament")}
+                >
+                  {t("common:comboDetector.tournament")}
                 </button>
               </div>
             </Field>

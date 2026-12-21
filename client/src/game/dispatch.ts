@@ -234,7 +234,10 @@ export type BoundGameSession = {
 
 type GameSessionPreferenceAction = Extract<
   GameAction,
-  { type: "SetPhaseStops" } | { type: "SetPriorityPassingMode" } | { type: "UnAction" }
+  | { type: "SetPhaseStops" }
+  | { type: "SetPriorityPassingMode" }
+  | { type: "UnAction" }
+  | { type: "SetLoopRecordingKey" }
 >;
 
 /** Module-level mutex — replaces useRef from the hook version. */
@@ -571,7 +574,7 @@ export function replaysAfterRecovery(action: DispatchCommand): boolean {
 function isStandingLocalAction(action: DispatchCommand): boolean {
   return action.type === "SetPhaseStops" || action.type === "SetPriorityPassingMode"
     || action.type === "CancelAutoPass" || action.type === "SetMayTriggerAutoChoice"
-    || action.type === "SetReplacementAutoChoice";
+    || action.type === "SetReplacementAutoChoice" || action.type === "SetLoopRecordingKey";
 }
 
 /** A queued action selected at a position whose publication was refused. */

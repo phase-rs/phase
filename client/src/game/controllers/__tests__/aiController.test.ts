@@ -41,6 +41,7 @@ let storeState: {
     getAiActionProposal?: (difficulty: string, playerId: number) => Promise<AiActionProposal | null>;
     getAiTacticalActionProposal?: (difficulty: string, playerId: number) => Promise<AiActionProposal | null>;
     getSnapshot?: () => Promise<{ state: GameState }>;
+    getAiLoopKeyProposal?: (seats: readonly number[]) => Promise<AiActionProposal | null>;
   } | null;
   gameSessionGeneration: number;
   pendingUndoId: number | null;
@@ -938,5 +939,94 @@ describe("engine prompt fence and exact legacy fallback", () => {
     } finally {
       controller.dispose();
     }
+  });
+});
+
+describe("AI loop-recording key under Tournament", () => {
+  const RELEASE = { type: "SetLoopRecordingKey", data: { key: "Released" } } as GameAction;
+
+  function tournament(state: GameState, mode: "Tournament" | "Interactive" = "Tournament"): GameState {
+    return { ...state, loop_detection: { type: mode } } as GameState;
+  }
+
+  it("reports a due key before it looks for the seat's decision", async () => {
+    const calls: string[] = [];
+    const key = proposal(RELEASE);
+    const getAiLoopKeyProposal = vi
+      .fn<(seats: readonly number[]) => Promise<AiActionProposal | null>>()
+      .mockImplementationOnce(async () => {
+        calls.push("key-proposal");
+        return key;
+      })
+      .mockImplementation(async () => {
+        calls.push("key-null");
+        return null;
+      });
+    const getAiActionProposal = vi.fn(async () => {
+      calls.push("decision-proposal");
+      return proposal(PASS);
+    });
+    dispatchAiActionProposal.mockImplementation(async (sent) => {
+      calls.push(`dispatch:${sent.action.type}`);
+      return { status: "applied" };
+    });
+    storeState.gameState = tournament(priorityState());
+    storeState.adapter = { getAiActionProposal, getAiLoopKeyProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+    await runOnce();
+
+    expect(calls.slice(0, 5)).toEqual([
+      "key-proposal",
+      "dispatch:SetLoopRecordingKey",
+      "key-null",
+      "decision-proposal",
+      "dispatch:PassPriority",
+    ]);
+    controller.dispose();
+  });
+
+  it("reports an AI seat's key while a human owns the decision", async () => {
+    const getAiLoopKeyProposal = vi
+      .fn<(seats: readonly number[]) => Promise<AiActionProposal | null>>()
+      .mockResolvedValueOnce(proposal(RELEASE))
+      .mockResolvedValue(null);
+    const getAiActionProposal = vi.fn(async () => proposal(PASS));
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    const human = buildGameState({
+      waiting_for: { type: "Priority", data: { player: 0 } } as WaitingFor,
+      priority_player: 0,
+      stack: [],
+    });
+    storeState.gameState = tournament(human);
+    storeState.waitingFor = human.waiting_for;
+    storeState.adapter = { getAiActionProposal, getAiLoopKeyProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(getAiLoopKeyProposal).toHaveBeenCalledWith([1]);
+    expect(dispatchAiActionProposal).toHaveBeenCalledWith(proposal(RELEASE));
+    expect(getAiActionProposal).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("asks for no key outside Tournament", async () => {
+    const getAiLoopKeyProposal = vi.fn(async () => proposal(RELEASE));
+    const getAiActionProposal = vi.fn(async () => proposal(PASS));
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    storeState.gameState = tournament(priorityState(), "Interactive");
+    storeState.adapter = { getAiActionProposal, getAiLoopKeyProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(getAiLoopKeyProposal).not.toHaveBeenCalled();
+    expect(getAiActionProposal).toHaveBeenCalledWith("Medium", 1);
+    controller.dispose();
   });
 });

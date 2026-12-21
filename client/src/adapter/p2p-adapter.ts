@@ -2813,28 +2813,11 @@ export class P2PHostAdapter implements EngineAdapter {
       if (!state || typeof state !== "object" || !("waiting_for" in state)) {
         return advanced;
       }
-      const waitingFor = state.waiting_for;
-      if (!waitingFor || typeof waitingFor !== "object") {
-        return advanced;
-      }
-      if (!("data" in waitingFor) || !waitingFor.data) {
-        return advanced;
-      }
-      const actor = aiActorFromWaitingFor(
-        waitingFor as WaitingFor,
-        this.pregameSeatState.seats,
-        state.priority_player,
-        state.derived?.priority_decision_bindings,
-        state.derived?.declare_attackers_decision_bindings,
-      );
-      if (actor == null) {
-        return advanced;
-      }
-      const aiSeat = this.pregameSeatState.seats[actor];
-      if (!aiSeat || aiSeat.type !== "Ai") {
-        return advanced;
-      }
-      const proposal = await this.wasm.getAiActionProposal(aiSeat.data.difficulty, actor);
+      // CR 732.2a: under Tournament loop detection an AI seat reports its loop-recording key
+      // as a human client does, whether or not it owns the pending decision.
+      const proposal = (state.loop_detection?.type === "Tournament"
+        ? await this.wasm.getAiLoopKeyProposal(this.aiSeatIndices())
+        : null) ?? await this.aiDecisionProposal(state);
       if (!proposal) {
         return advanced;
       }
@@ -2864,6 +2847,29 @@ export class P2PHostAdapter implements EngineAdapter {
       advanced = true;
       void this.persistAuthoritativeState();
     }
+  }
+
+  /** The seats of this room the host runs as AI. */
+  private aiSeatIndices(): number[] {
+    return this.pregameSeatState.seats.flatMap((seat, index) => (seat?.type === "Ai" ? [index] : []));
+  }
+
+  /** The engine's proposal for the AI seat that owns the pending decision, if any. */
+  private async aiDecisionProposal(state: GameState): Promise<AiActionProposal | null> {
+    const waitingFor = state.waiting_for;
+    if (!waitingFor || typeof waitingFor !== "object") return null;
+    if (!("data" in waitingFor) || !waitingFor.data) return null;
+    const actor = aiActorFromWaitingFor(
+      waitingFor as WaitingFor,
+      this.pregameSeatState.seats,
+      state.priority_player,
+      state.derived?.priority_decision_bindings,
+      state.derived?.declare_attackers_decision_bindings,
+    );
+    if (actor == null) return null;
+    const aiSeat = this.pregameSeatState.seats[actor];
+    if (!aiSeat || aiSeat.type !== "Ai") return null;
+    return this.wasm.getAiActionProposal(aiSeat.data.difficulty, actor);
   }
 
   onEvent(listener: P2PAdapterEventListener): () => void {

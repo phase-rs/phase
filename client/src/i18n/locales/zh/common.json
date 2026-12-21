@@ -71,10 +71,13 @@
     "connection": "无网络连接。"
   },
   "comboDetector": {
-    "label": "组合技检测器（实验性）",
+    "label": "组合技检测器（测试版）",
     "title": "检测无限循环：自动结束强制循环，为玩家可控的循环提供捷径，并显示 ∞ 资源（默认关闭）",
     "off": "关闭",
-    "interactive": "交互式"
+    "interactive": "交互式",
+    "tournament": "锦标赛",
+    "interactiveTitle": "在玩家操作中发现的任何循环都会被提供。",
+    "tournamentTitle": "从循环的第一次操作开始按住 Ctrl（Mac 上为 ⌘），直到其最后一步结算完毕；只检查按住期间发生的事，在其中发现的循环会被提供。AI 玩家会在自己的每个回合中一直按住它。"
   },
   "gameMenu": {
     "sections": {

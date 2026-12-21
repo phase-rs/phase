@@ -71,10 +71,13 @@
     "connection": "Brak połączenia sieciowego."
   },
   "comboDetector": {
-    "label": "Wykrywacz combosów (eksperymentalne)",
+    "label": "Wykrywacz combosów (beta)",
     "title": "Wykrywaj nieskończone pętle: automatycznie kończ obowiązkowe pętle, proponuj skróty dla pętli kontrolowanych przez gracza i pokazuj zasoby ∞ (domyślnie wyłączone)",
     "off": "Wył.",
-    "interactive": "Interaktywny"
+    "interactive": "Interaktywny",
+    "tournament": "Turniej",
+    "interactiveTitle": "Każda pętla znaleziona w akcjach graczy zostanie zaproponowana.",
+    "tournamentTitle": "Przytrzymaj Ctrl (⌘ na Macu) od pierwszego zagrania pętli, aż rozpatrzy się jej ostatni krok; sprawdzane jest tylko to, co dzieje się, gdy go trzymasz, a znaleziona tam pętla zostanie zaproponowana. Gracz SI trzyma go przez każdą swoją turę."
   },
   "gameMenu": {
     "sections": {

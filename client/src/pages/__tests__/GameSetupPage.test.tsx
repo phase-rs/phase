@@ -319,11 +319,12 @@ describe("GameSetupPage — cEDH bracket warning chip", () => {
 
   describe("combo detector preference", () => {
     async function comboDetectorSegments() {
-      const label = (await screen.findByText("Combo Detector (experimental)")).closest("label");
+      const label = (await screen.findByText("Combo Detector (beta)")).closest("label");
       if (!label) throw new Error("the combo detector segments sit inside a label");
       return {
         off: within(label).getByText("Off", { selector: "button" }),
         interactive: within(label).getByText("Interactive", { selector: "button" }),
+        tournament: within(label).getByText("Tournament", { selector: "button" }),
       };
     }
 
@@ -344,6 +345,26 @@ describe("GameSetupPage — cEDH bracket warning chip", () => {
       const user = userEvent.setup();
       await user.click(await screen.findByRole("button", { name: /^Start Match/ }));
       expect((await screen.findByTestId("game-route")).textContent ?? "").toContain("loop=interactive");
+    });
+
+    it("offers Tournament for an AI game and carries it into the game URL", async () => {
+      act(() => {
+        usePreferencesStore.setState({ lastFormat: "Momir", lastPlayerCount: 2 });
+      });
+      renderGameSetupPage();
+      const user = userEvent.setup();
+
+      const { tournament } = await comboDetectorSegments();
+      expect(tournament).toBeEnabled();
+      expect(tournament).toHaveAttribute(
+        "title",
+        "Hold Ctrl (⌘ on Mac) from a loop's first play until its last step resolves; only what happens while you hold it is checked, and a loop found there is offered. An AI player holds it through each of its own turns.",
+      );
+      await user.click(tournament);
+      expect(usePreferencesStore.getState().lastLoopDetection).toEqual({ type: "Tournament" });
+
+      await user.click(await screen.findByRole("button", { name: /^Start Match/ }));
+      expect((await screen.findByTestId("game-route")).textContent ?? "").toContain("loop=tournament");
     });
 
     it("persists each toggle, the last one written winning", async () => {
