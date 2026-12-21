@@ -44416,6 +44416,26 @@ impl AbilityCondition {
         )
     }
 
+    /// CR 608.2c: Does this condition read the optional-effect-performed signal
+    /// (`EffectOutcome { OptionalEffectPerformed }`), directly, negated
+    /// ("If you don't"), or inside an `And`/`Or` composite? The paid
+    /// resolution cast-commit latch stamps the first source-ordered node whose
+    /// condition reads this signal in either polarity; narrower than
+    /// `condition_depends_on_effect_performed`, which accepts every
+    /// `EffectOutcome` signal (Guessed, RevealUntilMatched, ...).
+    pub fn reads_optional_effect_performed(&self) -> bool {
+        match self {
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            } => true,
+            AbilityCondition::Not { condition } => condition.reads_optional_effect_performed(),
+            AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => {
+                conditions.iter().any(Self::reads_optional_effect_performed)
+            }
+            _ => false,
+        }
+    }
+
     /// CR 602.2a + CR 608.2c: whether this condition reads its own ability's
     /// per-turn `tally` (`AbilityUseCountThisTurn`), through `And` / `Or` /
     /// `Not` / `ConditionInstead`.
@@ -51347,6 +51367,58 @@ mod tests {
                 conditions: vec![AbilityCondition::IsYourTurn, AbilityCondition::IsMonarch],
             })
         );
+    }
+
+    /// CR 608.2c: the paid resolution cast-commit latch stamps the first gate
+    /// that reads the optional-effect-performed signal, so the predicate must
+    /// accept the positive "If you do", the negated "If you don't", and both
+    /// composite forms — while rejecting every other `EffectOutcome` signal and
+    /// unrelated conditions.
+    #[test]
+    fn reads_optional_effect_performed_covers_polarity_composites_and_excludes_other_signals() {
+        let positive = AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::OptionalEffectPerformed,
+        };
+        let negated = AbilityCondition::Not {
+            condition: Box::new(positive.clone()),
+        };
+        let unrelated_quantity = AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Fixed { value: 1 },
+            comparator: Comparator::EQ,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        };
+        let composite_and = AbilityCondition::And {
+            conditions: vec![negated.clone(), unrelated_quantity.clone()],
+        };
+        let composite_or = AbilityCondition::Or {
+            conditions: vec![positive.clone(), unrelated_quantity.clone()],
+        };
+
+        for reading in [&positive, &negated, &composite_and, &composite_or] {
+            assert!(
+                reading.reads_optional_effect_performed(),
+                "must read OptionalEffectPerformed: {reading:?}"
+            );
+        }
+        for non_reading in [
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::Guessed {
+                    outcome: GuessOutcome::Correct,
+                },
+            },
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::RevealUntilMatched,
+            },
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::CurrentScopeSucceeded,
+            },
+            unrelated_quantity,
+        ] {
+            assert!(
+                !non_reading.reads_optional_effect_performed(),
+                "must not read OptionalEffectPerformed: {non_reading:?}"
+            );
+        }
     }
 
     /// CR 102.1 — `TargetFilter::PlayerMatching::is_player_scope()` is a DECIDED

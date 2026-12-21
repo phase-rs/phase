@@ -297,6 +297,7 @@ mod chain_root_target_suspension;
 mod chains_of_mephistopheles_discard_draw_or_mill;
 mod champions_of_minas_tirith;
 mod chandra_revolution_doesnt_untap_slot;
+mod chandra_torch_of_defiance;
 mod chaos_wand_targeted_free_cast_301;
 mod chaos_warp_owner_library;
 mod chatterstorm_storm;
