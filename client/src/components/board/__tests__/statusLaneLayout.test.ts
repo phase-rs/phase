@@ -21,7 +21,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function watchCard(initialTop: number, initialInset = "") {
+function watchCard(initialTop: number, initialInset = "", { pillKeepsSize = false } = {}) {
   const scrollport = document.createElement("div");
   scrollport.dataset.cardSwingClip = "";
   const card = document.createElement("div");
@@ -52,7 +52,7 @@ function watchCard(initialTop: number, initialInset = "") {
   const laneHeight = () => Math.max(0, 20.5 - bottom());
   vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
     const style: Partial<CSSStyleDeclaration> = element === lane
-      ? { bottom: `${bottom()}px`, getPropertyValue: () => "0px" }
+      ? { bottom: `${bottom()}px`, width: "50px", height: `${laneHeight()}px`, getPropertyValue: () => "0px" }
       : { transform: "none" };
     return style as CSSStyleDeclaration;
   });
@@ -60,7 +60,7 @@ function watchCard(initialTop: number, initialInset = "") {
   vi.spyOn(card, "getBoundingClientRect").mockImplementation(() => rect(0, 0, 50, 60));
   vi.spyOn(lane, "getBoundingClientRect").mockImplementation(() => rect(0, 39.5, 50, laneHeight()));
   vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => {
-    const height = Math.min(PILL_HEIGHT, laneHeight());
+    const height = pillKeepsSize ? PILL_HEIGHT : Math.min(PILL_HEIGHT, laneHeight());
     return height ? rect(15, 60 - bottom() - height, 20, height) : new DOMRect();
   });
   stopWatching = watchStatusLane(lane);
@@ -95,6 +95,17 @@ it("clears a stale inset that already collapsed the trigger", () => {
   expect(card.inset()).toBe("");
 
   card.scrollTo(70);
+  expect(card.inset()).not.toBe("");
+  expect(card.laneHeight()).toBeGreaterThanOrEqual(PILL_HEIGHT);
+});
+
+it("measures a tilted lane again after dropping the inset that took its room, though its pill kept its size", () => {
+  const card = watchCard(70, "50px", { pillKeepsSize: true });
+  vi.advanceTimersToNextFrame();
+  expect(card.inset()).toBe("");
+
+  // Nothing resizes, scrolls or mutates from here.
+  vi.advanceTimersToNextFrame();
   expect(card.inset()).not.toBe("");
   expect(card.laneHeight()).toBeGreaterThanOrEqual(PILL_HEIGHT);
 });
