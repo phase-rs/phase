@@ -9,9 +9,10 @@ use crate::types::ability::{
     effect_target_filter_references_chosen_player, effect_target_slot_filter,
     extract_target_filter_from_effect, fight_declared_slot_filters,
     fight_subject_needs_target_slot, filter_references_target_opponent,
-    give_control_recipient_slot_filter, is_any_target_filter, mass_all_target_filter,
-    move_counter_stack_target_filters, one_sided_fight_source_supplies_quantity_creature,
-    paired_subject_filters, paired_subject_slot_filters, parent_target_combat_relation_slot_filter,
+    give_control_recipient_slot_filter, is_any_target_filter, is_declared_opponent_recipient_shape,
+    mass_all_target_filter, move_counter_stack_target_filters,
+    one_sided_fight_source_supplies_quantity_creature, paired_subject_filters,
+    paired_subject_slot_filters, parent_target_combat_relation_slot_filter,
     payer_is_declared_target, quantity_slot_filter_selects_players, relative_controller_kind,
     target_filter_binds_prior_target, AbilityCondition, AbilityDefinition, AbilityKind,
     AdditionalCost, AttachSelection, AttachmentReferent, ChosenTargetSlots, Comparator,
@@ -35,21 +36,18 @@ use crate::types::ability::mana_multi_role;
 #[cfg(test)]
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
-    ActivationTargetSelection, ChainStep, CollectEvidenceResume, CopyChoiceMode, DamageRow,
-    DistributionScope, DistributionUnit, GameState, LibrarySearchDeliveryResume, PendingCast,
-    PendingCastOwner, PendingCostMoveResume, PersistedRestoreError, PtDirection,
+    ChainStep, DamageRow, DistributionScope, DistributionUnit, GameState, PtDirection,
     RetargetSlotAddress, StackEntryKind, TargetEffectDetail, TargetSelectionConstraint,
-    TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
+    TargetSelectionProgress, TargetSelectionSlot,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
-use crate::types::resolution::ResolutionFrame;
 use crate::types::zones::Zone;
 use rand::seq::IndexedRandom;
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, HashSet};
 
 use super::engine::EngineError;
 use super::players;
@@ -16603,994 +16601,51 @@ fn build_mode_sequences(
     }
 }
 
-fn chain_has_give_control_recipient_slot(ability: &ResolvedAbility) -> bool {
-    (ability.target_choice_timing == TargetChoiceTiming::Stack
-        && give_control_recipient_slot_filter(&ability.effect).is_some())
-        || ability
-            .child_links()
-            .any(|(_, child)| chain_has_give_control_recipient_slot(child))
-}
-
-fn chain_has_all_current_give_control_recipients(ability: &ResolvedAbility) -> bool {
-    let self_ok = !(ability.target_choice_timing == TargetChoiceTiming::Stack
-        && give_control_recipient_slot_filter(&ability.effect).is_some())
-        || matches!(ability.targets.first(), Some(TargetRef::Player(_)));
-    self_ok
-        && ability
-            .child_links()
-            .all(|(_, child)| chain_has_all_current_give_control_recipients(child))
-}
-
-/// Computes the expected slot indices (and total slot count) of every
-/// `Stack`-timed `GiveControl` recipient slot in `ability`, aligned with the
-/// production `target_slot_specs` order.
-fn expected_give_control_recipient_slot_indices(
-    state: &GameState,
-    ability: &ResolvedAbility,
-) -> (Vec<usize>, usize) {
-    let specs = target_slot_specs(state, ability);
-    let total = specs.len();
-    let mut indices = Vec::new();
-    let mut seen_paths: Vec<&[ChainStep]> = Vec::new();
-    for (index, spec) in specs.iter().enumerate() {
-        if seen_paths.contains(&spec.path.as_slice()) {
-            continue;
-        }
-        seen_paths.push(&spec.path);
-        if let Some(node) = node_at(ability, &spec.path) {
-            if node.target_choice_timing == TargetChoiceTiming::Stack
-                && give_control_recipient_slot_filter(&node.effect) == Some(&spec.filter)
-            {
-                indices.push(index);
-            }
-        }
-    }
-    (indices, total)
-}
-
-fn is_effective_announce_copy_retarget(prompt: &WaitingFor) -> Option<ObjectId> {
-    let WaitingFor::CopyRetarget {
-        copy_id,
-        mode,
-        picks,
-        target_slots,
-        announcer_election,
-        ..
-    } = prompt
-    else {
-        return None;
-    };
-    let is_announce = match mode {
-        Some(CopyChoiceMode::Announce) => true,
-        Some(CopyChoiceMode::Retarget) => false,
-        None => {
-            announcer_election.is_some()
-                || (picks.is_none() && !target_slots.iter().all(|s| s.current.is_some()))
-        }
-    };
-    is_announce.then_some(*copy_id)
-}
-
-fn validate_parked_give_control_prompt(
-    state: &GameState,
-    prompt: &WaitingFor,
-) -> Result<(), PersistedRestoreError> {
-    match prompt {
-        WaitingFor::TargetSelection {
-            pending_cast,
-            target_slots,
-            ..
-        } => {
-            let (expected_indices, _) =
-                expected_give_control_recipient_slot_indices(state, &pending_cast.ability);
-            for idx in expected_indices {
-                let ok = target_slots.get(idx).is_some_and(|slot| {
-                    !slot.optional
-                        && !slot.legal_targets.is_empty()
-                        && slot
-                            .legal_targets
-                            .iter()
-                            .all(|t| matches!(t, TargetRef::Player(_)))
-                });
-                if !ok {
-                    return Err(PersistedRestoreError::LegacyGiveControlRecipientNotRestorable);
-                }
-            }
-        }
-        WaitingFor::TriggerTargetSelection { target_slots, .. } => {
-            let ability = state
-                .pending_trigger
-                .as_ref()
-                .map(|t| t.ability.as_ref())
-                .or_else(|| {
-                    state.pending_trigger_entry.and_then(|entry_id| {
-                        state
-                            .stack
-                            .iter()
-                            .find(|entry| entry.id == entry_id)
-                            .and_then(|entry| entry.ability())
-                    })
-                });
-            if let Some(ability) = ability {
-                let (expected_indices, _) =
-                    expected_give_control_recipient_slot_indices(state, ability);
-                for idx in expected_indices {
-                    let ok = target_slots.get(idx).is_some_and(|slot| {
-                        !slot.optional
-                            && !slot.legal_targets.is_empty()
-                            && slot
-                                .legal_targets
-                                .iter()
-                                .all(|t| matches!(t, TargetRef::Player(_)))
-                    });
-                    if !ok {
-                        return Err(PersistedRestoreError::LegacyGiveControlRecipientNotRestorable);
-                    }
-                }
-            }
-        }
-        WaitingFor::CopyRetarget {
-            copy_id,
-            mode,
-            picks,
-            current_slot,
-            target_slots,
-            announcer_election,
-            ..
-        } => {
-            let copy_ability = state
-                .stack
-                .iter()
-                .find(|entry| entry.id == *copy_id)
-                .and_then(|entry| entry.ability())
-                .or_else(|| {
-                    state
-                        .resolution_stack
-                        .iter()
-                        .flat_map(|frame| match frame {
-                            ResolutionFrame::RepeatFor(repeat) => {
-                                repeat.staged_copies.as_deref().unwrap_or_default()
-                            }
-                            _ => &[],
-                        })
-                        .find(|copy| copy.entry.id == *copy_id)
-                        .and_then(|copy| copy.entry.ability())
-                });
-            if let Some(copy_ability) = copy_ability {
-                if chain_has_give_control_recipient_slot(copy_ability) {
-                    let effective_mode = mode.unwrap_or_else(|| {
-                        if picks.is_none() && target_slots.iter().all(|s| s.current.is_some()) {
-                            CopyChoiceMode::Retarget
-                        } else {
-                            CopyChoiceMode::Announce
-                        }
-                    });
-                    match effective_mode {
-                        CopyChoiceMode::Retarget => {
-                            if *current_slot >= target_slots.len()
-                                || picks.as_ref().is_some_and(|p| p.len() != *current_slot)
-                                || !chain_has_all_current_give_control_recipients(copy_ability)
-                            {
-                                return Err(
-                                    PersistedRestoreError::LegacyGiveControlRecipientNotRestorable,
-                                );
-                            }
-                            let bindings = chain_retarget_slots(copy_ability);
-                            if target_slots.len() != bindings.len() {
-                                return Err(
-                                    PersistedRestoreError::LegacyGiveControlRecipientNotRestorable,
-                                );
-                            }
-                            for (idx, binding) in bindings.iter().enumerate() {
-                                let is_recipient_slot = binding.address.slot == 0
-                                    && node_at(copy_ability, &binding.address.path).is_some_and(
-                                        |node| {
-                                            node.target_choice_timing == TargetChoiceTiming::Stack
-                                                && give_control_recipient_slot_filter(&node.effect)
-                                                    .is_some()
-                                        },
-                                    );
-                                if is_recipient_slot {
-                                    let ok = target_slots.get(idx).is_some_and(|slot| {
-                                        !slot.can_decline
-                                            && matches!(slot.current, Some(TargetRef::Player(_)))
-                                            && slot.address.is_some()
-                                    });
-                                    if !ok {
-                                        return Err(PersistedRestoreError::LegacyGiveControlRecipientNotRestorable);
-                                    }
-                                }
-                            }
-                        }
-                        CopyChoiceMode::Announce => {
-                            if announcer_election.is_some() {
-                                return Ok(());
-                            }
-                            let (expected_indices, expected_total) =
-                                expected_give_control_recipient_slot_indices(state, copy_ability);
-                            if !expected_indices.is_empty() {
-                                if *current_slot >= target_slots.len()
-                                    || picks.as_ref().is_some_and(|p| p.len() != *current_slot)
-                                {
-                                    return Err(PersistedRestoreError::LegacyGiveControlRecipientNotRestorable);
-                                }
-                                for idx in expected_indices {
-                                    let ok = target_slots.get(idx).is_some_and(|slot| {
-                                        !slot.can_decline
-                                            && if slot.legal_alternatives.is_empty() {
-                                                target_slots.len() == expected_total
-                                            } else {
-                                                slot.legal_alternatives
-                                                    .iter()
-                                                    .all(|t| matches!(t, TargetRef::Player(_)))
-                                            }
-                                    });
-                                    if !ok {
-                                        return Err(PersistedRestoreError::LegacyGiveControlRecipientNotRestorable);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn prompt_is_pre_target(wf: &WaitingFor) -> bool {
-    matches!(
-        wf,
-        WaitingFor::ModeChoice { .. }
-            | WaitingFor::TargetSelection { .. }
-            | WaitingFor::SpliceOffer { .. }
-            | WaitingFor::ChooseAnnouncingOpponent { .. }
-    )
-}
-
-fn is_pre_target_pending_cast(prompt: Option<&WaitingFor>, pending: &PendingCast) -> bool {
-    pending.deferred_target_selection
-        || prompt.is_some_and(prompt_is_pre_target)
-        || (pending.activation_ability_index.is_some()
-            && pending.activation_target_selection == ActivationTargetSelection::Pending
-            && pending.ability.activation_record.is_none())
-}
-
-fn resolve_unique_legacy_give_control_recipient(
-    snapshot: &GameState,
-    node: &ResolvedAbility,
-    recipient_filter: &TargetFilter,
-) -> Result<PlayerId, PersistedRestoreError> {
-    let living_matching: Vec<PlayerId> = snapshot
-        .players
-        .iter()
-        .filter(|player| {
-            !player.is_eliminated
-                && super::filter::player_matches_target_filter_in_state(
-                    snapshot,
-                    recipient_filter,
-                    player.id,
-                    Some(node.controller),
-                    Some(node.source_id),
-                )
-        })
-        .map(|player| player.id)
-        .collect();
-    let [pid] = living_matching.as_slice() else {
-        return Err(PersistedRestoreError::LegacyGiveControlRecipientNotRestorable);
-    };
-    let legal_targets =
-        legal_targets_for_ability_filter(snapshot, node, recipient_filter, BuiltSlots::NONE);
-    if !legal_targets.contains(&TargetRef::Player(*pid)) {
-        return Err(PersistedRestoreError::LegacyGiveControlRecipientNotRestorable);
-    }
-    Ok(*pid)
-}
-
-fn plan_legacy_give_control_repair_on_node(
-    snapshot: &GameState,
-    node: &ResolvedAbility,
-    repairs: &mut VecDeque<PlayerId>,
-) -> Result<(), PersistedRestoreError> {
-    if node.target_choice_timing == TargetChoiceTiming::Stack {
-        if let Some(recipient_filter) = give_control_recipient_slot_filter(&node.effect) {
-            if !matches!(node.targets.first(), Some(TargetRef::Player(_))) {
-                let pid =
-                    resolve_unique_legacy_give_control_recipient(snapshot, node, recipient_filter)?;
-                repairs.push_back(pid);
-            }
-        }
-    }
-    for (_, child) in node.child_links() {
-        plan_legacy_give_control_repair_on_node(snapshot, child, repairs)?;
-    }
-    Ok(())
-}
-
-fn apply_legacy_give_control_repair_to_node(
-    node: &mut ResolvedAbility,
-    repairs: &mut VecDeque<PlayerId>,
-) -> bool {
-    let mut mutated = false;
-    if node.target_choice_timing == TargetChoiceTiming::Stack
+/// CR 115.1 + CR 601.2c: a `GiveControl` node whose recipient is a declared
+/// target but whose committed targets never announced it — the layout written
+/// by releases before the recipient slot existed (v0.146.0 and earlier). A
+/// current node holds the recipient at position 0, or, once CR 608.2b pruned
+/// it, records that position-0 announcement in `declared_player_target_slots`.
+pub(crate) fn give_control_recipient_unannounced(node: &ResolvedAbility) -> bool {
+    node.target_choice_timing == TargetChoiceTiming::Stack
         && give_control_recipient_slot_filter(&node.effect).is_some()
         && !matches!(node.targets.first(), Some(TargetRef::Player(_)))
-    {
-        let pid = repairs
-            .pop_front()
-            .expect("preflight repair plan must match apply traversal");
-        node.insert_target(0, TargetRef::Player(pid), None);
-        if let ChosenTargetSlots::Recorded(slots) = &mut node.chosen_target_slots {
-            slots.insert(0, 0);
+        && !node
+            .declared_player_target_slots
+            .iter()
+            .any(|slot| slot.declared_position == 0)
+}
+
+/// CR 115.10a + CR 102.2 / CR 800.4a: resolve a legacy node's opponent recipient as the
+/// untargeted population it was cast with; `None` when the recipient is not
+/// the opponent shape (a "target player" recipient has no untargeted reading).
+pub(crate) fn untargeted_legacy_give_control_recipient(
+    node: &ResolvedAbility,
+) -> Option<TargetFilter> {
+    match &node.effect {
+        Effect::GiveControl { recipient, .. }
+            if is_declared_opponent_recipient_shape(recipient) =>
+        {
+            Some(TargetFilter::Opponent)
         }
-        mutated = true;
+        _ => None,
     }
+}
+
+/// Whether `pred` holds for `node` or any node of its sub-ability chain.
+pub(crate) fn chain_any(node: &ResolvedAbility, pred: &impl Fn(&ResolvedAbility) -> bool) -> bool {
+    pred(node) || node.child_links().any(|(_, child)| chain_any(child, pred))
+}
+
+/// Applies `f` to `node` and every node of its sub-ability chain.
+pub(crate) fn chain_for_each_mut(
+    node: &mut ResolvedAbility,
+    f: &mut impl FnMut(&mut ResolvedAbility),
+) {
+    f(node);
     for (_, child) in node.child_links_mut() {
-        mutated |= apply_legacy_give_control_repair_to_node(child, repairs);
+        chain_for_each_mut(child, f);
     }
-    mutated
-}
-
-fn plan_resolution_frame_mid_resolution(
-    snapshot: &GameState,
-    frame: &ResolutionFrame,
-    repairs: &mut VecDeque<PlayerId>,
-) -> Result<(), PersistedRestoreError> {
-    match frame {
-        ResolutionFrame::OptionalEffect(frame) => {
-            plan_legacy_give_control_repair_on_node(snapshot, &frame.ability, repairs)?;
-        }
-        ResolutionFrame::AbilityContinuation(frame) => {
-            plan_legacy_give_control_repair_on_node(snapshot, &frame.pending.chain, repairs)?;
-            if let Some(tail) = &frame.pending.player_scope_tail {
-                plan_legacy_give_control_repair_on_node(snapshot, &tail.after_scope, repairs)?;
-            }
-        }
-        ResolutionFrame::RepeatUntil(frame) => {
-            plan_legacy_give_control_repair_on_node(snapshot, &frame.ability, repairs)?;
-        }
-        ResolutionFrame::RepeatedOptionalPayment(frame) => {
-            if let Some(pending) = frame.pending.as_deref() {
-                plan_legacy_give_control_repair_on_node(snapshot, &pending.payment_unit, repairs)?;
-                plan_legacy_give_control_repair_on_node(snapshot, &pending.reflexive, repairs)?;
-            }
-        }
-        ResolutionFrame::ChooseOneOf(frame) => {
-            if let Some(cont) = frame.continuation.as_deref() {
-                plan_legacy_give_control_repair_on_node(snapshot, cont, repairs)?;
-            }
-        }
-        ResolutionFrame::CoinFlip(frame) => {
-            if let Some(win) = frame.win_effect.as_deref() {
-                plan_legacy_give_control_repair_on_node(snapshot, win, repairs)?;
-            }
-            if let Some(lose) = frame.lose_effect.as_deref() {
-                plan_legacy_give_control_repair_on_node(snapshot, lose, repairs)?;
-            }
-        }
-        ResolutionFrame::PerPlayerZoneChoice(frame) => {
-            plan_legacy_give_control_repair_on_node(snapshot, &frame.ability, repairs)?;
-        }
-        ResolutionFrame::RepeatFor(frame) => {
-            plan_legacy_give_control_repair_on_node(snapshot, &frame.ability, repairs)?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn apply_resolution_frame_mid_resolution(
-    frame: &mut ResolutionFrame,
-    repairs: &mut VecDeque<PlayerId>,
-) {
-    match frame {
-        ResolutionFrame::OptionalEffect(frame) => {
-            apply_legacy_give_control_repair_to_node(&mut frame.ability, repairs);
-        }
-        ResolutionFrame::AbilityContinuation(frame) => {
-            apply_legacy_give_control_repair_to_node(&mut frame.pending.chain, repairs);
-            if let Some(tail) = &mut frame.pending.player_scope_tail {
-                apply_legacy_give_control_repair_to_node(&mut tail.after_scope, repairs);
-            }
-        }
-        ResolutionFrame::RepeatUntil(frame) => {
-            apply_legacy_give_control_repair_to_node(&mut frame.ability, repairs);
-        }
-        ResolutionFrame::RepeatedOptionalPayment(frame) => {
-            if let Some(pending) = frame.pending.as_deref_mut() {
-                apply_legacy_give_control_repair_to_node(&mut pending.payment_unit, repairs);
-                apply_legacy_give_control_repair_to_node(&mut pending.reflexive, repairs);
-            }
-        }
-        ResolutionFrame::ChooseOneOf(frame) => {
-            if let Some(cont) = frame.continuation.as_deref_mut() {
-                apply_legacy_give_control_repair_to_node(cont, repairs);
-            }
-        }
-        ResolutionFrame::CoinFlip(frame) => {
-            if let Some(win) = frame.win_effect.as_deref_mut() {
-                apply_legacy_give_control_repair_to_node(win, repairs);
-            }
-            if let Some(lose) = frame.lose_effect.as_deref_mut() {
-                apply_legacy_give_control_repair_to_node(lose, repairs);
-            }
-        }
-        ResolutionFrame::PerPlayerZoneChoice(frame) => {
-            apply_legacy_give_control_repair_to_node(&mut frame.ability, repairs);
-        }
-        ResolutionFrame::RepeatFor(frame) => {
-            apply_legacy_give_control_repair_to_node(&mut frame.ability, repairs);
-        }
-        _ => {}
-    }
-}
-
-fn plan_waiting_for_mid_resolution(
-    snapshot: &GameState,
-    wf: &WaitingFor,
-    repairs: &mut VecDeque<PlayerId>,
-) -> Result<(), PersistedRestoreError> {
-    match wf {
-        WaitingFor::UnlessPayment { pending_effect, .. }
-        | WaitingFor::UnlessPaymentChooseCost { pending_effect, .. }
-        | WaitingFor::WardDiscardChoice { pending_effect, .. }
-        | WaitingFor::WardSacrificeChoice { pending_effect, .. }
-        | WaitingFor::UnlessBlightChoice { pending_effect, .. }
-        | WaitingFor::UnlessBounceChoice { pending_effect, .. } => {
-            plan_legacy_give_control_repair_on_node(snapshot, &pending_effect.ability, repairs)?;
-        }
-        WaitingFor::ChooseOneOfBranch {
-            continuation: Some(cont),
-            ..
-        } => {
-            plan_legacy_give_control_repair_on_node(snapshot, cont, repairs)?;
-        }
-        WaitingFor::RepeatDecision { ability, .. }
-        | WaitingFor::ClashChooseOpponent { ability, .. }
-        | WaitingFor::ChooseFromZoneOpponentChooser { ability, .. } => {
-            plan_legacy_give_control_repair_on_node(snapshot, ability, repairs)?;
-        }
-        WaitingFor::CollectEvidenceChoice { resume, .. } => {
-            if let CollectEvidenceResume::Effect { pending_ability } = resume.as_ref() {
-                plan_legacy_give_control_repair_on_node(snapshot, pending_ability, repairs)?;
-            }
-        }
-        WaitingFor::MoveCountersDistribution { pending_effect, .. }
-        | WaitingFor::RemoveCountersChoice { pending_effect, .. }
-        | WaitingFor::ExploreChoice { pending_effect, .. }
-        | WaitingFor::ReturnAsAuraTarget { pending_effect, .. } => {
-            plan_legacy_give_control_repair_on_node(snapshot, pending_effect, repairs)?;
-        }
-        WaitingFor::ChooseTokenHost {
-            pending_ability, ..
-        }
-        | WaitingFor::MultiTargetSelection {
-            pending_ability, ..
-        } => {
-            plan_legacy_give_control_repair_on_node(snapshot, pending_ability, repairs)?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn apply_waiting_for_mid_resolution(wf: &mut WaitingFor, repairs: &mut VecDeque<PlayerId>) -> bool {
-    match wf {
-        WaitingFor::UnlessPayment { pending_effect, .. }
-        | WaitingFor::UnlessPaymentChooseCost { pending_effect, .. }
-        | WaitingFor::WardDiscardChoice { pending_effect, .. }
-        | WaitingFor::WardSacrificeChoice { pending_effect, .. }
-        | WaitingFor::UnlessBlightChoice { pending_effect, .. }
-        | WaitingFor::UnlessBounceChoice { pending_effect, .. } => {
-            apply_legacy_give_control_repair_to_node(&mut pending_effect.ability, repairs)
-        }
-        WaitingFor::ChooseOneOfBranch {
-            continuation: Some(cont),
-            ..
-        } => apply_legacy_give_control_repair_to_node(cont, repairs),
-        WaitingFor::RepeatDecision { ability, .. }
-        | WaitingFor::ClashChooseOpponent { ability, .. }
-        | WaitingFor::ChooseFromZoneOpponentChooser { ability, .. } => {
-            apply_legacy_give_control_repair_to_node(ability, repairs)
-        }
-        WaitingFor::CollectEvidenceChoice { resume, .. } => {
-            if let CollectEvidenceResume::Effect { pending_ability } = resume.as_mut() {
-                apply_legacy_give_control_repair_to_node(pending_ability, repairs)
-            } else {
-                false
-            }
-        }
-        WaitingFor::MoveCountersDistribution { pending_effect, .. }
-        | WaitingFor::RemoveCountersChoice { pending_effect, .. }
-        | WaitingFor::ExploreChoice { pending_effect, .. }
-        | WaitingFor::ReturnAsAuraTarget { pending_effect, .. } => {
-            apply_legacy_give_control_repair_to_node(pending_effect, repairs)
-        }
-        WaitingFor::ChooseTokenHost {
-            pending_ability, ..
-        }
-        | WaitingFor::MultiTargetSelection {
-            pending_ability, ..
-        } => apply_legacy_give_control_repair_to_node(pending_ability, repairs),
-        _ => false,
-    }
-}
-
-fn plan_cost_move_resume_mid_resolution(
-    snapshot: &GameState,
-    resume: &PendingCostMoveResume,
-    repairs: &mut VecDeque<PlayerId>,
-) -> Result<(), PersistedRestoreError> {
-    match resume {
-        PendingCostMoveResume::WardSacrificePayment { pending_effect, .. }
-        | PendingCostMoveResume::UnlessBouncePayment { pending_effect, .. }
-        | PendingCostMoveResume::CounterAdditionUnlessPayment { pending_effect, .. } => {
-            plan_legacy_give_control_repair_on_node(snapshot, &pending_effect.ability, repairs)?;
-        }
-        PendingCostMoveResume::ChosenDiscardUnlessPayment(r) => {
-            plan_legacy_give_control_repair_on_node(snapshot, &r.pending_effect.ability, repairs)?;
-        }
-        PendingCostMoveResume::RandomDiscardUnlessPayment(r) => {
-            plan_legacy_give_control_repair_on_node(snapshot, &r.pending_effect.ability, repairs)?;
-        }
-        PendingCostMoveResume::PlayerScopeUnlessSettlement(s) => {
-            if let Some(punishment) = s.punishment.as_deref() {
-                plan_legacy_give_control_repair_on_node(snapshot, punishment, repairs)?;
-            }
-        }
-        PendingCostMoveResume::CollectEvidencePayment { resume, .. } => {
-            if let CollectEvidenceResume::Effect { pending_ability } = resume.as_ref() {
-                plan_legacy_give_control_repair_on_node(snapshot, pending_ability, repairs)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn apply_cost_move_resume_mid_resolution(
-    resume: &mut PendingCostMoveResume,
-    repairs: &mut VecDeque<PlayerId>,
-) {
-    match resume {
-        PendingCostMoveResume::WardSacrificePayment { pending_effect, .. }
-        | PendingCostMoveResume::UnlessBouncePayment { pending_effect, .. }
-        | PendingCostMoveResume::CounterAdditionUnlessPayment { pending_effect, .. } => {
-            apply_legacy_give_control_repair_to_node(&mut pending_effect.ability, repairs);
-        }
-        PendingCostMoveResume::ChosenDiscardUnlessPayment(r) => {
-            apply_legacy_give_control_repair_to_node(&mut r.pending_effect.ability, repairs);
-        }
-        PendingCostMoveResume::RandomDiscardUnlessPayment(r) => {
-            apply_legacy_give_control_repair_to_node(&mut r.pending_effect.ability, repairs);
-        }
-        PendingCostMoveResume::PlayerScopeUnlessSettlement(s) => {
-            if let Some(punishment) = s.punishment.as_deref_mut() {
-                apply_legacy_give_control_repair_to_node(punishment, repairs);
-            }
-        }
-        PendingCostMoveResume::CollectEvidencePayment { resume, .. } => {
-            if let CollectEvidenceResume::Effect { pending_ability } = resume.as_mut() {
-                apply_legacy_give_control_repair_to_node(pending_ability, repairs);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// CR 115.1 + CR 601.2c + CR 608.2b: migrate `<= v0.145.0` saves whose
-/// `Stack`-timed `GiveControl` nodes omitted slot-0 `TargetRef::Player` when a
-/// unique living legal recipient exists, or refuse explicitly when ambiguous,
-/// untargetable, or parked in a pre-target/copy-retarget slot layout without
-/// slot-0 recipient.
-pub(crate) fn restore_or_refuse_legacy_give_control_recipients(
-    state: &mut GameState,
-) -> Result<(), PersistedRestoreError> {
-    // 1. Validate parked prompts FIRST across waiting_for, resume_after_ordering,
-    //    and payment_transaction.base_waiting_for before any state mutation.
-    validate_parked_give_control_prompt(state, &state.waiting_for)?;
-    if let Some(resume) = state
-        .pending_trigger_order
-        .as_ref()
-        .and_then(|o| o.resume_after_ordering.as_deref())
-    {
-        validate_parked_give_control_prompt(state, resume)?;
-    }
-    if let Some(tx) = state.payment_transaction.as_deref() {
-        validate_parked_give_control_prompt(state, &tx.base_waiting_for)?;
-    }
-
-    // 2. Compute pre-target-commit skips and `resolving_was_current` from the
-    //    untouched snapshot before any mutation.
-    let is_pre_target_trigger_prompt = |wf: &WaitingFor| {
-        matches!(
-            wf,
-            WaitingFor::TriggerTargetSelection { .. }
-                | WaitingFor::AbilityModeChoice {
-                    is_activated: false,
-                    ..
-                }
-        )
-    };
-    let trigger_pre_target = is_pre_target_trigger_prompt(&state.waiting_for)
-        || state
-            .pending_trigger_order
-            .as_ref()
-            .and_then(|o| o.resume_after_ordering.as_deref())
-            .is_some_and(is_pre_target_trigger_prompt)
-        || state
-            .payment_transaction
-            .as_deref()
-            .is_some_and(|t| is_pre_target_trigger_prompt(&t.base_waiting_for));
-    let skipped_pending_trigger_entry = if trigger_pre_target {
-        state.pending_trigger_entry
-    } else {
-        None
-    };
-
-    let mut skipped_announce_copy_ids: HashSet<ObjectId> = HashSet::new();
-    for prompt in std::iter::once(&state.waiting_for)
-        .chain(
-            state
-                .pending_trigger_order
-                .as_ref()
-                .and_then(|o| o.resume_after_ordering.as_deref()),
-        )
-        .chain(
-            state
-                .payment_transaction
-                .as_deref()
-                .map(|t| &t.base_waiting_for),
-        )
-    {
-        if let Some(copy_id) = is_effective_announce_copy_retarget(prompt) {
-            skipped_announce_copy_ids.insert(copy_id);
-        }
-    }
-
-    let resolving_was_current = state.resolving_stack_entry.as_ref().is_some_and(|entry| {
-        entry
-            .ability()
-            .is_none_or(chain_has_all_current_give_control_recipients)
-    });
-
-    // 3. Preflight pass (strictly read-only against `&GameState`): validate
-    //    every carrier and collect the unique `PlayerId` repairs in traversal order.
-    let mut repairs: VecDeque<PlayerId> = VecDeque::new();
-
-    for entry in state.stack.iter() {
-        if Some(entry.id) == skipped_pending_trigger_entry
-            || skipped_announce_copy_ids.contains(&entry.id)
-        {
-            continue;
-        }
-        if let Some(ability) = entry.ability() {
-            plan_legacy_give_control_repair_on_node(state, ability, &mut repairs)?;
-        }
-    }
-    if let Some(entry) = state.resolving_stack_entry.as_ref() {
-        if let Some(ability) = entry.ability() {
-            plan_legacy_give_control_repair_on_node(state, ability, &mut repairs)?;
-        }
-    }
-    if !trigger_pre_target {
-        if let Some(pending) = state.pending_trigger.as_deref() {
-            plan_legacy_give_control_repair_on_node(state, &pending.ability, &mut repairs)?;
-        }
-    }
-    for frame in state.resolution_stack.iter() {
-        if let ResolutionFrame::RepeatFor(repeat) = frame {
-            for copy in repeat.staged_copies.iter().flatten() {
-                if skipped_announce_copy_ids.contains(&copy.entry.id) {
-                    continue;
-                }
-                if let Some(ability) = copy.entry.ability() {
-                    plan_legacy_give_control_repair_on_node(state, ability, &mut repairs)?;
-                }
-            }
-        }
-    }
-    for entry in state.departed_activated_abilities.values() {
-        if let Some(ability) = entry.ability() {
-            plan_legacy_give_control_repair_on_node(state, ability, &mut repairs)?;
-        }
-    }
-    for entry in state.departed_triggered_abilities.values() {
-        if let Some(ability) = entry.ability() {
-            plan_legacy_give_control_repair_on_node(state, ability, &mut repairs)?;
-        }
-    }
-    for records in state.departed_stack_spells.values() {
-        for (_, record) in records {
-            if let Some(ability) = record.entry.ability() {
-                plan_legacy_give_control_repair_on_node(state, ability, &mut repairs)?;
-            }
-        }
-    }
-
-    for owner in PendingCastOwner::ALL {
-        if let Some(pending) = state.pending_cast_at(owner) {
-            let prompt = match owner {
-                PendingCastOwner::Prompt | PendingCastOwner::External => Some(&state.waiting_for),
-                PendingCastOwner::DeferredLifeCost
-                | PendingCastOwner::CostMove
-                | PendingCastOwner::DiscardForCost => Some(&state.waiting_for),
-            };
-            if !is_pre_target_pending_cast(prompt, pending) {
-                plan_legacy_give_control_repair_on_node(state, &pending.ability, &mut repairs)?;
-            }
-        }
-    }
-    if let Some(resume) = state
-        .pending_trigger_order
-        .as_ref()
-        .and_then(|o| o.resume_after_ordering.as_deref())
-    {
-        if let Some(pending) = resume.pending_cast_ref() {
-            if !is_pre_target_pending_cast(Some(resume), pending) {
-                plan_legacy_give_control_repair_on_node(state, &pending.ability, &mut repairs)?;
-            }
-        }
-    }
-    if let Some(tx) = state.payment_transaction.as_deref() {
-        if let Some(pending) = tx.base_waiting_for.pending_cast_ref() {
-            if !is_pre_target_pending_cast(Some(&tx.base_waiting_for), pending) {
-                plan_legacy_give_control_repair_on_node(state, &pending.ability, &mut repairs)?;
-            }
-        }
-    }
-
-    if !resolving_was_current {
-        for frame in state.resolution_stack.iter() {
-            plan_resolution_frame_mid_resolution(state, frame, &mut repairs)?;
-        }
-        if let Some(search) = state.pending_scoped_library_search.as_ref() {
-            plan_legacy_give_control_repair_on_node(state, &search.ability, &mut repairs)?;
-            if let Some(after_scope) = search.after_scope.as_deref() {
-                plan_legacy_give_control_repair_on_node(state, after_scope, &mut repairs)?;
-            }
-        }
-        for rider in state.replacement_continuations.iter() {
-            plan_legacy_give_control_repair_on_node(state, rider, &mut repairs)?;
-        }
-        if let Some(LibrarySearchDeliveryResume::Scoped {
-            after_scope: Some(after_scope),
-            ..
-        }) = state.pending_library_search_delivery.as_deref()
-        {
-            plan_legacy_give_control_repair_on_node(state, after_scope, &mut repairs)?;
-        }
-        if let Some(choice) = state.pending_player_scope_sacrifice_choice.as_ref() {
-            plan_legacy_give_control_repair_on_node(state, &choice.ability, &mut repairs)?;
-        }
-        if let Some(choice) = state.pending_player_scope_choice.as_ref() {
-            plan_legacy_give_control_repair_on_node(state, &choice.ability, &mut repairs)?;
-        }
-        if let Some(poll) = state.pending_player_scope_unless_payment.as_deref() {
-            plan_legacy_give_control_repair_on_node(
-                state,
-                &poll.pending_effect.ability,
-                &mut repairs,
-            )?;
-        }
-        if let Some(poll) = state.pending_player_scope_unless_punishment.as_deref() {
-            plan_legacy_give_control_repair_on_node(state, &poll.ability, &mut repairs)?;
-        }
-        if let Some(resume) = state.pending_cost_move_resume.as_ref() {
-            plan_cost_move_resume_mid_resolution(state, resume, &mut repairs)?;
-        }
-        plan_waiting_for_mid_resolution(state, &state.waiting_for, &mut repairs)?;
-        if let Some(resume) = state
-            .pending_trigger_order
-            .as_ref()
-            .and_then(|o| o.resume_after_ordering.as_deref())
-        {
-            plan_waiting_for_mid_resolution(state, resume, &mut repairs)?;
-        }
-        if let Some(tx) = state.payment_transaction.as_deref() {
-            plan_waiting_for_mid_resolution(state, &tx.base_waiting_for, &mut repairs)?;
-        }
-    }
-
-    if repairs.is_empty() {
-        return Ok(());
-    }
-
-    // 4. Apply repairs in the exact same deterministic order.
-    for entry in state.stack.iter_mut() {
-        if Some(entry.id) == skipped_pending_trigger_entry
-            || skipped_announce_copy_ids.contains(&entry.id)
-        {
-            continue;
-        }
-        if let Some(ability) = entry.ability_mut() {
-            apply_legacy_give_control_repair_to_node(ability, &mut repairs);
-        }
-    }
-    if let Some(entry) = state.resolving_stack_entry.as_mut() {
-        if let Some(ability) = entry.ability_mut() {
-            apply_legacy_give_control_repair_to_node(ability, &mut repairs);
-        }
-    }
-    if !trigger_pre_target {
-        if let Some(pending) = state.pending_trigger.as_deref_mut() {
-            apply_legacy_give_control_repair_to_node(&mut pending.ability, &mut repairs);
-        }
-    }
-
-    let needs_staged_copy_repair = state.resolution_stack.iter().any(|frame| {
-        matches!(frame, ResolutionFrame::RepeatFor(repeat) if repeat.staged_copies.iter().flatten().any(|copy| !skipped_announce_copy_ids.contains(&copy.entry.id) && copy.entry.ability().is_some_and(|a| !chain_has_all_current_give_control_recipients(a))))
-    });
-    if needs_staged_copy_repair {
-        let mut popped: Vec<ResolutionFrame> = Vec::new();
-        while let Some(kind) = state.resolution_stack.last().map(ResolutionFrame::kind) {
-            popped.push(
-                state
-                    .resolution_stack
-                    .pop_expected(kind)
-                    .expect("top frame kind just read"),
-            );
-        }
-        for frame in popped.iter_mut().rev() {
-            if let ResolutionFrame::RepeatFor(repeat) = frame {
-                for copy in repeat.staged_copies.iter_mut().flatten() {
-                    if skipped_announce_copy_ids.contains(&copy.entry.id) {
-                        continue;
-                    }
-                    if let Some(ability) = copy.entry.ability_mut() {
-                        apply_legacy_give_control_repair_to_node(ability, &mut repairs);
-                    }
-                }
-            }
-        }
-        for frame in popped.into_iter().rev() {
-            state.resolution_stack.push_inner(frame);
-        }
-    }
-
-    for (_, entry) in state.departed_activated_abilities.iter_mut() {
-        if let Some(ability) = entry.ability_mut() {
-            apply_legacy_give_control_repair_to_node(ability, &mut repairs);
-        }
-    }
-    for (_, entry) in state.departed_triggered_abilities.iter_mut() {
-        if let Some(ability) = entry.ability_mut() {
-            apply_legacy_give_control_repair_to_node(ability, &mut repairs);
-        }
-    }
-    for (_, records) in state.departed_stack_spells.iter_mut() {
-        for (_, record) in records.iter_mut() {
-            if let Some(ability) = record.entry.ability_mut() {
-                apply_legacy_give_control_repair_to_node(ability, &mut repairs);
-            }
-        }
-    }
-
-    let mut next_waiting_for = state.waiting_for.clone();
-    let mut waiting_for_mutated = false;
-
-    for owner in PendingCastOwner::ALL {
-        if owner == PendingCastOwner::Prompt {
-            if let Some(pending) = next_waiting_for.pending_cast_mut() {
-                if !is_pre_target_pending_cast(Some(&state.waiting_for), pending) {
-                    waiting_for_mutated |= apply_legacy_give_control_repair_to_node(
-                        &mut pending.ability,
-                        &mut repairs,
-                    );
-                }
-            }
-        } else {
-            let is_pre_target = state.pending_cast_at(owner).is_some_and(|pending| {
-                is_pre_target_pending_cast(Some(&state.waiting_for), pending)
-            });
-            if !is_pre_target {
-                if let Some(pending) = state.pending_cast_at_mut(owner) {
-                    apply_legacy_give_control_repair_to_node(&mut pending.ability, &mut repairs);
-                }
-            }
-        }
-    }
-    if let Some(resume) = state
-        .pending_trigger_order
-        .as_mut()
-        .and_then(|o| o.resume_after_ordering.as_deref_mut())
-    {
-        if !prompt_is_pre_target(resume) {
-            if let Some(pending) = resume.pending_cast_mut() {
-                if !is_pre_target_pending_cast(None, pending) {
-                    apply_legacy_give_control_repair_to_node(&mut pending.ability, &mut repairs);
-                }
-            }
-        }
-    }
-    if let Some(tx) = state.payment_transaction.as_deref_mut() {
-        if !prompt_is_pre_target(&tx.base_waiting_for) {
-            if let Some(pending) = tx.base_waiting_for.pending_cast_mut() {
-                if !is_pre_target_pending_cast(None, pending) {
-                    apply_legacy_give_control_repair_to_node(&mut pending.ability, &mut repairs);
-                }
-            }
-        }
-    }
-
-    if !resolving_was_current {
-        let mut popped: Vec<ResolutionFrame> = Vec::new();
-        while let Some(kind) = state.resolution_stack.last().map(ResolutionFrame::kind) {
-            popped.push(
-                state
-                    .resolution_stack
-                    .pop_expected(kind)
-                    .expect("top frame kind just read"),
-            );
-        }
-        for frame in popped.iter_mut().rev() {
-            apply_resolution_frame_mid_resolution(frame, &mut repairs);
-        }
-        for frame in popped.into_iter().rev() {
-            state.resolution_stack.push_inner(frame);
-        }
-
-        if let Some(search) = state.pending_scoped_library_search.as_mut() {
-            apply_legacy_give_control_repair_to_node(&mut search.ability, &mut repairs);
-            if let Some(after_scope) = search.after_scope.as_deref_mut() {
-                apply_legacy_give_control_repair_to_node(after_scope, &mut repairs);
-            }
-        }
-        for rider in state.replacement_continuations.iter_mut() {
-            apply_legacy_give_control_repair_to_node(rider, &mut repairs);
-        }
-        if let Some(LibrarySearchDeliveryResume::Scoped {
-            after_scope: Some(after_scope),
-            ..
-        }) = state.pending_library_search_delivery.as_deref_mut()
-        {
-            apply_legacy_give_control_repair_to_node(after_scope, &mut repairs);
-        }
-        if let Some(choice) = state.pending_player_scope_sacrifice_choice.as_mut() {
-            apply_legacy_give_control_repair_to_node(&mut choice.ability, &mut repairs);
-        }
-        if let Some(choice) = state.pending_player_scope_choice.as_mut() {
-            apply_legacy_give_control_repair_to_node(&mut choice.ability, &mut repairs);
-        }
-        if let Some(poll) = state.pending_player_scope_unless_payment.as_deref_mut() {
-            apply_legacy_give_control_repair_to_node(
-                &mut poll.pending_effect.ability,
-                &mut repairs,
-            );
-        }
-        if let Some(poll) = state.pending_player_scope_unless_punishment.as_deref_mut() {
-            apply_legacy_give_control_repair_to_node(&mut poll.ability, &mut repairs);
-        }
-        if let Some(resume) = state.pending_cost_move_resume.as_mut() {
-            apply_cost_move_resume_mid_resolution(resume, &mut repairs);
-        }
-        waiting_for_mutated |=
-            apply_waiting_for_mid_resolution(&mut next_waiting_for, &mut repairs);
-        if let Some(resume) = state
-            .pending_trigger_order
-            .as_mut()
-            .and_then(|o| o.resume_after_ordering.as_deref_mut())
-        {
-            apply_waiting_for_mid_resolution(resume, &mut repairs);
-        }
-        if let Some(tx) = state.payment_transaction.as_deref_mut() {
-            apply_waiting_for_mid_resolution(&mut tx.base_waiting_for, &mut repairs);
-        }
-    }
-
-    if waiting_for_mutated {
-        state.refuse_exhausted_rules_journal()?;
-        state
-            .set_decoded_journaled_prompt(next_waiting_for)
-            .map_err(PersistedRestoreError::RehydrationFailed)?;
-    }
-    debug_assert!(
-        repairs.is_empty(),
-        "every planned legacy GiveControl repair must be consumed"
-    );
-    Ok(())
 }
 
 #[cfg(test)]
@@ -36938,5 +35993,79 @@ mod tests {
         assert!(prefix.is_structurally_valid());
         prefix.answers[1].target = None;
         assert!(!prefix.is_structurally_valid());
+    }
+
+    // Predicate input-space rows for `give_control_recipient_unannounced` /
+    // `untargeted_legacy_give_control_recipient`: synthetic node shapes, no
+    // card claim.
+    fn give_control_node(recipient: TargetFilter, targets: Vec<TargetRef>) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::GiveControl {
+                target: TargetFilter::Any,
+                recipient,
+            },
+            targets,
+            ObjectId(900),
+            P0,
+        )
+    }
+
+    fn typed_opponent() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+    }
+
+    #[test]
+    fn give_control_recipient_unannounced_input_space() {
+        let forest = TargetRef::Object(ObjectId(1));
+        // A current node holds the announced recipient at position 0.
+        assert!(!give_control_recipient_unannounced(&give_control_node(
+            typed_opponent(),
+            vec![TargetRef::Player(P1), forest.clone()],
+        )));
+        // A current node whose recipient CR 608.2b pruned keeps the
+        // position-0 announcement.
+        let mut pruned = give_control_node(typed_opponent(), vec![forest.clone()]);
+        pruned.declared_player_target_slots = vec![DeclaredPlayerTargetSlot {
+            declared_position: 0,
+            stored_position: None,
+        }];
+        assert!(!give_control_recipient_unannounced(&pruned));
+        // Released layouts: only the permanent, or nothing yet.
+        assert!(give_control_recipient_unannounced(&give_control_node(
+            typed_opponent(),
+            vec![forest.clone()],
+        )));
+        assert!(give_control_recipient_unannounced(&give_control_node(
+            typed_opponent(),
+            vec![],
+        )));
+        assert!(give_control_recipient_unannounced(&give_control_node(
+            TargetFilter::Player,
+            vec![forest.clone()],
+        )));
+        // Resolution-timed nodes announce nothing on the stack.
+        let mut resolution = give_control_node(typed_opponent(), vec![forest.clone()]);
+        resolution.target_choice_timing = TargetChoiceTiming::Resolution;
+        assert!(!give_control_recipient_unannounced(&resolution));
+        // An untargeted recipient claims no slot.
+        assert!(!give_control_recipient_unannounced(&give_control_node(
+            TargetFilter::Opponent,
+            vec![forest],
+        )));
+    }
+
+    #[test]
+    fn untargeted_legacy_give_control_recipient_input_space() {
+        assert_eq!(
+            untargeted_legacy_give_control_recipient(&give_control_node(typed_opponent(), vec![])),
+            Some(TargetFilter::Opponent)
+        );
+        assert_eq!(
+            untargeted_legacy_give_control_recipient(&give_control_node(
+                TargetFilter::Player,
+                vec![]
+            )),
+            None
+        );
     }
 }

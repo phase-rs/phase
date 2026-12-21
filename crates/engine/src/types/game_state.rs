@@ -16343,10 +16343,7 @@ impl GameState {
     }
 
     /// Mutable counterpart of [`Self::pending_cast_at`] for every owner but the prompt.
-    pub(crate) fn pending_cast_at_mut(
-        &mut self,
-        owner: PendingCastOwner,
-    ) -> Option<&mut PendingCast> {
+    fn pending_cast_at_mut(&mut self, owner: PendingCastOwner) -> Option<&mut PendingCast> {
         match owner {
             PendingCastOwner::External => self.pending_cast.as_deref_mut(),
             PendingCastOwner::Prompt => unreachable!("edit_pending_cast_at sets the prompt"),
@@ -25956,13 +25953,331 @@ impl GameState {
         Ok(())
     }
 
-    /// CR 115.1 + CR 601.2c + CR 608.2b: migrate or refuse persisted states
-    /// written before `GiveControl` nodes with a targeted recipient declared
-    /// that recipient at `targets[0]`.
+    /// Restores or refuses `GiveControl` nodes saved before the recipient was a
+    /// declared target slot (releases v0.146.0 and earlier).
+    /// - CR 115.1 + CR 601.2c: a released node announced only its permanent, so
+    ///   its recipient was never a target; restore does not invent one.
+    /// - CR 102.2 / CR 800.4a: with exactly one living opponent (a two-player
+    ///   game, or a multiplayer game whose other opponents have left), a
+    ///   committed "target opponent" node resolves its recipient untargeted,
+    ///   as the released engine did.
+    /// - CR 608.2b + CR 608.2n: a node that is resolving, or whose targets are
+    ///   still being chosen, has frames or prompts built for the old layout,
+    ///   so restore refuses it; so does every other legacy node.
     pub(crate) fn restore_or_refuse_legacy_give_control_recipients(
         &mut self,
     ) -> Result<(), PersistedRestoreError> {
-        crate::game::ability_utils::restore_or_refuse_legacy_give_control_recipients(self)
+        if self.scan_legacy_give_control_recipients()? {
+            self.resolve_legacy_give_control_recipients_untargeted();
+        }
+        Ok(())
+    }
+
+    /// The three persisted prompt locations: the live prompt, the prompt parked
+    /// behind trigger ordering, and the staged payment's base prompt.
+    fn persisted_parked_prompts(&self) -> impl Iterator<Item = &WaitingFor> + '_ {
+        std::iter::once(&self.waiting_for)
+            .chain(
+                self.pending_trigger_order
+                    .as_ref()
+                    .and_then(|order| order.resume_after_ordering.as_deref()),
+            )
+            .chain(
+                self.payment_transaction
+                    .as_deref()
+                    .map(|transaction| &transaction.base_waiting_for),
+            )
+    }
+
+    /// Stack entries whose targets are still being announced: the trigger
+    /// entry awaiting its target choice and every copy in an Announce walk.
+    fn under_construction_entry_ids(&self) -> Vec<ObjectId> {
+        self.pending_trigger_entry
+            .into_iter()
+            .chain(self.persisted_parked_prompts().filter_map(|prompt| {
+                crate::game::effects::copy_choice::walk_of(prompt)
+                    .filter(|(walk, _)| walk.mode == CopyChoiceMode::Announce)
+                    .map(|(walk, _)| walk.copy_id)
+            }))
+            .collect()
+    }
+
+    /// The chain a parked target-slot prompt announces, with each slot's
+    /// offered targets, or `None` for any other prompt.
+    fn parked_slot_prompt_chain<'a>(
+        &'a self,
+        prompt: &'a WaitingFor,
+    ) -> Option<(&'a ResolvedAbility, Vec<&'a [TargetRef]>)> {
+        match prompt {
+            WaitingFor::TargetSelection {
+                pending_cast,
+                target_slots,
+                ..
+            } => Some((
+                pending_cast.ability.as_ref(),
+                target_slots
+                    .iter()
+                    .map(|slot| slot.legal_targets.as_slice())
+                    .collect(),
+            )),
+            WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                let chain = self
+                    .pending_trigger
+                    .as_deref()
+                    .map(|trigger| trigger.ability.as_ref())
+                    .or_else(|| {
+                        let entry_id = self.pending_trigger_entry?;
+                        self.stack
+                            .iter()
+                            .find(|entry| entry.id == entry_id)?
+                            .ability()
+                    })?;
+                Some((
+                    chain,
+                    target_slots
+                        .iter()
+                        .map(|slot| slot.legal_targets.as_slice())
+                        .collect(),
+                ))
+            }
+            WaitingFor::CopyRetarget {
+                copy_id,
+                target_slots,
+                announcer_election: None,
+                ..
+            } if crate::game::effects::copy_choice::walk_of(prompt)
+                .is_some_and(|(walk, _)| walk.mode == CopyChoiceMode::Announce) =>
+            {
+                let chain = self
+                    .stack
+                    .iter()
+                    .chain(self.persisted_staged_copy_entries())
+                    .find(|entry| entry.id == *copy_id)?
+                    .ability()?;
+                Some((
+                    chain,
+                    target_slots
+                        .iter()
+                        .map(|slot| slot.legal_alternatives.as_slice())
+                        .collect(),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// CR 601.2c: whether an in-flight cast has committed its announced targets
+    /// (it is paying costs and is not an activation or X cast whose target
+    /// declaration is still pending).
+    fn in_flight_cast_targets_committed(pending: &PendingCast) -> bool {
+        !pending.deferred_target_selection
+            && !(pending.activation_ability_index.is_some()
+                && pending.activation_target_selection.is_pending())
+    }
+
+    /// Every in-flight cast whose targets are committed (`Costs` stage), live
+    /// or stored in a parked prompt.
+    fn committed_in_flight_casts(&self) -> impl Iterator<Item = &PendingCast> + '_ {
+        let live_committed = self.pending_cast_stage() == Some(PendingCastStage::Costs);
+        let live = PendingCastOwner::ALL
+            .into_iter()
+            .filter(move |_| live_committed)
+            .filter_map(move |owner| self.pending_cast_at(owner));
+        let stored = self
+            .pending_trigger_order
+            .as_ref()
+            .and_then(|order| order.resume_after_ordering.as_deref())
+            .into_iter()
+            .chain(
+                self.payment_transaction
+                    .as_deref()
+                    .map(|transaction| &transaction.base_waiting_for),
+            )
+            .filter_map(WaitingFor::pending_cast_with_stage)
+            .filter(|(_, stage)| *stage == PendingCastStage::Costs)
+            .map(|(pending, _)| pending);
+        live.chain(stored)
+            .filter(|pending| Self::in_flight_cast_targets_committed(pending))
+    }
+
+    /// Read-only pass of [`Self::restore_or_refuse_legacy_give_control_recipients`]:
+    /// `Ok(true)` when a legacy node can be resolved untargeted, and an error
+    /// when any legacy node cannot.
+    fn scan_legacy_give_control_recipients(&self) -> Result<bool, PersistedRestoreError> {
+        use crate::game::ability_utils::{
+            chain_any, give_control_recipient_unannounced, untargeted_legacy_give_control_recipient,
+        };
+        use crate::types::ability::{give_control_recipient_slot_filter, TargetChoiceTiming};
+        let refuse = Err(PersistedRestoreError::LegacyGiveControlRecipientNotRestorable);
+
+        // CR 601.2c: a current target prompt always offers the required
+        // recipient slot (only players); a released prompt built its slots
+        // without it.
+        for prompt in self.persisted_parked_prompts() {
+            let Some((chain, slots)) = self.parked_slot_prompt_chain(prompt) else {
+                continue;
+            };
+            let gate_fires = chain_any(chain, &|node| {
+                node.target_choice_timing == TargetChoiceTiming::Stack
+                    && give_control_recipient_slot_filter(&node.effect).is_some()
+            });
+            let has_recipient_slot = slots.iter().any(|offered| {
+                !offered.is_empty()
+                    && offered
+                        .iter()
+                        .all(|target| matches!(target, TargetRef::Player(_)))
+            });
+            if gate_fires && !has_recipient_slot {
+                return refuse;
+            }
+        }
+
+        // CR 608.2n: a resolving entry or a staged copy holds legacy validated
+        // copies in its frames; an entry whose targets are still being
+        // announced has a partial old-layout announcement.
+        let under_construction = self.under_construction_entry_ids();
+        let resolving_or_staged = self
+            .resolving_stack_entry
+            .iter()
+            .chain(self.persisted_staged_copy_entries())
+            .filter_map(StackEntry::ability)
+            .any(|ability| chain_any(ability, &give_control_recipient_unannounced));
+        let partly_announced = |node: &ResolvedAbility| {
+            !node.targets.is_empty() && give_control_recipient_unannounced(node)
+        };
+        let announcing = self
+            .stack
+            .iter()
+            .filter(|entry| under_construction.contains(&entry.id))
+            .filter_map(StackEntry::ability)
+            .chain(
+                self.pending_trigger
+                    .as_deref()
+                    .map(|trigger| trigger.ability.as_ref()),
+            )
+            .any(|ability| chain_any(ability, &partly_announced));
+        if resolving_or_staged || announcing {
+            return refuse;
+        }
+
+        // CR 102.2 / CR 800.4a: a committed legacy node resolves untargeted
+        // only when its recipient is "target opponent" and exactly one living
+        // opponent remains.
+        let unrepairable = |node: &ResolvedAbility| {
+            give_control_recipient_unannounced(node)
+                && (untargeted_legacy_give_control_recipient(node).is_none()
+                    || crate::game::players::opponents(self, node.controller).len() != 1)
+        };
+        let committed: Vec<&ResolvedAbility> = self
+            .stack
+            .iter()
+            .filter(|entry| !under_construction.contains(&entry.id))
+            .chain(self.departed_activated_abilities.values())
+            .chain(self.departed_triggered_abilities.values())
+            .chain(
+                self.departed_stack_spells
+                    .values()
+                    .flat_map(|records| records.values().map(|record| &record.entry)),
+            )
+            .filter_map(StackEntry::ability)
+            .chain(
+                self.committed_in_flight_casts()
+                    .map(|pending| pending.ability.as_ref()),
+            )
+            .collect();
+        if committed
+            .iter()
+            .any(|ability| chain_any(ability, &unrepairable))
+        {
+            return refuse;
+        }
+        Ok(committed
+            .iter()
+            .any(|ability| chain_any(ability, &give_control_recipient_unannounced)))
+    }
+
+    /// Mutable pass of [`Self::restore_or_refuse_legacy_give_control_recipients`],
+    /// run only after the scan admitted every legacy node: rewrites each
+    /// committed legacy node's recipient to its untargeted population.
+    fn resolve_legacy_give_control_recipients_untargeted(&mut self) {
+        use crate::game::ability_utils::{
+            chain_for_each_mut, give_control_recipient_unannounced,
+            untargeted_legacy_give_control_recipient,
+        };
+        // CR 115.10a: the released engine resolved this recipient as an
+        // untargeted player; the node keeps its announced permanent targets.
+        fn untarget(ability: &mut ResolvedAbility) {
+            chain_for_each_mut(ability, &mut |node| {
+                if !give_control_recipient_unannounced(node) {
+                    return;
+                }
+                let Some(untargeted) = untargeted_legacy_give_control_recipient(node) else {
+                    return;
+                };
+                if let crate::types::ability::Effect::GiveControl { recipient, .. } =
+                    &mut node.effect
+                {
+                    *recipient = untargeted;
+                }
+            });
+        }
+
+        let under_construction = self.under_construction_entry_ids();
+        let live_committed = self.pending_cast_stage() == Some(PendingCastStage::Costs);
+        for entry in self.stack.iter_mut() {
+            if under_construction.contains(&entry.id) {
+                continue;
+            }
+            if let Some(ability) = entry.ability_mut() {
+                untarget(ability);
+            }
+        }
+        for (_, entry) in self
+            .departed_activated_abilities
+            .iter_mut()
+            .chain(self.departed_triggered_abilities.iter_mut())
+        {
+            if let Some(ability) = entry.ability_mut() {
+                untarget(ability);
+            }
+        }
+        for (_, records) in self.departed_stack_spells.iter_mut() {
+            for (_, record) in records.iter_mut() {
+                if let Some(ability) = record.entry.ability_mut() {
+                    untarget(ability);
+                }
+            }
+        }
+        if live_committed {
+            for owner in PendingCastOwner::ALL {
+                self.edit_pending_cast_at(owner, |pending| {
+                    if Self::in_flight_cast_targets_committed(pending) {
+                        untarget(&mut pending.ability);
+                    }
+                });
+            }
+        }
+        let stored = self
+            .pending_trigger_order
+            .as_mut()
+            .and_then(|order| order.resume_after_ordering.as_deref_mut())
+            .into_iter()
+            .chain(
+                self.payment_transaction
+                    .as_deref_mut()
+                    .map(|transaction| &mut transaction.base_waiting_for),
+            );
+        for prompt in stored {
+            let costs_stage = matches!(
+                prompt.pending_cast_with_stage(),
+                Some((_, PendingCastStage::Costs))
+            );
+            if let Some(pending) = prompt.pending_cast_mut() {
+                if costs_stage && Self::in_flight_cast_targets_committed(pending) {
+                    untarget(&mut pending.ability);
+                }
+            }
+        }
     }
 
     /// The stack entries of `RepeatFor` staged copies (CR 707.10), which are
@@ -26675,13 +26990,15 @@ pub enum PersistedRestoreError {
     /// and they are never re-derived from the restored board.
     #[error("RESTORE_INCOMPATIBLE_GRANTED_ABILITY_DONOR_VALUES: This saved game contains an ability one permanent gained from another, whose copy effect keeps \"this ability\", and it was made by an earlier version of the game that did not keep the last-known values of the permanent it was gained from, which are needed to tell that ability's own restrictions apart from the grant's. It cannot be continued. Load a current save or start a new game.")]
     LegacyGrantedAbilityDonorValuesNotRestorable,
-    /// CR 115.1 + CR 601.2c + CR 608.2b: a save written before `GiveControl`
-    /// spells and abilities with a targeted recipient declared that recipient at
-    /// target position 0 omitted it from the serialized target list/slots.
-    /// Restorable only when the board has a unique legal living recipient (and
-    /// not at a parked `TargetSelection` / `CopyRetarget` prompt or when a
-    /// current save already recorded or pruned slot 0).
-    #[error("RESTORE_INCOMPATIBLE_GIVE_CONTROL_RECIPIENT: This saved game contains a control-changing spell or ability from an earlier version of the game that did not record its target recipient player, and that recipient cannot be uniquely restored. It cannot be continued. Load a current save or start a new game.")]
+    /// CR 115.1 + CR 601.2c + CR 608.2b + CR 608.2n: a save written before
+    /// `GiveControl` spells and abilities declared a "target opponent" or
+    /// "target player" recipient as a target. Such a node is restored by
+    /// resolving its recipient untargeted only when it is committed (on the
+    /// stack, departed, or paying costs), its recipient is "target opponent",
+    /// and exactly one living opponent remains (CR 102.2 / CR 800.4a); every
+    /// other legacy node, including one resolving or whose targets are being
+    /// chosen, is refused.
+    #[error("RESTORE_INCOMPATIBLE_GIVE_CONTROL_RECIPIENT: This saved game contains a control-changing spell or ability from an earlier version of the game, which did not record the player chosen to gain control. That player can be recovered only when one opponent remains, when its text says \"target opponent\", and when it is not in the middle of resolving or of choosing its targets. It cannot be continued. Load a current save or start a new game.")]
     LegacyGiveControlRecipientNotRestorable,
     /// CR 613.11: the old writer did not retain this emblem's relative order.
     #[error("old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]

@@ -19608,7 +19608,7 @@ mod tests {
         .expect("Llanowar Elves mana ability resolves inline");
         assert!(
             matches!(elves_res.waiting_for, WaitingFor::Priority { .. }),
-            "CR 605.3a: Llanowar Elves must return directly to Priority, got {:?}",
+            "CR 605.3b: Llanowar Elves must return directly to Priority, got {:?}",
             elves_res.waiting_for
         );
         assert_eq!(
@@ -19616,7 +19616,7 @@ mod tests {
                 .mana_pool
                 .count_color(ManaType::Green),
             1,
-            "CR 605.3a: Llanowar Elves adds {{G}} immediately"
+            "CR 605.3b: Llanowar Elves adds {{G}} immediately"
         );
 
         // Synthetic ablation of Witch Engine without GiveControl: {T}: Add {B}{B}{B}{B}

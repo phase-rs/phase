@@ -14,6 +14,10 @@
 //! Every card below is driven from its verbatim MTGJSON Oracle text. Rows are
 //! labeled VM R1–R20 per the implementation plan's verification matrix.
 
+use std::io::Read;
+use std::sync::{Arc, OnceLock};
+
+use engine::database::CardDatabase;
 use engine::game::ability_utils::{
     build_resolved_from_def, build_target_slots, chain_retarget_slots,
 };
@@ -21,21 +25,22 @@ use engine::game::combat::AttackTarget;
 use engine::game::effects::attach;
 use engine::game::game_object::AttachTarget as AttachTo;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
-    rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+    install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{
-    AbilityCost, AbilityKind, AdditionalCost, ChosenTargetSlots, Effect, EffectKind,
-    ResolvedAbility, TargetRef,
+    give_control_recipient_slot_filter, AbilityKind, Effect, EffectKind, ResolvedAbility,
+    TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
-    CastPaymentMode, CopyChoiceMode, PersistedGameState, PersistedRestoreError,
+    CastPaymentMode, CopyChoiceMode, GameState, PersistedGameState, PersistedRestoreError,
     PersistedRestoreFinalization, TargetSelectionSlot, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
@@ -46,7 +51,6 @@ use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
-use engine::game::object_reads::Reader;
 
 const P2: PlayerId = PlayerId(2);
 
@@ -1604,104 +1608,475 @@ fn coveted_falcon_retarget_swat_changes_recipient_and_rejects_duplicate_objects(
 }
 
 // ---------------------------------------------------------------------------
-// F1: Persisted-state restore boundary for <= v0.145.0 GiveControl layout
+// F1: restoring saves whose `GiveControl` recipient was never announced
+// (released v0.146.0 and earlier). The L-rows read frozen saves exported by
+// the released v0.145.0 engine (`legacy_saves/v0_145_0.provenance`); the
+// C-rows save current games, built from printed cards with real actions,
+// through the same writer and restore path.
 // ---------------------------------------------------------------------------
 
-const TWINCAST: &str =
-    "Copy target instant or sorcery spell. You may choose new targets for the copy.";
-const MIZZIXS_MASTERY: &str = "Exile target card that's an instant or sorcery from your graveyard. For each card exiled this way, copy it, and you may cast the copy without paying its mana cost. Exile Mizzix's Mastery.\nOverload {5}{R}{R}{R} (You may cast this spell for its overload cost. If you do, change \"target\" in its text to \"each.\")";
+/// Printed cards the restore database rehydrates (the integration card rows).
+const RESTORE_DB_CARDS: [&str; 7] = [
+    "Harmless Offering",
+    "Donate",
+    "Vislor Turlough",
+    "Iroh, Tea Master",
+    "Twincast",
+    "Mizzix's Mastery",
+    "Forest",
+];
 
-fn strip_legacy_give_control_recipient(ability: &mut ResolvedAbility) {
-    assert!(
-        matches!(ability.targets.first(), Some(TargetRef::Player(_))),
-        "expected slot-0 player target to strip, got {:?}",
-        ability.targets
-    );
-    ability.targets.remove(0);
-    if !ability.target_pins.is_empty() {
-        ability.target_pins.remove(0);
-    }
-    ability.declared_player_target_slots.clear();
-    if let ChosenTargetSlots::Recorded(slots) = &mut ability.chosen_target_slots {
-        *slots = slots.iter().filter_map(|&s| s.checked_sub(1)).collect();
-    }
+/// An installable card database holding the printed faces of
+/// [`RESTORE_DB_CARDS`], copied from the integration card rows.
+fn restore_db() -> Arc<CardDatabase> {
+    static DB: OnceLock<Arc<CardDatabase>> = OnceLock::new();
+    Arc::clone(DB.get_or_init(|| {
+        let shared = shared_card_db().expect("integration card DB");
+        let entries: serde_json::Map<String, serde_json::Value> = RESTORE_DB_CARDS
+            .iter()
+            .map(|name| {
+                let face = shared
+                    .get_face_by_name(name)
+                    .unwrap_or_else(|| panic!("{name} is in the integration card rows"));
+                let mut face_json = serde_json::to_value(face).expect("face serializes");
+                face_json["face_index"] = serde_json::json!(0);
+                (name.to_lowercase(), face_json)
+            })
+            .collect();
+        Arc::new(
+            CardDatabase::from_json_str(&serde_json::Value::Object(entries).to_string())
+                .expect("restore database loads"),
+        )
+    }))
 }
 
-fn prepare_restore_via_wire(
-    state: engine::types::game_state::GameState,
-) -> Result<engine::types::game_state::PreparedPersistedGameState, PersistedRestoreError> {
-    let bytes = serde_json::to_vec(&PersistedGameState::capture(state)).expect("serialize save");
-    let decoded: PersistedGameState = serde_json::from_slice(&bytes).expect("decode save");
-    decoded.prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
-}
-
-fn restore_via_wire_with_db(state: engine::types::game_state::GameState) -> GameRunner {
-    let db = shared_card_db().expect("integration card DB");
-    let restored = prepare_restore_via_wire(state)
-        .expect("prepare_for_restore must admit state")
-        .finalize_after_rehydration(|s| {
-            rehydrate_game_from_card_db_with_finalization(
-                s,
-                db,
-                CardDbRehydrationFinalization::Defer,
-            );
-            Ok(())
+/// The engine-wasm restore path: decode, `prepare_for_restore`, card-DB
+/// rehydration, then finalization.
+fn restore_through_production(
+    value: serde_json::Value,
+    db: &Arc<CardDatabase>,
+) -> Result<GameState, PersistedRestoreError> {
+    let saved: PersistedGameState =
+        serde_json::from_value(value).expect("saved payload decodes as PersistedGameState");
+    saved
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .and_then(|prepared| {
+            prepared.finalize_after_rehydration(|state| {
+                rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    db,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                install_card_db(state, Arc::clone(db));
+                Ok(())
+            })
         })
-        .expect("finalize_after_rehydration must succeed");
-    GameRunner::from_state(restored)
 }
 
+fn gunzip_fixture(gz: &[u8]) -> serde_json::Value {
+    let mut json = String::new();
+    flate2::read::GzDecoder::new(gz)
+        .read_to_string(&mut json)
+        .expect("fixture .json.gz must inflate to UTF-8 JSON");
+    serde_json::from_str(&json).expect("fixture must be JSON")
+}
+
+/// Saves a current game through the trusted writer.
+fn save_current(runner: &GameRunner) -> serde_json::Value {
+    serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the current game serializes")
+}
+
+/// Saves and restores a current game; a current save must always restore.
+fn save_and_restore_current(runner: &GameRunner) -> GameRunner {
+    GameRunner::from_state(
+        restore_through_production(save_current(runner), &restore_db())
+            .expect("a current save restores"),
+    )
+}
+
+fn assert_refused(result: Result<GameState, PersistedRestoreError>, label: &str) {
+    let error = result.expect_err(label);
+    assert_eq!(
+        error,
+        PersistedRestoreError::LegacyGiveControlRecipientNotRestorable,
+        "{label}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("RESTORE_INCOMPATIBLE_GIVE_CONTROL_RECIPIENT:"),
+        "{label}: {error}"
+    );
+}
+
+fn give_control_recipient_of(ability: &ResolvedAbility) -> &TargetFilter {
+    match &ability.effect {
+        Effect::GiveControl { recipient, .. } => recipient,
+        other => panic!("expected a GiveControl node, found {other:?}"),
+    }
+}
+
+/// REACH: the saved node is a released-layout `GiveControl` node: its
+/// recipient claims a slot under the current gate, yet its saved targets are
+/// `targets` (no recipient).
+fn assert_released_give_control_node(
+    node: &serde_json::Value,
+    recipient: serde_json::Value,
+    targets: serde_json::Value,
+) {
+    assert_eq!(node["effect"]["type"], serde_json::json!("GiveControl"));
+    assert_eq!(node["effect"]["recipient"], recipient);
+    assert_eq!(node["targets"], targets);
+    let effect: Effect =
+        serde_json::from_value(node["effect"].clone()).expect("the saved effect decodes");
+    assert!(
+        give_control_recipient_slot_filter(&effect).is_some(),
+        "REACH: the current gate makes the saved recipient a declared target"
+    );
+    assert!(
+        node.get("declared_player_target_slots").is_none(),
+        "REACH: the released node never announced a player"
+    );
+}
+
+fn typed_opponent_json() -> serde_json::Value {
+    serde_json::json!({"controller": "Opponent", "properties": [], "type": "Typed", "type_filters": []})
+}
+
+/// Passes priority until the stack is empty, collecting every event.
+fn pass_until_stack_empty(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..16 {
+        if runner.state().stack.is_empty() {
+            return events;
+        }
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("priority passes")
+                .events,
+        );
+    }
+    panic!("the stack did not empty: {:?}", runner.state().waiting_for);
+}
+
+/// L-A: a released two-player save with Harmless Offering on the stack,
+/// targeting only the Forest. Restore resolves its "target opponent" recipient
+/// untargeted, as the released engine did, so the sole opponent gains the
+/// Forest. Reverted, the current validator reads the Forest as the recipient
+/// slot, drops it, and the spell is countered (`AllTargetsIllegal`).
 #[test]
-fn f1_legacy_two_player_harmless_offering_restores_and_transfers_forest() {
-    let mut scenario = GameScenario::new();
+fn released_v0_145_two_player_harmless_offering_on_stack_resolves_untargeted() {
+    let raw = gunzip_fixture(include_bytes!(
+        "../fixtures/legacy_saves/v0_145_0/harmless_offering_stack_two_player.json.gz"
+    ));
+    let forest = ObjectId(1);
+    assert_eq!(raw["state"]["players"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        raw["state"]["waiting_for"]["type"],
+        serde_json::json!("Priority")
+    );
+    assert_released_give_control_node(
+        &raw["state"]["stack"][0]["kind"]["data"]["ability"],
+        typed_opponent_json(),
+        serde_json::json!([{"Object": 1}]),
+    );
+
+    let state = restore_through_production(raw, &restore_db())
+        .expect("a released two-player Harmless Offering restores");
+    let entry = &state.stack[0];
+    let offering = entry.id;
+    let ability = entry.ability().expect("the spell's ability");
+    assert_eq!(give_control_recipient_of(ability), &TargetFilter::Opponent);
+    assert_eq!(ability.targets, vec![TargetRef::Object(forest)]);
+    assert_eq!(state.objects[&forest].controller, P0);
+
+    let mut runner = GameRunner::from_state(state);
+    let events = pass_until_stack_empty(&mut runner);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::StackResolved {
+                object_id,
+                outcome: StackResolutionOutcome::Resolved,
+            } if *object_id == offering
+        )),
+        "CR 608.2b: the restored spell resolves with its Forest target: {events:?}"
+    );
+    assert_eq!(
+        runner.state().objects[&forest].controller,
+        P1,
+        "the sole opponent gains control of the Forest"
+    );
+}
+
+/// L-B: the same released save with two opponents. Resolving the recipient
+/// untargeted would turn the caster's targeted choice into a resolution-time
+/// one, so restore refuses. Paired positive: L-A (one opponent).
+#[test]
+fn released_v0_145_three_player_harmless_offering_is_refused() {
+    let raw = gunzip_fixture(include_bytes!(
+        "../fixtures/legacy_saves/v0_145_0/harmless_offering_stack_three_player.json.gz"
+    ));
+    assert_eq!(raw["state"]["players"].as_array().map(Vec::len), Some(3));
+    assert_released_give_control_node(
+        &raw["state"]["stack"][0]["kind"]["data"]["ability"],
+        typed_opponent_json(),
+        serde_json::json!([{"Object": 1}]),
+    );
+    assert_refused(
+        restore_through_production(raw, &restore_db()),
+        "two living opponents make the released recipient ambiguous",
+    );
+}
+
+/// L-C (R-F6): a released two-player save with Vislor Turlough's ETB trigger
+/// on the stack. The released parser stored its untargeted "an opponent" in
+/// the same shape as "target opponent"; restore resolves it untargeted and
+/// inserts no recipient target, matching the current parse.
+#[test]
+fn released_v0_145_vislor_trigger_resolves_untargeted() {
+    let raw = gunzip_fixture(include_bytes!(
+        "../fixtures/legacy_saves/v0_145_0/vislor_trigger_stack_two_player.json.gz"
+    ));
+    let vislor = ObjectId(1);
+    assert_eq!(
+        raw["state"]["stack"][0]["kind"]["type"],
+        serde_json::json!("TriggeredAbility")
+    );
+    assert_released_give_control_node(
+        &raw["state"]["stack"][0]["kind"]["data"]["ability"],
+        typed_opponent_json(),
+        serde_json::json!([]),
+    );
+
+    let state = restore_through_production(raw, &restore_db())
+        .expect("a released two-player Vislor trigger restores");
+    let ability = state.stack[0].ability().expect("the trigger's ability");
+    assert_eq!(give_control_recipient_of(ability), &TargetFilter::Opponent);
+    assert!(
+        ability.targets.is_empty(),
+        "no recipient target is inserted"
+    );
+
+    let mut runner = GameRunner::from_state(state);
+    let (offered, events) = settle_with_optional_collecting(&mut runner, true);
+    assert!(offered, "the 'you may' choice is offered");
+    assert_eq!(runner.state().objects[&vislor].controller, P1);
+    assert_eq!(runner.state().objects[&vislor].owner, P0);
+    assert_eq!(
+        resolved_kinds(&events),
+        vec![EffectKind::GiveControl, EffectKind::Goad],
+        "the restored trigger runs its handoff and its goad rider"
+    );
+    assert_priority_and_empty_stack(&runner, "L-C");
+}
+
+/// L-D: a released save paused at Iroh's `OptionalEffectChoice`. The trigger
+/// is mid-resolution (CR 608.2n): `resolving_stack_entry` and its frame hold
+/// the validated old-layout node, so restore refuses. Paired positive: C4.
+#[test]
+fn released_v0_145_iroh_mid_resolution_is_refused() {
+    let raw = gunzip_fixture(include_bytes!(
+        "../fixtures/legacy_saves/v0_145_0/iroh_optional_prompt_two_player.json.gz"
+    ));
+    assert_eq!(
+        raw["state"]["waiting_for"]["type"],
+        serde_json::json!("OptionalEffectChoice")
+    );
+    assert_released_give_control_node(
+        &raw["state"]["resolving_stack_entry"]["kind"]["data"]["ability"],
+        typed_opponent_json(),
+        serde_json::json!([{"Object": 2}]),
+    );
+    assert_refused(
+        restore_through_production(raw, &restore_db()),
+        "a released node mid-resolution is refused",
+    );
+}
+
+/// L-E: a released save parked at Harmless Offering's `TargetSelection`,
+/// whose slots the released engine built without the recipient. Paired
+/// positive: C2.
+#[test]
+fn released_v0_145_harmless_offering_target_prompt_is_refused() {
+    let raw = gunzip_fixture(include_bytes!(
+        "../fixtures/legacy_saves/v0_145_0/harmless_offering_target_prompt_two_player.json.gz"
+    ));
+    let prompt = &raw["state"]["waiting_for"];
+    assert_eq!(prompt["type"], serde_json::json!("TargetSelection"));
+    let slots = prompt["data"]["target_slots"]
+        .as_array()
+        .expect("saved target slots");
+    assert_eq!(slots.len(), 1, "REACH: only the permanent slot was built");
+    assert_eq!(
+        slots[0]["legal_targets"],
+        serde_json::json!([{"Object": 1}, {"Object": 2}])
+    );
+    assert_refused(
+        restore_through_production(raw, &restore_db()),
+        "a released target prompt without the recipient slot is refused",
+    );
+}
+
+/// L-F: a released two-player save with Donate on the stack. "Target player"
+/// has no untargeted reading (both players match), so restore refuses. Paired
+/// positive: L-A.
+#[test]
+fn released_v0_145_donate_is_refused() {
+    let raw = gunzip_fixture(include_bytes!(
+        "../fixtures/legacy_saves/v0_145_0/donate_stack_two_player.json.gz"
+    ));
+    assert_eq!(raw["state"]["players"].as_array().map(Vec::len), Some(2));
+    assert_released_give_control_node(
+        &raw["state"]["stack"][0]["kind"]["data"]["ability"],
+        serde_json::json!({"type": "Player"}),
+        serde_json::json!([{"Object": 1}]),
+    );
+    assert_refused(
+        restore_through_production(raw, &restore_db()),
+        "a released 'target player' recipient is refused",
+    );
+}
+
+/// Pool mana for the current rows.
+fn mana(color: ManaType) -> ManaUnit {
+    ManaUnit::new(color, ObjectId(0), false, vec![])
+}
+
+fn harmless_offering_scenario(players: u8) -> (GameScenario, ObjectId, ObjectId) {
+    let db = shared_card_db().expect("integration card DB");
+    let mut scenario = if players == 2 {
+        GameScenario::new()
+    } else {
+        GameScenario::new_n_player(players, 7)
+    };
     scenario.at_phase(Phase::PreCombatMain);
     let forest = scenario.add_basic_land(P0, ManaColor::Green);
-    let offering = scenario
-        .add_spell_to_hand_from_oracle(P0, "Harmless Offering", false, HARMLESS_OFFERING)
-        .with_mana_cost(ManaCost::zero())
-        .id();
-    let mut runner = scenario.build();
+    let offering = scenario.add_real_card(P0, "Harmless Offering", Zone::Hand, db);
+    (scenario, forest, offering)
+}
 
+/// C1: a current two-player save with Harmless Offering on the stack keeps its
+/// announced recipient and permanent, and resolves.
+#[test]
+fn current_harmless_offering_on_stack_restores_untouched() {
+    let (mut scenario, forest, offering) = harmless_offering_scenario(2);
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            mana(ManaType::Colorless),
+            mana(ManaType::Colorless),
+            mana(ManaType::Red),
+        ],
+    );
+    let mut runner = scenario.build();
     runner
         .cast(offering)
         .target_player(P1)
         .target_objects(&[forest])
         .commit();
-
-    let mut legacy_state = runner.state().clone();
-    let entry = legacy_state
-        .stack
-        .iter_mut()
-        .find(|e| e.source_id == offering)
-        .expect("Harmless Offering on stack");
-    strip_legacy_give_control_recipient(entry.ability_mut().expect("spell ability"));
-
-    let mut restored = restore_via_wire_with_db(legacy_state);
-    restored.advance_until_stack_empty();
+    let before = runner.state().stack[0]
+        .ability()
+        .expect("spell ability")
+        .clone();
     assert_eq!(
-        restored.state().objects[&forest].controller,
-        P1,
-        "CR 608.2b + CR 613.1b: restored legacy 2P Harmless Offering transfers Forest to P1"
+        before.targets,
+        vec![TargetRef::Player(P1), TargetRef::Object(forest)]
     );
-    assert_priority_and_empty_stack(&restored, "F1-2P-HarmlessOffering");
+
+    let mut restored = save_and_restore_current(&runner);
+    let after = restored.state().stack[0].ability().expect("spell ability");
+    assert_eq!(after.targets, before.targets);
+    assert_eq!(
+        give_control_recipient_of(after),
+        give_control_recipient_of(&before)
+    );
+    pass_until_stack_empty(&mut restored);
+    assert_eq!(restored.state().objects[&forest].controller, P1);
 }
 
+/// C2: a current three-player save at Harmless Offering's `TargetSelection`
+/// (its recipient slot offered) restores with the same slots and continues.
 #[test]
-fn f1_legacy_two_player_iroh_optional_effect_restores_and_transfers_permanent() {
-    let mut scenario = GameScenario::new();
+fn current_harmless_offering_target_prompt_restores_untouched() {
+    let (mut scenario, forest, offering) = harmless_offering_scenario(3);
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            mana(ManaType::Colorless),
+            mana(ManaType::Colorless),
+            mana(ManaType::Red),
+        ],
+    );
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&offering].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: offering,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Harmless Offering");
+    let (slots_before, _) = current_target_prompt(&runner, "C2 recipient slot");
+
+    let mut restored = save_and_restore_current(&runner);
+    let (slots_after, legals) = current_target_prompt(&restored, "C2 restored slot");
+    assert_eq!(slots_after, slots_before);
+    assert!(legals.contains(&TargetRef::Player(P2)), "{legals:?}");
+    choose_target(&mut restored, Some(TargetRef::Player(P2)));
+    choose_target(&mut restored, Some(TargetRef::Object(forest)));
+    pass_until_stack_empty(&mut restored);
+    assert_eq!(restored.state().objects[&forest].controller, P2);
+}
+
+/// C3 + C4: a current three-player Iroh save at its trigger's target prompt
+/// restores untouched; after both targets are chosen, a save at the
+/// mid-resolution `OptionalEffectChoice` restores and the handoff completes.
+#[test]
+fn current_iroh_target_prompt_and_optional_choice_restore_untouched() {
+    let db = shared_card_db().expect("integration card DB");
+    let mut scenario = GameScenario::new_n_player(3, 7);
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Iroh, Tea Master", 2, 2, IROH_TEA_MASTER);
-    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    scenario.add_real_card(P0, "Iroh, Tea Master", Zone::Battlefield, db);
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
     let mut runner = scenario.build();
     runner.advance_to_phase(Phase::BeginCombat);
 
-    current_target_prompt(&runner, "Iroh recipient");
-    choose_target(&mut runner, Some(TargetRef::Player(P1)));
-    current_target_prompt(&runner, "Iroh permanent");
-    choose_target(&mut runner, Some(TargetRef::Object(bear)));
-
-    // Resolve until OptionalEffectChoice pauses mid-resolution.
-    for _ in 0..16 {
+    // C3: the trigger entry is under construction (no targets yet).
+    let (slots_before, _) = current_target_prompt(&runner, "C3 recipient slot");
+    let entry_id = runner
+        .state()
+        .pending_trigger_entry
+        .expect("the trigger entry awaits its targets");
+    let entry_before = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == entry_id)
+        .and_then(|entry| entry.ability())
+        .expect("trigger entry ability")
+        .clone();
+    assert!(entry_before.targets.is_empty());
+    let mut runner = save_and_restore_current(&runner);
+    let (slots_after, _) = current_target_prompt(&runner, "C3 restored slot");
+    assert_eq!(slots_after, slots_before);
+    let entry_after = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == entry_id)
+        .and_then(|entry| entry.ability())
+        .expect("restored trigger entry ability");
+    assert_eq!(
+        give_control_recipient_of(entry_after),
+        give_control_recipient_of(&entry_before)
+    );
+    choose_target(&mut runner, Some(TargetRef::Player(P2)));
+    choose_target(&mut runner, Some(TargetRef::Object(forest)));
+    for _ in 0..8 {
         if matches!(
             runner.state().waiting_for,
             WaitingFor::OptionalEffectChoice { .. }
@@ -1710,537 +2085,275 @@ fn f1_legacy_two_player_iroh_optional_effect_restores_and_transfers_permanent() 
         }
         runner
             .act(GameAction::PassPriority)
-            .expect("advance to OptionalEffectChoice");
+            .expect("the trigger starts resolving");
     }
+
+    // C4: mid-resolution, the current node holds the recipient at position 0.
     assert!(
         matches!(
             runner.state().waiting_for,
             WaitingFor::OptionalEffectChoice { .. }
         ),
-        "reach guard: must pause at OptionalEffectChoice, got {:?}",
+        "{:?}",
         runner.state().waiting_for
     );
-
-    let mut legacy_state = runner.state().clone();
-    let resolving_ability = legacy_state
+    let resolving = runner
+        .state()
         .resolving_stack_entry
-        .as_mut()
-        .expect("resolving_stack_entry present")
-        .ability_mut()
-        .expect("trigger ability");
-    strip_legacy_give_control_recipient(resolving_ability);
-    let frame = legacy_state
-        .resolution_stack
-        .active_optional_effect_mut()
-        .expect("active OptionalEffectFrame");
-    strip_legacy_give_control_recipient(&mut frame.ability);
-
-    let mut restored = restore_via_wire_with_db(legacy_state);
-    restored
-        .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("accept restored Iroh optional choice");
-    restored.advance_until_stack_empty();
-
+        .as_ref()
+        .and_then(|entry| entry.ability())
+        .expect("the resolving trigger");
     assert_eq!(
-        restored.state().objects[&bear].controller,
-        P1,
-        "CR 613.1b: restored legacy 2P Iroh transfers Bear to P1"
+        resolving.targets,
+        vec![TargetRef::Player(P2), TargetRef::Object(forest)]
     );
-    let allies = tokens_named(&restored, "Ally");
-    assert_eq!(allies.len(), 1, "Iroh creates Ally token on handoff");
-    assert_eq!(p1p1_count(&restored, allies[0]), 1);
-    assert_priority_and_empty_stack(&restored, "F1-2P-Iroh-MidResolution");
+    let mut runner = save_and_restore_current(&runner);
+    let offered = settle_with_optional(&mut runner, true);
+    assert!(offered, "the restored optional choice is still offered");
+    assert_eq!(runner.state().objects[&forest].controller, P2);
+    let allies = tokens_named(&runner, "Ally");
+    assert_eq!(allies.len(), 1, "the reflexive trigger creates the Ally");
+    assert_eq!(runner.state().objects[&allies[0]].controller, P0);
 }
 
+/// C5: a current two-player save paused at Harmless Offering's mana payment
+/// (a committed cast held by the external owner) restores untouched; paying
+/// finishes the cast and it resolves.
 #[test]
-fn f1_legacy_ambiguous_untargetable_and_parked_give_control_are_refused() {
-    // 1. Legacy 3-player Harmless Offering on stack -> refused (2 opponents).
-    {
-        let mut scenario = GameScenario::new_n_player(3, 7);
-        scenario.at_phase(Phase::PreCombatMain);
-        let forest = scenario.add_basic_land(P0, ManaColor::Green);
-        let offering = scenario
-            .add_spell_to_hand_from_oracle(P0, "Harmless Offering", false, HARMLESS_OFFERING)
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let mut runner = scenario.build();
-        runner
-            .cast(offering)
-            .target_player(P1)
-            .target_objects(&[forest])
-            .commit();
-
-        let mut legacy = runner.state().clone();
-        strip_legacy_give_control_recipient(
-            legacy
-                .stack
-                .iter_mut()
-                .find(|e| e.source_id == offering)
-                .unwrap()
-                .ability_mut()
-                .unwrap(),
-        );
-        assert_eq!(
-            prepare_restore_via_wire(legacy).unwrap_err(),
-            PersistedRestoreError::LegacyGiveControlRecipientNotRestorable,
-            "3P legacy Harmless Offering must be refused"
-        );
+fn current_harmless_offering_at_mana_payment_restores_untouched() {
+    let (mut scenario, forest, offering) = harmless_offering_scenario(2);
+    let mountains = [
+        scenario.add_basic_land(P0, ManaColor::Red),
+        scenario.add_basic_land(P0, ManaColor::Red),
+    ];
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&offering].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: offering,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("announce Harmless Offering");
+    for _ in 0..2 {
+        if let WaitingFor::TargetSelection { selection, .. } = &runner.state().waiting_for {
+            let target = if selection
+                .current_legal_targets
+                .contains(&TargetRef::Player(P1))
+            {
+                TargetRef::Player(P1)
+            } else {
+                TargetRef::Object(forest)
+            };
+            choose_target(&mut runner, Some(target));
+        }
     }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let before = runner
+        .state()
+        .pending_cast
+        .as_deref()
+        .expect("the external owner holds the cast")
+        .ability
+        .clone();
+    assert_eq!(
+        before.targets,
+        vec![TargetRef::Player(P1), TargetRef::Object(forest)]
+    );
 
-    // 2. Legacy 2-player Donate on stack -> refused (Target player matches both P0 and P1).
-    {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        let forest = scenario.add_basic_land(P0, ManaColor::Green);
-        let donate = scenario
-            .add_spell_to_hand_from_oracle(P0, "Donate", false, DONATE)
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let mut runner = scenario.build();
+    let mut runner = save_and_restore_current(&runner);
+    let after = &runner
+        .state()
+        .pending_cast
+        .as_deref()
+        .expect("the restored cast")
+        .ability;
+    assert_eq!(after.targets, before.targets);
+    assert_eq!(
+        give_control_recipient_of(after),
+        give_control_recipient_of(&before)
+    );
+    for land in std::iter::once(forest).chain(mountains) {
         runner
-            .cast(donate)
-            .target_player(P1)
-            .target_objects(&[forest])
-            .commit();
-
-        let mut legacy = runner.state().clone();
-        strip_legacy_give_control_recipient(
-            legacy
-                .stack
-                .iter_mut()
-                .find(|e| e.source_id == donate)
-                .unwrap()
-                .ability_mut()
-                .unwrap(),
-        );
-        assert_eq!(
-            prepare_restore_via_wire(legacy).unwrap_err(),
-            PersistedRestoreError::LegacyGiveControlRecipientNotRestorable,
-            "2P legacy Donate must be refused"
-        );
-    }
-
-    // 3. Legacy 2-player Harmless Offering when P1 has hexproof -> refused.
-    {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        let forest = scenario.add_basic_land(P0, ManaColor::Green);
-        let offering = scenario
-            .add_spell_to_hand_from_oracle(P0, "Harmless Offering", false, HARMLESS_OFFERING)
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let calm = scenario
-            .add_spell_to_hand_from_oracle(P1, "Blossoming Calm", true, BLOSSOMING_CALM)
-            .from_oracle_text_with_keywords(&["Rebound"], BLOSSOMING_CALM)
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let mut runner = scenario.build();
-        runner
-            .cast(offering)
-            .target_player(P1)
-            .target_objects(&[forest])
-            .commit();
-
-        pass_until_priority(&mut runner, P1);
-        runner.cast(calm).commit();
-        runner.resolve_top();
-
-        let mut legacy = runner.state().clone();
-        strip_legacy_give_control_recipient(
-            legacy
-                .stack
-                .iter_mut()
-                .find(|e| e.source_id == offering)
-                .unwrap()
-                .ability_mut()
-                .unwrap(),
-        );
-        assert_eq!(
-            prepare_restore_via_wire(legacy).unwrap_err(),
-            PersistedRestoreError::LegacyGiveControlRecipientNotRestorable,
-            "2P legacy Harmless Offering with hexproof P1 must be refused"
-        );
-    }
-
-    // 4. Legacy 2-player TargetSelection missing recipient slot -> refused.
-    {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        let _forest = scenario.add_basic_land(P0, ManaColor::Green);
-        let _bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
-        let offering = scenario
-            .add_spell_to_hand_from_oracle(P0, "Harmless Offering", false, HARMLESS_OFFERING)
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let mut runner = scenario.build();
-        let offering_cid = runner.state().objects[&offering].card_id;
-        runner
-            .act(GameAction::CastSpell {
-                object_id: offering,
-                card_id: offering_cid,
-                targets: vec![],
+            .act(GameAction::ActivateAbility {
+                source_id: land,
+                ability_index: 0,
                 payment_mode: CastPaymentMode::Auto,
             })
-            .expect("cast Offering");
-
-        let mut legacy = runner.state().clone();
-        if let WaitingFor::TargetSelection {
-            target_slots,
-            selection,
-            ..
-        } = &mut legacy.waiting_for
-        {
-            assert_eq!(target_slots.len(), 2);
-            target_slots.remove(0);
-            selection.current_legal_targets = target_slots[0].legal_targets.clone();
-        } else {
-            panic!("expected TargetSelection");
-        }
-        assert_eq!(
-            prepare_restore_via_wire(legacy).unwrap_err(),
-            PersistedRestoreError::LegacyGiveControlRecipientNotRestorable,
-            "legacy TargetSelection missing recipient slot must be refused"
-        );
+            .expect("the land taps for mana");
     }
-
-    // 5. Legacy 2-player CopyRetarget missing recipient slot -> refused.
-    {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        let forest = scenario.add_basic_land(P0, ManaColor::Green);
-        let _bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
-        let offering = scenario
-            .add_spell_to_hand_from_oracle(P0, "Harmless Offering", false, HARMLESS_OFFERING)
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let twincast = scenario
-            .add_spell_to_hand_from_oracle(P0, "Twincast", true, TWINCAST)
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let mut runner = scenario.build();
-        runner
-            .cast(offering)
-            .target_player(P1)
-            .target_objects(&[forest])
-            .commit();
-
-        let offering_stack_id = runner.state().stack.last().unwrap().id;
-        runner
-            .cast(twincast)
-            .target_object(offering_stack_id)
-            .commit();
-        for _ in 0..8 {
-            match runner.state().waiting_for.clone() {
-                WaitingFor::CopyRetarget { .. } => break,
-                WaitingFor::OptionalEffectChoice { .. } => {
-                    runner
-                        .act(GameAction::DecideOptionalEffect { accept: true })
-                        .expect("accept Twincast retarget");
-                    break;
-                }
-                WaitingFor::Priority { .. } => {
-                    runner
-                        .act(GameAction::PassPriority)
-                        .expect("resolve Twincast");
-                }
-                other => panic!("unexpected waiting_for: {other:?}"),
-            }
-        }
-        let WaitingFor::CopyRetarget { copy_id, .. } = runner.state().waiting_for else {
-            panic!(
-                "expected CopyRetarget, got {:?}",
-                runner.state().waiting_for
-            );
-        };
-
-        let mut legacy = runner.state().clone();
-        if let WaitingFor::CopyRetarget { target_slots, .. } = &mut legacy.waiting_for {
-            assert_eq!(target_slots.len(), 2);
-            target_slots.remove(0);
-        }
-        strip_legacy_give_control_recipient(
-            legacy
-                .stack
-                .iter_mut()
-                .find(|e| e.id == copy_id)
-                .unwrap()
-                .ability_mut()
-                .unwrap(),
-        );
-        assert_eq!(
-            prepare_restore_via_wire(legacy).unwrap_err(),
-            PersistedRestoreError::LegacyGiveControlRecipientNotRestorable,
-            "legacy CopyRetarget missing recipient slot must be refused"
-        );
-    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the payment finishes");
+    pass_until_stack_empty(&mut runner);
+    assert_eq!(runner.state().objects[&forest].controller, P1);
 }
 
+/// C6: a current three-player save at Twincast's copy `CopyRetarget` prompt
+/// (Retarget mode) restores untouched. Keeping every target, the copy gives
+/// the Forest to P1; the original then finds its Forest target illegal.
 #[test]
-fn f1_current_save_non_regression_guards_restore_cleanly() {
-    // 1. Current 3P Iroh paused at WaitingFor::TriggerTargetSelection (empty stack targets).
-    {
-        let mut scenario = GameScenario::new_n_player(3, 7);
-        scenario.at_phase(Phase::PreCombatMain);
-        scenario.add_creature_from_oracle(P0, "Iroh, Tea Master", 2, 2, IROH_TEA_MASTER);
-        let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
-        let mut runner = scenario.build();
-        runner.advance_to_phase(Phase::BeginCombat);
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::TriggerTargetSelection { .. }
-        ));
-        let entry_id = runner
-            .state()
-            .pending_trigger_entry
-            .expect("pending_trigger_entry");
-        assert!(runner
-            .state()
-            .stack
-            .iter()
-            .find(|e| e.id == entry_id)
-            .unwrap()
-            .ability()
-            .unwrap()
-            .targets
-            .is_empty());
-
-        let mut restored = restore_via_wire_with_db(runner.state().clone());
-        choose_target(&mut restored, Some(TargetRef::Player(P2)));
-        choose_target(&mut restored, Some(TargetRef::Object(bear)));
-        assert!(settle_with_optional(&mut restored, true));
-        assert_eq!(restored.state().objects[&bear].controller, P2);
-    }
-
-    // 2. Current 3P copy at WaitingFor::CopyRetarget { mode: Some(Announce), .. }.
-    {
-        let mut scenario = GameScenario::new_n_player(3, 7);
-        scenario.at_phase(Phase::PreCombatMain);
-        let forest = scenario.add_basic_land(P0, ManaColor::Green);
-        let offering_gy = scenario
-            .add_spell_to_graveyard(P0, "Harmless Offering", false)
-            .from_oracle_text(HARMLESS_OFFERING)
-            .id();
-        let mastery = scenario
-            .add_spell_to_hand(P0, "Mizzix's Mastery", false)
-            .from_oracle_text_with_keywords(&["Overload"], MIZZIXS_MASTERY)
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let mut runner = scenario.build();
-        runner.cast(mastery).target_object(offering_gy).commit();
-        for _ in 0..16 {
-            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-                break;
+fn current_twincast_copy_retarget_restores_untouched() {
+    let db = shared_card_db().expect("integration card DB");
+    let (mut scenario, forest, offering) = harmless_offering_scenario(3);
+    let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            mana(ManaType::Colorless),
+            mana(ManaType::Colorless),
+            mana(ManaType::Red),
+            mana(ManaType::Blue),
+            mana(ManaType::Blue),
+        ],
+    );
+    let mut runner = scenario.build();
+    runner
+        .cast(offering)
+        .target_player(P1)
+        .target_objects(&[forest])
+        .commit();
+    let offering_entry = runner.state().stack[0].id;
+    runner.cast(twincast).target_object(offering_entry).commit();
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::CopyRetarget { .. } => break,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("choose new targets for the copy");
             }
-            runner.act(GameAction::PassPriority).expect("pass");
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("Twincast resolves");
+            }
+            other => panic!("unexpected prompt: {other:?}"),
         }
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::ChooseFromZoneChoice { .. }
-        ));
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![offering_gy],
-            })
-            .expect("cast copy of Harmless Offering");
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::CopyRetarget {
-                mode: Some(CopyChoiceMode::Announce),
-                ..
-            }
-        ));
-
-        let mut restored = restore_via_wire_with_db(runner.state().clone());
-        restored
-            .act(GameAction::ChooseTarget {
-                target: Some(TargetRef::Player(P2)),
-            })
-            .expect("choose P2 recipient");
-        restored
-            .act(GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(forest)),
-            })
-            .expect("choose Forest");
-        restored.advance_until_stack_empty();
-        assert_eq!(restored.state().objects[&forest].controller, P2);
     }
-
-    // 3. Pre-target PendingCast with deferred_target_selection: true in 3P.
-    {
-        let mut scenario = GameScenario::new_n_player(3, 7);
-        scenario.at_phase(Phase::PreCombatMain);
-        let _forest = scenario.add_basic_land(P0, ManaColor::Green);
-        let offering = scenario
-            .add_spell_to_hand_from_oracle(P0, "Harmless Offering", false, HARMLESS_OFFERING)
-            .with_mana_cost(ManaCost::zero())
-            .with_additional_cost(AdditionalCost::Kicker {
-                costs: vec![AbilityCost::Mana {
-                    cost: ManaCost::generic(1),
-                }],
-                repeatability: Default::default(),
-            })
-            .id();
-        let mut runner = scenario.build();
-        let offering_cid = runner.state().objects[&offering].card_id;
-        runner
-            .act(GameAction::CastSpell {
-                object_id: offering,
-                card_id: offering_cid,
-                targets: vec![],
-                payment_mode: CastPaymentMode::Auto,
-            })
-            .expect("cast Offering");
-        // Simulate pre-target optional-cost pause with deferred_target_selection: true.
-        let mut state = runner.state().clone();
-        let WaitingFor::TargetSelection { pending_cast, .. } = state.waiting_for.clone() else {
-            panic!("expected TargetSelection");
-        };
-        let mut pre_target_pending = pending_cast;
-        pre_target_pending.deferred_target_selection = true;
-        assert!(pre_target_pending.ability.targets.is_empty());
-        state.waiting_for = WaitingFor::OptionalCostChoice {
-            player: P0,
-            cost: AdditionalCost::Kicker {
-                costs: vec![AbilityCost::Mana {
-                    cost: ManaCost::generic(1),
-                }],
-                repeatability: Default::default(),
-            },
-            times_kicked: 0,
-            origin: Default::default(),
-            gift_kind: None,
-            pending_cast: pre_target_pending,
-        };
-
-        let restored = restore_via_wire_with_db(state);
-        assert!(
-            matches!(
-                restored.state().waiting_for,
-                WaitingFor::OptionalCostChoice { .. }
-            ),
-            "pre-target deferred_target_selection PendingCast must restore untouched"
+    let WaitingFor::CopyRetarget { copy_id, mode, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected CopyRetarget, got {:?}",
+            runner.state().waiting_for
         );
+    };
+    assert_eq!(mode, Some(CopyChoiceMode::Retarget));
+    let prompt_before = serde_json::to_value(&runner.state().waiting_for).expect("prompt");
+    let copy_before = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == copy_id)
+        .and_then(|entry| entry.ability())
+        .expect("the copy is on the stack")
+        .clone();
+    assert_eq!(
+        copy_before.targets,
+        vec![TargetRef::Player(P1), TargetRef::Object(forest)]
+    );
+
+    let mut runner = save_and_restore_current(&runner);
+    assert_eq!(
+        serde_json::to_value(&runner.state().waiting_for).expect("prompt"),
+        prompt_before
+    );
+    let copy_after = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == copy_id)
+        .and_then(|entry| entry.ability())
+        .expect("the restored copy");
+    assert_eq!(copy_after.targets, copy_before.targets);
+    runner
+        .act(GameAction::KeepAllCopyTargets)
+        .expect("keep the copy's targets");
+    let events = pass_until_stack_empty(&mut runner);
+    assert_eq!(runner.state().objects[&forest].controller, P1);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::StackResolved { object_id, .. } if *object_id == offering_entry
+        )),
+        "the original Harmless Offering leaves the stack: {events:?}"
+    );
+}
+
+/// C7: a current three-player save at Mizzix's Mastery's copy of Harmless
+/// Offering, announcing its targets (`CopyRetarget`, Announce mode). The
+/// prompt offers the recipient slot; it restores untouched and the announced
+/// opponent gains the Forest.
+#[test]
+fn current_mizzix_copy_announcement_restores_untouched() {
+    let db = shared_card_db().expect("integration card DB");
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let offering = scenario.add_real_card(P0, "Harmless Offering", Zone::Graveyard, db);
+    let mastery = scenario.add_real_card(P0, "Mizzix's Mastery", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            mana(ManaType::Colorless),
+            mana(ManaType::Colorless),
+            mana(ManaType::Colorless),
+            mana(ManaType::Red),
+        ],
+    );
+    let mut runner = scenario.build();
+    runner.cast(mastery).target_object(offering).commit();
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::CopyRetarget { .. } => break,
+            WaitingFor::ChooseFromZoneChoice { .. } => {
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![offering],
+                    })
+                    .expect("cast the copy of Harmless Offering");
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("Mizzix's Mastery resolves");
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        }
     }
-
-    // 4. WaitingFor::CopyRetarget { mode: Some(Retarget), .. } with current
-    //    [Player, Object] and empty legal_alternatives (e.g., opponents gained hexproof).
-    {
-        let mut scenario = GameScenario::new_n_player(3, 7);
-        scenario.at_phase(Phase::PreCombatMain);
-        let forest = scenario.add_basic_land(P0, ManaColor::Green);
-        let offering = scenario
-            .add_spell_to_hand_from_oracle(P0, "Harmless Offering", false, HARMLESS_OFFERING)
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let twincast = scenario
-            .add_spell_to_hand_from_oracle(P0, "Twincast", true, TWINCAST)
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let mut runner = scenario.build();
-        runner
-            .cast(offering)
-            .target_player(P1)
-            .target_objects(&[forest])
-            .commit();
-
-        let offering_stack_id = runner.state().stack.last().unwrap().id;
-        runner
-            .cast(twincast)
-            .target_object(offering_stack_id)
-            .commit();
-        for _ in 0..8 {
-            match runner.state().waiting_for.clone() {
-                WaitingFor::CopyRetarget { .. } => break,
-                WaitingFor::OptionalEffectChoice { .. } => {
-                    runner
-                        .act(GameAction::DecideOptionalEffect { accept: true })
-                        .expect("accept Twincast retarget");
-                    break;
-                }
-                WaitingFor::Priority { .. } => {
-                    runner
-                        .act(GameAction::PassPriority)
-                        .expect("resolve Twincast");
-                }
-                other => panic!("unexpected waiting_for: {other:?}"),
-            }
-        }
-        let mut state = runner.state().clone();
-        if let WaitingFor::CopyRetarget { target_slots, .. } = &mut state.waiting_for {
-            assert!(matches!(
-                target_slots[0].current,
-                Some(TargetRef::Player(P1))
-            ));
-            target_slots[0].legal_alternatives.clear();
-        } else {
-            panic!("expected CopyRetarget");
-        }
-        let restored = restore_via_wire_with_db(state);
-        assert!(matches!(
-            restored.state().waiting_for,
-            WaitingFor::CopyRetarget {
-                mode: Some(CopyChoiceMode::Retarget),
-                ..
-            }
-        ));
-    }
-
-    // 5. Current mid-resolution OptionalEffectFrame whose P2 recipient was already
-    //    pruned at resolution (resolving_stack_entry still has [Player(P2), Object(bear)]).
-    {
-        let mut scenario = GameScenario::new_n_player(3, 7);
-        scenario.at_phase(Phase::PreCombatMain);
-        scenario.add_creature_from_oracle(P0, "Iroh, Tea Master", 2, 2, IROH_TEA_MASTER);
-        let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
-        let mut runner = scenario.build();
-        runner.advance_to_phase(Phase::BeginCombat);
-        choose_target(&mut runner, Some(TargetRef::Player(P2)));
-        choose_target(&mut runner, Some(TargetRef::Object(bear)));
-
-        for _ in 0..16 {
-            if matches!(
-                runner.state().waiting_for,
-                WaitingFor::OptionalEffectChoice { .. }
-            ) {
-                break;
-            }
-            runner
-                .act(GameAction::PassPriority)
-                .expect("advance to OptionalEffectChoice");
-        }
-        let mut state = runner.state().clone();
-        assert!(matches!(
-            state
-                .resolving_stack_entry
-                .as_ref()
-                .unwrap()
-                .ability()
-                .unwrap()
-                .targets
-                .first(),
-            Some(TargetRef::Player(p)) if *p == P2
-        ));
-        // Simulate CR 608.2b resolution-start pruning of P2 on the OptionalEffectFrame.
-        let frame = state
-            .resolution_stack
-            .active_optional_effect_mut()
-            .expect("OptionalEffectFrame");
-        strip_legacy_give_control_recipient(&mut frame.ability);
-
-        let restored = restore_via_wire_with_db(state);
-        let restored_frame = restored
-            .state()
-            .resolution_stack
-            .iter()
-            .find_map(|f| match f {
-                engine::types::resolution::ResolutionFrame::OptionalEffect(o) => Some(o),
-                _ => None,
-            })
-            .expect("restored OptionalEffectFrame");
-        assert_eq!(
-            restored_frame.ability.targets,
-            vec![TargetRef::Object(bear)],
-            "pruned OptionalEffectFrame must remain untouched without re-inserting P1"
+    let WaitingFor::CopyRetarget {
+        mode, target_slots, ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected CopyRetarget, got {:?}",
+            runner.state().waiting_for
         );
-    }
+    };
+    assert_eq!(mode, Some(CopyChoiceMode::Announce));
+    assert!(
+        target_slots
+            .iter()
+            .any(|slot| !slot.legal_alternatives.is_empty()
+                && slot
+                    .legal_alternatives
+                    .iter()
+                    .all(|target| matches!(target, TargetRef::Player(_)))),
+        "REACH: the current announcement offers the recipient slot: {target_slots:?}"
+    );
+    let prompt_before = serde_json::to_value(&runner.state().waiting_for).expect("prompt");
+
+    let mut runner = save_and_restore_current(&runner);
+    assert_eq!(
+        serde_json::to_value(&runner.state().waiting_for).expect("prompt"),
+        prompt_before
+    );
+    choose_target(&mut runner, Some(TargetRef::Player(P2)));
+    choose_target(&mut runner, Some(TargetRef::Object(forest)));
+    pass_until_stack_empty(&mut runner);
+    assert_eq!(runner.state().objects[&forest].controller, P2);
 }

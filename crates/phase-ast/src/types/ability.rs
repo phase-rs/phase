@@ -60340,7 +60340,8 @@ mod mana_ability_sub_target_tests {
         assert!(is_mana_ability(&victory_chimes));
 
         // CR 603.7: Ether ("{T}, Exile this artifact: Add {U}. When you next cast an
-        // instant or sorcery spell this turn, copy that spell.") stays a mana ability.
+        // instant or sorcery spell this turn, copy that spell. You may choose new
+        // targets for the copy.") stays a mana ability.
         let ether = AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Blue, 1))
             .cost(AbilityCost::Composite {
                 costs: vec![
@@ -60410,8 +60411,9 @@ mod mana_ability_sub_target_tests {
         assert!(produces_mana_on_activation(&synthetic_delayed_target));
         assert!(is_mana_ability(&synthetic_delayed_target));
 
-        // Adarkar Wastes ("{T}: Add {W} or {U}. Adarkar Wastes deals 1 damage to you.")
-        // — self-damage (Controller context ref) stays a mana ability.
+        // Adarkar Wastes ("{T}: Add {C}.\n{T}: Add {W} or {U}. This land deals 1 damage
+        // to you."), built here as its second ability — self-damage (Controller
+        // context ref) stays a mana ability.
         let adarkar = AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::Mana {
