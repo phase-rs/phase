@@ -1,0 +1,1414 @@
+{
+  "Agate": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 1,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "keyword": "Offspring",
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Agate Instigator",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "AgateCitadel": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 1,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "keyword": "Offspring",
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Agate Instigator",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 1
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "AgateDelegated": {
+    "chooser": 1,
+    "viewers": [
+      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "wire.0.71",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 1,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "keyword": "Offspring",
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Agate Instigator",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      }
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 1
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "AgateHidden": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 4
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "AgateLocal": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 1,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "keyword": "Offspring",
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Agate Instigator",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "AgateOwner": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "wire.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 1,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "keyword": "Offspring",
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Agate Instigator",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 1
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "AgateRecast": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.4",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 1,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "keyword": "Offspring",
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Agate Instigator",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Augur": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 0,
+              "shards": [
+                "Black"
+              ],
+              "type": "Cost"
+            },
+            "keyword": "Offspring",
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Darkstar Augur",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 0,
+                "shards": [
+                  "Black"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Bargain": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "filters": [
+                  {
+                    "controller": null,
+                    "properties": [],
+                    "type": "Typed",
+                    "type_filters": [
+                      "Artifact"
+                    ]
+                  },
+                  {
+                    "controller": null,
+                    "properties": [],
+                    "type": "Typed",
+                    "type_filters": [
+                      "Enchantment"
+                    ]
+                  },
+                  {
+                    "controller": null,
+                    "properties": [
+                      {
+                        "type": "Token"
+                      }
+                    ],
+                    "type": "Typed",
+                    "type_filters": [
+                      "Permanent"
+                    ]
+                  }
+                ],
+                "type": "Or"
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Bargain",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Behold": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "action": "ChooseOrReveal",
+              "count": 1,
+              "filter": {
+                "controller": null,
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  {
+                    "Subtype": "Dragon"
+                  }
+                ]
+              },
+              "type": "Behold"
+            },
+            "printed_additional_cost_ordinal": 0
+          },
+          "type": "Optional"
+        },
+        "origin": "Printed",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Casualty": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [
+                  {
+                    "comparator": "GE",
+                    "scope": "Current",
+                    "stat": "Power",
+                    "type": "PtComparison",
+                    "value": {
+                      "type": "Fixed",
+                      "value": 1
+                    }
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Casualty",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Conspire": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "quality": "Color",
+                    "reference": {
+                      "type": "SelfRef"
+                    },
+                    "type": "SharesQuality"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "count": 2,
+                "requirement": "count"
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Conspire",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Finch": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 3,
+              "shards": [],
+              "type": "Cost"
+            },
+            "keyword": "Offspring",
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Finch Formation",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 3,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Force": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "costs": [
+                {
+                  "amount": {
+                    "type": "Fixed",
+                    "value": 1
+                  },
+                  "type": "PayLife"
+                },
+                {
+                  "count": 1,
+                  "filter": {
+                    "controller": "You",
+                    "properties": [
+                      {
+                        "color": "Blue",
+                        "type": "HasColor"
+                      },
+                      {
+                        "type": "InZone",
+                        "zone": "Hand"
+                      }
+                    ],
+                    "type": "Typed",
+                    "type_filters": [
+                      "Card"
+                    ]
+                  },
+                  "type": "Exile",
+                  "zone": "Hand"
+                }
+              ],
+              "type": "Composite"
+            },
+            {
+              "cost": {
+                "generic": 3,
+                "shards": [
+                  "Blue",
+                  "Blue"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "GiftTreasure": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 0,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "gift_kind": {
+          "type": "Treasure"
+        },
+        "origin": "Gift",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Linked": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "requirement": {
+                "bounds": {
+                  "count": 1,
+                  "type": "AtLeast"
+                },
+                "requirement": "object_count"
+              },
+              "target": {
+                "controller": null,
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            },
+            "printed_additional_cost_ordinal": 0
+          },
+          "type": "Optional"
+        },
+        "origin": "Printed",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Mandatory": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "type": "Sacrifice"
+            },
+            {
+              "count": {
+                "type": "Fixed",
+                "value": 1
+              },
+              "filter": null,
+              "random": false,
+              "self_ref": false,
+              "type": "Discard"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "MultipleFirst": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 2,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "MultipleSecond": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 2,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Offering": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "count": 1,
+              "target": {
+                "controller": null,
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Permanent",
+                  {
+                    "Subtype": "Goblin"
+                  }
+                ]
+              },
+              "type": "Sacrifice"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Replicate": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 0,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "ReplicateAgain": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 0,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 1
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Squad": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 2,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Squad",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "SquadAgain": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 2,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Squad",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 1
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Teamwork": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ]
+              },
+              "requirement": {
+                "collective": false,
+                "comparator": "GE",
+                "requirement": "aggregate",
+                "stat": "TotalPower",
+                "value": 4
+              },
+              "type": "TapCreatures"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Teamwork",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Unkeyed": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 2,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Vine": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "keyword": "Offspring",
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Iridescent Vinelasher",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 2,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          },
+          "type": "Optional"
+        },
+        "origin": "Offspring",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  }
+}

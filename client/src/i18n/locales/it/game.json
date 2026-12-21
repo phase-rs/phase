@@ -2257,6 +2257,11 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Pagare il costo di prole di {{cost}}?",
+      "pay": "Paga prole",
+      "without": "Continua senza prole"
+    },
     "buyback": {
       "question": "Pagare il costo di riscatto di {{cost}}?",
       "pay": "Paga il riscatto",

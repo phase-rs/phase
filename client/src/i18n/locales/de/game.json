@@ -2257,6 +2257,11 @@
     "attachments": "Mit {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Nachwuchs-Kosten von {{cost}} bezahlen?",
+      "pay": "Nachwuchs bezahlen",
+      "without": "Ohne Nachwuchs fortfahren"
+    },
     "buyback": {
       "question": "Rückkaufkosten von {{cost}} bezahlen?",
       "pay": "Rückkauf bezahlen",
