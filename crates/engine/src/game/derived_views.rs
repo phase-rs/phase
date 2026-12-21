@@ -4001,6 +4001,7 @@ fn derive_views_with_authority(
         }
         markers.clear();
         preview.clear();
+        // allow-raw-authority: This projection lists every keyword row of a battlefield permanent for display; no presence helper expresses that.
         for (index, keyword) in obj.keywords.iter().enumerate() {
             let row = keyword_row(state, &mut transient_by_id, obj, index, keyword);
             if keyword.is_battlefield_display_relevant() {
