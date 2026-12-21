@@ -2306,6 +2306,22 @@
       "pay": "Pay offspring",
       "without": "Continue without offspring"
     },
+    "repeat": {
+      "squad": {
+        "question": "Pay squad {{cost}}?",
+        "again": "Pay squad {{cost}} again?",
+        "once": "Pay squad once",
+        "without": "Continue without squad"
+      },
+      "replicate": {
+        "question": "Pay replicate {{cost}}?",
+        "again": "Pay replicate {{cost}} again?",
+        "once": "Pay replicate once",
+        "without": "Continue without replicate"
+      },
+      "more": "Pay once more ({{total}} total)",
+      "stop": "Stop at {{declared}}"
+    },
     "buyback": {
       "question": "Pay buyback {{cost}}?",
       "pay": "Pay buyback",

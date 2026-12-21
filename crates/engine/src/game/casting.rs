@@ -947,6 +947,9 @@ pub(crate) fn commit_crime_after_stack_placement(
 enum CastingMode {
     Actual,
     Display,
+    /// Replay an explicit election. Skip live legality checks as for Display,
+    /// but keep Actual's elected price without display discounts or fallbacks.
+    Announced,
 }
 
 #[derive(Debug, Clone)]
@@ -11589,6 +11592,42 @@ fn prepare_spell_cast_with_variant_override_inner(
     )
 }
 
+/// CR 601.2b + CR 601.2f: replay the announced route without paying or
+/// offering a different permission. Only the pre-modifier base is evidence.
+pub(super) fn announced_route_base(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> Option<ManaCost> {
+    // CR 702.94a: Miracle uses the offer's latched cost. PendingCast does
+    // not retain that offer, so the printed cost cannot verify this route.
+    if pending.casting_variant == CastingVariant::Miracle {
+        return None;
+    }
+    // CR 608.2g + CR 601.2f: a resolving effect can add mana after
+    // preparation. Its permission survives, but the offer's surcharge does not.
+    if resolution_cast_is_in_flight(state, pending) {
+        return None;
+    }
+    let prepared = prepare_spell_cast_announced(
+        state,
+        player,
+        pending.object_id,
+        Some(pending.casting_variant),
+        None,
+        pending.casting_permission_index,
+        CastingMode::Announced,
+        None,
+        InstanceElection::Announced(pending.alternative_cost_keyword.as_ref()),
+    )
+    .ok()?;
+    (prepared.casting_variant == pending.casting_variant
+        && prepared.casting_permission_index == pending.casting_permission_index
+        && prepared.alternative_cost_keyword == pending.alternative_cost_keyword
+        && prepared.top_of_library_cast_latch == pending.ability.context.top_of_library_cast_latch)
+        .then_some(prepared.base_mana_cost)
+}
+
 /// `prepare_spell_cast_with_variant_override_inner` for a cast announced under
 /// a specific graveyard permission (CR 601.2a + CR 601.2b; see
 /// `resolve_graveyard_authority`) or top-of-library permission. `None`
@@ -12605,6 +12644,7 @@ fn prepare_spell_cast_announced_inner(
         && match mode {
             CastingMode::Display => true,
             CastingMode::Actual => variant_override.is_none(),
+            CastingMode::Announced => false,
         };
 
     // CR 702.34a: Non-mana flashback costs use NoCost for mana (cost is paid separately).

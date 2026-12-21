@@ -2265,6 +2265,22 @@
       "pay": "Payer la progéniture",
       "without": "Continuer sans progéniture"
     },
+    "repeat": {
+      "squad": {
+        "question": "Payer escouade {{cost}} ?",
+        "again": "Payer à nouveau escouade {{cost}} ?",
+        "once": "Payer escouade une fois",
+        "without": "Continuer sans escouade"
+      },
+      "replicate": {
+        "question": "Payer duplication {{cost}} ?",
+        "again": "Payer à nouveau duplication {{cost}} ?",
+        "once": "Payer duplication une fois",
+        "without": "Continuer sans duplication"
+      },
+      "more": "Payer encore une fois ({{total}} au total)",
+      "stop": "Arrêter à {{declared}}"
+    },
     "buyback": {
       "question": "Payer le coût de rappel de {{cost}} ?",
       "pay": "Payer le rappel",

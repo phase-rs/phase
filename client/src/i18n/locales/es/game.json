@@ -2265,6 +2265,22 @@
       "pay": "Pagar cría",
       "without": "Continuar sin cría"
     },
+    "repeat": {
+      "squad": {
+        "question": "¿Pagar escuadra {{cost}}?",
+        "again": "¿Volver a pagar escuadra {{cost}}?",
+        "once": "Pagar escuadra una vez",
+        "without": "Continuar sin escuadra"
+      },
+      "replicate": {
+        "question": "¿Pagar reproducir {{cost}}?",
+        "again": "¿Volver a pagar reproducir {{cost}}?",
+        "once": "Pagar reproducir una vez",
+        "without": "Continuar sin reproducir"
+      },
+      "more": "Pagar una vez más ({{total}} en total)",
+      "stop": "Parar en {{declared}}"
+    },
     "buyback": {
       "question": "¿Pagar el coste de recuperar de {{cost}}?",
       "pay": "Pagar recuperar",

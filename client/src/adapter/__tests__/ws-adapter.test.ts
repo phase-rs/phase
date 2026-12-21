@@ -48,7 +48,7 @@ import {
 import { NativeP2PBridge } from "../p2p-adapter";
 import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
 import { kickerActions } from "./kickerFixture";
-import { declarationCases, declarationProjection } from "./buybackFixture";
+import { capturedDeclaration, declarationCases, declarationProjection, repeatableFrames } from "./buybackFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
@@ -481,6 +481,39 @@ describe("WebSocketAdapter", () => {
     }
   });
 
+  it.each([PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, PROTOCOL_VERSION])("repeatable_version join %s", async (version) => {
+    MockWebSocket.last = null;
+    const joining = new WebSocketAdapter("wss://localhost:9374/ws", "join", { main_deck: [], sideboard: [] },
+      "GAME01", undefined, undefined, undefined, { stateCodecSessionProvider: null });
+    const listener = vi.fn();
+    joining.onEvent(listener);
+    try {
+      const init = joining.initialize();
+      const result = version === PROTOCOL_VERSION ? init : expect(init).rejects.toMatchObject({ recoverable: false });
+      await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+      const socket = MockWebSocket.last!;
+      const hello = JSON.parse(SERVER_HELLO);
+      hello.data.protocol_version = version;
+      await completeHandshake(joining, JSON.stringify(hello));
+      if (version !== PROTOCOL_VERSION) {
+        await result;
+        expect(socket.send).not.toHaveBeenCalled();
+        expect(socket.close).toHaveBeenCalledOnce();
+        expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+      } else {
+        const { wait, view } = capturedDeclaration("SquadAgain");
+        socket.dispatchSynthetic("message", JSON.stringify({ type: "GameStarted", data: {
+          state: { ...createMockState(), waiting_for: wait }, derived: { choice_presentation: view },
+          your_player: 0, player_token: "token", full_key: REPLY_OWNERSHIP_FULL_KEY, state_revision: 1,
+        } }));
+        await result;
+        expect((await joining.getState()).derived?.choice_presentation).toEqual(view);
+      }
+    } finally {
+      joining.dispose();
+    }
+  });
+
   it("refuses the pre-opened-printing full server before sending setup", async () => {
     MockWebSocket.last = null;
     const joining = new WebSocketAdapter(
@@ -665,6 +698,28 @@ describe("WebSocketAdapter", () => {
       expect(result.events).toEqual(events);
     },
   );
+
+  it.each(repeatableFrames)("submits each captured declaration once for %s", async (name) => {
+    const { wait, view } = capturedDeclaration(name);
+    const { chooser } = declarationProjection(name);
+    const update = (state: unknown, derived = {}) => ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate", data: { state, derived, events: [], log_entries: [], legal_actions: [] },
+    }));
+    for (const action of kickerActions) {
+      update({ ...createMockState(), waiting_for: wait }, { choice_presentation: view });
+      const active = await adapter.getState();
+      expect(active.waiting_for).toEqual(wait);
+      expect(adapter.playerId).toBe(chooser);
+      expect(wait.data.player).toBe(chooser);
+      expect(active.derived?.choice_presentation?.interaction_id).toBe(view!.interaction_id);
+      const before = ws.send.mock.calls.length;
+      const pending = adapter.submitAction(structuredClone(action), chooser);
+      update(createMockState());
+      await pending;
+      expect(ws.send.mock.calls.slice(before).map(([frame]) => JSON.parse(frame as string)))
+        .toEqual([{ type: "Action", data: { action } }]);
+    }
+  });
 
   it.each(kickerActions)("sends the kicker action unchanged ($type $data)", async (action) => {
     const pending = adapter.submitAction(action, 0);
@@ -2779,6 +2834,40 @@ describe("WebSocketAdapter", () => {
       await initialized;
       return { subject, socket };
     }
+
+    it.each([PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, PROTOCOL_VERSION])(
+      "repeatable_version reconnect %s", async (version) => {
+        vi.useFakeTimers();
+        const { subject, socket } = await liveReconnectFixture();
+        try {
+          socket.dispatchSynthetic("close");
+          await vi.advanceTimersByTimeAsync(1000);
+          const hello = JSON.parse(HEARTBEAT_HELLO);
+          hello.data.protocol_version = version;
+          const { wait, view } = capturedDeclaration("SquadAgain");
+          const candidate = MockWebSocket.last!;
+          const adopted = await completeHandshake(subject, JSON.stringify(hello), JSON.stringify({
+            type: "GameStarted", data: {
+              state: { ...createMockState(), waiting_for: wait }, derived: { choice_presentation: view },
+              your_player: 0, player_token: "accepted-full-session-token",
+              full_key: REPLY_OWNERSHIP_FULL_KEY, state_revision: 2,
+            },
+          }));
+          expect(candidate).not.toBe(socket);
+          if (version !== PROTOCOL_VERSION) {
+            expect(adopted).toBeNull();
+            expect(candidate.close).toHaveBeenCalled();
+            expect(candidate.send).not.toHaveBeenCalled();
+            expect((await subject.getState()).derived?.choice_presentation).toBeUndefined();
+          } else {
+            expect((await subject.getState()).derived?.choice_presentation).toEqual(view);
+          }
+        } finally {
+          subject.dispose();
+          vi.useRealTimers();
+        }
+      },
+    );
 
     it("retains one privacy-safe close record and updates it when reconnect resumes", async () => {
       vi.useFakeTimers();
