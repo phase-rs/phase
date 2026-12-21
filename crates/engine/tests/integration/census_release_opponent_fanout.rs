@@ -71,6 +71,19 @@ fn settle(r: &mut GameRunner) {
                 r.act(GameAction::SelectCards { cards })
                     .expect("offered cards are a legal pick");
             }
+            WaitingFor::DiscardChoice {
+                player,
+                cards,
+                count,
+                ..
+            } => {
+                for id in cards.iter() {
+                    assert_eq!(r.state().objects[id].owner, player);
+                }
+                let cards = cards.iter().take(count).copied().collect();
+                r.act(GameAction::SelectCards { cards })
+                    .expect("offered cards are a legal discard");
+            }
             other => panic!("unexpected prompt {other:?}"),
         }
     }
@@ -132,7 +145,8 @@ fn unholy_annex(demon_controller: Option<PlayerId>) -> GameRunner {
     }
     let annex = card(&mut s, P0, "Unholy Annex", Zone::Hand);
     let mut r = s.build();
-    cast(&mut r, annex);
+    r.cast(annex).modal_back_face(false).resolve();
+    settle(&mut r);
     r.advance_to_end_step();
     settle(&mut r);
     r
@@ -222,4 +236,29 @@ fn origin_of_black_widow_makes_each_opponent_sacrifice_their_own() {
     assert_eq!(graveyard([b.one_small, b.one_big]), 1);
     assert_eq!(graveyard([b.two_small, b.two_big]), 1);
     assert_eq!(zone(&r, b.mine), Zone::Battlefield);
+}
+
+#[test]
+fn eradicator_valkyrie_boast_makes_each_opponent_sacrifice_their_own() {
+    let mut s = table();
+    let b = board(&mut s);
+    let valkyrie = card(&mut s, P0, "Eradicator Valkyrie", Zone::Battlefield);
+    let mut r = s.build();
+    // CR 702.142a: Boast requires the source to have attacked this turn.
+    r.state_mut().creatures_attacked_this_turn.insert(valkyrie);
+    r.act(GameAction::ActivateAbility {
+        source_id: valkyrie,
+        ability_index: 0,
+    })
+    .expect("activate Boast");
+    settle(&mut r);
+    let graveyard = |ids: [ObjectId; 2]| {
+        ids.iter()
+            .filter(|id| zone(&r, **id) == Zone::Graveyard)
+            .count()
+    };
+    assert_eq!(graveyard([b.one_small, b.one_big]), 1);
+    assert_eq!(graveyard([b.two_small, b.two_big]), 1);
+    // Only the cost's sacrifice comes from the activating player.
+    assert_eq!(graveyard([b.mine, valkyrie]), 1);
 }
