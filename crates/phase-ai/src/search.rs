@@ -4201,6 +4201,7 @@ fn score_candidates_core_for_root(
             Some(session.as_ref()),
             services.context.opponent_threat.as_ref(),
             Some(services.deadline),
+            services.deadline,
         ) {
             return vec![(action, 1.0)];
         }
@@ -4806,6 +4807,29 @@ pub(crate) fn deterministic_choice(
     config: &AiConfig,
     actions: &[GameAction],
     context: Option<&AiContext>,
+) -> Option<GameAction> {
+    deterministic_choice_with_deadline(
+        state,
+        ai_player,
+        config,
+        actions,
+        context,
+        context.map_or_else(engine::util::Deadline::none, |context| context.deadline),
+    )
+}
+
+/// [`deterministic_choice`] for a caller with no [`AiContext`] that still runs
+/// under the search's deadline: quiescence
+/// (`planner::PlannerServices::quiesce_with_policy`) answers rollouts'
+/// mechanical prompts, including `DeclareAttackers`, whose engine swarm witness
+/// checks `search_deadline` between block declarations.
+pub(crate) fn deterministic_choice_with_deadline(
+    state: &GameState,
+    ai_player: PlayerId,
+    config: &AiConfig,
+    actions: &[GameAction],
+    context: Option<&AiContext>,
+    search_deadline: engine::util::Deadline,
 ) -> Option<GameAction> {
     if let Some(action) =
         crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
@@ -5577,6 +5601,7 @@ pub(crate) fn deterministic_choice(
                 valid_attack_targets: Some(valid_attack_targets),
                 valid_attack_targets_by_attacker: valid_attack_targets_by_attacker.as_ref(),
                 comparison_deadline: context.map(|c| c.deadline),
+                search_deadline,
             },
             context.and_then(|c| c.opponent_threat.as_ref()),
         );
@@ -5620,6 +5645,7 @@ fn deterministic_combat_choice(
     session: Option<&AiSession>,
     opponent_threat: Option<&ThreatProfile>,
     comparison_deadline: Option<engine::util::Deadline>,
+    search_deadline: engine::util::Deadline,
 ) -> Option<GameAction> {
     // CR 508.1j + CR 509.1f: the tax prompt belongs to the declaration that
     // opened it, and that declaration was completed under
@@ -5652,6 +5678,7 @@ fn deterministic_combat_choice(
                 valid_attack_targets: Some(valid_attack_targets),
                 valid_attack_targets_by_attacker: valid_attack_targets_by_attacker.as_ref(),
                 comparison_deadline,
+                search_deadline,
             },
             opponent_threat,
         );
@@ -24452,6 +24479,69 @@ one on the bottom of your library.";
             score(&interactive, None, &mut expired),
             expired_override,
             "a retaken root search must run under the deadline its first pass started"
+        );
+    }
+
+    /// The root combat fast path runs before candidate scoring and before any
+    /// loop-top deadline check, so the search deadline it runs under is the one
+    /// the engine swarm witness sees: expired, the witness abstains and the
+    /// issue #12273 alpha strike is not promoted; with no deadline, or a fresh
+    /// budget the decision never comes near, the root attacks with all five.
+    ///
+    /// Issue #12273's board (`test_support::issue_12273_board`): Benalish Marshal
+    /// ("Other creatures you control get +1/+1."), Glorious Anthem ("Creatures
+    /// you control get +1/+1.") and three more attackers into Archetype of Courage
+    /// ("Creatures you control have first strike. …") and Mikaeus, the Lunarch at
+    /// 3 life; every legal block leaves at least 10 damage.
+    #[test]
+    fn the_root_attack_fast_path_runs_the_swarm_witness_under_the_search_deadline() {
+        let (runner, [marshal, vanguard, pantheon, token_a, token_b]) =
+            crate::test_support::issue_12273_board();
+        let state = runner.state().clone();
+        let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+        // The `None` row starts a fresh deadline from this budget. The production
+        // budget would let a slow runner expire it before the witness finishes.
+        config.search.time_budget_ms = Some(crate::planner::tests::LIVE_TIME_BUDGET_MS);
+        assert!(
+            !config.execution_mode.is_measurement(),
+            "fixture: measurement mode would force the deadline to none"
+        );
+        let alpha = vec![(
+            GameAction::DeclareAttackers {
+                attacks: [marshal, vanguard, pantheon, token_a, token_b]
+                    .into_iter()
+                    .map(|id| (id, engine::game::combat::AttackTarget::Player(PlayerId(1))))
+                    .collect(),
+                bands: vec![],
+            },
+            1.0,
+        )];
+        let score = |deadline_override: Option<engine::util::Deadline>| {
+            score_candidates_core_for_root(
+                &RootPriorityDomain::new(&state, PlayerId(0)),
+                &config,
+                &AiSession::arc_from_game(&state),
+                deadline_override,
+                &mut RootSearchDeadline::default(),
+                RootReuse::Fresh,
+                PromptAnswerValidation::EachCandidate,
+            )
+        };
+
+        assert_eq!(
+            score(Some(engine::util::Deadline::none())),
+            alpha,
+            "reach guard: with no deadline the root attacks with all five"
+        );
+        assert_eq!(
+            score(None),
+            alpha,
+            "reach guard: a fresh budget from the config attacks with all five"
+        );
+        assert_ne!(
+            score(Some(engine::util::Deadline::after(0))),
+            alpha,
+            "the root must hand its expired search deadline to the swarm witness"
         );
     }
 

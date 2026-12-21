@@ -2081,10 +2081,23 @@ pub enum GameEvent {
         /// readable.
         #[serde(default)]
         source_id: Option<ObjectId>,
+        /// CR 400.7 + CR 603.10a: the incarnation that left the battlefield in
+        /// this destruction, read from its battlefield departure row when the
+        /// event is published. A destroy trigger reads that row even if the
+        /// object has since moved again (Come Back Wrong returns it as a new
+        /// object). `None` when the permanent did not leave, or on legacy
+        /// events. Build it with [`GameEvent::creature_destroyed`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        incarnation: Option<u64>,
     },
     PermanentSacrificed {
         object_id: ObjectId,
         player_id: PlayerId,
+        /// CR 400.7 + CR 603.10a: the incarnation that left the battlefield in
+        /// this sacrifice, read as for `CreatureDestroyed::incarnation`. Build
+        /// it with [`GameEvent::permanent_sacrificed`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        incarnation: Option<u64>,
     },
     /// CR 613.1b: A continuous effect changed an object's controller in layer 2.
     ControllerChanged {
@@ -2208,10 +2221,15 @@ pub enum GameEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         targeter: Option<Targeter>,
     },
-    /// CR 702.122e: A Vehicle's crew ability resolved.
-    /// Carries creature list for trigger conditions that reference "creatures that crewed it".
+    /// CR 702.122b + CR 702.122e: the crew ability resolved. The creatures
+    /// paid the cost even if the original Vehicle is no longer present.
     VehicleCrewed {
-        vehicle_id: ObjectId,
+        /// Present only on success. Payer triggers use the separate source pin.
+        vehicle_id: Option<ObjectId>,
+        /// CR 400.7 + CR 702.26d: the Vehicle whose crew ability was activated.
+        /// Only historical events may lack this evidence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<ObjectIncarnationRef>,
         creatures: Vec<ObjectId>,
     },
     /// CR 702.184a: A Spacecraft's station ability resolved.
@@ -2225,13 +2243,15 @@ pub enum GameEvent {
         creature_id: ObjectId,
         counters_added: u32,
     },
-    /// CR 702.171a: A Mount's saddle ability resolved.
-    /// Fires the `TriggerMode::Saddled` / `TriggerMode::BecomesSaddled` events
-    /// for triggers that care about the act of being saddled. Carries the
-    /// tapped creatures so trigger conditions referencing "creatures that
-    /// saddled it" can resolve against last-known information.
+    /// CR 702.171b + CR 702.171c: only a present permanent can become saddled.
+    /// The payer list survives its absence. An effect-granted saddle has no payers.
     Saddled {
-        mount_id: ObjectId,
+        /// Present only on success. Payer triggers use the separate source pin.
+        mount_id: Option<ObjectId>,
+        /// CR 400.7 + CR 702.26d: the Mount that was saddled or whose saddle ability was activated.
+        /// Only historical events may lack this evidence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<ObjectIncarnationRef>,
         creatures: Vec<ObjectId>,
     },
     ReplacementApplied {
@@ -2792,6 +2812,176 @@ pub enum GameEvent {
 }
 
 impl GameEvent {
+    /// CR 702.122b + CR 702.171c: the object the paying creatures referred to,
+    /// independent of whether the ability affected it when it resolved.
+    pub(crate) fn crew_or_saddle_source(&self) -> Option<ObjectIncarnationRef> {
+        match self {
+            Self::VehicleCrewed { source, .. } | Self::Saddled { source, .. } => *source,
+            Self::GameStarted
+            | Self::LibraryPileDisclosed(_)
+            | Self::HiddenSearchViewed { .. }
+            | Self::TurnStarted { .. }
+            | Self::ExtraTurnCreated { .. }
+            | Self::PhaseChanged { .. }
+            | Self::PhaseChangedFor { .. }
+            | Self::PriorityPassed { .. }
+            | Self::SpellCast { .. }
+            | Self::Mutated { .. }
+            | Self::Augmented { .. }
+            | Self::Melded { .. }
+            | Self::SpellCopied { .. }
+            | Self::XValueChosen { .. }
+            | Self::AbilityActivated { .. }
+            | Self::ZoneChanged { .. }
+            | Self::LifeChanged { .. }
+            | Self::ManaAdded { .. }
+            | Self::TappedForMana { .. }
+            | Self::ManaAbilityProduced { .. }
+            | Self::ManaPoolEmptied { .. }
+            | Self::ManaBurn { .. }
+            | Self::ManaRecolored { .. }
+            | Self::PermanentTapped { .. }
+            | Self::CreatureExerted { .. }
+            | Self::CreatureEnlisted { .. }
+            | Self::ArmyAmassed { .. }
+            | Self::Explored { .. }
+            | Self::Foretold { .. }
+            | Self::BecameForetold { .. }
+            | Self::PlayerLost { .. }
+            | Self::MulliganStarted
+            | Self::CardsDrawn { .. }
+            | Self::CardDrawn { .. }
+            | Self::PermanentUntapped { .. }
+            | Self::PermanentPhasedOut { .. }
+            | Self::PermanentPhasedIn { .. }
+            | Self::PlayerPhasedOut { .. }
+            | Self::PlayerPhasedIn { .. }
+            | Self::LandPlayed { .. }
+            | Self::StackPushed { .. }
+            | Self::AbilityTriggered { .. }
+            | Self::StackResolved { .. }
+            | Self::Discarded { .. }
+            | Self::Milled { .. }
+            | Self::DamageCleared { .. }
+            | Self::GameOver { .. }
+            | Self::ResolutionHalted { .. }
+            | Self::ShortcutRepetition { .. }
+            | Self::DamageDealt { .. }
+            | Self::DamagePrevented { .. }
+            | Self::SpellCountered { .. }
+            | Self::SpellCastCancelled { .. }
+            | Self::CounterAdded { .. }
+            | Self::SagaChapterAbilityResolved { .. }
+            | Self::ObjectIntensified { .. }
+            | Self::Evolved { .. }
+            | Self::UnTellPerformed { .. }
+            | Self::PhraseSaid { .. }
+            | Self::GotchaSaid { .. }
+            | Self::ObjectTouched { .. }
+            | Self::CounterRemoved { .. }
+            | Self::TokenCreated { .. }
+            | Self::ObjectConjured { .. }
+            | Self::CardCopyCreated { .. }
+            | Self::CreatureDestroyed { .. }
+            | Self::PermanentSacrificed { .. }
+            | Self::ControllerChanged { .. }
+            | Self::EffectResolved { .. }
+            | Self::Attached { .. }
+            | Self::Unattached { .. }
+            | Self::ContinuousEffectEnded { .. }
+            | Self::AttackersDeclared { .. }
+            | Self::BlockersDeclared { .. }
+            | Self::AttackerBecameBlocked { .. }
+            | Self::AttackerBecameBlockedByFilteredBlocker { .. }
+            | Self::CombatTaxPaid { .. }
+            | Self::CombatTaxDeclined { .. }
+            | Self::BecomesTarget { .. }
+            | Self::Stationed { .. }
+            | Self::ReplacementApplied { .. }
+            | Self::Transformed { .. }
+            | Self::Flipped { .. }
+            | Self::Specialized { .. }
+            | Self::DayNightChanged { .. }
+            | Self::TurnedFaceUp { .. }
+            | Self::TurnedFaceDown { .. }
+            | Self::CardsRevealed { .. }
+            | Self::ChosenNumbersRevealed { .. }
+            | Self::CombatDamageDealtToPlayer { .. }
+            | Self::PlayerEliminated { .. }
+            | Self::CrimeCommitted { .. }
+            | Self::Cycled { .. }
+            | Self::PlayerPerformedAction { .. }
+            | Self::CardPredicateGuessMade { .. }
+            | Self::FaceDilemmaPlaced { .. }
+            | Self::CardNamed { .. }
+            | Self::Regenerated { .. }
+            | Self::CreatureSuspected { .. }
+            | Self::CreatureNoLongerSuspected { .. }
+            | Self::Detained { .. }
+            | Self::BecamePrepared { .. }
+            | Self::BecameUnprepared { .. }
+            | Self::CaseSolved { .. }
+            | Self::ClassLevelGained { .. }
+            | Self::MonarchChanged { .. }
+            | Self::CityBlessingGained { .. }
+            | Self::EnduringStoryGained { .. }
+            | Self::DieRolled { .. }
+            | Self::DieRollIgnored { .. }
+            | Self::StartingPlayerContest { .. }
+            | Self::CoinFlipped { .. }
+            | Self::RingTemptsYou { .. }
+            | Self::RoomEntered { .. }
+            | Self::RoomDoorUnlocked { .. }
+            | Self::BecomesPlotted { .. }
+            | Self::DungeonCompleted { .. }
+            | Self::Planeswalked { .. }
+            | Self::ChaosEnsued { .. }
+            | Self::PlanarDieRolled { .. }
+            | Self::SchemeSetInMotion { .. }
+            | Self::SchemeAbandoned { .. }
+            | Self::InitiativeTaken { .. }
+            | Self::AttractionOpened { .. }
+            | Self::ContraptionAssembled { .. }
+            | Self::StickerPlaced { .. }
+            | Self::AttractionsRolledToVisit { .. }
+            | Self::AttractionVisited { .. }
+            | Self::ContraptionCranked { .. }
+            | Self::Firebend { .. }
+            | Self::Airbend { .. }
+            | Self::Earthbend { .. }
+            | Self::Waterbend { .. }
+            | Self::CompanionRevealed { .. }
+            | Self::CompanionMovedToHand { .. }
+            | Self::NinjutsuActivated { .. }
+            | Self::KeywordAbilityActivated { .. }
+            | Self::CreatureExploited { .. }
+            | Self::EnergyChanged { .. }
+            | Self::SpeedChanged { .. }
+            | Self::PlayerCounterChanged { .. }
+            | Self::ManaExpended { .. }
+            | Self::PhysicalContestStarted { .. }
+            | Self::PhysicalContestResolved { .. }
+            | Self::Clash { .. }
+            | Self::VoteCast { .. }
+            | Self::VoteResolved { .. }
+            | Self::PowerToughnessChanged { .. }
+            | Self::CascadeMissed { .. }
+            | Self::DebugActionUsed { .. }
+            | Self::DebugPermissionGranted { .. }
+            | Self::DebugPermissionRevoked { .. } => None,
+        }
+    }
+
+    /// CR 400.7 + CR 702.26b + CR 702.26d: the original permanent can phase
+    /// back in before a payer trigger resolves. A new incarnation never qualifies.
+    pub(crate) fn crew_or_saddle_recipient(
+        &self,
+        state: &super::game_state::GameState,
+    ) -> Option<ObjectId> {
+        let source = self.crew_or_saddle_source()?;
+        crate::game::targeting::phased_in_permanent_for_pin(state, source).map(|object| object.id)
+    }
+
     /// Widen operands before subtraction: every difference of i32 readings is exact.
     pub(crate) fn power_toughness_change(
         object_id: ObjectId,
@@ -2833,6 +3023,36 @@ impl GameEvent {
         }
     }
 
+    /// CR 701.8a + CR 400.7: a `CreatureDestroyed` event for `object_id`,
+    /// published after its destruction's move, stamped with the incarnation
+    /// that move took off the battlefield.
+    pub(crate) fn creature_destroyed(
+        state: &super::game_state::GameState,
+        object_id: ObjectId,
+        source_id: Option<ObjectId>,
+    ) -> Self {
+        GameEvent::CreatureDestroyed {
+            object_id,
+            source_id,
+            incarnation: departed_incarnation(state, object_id),
+        }
+    }
+
+    /// CR 701.21a + CR 400.7: a `PermanentSacrificed` event for `object_id`,
+    /// published after its sacrifice's move, stamped with the incarnation that
+    /// move took off the battlefield.
+    pub(crate) fn permanent_sacrificed(
+        state: &super::game_state::GameState,
+        object_id: ObjectId,
+        player_id: PlayerId,
+    ) -> Self {
+        GameEvent::PermanentSacrificed {
+            object_id,
+            player_id,
+            incarnation: departed_incarnation(state, object_id),
+        }
+    }
+
     /// CR 400.7 + CR 608.2h: a `PermanentTapped` event for `object_id`, stamped
     /// with the incarnation of the permanent that is tapped now, so a later
     /// "that permanent's controller" names this object even if it has left and
@@ -2848,6 +3068,17 @@ impl GameEvent {
             incarnation: state.objects.get(&object_id).map(|obj| obj.incarnation),
         }
     }
+}
+
+/// CR 400.7 + CR 603.10a: the incarnation `object_id` had when it last left the
+/// battlefield, read just after a destroy or sacrifice move. At that point the
+/// move's departure row is the object's terminal row; when the move did not
+/// happen (it was prevented), there is no terminal battlefield departure, so
+/// this is `None`.
+fn departed_incarnation(state: &super::game_state::GameState, object_id: ObjectId) -> Option<u64> {
+    super::game_state::terminal_battlefield_departure_row(state, object_id)
+        .and_then(|row| row.trigger_source_context.as_ref())
+        .map(|context| context.identity.reference.incarnation)
 }
 
 /// CR 603.2 + CR 702.59a: True when an off-zone trigger source was already

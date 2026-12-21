@@ -6401,6 +6401,7 @@ fn redact_paused_ability_payment(
     }
     if let Some(choice) = state.pending_player_scope_sacrifice_choice.as_mut() {
         redact_ability_payment(&mut choice.ability, hidden_ids);
+        choice.completion.departure_snapshots.clear();
     }
     if let Some(choice) = state.pending_player_scope_choice.as_mut() {
         redact_ability_payment(&mut choice.ability, hidden_ids);
@@ -16171,6 +16172,7 @@ mod tests {
                 requested_cost_count: None,
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                departure_snapshots: Vec::new(),
             },
             PendingCostMoveResume::Foretell {
                 player: PlayerId(0),
@@ -16191,6 +16193,7 @@ mod tests {
                 requested_cost_count: None,
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                departure_snapshots: Vec::new(),
             },
             PendingCostMoveResume::SacrificeForCost {
                 player: PlayerId(0),
@@ -16219,6 +16222,7 @@ mod tests {
                 },
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                departure_snapshots: Vec::new(),
             },
             mana_resume,
         ];

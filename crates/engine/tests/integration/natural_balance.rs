@@ -174,6 +174,7 @@ fn natural_balance_moved_replacement_resumes_one_sacrifice_trigger() {
                 GameEvent::PermanentSacrificed {
                     object_id,
                     player_id: P0,
+                    ..
                 } if *object_id == sacrificed
             ))
             .count(),

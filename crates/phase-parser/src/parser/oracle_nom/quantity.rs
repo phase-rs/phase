@@ -47,9 +47,9 @@ use crate::types::ability::{
     AggregateFunction, AttachmentReferent, BlockPairDirection, CardTypeSetSource,
     CastManaObjectScope, CastManaSpentMetric, CombatRelation, CombatRelationSubject, Comparator,
     ControllerRef, CountBinding, CountScope, DamageChannel, DamageKindFilter, DevotionColors,
-    FilterProp, LetterQuery, NameStickerSet, ObjectProperty, ObjectScope, PlayerFilter,
-    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, QuantityExpr, QuantityRef,
-    RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter, ThisWayCause,
+    DieResultFilter, FilterProp, LetterQuery, NameStickerSet, ObjectProperty, ObjectScope, Parity,
+    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, QuantityExpr,
+    QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter, ThisWayCause,
     TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::SubtypeSet;
@@ -2744,6 +2744,10 @@ fn parse_number_of_inner(input: &str) -> OracleResult<'_, QuantityRef> {
             parse_entered_this_turn_ref,
             parse_number_of_creatures_died_this_turn,
             parse_number_of_objects_exiled_under_controller_this_turn,
+            // CR 400.7 + CR 608.2h: "<type> that were put into graveyards from
+            // the battlefield this turn"; after the creature-died arm above so
+            // the creature phrasings keep their existing lowering.
+            parse_number_of_objects_put_into_graveyards_from_battlefield,
             parse_number_of_sacrificed_this_turn,
             parse_number_of_descended_this_turn,
             // CR 404.1 + CR 111.7 + CR 303.4b: "cards put into [possessive]
@@ -6813,6 +6817,30 @@ fn parse_for_each_card_drawn_this_way(input: &str) -> OracleResult<'_, QuantityR
     Ok((rest, QuantityRef::EventContextAmount))
 }
 
+/// CR 706.4: "for each even result" / "for each odd result" — the instruction
+/// that rolled the dice says how to use their results (Luck Bobblehead, Clown
+/// Car, Attempted Murder). Counts the individual results of the most recent
+/// completed roll in this resolution with that parity. The word-boundary guard
+/// rejects "results" and other longer words.
+fn parse_for_each_die_result(input: &str) -> OracleResult<'_, QuantityRef> {
+    map(
+        terminated(
+            alt((
+                value(Parity::Even, tag("even")),
+                value(Parity::Odd, tag("odd")),
+            )),
+            terminated(
+                tag(" result"),
+                peek(alt((eof, tag(" "), tag(","), tag(".")))),
+            ),
+        ),
+        |parity| QuantityRef::DieResultCount {
+            filter: DieResultFilter::Parity(parity),
+        },
+    )
+    .parse(input)
+}
+
 /// CR 508.1a + CR 613.4c: "for each time it/they have attacked this turn"
 /// counts the recipient creature's own attack declarations. `Not(Another)` is
 /// the existing recipient-relative identity primitive: with the affected
@@ -7205,7 +7233,11 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
         // language is disjoint from every other arm's.
         parse_name_sticker_letter_count,
         parse_event_context_opponent_dealt_damage,
-        parse_for_each_card_drawn_this_way,
+        // Nested to keep the outer `alt` within nom's tuple arity.
+        alt((
+            parse_for_each_card_drawn_this_way,
+            parse_for_each_die_result,
+        )),
         parse_for_each_recipient_attack_count,
         // Nested to keep the outer `alt` within nom's tuple arity.
         alt((
@@ -8525,6 +8557,64 @@ fn parse_number_of_objects_exiled_under_controller_this_turn(
             from: Some(Zone::Battlefield),
             to: Some(Zone::Exile),
             filter: super::condition::inject_controller(filter, controller),
+        },
+    ))
+}
+
+/// CR 700.4 + CR 400.7 + CR 608.2h: objects put into a graveyard from the
+/// battlefield, matched on last-known information; CR 111.7 + CR 704.5d: a
+/// token reaches the graveyard before it ceases to exist, so tokens count.
+///
+/// Shared typed tail for "<type phrase> {was|were|that was|that were} put into
+/// {a graveyard|graveyards} from the battlefield" (Anzrag's Rampage and
+/// Structural Assault's quantity, Ichor Shade's condition). Returns the
+/// departing object's filter; callers own the "this turn" suffix. The verb
+/// cluster is found by the shared word-boundary scanner, and each verb tag
+/// carries its trailing space, so a type word that begins with "were"/"was"
+/// (Werewolf, Wasp) is never read as the verb. The owner-scoped "your
+/// graveyard" / "an opponent's graveyard" forms are deliberately unmatched:
+/// they live in the creature-specific tails.
+pub(super) fn parse_put_into_graveyard_from_battlefield_population(
+    input: &str,
+) -> OracleResult<'_, TargetFilter> {
+    let (type_text, _, rest) = scan_preceded(input, |i| {
+        (
+            opt(tag("that ")),
+            alt((tag("were "), tag("was "))),
+            tag("put into "),
+        )
+            .parse(i)
+    })
+    .ok_or_else(|| oracle_err(input))?;
+    let (filter, leftover) = parse_type_phrase_folding(type_text.trim());
+    if !leftover.trim().is_empty() || filter == TargetFilter::Any {
+        return Err(oracle_err(input));
+    }
+    let (rest, _) = (
+        alt((tag("graveyards"), tag("a graveyard"))),
+        tag(" from the battlefield"),
+    )
+        .parse(rest)?;
+    Ok((rest, filter))
+}
+
+/// CR 700.4 + CR 400.7 + CR 608.2h: "<type phrase> that were put into
+/// graveyards from the battlefield this turn" (Anzrag's Rampage, Structural
+/// Assault) counts every battlefield→graveyard move this turn of an object that
+/// matched the type phrase as it last existed, whatever the cause and whoever
+/// controlled or owned it. The "this turn" window is the card's own clause, so
+/// it is required: a phrase without it is not a this-turn count.
+fn parse_number_of_objects_put_into_graveyards_from_battlefield(
+    input: &str,
+) -> OracleResult<'_, QuantityRef> {
+    let (rest, filter) = parse_put_into_graveyard_from_battlefield_population(input)?;
+    let (rest, _) = tag(" this turn").parse(rest)?;
+    Ok((
+        rest,
+        QuantityRef::ZoneChangeCountThisTurn {
+            from: Some(Zone::Battlefield),
+            to: Some(Zone::Graveyard),
+            filter,
         },
     ))
 }
@@ -14590,6 +14680,31 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_for_each_die_result_parity() {
+        // CR 706.4: "for each even/odd result" counts matching die results.
+        let (rest, q) = parse_for_each_clause_ref("even result").unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::DieResultCount {
+                filter: DieResultFilter::Parity(Parity::Even)
+            }
+        );
+        assert_eq!(rest, "");
+        let (rest, q) = parse_for_each_clause_ref("odd result, create a token").unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::DieResultCount {
+                filter: DieResultFilter::Parity(Parity::Odd)
+            }
+        );
+        assert_eq!(rest, ", create a token");
+        // Negatives: no parity, plural, and a longer word never bind.
+        assert!(parse_for_each_die_result("result").is_err());
+        assert!(parse_for_each_die_result("even results").is_err());
+        assert!(parse_for_each_die_result("even resultx").is_err());
+    }
+
+    #[test]
     fn test_parse_for_each_card_drawn_this_way() {
         let (rest, q) = parse_for_each_clause_ref("card drawn this way").unwrap();
         assert_eq!(q, QuantityRef::EventContextAmount);
@@ -15592,6 +15707,89 @@ mod tests {
                 assert_eq!(tf.controller, None, "{phrase:?} must not scope controller");
             }
         }
+    }
+
+    /// CR 700.4 + CR 400.7 + CR 608.2h: "the number of <type> that were put
+    /// into graveyards from the battlefield this turn" counts every
+    /// battlefield→graveyard move of a matching object, unscoped by controller
+    /// (Anzrag's Rampage, Structural Assault).
+    #[test]
+    fn parse_number_of_typed_objects_put_into_graveyards_from_battlefield() {
+        let artifact = TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact));
+        let cases = [
+            // Anzrag's Rampage where-X and Structural Assault's "equal to the
+            // number of …" fragment.
+            "the number of artifacts that were put into graveyards from the battlefield this turn",
+            // The "was … a graveyard" form of the shared tail.
+            "the number of artifacts that was put into a graveyard from the battlefield this turn",
+            "the number of artifacts were put into graveyards from the battlefield this turn",
+        ];
+        for phrase in cases {
+            let (rest, q) =
+                parse_quantity_ref(phrase).unwrap_or_else(|_| panic!("{phrase:?} should parse"));
+            assert_eq!(rest, "", "{phrase:?} must be fully consumed");
+            assert_eq!(
+                q,
+                QuantityRef::ZoneChangeCountThisTurn {
+                    from: Some(Zone::Battlefield),
+                    to: Some(Zone::Graveyard),
+                    filter: artifact.clone(),
+                },
+                "{phrase:?}"
+            );
+        }
+
+        // Grammar-boundary case (no printed card): a type word beginning with
+        // "were" is never read as the verb.
+        let (rest, q) = parse_quantity_ref(
+            "the number of artifacts or werewolves that were put into graveyards from the battlefield this turn",
+        )
+        .expect("compound type phrase should parse");
+        assert_eq!(rest, "");
+        let QuantityRef::ZoneChangeCountThisTurn {
+            from: Some(Zone::Battlefield),
+            to: Some(Zone::Graveyard),
+            filter: TargetFilter::Or { filters },
+        } = q
+        else {
+            panic!("expected Or filter battlefield→graveyard count, got {q:?}");
+        };
+        assert_eq!(filters.len(), 2, "{filters:?}");
+
+        // Grammar-boundary negatives (no printed card): the owner-scoped
+        // graveyard and a from-anywhere phrasing are not this arm's to claim,
+        // and without "this turn" the phrase is not a this-turn count.
+        assert!(
+            parse_number_of_objects_put_into_graveyards_from_battlefield(
+                "artifacts that were put into graveyards from the battlefield"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_number_of_objects_put_into_graveyards_from_battlefield(
+                "artifacts that were put into your graveyard from the battlefield this turn"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_number_of_objects_put_into_graveyards_from_battlefield(
+                "artifacts that were put into graveyards from anywhere this turn"
+            )
+            .is_err()
+        );
+
+        // Nearest printed card, Fresh Meat: "…for each creature put into your
+        // graveyard from the battlefield this turn." keeps its creature-arm
+        // lowering, scoped to "your" graveyard.
+        assert_eq!(
+            parse_for_each_clause(
+                "creature put into your graveyard from the battlefield this turn"
+            ),
+            Some(creatures_died_this_turn_ref(
+                Some(ControllerRef::You),
+                false
+            )),
+        );
     }
 
     #[test]

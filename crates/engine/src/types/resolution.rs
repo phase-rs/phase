@@ -646,6 +646,12 @@ pub struct PendingDieRoll {
     /// was ignored" (stamp `None`) from "the surviving total happens to be 0".
     #[serde(default)]
     pub rolled_any: bool,
+    /// CR 706.4 + CR 706.6: the surviving dice's post-modifier results counted
+    /// so far, in roll order, carried across a mid-loop branch suspension so the
+    /// completed instruction publishes every result to
+    /// `GameState::die_results_this_resolution`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rolled_results: Vec<u8>,
     /// CR 706.6: the rolls the ignore rules DETERMINED must go, held across the
     /// tie-break prompt.
     ///
@@ -15401,7 +15407,7 @@ mod tests {
             events.extend(restored.act(action).unwrap().events);
         }
         assert!(restored.state().stack.is_empty() && restored.state().resolution_stack.is_empty());
-        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == aura && *source == day)).count(), 1);
+        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == aura && *source == day)).count(), 1);
         assert!(restored.state().pending_replacement.is_none());
         assert_eq!(
             restored.state().objects[&host].zone,
@@ -15842,6 +15848,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: None,
@@ -16490,6 +16497,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: context,

@@ -3946,6 +3946,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -5161,6 +5162,78 @@ pub(crate) fn filter_admits_only_lands(filter: &TargetFilter) -> bool {
             !filters.is_empty() && filters.iter().all(filter_admits_only_lands)
         }
         _ => false,
+    }
+}
+
+/// CR 108.2: the subject must be a card on every successful branch.
+/// A negated card term or one alternative alone cannot impose that requirement.
+pub(crate) fn filter_requires_card(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => typed.type_filters.contains(&TypeFilter::Card),
+        TargetFilter::And { filters } => filters.iter().any(filter_requires_card),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(filter_requires_card)
+        }
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
     }
 }
 
@@ -8005,6 +8078,50 @@ pub fn matches_target_filter_on_damage_record_source(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
+    // CR 400.7 + CR 301.5a + CR 303.4b: `AttachedTo` on a damage-history record
+    // must match the host's exact incarnation, not merely its storage `ObjectId`
+    // — a creature that dealt damage, blinked (becoming a new object), and was
+    // re-attached did not deal that earlier damage. For a latched departed
+    // attachment whose host also left the battlefield, accept only when that
+    // host's exact battlefield-departure row at `recorded` carried this source.
+    if matches!(filter, TargetFilter::AttachedTo) {
+        let Some(attached_id) = ctx
+            .trigger_source
+            .map(|source| source.source_read(state).attached_to())
+            .unwrap_or_else(|| {
+                state
+                    .objects
+                    .get(&ctx.source_id)
+                    .and_then(|source| source.attached_to)
+            })
+            .and_then(|target| target.as_object())
+        else {
+            return false;
+        };
+        if attached_id != record.source_id {
+            return false;
+        }
+        return record.source_incarnation.is_none_or(|recorded| {
+            match state.objects.get(&attached_id) {
+                Some(host) if host.zone == Zone::Battlefield => host.incarnation == recorded,
+                _ => ctx.trigger_source.is_some_and(|source| {
+                    matches!(
+                        source.source_read(state),
+                        crate::types::game_state::TriggerSourceRead::Latched(_)
+                    ) && crate::types::game_state::exact_battlefield_departure_row(
+                        state,
+                        crate::types::identifiers::ObjectIncarnationRef::of(attached_id, recorded),
+                    )
+                    .is_some_and(|row| {
+                        row.attachments
+                            .iter()
+                            .any(|att| att.identity == Some(source.identity.reference))
+                    })
+                }),
+            }
+        });
+    }
+
     // CR 608.2i + CR 608.2h: reconstruct the synthetic source with its
     // damage-time zone (Stack for a spell, Battlefield for a permanent) so a
     // zone-discriminating look-back source filter evaluates correctly instead
@@ -14578,7 +14695,8 @@ fn zone_change_record_matches_property(
         // CR 608.2h: predicates whose state IS captured into the exit-time LKI
         // snapshot (counters, tap status) are answered from `lki_cache`, keyed by
         // the record's object id. Predicates that are NOT snapshotted (attachment,
-        // face-down, etc.) fall through to the fail-closed group below.
+        // etc.) fall through to the fail-closed group below; face-down instead
+        // reads the record's departure snapshot (`departed_face_down`).
         FilterProp::Counters {
             counters,
             comparator,
@@ -14705,9 +14823,9 @@ fn zone_change_record_matches_property(
         }
 
         // CR 700.9 + CR 603.10a: The attachment check reads `record.attachments`,
-        // which `zones::capture_attachment_snapshot` fills per moved object.
-        // Attachments that left earlier in the same batch are missing here,
-        // as they are for `EnchantedBy` and `EquippedBy`.
+        // as `EnchantedBy` and `EquippedBy` do. A batch observed by
+        // `zones::capture_batch_departures` keeps the attachments that left
+        // earlier in that batch.
         // An attachment that is both an Aura and an Equipment is recorded with one kind.
         FilterProp::Modified => {
             // The context authority also rejects records from zones other than the battlefield.
@@ -14749,6 +14867,9 @@ fn zone_change_record_matches_property(
                     attachment.kind == crate::types::ability::AttachmentKind::Equipment
                 })
         }
+        // CR 603.10a + CR 708.2: a leave-the-battlefield look-back filter asking
+        // whether the departing object was face down reads the departure snapshot.
+        FilterProp::FaceDown => record.departed_face_down(),
         FilterProp::SaddledSource
         | FilterProp::ConvokedSource
         | FilterProp::ProtectorMatches { .. }
@@ -14762,7 +14883,6 @@ fn zone_change_record_matches_property(
         | FilterProp::AttachedTo {
             to: AttachmentReferent::Host { .. },
         }
-        | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::Foretold
         | FilterProp::HasAdventure
@@ -33088,8 +33208,9 @@ mod dandan_axis_collapse_tests {
         );
     }
 
-    /// A `Destroyed` observer reads the already-moved pile card through the plain door, so a
-    /// bare "you control" leaf keeps one comparison.
+    /// With no battlefield departure row recorded, a `Destroyed` observer falls back to the
+    /// already-moved pile card through the plain door, so a bare "you control" leaf keeps one
+    /// comparison.
     #[test]
     fn a_destroy_observer_ignores_the_other_seats_creature_in_the_shared_graveyard() {
         use crate::types::ability::TriggerDefinition;
@@ -33121,6 +33242,7 @@ mod dandan_axis_collapse_tests {
                 GameEvent::CreatureDestroyed {
                     object_id: id,
                     source_id: None,
+                    incarnation: None,
                 }
             };
             let own = destroyed(P0, 6);

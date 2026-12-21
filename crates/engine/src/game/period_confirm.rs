@@ -5994,6 +5994,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::ManaSpentToCast { .. }
         | Q::ColorsInCommandersColorIdentity
         | Q::CommanderManaValue { .. }
+        | Q::DieResultCount { .. }
         | Q::VoteCount { .. } => false,
         Q::ObjectCountDistinct { .. }
         | Q::ObjectCountBySharedQuality { .. }

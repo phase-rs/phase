@@ -5509,11 +5509,7 @@ pub(crate) fn restore_dump(json: &str) -> GameState {
 /// flag and in its match config.
 #[test]
 fn a_legacy_on_save_loads_as_interactive() {
-    let json = gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    ));
-    let mut envelope: serde_json::Value =
-        serde_json::from_str(&json).expect("dump envelope parses as JSON");
+    let mut envelope = engine::types::game_state::dellian_loop_test_scenario();
     let state = &mut envelope["gameState"];
     state["loop_detection"] = serde_json::json!({ "type": "On" });
     state["match_config"]["loop_detection"] = serde_json::json!({ "type": "On" });
@@ -5531,12 +5527,7 @@ fn a_legacy_on_save_loads_as_interactive() {
 
 /// The migrated dellian dump's `gameState`, as a raw `serde_json::Value`.
 fn dellian_game_state_value() -> serde_json::Value {
-    let json = gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    ));
-    let envelope: serde_json::Value =
-        serde_json::from_str(&json).expect("dump envelope parses as JSON");
-    envelope["gameState"].clone()
+    engine::types::game_state::dellian_loop_test_scenario()["gameState"].take()
 }
 
 /// R0c — the migrated fixture decodes through BOTH decoders, and an un-migrated one
@@ -13022,9 +13013,8 @@ fn waiting_kind(waiting: &WaitingFor) -> String {
 }
 
 fn drive_cost_leg(mode: LoopDetectionMode, beats: usize) -> CostLeg {
-    let mut state = restore_dump(&gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    )));
+    let scenario = engine::types::game_state::dellian_loop_test_scenario();
+    let mut state = restore_dump(&scenario.to_string());
     state.loop_detection = mode;
     let pin = engine_live_opponents(&state, P0).first().copied();
 

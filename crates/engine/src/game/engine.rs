@@ -23986,19 +23986,15 @@ pub fn crew_resolved_this_turn_contains(state: &GameState, vehicle_id: ObjectId)
 /// announcement (CR 113.3b opens a priority window for counterspell-class
 /// effects between the two; CR 117.3c hands that same player priority again
 /// after the activation — the very re-crew window this guard exists to close).
-/// Between announcement and resolution the pending `KeywordAction::Crew` entry
-/// is the proof that the payoff is owed; the cadence set alone is not (see
-/// [`crew_activated_this_turn_contains`]).
+/// CR 400.7: an activation on the stack for a previous incarnation does
+/// not animate a returned Vehicle.
 pub fn crew_pending_on_stack(state: &GameState, vehicle_id: ObjectId) -> bool {
     state.stack.iter().any(|entry| {
         matches!(
             &entry.kind,
             StackEntryKind::KeywordAction {
-                action: KeywordAction::Crew {
-                    vehicle_id: pending,
-                    ..
-                },
-            } if *pending == vehicle_id
+                action: KeywordAction::Crew { source, .. },
+            } if source.object_id == vehicle_id && source.is_current(state)
         )
     })
 }
@@ -24297,6 +24293,8 @@ fn handle_crew_announcement(
         ));
     }
 
+    // CR 602.2a + CR 602.2b + CR 601.2h: bind the source before paying costs.
+    let source = ObjectIncarnationRef::from_object(vehicle);
     // CR 701.26a + CR 702.122b + CR 508.1f: Tap each creature as cost payment —
     // creature "crews" the Vehicle. Routed through the single authority so a
     // "can't become tapped" creature is refused.
@@ -24315,7 +24313,7 @@ fn handle_crew_announcement(
         player,
         vehicle_id,
         KeywordAction::Crew {
-            vehicle_id,
+            source,
             paid_creature_ids: creature_ids.to_vec(),
         },
         events,
@@ -24405,10 +24403,9 @@ fn handle_station_activation(
     })
 }
 
-/// CR 702.184a + CR 113.3b: Announce Station. Pays the cost (tap the chosen
-/// creature), snapshots its exact contribution (CR 702.184c), and pushes a
-/// `KeywordAction::Station` stack entry. Charge counters are applied at
-/// stack resolution, after a priority window (CR 113.3b).
+/// CR 702.184a + CR 113.3b: Announce Station by tapping the chosen creature
+/// and pushing a `KeywordAction::Station` stack entry. Charge counters are
+/// applied when that entry resolves.
 fn handle_station_announcement(
     state: &mut GameState,
     player: PlayerId,
@@ -24477,6 +24474,8 @@ fn handle_station_announcement(
         crate::types::statics::CrewAction::Station,
     );
 
+    // CR 602.2a + CR 602.2b + CR 601.2h: bind the source before paying costs.
+    let source = ObjectIncarnationRef::from_object(spacecraft);
     // CR 701.26a: Tap the creature as cost payment. Routed through the single
     // authority (CR 508.1f exempts attacker declaration) so a "can't become
     // tapped" creature is refused.
@@ -24487,7 +24486,7 @@ fn handle_station_announcement(
         player,
         spacecraft_id,
         KeywordAction::Station {
-            spacecraft_id,
+            source,
             paid_creature_id: creature_id,
             snapshot_power,
         },
@@ -24669,6 +24668,8 @@ fn handle_saddle_announcement(
         ));
     }
 
+    // CR 602.2a + CR 602.2b + CR 601.2h: bind the source before paying costs.
+    let source = ObjectIncarnationRef::from_object(mount);
     // CR 701.26a + CR 702.171c + CR 508.1f: Tap each creature as cost payment —
     // creature "saddles" the Mount. Routed through the single authority so a
     // "can't become tapped" creature is refused.
@@ -24681,7 +24682,7 @@ fn handle_saddle_announcement(
         player,
         mount_id,
         KeywordAction::Saddle {
-            mount_id,
+            source,
             paid_creature_ids: creature_ids.to_vec(),
         },
         events,
@@ -27687,15 +27688,7 @@ mod stage2_injector_tests {
     /// (obj 541, incarnation 0) whose triggered ability drains `target opponent`.
     fn load_dellian_dump() -> GameState {
         use crate::types::game_state::PersistedGameState;
-        use std::io::Read;
-        let gz: &[u8] = include_bytes!("../../tests/fixtures/dellian_emblem_conqueror_4p.json.gz");
-        let mut json = String::new();
-        flate2::read::GzDecoder::new(gz)
-            .read_to_string(&mut json)
-            .expect("fixture inflates");
-        let mut envelope: serde_json::Value = serde_json::from_str(&json).expect("envelope parses");
-        // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
-        crate::types::game_state::record_captured_onsets(&mut envelope);
+        let envelope = crate::types::game_state::dellian_loop_test_scenario();
         // Cross the dump through the PRODUCTION decoder rather than a bare `GameState`
         // decode wrapped in `Raw`: `PersistedGameState`'s own `Deserialize` runs
         // `reject_legacy_raw_prompt_authority` and `decode_persisted_resolution_state`
@@ -31660,7 +31653,7 @@ mod resolving_carrier_settle_tests {
             controller,
             kind: StackEntryKind::KeywordAction {
                 action: KeywordAction::Crew {
-                    vehicle_id: ObjectId(1),
+                    source: crate::types::identifiers::ObjectIncarnationRef::of(ObjectId(1), 0),
                     paid_creature_ids: Vec::new(),
                 },
             },

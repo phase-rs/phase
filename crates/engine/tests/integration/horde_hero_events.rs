@@ -2849,7 +2849,7 @@ fn partial_redirect_rampage_resumes_after_dralnu_sacrifice_choice() {
     )).expect("Rampage hits the next creature after the sacrifice choice");
     let sacrifice = events.iter().position(|event| matches!(
         event,
-        GameEvent::PermanentSacrificed { object_id, player_id: HERO1 } if *object_id == dralnu
+        GameEvent::PermanentSacrificed { object_id, player_id: HERO1, .. } if *object_id == dralnu
     )).expect("Dralnu was sacrificed instead of taking the redirected damage");
     assert!(sacrifice < later_hit);
 }
