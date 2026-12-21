@@ -6,6 +6,7 @@ import { BOARD_STACK_SLIDE_MS, clearStackSlideWait, recordStackSlideWait, stackS
 import { onScreen } from "../animation/cardVfx/cardAnchors.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
+import { isOnMovingCallout } from "./calloutPress.ts";
 import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { StackEntry } from "./StackEntry.tsx";
 import {
@@ -498,6 +499,8 @@ export function StackDisplay({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (target instanceof Element && target.closest("[data-stack-entry], [data-stack-callout]")) return;
+      // A moving bubble lets the pointer through, so the target is what it is drawn over.
+      if (isOnMovingCallout(event.clientX, event.clientY)) return;
       setPinnedStackEntryId(null);
       setClaimedStackEntryId(null);
     };

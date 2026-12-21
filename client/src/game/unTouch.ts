@@ -3,6 +3,8 @@ import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
 import { carryOwnTouch } from "../components/board/seatActivation.ts";
 import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
+import { isMovingCalloutContact } from "../components/stack/calloutPress.ts";
+
 /**
  * Carried by a permanent while the local player's pointer entering it would be
  * reported to the engine as an Un-card touch (`UnAction::TouchObject`). The
@@ -199,6 +201,18 @@ const listeners: [string, (event: PointerEvent) => void][] = [
   ["pointercancel", onPointerEnd],
 ];
 
+const contactTypes = ["pointerover", "pointermove", "pointerdown"];
+
+/**
+ * A finger on the stack's moving bubble touches the bubble, not the card the bubble lets a
+ * hovering mouse reach: its contact changes nothing here. Its end still does.
+ */
+function trackPointer(event: Event): void {
+  const pointer = event as PointerEvent;
+  if (contactTypes.includes(pointer.type) && isMovingCalloutContact(pointer)) return;
+  for (const [type, listener] of listeners) if (type === pointer.type) listener(pointer);
+}
+
 let listenerHolders = 0;
 
 /**
@@ -207,8 +221,8 @@ let listenerHolders = 0;
  */
 export function retainTouchTracking(): () => void {
   if (listenerHolders === 0) {
-    for (const [type, listener] of listeners) {
-      document.addEventListener(type, listener as EventListener, { capture: true, passive: true });
+    for (const [type] of listeners) {
+      document.addEventListener(type, trackPointer, { capture: true, passive: true });
     }
   }
   listenerHolders += 1;
@@ -218,8 +232,8 @@ export function retainTouchTracking(): () => void {
     released = true;
     listenerHolders -= 1;
     if (listenerHolders > 0) return;
-    for (const [type, listener] of listeners) {
-      document.removeEventListener(type, listener as EventListener, { capture: true });
+    for (const [type] of listeners) {
+      document.removeEventListener(type, trackPointer, { capture: true });
     }
     overByPointer.clear();
   };

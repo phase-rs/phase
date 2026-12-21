@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEven
 import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 
+import { isOnMovingCallout, registerMovingCallout, swallowPress } from "./calloutPress.ts";
 import { stackCalloutArea, stackCalloutSideRoom } from "./stackCalloutArea.ts";
 import { stackCalloutVariants } from "./stackCalloutMotion.ts";
 import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX } from "./stackLayout.ts";
@@ -83,43 +84,6 @@ function samePlacement(a: CalloutPlacement | null, b: CalloutPlacement): boolean
     && a.originLeft === b.originLeft && a.originTop === b.originTop && a.maxContentHeight === b.maxContentHeight;
 }
 
-let pressSwallow: AbortController | null = null;
-
-/**
- * Swallows the rest of one press that landed on a bubble painted but taking no pointer.
- * The press stops here, at the document in the capture phase, so React's root and the board
- * never see it, while the app's window and document listeners (which close menus) still do.
- * The click that follows is stopped too, outside the component: by then the bubble may have
- * come to rest or unmounted, so it can no longer stop anything itself.
- */
-function swallowPress(event: PointerEvent) {
-  event.preventDefault();
-  event.stopPropagation();
-  pressSwallow?.abort();
-  const controller = new AbortController();
-  pressSwallow = controller;
-  // The next press begins a new interaction; stop swallowing its events.
-  window.addEventListener("pointerdown", () => {
-    controller.abort();
-    if (pressSwallow === controller) pressSwallow = null;
-  }, { capture: true, once: true, signal: controller.signal });
-  const stop = (rest: Event) => {
-    rest.preventDefault();
-    rest.stopPropagation();
-  };
-  window.addEventListener("mousedown", stop, { capture: true, signal: controller.signal });
-  // A touch needs no default prevention; only keep it from reaching the board.
-  window.addEventListener("touchstart", (rest) => rest.stopPropagation(), { capture: true, signal: controller.signal });
-  window.addEventListener("click", (rest) => {
-    // A click with detail 0 is the keyboard (Enter/Space), not this press.
-    if (rest instanceof MouseEvent && rest.detail === 0) return;
-    stop(rest);
-  }, { capture: true, signal: controller.signal });
-  window.addEventListener("auxclick", stop, { capture: true, signal: controller.signal });
-  window.addEventListener("dblclick", stop, { capture: true, signal: controller.signal });
-  window.addEventListener("contextmenu", stop, { capture: true, signal: controller.signal });
-}
-
 /**
  * A speech bubble beside the stack panel that holds an ability's text and controls, so
  * nothing covers the card itself. It is portaled to the game board (the panel's
@@ -138,6 +102,8 @@ export function StackCallout({
   const placementRef = useRef<CalloutPlacement | null>(null);
   // Animation frames the place has held, reset by every move (not by re-renders).
   const pointerHeldFramesRef = useRef(0);
+  // Whether its entrance has played: until then it is still growing, whatever its place does.
+  const enteredRef = useRef(false);
   const [takesPointer, setTakesPointer] = useState(false);
   const pointerInsideRef = useRef(false);
   // The board the bubble is drawn in. The bubble renders inside its card, whose ref attaches
@@ -164,11 +130,13 @@ export function StackCallout({
   if (isPresent && replaced) setReplaced(false);
 
   // A bubble sliding over a still mouse takes the hover from the card beneath and gives it
-  // back: while its place moves it takes no pointer, unless the pointer is already inside it
-  // (taking it away there would close the bubble under someone using it); once its place has
-  // held for a few frames, it takes the pointer again. Leaving never takes one.
+  // back: while its place or its entrance moves it takes no pointer, unless the pointer is
+  // already inside it (taking it away there would close the bubble under someone using it);
+  // once it has entered and its place has held for a few frames, it takes the pointer again.
+  // Leaving never takes one.
   const syncTakesPointer = () => {
-    setTakesPointer(isPresent && (pointerInsideRef.current || pointerHeldFramesRef.current >= POINTER_REST_FRAMES));
+    const atRest = enteredRef.current && pointerHeldFramesRef.current >= POINTER_REST_FRAMES;
+    setTakesPointer(isPresent && (pointerInsideRef.current || atRest));
   };
   const pointerEnter = () => {
     pointerInsideRef.current = true;
@@ -181,30 +149,24 @@ export function StackCallout({
 
   useLayoutEffect(() => {
     if (!isPresent || takesPointer) return;
+    const unregister = registerMovingCallout(calloutRef);
     const onPointerDown = (event: PointerEvent) => {
-      const bubble = calloutRef.current;
-      if (!bubble) return;
-      // The bubble is the topmost thing painted at the press only if hit testing reaches it
-      // while it takes the pointer: this also respects rounded corners, a hidden bubble and a
-      // menu drawn over it, with no geometry of our own.
-      const previous = bubble.style.pointerEvents;
-      bubble.style.pointerEvents = "auto";
-      let hit: Element | null = null;
-      try {
-        hit = document.elementFromPoint(event.clientX, event.clientY);
-      } finally {
-        bubble.style.pointerEvents = previous;
-      }
-      if (hit && bubble.contains(hit)) swallowPress(event);
+      if (isOnMovingCallout(event.clientX, event.clientY)) swallowPress(event);
     };
     document.addEventListener("pointerdown", onPointerDown, true);
-    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      unregister();
+    };
   }, [isPresent, takesPointer, calloutRef]);
 
   useLayoutEffect(() => {
     let frame = 0;
     let stableFrames = 0;
-    if (!isPresent) pointerInsideRef.current = false;
+    if (!isPresent) {
+      pointerInsideRef.current = false;
+      enteredRef.current = false;
+    }
     // Follow the card while it moves (entrance, fan and panel springs, drag, scroll), then
     // rest; scrolling, resizing, pointer movement and every render wake it again.
     const wake = () => {
@@ -337,6 +299,11 @@ export function StackCallout({
       initial="hidden"
       animate="shown"
       exit="gone"
+      onAnimationComplete={(played) => {
+        if (played !== "shown") return;
+        enteredRef.current = true;
+        syncTakesPointer();
+      }}
       transition={{ duration: 0.18, ease: [0.22, 0.61, 0.36, 1] }}
       style={{
         left: placement ? placement.left - placement.originLeft : -9999,
@@ -368,6 +335,9 @@ export function StackCallout({
       >
         {children}
       </div>
+      {/* A browser looks again at what a still mouse is over when the layout changes, and not
+          when only pointer-events does: this empty box makes the resting bubble one it notices. */}
+      {isPresent && takesPointer && <span aria-hidden="true" className="absolute" />}
     </motion.div>,
     host,
   );
