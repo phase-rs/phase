@@ -1313,6 +1313,24 @@ mod tests {
             "power": null, "toughness": null, "loyalty": null, "defense": null,
             "oracle_text": null, "abilities": [], "triggers": [],
             "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "tergrid, god of fright": {
+            "name": "Tergrid, God of Fright", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["God"] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": [],
+            "scryfall_oracle_id": "8485cfaa-1dbf-432b-b5d0-92a6aa6a329b",
+            "face_index": 0
+        },
+        "tergrid's lantern": {
+            "name": "Tergrid's Lantern", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": ["Legendary"], "core_types": ["Artifact"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": [],
+            "scryfall_oracle_id": "8485cfaa-1dbf-432b-b5d0-92a6aa6a329b",
+            "face_index": 1
         }
     }"#;
 
@@ -1362,6 +1380,26 @@ mod tests {
         .unwrap();
         assert_eq!(spelled_out.tier, CommanderBracketTier::Upgraded);
         assert_eq!(shortened.tier, spelled_out.tier);
+        // A back-face spelling queries the bundled list as its front face,
+        // so front, back, and combined spellings all report the same B3 with
+        // one Game Changer.
+        for name in [
+            "Tergrid, God of Fright",
+            "Tergrid's Lantern",
+            "Tergrid, God of Fright // Tergrid's Lantern",
+        ] {
+            let estimate = estimate_bracket(
+                &deck(vec!["Known Commander"], vec![name]),
+                &db,
+                &ComboTable::default(),
+            )
+            .unwrap();
+            assert_eq!(estimate.tier, CommanderBracketTier::Upgraded, "{name}");
+            assert_eq!(
+                estimate.axes[&BracketAxis::GameChangers].count, 1,
+                "{name} counts one Game Changer"
+            );
+        }
     }
 
     #[test]

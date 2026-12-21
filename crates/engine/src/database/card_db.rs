@@ -968,15 +968,31 @@ impl CardDatabase {
         &self.bracket_lists.version
     }
 
+    /// The printed front-face name a submitted name denotes, for curated-list
+    /// lookup: WotC lists name the card by its front face (CR 712.8a: a
+    /// double-faced card outside the game has only its front face's
+    /// characteristics), and a back-face spelling must query as its front
+    /// face — the bundled list holds "Tergrid, God of Fright", not
+    /// "Tergrid's Lantern". `None` when `name` does not resolve to a face.
+    /// `faces_of_card` returns siblings in oracle-index order, whose tiebreak
+    /// puts the lowest face order first: the front face.
+    fn front_face_name(&self, name: &str) -> Option<String> {
+        let resolved = self.resolve_name(name)?;
+        let face = self.face_index.get(&resolved.key)?;
+        self.faces_of_card(face).into_iter().next().map(|front| front.name.clone())
+    }
+
     fn signals_for_single_face(&self, name: &str) -> BracketSignals {
         let key = self.lookup_key(name);
         // Query the bundled lists by the resolved printed name so supported
         // short names ("One Ring") match the curated spelling ("The One
-        // Ring"). Names the database cannot resolve keep the submitted
-        // spelling: a card from a set the export does not know yet can still
-        // be curated.
+        // Ring"), and back-face spellings ("Tergrid's Lantern") match the
+        // curated front-face spelling ("Tergrid, God of Fright"). Names the
+        // database cannot resolve keep the submitted spelling: a card from a
+        // set the export does not know yet can still be curated.
         let list_name = self
-            .canonical_name(name)
+            .front_face_name(name)
+            .or_else(|| self.canonical_name(name))
             .unwrap_or_else(|| name.to_string());
         let mut axes: BTreeSet<BracketAxis> = self.bracket_lists.signals_for(&list_name).axes();
         if !self.ignore_stamps {
