@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
@@ -423,15 +423,15 @@ describe("measured creature fitting", () => {
   });
 
   it.each([
-    { pile: "front", unbounded: [101, 102], count: "∞" },
-    { pile: "behind the front", unbounded: [103, 104], count: "∞" },
-    { pile: "finite", unbounded: [], count: "×10" },
-  ])("opens the folded creature drawer from the row total with $pile pile", ({ unbounded, count }) => {
+    { pile: "front", unbounded: [101, 102], kind: "pile", count: "∞" },
+    { pile: "behind the front", unbounded: [103, 104], kind: "row-total", count: "×10" },
+    { pile: "finite", unbounded: [], kind: "row-total", count: "×10" },
+  ])("opens the folded creature drawer from the front count with $pile pile", ({ unbounded, kind, count }) => {
     vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
     size(2560, 1440);
     const creatures = [
       creature("Grizzly Bears", 101), creature("Grizzly Bears", 102),
-      creature("Savannah Lions", 103, 2, 1), creature("Savannah Lions", 104, 2, 1),
+      creature("Savannah Lions", 103, 2, 1), creature("Savannah Lions", 104, 2, 1).params({ goaded_by: [0] }),
       ...Array.from({ length: 6 }, (_, i) => creature(`Layout-only creature ${i}`, 105 + i)),
     ].map(builder => builder.ownedBy(1).build());
     const state = {
@@ -440,7 +440,7 @@ describe("measured creature fitting", () => {
     };
     useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
     usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "mtga", cardSize: "medium" });
-    const { container } = render(<div data-fit-lane>
+    const { container, getByRole } = render(<div data-fit-lane>
       <BattlefieldZoneOverflow groups={buildPlayerBattlefieldView(state, 1, false).creatures} zone="creatures"
         side="left" opponentCards multiplayerOpponent />
     </div>);
@@ -449,11 +449,19 @@ describe("measured creature fitting", () => {
     act(() => {
       for (const observer of observers) if (observer.targets.has(lane)) observer.deliver(lane, 120, 90);
     });
-    const total = container.querySelector("button[data-permanent-count='row-total']");
-    expect(total?.textContent).toBe(count);
-    expect(total?.previousElementSibling).toHaveAttribute("data-permanent-card", "101");
-    fireEvent.click(total!);
-    expect(document.querySelector('[role="dialog"][aria-label="Creatures (10)"]')).toBeVisible();
+    const badge = container.querySelector(`button[data-permanent-count='${kind}']`);
+    expect(badge?.textContent).toBe(count);
+    expect(badge?.previousElementSibling).toHaveAttribute("data-permanent-card", "101");
+    expect(getByRole("button", { name: "Open creatures drawer (10 creatures)" })).toHaveTextContent(/^Creatures · 10$/);
+    expect(getByRole("button", { name: /^Statuses of Grizzly Bears: Goaded, 1 of 10/ })).toBeVisible();
+    fireEvent.click(badge!);
+    const drawer = getByRole("dialog", { name: "Creatures (10)" });
+    expect(drawer).toBeVisible();
+    expect(within(drawer).getByRole("button", { name: "Expand Grizzly Bears group" }).textContent)
+      .toBe(unbounded.includes(101) ? "∞" : "×2");
+    expect(within(drawer).getByRole("button", { name: "Expand Savannah Lions group" }).textContent)
+      .toBe(unbounded.includes(103) ? "∞" : "×2");
+    expect(within(drawer).queryAllByText("∞", { exact: true })).toHaveLength(unbounded.length ? 1 : 0);
   });
 
   it("counts every creature in the folded row and numbers its copies by name", () => {
