@@ -429,6 +429,7 @@ mod millennium_calendar_untap_count_trigger;
 mod mimeoplasm_interactive_exile;
 mod minimus_containment_treasure_grant;
 mod mirkwood_nurturer;
+mod mirror_box_same_name_anthem;
 mod mirror_march_copy_token_exile;
 mod mirror_strike_redirect;
 mod misleading_signpost_reselect_attack_target;
