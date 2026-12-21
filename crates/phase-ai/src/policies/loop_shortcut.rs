@@ -915,6 +915,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -938,6 +939,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -1236,6 +1238,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let point = either_seat_point(&slot);
         let published = seat_declaration(&[(&slot, P1)]);
@@ -1686,6 +1689,52 @@ mod tests {
         };
         let declare_score = score_of(&GameAction::DeclareShortcut {
             count: IterationCount::WithoutEnd,
+            template: None,
+        });
+        let decline_score = score_of(&GameAction::DeclineShortcut);
+        assert!(
+            declare_score - decline_score > NUDGE_MAX,
+            "declare = {declare_score}, decline = {decline_score}"
+        );
+    }
+
+    /// CR 732.2a: a draw offer whose repetitions show its proposer a card names a count, and the
+    /// AI declares that count: the generator emits it beside the decline and the policy prefers it.
+    #[test]
+    fn a_draw_offer_naming_a_count_is_declared() {
+        const OFFERED: u32 = 1_000;
+        let config = create_config(AiDifficulty::VeryEasy, Platform::Native);
+        let state = offer_state_from(
+            P0,
+            None,
+            LoopCertificate {
+                win_kind: None,
+                ..cert()
+            },
+            ShortcutDecisionSchema {
+                iteration_count: IterationCount::Fixed(OFFERED),
+                deliverable_capacity: OFFERED,
+                headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
+                ..Default::default()
+            },
+        );
+        assert!(
+            !schema_of(&state).is_bounded(),
+            "REACH-GUARD: no threshold measured"
+        );
+        assert_both_candidates_reach_the_scorer(&state, &config);
+
+        let session = AiSession::arc_from_game(&state);
+        let scored = score_candidates_with_session(&state, P0, &config, &session);
+        let score_of = |wanted: &GameAction| {
+            scored
+                .iter()
+                .find(|(a, _)| a == wanted)
+                .map(|(_, s)| *s)
+                .unwrap_or_else(|| panic!("{wanted:?} is not scored: {scored:?}"))
+        };
+        let declare_score = score_of(&GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(OFFERED),
             template: None,
         });
         let decline_score = score_of(&GameAction::DeclineShortcut);

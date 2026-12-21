@@ -6,6 +6,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { objectAnchorSelector } from "../../utils/objectAnchorSelector.ts";
 import { visibleRect } from "../../utils/visibleRect.ts";
 import { getArcPath } from "../targeting/arcPath.ts";
+import { drawnPendingCastHold } from "../../animation/stackAnchor.ts";
 import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
 import type { ObjectId, StackEntry, StackEntryDisplay } from "../../adapter/types.ts";
 
@@ -28,14 +29,6 @@ interface ArcDatum {
   targetObjectId?: ObjectId;
   /** The source is the drawn pending-cast hold standing in for the entry. */
   heldPendingCast?: boolean;
-}
-
-/** A pending cast's held copy, while it is actually drawn (not hidden behind
- *  a cast flight's own mask). Its hold veil replaces the stack entry. */
-function drawnPendingCastHold(id: ObjectId): HTMLElement | null {
-  const el = document.querySelector<HTMLElement>(`[data-pending-cast-hold="${id}"]`);
-  if (!el) return null;
-  return el.style.visibility === "hidden" || getComputedStyle(el).visibility === "hidden" ? null : el;
 }
 
 interface ArcPosition {

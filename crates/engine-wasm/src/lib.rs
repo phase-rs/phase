@@ -4487,6 +4487,8 @@ mod codec_bridge_tests {
             engine::database::card_db::CardDatabase::from_integration_fixture().unwrap(),
         );
         for (name, mana, controller, casualty) in [
+            ("Agate Instigator", ManaColor::Red, P0, false),
+            ("Agate Instigator", ManaColor::Red, P1, false),
             ("Whispers of the Muse", ManaColor::Blue, P0, false),
             ("Whispers of the Muse", ManaColor::Blue, P1, false),
             ("Pouncing Kavu", ManaColor::Red, P0, false),
@@ -4498,8 +4500,24 @@ mod codec_bridge_tests {
             ("Everflowing Chalice", ManaColor::Blue, P0, false),
             ("Pouncing Kavu", ManaColor::Red, P1, false),
         ] {
-            let buyback = name == "Whispers of the Muse";
-            let mut scenario = if controller == P0 && !buyback {
+            let fixed = match name {
+                "Agate Instigator" => Some((
+                    "Offspring",
+                    "{1}{R}",
+                    engine::types::ability::AdditionalCostOrigin::Offspring,
+                    4,
+                    2,
+                )),
+                "Whispers of the Muse" => Some((
+                    "Buyback",
+                    "{5}",
+                    engine::types::ability::AdditionalCostOrigin::Other,
+                    6,
+                    1,
+                )),
+                _ => None,
+            };
+            let mut scenario = if controller == P0 && fixed.is_none() {
                 GameScenario::new()
             } else {
                 GameScenario::new_n_player(3, 42)
@@ -4507,7 +4525,7 @@ mod codec_bridge_tests {
             scenario.at_phase(Phase::PreCombatMain);
             let object_id = scenario.add_real_card(P0, name, Zone::Hand, &db);
             for color in [mana, mana, mana, mana, ManaColor::Red, ManaColor::Black] {
-                scenario.add_basic_land(P0, if buyback { mana } else { color });
+                scenario.add_basic_land(P0, if fixed.is_some() { mana } else { color });
             }
             let sacrifice = casualty.then(|| {
                 scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, &db);
@@ -4622,10 +4640,10 @@ mod codec_bridge_tests {
                             serde_json::from_value(label.clone()).unwrap();
                         assert_eq!(&serde_json::to_value(decoded).unwrap(), label);
                     }
-                    if buyback {
+                    if let Some((keyword, price, ..)) = fixed {
                         assert_eq!(
                             expected["question"],
-                            serde_json::json!({"type":"PayBuyback","cost":{"type":"Cost","generic":5,"shards":[]}})
+                            serde_json::json!({"type":"PayKeywordCost","keyword":keyword,"cost":engine::types::mana::parse_mtgjson_mana_cost(price)})
                         );
                         assert_eq!(expected["outcomes"][0]["label"]["type"], "Accept");
                         assert_eq!(expected["outcomes"][1]["label"]["type"], "Decline");
@@ -4723,6 +4741,14 @@ mod codec_bridge_tests {
                         vec![]
                     };
                 let fork = with_installed_state(GameState::clone).unwrap();
+                for player in &fork.players {
+                    let filtered = filter_state_for_viewer(&fork, player.id);
+                    let after =
+                        serde_json::to_value(viewer_snapshot(&fork, &filtered, player.id)).unwrap();
+                    assert!(after["state"]["derived"]
+                        .get("choice_presentation")
+                        .is_none());
+                }
                 assert_eq!(fork.waiting_for, WaitingFor::Priority { player: P0 });
                 assert!(fork.pending_cast.is_none());
                 let spell = &fork.objects[&object_id];
@@ -4732,11 +4758,12 @@ mod codec_bridge_tests {
                     assert!(fork.stack.is_empty());
                     continue;
                 }
-                let expected: &[_] = match (name == "Archangel of Wrath", accepted && !buyback) {
-                    (true, true) => &[First, Second],
-                    (true, false) | (false, true) => &[First],
-                    (false, false) => &[],
-                };
+                let expected: &[_] =
+                    match (name == "Archangel of Wrath", accepted && fixed.is_none()) {
+                        (true, true) => &[First, Second],
+                        (true, false) | (false, true) => &[First],
+                        (false, false) => &[],
+                    };
                 assert_eq!(spell.zone, Zone::Stack);
                 assert_eq!(spell.kickers_paid, expected);
                 assert_eq!(fork.stack.len(), 1);
@@ -4750,21 +4777,22 @@ mod codec_bridge_tests {
                 else {
                     panic!("expected spell")
                 };
-                if buyback {
-                    assert_eq!(*actual_mana_spent, if accepted { 6 } else { 1 });
-                    let resolved = ability.as_ref().expect("draw spell has an ability");
-                    assert_eq!(
-                        resolved.context.additional_cost_payments,
-                        spell.additional_cost_payments
-                    );
+                if let Some((_, _, origin, yes, no)) = fixed {
+                    assert_eq!(*actual_mana_spent, if accepted { yes } else { no });
+                    if origin == engine::types::ability::AdditionalCostOrigin::Other {
+                        assert!(ability.is_some(), "draw spell has an ability");
+                    }
+                    if let Some(resolved) = ability {
+                        assert_eq!(
+                            resolved.context.additional_cost_payments,
+                            spell.additional_cost_payments
+                        );
+                    }
                     assert_eq!(spell.additional_cost_payments.len(), usize::from(accepted));
                     if accepted {
                         assert_eq!(
                             spell.additional_cost_payments[0],
-                            engine::types::ability::AdditionalCostInstancePayment::new(
-                                engine::types::ability::AdditionalCostOrigin::Other,
-                                1
-                            )
+                            engine::types::ability::AdditionalCostInstancePayment::new(origin, 1)
                         );
                     }
                 }
@@ -5145,6 +5173,64 @@ mod viewer_priority_tests {
     use engine::types::format::FormatConfig;
     use engine::types::game_state::{PriorityPassingMode, WaitingFor};
     use engine::types::phase::Phase;
+
+    #[test]
+    fn viewer_snapshot_publishes_own_touch_only_to_the_touch_actor() {
+        use engine::game::engine::apply;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::actions::GameAction;
+        use engine::types::identifiers::ObjectIncarnationRef;
+        use engine::types::un_actions::UnAction;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bile = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Vile Bile",
+                2,
+                2,
+                "Whenever a player's skin or fingernail touches this creature, that player loses 2 life.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        for seat in [P0, P1] {
+            apply(
+                runner.state_mut(),
+                seat,
+                GameAction::UnAction {
+                    action: UnAction::SetEnabled { enabled: true },
+                },
+            )
+            .expect("opt in");
+        }
+        let incarnation = runner.state().objects[&bile].incarnation;
+        let pressed_revision = runner.state().state_revision;
+        apply(
+            runner.state_mut(),
+            P0,
+            GameAction::UnAction {
+                action: UnAction::TouchObject {
+                    target: ObjectIncarnationRef::of(bile, incarnation),
+                },
+            },
+        )
+        .expect("the touch applies");
+
+        let state = runner.state();
+        let filtered_p0 = filter_state_for_viewer(state, P0);
+        let p0 = serde_json::to_value(viewer_snapshot(state, &filtered_p0, P0))
+            .expect("viewer snapshot serializes");
+        let own = &p0["state"]["derived"]["own_touch"];
+        assert_eq!(own["target"]["object_id"], bile.0);
+        assert_eq!(own["target"]["incarnation"], incarnation);
+        assert_eq!(own["from_revision"], pressed_revision);
+
+        let filtered_p1 = filter_state_for_viewer(state, P1);
+        let p1 = serde_json::to_value(viewer_snapshot(state, &filtered_p1, P1))
+            .expect("viewer snapshot serializes");
+        assert!(p1["state"]["derived"].get("own_touch").is_none());
+    }
 
     #[test]
     fn viewer_result_routes_turn_control_recommendation_only_to_controller() {

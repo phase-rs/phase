@@ -2304,6 +2304,11 @@
     "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "支付繁衍费用{{cost}}？",
+      "pay": "支付繁衍费用",
+      "without": "不支付繁衍费用并继续"
+    },
     "buyback": {
       "question": "支付购回费用{{cost}}？",
       "pay": "支付购回费用",
@@ -2893,7 +2898,10 @@
     "moreTargets_many": "另有{{count}}个",
     "next": "下一个",
     "paidAdditionalCost": "额外费用",
-    "paidColorsSpent": "{{count}}种颜色",
+    "paidColorsSpent_one": "{{count}}种颜色",
+    "paidColorsSpent_few": "{{count}}种颜色",
+    "paidColorsSpent_many": "{{count}}种颜色",
+    "paidColorsSpent_other": "{{count}}种颜色",
     "paidConvoked": "召集 ×{{count}}",
     "paidKicked": "已增幅",
     "paidKickedTimes": "增幅 ×{{count}}",
