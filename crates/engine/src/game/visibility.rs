@@ -1285,9 +1285,9 @@ pub(crate) fn identity_projection_for_unseated_viewer(
 /// stops, a Shorten's verdict — reads only what this view, or its co-viewer form
 /// [`shared_hidden_view`], shows, since the live state holds cards its players cannot see
 /// (CR 401.2); whether a span is a draw or a win, whether a player can stop it, and whether it is
-/// offered read [`shared_hidden_view`] over every seat, which blanks every card no seat may look
-/// at, such as a library's, and keeps every hand; the engine rules nothing on a reading that shows
-/// a card it blanked (CR 104.4b, CR 401.2).
+/// offered read [`shared_hidden_view`] over every seat, which keeps a card only every seat may look
+/// at, outside a hand, so a library card one player may look at is blank, and keeps every hand;
+/// the engine rules nothing on a reading that shows a card it blanked (CR 104.4b, CR 401.2).
 pub(crate) fn proposer_hidden_view(state: &GameState, proposer: PlayerId) -> GameState {
     proposer_hidden_view_as_of(state, state, proposer)
 }
@@ -1300,12 +1300,25 @@ pub(crate) fn proposer_hidden_view_as_of(
     state: &GameState,
     proposer: PlayerId,
 ) -> GameState {
-    hidden_view(projection_source, state, &[proposer])
+    hidden_view(projection_source, state, &[proposer], KnownTo::AnyViewer).0
 }
 
-/// CR 401.2 + CR 400.2 + CR 732.2a: the view blanking only what no seat in `viewers` may look at.
-pub(crate) fn shared_hidden_view(state: &GameState, viewers: &[PlayerId]) -> GameState {
-    hidden_view(state, state, viewers)
+/// Which viewers must be able to look at a card for a view over several to keep it. `EveryViewer`
+/// still keeps a hand card any viewer may look at (phase-rs/phase#12310).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KnownTo {
+    AnyViewer,
+    EveryViewer,
+}
+
+/// CR 401.2 + CR 701.20e + CR 732.2a: the view over `viewers` blanking each card `known` says they
+/// may not all look at, and the ids it blanked.
+pub(crate) fn shared_hidden_view(
+    state: &GameState,
+    viewers: &[PlayerId],
+    known: KnownTo,
+) -> (GameState, BTreeSet<ObjectId>) {
+    hidden_view(state, state, viewers, known)
 }
 
 /// CR 400.2 + CR 406.3 + CR 708.5: the objects `viewer` may not look at in `state`.
@@ -1337,19 +1350,46 @@ fn hidden_view(
     projection_source: &GameState,
     state: &GameState,
     viewers: &[PlayerId],
-) -> GameState {
-    let [first, others @ ..] = viewers else {
-        return state.clone();
-    };
-    let shared: Vec<_> = others
+    known: KnownTo,
+) -> (GameState, BTreeSet<ObjectId>) {
+    let projections: Vec<_> = viewers
         .iter()
-        .map(|viewer| hidden_from(projection_source, *viewer))
+        .map(|viewer| identity_projection_for_viewer(projection_source, *viewer))
+        .collect();
+    let ids: BTreeSet<ObjectId> = projections
+        .iter()
+        .flat_map(|map| map.keys().copied())
         .collect();
     let mut view = state.clone();
-    for (obj_id, projection) in identity_projection_for_viewer(projection_source, *first) {
-        if shared.iter().any(|shared| !shared.contains(&obj_id)) {
+    let mut blanked = BTreeSet::new();
+    for obj_id in ids {
+        let hiding: Vec<&IdentityProjection> = projections
+            .iter()
+            .filter_map(|map| map.get(&obj_id))
+            .filter(|projection| {
+                matches!(
+                    projection,
+                    IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted
+                )
+            })
+            .collect();
+        let hidden_by_every = hiding.len() == projections.len();
+        let blank = match known {
+            KnownTo::AnyViewer => hidden_by_every,
+            KnownTo::EveryViewer
+                if projection_source
+                    .objects
+                    .get(&obj_id)
+                    .is_some_and(|obj| obj.zone == Zone::Hand) =>
+            {
+                hidden_by_every
+            }
+            KnownTo::EveryViewer => !hiding.is_empty(),
+        };
+        let (true, Some(projection)) = (blank, hiding.first()) else {
             continue;
-        }
+        };
+        blanked.insert(obj_id);
         match projection {
             IdentityProjection::Hidden => hide_card(&mut view, obj_id),
             IdentityProjection::FaceDownRedacted => {
@@ -1361,7 +1401,7 @@ fn hidden_view(
             IdentityProjection::FaceDownRevealed => {}
         }
     }
-    view
+    (view, blanked)
 }
 
 /// Returns a filtered copy of the game state for the given viewer.

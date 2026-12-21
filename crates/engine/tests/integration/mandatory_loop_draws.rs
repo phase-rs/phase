@@ -8372,3 +8372,458 @@ fn a_grouped_rebase_refuses_a_carried_value_paired_with_two() {
     });
     assert_eq!(members.rebase(&live), Err(BatchRefusal::Unrepresentable));
 }
+
+/// CR 401.2 + CR 701.20e + CR 732.2a: Altar of the Brood under P0 mills P1's library, and P1 has
+/// a Swamp and Vizier of the Menagerie ("You may look at the top card of your library any time. /
+/// You may cast creature spells from the top of your library. / You can spend mana of any type to
+/// cast creature spells."). Coffin Purge ("Exile target card from a graveyard. / Flashback {B}")
+/// is third or fourth in P1's library. Only P1 may look at its top card, so P0 is sent the same
+/// frames whichever is third until it is milled, and once Coffin Purge is in P1's graveyard P1 can
+/// cast it (CR 702.34a).
+#[test]
+fn a_library_card_one_player_may_look_at_decides_no_offer() {
+    let mut legs = Vec::new();
+    for library in [
+        (60, &["Swamp", "Swamp", "Coffin Purge", "Swamp"][..]),
+        (60, &["Swamp", "Swamp", "Swamp", "Coffin Purge"]),
+    ] {
+        let board = Board {
+            p1_cards: &["Swamp", "Vizier of the Menagerie"],
+            p1_library: library,
+            ..ALTAR_MILL
+        };
+        let Some(built) = build(board, LoopDetectionMode::Interactive) else {
+            return;
+        };
+        let mut frames = Vec::new();
+        let run = drive_built(built, board, Drive::Pass, 120, |state, produced| {
+            frames.push((
+                60 - state.library_of(P1).len(),
+                SeatFrame::at(state, produced, P0),
+            ));
+        });
+        legs.push((frames, run));
+    }
+    let mut compared = 0;
+    for (frame, ((milled, sent), (other_milled, other_sent))) in
+        legs[0].0.iter().zip(&legs[1].0).enumerate()
+    {
+        if *milled >= 3 || *other_milled >= 3 {
+            break;
+        }
+        assert_eq!(
+            sent.differs(other_sent),
+            Vec::<&str>::new(),
+            "frame {frame}"
+        );
+        compared += 1;
+    }
+    assert!(compared > 0, "reach");
+    for (frames, run) in &legs {
+        let state = run.state();
+        assert_eq!(
+            (
+                matches!(run.terminal, Terminal::Offer { .. }),
+                state.library_of(P1).len(),
+                names_of(state, state.players[1].graveyard.iter()),
+                frames.len(),
+            ),
+            (
+                true,
+                58,
+                vec!["Swamp".to_string(), "Swamp".to_string()],
+                legs[0].0.len()
+            ),
+            "{:?}",
+            run.terminal
+        );
+    }
+
+    // P0 declares the offered count, P1 accepts, and once P1 holds priority it may cast the
+    // milled Coffin Purge.
+    for (_, run) in &legs {
+        let offered = run.state();
+        let (proposed, _) = admitted(
+            offered,
+            P0,
+            declare(offered_count(offered).clone()),
+            "declare",
+        );
+        let (mut taken, _) = admitted(
+            &proposed,
+            P1,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+            "accept",
+        );
+        for _ in 0..4 {
+            if taken.waiting_for != (WaitingFor::Priority { player: P0 }) {
+                break;
+            }
+            apply(&mut taken, P0, GameAction::PassPriority).expect("P0 passes");
+        }
+        assert_eq!(taken.waiting_for, WaitingFor::Priority { player: P1 });
+        let coffin = taken.players[1]
+            .graveyard
+            .iter()
+            .copied()
+            .find(|id| taken.objects[id].name == "Coffin Purge")
+            .expect("Coffin Purge is in P1's graveyard");
+        assert!(
+            legal_actions(&taken).iter().any(|action| matches!(
+                action,
+                GameAction::CastSpell { object_id, .. } if *object_id == coffin
+            )),
+            "P1 may cast Coffin Purge"
+        );
+    }
+}
+
+/// A board and the setup applied to its built game.
+type Leg<'a> = (Board, &'a dyn Fn(&mut GameState));
+
+/// Each `(board, setup)` built, `setup` applied to the built game, and driven 40 beats, with what
+/// P0 is sent at each frame.
+fn p0_frames(legs: [Leg; 2]) -> Option<Vec<(Run, Vec<SeatFrame>)>> {
+    legs.into_iter()
+        .map(|(board, setup)| {
+            let mut built = build(board, LoopDetectionMode::Interactive)?;
+            setup(built.runner.state_mut());
+            let mut frames = Vec::new();
+            let run = drive_built(built, board, Drive::Pass, 40, |state, produced| {
+                frames.push(SeatFrame::at(state, produced, P0));
+            });
+            Some((run, frames))
+        })
+        .collect()
+}
+
+/// How `run` ended: its terminal, and the count an open offer names.
+fn ending(run: &Run) -> (&Terminal, Option<&IterationCount>) {
+    (
+        &run.terminal,
+        matches!(run.terminal, Terminal::Offer { .. }).then(|| offered_count(run.state())),
+    )
+}
+
+const OFFERED_WITHOUT_END: (&Terminal, Option<&IterationCount>) = (
+    &Terminal::Offer {
+        predicted_winner: None,
+        mandatory: false,
+    },
+    Some(&IterationCount::WithoutEnd),
+);
+
+const DRAWN: (&Terminal, Option<&IterationCount>) = (&Terminal::GameOver(None), None);
+
+/// Both legs end `expected`, and P0 is sent the same frames throughout.
+fn assert_p0_sent_the_same(
+    legs: &[(Run, Vec<SeatFrame>)],
+    expected: (&Terminal, Option<&IterationCount>),
+) {
+    for (run, frames) in legs {
+        assert_eq!(ending(run), expected);
+        assert_eq!(frames.len(), legs[0].1.len());
+    }
+    for (frame, (sent, other_sent)) in legs[0].1.iter().zip(&legs[1].1).enumerate() {
+        assert_eq!(
+            sent.differs(other_sent),
+            Vec::<&str>::new(),
+            "frame {frame}"
+        );
+    }
+}
+
+/// `board` with each of `libraries` as P1's library.
+fn with_libraries(board: Board, libraries: [&'static [&'static str]; 2]) -> [Leg<'static>; 2] {
+    libraries.map(|library| {
+        (
+            Board {
+                p1_library: (10, library),
+                ..board
+            },
+            &no_setup as &'static dyn Fn(&mut GameState),
+        )
+    })
+}
+
+fn no_setup(_: &mut GameState) {}
+
+/// CR 601.3 + CR 401.2 + CR 104.4b: P1 controls Bolas's Citadel ("You may look at the top card of
+/// your library any time. / You may play lands and cast spells from the top of your library. If
+/// you cast a spell this way, pay life equal to its mana value rather than pay its mana cost. /
+/// {T}, Sacrifice ten nonland permanents: Each opponent loses 10 life."). Whether its top card is
+/// a Lightning Bolt P1 can cast or a Swamp, the grant is a way to stop the loop, so both are
+/// offered and P0 is sent the same frames.
+#[test]
+fn a_library_top_its_owner_may_cast_is_an_out() {
+    let Some(legs) = p0_frames(with_libraries(
+        Board {
+            p1_cards: &["Bolas's Citadel"],
+            ..PLAIN
+        },
+        [&["Lightning Bolt", "Swamp"], &["Swamp", "Lightning Bolt"]],
+    )) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
+}
+
+/// CR 305.9 + CR 305.1 + CR 104.4b: P1 controls Ka-Zar of the Savage Land ("You may look at the
+/// top card of your library any time. / You may play lands from the top of your library. / When
+/// Ka-Zar enters, create Zabu, …"). A land is played, never cast, and not mid-loop, so the grant is
+/// no way to stop the loop whether a Lightning Bolt or a Swamp is on top.
+#[test]
+fn a_land_only_library_grant_is_no_out() {
+    let Some(legs) = p0_frames(with_libraries(
+        Board {
+            p1_cards: &["Ka-Zar of the Savage Land"],
+            ..PLAIN
+        },
+        [&["Lightning Bolt", "Swamp"], &["Swamp", "Lightning Bolt"]],
+    )) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, DRAWN);
+}
+
+/// The object named `name` that `owner` owns in `zone`.
+fn owned_in(state: &GameState, owner: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    *state
+        .objects
+        .iter()
+        .find(|(_, object)| object.owner == owner && object.name == name && object.zone == zone)
+        .unwrap_or_else(|| panic!("{name} in {zone:?}"))
+        .0
+}
+
+fn p1_top(state: &GameState) -> ObjectId {
+    *state.library_of(P1).front().expect("a top card")
+}
+
+/// CR 708.7 + CR 116.2b + CR 701.40a: P1's top card is manifested with a Forest as its source. A
+/// manifested Grizzly Bears may be turned face up for {1}{G}; a manifested Swamp may not. P0 can't
+/// see which, so both loops are offered and P0 is sent the same frames.
+#[test]
+fn a_face_down_permanent_its_controller_may_turn_up_is_an_out() {
+    let manifest = |state: &mut GameState| {
+        let top = p1_top(state);
+        let forest = owned_in(state, P1, "Forest", Zone::Battlefield);
+        engine::game::morph::manifest_card(
+            state,
+            P1,
+            top,
+            forest,
+            engine::types::ability::FaceDownProfile::vanilla_2_2(),
+            None,
+            &mut Vec::new(),
+        )
+        .expect("manifest");
+        assert!(state.objects[&top].face_down, "reach: manifested");
+    };
+    let board = Board {
+        p1_cards: &["Forest", "Forest"],
+        ..PLAIN
+    };
+    let Some(legs) = p0_frames([
+        (
+            Board {
+                p1_library: (10, &["Grizzly Bears", "Swamp"]),
+                ..board
+            },
+            &manifest,
+        ),
+        (
+            Board {
+                p1_library: (10, &["Swamp", "Grizzly Bears"]),
+                ..board
+            },
+            &manifest,
+        ),
+    ]) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
+}
+
+/// CR 702.143a + CR 406.3: P1's top card is foretold on the turn before: exiled face down with the
+/// permission the foretell action writes. Surge of Brilliance ("Paradox — Draw a card for each
+/// spell you've cast this turn from anywhere other than your hand. / Foretell {1}{U}") is an
+/// instant P1 can pay for; Delayed Blast Fireball ("Delayed Blast Fireball deals 2 damage to each
+/// opponent and each creature they control. If this spell was cast from exile, it deals 5 damage
+/// to each opponent and each creature they control instead. / Foretell {4}{R}{R}") is not. P0
+/// can't see which, so both loops are offered and P0 is sent the same frames.
+#[test]
+fn a_foretold_card_its_owner_may_cast_is_an_out() {
+    let foretell = |state: &mut GameState| {
+        let top = p1_top(state);
+        engine::game::zone_pipeline::move_object_for_test(
+            state,
+            engine::game::zone_pipeline::ZoneMoveRequest::effect(top, Zone::Exile, top),
+            &mut Vec::new(),
+        );
+        let turn_foretold = state.turn_number - 1;
+        let card = state.objects.get_mut(&top).expect("exiled");
+        let cost = card
+            .keywords
+            .iter()
+            .find_map(|keyword| match keyword {
+                engine::types::keywords::Keyword::Foretell(cost) => Some(cost.clone()),
+                _ => None,
+            })
+            .expect("a foretell cost");
+        card.face_down = true;
+        card.foretold = true;
+        card.casting_permissions
+            .push(engine::types::ability::CastingPermission::Foretold {
+                cost,
+                turn_foretold,
+            });
+    };
+    let board = Board {
+        p1_cards: &["Island", "Island", "Swamp", "Swamp"],
+        ..PLAIN
+    };
+    let Some(legs) = p0_frames([
+        (
+            Board {
+                p1_library: (10, &["Surge of Brilliance", "Delayed Blast Fireball"]),
+                ..board
+            },
+            &foretell,
+        ),
+        (
+            Board {
+                p1_library: (10, &["Delayed Blast Fireball", "Surge of Brilliance"]),
+                ..board
+            },
+            &foretell,
+        ),
+    ]) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
+}
+
+/// CR 406.3a + CR 601.3 + CR 716.2a + CR 104.4b: Rogue Class at level 3 ("… exile the top card of
+/// that player's library face down. You may look at it for as long as it remains exiled. / … /
+/// You may play cards exiled with this Class, and you may spend mana as though it were mana of any
+/// color to cast those spells.") holds P1's top card exiled face down. A Lightning Bolt ("Lightning
+/// Bolt deals 3 damage to any target.") there is a spell P1 can cast with its Mountain; a Swamp is
+/// not. P0 can't see which, so both loops are offered and P0 is sent the same frames.
+#[test]
+fn a_card_exiled_face_down_its_holder_may_play_is_an_out() {
+    let exile = |state: &mut GameState| {
+        use engine::types::game_state::{ExileLink, ExileLinkKind};
+        let rogue = owned_in(state, P1, "Rogue Class", Zone::Battlefield);
+        state
+            .objects
+            .get_mut(&rogue)
+            .expect("Rogue Class")
+            .class_level = Some(3);
+        let top = p1_top(state);
+        engine::game::zone_pipeline::move_object_for_test(
+            state,
+            engine::game::zone_pipeline::ZoneMoveRequest::effect(top, Zone::Exile, rogue),
+            &mut Vec::new(),
+        );
+        state.objects.get_mut(&top).expect("exiled").face_down = true;
+        state.exile_links.push(ExileLink {
+            exiled_id: top,
+            source_id: rogue,
+            kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
+        });
+        engine::game::layers::mark_layers_full(state);
+    };
+    let board = Board {
+        p1_cards: &["Rogue Class", "Mountain"],
+        ..PLAIN
+    };
+    let Some(legs) = p0_frames([
+        (
+            Board {
+                p1_library: (10, &["Lightning Bolt", "Swamp"]),
+                ..board
+            },
+            &exile,
+        ),
+        (
+            Board {
+                p1_library: (10, &["Swamp", "Lightning Bolt"]),
+                ..board
+            },
+            &exile,
+        ),
+    ]) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
+}
+
+/// CR 901.4 + CR 702.106c + CR 104.4b: a face-down planar deck card, Akoum ("Players may cast enchantment
+/// spells as though they had flash. / Whenever chaos ensues, destroy target creature that isn't
+/// enchanted."), is a card no player may turn face up, so the plain loop beside it is a draw. A
+/// face-down Brago's Favor ("Hidden agenda (… You may turn this conspiracy face up any time and
+/// reveal that name.) / Spells with the chosen name you cast cost {1} less to cast.") is one its
+/// owner may turn face up, so the loop is offered whichever name P1 chose, and P0 is sent the same
+/// frames.
+#[test]
+fn a_face_down_command_zone_card_is_an_out_only_when_its_owner_may_turn_it_up() {
+    let plane = |state: &mut GameState| {
+        let face = shared_card_db()
+            .expect("the card database")
+            .get_face_by_name("Akoum")
+            .expect("Akoum")
+            .clone();
+        let akoum = engine::game::deck_loading::create_planar_deck_card(state, &face, P0);
+        state.planar_controller = Some(P0);
+        let hidden =
+            |seat| filter_state_for_viewer(state, seat).objects[&akoum].name == "Hidden Card";
+        assert!(
+            state.planar_deck.contains(&akoum)
+                && state.objects[&akoum].face_down
+                && hidden(P0)
+                && hidden(P1),
+            "reach: Akoum is a face-down planar deck card no seat may look at"
+        );
+    };
+    let Some(mut built) = build(PLAIN, LoopDetectionMode::Interactive) else {
+        return;
+    };
+    plane(built.runner.state_mut());
+    let run = drive_built(built, PLAIN, Drive::Pass, 40, |_, _| {});
+    assert_eq!(ending(&run), DRAWN);
+
+    fn agenda(state: &mut GameState, chosen: &str) {
+        let favor = owned_in(state, P1, "Brago's Favor", Zone::Battlefield);
+        state.battlefield.retain(|id| *id != favor);
+        state
+            .objects
+            .get_mut(&favor)
+            .expect("Brago's Favor")
+            .secret_chosen_names = vec![chosen.to_string()];
+        engine::game::conspiracy::start_with_conspiracy(state, favor, true);
+        engine::game::layers::mark_layers_full(state);
+        assert!(
+            state.command_zone.contains(&favor) && state.objects[&favor].face_down,
+            "reach: Brago's Favor is face down in the command zone"
+        );
+    }
+    let board = Board {
+        p1_cards: &["Brago's Favor"],
+        ..PLAIN
+    };
+    let Some(legs) = p0_frames([
+        (board, &|state: &mut GameState| {
+            agenda(state, "Worldgorger Dragon")
+        }),
+        (board, &|state: &mut GameState| {
+            agenda(state, "Lightning Bolt")
+        }),
+    ]) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
+}

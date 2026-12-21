@@ -9407,7 +9407,12 @@ fn shorten_run_to(
         // CR 732.2b + CR 401.2: a verdict reads only what the responder and the proposer can see.
         ShortenBoard::Verdict => extend_shorten_run(
             &mut run,
-            &crate::game::visibility::shared_hidden_view(state, &[proposal.proposer, seat]),
+            &crate::game::visibility::shared_hidden_view(
+                state,
+                &[proposal.proposer, seat],
+                crate::game::visibility::KnownTo::AnyViewer,
+            )
+            .0,
             proposal,
             place,
         ),

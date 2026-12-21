@@ -6209,8 +6209,8 @@ impl MandatoryReading {
 pub(crate) struct OfferedCount {
     choices: Vec<DrawnResult>,
     unforceable: bool,
-    /// Whether the two forecast cycles show a card that every reading seat was blind to at the
-    /// first cycle's start.
+    /// Whether the two forecast cycles show a card the view blanked to a seat that was blind to it
+    /// at the first cycle's start.
     pub(crate) reveals: bool,
 }
 
@@ -6251,7 +6251,7 @@ impl OfferedCount {
 /// Which board a mandatory reading replays its span from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ReadOn {
-    /// The view blanking what no seat may look at
+    /// The view keeping only what every seat may look at, outside a hand
     /// ([`shared_hidden_view`](crate::game::visibility::shared_hidden_view) over every seat).
     Game,
     /// The view of the holder of priority at the frame ([`replay_base`]).
@@ -6277,11 +6277,20 @@ pub(crate) fn mandatory_reading(
         ReadOn::Game => seats(frame).into_iter().collect(),
         ReadOn::Holder => vec![holder],
     };
-    let mut replay = match on {
+    let (mut replay, blanked) = match on {
         ReadOn::Game => {
-            without_standing_passes(crate::game::visibility::shared_hidden_view(frame, &viewers))
+            let (view, blanked) = crate::game::visibility::shared_hidden_view(
+                frame,
+                &viewers,
+                crate::game::visibility::KnownTo::EveryViewer,
+            );
+            (without_standing_passes(view), blanked)
         }
-        ReadOn::Holder => replay_base(frame, holder),
+        ReadOn::Holder => {
+            let replay = replay_base(frame, holder);
+            let blanked = crate::game::visibility::hidden_from(&replay, holder);
+            (replay, blanked)
+        }
     };
     let out = PriorityOut::at(&replay);
     #[cfg(feature = "test-support")]
@@ -6290,11 +6299,10 @@ pub(crate) fn mandatory_reading(
     let outcomes = OutcomesAdmitted::enter();
     outcomes.follow_writes();
     let end = FrameEnd::of(&replay, holder, span.reach);
-    let hidden = viewers
+    let hidden: Vec<BTreeSet<ObjectId>> = viewers
         .iter()
-        .map(|viewer| crate::game::visibility::hidden_from(&replay, *viewer))
-        .reduce(|a, b| &a & &b)
-        .unwrap_or_default();
+        .map(|viewer| &crate::game::visibility::hidden_from(&replay, *viewer) & &blanked)
+        .collect();
     let mut lead = Vec::new();
     replay_cycle(
         &mut replay,
@@ -6329,20 +6337,26 @@ pub(crate) fn mandatory_reading(
         .chain(frames.iter())
         .chain([&s2])
         .any(|frame| {
-            viewers
-                .iter()
-                .any(|viewer| !crate::game::visibility::shown(frame, *viewer, &hidden).is_empty())
+            viewers.iter().zip(&hidden).any(|(viewer, hidden)| {
+                !crate::game::visibility::shown(frame, *viewer, hidden).is_empty()
+            })
         });
     let certificate = outcomes.certificate(&s2, &events);
     let mut profile = LoopDecisionProfile::of_window(
         [&s1.loop_decision_marks_with(out)],
         &s2.loop_decision_marks_with(out),
     );
-    // CR 732.5: an out held at any frame of the period, read as `of_window` reads one.
+    // CR 732.5: an out held at any frame, or a blanked card a seat may still act with.
     if !profile.members.contains(&LoopDecision::Optional)
-        && frames
-            .iter()
-            .any(|frame| PriorityOut::at(frame) == PriorityOut::Held)
+        && ((on == ReadOn::Game
+            && blanked_out(
+                frame,
+                &[&s1].into_iter().chain(frames.iter()).collect::<Vec<_>>(),
+                &blanked,
+            ))
+            || frames
+                .iter()
+                .any(|frame| PriorityOut::at(frame) == PriorityOut::Held))
     {
         profile.members.insert(LoopDecision::Outs);
     }
@@ -6396,6 +6410,37 @@ pub(crate) fn mandatory_reading(
         },
         second,
     })
+}
+
+/// CR 732.5 + CR 401.2: whether a seat may act with a card the view blanked, read from the grant
+/// layer of that card's zone, never the card (CR 702.143a + CR 702.143d, CR 406.3a).
+fn blanked_out(start: &GameState, replayed: &[&GameState], blanked: &BTreeSet<ObjectId>) -> bool {
+    use crate::types::zones::Zone;
+    replayed.iter().any(|frame| {
+        seats(frame).into_iter().any(|seat| {
+            crate::game::casting::top_of_library_cast_grant_tops(frame, seat)
+                .any(|top| blanked.contains(&top))
+        })
+    }) || blanked
+        .iter()
+        .filter_map(|id| start.objects.get(id))
+        .any(|obj| match obj.zone {
+            // Read in the replayed frames above: the top a grant names moves as the span mills.
+            Zone::Library => false,
+            // CR 708.7: a face-down permanent, which its controller may be allowed to turn face up.
+            Zone::Battlefield => obj.face_down,
+            Zone::Exile => {
+                obj.face_down
+                    && seats(start).into_iter().any(|seat| {
+                        crate::game::casting::face_down_exile_cast_grant(start, obj, seat)
+                    })
+            }
+            // A face-down command-zone card is a planar, scheme or boss deck card no player turns
+            // face up, or a conspiracy the priority out clause already reads.
+            // The view keeps hands, a graveyard is public, and spells normally can't be turned
+            // face up (CR 708.7).
+            Zone::Command | Zone::Hand | Zone::Graveyard | Zone::Stack => false,
+        })
 }
 
 /// CR 104.4b + CR 608.2d: whether a recorded choice-opening outcome may stop the loop: one
