@@ -526,8 +526,8 @@ async function handCardClickPoint(page: Page): Promise<{ x: number; y: number; i
 }
 
 /** A point inside the raised hand's box that no hand card, wing, companion or
- *  organizer covers and that lands on a seat-0 battlefield permanent beneath
- *  the strip. */
+ *  organizer covers and that hits a seat-0 permanent in the lands or support
+ *  row beneath the strip. */
 async function raisedHandPermanentPoint(page: Page): Promise<{ x: number; y: number; id: string } | null> {
   return page.evaluate(() => {
     const strip = document.querySelector<HTMLElement>("[data-player-hand]");
@@ -981,10 +981,10 @@ test.describe("a raised slim hand stays raised while the pointer reaches its car
   }
 });
 
-test.describe("a raised slim hand keeps a land's press", () => {
+test.describe("mouse presses beneath a raised slim hand", () => {
   test.use({ hasTouch: false });
 
-  test("a land under a raised hand takes its press and the hand stays raised", async ({ page }) => {
+  test("a battlefield permanent under a raised hand takes its press and the hand stays raised", async ({ page }) => {
     await installEngineActionHook(page);
     const tried: string[] = [];
     let target: { vp: string; x: number; y: number; id: string } | null = null;
@@ -1010,6 +1010,6 @@ test.describe("a raised slim hand keeps a land's press", () => {
     const before = await page.evaluate(() => (window as unknown as PageProbeWindow).__permanentPresses.length);
     await page.mouse.click(found.x, found.y);
     await expectPermanentPress(page, before, found.id, `${found.vp}: permanent ${found.id} at (${Math.round(found.x)},${Math.round(found.y)}) took the real press`);
-    await expect(page.locator("[data-player-hand][data-hand-raised]"), `${found.vp}: the hand stays raised after the land's press`).toHaveCount(1);
+    await expect(page.locator("[data-player-hand][data-hand-raised]"), `${found.vp}: the hand stays raised after the permanent's press`).toHaveCount(1);
   });
 });
