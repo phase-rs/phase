@@ -1,7 +1,7 @@
 import { act, useRef } from "react";
 import { AnimatePresence } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { StackCallout } from "../StackCallout.tsx";
 import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX, stackCalloutWidthPx } from "../stackLayout.ts";
@@ -33,7 +33,7 @@ function setViewport(width: number, height: number) {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
 }
 
-function Harness({ side, cardHeight, open = true, id = "callout" }: { side: "left" | "right"; cardHeight: number; open?: boolean; id?: string }) {
+function Harness({ side, cardHeight, open = true, id = "callout", onMouseLeave }: { side: "left" | "right"; cardHeight: number; open?: boolean; id?: string; onMouseLeave?: () => void }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const calloutRef = useRef<HTMLDivElement>(null);
   // The game board StackDisplay measures (`.contain-paint`), when the case gives one.
@@ -51,6 +51,7 @@ function Harness({ side, cardHeight, open = true, id = "callout" }: { side: "lef
           preferredWidthPx={stackCalloutWidthPx(cardHeight)}
           ariaLabel="Primeval Titan"
           calloutRef={calloutRef}
+          onMouseLeave={onMouseLeave}
         >
           {/* Oracle text from api.scryfall.com/cards/named?exact=Primeval%20Titan. */}
           <p>Whenever this creature enters or attacks, you may search your library for up to two land cards, put them onto the battlefield tapped, then shuffle.</p>
@@ -314,5 +315,114 @@ describe("StackCallout placement", () => {
     // In the viewport: beside the panel, its tail at the card's upper quarter.
     expect(box.left + 300 + box.width).toBe(panelRect.left - STACK_CALLOUT_GAP_PX);
     expect(box.top + 80 + box.tailAt).toBe(cardRect.top + Math.round(232 / 4));
+  });
+});
+
+describe("StackCallout pointer", () => {
+  function setUp() {
+    setViewport(1440, 900);
+    panelRect = new DOMRect(1200, 60, 200, 700);
+    cardRect = new DOMRect(1216, 300, 168, 232);
+  }
+
+  function advanceFrame() {
+    act(() => vi.advanceTimersByTime(16));
+  }
+
+  function takesPointerWithin(bubble: HTMLElement, frames: number) {
+    for (let frame = 0; frame < frames; frame += 1) {
+      advanceFrame();
+      if (!bubble.classList.contains("pointer-events-none")) return true;
+    }
+    return false;
+  }
+
+  it("takes no pointer while its card moves from the first placement, and takes it again on resting", () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble.style.visibility).toBe("visible");
+    // Its very first placement, before the card has held still.
+    expect(bubble).toHaveClass("pointer-events-none");
+    // The card moves frame by frame into the stack.
+    for (let frame = 1; frame <= 5; frame += 1) {
+      cardRect = new DOMRect(1216, 300 - frame * 8, 168, 232);
+      advanceFrame();
+      expect(bubble).toHaveClass("pointer-events-none");
+    }
+    // Once its place has held for a few frames, it takes the pointer back.
+    expect(takesPointerWithin(bubble, 10)).toBe(true);
+  });
+
+  it("takes no pointer when a resting bubble's card starts moving again, until it rests again", () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = placed().bubble;
+    expect(bubble).not.toHaveClass("pointer-events-none");
+
+    for (let frame = 1; frame <= 5; frame += 1) {
+      cardRect = new DOMRect(1216, 300 - frame * 8, 168, 232);
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+        vi.advanceTimersByTime(16);
+      });
+      expect(bubble).toHaveClass("pointer-events-none");
+    }
+    expect(takesPointerWithin(bubble, 10)).toBe(true);
+  });
+
+  it("keeps taking the pointer while it moves if the pointer is already inside it", () => {
+    setUp();
+    const onMouseLeave = vi.fn();
+    render(<Harness side="left" cardHeight={232} onMouseLeave={onMouseLeave} />);
+    const bubble = placed().bubble;
+    fireEvent.pointerEnter(bubble);
+    fireEvent.mouseEnter(bubble);
+    expect(bubble).not.toHaveClass("pointer-events-none");
+
+    for (let frame = 1; frame <= 5; frame += 1) {
+      cardRect = new DOMRect(1216, 300 - frame * 8, 168, 232);
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+        vi.advanceTimersByTime(16);
+      });
+      expect(bubble).not.toHaveClass("pointer-events-none");
+    }
+    expect(onMouseLeave).not.toHaveBeenCalled();
+  });
+
+  it("keeps taking the pointer while the pointer moves elsewhere and its card stands still", () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = placed().bubble;
+    expect(bubble).not.toHaveClass("pointer-events-none");
+
+    act(() => window.dispatchEvent(new PointerEvent("pointermove", { clientX: 2, clientY: 2 })));
+    expect(bubble).not.toHaveClass("pointer-events-none");
+    for (let frame = 0; frame < 10; frame += 1) {
+      act(() => {
+        window.dispatchEvent(new PointerEvent("pointermove", { clientX: 2, clientY: 2 }));
+        vi.advanceTimersByTime(16);
+      });
+      expect(bubble).not.toHaveClass("pointer-events-none");
+    }
+  });
+
+  it("takes no pointer while leaving, even with the pointer inside and the card moving", () => {
+    setUp();
+    const { rerender } = render(<Harness side="left" cardHeight={232} />);
+    const bubble = placed().bubble;
+    fireEvent.pointerEnter(bubble);
+    fireEvent.mouseEnter(bubble);
+    rerender(<Harness side="left" cardHeight={232} open={false} />);
+    const leaving = screen.getByTestId("stack-callout-leaving");
+    expect(leaving).toHaveClass("pointer-events-none");
+
+    cardRect = new DOMRect(1216, 200, 168, 232);
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(16 * 10);
+    });
+    expect(leaving).toHaveClass("pointer-events-none");
   });
 });
