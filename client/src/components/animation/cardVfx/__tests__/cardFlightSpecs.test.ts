@@ -144,6 +144,7 @@ describe("cardFlightSpecFor", () => {
       route: { from: "Stack", to: "Hand", ownerId: 0 },
       pace: 1,
       delayMs: 0,
+      returnsCancelledCast: true,
     });
     expect(spec?.startFace).toMatchObject({ cardName: "Lightning Bolt" });
     expect(spec?.endFace).toMatchObject({ cardName: "Lightning Bolt" });
@@ -436,11 +437,13 @@ describe("cardFlightSpecFor zone moves", () => {
     ["Battlefield", "Library"],
   ])("V11-1: a %s→%s move flies to its owner's zone", (from, to) => {
     const post = stateWith(visible(card.params({ zone: to, owner: 1 }).build()));
-    expect(cardFlightSpecFor(zoneChanged(from, to), context(null, post))).toMatchObject({
+    const spec = cardFlightSpecFor(zoneChanged(from, to), context(null, post));
+    expect(spec).toMatchObject({
       objectId: X,
       sourceId: X,
       route: { from, to, ownerId: 1 },
     });
+    expect(spec?.returnsCancelledCast).toBeUndefined();
   });
 
   it("V11-2: sacrifice collapses in place, while its graveyard entry remains engine-owned", () => {

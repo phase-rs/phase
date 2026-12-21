@@ -7,6 +7,7 @@ import type { InteractionId } from "../../../adapter/generated/interaction/index
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { dispatchInteraction } from "../../../game/dispatch.ts";
 import { discardPresentationTail } from "../../../animation/presentationTail.ts";
+import { cancelDrawFlights } from "../../../animation/director.ts";
 import { QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "../../../animation/quietRemoval.ts";
 import {
   type AnimationEvent,
@@ -1052,6 +1053,78 @@ describe("commit-owned cast and arrival", () => {
       row.remove();
       useUiStore.setState({ mobileHandOpen: false });
     }
+  });
+
+  it("keeps a Remand-style return in flight when the hand surface changes", () => {
+    const { events, close } = mountRemandDrawerReturn(300);
+    try {
+      commitPresentedState(events);
+      const arc = castArcs().at(-1);
+      expect(arc?.board.flight?.returnsCancelledCast).toBeUndefined();
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+      const flight = document.querySelector<HTMLElement>('[data-board-card-flight="stack-transfer"]');
+      expect(flight).not.toBeNull();
+
+      act(() => { cancelDrawFlights(); });
+
+      expect(document.querySelector('[data-board-card-flight="stack-transfer"]')).toBe(flight);
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+      act(() => castArcs().at(-1)?.onComplete());
+      expect(flight).not.toBeInTheDocument();
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+    } finally {
+      close();
+    }
+  });
+
+  it("offers a bounced Grizzly Bears to CardVfx as an ordinary hand flight", () => {
+    layer.supported = true;
+    const bears = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2);
+    const bounce = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Hand" } } as const;
+    seed(bounce, bears.onBattlefield().build(), bears.inHand().build());
+    renderOverlay();
+    commitPresentedState([bounce]);
+
+    const offered = layer.present.mock.calls[0]?.[0];
+    expect(offered).toMatchObject({ kind: "flight", route: { from: "Battlefield", to: "Hand" } });
+    expect(offered?.kind === "flight" && offered.returnsCancelledCast).toBeUndefined();
+    expect(castArcs()).toEqual([]);
+  });
+
+  it("cuts a cancelled cast return and releases its veil when the hand surface changes", () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    layer.supported = false;
+    classic.render = true;
+    useUiStore.setState({ mobileHandOpen: false });
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+    const cancelled = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: X, returned_to: "Hand" },
+    } as const;
+    const { container } = render(<div />);
+    mountAnchor(container, "data-stack-entry", X, 40, 270);
+    const fan = document.createElement("div");
+    fan.setAttribute("data-draw-hand", "0");
+    const slot = document.createElement("div");
+    slot.setAttribute("data-draw-hand-card", String(X));
+    Object.defineProperty(slot, "offsetWidth", { value: 63 });
+    Object.defineProperty(slot, "offsetHeight", { value: 88 });
+    slot.getBoundingClientRect = () => new DOMRect(120, 520, 63, 88);
+    fan.append(slot);
+    container.append(fan);
+    seed(cancelled, bolt.params({ zone: "Stack" }).build(), bolt.params({ zone: "Hand" }).build());
+    renderOverlay();
+    commitPresentedState([cancelled]);
+
+    expect(castArcs().at(-1)?.board.flight?.returnsCancelledCast).toBe(true);
+    expect(document.querySelector('[data-board-card-flight="stack-transfer"]')).not.toBeNull();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+
+    act(() => { cancelDrawFlights(); });
+
+    expect(document.querySelector('[data-board-card-flight="stack-transfer"]')).toBeNull();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
   });
 
   it("draws drawer-layer flights above the closing drawer and keeps board flights on their layer", async () => {

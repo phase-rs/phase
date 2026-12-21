@@ -167,6 +167,9 @@ export interface CardFlightSpec {
    *  source a token comes out of. */
   sourceId: ObjectId;
   route: CardFlightRoute;
+  /** CR 733.1: the flight returns an undone cast to its origin zone. It is
+   *  cut when the hand surface changes, unlike other flights to the hand. */
+  returnsCancelledCast?: true;
   /** The face the viewer may see before the event, from the engine's
    *  per-viewer visibility; `null` shows the card back. */
   startFace: AnimationImageSnapshot | null;
@@ -398,6 +401,7 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
     kind: "flight",
     ...routed,
     route: libraryPile === undefined ? routed.route : { ...routed.route, libraryPileSeat: libraryPile },
+    ...(cancelling && { returnsCancelledCast: true as const }),
     startFace,
     endFace,
     startBack,

@@ -267,10 +267,10 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       finish();
       if (release) setActiveCastArcs((previous) => previous.filter((item) => item.id !== arc.id));
     };
-    // A board flight whose card lands in the hand is cut when the hand surface
-    // changes (drawer opening/closing), releasing its veil so the returned card
-    // is usable on the surface the player is looking at.
-    const finish = trackFlight(board.snapshotSeq, complete, board.flight?.route.to === "Hand");
+    // A cancelled cast's return is cut when the hand surface changes (drawer
+    // opening/closing), releasing its veil so the returned card is usable on
+    // the surface the player is looking at. Other hand returns keep flying.
+    const finish = trackFlight(board.snapshotSeq, complete, board.flight?.returnsCancelledCast === true);
     let fellBack = false;
     let launchedBoard: CastArc["board"] | undefined;
     const boardAtLaunch = (): CastArc["board"] => {

@@ -12,6 +12,7 @@ import { assetKey, catalogRoot, packId } from "../../../../services/visualPacks/
 import { DAMAGE_CAUSE_IMPACT_MS } from "../../../../animation/types.ts";
 import { BOARD_CAST_MS, type BoardFlightTiming } from "../../../../animation/boardMotion.ts";
 import { cancelPresentationTails, discardPresentationTail, presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
+import { cancelDrawFlights } from "../../../../animation/director.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../../stores/animationStore.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
@@ -429,6 +430,25 @@ describe("CardVfxLayer present contract", () => {
     expect(classic).not.toHaveBeenCalled();
     expect(veiled(X)).toBe(true);
     await frames(1);
+    expect(flightRenders().length).toBeGreaterThan(0);
+  });
+
+  it("keeps a bounced permanent's hand flight in the air when the hand surface changes", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    anchor({ "data-permanent-card": String(X) }, 300, 400);
+    handCard(X);
+    const classic = present(spec(X, { from: "Battlefield", to: "Hand", ownerId: 0 }));
+    expect(classic).not.toHaveBeenCalled();
+    expect(veiled(X)).toBe(true);
+    await frames(2);
+    expect(flightRenders().length).toBeGreaterThan(0);
+
+    act(() => { cancelDrawFlights(); });
+    await frames(2);
+
+    expect(classic).not.toHaveBeenCalled();
+    expect(veiled(X)).toBe(true);
     expect(flightRenders().length).toBeGreaterThan(0);
   });
 
