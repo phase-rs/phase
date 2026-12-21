@@ -174,19 +174,22 @@ describe("routeArc", () => {
     }
   });
 
-  it("ignores a pile's count badge when the pile itself is the arrow source", () => {
-    const pile = {
-      id: "200",
-      ids: ["200", "101", "102"],
-      left: 180,
-      top: 85,
-      width: 80,
-      height: 80,
-    };
-    const badge: ArcObstacle = { id: "200", ids: pile.ids, kind: "count-badge", left: 177, top: 84, width: 32, height: 19 };
-    const bounds = { left: -20, top: 60, width: 440, height: 100 };
-    const options = { excludeIds: ["101"], bounds, strokeWidth: 4 };
-    expect(routeArc(from, to, [pile, badge], options)).toBe(routeArc(from, to, [], options));
+  it("ignores a fan count for its anchored card but routes around it for another member", () => {
+    const badge: ArcObstacle = { id: "200", ids: ["200"], kind: "count-badge", left: 177, top: 86, width: 32, height: 19 };
+    const first = { x: 230, y: 100 };
+    const last = { x: 270, y: 100 };
+    const inBadge = ({ x, y }: Point) => x >= badge.left && x <= badge.left + badge.width
+      && y >= badge.top && y <= badge.top + badge.height;
+
+    const firstRoute = routeArc(from, first, [badge], { excludeIds: [200], strokeWidth: 4 });
+    expect(firstRoute).toBe(straightArrowPath(from, first));
+    expect(sampleArc(firstRoute, 400).some(inBadge)).toBe(true);
+
+    const straightToLast = straightArrowPath(from, last);
+    expect(sampleArc(straightToLast, 400).some(inBadge)).toBe(true);
+    const lastRoute = routeArc(from, last, [badge], { excludeIds: [202], strokeWidth: 4 });
+    expect(lastRoute).not.toBe(straightToLast);
+    expect(sampleArc(lastRoute, 400).some(inBadge)).toBe(false);
   });
 
   it("excludes a grouped pile obstacle when any member it stands for is excluded", () => {

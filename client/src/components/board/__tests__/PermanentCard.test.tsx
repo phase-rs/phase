@@ -853,7 +853,7 @@ describe("PermanentCard", () => {
       expect(sword.style.left).toBe(counted ? "var(--permanent-count-sword-left)" : "");
     });
 
-    it("targets the counted permanent when its sword is clicked", () => {
+    it("dispatches ChooseTarget for the counted card when the sword receives a click", () => {
       renderPermanentWithCount(countBadge, { incomingAttackerCounts, validTargetObjectIds: new Set([1]) });
 
       fireEvent.click(screen.getByTitle("Attacked by 1 creature"));

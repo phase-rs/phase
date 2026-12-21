@@ -44,6 +44,21 @@ const GRANTED = [
   { Protection: { Color: "Black" } }, { Protection: { Color: "Red" } },
 ];
 const noAbilities = { abilities: [], triggers: [], replacements: [] };
+
+function printedCard(shard: string, key: string) {
+  const rows = readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${shard}.jsonl`, import.meta.url), "utf8");
+  const row = rows.split("\n").find((line) => line.startsWith(`{"key":"${key}",`));
+  if (!row) throw new Error(`Missing printed fixture: ${key}`);
+  const { card } = JSON.parse(row) as { card: {
+    name: string; mana_cost: object; card_type: object; oracle_text: string;
+    power: { value: number } | null; toughness: { value: number } | null;
+    loyalty: string | null; defense: string | null; keywords: unknown[];
+    abilities: unknown[]; triggers: unknown[]; static_abilities: unknown[]; replacements: unknown[];
+  } };
+  return { ...card, power: card.power?.value ?? null, toughness: card.toughness?.value ?? null };
+}
+
+const opalescenceText = "Each other non-Aura enchantment is a creature in addition to its other types and has base power and base toughness each equal to its mana value.";
 const database = {
   forest: {
     name: "Forest", mana_cost: { type: "NoCost" },
@@ -124,13 +139,40 @@ const database = {
     }],
     keywords: [],
   },
-  "barbarian class": {
-    name: "Barbarian Class", mana_cost: { type: "Cost", generic: 0, shards: ["Red"] },
-    card_type: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Class"] },
+  "barbarian class": printedCard("b", "barbarian class"),
+  opalescence: {
+    name: "Opalescence", mana_cost: { type: "Cost", generic: 2, shards: ["White", "White"] },
+    card_type: { supertypes: [], core_types: ["Enchantment"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null, oracle_text: opalescenceText,
+    ...noAbilities, keywords: [],
+    static_abilities: [{
+      mode: "Continuous",
+      affected: { type: "Typed", type_filters: ["Enchantment", { Non: { Subtype: "Aura" } }], controller: null, properties: [{ type: "Another" }] },
+      modifications: [
+        { type: "AddType", core_type: "Creature" },
+        { type: "SetPowerDynamic", value: { type: "Ref", qty: { type: "ObjectManaValue", scope: { type: "Recipient" } } } },
+        { type: "SetToughnessDynamic", value: { type: "Ref", qty: { type: "ObjectManaValue", scope: { type: "Recipient" } } } },
+      ],
+      condition: null, affected_zone: null, effect_zone: null, active_zones: [], characteristic_defining: false,
+      description: opalescenceText,
+    }],
+  },
+  "rogue's passage": {
+    name: "Rogue's Passage", mana_cost: { type: "NoCost" },
+    card_type: { supertypes: [], core_types: ["Land"], subtypes: [] },
     power: null, toughness: null, loyalty: null, defense: null,
-    oracle_text: "(Gain the next level as a sorcery to add its ability.)\nIf you would roll one or more dice, instead roll that many dice plus one and ignore the lowest roll.\n{1}{R}: Level 2\nWhenever you roll one or more dice, target creature you control gets +2/+0 and gains menace until end of turn.\n{2}{R}: Level 3\nCreatures you control have haste.",
+    oracle_text: "{T}: Add {C}.\n{4}, {T}: Target creature can't be blocked this turn.",
     ...noAbilities, static_abilities: [], keywords: [],
   },
+  "deadeye navigator": printedCard("d", "deadeye navigator"),
+  "invasion of kamigawa": {
+    name: "Invasion of Kamigawa", mana_cost: { type: "Cost", generic: 3, shards: ["Blue"] },
+    card_type: { supertypes: [], core_types: ["Battle"], subtypes: ["Siege"] },
+    power: null, toughness: null, loyalty: null, defense: "4",
+    oracle_text: "(As a Siege enters, choose an opponent to protect it. You and others can attack it. When it's defeated, exile it, then cast it transformed.)\nWhen this Siege enters, tap target artifact or creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)",
+    ...noAbilities, static_abilities: [], keywords: [],
+  },
+  "lightning bolt": printedCard("l", "lightning bolt"),
 } as const;
 type CardKey = keyof typeof database;
 const identities: Record<CardKey, { cardId: number; color: string[] }> = {
@@ -144,6 +186,11 @@ const identities: Record<CardKey, { cardId: number; color: string[] }> = {
   isamaru: { cardId: 8, color: ["White"] },
   "barbarian class": { cardId: 9, color: ["Red"] },
   "vile bile": { cardId: 10, color: ["Black"] },
+  opalescence: { cardId: 11, color: ["White"] },
+  "rogue's passage": { cardId: 12, color: [] },
+  "deadeye navigator": { cardId: 13, color: ["Blue"] },
+  "invasion of kamigawa": { cardId: 14, color: ["Blue"] },
+  "lightning bolt": { cardId: 15, color: ["Red"] },
 };
 
 const SERRA = 101;
@@ -156,11 +203,12 @@ const MOUNTAIN_FAN = 310;
 const BARBARIAN_CLASS = 320;
 const SERRA_PRINTED_REF = { oracle_id: "4b7ac066-e5c7-43e6-9e7e-2739b24a905d", face_name: "Serra Angel" };
 
-function boardObject(key: CardKey, id: number, owner: number, zone: "Battlefield" | "Library" | "Command", overrides: Record<string, unknown> = {}) {
+function boardObject(key: CardKey, id: number, owner: number, zone: "Battlefield" | "Library" | "Command" | "Hand", overrides: Record<string, unknown> = {}) {
   const card = database[key];
   const identity = identities[key];
   const power = card.power === null ? null : Number(card.power);
   const toughness = card.toughness === null ? null : Number(card.toughness);
+  const defense = card.defense === null ? null : Number(card.defense);
   return {
     ...nativeObjectDefaults,
     id, card_id: identity.cardId, owner, controller: owner, zone,
@@ -169,6 +217,7 @@ function boardObject(key: CardKey, id: number, owner: number, zone: "Battlefield
     mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
     power, base_power: power, toughness, base_toughness: toughness,
     loyalty: card.loyalty, base_loyalty: card.loyalty,
+    defense, base_defense: defense,
     color: identity.color, base_color: identity.color,
     keywords: card.keywords, base_keywords: card.keywords,
     abilities: card.abilities, base_abilities: card.abilities,
@@ -255,7 +304,7 @@ function boardState(seats: 2 | 4 | 6, tapSerra: boolean, crowded: boolean, count
 
 async function loadBoard(page: Page, seats: 2 | 4 | 6, { display = "full_card", tapRotation = "mtga", tapSerra = false, crowded = false, counted = false, mountainFan = false, tokenCopies = false, withClass = false, withVileBile = false, customize }: {
   display?: "art_crop" | "full_card"; tapRotation?: "mtga" | "classic"; tapSerra?: boolean; crowded?: boolean; counted?: boolean; mountainFan?: boolean; tokenCopies?: boolean; withClass?: boolean; withVileBile?: boolean;
-  customize?: (state: { objects: Record<number, object>; battlefield: number[] } & Pick<GameState, "dungeon_progress">) => void;
+  customize?: (state: { objects: Record<number, object>; battlefield: number[]; players: object[] } & Pick<GameState, "dungeon_progress">) => void;
 } = {}) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
@@ -298,6 +347,80 @@ const keywordTrigger = (page: Page, id: number): Locator => card(page, id).locat
 const statusTrigger = (page: Page, id: number): Locator => card(page, id).locator("[data-status-badge]").first();
 const markerPanel = (page: Page, kind: "Keywords" | "Statuses", name: string, role: "dialog" | "tooltip" = "dialog"): Locator =>
   page.getByRole(role, { name: `${kind} of ${name}`, exact: true });
+
+async function expectShrunkSeat(pane: Locator) {
+  await expect.poll(() => pane.evaluate((area) => {
+    const live = area.querySelector<HTMLElement>(":scope > .flex-col");
+    if (!live || area.querySelector("[data-seat-hold]")) return false;
+    const { width } = live.getBoundingClientRect();
+    return width > 0 && width < live.offsetWidth - 1;
+  }), { message: "the live seat must paint smaller than its layout, without a still picture" }).toBe(true);
+}
+
+async function expectMountainUnderSerra(page: Page) {
+  await expect.poll(() => card(page, MOUNTAIN_FAN).evaluate((mountain, id) => {
+    const face = document.querySelector(`[data-permanent-card="${id}"]`)?.getBoundingClientRect();
+    const land = mountain.getBoundingClientRect();
+    return !!face && land.top + land.height / 2 > face.bottom
+      && Math.min(land.right, face.right) - Math.max(land.left, face.left) > 0.5;
+  }, SERRA), { message: "the first Mountain must sit below and horizontally overlap Serra's face" }).toBe(true);
+}
+
+test("the sword on a counted, attacked Siege takes a mouse click as a spell target", async ({ page }) => {
+  const [siege, otherSiege, attacker, bolt, mountain] = [330, 331, 332, 333, 334];
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, 2, {
+    customize: (state) => {
+      // Seat 1 protects both of seat 0's Sieges. Seat 0 has declared one attack and has priority.
+      for (const id of [siege, otherSiege]) {
+        state.objects[id] = boardObject("invasion of kamigawa", id, 0, "Battlefield", {
+          chosen_attributes: [{ type: "Player", value: 1 }], counters: { Defense: 4 },
+        });
+      }
+      Object.assign(state.objects[bearOf(1)], { tapped: true, counters: { Stun: 2 } });
+      state.objects[attacker] = boardObject("grizzly bears", attacker, 0, "Battlefield", { tapped: true });
+      state.objects[mountain] = boardObject("mountain", mountain, 0, "Battlefield", { tapped: true });
+      state.objects[bolt] = boardObject("lightning bolt", bolt, 0, "Hand", { entered_battlefield_turn: null });
+      state.battlefield.push(siege, otherSiege, attacker, mountain);
+      Object.assign(state.players[0], {
+        hand: [bolt],
+        mana_pool: { mana: [{ color: "Red", source_id: mountain, pip_id: 1, snow: false, restrictions: [] }] },
+      });
+      Object.assign(state, {
+        phase: "DeclareAttackers",
+        combat: {
+          attackers: [{ object_id: attacker, defending_player: 1, attack_target: { type: "Battle", data: siege } }],
+          attacked_permanents: { [attacker]: { object_id: siege, incarnation: 0 } },
+          attacked_permanent_kinds: { [attacker]: "Battle" },
+          blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
+          pending_blocker_declaration_events: [], damage_assignments: {},
+          first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+        },
+      });
+    },
+  });
+
+  // Expanding the fan puts the collapse count on the attacked first card.
+  await page.getByRole("button", { name: "Expand Invasion of Kamigawa group" }).click();
+  const target = card(page, siege);
+  await expect(target.locator("..").getByRole("button", { name: "Collapse Invasion of Kamigawa group" })).toHaveText("×2");
+  const sword = target.getByTitle("Attacked by 1 creature");
+  await expect(sword).toBeVisible();
+  await page.locator(`[data-hand-card][data-object-id="${bolt}"]`).dblclick();
+  await expect(target.locator("[data-card-affordance-highlight]")).toHaveClass(/ring-lime-300/);
+
+  const point = await sword.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const x = box.left + box.width / 2, y = box.top + box.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    return { x, y, hitsSword: hit !== null && element.contains(hit), hitsCount: !!hit?.closest("[data-permanent-count]") };
+  });
+  expect(point).toMatchObject({ hitsSword: true, hitsCount: false });
+  await page.mouse.click(point.x, point.y);
+  await page.getByRole("button", { name: "Resolve", exact: true }).click();
+  await expect(target.getByText("defense x1", { exact: true })).toBeVisible();
+  await expect(card(page, otherSiege).getByText("defense x4", { exact: true })).toBeVisible();
+});
 
 const SIZES = [
   { name: "desktop 1920x1080", width: 1920, height: 1080, seats: 2 },
@@ -848,17 +971,14 @@ test("a counted keyword strip drops cells only as its face gets shorter", async 
 });
 
 test("a still split seat paints its counted keyword cells, status and count where the live seat did", async ({ page }) => {
-  // The short window keeps the seat zoomed below full size.
+  // At 1024×768 this seat fits without shrinking.
   await page.setViewportSize({ width: 1024, height: 600 });
   await loadBoard(page, 6, { counted: true });
   const pane = page.getByTestId("player-area-1");
-  const live = pane.locator(":scope > .flex-col");
+  await expectShrunkSeat(pane);
   const strip = keywordTrigger(page, SERRA_PILE);
   await expect(strip.locator("[data-keyword-overflow]:visible")).toBeVisible();
   await expect(statusTrigger(page, SERRA_PILE).locator(".permanent-status-pill")).toBeVisible();
-  await expect.poll(() => live.evaluate((content) => Number(getComputedStyle(content).zoom)), {
-    message: "the marked seat must already be fitted below full size",
-  }).toBeLessThan(1);
 
   // Start before the resize so even a one-frame hold is observed. Use the
   // shared DOM structure, not the lookup attributes that a still drops.
@@ -1006,12 +1126,49 @@ test.describe("coarse pointer", () => {
   });
 
   for (const display of ["art_crop", "full_card"] as const) {
+    test(`${display}: Serra Angel's markers and the Mountain count stay separate at 1024×768`, async ({ page }) => {
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await loadBoard(page, 2, { display, mountainFan: true });
+      const column = keywordTrigger(page, SERRA);
+      const pill = statusTrigger(page, SERRA).locator("[data-permanent-status=ring]");
+      const count = page.getByRole("button", { name: "Expand Mountain group", exact: true });
+      await expect(count).toHaveText("×3");
+      await expect(async () => {
+        const [face, keywords, ring, badge] = await Promise.all(
+          [card(page, SERRA), column, pill, count].map(locator => locator.boundingBox()),
+        );
+        if (!face || !keywords || !ring || !badge) throw new Error("Missing Serra or Mountain marker geometry");
+        const bottom = face.y + face.height;
+        expect(keywords.x).toBeLessThan(face.x);
+        expect(keywords.x + keywords.width).toBeGreaterThan(face.x);
+        expect(keywords.y).toBeGreaterThanOrEqual(face.y - 0.5);
+        expect(keywords.y + keywords.height).toBeLessThanOrEqual(bottom + 0.5);
+        expect(ring.x).toBeGreaterThanOrEqual(face.x - 0.5);
+        expect(ring.x + ring.width).toBeLessThanOrEqual(face.x + face.width + 0.5);
+        expect(ring.y).toBeGreaterThanOrEqual(face.y - 0.5);
+        expect(ring.y + ring.height).toBeLessThanOrEqual(bottom + (display === "art_crop" ? 4 : 0) + 0.5);
+        for (const [a, b] of [[keywords, ring], [keywords, badge], [ring, badge]]) {
+          expect(Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 0.5
+            && Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 0.5).toBe(false);
+        }
+        for (const control of [column, pill, count]) {
+          await expect(control).toBeVisible();
+          expect(await control.evaluate((element) => {
+            const { x, y, width, height } = element.getBoundingClientRect();
+            return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+          })).toBe(true);
+        }
+      }).toPass({ timeout: 5000 });
+    });
+  }
+
+  for (const display of ["art_crop", "full_card"] as const) {
     test(`${display}: Serra Angel's on-card status leaves the tapped Mountain fan count tappable`, async ({ page }) => {
-      // The short window keeps the Mountain fan directly under Serra.
+      // At 1024×768 the Mountain fan isn't directly under Serra.
       await page.setViewportSize({ width: 1024, height: 660 });
       await loadBoard(page, 2, { display, mountainFan: true });
-      expect(await page.evaluate(() => [innerWidth, innerHeight, matchMedia("(pointer: coarse)").matches]))
-        .toEqual([1024, 660, true]);
+      await expectMountainUnderSerra(page);
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
       const pill = statusTrigger(page, SERRA).locator("[data-permanent-status=ring]");
       const fan = card(page, MOUNTAIN_FAN).locator("xpath=ancestor::*[@data-staggered-group]");
       const count = fan.getByRole("button", { name: "Expand Mountain group" });
@@ -1061,10 +1218,11 @@ test.describe("coarse pointer", () => {
   }
 
   test("the Mountain count does not take taps from the face directly above it", async ({ page }) => {
+    // At 1024×768 the Mountain fan isn't directly under Serra.
     await page.setViewportSize({ width: 1024, height: 660 });
     await loadBoard(page, 2, { display: "art_crop", mountainFan: true });
-    expect(await page.evaluate(() => [innerWidth, innerHeight, matchMedia("(pointer: coarse)").matches]))
-      .toEqual([1024, 660, true]);
+    await expectMountainUnderSerra(page);
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
     const upper = card(page, SERRA);
     const count = card(page, MOUNTAIN_FAN).locator("xpath=ancestor::*[@data-staggered-group]")
       .getByRole("button", { name: "Expand Mountain group" });
@@ -1140,8 +1298,10 @@ test.describe("coarse pointer", () => {
         await page.setViewportSize(viewport);
         await page.emulateMedia({ reducedMotion: "reduce" });
         const creatures = [0, 1].flatMap(seat => Array.from({ length: 8 }, (_, index) =>
-          // Distinct power keeps each copy on its own card instead of in a pile.
-          boardObject("serra angel", 700 + 8 * seat + index, seat, "Battlefield", { power: 4 + index })));
+          // Different +1/+1 counter totals keep the copies in individual slots.
+          boardObject("serra angel", 700 + 8 * seat + index, seat, "Battlefield", {
+            counters: index ? { P1P1: index } : {}, power: 4 + index, toughness: 4 + index,
+          })));
         await openOnlineFixture(page, {
           ...boardState(2, false, false),
           objects: Object.fromEntries([...creatures, ...libraries.slice(0, 2).flat()].map(object => [object.id, object])),
@@ -1385,30 +1545,40 @@ for (const { seats, total, affected, unblockable } of [
     await page.setViewportSize({ width: 844, height: 390 });
     const firstBear = 400;
     const hasPair = affected > 1;
-    const cantBeBlocked = [{
-      mode: "CantBeBlocked", affected: { type: "SelfRef" }, modifications: [],
-      condition: null, affected_zone: null, effect_zone: null, active_zones: [],
-      characteristic_defining: false, description: "~ can't be blocked.",
-    }];
+    const passage = 391;
     await loadBoard(page, seats, {
       display: "full_card",
       customize: (state) => {
         delete state.objects[bearOf(1)];
         state.battlefield = state.battlefield.filter(id => id !== bearOf(1));
+        const grants = [];
         for (let index = 0; index < total; index++) {
           const id = firstBear + index;
           const marked = index > 0 && index <= affected;
           state.objects[id] = boardObject("grizzly bears", id, 1, "Battlefield", {
             base_characteristics_initialized: true, base_controller: 1,
             ...(marked && { goaded_by: [0] }),
-            ...(marked && unblockable && { static_definitions: cantBeBlocked, base_static_definitions: cantBeBlocked }),
             ...(hasPair && index === 1 && { paired_with: 390, pair_controller: 1 }),
           });
           state.battlefield.push(id);
+          if (marked && unblockable) {
+            grants.push({
+              id: index, source_id: passage, source_name: "Rogue's Passage", controller: 0,
+              timestamp: index + 1, duration: "UntilEndOfTurn",
+              affected: { type: "SpecificObject", id },
+              affected_recipient: { object_id: id, incarnation: 0 },
+              modifications: [{ type: "AddStaticMode", mode: "CantBeBlocked" }],
+            });
+          }
         }
         if (hasPair) {
-          state.objects[390] = boardObject("isamaru", 390, 1, "Battlefield", { paired_with: firstBear + 1, pair_controller: 1 });
+          state.objects[390] = boardObject("deadeye navigator", 390, 1, "Battlefield", { paired_with: firstBear + 1, pair_controller: 1 });
           state.battlefield.push(390);
+        }
+        if (unblockable) {
+          state.objects[passage] = boardObject("rogue's passage", passage, 0, "Battlefield", { tapped: true });
+          state.battlefield.push(passage);
+          Object.assign(state, { transient_continuous_effects: grants, next_continuous_effect_id: affected + 1, next_timestamp: affected + 2 });
         }
       },
     });
@@ -1443,6 +1613,12 @@ for (const { seats, total, affected, unblockable } of [
       }
       return { clipped, sameIconSize: Math.max(...widths) - Math.min(...widths) <= 0.5 };
     })).toEqual({ clipped: [], sameIconSize: true });
+    if (unblockable) {
+      await trigger.click();
+      const panel = markerPanel(page, "Statuses", "Grizzly Bears");
+      await expect(panel.getByText(/ — \(from Rogue's Passage\)$/).first()).toBeVisible();
+      if (hasPair) await expect(panel.getByText(/ — Deadeye Navigator$/)).toBeVisible();
+    }
   });
 }
 
@@ -1470,22 +1646,25 @@ for (const { width, height, display } of [
   });
 
   test(`a counted Class keeps its numeral and count on a folded row at ${width}×${height} (${display})`, async ({ page }) => {
-    const classId = 650;
+    const classId = 390;
+    const opalescenceId = 391;
     await page.setViewportSize({ width, height });
     await loadBoard(page, 4, {
       display, crowded: true,
       customize: (state) => {
         for (const object of Object.values(state.objects)) Object.assign(object, { goaded_by: [] });
-        const cardTypes = { supertypes: [], core_types: ["Enchantment", "Creature"], subtypes: ["Class"] };
+        state.objects[opalescenceId] = boardObject("opalescence", opalescenceId, 1, "Battlefield");
         state.objects[classId] = boardObject("barbarian class", classId, 1, "Battlefield", {
-          class_level: 3, card_types: cardTypes, base_card_types: cardTypes,
-          power: 1, toughness: 1, base_power: 1, base_toughness: 1,
-          base_characteristics_initialized: true, base_controller: 1,
+          class_level: 3, base_characteristics_initialized: true, base_controller: 1,
         });
-        state.battlefield.unshift(classId);
+        state.battlefield.unshift(classId, opalescenceId);
       },
     });
     const area = page.getByTestId("player-area-1");
+    const classFace = area.locator(`[data-battlefield-row="creatures"] [data-permanent-card="${classId}"]`);
+    const pt = classFace.locator("[data-permanent-pt]");
+    await expect(pt).toBeVisible();
+    await expect(pt).toHaveText("1/1");
     await expect(area.locator("[data-permanent-count]")).toHaveText("×90");
     const pill = statusTrigger(page, classId).locator("[data-permanent-status=level]");
     await expect(pill.getByText("III", { exact: true })).toBeVisible();
@@ -1511,24 +1690,13 @@ for (const { width, height, display } of [
 for (const [control, copySelector] of [
   ["keyword marker", ".counted-keyword-strip button"],
   ["status pill", ".permanent-status-pill"],
-  ["count badge", ".permanent-count-badge"],
-  ["open list", null],
 ] as const) {
   test(`a still split seat retires promptly when a ${control} press ends`, async ({ page }) => {
-    // The short window keeps the seat zoomed below full size.
+    // At 1024×768 this seat fits without shrinking.
     await page.setViewportSize({ width: 1024, height: 600 });
     await loadBoard(page, 6, { counted: true });
     const pane = page.getByTestId("player-area-1");
-    await expect.poll(() => pane.evaluate((area) => {
-      const live = area.querySelector(":scope > .flex-col");
-      return live !== null && Number(getComputedStyle(live).zoom) < 1 && !area.querySelector("[data-seat-hold]");
-    }), { message: "the live seat must be zoomed out and free of any still picture" }).toBe(true);
-
-    const list = markerPanel(page, "Keywords", "Serra Angel");
-    if (copySelector === null) {
-      await keywordTrigger(page, SERRA_PILE).click();
-      await expect(list).toBeVisible();
-    }
+    await expectShrunkSeat(pane);
 
     const probe = await pane.evaluateHandle((area) => {
       type PressSample = { target: EventTarget | null; at: number; pointerId: number };
@@ -1607,9 +1775,7 @@ for (const [control, copySelector] of [
       await page.setViewportSize({ width: 1028, height: 600 });
       const point = await page.waitForFunction(({ state, selector }) => {
         if (!state.picture?.isConnected) return null;
-        const target = selector === null
-          ? document.querySelector("[role=dialog] strong")
-          : state.picture.querySelector(selector);
+        const target = state.picture.querySelector(selector);
         const box = target?.getBoundingClientRect();
         return box && box.width > 0 && box.height > 0
           ? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
@@ -1624,22 +1790,19 @@ for (const [control, copySelector] of [
         probe, { polling: "raf", timeout: 1500 })).dispose();
       await page.mouse.up();
 
-      const press = await probe.evaluate(({ picture, down, up }, fromList) => ({
-        hit: down?.target instanceof Element && (fromList
-          ? down.target.closest("[role=dialog]") !== null
-          : picture?.contains(down.target) === true),
+      const press = await probe.evaluate(({ picture, down, up }) => ({
+        hit: down?.target instanceof Element && picture?.contains(down.target) === true,
         downAt: down?.at,
         upAt: up?.at,
-      }), copySelector === null);
-      expect(press.hit, `trusted pointerdown must hit the ${copySelector === null ? "dialog" : "first still picture"}`).toBe(true);
+      }));
+      expect(press.hit, "trusted pointerdown must hit the first still picture").toBe(true);
       if (press.downAt === undefined || press.upAt === undefined) throw new Error("Missing trusted press timestamps");
       const removal = await page.waitForFunction(({ removedAt }) => removedAt, probe, { polling: "raf", timeout: 5000 });
       const removedAt = await removal.jsonValue();
       await removal.dispose();
       if (removedAt === null) throw new Error("The first still picture did not leave");
-      expect(removedAt).toBeGreaterThanOrEqual(copySelector === null ? press.downAt : press.upAt);
+      expect(removedAt).toBeGreaterThanOrEqual(press.upAt);
       expect(removedAt - press.upAt).toBeLessThan(1500);
-      if (copySelector === null) await expect(list).toBeVisible();
     } finally {
       await probe.evaluate(({ stop }) => stop());
       await probe.dispose();

@@ -1,6 +1,12 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { GroupedPermanentDisplay } from "../../components/board/GroupedPermanent.tsx";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { gameObjectFactory } from "../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory } from "../../test/factories/gameStateFactory.ts";
+import { groupByName } from "../../viewmodel/battlefieldProps.ts";
 import { usePermanentCardObstacles } from "../usePermanentCardObstacles.ts";
 
 describe("usePermanentCardObstacles", () => {
@@ -89,6 +95,32 @@ describe("usePermanentCardObstacles", () => {
       kind: "count-badge",
     }));
     expect(result.current.find((obstacle) => obstacle.kind === undefined)).toMatchObject({ left: 100, top: 200 });
+  });
+
+  it("measures a staggered fan's count against only its first card", () => {
+    const bears = [200, 201, 202].map((id) => gameObjectFactory.withId(id).onBattlefield()
+      .creature().named("Grizzly Bears").withCost(["Green"], 1).colored("Green")
+      .build({ card_id: 4, card_types: { subtypes: ["Bear"] } }));
+    const [group] = groupByName(bears, undefined, undefined, undefined, false);
+    const previous = useGameStore.getState();
+    useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1).withObjects(...bears).build() });
+    try {
+      render(createElement(GroupedPermanentDisplay, {
+        group, rowType: "creatures", renderMode: "staggered", onExpand: vi.fn(),
+      }));
+      const badge = screen.getByRole("button", { name: "Expand Grizzly Bears group" });
+      vi.spyOn(badge, "getBoundingClientRect").mockReturnValue(new DOMRect(177, 86, 32, 19));
+
+      const { result } = renderHook(() => usePermanentCardObstacles(true));
+      act(() => flushFrames(6));
+
+      expect(result.current.filter(({ kind }) => kind === "count-badge")).toEqual([
+        expect.objectContaining({ id: "200", ids: ["200"], left: 177, top: 86, width: 32, height: 19 }),
+      ]);
+    } finally {
+      cleanup();
+      useGameStore.setState(previous);
+    }
   });
 
   it("does not associate a nested permanent's count with its host", () => {
