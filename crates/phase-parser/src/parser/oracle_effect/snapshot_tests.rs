@@ -4898,11 +4898,14 @@ fn single_top_reveal_distinguishes_look_offer_and_performance() {
     assert!(matches!(draw.effect.as_ref(), Effect::Draw { .. }) && draw.condition.is_none());
 }
 
+// Synthetic: no printed card has these broken chains. They remove or separate
+// the reveal in Vesuvan Drifter, Isolated Watchtower and Fisher's Talent to
+// check that the guard is refused, never resolved unconditionally.
 #[test]
 fn single_top_reveal_refuses_unbound_guards() {
     for text in [
         "Draw a card. If you reveal a creature card this way, gain 1 life.",
-        "Look at the top card of your library. If a basic land card was revealed this way, put it onto the battlefield tapped.",
+        "Look at the top card of your library. If a basic land card is revealed this way, put it onto the battlefield tapped.",
         "Look at the top card of your library. Gain 1 life if you revealed it this way.",
         "Reveal the top card of your library. Draw a card. If you reveal a creature card this way, gain 1 life.",
     ] {
@@ -4911,10 +4914,14 @@ fn single_top_reveal_refuses_unbound_guards() {
     }
 }
 
+// The positive case is Isolated Watchtower's printed clause. The refusals are
+// synthetic: no printed card has these malformed descriptions or trailing
+// words. They alter Vesuvan Drifter's and Isolated Watchtower's guards to check
+// full consumption. "was revealed" is Stomping Slabs' tense (a seven-card reveal).
 #[test]
 fn single_top_reveal_consumes_the_whole_description_and_guard() {
     let (gate, body) = conditions::single_reveal_guard(
-        "If a basic land card was revealed this way, put it onto the battlefield tapped.",
+        "If a basic land card is revealed this way, put it onto the battlefield tapped.",
     )
     .unwrap();
     assert_eq!(body, "put it onto the battlefield tapped.");
