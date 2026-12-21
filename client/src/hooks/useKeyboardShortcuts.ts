@@ -459,7 +459,16 @@ export function useKeyboardShortcuts({
     // Remember whether focus arrived via keyboard navigation so Enter/Space on
     // the resulting control can be left to it.
     const navKeyDownHandler = (e: KeyboardEvent) => {
-      if (e.key === "Tab" || e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      if (e.key === "Tab") {
+        navKeyDown = true;
+        return;
+      }
+      if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        // Arrow keys inside a text field move the caret, not focus.
+        const target = e.target instanceof Element ? e.target : null;
+        if (target?.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])") != null) {
+          return;
+        }
         navKeyDown = true;
       }
     };
@@ -476,7 +485,7 @@ export function useKeyboardShortcuts({
       if (
         viaKeyboard
         && e.target instanceof Element
-        && e.target.closest("[role=dialog], [data-stack-entry], [data-stack-callout]") === null
+        && e.target.closest("[role=dialog], [role=alertdialog], [data-stack-entry], [data-stack-callout]") === null
       ) {
         keyboardMode = true;
       }
@@ -486,6 +495,7 @@ export function useKeyboardShortcuts({
       keyboardMode = false;
       navKeyDown = false;
       navKeyUpAt = -Infinity;
+      heldActivationCodes.clear();
     };
 
     window.addEventListener("keydown", captureHeldKeyHandler, true);

@@ -187,7 +187,46 @@ describe("Enter and Space on keyboard-focused controls", () => {
         <button type="button">Open creatures drawer</button>
       </>,
     );
-    const now = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 200);
+    let time = 1000;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => time);
+    time = 1200;
+    act(() => {
+      button.focus();
+    });
+    now.mockRestore();
+    expect(document.activeElement).toBe(button);
+
+    await expectEnterAndSpaceStillPass(button);
+  });
+
+  it("does not turn keyboard mode on when Tab moves focus inside an alertdialog", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <KeyboardHarness />
+        <button type="button">Open creatures drawer</button>
+        <div role="alertdialog" aria-label="Concede">
+          <input aria-label="Confirm" />
+          <button type="button">Cancel</button>
+        </div>
+      </>,
+    );
+    const button = view.getByRole("button", { name: "Open creatures drawer" });
+    await user.click(button);
+    expect(document.activeElement).toBe(button);
+
+    await user.tab();
+    expect(document.activeElement).toBe(view.getByRole("textbox", { name: "Confirm" }));
+
+    view.rerender(
+      <>
+        <KeyboardHarness />
+        <button type="button">Open creatures drawer</button>
+      </>,
+    );
+    let time = 1000;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => time);
+    time = 1200;
     act(() => {
       button.focus();
     });
@@ -261,6 +300,54 @@ describe("Enter and Space on keyboard-focused controls", () => {
     expect(dispatchAction).not.toHaveBeenCalled();
   });
 
+  it("does not treat an arrow key in a text field as keyboard navigation", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <KeyboardHarness />
+        <button type="button">Open creatures drawer</button>
+        <input aria-label="Search" />
+      </>,
+    );
+    const button = view.getByRole("button", { name: "Open creatures drawer" });
+    const input = view.getByRole("textbox", { name: "Search" });
+    await user.click(button);
+    await user.click(input);
+    expect(document.activeElement).toBe(input);
+
+    // Caret movement; no keyup yet.
+    keydownOn(input, "ArrowLeft");
+    act(() => {
+      button.focus();
+    });
+    expect(document.activeElement).toBe(button);
+
+    await expectEnterAndSpaceStillPass(button);
+  });
+
+  it("ends held-key memory on a pointer press", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <KeyboardHarness />
+        <button type="button">Open creatures drawer</button>
+      </>,
+    );
+    const button = view.getByRole("button", { name: "Open creatures drawer" });
+    await user.tab();
+    expect(document.activeElement).toBe(button);
+
+    // Press left held on the control, so the code is remembered.
+    expect(keydownOn(button, "Enter")).toBe(true);
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    await user.click(button);
+    expect(document.activeElement).toBe(button);
+
+    expect(keydownOn(button, "Enter", { repeat: true })).toBe(false);
+    await vi.waitFor(() => expect(dispatchAction).toHaveBeenCalledWith(SET_AUTO_PASS));
+  });
+
   it("keeps the keyboard mode across a scripted blur and refocus of the same button", async () => {
     const user = userEvent.setup();
     const view = render(
@@ -274,7 +361,9 @@ describe("Enter and Space on keyboard-focused controls", () => {
     expect(document.activeElement).toBe(button);
 
     // The scripted refocus lands after the keyboard-navigation grace window.
-    const now = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 200);
+    let time = 1000;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => time);
+    time = 1200;
     act(() => {
       button.blur();
       button.focus();
@@ -443,6 +532,8 @@ describe("Enter and Space on keyboard-focused controls", () => {
       </>,
     );
     const button = view.getByRole("button", { name: "First" });
+    let time = 1000;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => time);
 
     act(() => {
       document.body.dispatchEvent(
@@ -454,9 +545,11 @@ describe("Enter and Space on keyboard-focused controls", () => {
         new KeyboardEvent("keyup", { key: "ArrowRight", bubbles: true, cancelable: true }),
       );
     });
+    time = 1050;
     act(() => {
       button.focus();
     });
+    now.mockRestore();
 
     expect(keydownOn(button, "Enter")).toBe(true);
     expect(keydownOn(button, " ")).toBe(true);
