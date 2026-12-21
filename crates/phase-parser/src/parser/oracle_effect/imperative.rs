@@ -11541,6 +11541,7 @@ pub(super) fn parse_put_ast(
         choice_count,
         enters_under,
         attach_host,
+        tracked_set_number,
     }) = super::try_parse_put_zone_change_parts(lower, text, ctx)
     {
         // CR 110.2a: the control clause is bound by the seam that owns the
@@ -11638,6 +11639,7 @@ pub(super) fn parse_put_ast(
                     choice_count: choice_count.map(Box::new),
                     enter_with_counters,
                     attach_host,
+                    tracked_set_number,
                 })
             }
             _ => None,
@@ -11752,6 +11754,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
             choice_count: _,
             enter_with_counters,
             attach_host,
+            tracked_set_number,
         } => {
             // CR 303.4i: a host is installed as an `Attach` sub by
             // `lower_imperative_family_ast`, the only producer of this AST's
@@ -11771,11 +11774,12 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
                 );
             }
             let enters_under = enters_under.as_controller_ref();
-            // CR 610.3: Mass filters (ExiledBySource, TrackedSet,
+            // CR 608.2c: Mass filters (ExiledBySource, TrackedSet,
             // TrackedSetFiltered) act on all matching objects without individual
             // targeting — use ChangeZoneAll. Bounded "up to N" picks from the
-            // tracked set ("put up to one land discarded this way") remain
-            // `ChangeZone` so the player selects a subset at resolution.
+            // tracked set ("put up to one land discarded this way") and singular
+            // indefinite picks ("a creature card exiled this way") remain
+            // `ChangeZone` so the player selects a member at resolution.
             // ExiledBySource always originates from Exile regardless of inferred zone.
             // CR 122.1: ChangeZoneAll has no counter-stamping channel — those
             // patterns are single-target only in current Oracle text, so the
@@ -11787,6 +11791,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
                     | TargetFilter::TrackedSetFiltered { .. }
             ) && enter_with_counters.is_empty()
                 && !up_to
+                && tracked_set_number == AnaphorNumber::Plural
             {
                 let origin = match target {
                     TargetFilter::TrackedSetFiltered {
@@ -20136,6 +20141,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             choice_count,
             enter_with_counters,
             attach_host: Some(host),
+            tracked_set_number,
         }) => {
             // CR 110.2a: fail closed before the attachment is installed; an
             // executable Attach beneath an honest gap would attach a permanent
@@ -20159,6 +20165,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 choice_count,
                 enter_with_counters,
                 attach_host: None,
+                tracked_set_number,
             }));
             clause.multi_target = multi_target;
             // CR 701.3a: the moved object is SelfRef; the host is the iterated
@@ -20188,6 +20195,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             choice_count: Some(choice_count),
             enter_with_counters,
             attach_host: None,
+            tracked_set_number,
         }) => {
             let effect = lower_put_ast(PutImperativeAst::ZoneChange {
                 origin,
@@ -20201,6 +20209,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 choice_count: Some(choice_count.clone()),
                 enter_with_counters,
                 attach_host: None,
+                tracked_set_number,
             });
             let mut clause = parsed_clause(effect);
             clause.multi_target = Some(*choice_count);
@@ -38188,6 +38197,7 @@ mod put_attach_host_lowering_tests {
             choice_count: Some(Box::new(MultiTargetSpec::fixed(0, 2))),
             enter_with_counters: Vec::new(),
             attach_host,
+            tracked_set_number: AnaphorNumber::Plural,
         })
     }
 

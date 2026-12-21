@@ -7631,7 +7631,7 @@ pub(crate) fn can_inherit_parent_targets(sub: &ResolvedAbility) -> bool {
 /// Whether a resolved sub-ability owns a resolution-time zone choice; see
 /// [`effect_owns_resolution_zone_choice`], the single authority shared with the
 /// parser's cross-choice antecedent binder.
-fn has_resolution_owned_zone_choice(sub: &ResolvedAbility) -> bool {
+pub(crate) fn has_resolution_owned_zone_choice(sub: &ResolvedAbility) -> bool {
     effect_owns_resolution_zone_choice(&sub.effect, sub.target_choice_timing)
 }
 
@@ -38028,6 +38028,9 @@ fn resolve_chain_body(
             && !state.last_zone_changed_ids.is_empty()
             && matches!(ability.effect, Effect::ExileTop { .. })
             && !effect_uses_implicit_tracked_set_targets(&sub.effect)
+            // CR 608.2d: a resolution-owned zone choice announces its own pick
+            // from the exiled cards; the producer's moved ids are not its targets.
+            && !has_resolution_owned_zone_choice(sub)
         {
             // CR 309.4c + CR 607.1: Forward exiled card IDs to sub-ability
             // (linked ability pair — second refers to cards exiled by the first).

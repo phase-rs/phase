@@ -12396,7 +12396,24 @@ fn filter_prop_refs_parent_target(prop: &FilterProp) -> bool {
 /// it covers both scalar `InZone` (Broken Bond) and mixed `InAnyZone`
 /// (Worldsoul's Rage), while context references such as Beseech the Mirror's
 /// exile-linked card remain bound continuations rather than fresh choices.
+///
+/// CR 608.2d: a resolution-timed pick of one member of a published tracked set
+/// ("a creature card exiled this way", "a land card from among them") also owns
+/// a fresh choice. The tracked set is its provenance marker: it is the
+/// published set's id, not a reference to an object an earlier instruction
+/// chose, so the producer's moved objects are never its pick.
 pub fn effect_owns_resolution_zone_choice(effect: &Effect, timing: TargetChoiceTiming) -> bool {
+    if timing == TargetChoiceTiming::Resolution
+        && matches!(
+            effect,
+            Effect::ChangeZone {
+                target: TargetFilter::TrackedSetFiltered { .. },
+                ..
+            }
+        )
+    {
+        return true;
+    }
     let (target, origin) = match effect {
         Effect::ChangeZone { origin, target, .. } if timing == TargetChoiceTiming::Resolution => {
             (target, *origin)
@@ -12442,6 +12459,40 @@ mod r2_resolution_choice_authority_tests {
             TargetChoiceTiming::Stack
         ));
         assert_eq!(effect.target_filter(), Some(&target));
+        let Effect::ChangeZone { target: slot, .. } = &mut effect else {
+            unreachable!()
+        };
+        *slot = TargetFilter::ParentTarget;
+        assert!(!effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Resolution
+        ));
+    }
+
+    /// CR 608.2d: a resolution-timed pick of one member of a published tracked
+    /// set ("a creature card exiled this way") owns a fresh choice; the same
+    /// node announced on the stack does not, and a parent-target reference
+    /// stays a bound continuation.
+    #[test]
+    fn tracked_set_member_pick_owns_a_resolution_choice_only_at_resolution() {
+        let mut effect: Effect =
+            serde_json::from_str(r#"{"type":"ChangeZone","destination":"Battlefield"}"#).unwrap();
+        let Effect::ChangeZone { target: slot, .. } = &mut effect else {
+            unreachable!()
+        };
+        *slot = TargetFilter::TrackedSetFiltered {
+            id: crate::types::identifiers::TrackedSetId(0),
+            filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+            caused_by: Some(ThisWayCause::Exiled),
+        };
+        assert!(effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Resolution
+        ));
+        assert!(!effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Stack
+        ));
         let Effect::ChangeZone { target: slot, .. } = &mut effect else {
             unreachable!()
         };
