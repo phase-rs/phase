@@ -542,20 +542,57 @@ pub struct PendingTriggerContext {
     /// (`legacy_unmarked_placement_queue` reads that).
     #[serde(default)]
     pub(crate) placement_process: TriggerPlacementProcess,
-    /// CR 603.2d + CR 603.2: the trigger's constraint (e.g., MaxTimesPerTurn)
-    /// for limit checking when trigger doubling creates additional firings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub constraint: Option<TriggerConstraint>,
-    /// CR 603.2 + CR 113.2c: the ledger key for recording this trigger's
-    /// firings. Used by doubling to increment the fire count for capped triggers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ledger_ref: Option<TriggerDefinitionRef>,
-    /// The trigger definition index on its source object.
-    #[serde(default)]
-    pub trig_idx: usize,
-    /// Whether this trigger fires once per batch (CR 603.2c).
-    #[serde(default)]
-    pub batched: bool,
+    /// CR 603.2d: the printed per-turn firing cap this firing was admitted
+    /// under. It lives only between the firing's admission and the doubling
+    /// decision of the same collection pass, which consumes it
+    /// (`admit_additional_firings`); a queued context never carries one, so it
+    /// is never serialized.
+    #[serde(skip)]
+    pub(crate) firing_cap: Option<TriggerFiringCap>,
+}
+
+/// CR 603.2d: an explicit per-turn firing cap ("This ability triggers only
+/// twice each turn") and the limit ledger its admitted firings spend. An
+/// additional firing a trigger doubler adds is another firing of the same
+/// ability for the same event, so it is admitted against, and spends, the
+/// same ledger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TriggerFiringCap {
+    max: u32,
+    trig_idx: usize,
+    ledger_ref: TriggerDefinitionRef,
+    /// The event the original firing's admission was judged against.
+    event: GameEvent,
+}
+
+impl TriggerFiringCap {
+    /// CR 603.2d: only `MaxTimesPerTurn` counts firings. `OncePerTurn` with
+    /// `TriggerLimitSpend::Triggering` is also the parse of a first-event
+    /// qualifier ("becomes the target ... for the first time each turn"), which
+    /// decides whether an event qualifies, not how many times the ability
+    /// triggers for it: a doubled qualifying event triggers that ability an
+    /// additional time. The remaining constraints record nothing at admission.
+    fn of(matched: &MatchedTrigger, event: &GameEvent) -> Option<Self> {
+        let ledger_ref = matched.ledger_ref.as_ref()?;
+        match matched.constraint.as_ref()? {
+            TriggerConstraint::MaxTimesPerTurn { max } => Some(Self {
+                max: *max,
+                trig_idx: matched.trig_idx,
+                ledger_ref: ledger_ref.clone(),
+                event: event.clone(),
+            }),
+            TriggerConstraint::OncePerTurn { .. }
+            | TriggerConstraint::OncePerGame
+            | TriggerConstraint::OncePerOpponentPerTurn
+            | TriggerConstraint::OnlyDuringYourTurn
+            | TriggerConstraint::OnlyDuringOpponentsTurn
+            | TriggerConstraint::OnlyDuringYourMainPhase
+            | TriggerConstraint::NthSpellThisTurn { .. }
+            | TriggerConstraint::NthDrawThisTurn { .. }
+            | TriggerConstraint::EventSourceControlledBy { .. }
+            | TriggerConstraint::AtClassLevel { .. } => None,
+        }
+    }
 }
 
 fn trigger_firing_is_unknown(firing: &TriggerFiring) -> bool {
@@ -618,10 +655,7 @@ impl PendingTriggerContext {
             causes: Vec::new(),
             target_prompt_policy: TriggerTargetPromptPolicy::Auto,
             placement_process: TriggerPlacementProcess::Fresh,
-            constraint: None,
-            ledger_ref: None,
-            trig_idx: 0,
-            batched: false,
+            firing_cap: None,
         }
     }
 
@@ -657,11 +691,17 @@ impl PendingTriggerContext {
             causes,
             target_prompt_policy: TriggerTargetPromptPolicy::Auto,
             placement_process: TriggerPlacementProcess::Fresh,
-            constraint: None,
-            ledger_ref: None,
-            trig_idx: 0,
-            batched: true,
+            firing_cap: None,
         }
+    }
+
+    /// A firing the collection session admitted, carrying the per-turn cap it
+    /// was admitted under for this pass's doubling decision (CR 603.2d).
+    fn admitted(matched: MatchedTrigger, event: &GameEvent) -> Self {
+        let firing_cap = TriggerFiringCap::of(&matched, event);
+        let mut context = Self::batched(matched.pending, matched.trigger_events, matched.causes);
+        context.firing_cap = firing_cap;
+        context
     }
 
     fn delayed(
@@ -680,10 +720,7 @@ impl PendingTriggerContext {
             causes,
             target_prompt_policy: TriggerTargetPromptPolicy::Auto,
             placement_process: TriggerPlacementProcess::Fresh,
-            constraint: None,
-            ledger_ref: None,
-            trig_idx: 0,
-            batched: false,
+            firing_cap: None,
         }
     }
 
@@ -1059,6 +1096,30 @@ impl TriggerCollectionSession {
             },
         );
         true
+    }
+
+    /// CR 603.2d: admit an additional firing a trigger doubler adds to a firing
+    /// admitted under `cap`. It is the same ability triggering again for the
+    /// same event, so `record_match` judges it against the ledger its original
+    /// firing already spent and records its spend. It is not a second batch
+    /// occurrence, so it records no batched zone changes.
+    fn admit_additional_capped_firing(
+        &mut self,
+        state: &mut GameState,
+        firing: &PendingTriggerContext,
+        cap: &TriggerFiringCap,
+    ) -> bool {
+        let matched = MatchedTrigger {
+            trig_idx: cap.trig_idx,
+            definition_ref: None,
+            ledger_ref: Some(cap.ledger_ref.clone()),
+            pending: firing.pending.clone(),
+            trigger_events: firing.trigger_events.clone(),
+            causes: firing.causes.clone(),
+            batched: false,
+            constraint: Some(TriggerConstraint::MaxTimesPerTurn { max: cap.max }),
+        };
+        self.record_match(state, &matched, &cap.event)
     }
 
     fn mark_speed_trigger_used(&mut self, state: &mut GameState, player: PlayerId) {
@@ -9103,16 +9164,11 @@ fn collect_logical_zone_trigger_settlement_for(
                     matched.ledger_ref.as_ref(),
                     &occurrence.event,
                 );
-                let mut trigger_context = PendingTriggerContext::batched(
+                pending.push(PendingTriggerContext::batched(
                     matched.pending,
                     matched.trigger_events,
                     matched.causes,
-                );
-                trigger_context.constraint = matched.constraint.clone();
-                trigger_context.ledger_ref = matched.ledger_ref.clone();
-                trigger_context.trig_idx = matched.trig_idx;
-                trigger_context.batched = matched.batched;
-                pending.push(trigger_context);
+                ));
             }
         }
     }
@@ -9306,12 +9362,8 @@ fn collect_latched_batched_zone_triggers(
             first_event,
         );
         record_matched_batched_zone_change_replay(state, &matched);
-        let mut trigger_context =
+        let trigger_context =
             PendingTriggerContext::batched(matched.pending, matched.trigger_events, matched.causes);
-        trigger_context.constraint = matched.constraint.clone();
-        trigger_context.ledger_ref = matched.ledger_ref.clone();
-        trigger_context.trig_idx = matched.trig_idx;
-        trigger_context.batched = matched.batched;
         if !drop_auto_inert_noop_trigger(state, &trigger_context) {
             pending.push(trigger_context);
         }
@@ -9752,15 +9804,7 @@ fn collect_pending_triggers_with_collection(
                     batched_this_pass.insert((obj_id, matched.trig_idx));
                 }
                 registered_this_event.insert((obj_id, matched.trig_idx));
-                let mut trigger_context = PendingTriggerContext::batched(
-                    matched.pending,
-                    matched.trigger_events,
-                    matched.causes,
-                );
-                trigger_context.constraint = matched.constraint.clone();
-                trigger_context.ledger_ref = matched.ledger_ref.clone();
-                trigger_context.trig_idx = matched.trig_idx;
-                trigger_context.batched = matched.batched;
+                let trigger_context = PendingTriggerContext::admitted(matched, event);
                 if drop_auto_inert_noop_trigger(state, &trigger_context) {
                     continue;
                 }
@@ -10296,16 +10340,7 @@ fn collect_pending_triggers_with_collection(
                         batched_this_pass.insert((*moved_id, matched.trig_idx));
                     }
                     registered_this_event.insert((*moved_id, matched.trig_idx));
-                    let mut trigger_context = PendingTriggerContext::batched(
-                        matched.pending,
-                        matched.trigger_events,
-                        matched.causes,
-                    );
-                    trigger_context.constraint = matched.constraint.clone();
-                    trigger_context.ledger_ref = matched.ledger_ref.clone();
-                    trigger_context.trig_idx = matched.trig_idx;
-                    trigger_context.batched = matched.batched;
-                    pending.push(trigger_context);
+                    pending.push(PendingTriggerContext::admitted(matched, event));
                 }
             }
         }
@@ -10355,16 +10390,7 @@ fn collect_pending_triggers_with_collection(
                     if matched.batched {
                         batched_this_pass.insert((*moved_id, matched.trig_idx));
                     }
-                    let mut trigger_context = PendingTriggerContext::batched(
-                        matched.pending,
-                        matched.trigger_events,
-                        matched.causes,
-                    );
-                    trigger_context.constraint = matched.constraint.clone();
-                    trigger_context.ledger_ref = matched.ledger_ref.clone();
-                    trigger_context.trig_idx = matched.trig_idx;
-                    trigger_context.batched = matched.batched;
-                    pending.push(trigger_context);
+                    pending.push(PendingTriggerContext::admitted(matched, event));
                 }
             }
         }
@@ -10412,16 +10438,7 @@ fn collect_pending_triggers_with_collection(
                     batched_this_pass.insert((subject_id, matched.trig_idx));
                 }
                 registered_this_event.insert((subject_id, matched.trig_idx));
-                let mut trigger_context = PendingTriggerContext::batched(
-                    matched.pending,
-                    matched.trigger_events,
-                    matched.causes,
-                );
-                trigger_context.constraint = matched.constraint.clone();
-                trigger_context.ledger_ref = matched.ledger_ref.clone();
-                trigger_context.trig_idx = matched.trig_idx;
-                trigger_context.batched = matched.batched;
-                pending.push(trigger_context);
+                pending.push(PendingTriggerContext::admitted(matched, event));
             }
         }
 
@@ -10495,16 +10512,7 @@ fn collect_pending_triggers_with_collection(
                             batched_this_pass.insert((*exploiter, matched.trig_idx));
                         }
                         registered_this_event.insert((*exploiter, matched.trig_idx));
-                        let mut trigger_context = PendingTriggerContext::batched(
-                            matched.pending,
-                            matched.trigger_events,
-                            matched.causes,
-                        );
-                        trigger_context.constraint = matched.constraint.clone();
-                        trigger_context.ledger_ref = matched.ledger_ref.clone();
-                        trigger_context.trig_idx = matched.trig_idx;
-                        trigger_context.batched = matched.batched;
-                        pending.push(trigger_context);
+                        pending.push(PendingTriggerContext::admitted(matched, event));
                     }
                 }
                 super::zones::BattlefieldResidency::DepartedCeased => {
@@ -10535,11 +10543,7 @@ fn collect_pending_triggers_with_collection(
                                 batched_this_pass.insert((*exploiter, matched.trig_idx));
                             }
                             registered_this_event.insert((*exploiter, matched.trig_idx));
-                            pending.push(PendingTriggerContext::batched(
-                                matched.pending,
-                                matched.trigger_events,
-                                matched.causes,
-                            ));
+                            pending.push(PendingTriggerContext::admitted(matched, event));
                         }
                     }
                 }
@@ -10720,16 +10724,7 @@ fn collect_pending_triggers_with_collection(
                         batched_this_pass.insert((observer_id, matched.trig_idx));
                     }
                     registered_this_event.insert((observer_id, matched.trig_idx));
-                    let mut trigger_context = PendingTriggerContext::batched(
-                        matched.pending,
-                        matched.trigger_events,
-                        matched.causes,
-                    );
-                    trigger_context.constraint = matched.constraint.clone();
-                    trigger_context.ledger_ref = matched.ledger_ref.clone();
-                    trigger_context.trig_idx = matched.trig_idx;
-                    trigger_context.batched = matched.batched;
-                    pending.push(trigger_context);
+                    pending.push(PendingTriggerContext::admitted(matched, event));
                 }
             }
         }
@@ -10790,16 +10785,7 @@ fn collect_pending_triggers_with_collection(
                         batched_this_pass.insert((obj_id, matched.trig_idx));
                     }
                     registered_this_event.insert((obj_id, matched.trig_idx));
-                    let mut trigger_context = PendingTriggerContext::batched(
-                        matched.pending,
-                        matched.trigger_events,
-                        matched.causes,
-                    );
-                    trigger_context.constraint = matched.constraint.clone();
-                    trigger_context.ledger_ref = matched.ledger_ref.clone();
-                    trigger_context.trig_idx = matched.trig_idx;
-                    trigger_context.batched = matched.batched;
-                    pending.push(trigger_context);
+                    pending.push(PendingTriggerContext::admitted(matched, event));
                 }
             }
         }
@@ -10855,11 +10841,7 @@ fn collect_pending_triggers_with_collection(
                             batched_this_pass.insert((source_id, matched.trig_idx));
                         }
                         registered_this_event.insert((source_id, matched.trig_idx));
-                        pending.push(PendingTriggerContext::batched(
-                            matched.pending,
-                            matched.trigger_events,
-                            matched.causes,
-                        ));
+                        pending.push(PendingTriggerContext::admitted(matched, event));
                     }
                 }
             }
@@ -10938,11 +10920,7 @@ fn collect_pending_triggers_with_collection(
                     batched_for_window.insert((observer_id, matched.trig_idx));
                 }
                 registered_for_window.insert((observer_id, matched.trig_idx));
-                pending.push(PendingTriggerContext::batched(
-                    matched.pending,
-                    matched.trigger_events,
-                    matched.causes,
-                ));
+                pending.push(PendingTriggerContext::admitted(matched, event));
             }
         }
 
@@ -11835,7 +11813,8 @@ fn collect_pending_triggers_with_collection(
             })
         })
         .collect();
-    apply_trigger_doubling(state, &mut pending, Some(session));
+    let additional = trigger_doubling_firings(observation.read(state), &pending);
+    admit_additional_firings(state, session, &mut pending, additional);
     for index in inline_resolved_mana.into_iter().rev() {
         pending.remove(index);
     }
@@ -17609,9 +17588,8 @@ pub(crate) fn dispatch_synthetic_trigger(
 ) -> bool {
     let mut pending = vec![PendingTriggerContext::single(trigger)];
     // CR 603.2d: Synthetic dungeon room triggers (CR 309.4c) must pass through
-    // the same doubling pipeline as event-collected triggers. No session available
-    // here, so doubled firings use the fallback direct ledger path.
-    apply_trigger_doubling(state, &mut pending, None);
+    // the same doubling pipeline as event-collected triggers.
+    apply_trigger_doubling(state, &mut pending);
     let mut iter = pending.into_iter();
     while let Some(trigger_context) = iter.next() {
         if dispatch_pending_trigger_context_with_origin(state, trigger_context, events_out).paused()
@@ -20575,175 +20553,38 @@ fn doubler_applies(
         })
 }
 
-/// CR 603.2d + CR 603.2: Check if a doubled trigger's constraint allows
-/// another firing. Mirrors `matched_trigger_constraint_allows_admission` but
-/// operates on a `PendingTriggerContext` which carries the constraint and
-/// ledger_ref from the original admission.
-fn doubled_trigger_constraint_allows_admission(
-    state: &GameState,
-    trigger_context: &PendingTriggerContext,
-) -> bool {
-    use crate::types::ability::TriggerConstraint;
-
-    match trigger_context.constraint.as_ref() {
-        Some(TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::Triggering,
-        }) => trigger_context
-            .ledger_ref
-            .as_ref()
-            .is_none_or(|key| !state.triggers_fired_this_turn.contains(key)),
-        Some(TriggerConstraint::OncePerGame) => trigger_context
-            .ledger_ref
-            .as_ref()
-            .is_none_or(|key| !state.triggers_fired_this_game.contains(key)),
-        Some(TriggerConstraint::OncePerOpponentPerTurn) => {
-            // Doubled triggers don't have an associated life-loss event, so
-            // conservatively deny admission for this constraint type.
-            // (Roaming Throne / Panharmonicon don't apply to this constraint class.)
-            false
-        }
-        Some(TriggerConstraint::MaxTimesPerTurn { max }) => {
-            trigger_context.ledger_ref.as_ref().is_none_or(|key| {
-                state
-                    .trigger_fire_counts_this_turn
-                    .get(key)
-                    .copied()
-                    .unwrap_or(0)
-                    < *max
-            })
-        }
-        // CR 603.2h: admission records nothing, so an earlier sibling candidate
-        // cannot change its truth. These constraints are checked at fire time.
-        Some(TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::IndicatedAction,
-        })
-        | Some(
-            TriggerConstraint::OnlyDuringYourTurn
-            | TriggerConstraint::OnlyDuringOpponentsTurn
-            | TriggerConstraint::OnlyDuringYourMainPhase
-            | TriggerConstraint::NthSpellThisTurn { .. }
-            | TriggerConstraint::NthDrawThisTurn { .. }
-            | TriggerConstraint::EventSourceControlledBy { .. }
-            | TriggerConstraint::AtClassLevel { .. },
-        )
-        | None => true,
-    }
-}
-
-/// CR 603.2d + CR 603.2: Record a doubled trigger's firing in the ledger.
-/// Mirrors the relevant arms of `record_trigger_fired_with_ref`.
-fn record_doubled_trigger_fired(state: &mut GameState, trigger_context: &PendingTriggerContext) {
-    use crate::types::ability::TriggerConstraint;
-    use crate::types::resolved_commands::ResolvedTriggerLedgerEdit;
-
-    let Some(constraint) = trigger_context.constraint.as_ref() else {
-        return;
-    };
-    let Some(key) = trigger_context.ledger_ref.as_ref() else {
-        return;
-    };
-
-    match constraint {
-        TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::Triggering,
-        } => {
-            crate::game::ledger::record_trigger_fired(
-                state,
-                key.clone(),
-                ResolvedTriggerLedgerEdit::OncePerTurn,
-            )
-            .expect("once-per-turn trigger must have a valid ledger prefix");
-        }
-        TriggerConstraint::OncePerGame => {
-            crate::game::ledger::record_trigger_fired(
-                state,
-                key.clone(),
-                ResolvedTriggerLedgerEdit::OncePerGame,
-            )
-            .expect("once-per-game trigger must have a valid ledger prefix");
-        }
-        TriggerConstraint::MaxTimesPerTurn { .. } => {
-            let expected_old = state
-                .trigger_fire_counts_this_turn
-                .get(key)
-                .copied()
-                .unwrap_or(0);
-            crate::game::ledger::record_trigger_fired(
-                state,
-                key.clone(),
-                ResolvedTriggerLedgerEdit::MaxTimesPerTurn { expected_old },
-            )
-            .expect("max-times trigger must have a valid ledger prefix");
-        }
-        TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::IndicatedAction,
-        }
-        | TriggerConstraint::OncePerOpponentPerTurn
-        | TriggerConstraint::OnlyDuringYourTurn
-        | TriggerConstraint::OnlyDuringOpponentsTurn
-        | TriggerConstraint::OnlyDuringYourMainPhase
-        | TriggerConstraint::NthSpellThisTurn { .. }
-        | TriggerConstraint::NthDrawThisTurn { .. }
-        | TriggerConstraint::EventSourceControlledBy { .. }
-        | TriggerConstraint::AtClassLevel { .. } => {
-            // No tracking needed or not applicable for doubled triggers.
-        }
-    }
-}
-
 /// CR 603.2d: Apply trigger doubling from `StaticMode::DoubleTriggers`
 /// static abilities. Scans battlefield for permanents with a DoubleTriggers
 /// static, then clones matching pending triggers an additional time. The
 /// `TriggerCause` predicate restricts which spawning events qualify
 /// (Panharmonicon: ETB; Isshin: creature attacking; Any: unrestricted).
-/// CR 603.2d + CR 603.2: Additional firings from doubling must respect
-/// per-turn/per-game limits (MaxTimesPerTurn, OncePerTurn, OncePerGame).
-/// Convert a `PendingTriggerContext` into a `MatchedTrigger` for the purpose of
-/// admitting a doubled trigger firing through the session's `record_match`.
-/// The doubled firing shares the same ledger key and constraint as the original.
-fn matched_trigger_from_doubled_context(
-    trigger_context: &PendingTriggerContext,
-    _event: &GameEvent,
-) -> MatchedTrigger {
-    MatchedTrigger {
-        trig_idx: trigger_context.trig_idx,
-        definition_ref: None, // Only used for batched zone-change triggers; doubled non-zone triggers don't need it.
-        ledger_ref: trigger_context.ledger_ref.clone(),
-        pending: trigger_context.pending.clone(),
-        trigger_events: trigger_context.trigger_events.clone(),
-        causes: trigger_context.causes.clone(),
-        batched: trigger_context.batched,
-        constraint: trigger_context.constraint.clone(),
-    }
+fn apply_trigger_doubling(state: &GameState, pending: &mut Vec<PendingTriggerContext>) {
+    let extra = trigger_doubling_firings(state, pending);
+    pending.extend(extra);
 }
 
-/// CR 603.2d + CR 603.2: Apply trigger doubling (e.g., Roaming Throne, Panharmonicon)
-/// by admitting additional firings through the session's `record_match` when a
-/// session is provided, so that per-turn limits like `MaxTimesPerTurn` are
-/// properly checked and recorded. Without a session (synthetic/delayed triggers),
-/// fall back to the direct ledger recording path.
-fn apply_trigger_doubling(
-    state: &mut GameState,
-    pending: &mut Vec<PendingTriggerContext>,
-    mut session: Option<&mut TriggerCollectionSession>,
-) {
+/// CR 603.2d: the additional firings trigger doublers add to `pending`, one per
+/// applicable doubler per firing ("determine how many times it should trigger,
+/// then that ability triggers that many times"). `state` is the board the
+/// triggering event is observed on.
+fn trigger_doubling_firings(
+    state: &GameState,
+    pending: &[PendingTriggerContext],
+) -> Vec<PendingTriggerContext> {
     let live = active_trigger_doublers(state);
     let mut extra: Vec<PendingTriggerContext> = Vec::new();
-
-    // First pass: collect indices of triggers to double (immutable borrow).
-    let mut to_double: Vec<usize> = Vec::new();
     for doubler in &live {
-        for (idx, trigger_context) in pending.iter().enumerate() {
+        for trigger_context in pending.iter() {
             if control_change_doubling_authority(state, &trigger_context.pending).is_none()
                 && doubler_applies(state, trigger_context, doubler, None)
             {
-                to_double.push(idx);
+                extra.push(trigger_context.clone());
             }
         }
     }
     // CR 603.10: a control-change trigger collected from a latch is counted
     // against the doublers latched with it, judged on its latched source.
-    for (idx, trigger_context) in pending.iter().enumerate() {
+    for trigger_context in pending.iter() {
         let Some((doublers, source)) =
             control_change_doubling_authority(state, &trigger_context.pending)
         else {
@@ -20751,49 +20592,37 @@ fn apply_trigger_doubling(
         };
         for doubler in doublers {
             if doubler_applies(state, trigger_context, doubler, Some(source)) {
-                to_double.push(idx);
-                break;
+                extra.push(trigger_context.clone());
             }
         }
     }
+    extra
+}
 
-    // Second pass: check constraints and record firings (mutable borrow).
-    for idx in to_double {
-        let trigger_context = &pending[idx];
-        // Use the triggering event for admission; the first trigger_event is the
-        // representative event that caused this trigger to fire. This should
-        // always be present for event-collected triggers; the fallback is defensive.
-        let representative_event =
-            trigger_context
-                .trigger_events
-                .first()
-                .cloned()
-                .unwrap_or(GameEvent::PhaseChanged {
-                    phase: Phase::PreCombatMain,
-                });
-
-        let admitted = if let Some(session) = session.as_mut() {
-            // Admit through the session's authoritative `record_match`, which
-            // checks constraints (including MaxTimesPerTurn) against live state
-            // and records the firing in the ledger atomically.
-            let matched =
-                matched_trigger_from_doubled_context(trigger_context, &representative_event);
-            session.record_match(state, &matched, &representative_event)
-        } else {
-            // Fallback for synthetic/delayed triggers without a collection session.
-            if doubled_trigger_constraint_allows_admission(state, trigger_context) {
-                record_doubled_trigger_fired(state, trigger_context);
-                true
-            } else {
-                false
+/// CR 603.2d: queue the additional firings doublers add during a collection
+/// pass. An additional firing of an ability with an explicit per-turn cap
+/// ("This ability triggers only twice each turn") is admitted against, and
+/// spends, that ability's limit ledger through the session, exactly as its
+/// original firing was; every other additional firing is queued as is. Each
+/// context's cap is consumed here: the queued ability carries no admission
+/// state.
+fn admit_additional_firings(
+    state: &mut GameState,
+    session: &mut TriggerCollectionSession,
+    pending: &mut Vec<PendingTriggerContext>,
+    additional: Vec<PendingTriggerContext>,
+) {
+    for mut firing in additional {
+        if let Some(cap) = firing.firing_cap.take() {
+            if !session.admit_additional_capped_firing(state, &firing, &cap) {
+                continue;
             }
-        };
-
-        if admitted {
-            extra.push(trigger_context.clone());
         }
+        pending.push(firing);
     }
-    pending.extend(extra);
+    for context in pending.iter_mut() {
+        context.firing_cap = None;
+    }
 }
 
 /// CR 603.6a + CR 603.6c: Disjunctive qualifier check against a zone-change
@@ -30430,8 +30259,7 @@ pub mod tests {
             Vec::new(),
         )];
 
-        // No session for this test path; doubled firings would use fallback path.
-        apply_trigger_doubling(&mut state, &mut pending, None);
+        apply_trigger_doubling(&state, &mut pending);
 
         assert_eq!(
             pending.len(),
@@ -42921,6 +42749,163 @@ pub mod tests {
         assert_eq!(
             replay.batched_zone_change_trigger_fired, state.batched_zone_change_trigger_fired,
             "the retained journal replays the one admitted batched-zone edit cleanly"
+        );
+    }
+
+    /// One source with an unbatched trigger under `constraint`, the candidate a
+    /// collection pass matched for it, and the event that candidate is judged
+    /// against.
+    fn doubling_candidate(
+        state: &mut GameState,
+        constraint: TriggerConstraint,
+    ) -> (MatchedTrigger, GameEvent) {
+        let controller = PlayerId(0);
+        let source = make_creature(state, controller, "Doubled watcher", 1, 1);
+        let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZone);
+        trigger.constraint = Some(constraint.clone());
+        {
+            let source_object = state.objects.get_mut(&source).expect("source exists");
+            std::sync::Arc::make_mut(&mut source_object.base_trigger_definitions).push(trigger);
+            source_object.materialize_base_trigger_definitions();
+        }
+        let source_context =
+            trigger_source_context_for_latch(state, state.objects.get(&source).unwrap());
+        let definition_ref = state.objects[&source].trigger_definition_ref(
+            state.objects[&source]
+                .trigger_definitions
+                .iter_all()
+                .next()
+                .expect("materialized trigger exists"),
+        );
+        let event = GameEvent::ZoneChanged {
+            object_id: source,
+            from: Some(Zone::Battlefield),
+            to: Zone::Graveyard,
+            record: Box::new(state.objects[&source].snapshot_for_zone_change(
+                source,
+                Some(Zone::Battlefield),
+                Zone::Graveyard,
+            )),
+        };
+        let mut ability = ResolvedAbility::new(
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            Vec::new(),
+            source,
+            controller,
+        );
+        ability.set_trigger_source_recursive(source_context);
+        let matched = MatchedTrigger {
+            trig_idx: 0,
+            // An unsplit definition is its own limit-ledger key.
+            ledger_ref: Some(definition_ref.clone()),
+            definition_ref: Some(definition_ref),
+            pending: PendingTrigger {
+                source_id: source,
+                controller,
+                condition: None,
+                ability: Box::new(ability),
+                timestamp: 0,
+                target_constraints: Vec::new(),
+                distribute: None,
+                trigger_event: Some(event.clone()),
+                modal: None,
+                mode_abilities: Vec::new(),
+                description: None,
+                may_trigger_origin: None,
+                subject_match_count: None,
+                damage_total: None,
+                die_result: None,
+                provenance: None,
+            },
+            trigger_events: vec![event.clone()],
+            causes: Vec::new(),
+            batched: false,
+            constraint: Some(constraint),
+        };
+        (matched, event)
+    }
+
+    /// CR 603.2d: two doublers each add a firing to an admitted firing of an
+    /// ability that "triggers only twice each turn". The additional firings
+    /// are admitted against, and spend, the ability's own ledger: one fits
+    /// under the cap, the other does not. No queued context keeps the cap.
+    #[test]
+    fn additional_firings_spend_an_explicit_firing_cap() {
+        let mut state = setup();
+        let (matched, event) =
+            doubling_candidate(&mut state, TriggerConstraint::MaxTimesPerTurn { max: 2 });
+        let key = matched.ledger_ref.clone().expect("ledger key");
+        let mut session = TriggerCollectionSession::transactional(
+            TriggerCollectionOverlay::default(),
+            Vec::new(),
+        );
+        assert!(session.record_match(&mut state, &matched, &event));
+        let original = PendingTriggerContext::admitted(matched, &event);
+        assert!(
+            original.firing_cap.is_some(),
+            "a capped admission carries its cap to the doubling decision"
+        );
+        let mut pending = vec![original.clone()];
+
+        admit_additional_firings(
+            &mut state,
+            &mut session,
+            &mut pending,
+            vec![original.clone(), original],
+        );
+
+        assert_eq!(pending.len(), 2, "the cap of two admits one more firing");
+        assert_eq!(
+            state.trigger_fire_counts_this_turn.get(&key),
+            Some(&2),
+            "the admitted additional firing spends the shared ledger"
+        );
+        assert!(
+            pending.iter().all(|context| context.firing_cap.is_none()),
+            "the cap is consumed by the doubling decision"
+        );
+    }
+
+    /// CR 603.2d: a first-event qualifier ("for the first time each turn")
+    /// decides whether the event qualifies, not how many times the ability
+    /// triggers for it, so every additional firing of a qualifying event is
+    /// queued.
+    #[test]
+    fn additional_firings_of_a_first_event_qualifier_are_not_capped() {
+        let mut state = setup();
+        let (matched, event) = doubling_candidate(
+            &mut state,
+            TriggerConstraint::OncePerTurn {
+                spent_by: TriggerLimitSpend::Triggering,
+            },
+        );
+        let key = matched.ledger_ref.clone().expect("ledger key");
+        let mut session = TriggerCollectionSession::transactional(
+            TriggerCollectionOverlay::default(),
+            Vec::new(),
+        );
+        assert!(session.record_match(&mut state, &matched, &event));
+        let original = PendingTriggerContext::admitted(matched, &event);
+        assert!(
+            original.firing_cap.is_none(),
+            "a qualifier is not a firing cap"
+        );
+        let mut pending = vec![original.clone()];
+
+        admit_additional_firings(
+            &mut state,
+            &mut session,
+            &mut pending,
+            vec![original.clone(), original],
+        );
+
+        assert_eq!(pending.len(), 3, "both additional firings are queued");
+        assert!(
+            state.triggers_fired_this_turn.contains(&key),
+            "the original firing spent the first-event qualifier"
         );
     }
 
