@@ -18110,23 +18110,7 @@ fn apply_non_priority_pass_action(
             }
             if generic > 0 {
                 use crate::types::mana::ManaCost;
-                // CR 702.132a: validate the helper can actually produce the committed
-                // generic (simulated auto-tap on a clone) before reducing the
-                // caster's cost. No real taps happen here — see `apply_committed_assist`.
-                let probe = ManaCost::Cost {
-                    shards: Vec::new(),
-                    generic,
-                };
-                let mut sim = state.clone();
-                let mut sink = Vec::new();
-                casting_costs::auto_tap_mana_sources(&mut sim, chosen, &probe, &mut sink, None);
-                let feasible = casting::mana_ability_cost_payment_is_paused(&sim)
-                    || sim
-                        .players
-                        .iter()
-                        .find(|p| p.id == chosen)
-                        .is_some_and(|p| mana_payment::can_pay(&p.mana_pool, &probe));
-                if !feasible {
+                if !casting::can_commit_assist_payment(state, chosen, generic) {
                     return Err(EngineError::InvalidAction(format!(
                         "Assisting player cannot produce {generic} generic mana"
                     )));

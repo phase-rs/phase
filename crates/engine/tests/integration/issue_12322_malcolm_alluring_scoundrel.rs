@@ -495,6 +495,113 @@ fn thalia_tax_can_be_paid_manually_with_phyrexian_altar() {
     assert_eq!(r.state().objects[&malcolm].zone, Zone::Battlefield);
 }
 
+const PLAY: &str = "Play of the Game";
+
+// CR 118.9d + CR 702.132a: Assist applies to the locked generic cost,
+// here just Thalia's increase. Choosing a helper is optional.
+fn resolve_taxed_play(
+    r: &mut GameRunner,
+    malcolm: ObjectId,
+    play: ObjectId,
+    thalia: ObjectId,
+    helper: Option<engine::types::player::PlayerId>,
+) {
+    assert_eq!(r.state().objects[&play].zone, Zone::Graveyard);
+    answer_cast(r, malcolm, true);
+    assert!(
+        matches!(
+            &r.state().waiting_for,
+            WaitingFor::AssistChoosePlayer {
+                player: P0, candidates, max_generic: 1, convoke_mode: None
+            } if candidates == &[P1]
+        ),
+        "expected Assist for the tax, got {:?}",
+        r.state().waiting_for
+    );
+    let pending = r.state().pending_cast.as_ref().unwrap();
+    assert_eq!(pending.object_id, play);
+    assert_eq!(pending.cost, ManaCost::generic(1));
+    r.act(GameAction::ChooseAssistPlayer { player: helper })
+        .unwrap();
+    if let Some(chosen) = helper {
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::AssistPayment {
+                caster: P0, chosen: player, max_generic: 1, convoke_mode: None
+            } if player == chosen
+        ));
+        r.act(GameAction::CommitAssistPayment { generic: 1 })
+            .unwrap();
+    }
+    let state = r.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+        "unexpected prompt: {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!((state.stack[0].id, state.stack[0].controller), (play, P0));
+    assert_eq!(state.objects[&play].zone, Zone::Stack);
+    assert_eq!(state.objects[&play].cast_from_zone, Some(Zone::Graveyard));
+    assert!(state.players.iter().all(|p| p.mana_pool.is_empty()));
+    r.resolve_top();
+    assert_eq!(r.state().objects[&play].zone, Zone::Graveyard);
+    assert_eq!(r.state().objects[&malcolm].zone, Zone::Exile);
+    assert_eq!(r.state().objects[&thalia].zone, Zone::Exile);
+    assert!(r.state().pending_cast.is_none());
+    assert_finished(r, 20);
+}
+
+#[test]
+fn assist_can_cover_thalias_tax_with_only_the_opponents_island() {
+    let mut s = GameScenario::new();
+    let db = shared_card_db().unwrap();
+    let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+    let island = s.add_real_card(P1, "Island", Zone::Battlefield, db);
+    let (mut r, malcolm, play) = combat_discard(s, 3, PLAY, Some("Grizzly Bears"));
+    assert!(r.state().players.iter().all(|p| p.mana_pool.is_empty()));
+    assert!(!r.state().objects[&island].tapped);
+    resolve_taxed_play(&mut r, malcolm, play, thalia, Some(P1));
+    assert_eq!(r.state().objects[&island].zone, Zone::Battlefield);
+    assert!(r.state().objects[&island].tapped);
+}
+
+#[test]
+fn assist_can_be_declined_when_the_caster_can_pay_but_cannot_waive_the_tax() {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+    let malcolm = s.add_real_card(P0, "Malcolm, Alluring Scoundrel", Zone::Battlefield, db);
+    s.with_counter(malcolm, CounterType::Generic("chorus".into()), 3);
+    let play = s.add_real_card(P0, PLAY, Zone::Hand, db);
+    let guide = s.add_real_card(P0, GUIDE, Zone::Hand, db);
+    let drawn = s.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+
+    // CR 106.4 + CR 608.2d: floating mana before combat leaves neither
+    // player able to pay at discard. The missing offer alone is a control.
+    let mut unfunded = GameRunner::from_state(r.state().clone());
+    exile_guide(&mut unfunded, guide);
+    attack(&mut unfunded, malcolm);
+    resolve_discard(&mut unfunded, malcolm, 3, drawn, Some(play));
+    assert!(unfunded
+        .state()
+        .players
+        .iter()
+        .all(|p| p.mana_pool.is_empty()));
+    assert_eq!(unfunded.state().objects[&play].zone, Zone::Graveyard);
+    assert!(unfunded.state().pending_cast.is_none());
+    assert_finished(&unfunded, 20);
+
+    attack(&mut r, malcolm);
+    exile_guide(&mut r, guide);
+    resolve_discard(&mut r, malcolm, 3, drawn, Some(play));
+    assert_eq!(r.state().players[0].mana_pool.total(), 1);
+    resolve_taxed_play(&mut r, malcolm, play, thalia, None);
+}
+
 #[test]
 fn forced_discard_can_be_cast_from_the_graveyard() {
     let mut s = GameScenario::new();

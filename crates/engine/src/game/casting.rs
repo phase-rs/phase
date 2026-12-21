@@ -18988,7 +18988,9 @@ fn trial_resolution_required_cost(
         return true;
     }
     let pending = match &prompt {
-        WaitingFor::ManaPayment { .. } => state.pending_cast.as_deref(),
+        WaitingFor::ManaPayment { .. } | WaitingFor::AssistChoosePlayer { .. } => {
+            state.pending_cast.as_deref()
+        }
         WaitingFor::ReplacementChoice { .. } => state.active_cast_announcement(),
         _ => prompt.pending_cast_ref(),
     };
@@ -19108,9 +19110,21 @@ fn trial_resolution_required_cost(
             )
             .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
         }),
-        WaitingFor::ManaPayment { convoke_mode, .. } => {
+        // CR 702.132a + CR 601.2h: at the Assist offer the caster can
+        // still pay alone or share the locked generic cost with one helper.
+        WaitingFor::ManaPayment { convoke_mode, .. }
+        | WaitingFor::AssistChoosePlayer { convoke_mode, .. } => {
             let cost = &pending.cost;
             can_feasibly_pay_mana_cost(state, player, Some(object_id), cost)
+                || (matches!(prompt, WaitingFor::AssistChoosePlayer { .. })
+                    && can_feasibly_pay_mana_cost_with_assist(
+                        state,
+                        player,
+                        object_id,
+                        pending.casting_variant == CastingVariant::Fuse,
+                        cost,
+                        None,
+                    ))
                 || convoke_mode.is_some_and(|mode| {
                     can_feasibly_pay_mana_cost_with_tap_payment_mode(
                         state, player, object_id, cost, mode,
@@ -26391,6 +26405,25 @@ fn can_feasibly_pay_harmonize_mana_cost_with_probe(
         })
 }
 
+/// CR 702.132a + CR 601.2h: preview and commitment both check the
+/// helper's generic contribution before the caster pays. Only
+/// `apply_committed_assist` taps the helper's sources in the live game.
+pub(super) fn can_commit_assist_payment(state: &GameState, helper: PlayerId, generic: u32) -> bool {
+    // CR 118.3a: a helper can always contribute zero.
+    if generic == 0 {
+        return true;
+    }
+    let cost = ManaCost::generic(generic);
+    let mut trial = state.clone();
+    casting_costs::auto_tap_mana_sources(&mut trial, helper, &cost, &mut Vec::new(), None);
+    mana_ability_cost_payment_is_paused(&trial)
+        || trial
+            .players
+            .iter()
+            .find(|p| p.id == helper)
+            .is_some_and(|p| mana_payment::can_pay(&p.mana_pool, &cost))
+}
+
 /// CR 702.132a + CR 601.2h: Assist may split only the generic portion of a
 /// spell's total cost between its caster and one chosen other player. Candidate
 /// feasibility must therefore preserve a cast that neither player can pay alone
@@ -26419,13 +26452,7 @@ pub(crate) fn can_feasibly_pay_mana_cost_with_assist(
         // This reuses the bounded monotone search used for X affordability
         // rather than simulating every split during legal-action generation.
         let contribution = casting_costs::largest_x_satisfying_at_most(generic, |amount| {
-            can_feasibly_pay_mana_cost_with_probe(
-                state,
-                *helper,
-                None,
-                &ManaCost::generic(amount),
-                None,
-            )
+            can_commit_assist_payment(state, *helper, amount)
         });
         contribution > 0
             && can_feasibly_pay_mana_cost_with_probe(
