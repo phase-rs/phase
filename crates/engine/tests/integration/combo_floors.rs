@@ -277,7 +277,11 @@ fn ruled_out_pair_is_evidence_not_a_violation() {
         let deck = deck_with_declaration(&[KIKI, CONSCRIPTS], declaration);
         let estimate = estimate_bracket(&deck, &db(), &table).unwrap();
 
-        assert_eq!(estimate.tier, CommanderBracketTier::Optimized, "{declaration:?}");
+        assert_eq!(
+            estimate.tier,
+            CommanderBracketTier::Optimized,
+            "{declaration:?}"
+        );
         assert_eq!(estimate.combos.len(), 1, "{declaration:?}");
         assert_eq!(
             combo_check(&estimate, ComboFloorTrigger::StandaloneTwoCard).outcome,
