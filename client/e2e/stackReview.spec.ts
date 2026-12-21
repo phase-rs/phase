@@ -2398,6 +2398,183 @@ test.describe("with a mouse", () => {
       });
     }
   }
+
+  // The bubble is painted over player 0's untapped land while its entrance spring runs:
+  // pressing it must not tap the land.
+  const pressLandId = 50;
+  const pressCrasherId = 32;
+  const pressAbilityId = 200;
+  const pressDatabase = { mountain: mountainExport, "festival crasher": crasherExport };
+  type PressAction = { type?: string; data?: Record<string, unknown> };
+  type PressObservation = Window & {
+    stackCalloutActions: PressAction[];
+    stackCalloutPress: { pointerEvents: string | null; hitInLand: boolean } | null;
+  };
+
+  function pressBoardState(withAbility: boolean) {
+    const base = preCastBoardState([], [[pressLandId, mountainExport]], [[pressCrasherId, 0, crasherExport]]);
+    const trigger = (crasherExport.triggers as Array<{ description: string; execute: Record<string, unknown> }>)[0];
+    const ability = {
+      ...trigger.execute,
+      source_id: pressCrasherId,
+      controller: 0,
+      source_card_id: pressCrasherId,
+      description: trigger.description,
+      targets: [],
+    };
+    return {
+      ...base,
+      next_object_id: 201,
+      next_timestamp: 201,
+      stack: withAbility ? [{
+        id: pressAbilityId,
+        source_id: pressCrasherId,
+        controller: 0,
+        kind: { type: "TriggeredAbility", data: {
+          source_id: pressCrasherId,
+          source_name: crasherExport.name,
+          description: trigger.description,
+          ability,
+        } },
+      }] : [],
+    };
+  }
+
+  function isLandAction(action: PressAction) {
+    const selection = action.data?.selection as { source?: { object_id?: number } } | undefined;
+    return action.data?.source_id === pressLandId || selection?.source?.object_id === pressLandId;
+  }
+
+  async function preparePressBoard(page: Page) {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.route("**/card-data.json", (route) => route.fulfill({ json: pressDatabase }));
+    await page.route("**/card-data.ja.json", (route) => route.fulfill({ json: {} }));
+    await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+    await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+    await page.addInitScript(({ dx, dy }) => {
+      localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
+        language: "en", stackDockSide: "right", logPanelLastChoice: "closed", cardSize: "small",
+        multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
+        animationSpeedMultiplier: 1, battlefieldCardDisplay: "full_card", cardPreviewMode: "side",
+        boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
+        flexLayout: {
+          gridBands: { top: { pct: 12, pxCap: 100 }, bottom: { pct: 18, pxCap: 150 } },
+          widgets: { stackPanel: { dx, dy } }, scales: { stack: 1 },
+          opponentHudByTableSize: {}, activePreset: "custom",
+        },
+      } }));
+      const observed = window as unknown as PressObservation;
+      observed.stackCalloutActions = [];
+      observed.stackCalloutPress = null;
+      type PostArguments = [message: unknown, options?: Transferable[] | StructuredSerializeOptions];
+      const send = Worker.prototype.postMessage as (...args: PostArguments) => void;
+      Worker.prototype.postMessage = function (this: Worker, ...args: PostArguments) {
+        send.apply(this, args);
+        const request = args[0] as {
+          type?: string; action?: PressAction;
+          request?: { command?: { kind?: string; action?: PressAction } };
+        } | null;
+        if (request?.type === "mutateLocal" && request.request?.command?.kind === "action" && request.request.command.action) {
+          observed.stackCalloutActions.push(request.request.command.action);
+        } else if (request?.type === "submitAction" && request.action) {
+          observed.stackCalloutActions.push(request.action);
+        }
+      };
+    }, { dx: -796, dy: 120 });
+  }
+
+  async function submitPressState(page: Page, state: unknown) {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+    await page.getByRole("textbox").fill(JSON.stringify(state));
+    await page.getByRole("button", { name: "Load", exact: true }).click();
+  }
+
+  /** The first frame the ability bubble is visible over the land, with the premise probe armed. */
+  async function pressBubblePoint(page: Page, landId: number) {
+    return page.evaluate((id) => {
+      const { promise, resolve, reject } = Promise.withResolvers<{ x: number; y: number }>();
+      let frames = 0;
+      const tick = () => {
+        const bubble = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
+        const land = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`);
+        if (bubble && land) {
+          const style = getComputedStyle(bubble);
+          const bubbleBox = bubble.getBoundingClientRect();
+          const landBox = land.getBoundingClientRect();
+          const left = Math.max(bubbleBox.left, landBox.left);
+          const right = Math.min(bubbleBox.right, landBox.right);
+          const top = Math.max(bubbleBox.top, landBox.top);
+          const bottom = Math.min(bubbleBox.bottom, landBox.bottom);
+          if (style.visibility !== "hidden" && Number(style.opacity) > 0 && right - left > 8 && bottom - top > 8) {
+            const observed = window as unknown as PressObservation;
+            observed.stackCalloutActions = [];
+            window.addEventListener("pointerdown", (event) => {
+              const pointer = event as PointerEvent;
+              const callout = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
+              const card = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`);
+              const hit = document.elementFromPoint(pointer.clientX, pointer.clientY);
+              observed.stackCalloutPress = {
+                pointerEvents: callout ? getComputedStyle(callout).pointerEvents : null,
+                hitInLand: Boolean(card && hit && (hit === card || card.contains(hit))),
+              };
+            }, { capture: true, once: true });
+            resolve({ x: (left + right) / 2, y: (top + bottom) / 2 });
+            return;
+          }
+        }
+        frames += 1;
+        if (frames > 600) {
+          reject(new Error("The ability bubble never appeared over the land"));
+          return;
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      return promise;
+    }, landId);
+  }
+
+  test("a press on the moving bubble over a land does not tap the land", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page);
+    const land = page.locator(`[data-permanent-card="${pressLandId}"]`);
+
+    // Positive guard: with no bubble, a plain click on the land sends its action and taps it.
+    await submitPressState(page, pressBoardState(false));
+    await expect(page.getByTestId("player-area-0")).toBeVisible();
+    await expect(land).toBeVisible();
+    await expect(shownCallout(page)).toHaveCount(0);
+    await page.evaluate(() => { (window as unknown as PressObservation).stackCalloutActions = []; });
+    await waitForStill(land);
+    await hitTest(land);
+    const landBox = await rectangle(land);
+    await page.mouse.click(landBox.x + landBox.width / 2, landBox.y + landBox.height / 2);
+    await expect.poll(async () => {
+      const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+      return actions.filter(isLandAction).length;
+    }).toBeGreaterThan(0);
+    await expect.poll(() => land.evaluate((element) => element.getAttribute("data-tap-angle"))).not.toBeNull();
+
+    // Restore the board with the ability on the stack; its bubble opens by itself while the
+    // panel's entrance spring is running.
+    await submitPressState(page, pressBoardState(true));
+    const point = await pressBubblePoint(page, pressLandId);
+    await page.mouse.click(point.x, point.y);
+    const premise = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress);
+    expect(premise).not.toBeNull();
+    expect(premise!.pointerEvents).toBe("none");
+    expect(premise!.hitInLand).toBe(true);
+    await page.mouse.move(0, 0);
+
+    const bubble = shownCallout(page);
+    await expect(bubble).toBeVisible();
+    await waitForStill(bubble);
+    await expect.poll(() => bubble.evaluate((element) => getComputedStyle(element).pointerEvents)).toBe("auto");
+    const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+    expect(actions.filter(isLandAction)).toEqual([]);
+    expect(await land.getAttribute("data-tap-angle")).toBeNull();
+  });
 });
 for (const width of [1366, 1367]) {
   test(`bolt tab: a touch screen ${width}px wide ${width <= 1366 ? "makes room for" : "keeps main's layout around"} the bolt`, async ({ page }) => {

@@ -1,4 +1,4 @@
-import { act, useRef } from "react";
+import { act, useEffect, useRef } from "react";
 import { AnimatePresence } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -84,6 +84,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(document, "elementFromPoint");
 });
 
 function placed() {
@@ -319,6 +320,58 @@ describe("StackCallout placement", () => {
 });
 
 describe("StackCallout pointer", () => {
+  let hitElement: Element | null = null;
+  let seenPointerEvents: string | null = null;
+
+  beforeEach(() => {
+    hitElement = null;
+    seenPointerEvents = null;
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => {
+        const bubble = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
+        seenPointerEvents = bubble?.style.pointerEvents ?? null;
+        return hitElement;
+      }),
+    });
+  });
+
+  function PressTarget({ onEvent }: { onEvent: (event: string) => void }) {
+    const buttonRef = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+      const button = buttonRef.current;
+      if (!button) return;
+      const listener = (event: Event) => onEvent(`native:${event.type}`);
+      const types = ["pointerdown", "pointerup", "mousedown", "click", "auxclick", "dblclick", "contextmenu"] as const;
+      for (const type of types) button.addEventListener(type, listener);
+      return () => {
+        for (const type of types) button.removeEventListener(type, listener);
+      };
+    }, [onEvent]);
+    return (
+      <button
+        ref={buttonRef}
+        type="button"
+        onPointerDown={() => onEvent("react:pointerdown")}
+        onClick={() => onEvent("react:click")}
+      >
+        land
+      </button>
+    );
+  }
+
+  function renderScene() {
+    const events: string[] = [];
+    const onEvent = (event: string) => { events.push(event); };
+    const view = render(<><PressTarget onEvent={onEvent} /><Harness side="left" cardHeight={232} /></>);
+    return { events, onEvent, ...view };
+  }
+
+  function pointInsideBubble(bubble: HTMLElement) {
+    hitElement = bubble.querySelector<HTMLElement>('[data-testid="stack-callout-content"]');
+  }
+
   function setUp() {
     setViewport(1440, 900);
     panelRect = new DOMRect(1200, 60, 200, 700);
@@ -453,5 +506,130 @@ describe("StackCallout pointer", () => {
       vi.advanceTimersByTime(16 * 10);
     });
     expect(leaving).toHaveClass("pointer-events-none");
+  });
+
+  it("swallows a press and its click inside the moving bubble, while pointerup and window listeners still see the press", () => {
+    setUp();
+    const { events } = renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble).toHaveClass("pointer-events-none");
+    pointInsideBubble(bubble);
+    const windowPresses: string[] = [];
+    window.addEventListener("pointerdown", (event) => windowPresses.push(event.type), { capture: true, once: true });
+
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
+    expect(windowPresses).toEqual(["pointerdown"]);
+    expect(seenPointerEvents).toBe("auto");
+    expect(bubble.style.pointerEvents).toBe("");
+    fireEvent.mouseDown(button, { detail: 1 });
+    fireEvent.pointerUp(button);
+    fireEvent.click(button, { detail: 1 });
+
+    expect(events).toEqual(["native:pointerup"]);
+  });
+
+  it("still swallows the click when the bubble comes to rest between the lift and the click", () => {
+    setUp();
+    const { events } = renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    const bubble = screen.getByTestId("stack-callout");
+    pointInsideBubble(bubble);
+
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
+    fireEvent.pointerUp(button);
+    expect(events).toEqual(["native:pointerup"]);
+    expect(takesPointerWithin(bubble, 10)).toBe(true);
+    expect(bubble).not.toHaveClass("pointer-events-none");
+
+    fireEvent.mouseDown(button, { detail: 1 });
+    fireEvent.click(button, { detail: 1 });
+    expect(events).toEqual(["native:pointerup"]);
+  });
+
+  it("still swallows the click when the bubble unmounts between the lift and the click", () => {
+    setUp();
+    const { events, onEvent, rerender } = renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    const bubble = screen.getByTestId("stack-callout");
+    pointInsideBubble(bubble);
+
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
+    fireEvent.pointerUp(button);
+    rerender(<><PressTarget onEvent={onEvent} /></>);
+    expect(screen.queryByTestId("stack-callout")).not.toBeInTheDocument();
+    expect(events).toEqual(["native:pointerup"]);
+
+    fireEvent.mouseDown(button, { detail: 1 });
+    fireEvent.click(button, { detail: 1 });
+    expect(events).toEqual(["native:pointerup"]);
+  });
+
+  it("leaves a press outside the bubble untouched", () => {
+    setUp();
+    const { events } = renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble).toHaveClass("pointer-events-none");
+    hitElement = button;
+
+    fireEvent.pointerDown(button, { clientX: 2, clientY: 2 });
+    fireEvent.mouseDown(button, { detail: 1 });
+    fireEvent.pointerUp(button);
+    fireEvent.click(button, { detail: 1 });
+
+    expect(events).toEqual([
+      "native:pointerdown", "react:pointerdown", "native:mousedown",
+      "native:pointerup", "native:click", "react:click",
+    ]);
+  });
+
+  it("lets the next press work after a swallowed one", () => {
+    setUp();
+    const { events } = renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    const bubble = screen.getByTestId("stack-callout");
+    pointInsideBubble(bubble);
+
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
+    expect(events).toEqual([]);
+
+    hitElement = button;
+    fireEvent.pointerDown(button, { clientX: 2, clientY: 2 });
+    fireEvent.click(button, { detail: 1 });
+    expect(events).toEqual([
+      "native:pointerdown", "react:pointerdown", "native:click", "react:click",
+    ]);
+  });
+
+  it("swallows nothing at rest", () => {
+    setUp();
+    const { events } = renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    const bubble = placed().bubble;
+    expect(bubble).not.toHaveClass("pointer-events-none");
+    pointInsideBubble(bubble);
+
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
+    fireEvent.mouseDown(button, { detail: 1 });
+    fireEvent.click(button, { detail: 1 });
+
+    expect(events).toEqual([
+      "native:pointerdown", "react:pointerdown", "native:mousedown",
+      "native:click", "react:click",
+    ]);
+  });
+
+  it("lets a keyboard click through after a swallowed press", () => {
+    setUp();
+    const { events } = renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    const bubble = screen.getByTestId("stack-callout");
+    pointInsideBubble(bubble);
+
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
+    fireEvent.click(button, { detail: 0 });
+
+    expect(events).toEqual(["native:click", "react:click"]);
   });
 });

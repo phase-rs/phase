@@ -8,7 +8,7 @@ import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX } from "./stackLayout.
 const TAIL_INSET_PX = 14;
 /** Frames the placement must hold before the follow loop rests (about half a second). */
 const SETTLED_FRAMES = 30;
-/** Frames the placement must hold before the bubble takes the pointer again (about 5 frames). */
+/** Frames the placement must hold before the bubble takes the pointer again. */
 const POINTER_REST_FRAMES = 5;
 /** The tail is a rotated square half outside the bubble, bordered on its two outer sides. */
 const TAIL_CLASS = {
@@ -83,6 +83,43 @@ function samePlacement(a: CalloutPlacement | null, b: CalloutPlacement): boolean
     && a.originLeft === b.originLeft && a.originTop === b.originTop && a.maxContentHeight === b.maxContentHeight;
 }
 
+let pressSwallow: AbortController | null = null;
+
+/**
+ * Swallows the rest of one press that landed on a bubble painted but taking no pointer.
+ * The press stops here, at the document in the capture phase, so React's root and the board
+ * never see it, while the app's window and document listeners (which close menus) still do.
+ * The click that follows is stopped too, outside the component: by then the bubble may have
+ * come to rest or unmounted, so it can no longer stop anything itself.
+ */
+function swallowPress(event: PointerEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+  pressSwallow?.abort();
+  const controller = new AbortController();
+  pressSwallow = controller;
+  // The next press begins a new interaction; stop swallowing its events.
+  window.addEventListener("pointerdown", () => {
+    controller.abort();
+    if (pressSwallow === controller) pressSwallow = null;
+  }, { capture: true, once: true, signal: controller.signal });
+  const stop = (rest: Event) => {
+    rest.preventDefault();
+    rest.stopPropagation();
+  };
+  window.addEventListener("mousedown", stop, { capture: true, signal: controller.signal });
+  // A touch needs no default prevention; only keep it from reaching the board.
+  window.addEventListener("touchstart", (rest) => rest.stopPropagation(), { capture: true, signal: controller.signal });
+  window.addEventListener("click", (rest) => {
+    // A click with detail 0 is the keyboard (Enter/Space), not this press.
+    if (rest instanceof MouseEvent && rest.detail === 0) return;
+    stop(rest);
+  }, { capture: true, signal: controller.signal });
+  window.addEventListener("auxclick", stop, { capture: true, signal: controller.signal });
+  window.addEventListener("dblclick", stop, { capture: true, signal: controller.signal });
+  window.addEventListener("contextmenu", stop, { capture: true, signal: controller.signal });
+}
+
 /**
  * A speech bubble beside the stack panel that holds an ability's text and controls, so
  * nothing covers the card itself. It is portaled to the game board (the panel's
@@ -131,7 +168,6 @@ export function StackCallout({
   // (taking it away there would close the bubble under someone using it); once its place has
   // held for a few frames, it takes the pointer again. Leaving never takes one.
   const syncTakesPointer = () => {
-    if (!isPresent) pointerInsideRef.current = false;
     setTakesPointer(isPresent && (pointerInsideRef.current || pointerHeldFramesRef.current >= POINTER_REST_FRAMES));
   };
   const pointerEnter = () => {
@@ -142,6 +178,28 @@ export function StackCallout({
     pointerInsideRef.current = false;
     syncTakesPointer();
   };
+
+  useLayoutEffect(() => {
+    if (!isPresent || takesPointer) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const bubble = calloutRef.current;
+      if (!bubble) return;
+      // The bubble is the topmost thing painted at the press only if hit testing reaches it
+      // while it takes the pointer: this also respects rounded corners, a hidden bubble and a
+      // menu drawn over it, with no geometry of our own.
+      const previous = bubble.style.pointerEvents;
+      bubble.style.pointerEvents = "auto";
+      let hit: Element | null = null;
+      try {
+        hit = document.elementFromPoint(event.clientX, event.clientY);
+      } finally {
+        bubble.style.pointerEvents = previous;
+      }
+      if (hit && bubble.contains(hit)) swallowPress(event);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [isPresent, takesPointer, calloutRef]);
 
   useLayoutEffect(() => {
     let frame = 0;
