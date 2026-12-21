@@ -1093,6 +1093,27 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         Classification::Canonical(HASH_SET),
     );
 
+    let id = owner_id(
+        "src/game/combat.rs",
+        "BattlefieldGoadSources",
+        None,
+        "transients",
+    );
+    assert!(
+        specs
+            .insert(
+                id.clone(),
+                OwnerSpec {
+                    shape: "HashMap",
+                    classification: Classification::DeserializeOnlyOrRuntime,
+                    map_key_types: &["ObjectId"],
+                    numeric_deserializer: None,
+                },
+            )
+            .is_none(),
+        "duplicate owner spec: {id}"
+    );
+
     for owner in NUMERIC_MAP_ROUND_TRIP_OWNERS {
         let spec = specs.get_mut(owner.id).unwrap_or_else(|| {
             panic!(
