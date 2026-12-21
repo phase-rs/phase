@@ -61101,6 +61101,7 @@ mod mana_ability_sub_target_tests {
                 choice_optional: false,
                 reveal: true,
                 cardinality: ObjectSelectionCardinality::AnyNumber,
+                choice_count: None,
             },
         )
         .cost(AbilityCost::Tap)
@@ -61125,6 +61126,7 @@ mod mana_ability_sub_target_tests {
                 choice_optional: false,
                 reveal: true,
                 cardinality: ObjectSelectionCardinality::AnyNumber,
+                choice_count: None,
             },
         )
         .cost(AbilityCost::Tap)
