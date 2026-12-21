@@ -798,17 +798,21 @@ for (const [seats, layout, tapped] of sampled([[3, "focused", "none"], [4, "spli
   });
 }
 
-// A narrow seat's pile is a tiny card: its total shrinks with the card instead of covering it.
-test("8 seats split 768x1024, 13 creatures: a pile's total is smaller than its card", async ({ page }) => {
+// A narrow seat must keep the count inside its folded front.
+test("8 seats split 768x1024, 13 creatures: a pile's total stays inside its card", async ({ page }) => {
   await page.setViewportSize({ width: 768, height: 1024 });
   await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 13, tapped: "none" });
-  const totals = page.locator("[data-pile-total]");
+  const totals = page.locator("[data-pile-layout] [data-permanent-count]");
   await expect(totals.first()).toBeVisible();
-  const covers = () => totals.evaluateAll((badges) => badges.map((badge) => {
-    const card = badge.parentElement!.querySelector("[data-permanent-card]")!.getBoundingClientRect();
-    return badge.getBoundingClientRect().height / card.height;
-  }));
-  await expect.poll(async () => Math.max(...await covers())).toBeLessThanOrEqual(0.75);
+  await expect.poll(() => totals.evaluateAll((badges) => badges.every((badge) => {
+    const face = badge.previousElementSibling as HTMLElement;
+    const at = badge.getBoundingClientRect();
+    const frame = face.getBoundingClientRect();
+    const inset = 4 * face.currentCSSZoom;
+    return face.matches("[data-permanent-card]") && Math.abs(at.left - frame.left - inset) < 0.75
+      && Math.abs(at.top - frame.top - inset) < 0.75 && at.right <= frame.right + 0.5 && at.bottom <= frame.bottom + 0.5
+      && at.height <= frame.height * 0.75;
+  }))).toBe(true);
 });
 
 // A split pane too short for its creature lines draws them smaller. It never scrolls a pile, and its badge, out of sight.
@@ -817,8 +821,10 @@ for (const [seats, width, height] of sampled([[6, 1024, 768], [8, 1024, 768], [8
     await page.setViewportSize({ width, height });
     await loadBoard(page, { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "alternate", extras: { group: "staggered" } });
     await page.waitForTimeout(3000);
-    const panes = await page.evaluate(() => Array.from(document.querySelectorAll('[data-debug-label="Opp Creatures"]'), (band) => {
-      const badges = Array.from(band.querySelectorAll("button")).filter((button) => /^Expand .* group$/.test(button.getAttribute("aria-label") ?? ""));
+    // One count per card: the folded front shows the row total; the drawer lists the piles.
+    const bands = page.locator('[data-debug-label="Opp Creatures"]');
+    const panes = await bands.evaluateAll((bands) => bands.map((band) => {
+      const badges = Array.from(band.querySelectorAll("button[data-permanent-count]"));
       return {
         badges: badges.length,
         missed: badges.filter((button) => {
@@ -829,10 +835,18 @@ for (const [seats, width, height] of sampled([[6, 1024, 768], [8, 1024, 768], [8
       };
     }));
     expect(panes).toHaveLength(seats - 1);
-    for (const pane of panes) {
-      expect(pane.badges).toBeGreaterThan(0);
+    for (const [index, pane] of panes.entries()) {
+      expect(pane.badges).toBe(1);
       expect(pane.missed, "badges that cannot be tapped").toBe(0);
       expect(pane.scrolled, "scrolling creature rows").toBe(0);
+      const total = bands.nth(index).locator("button[data-permanent-count]");
+      await expect(total).toHaveText("×9");
+      await total.click();
+      const drawer = page.getByRole("dialog", { name: "Creatures (9)", exact: true });
+      await expect(drawer.getByRole("button", { name: /^Expand .* group$/ })).toHaveCount(1);
+      await expect(drawer.getByRole("button", { name: "Expand Savannah Lions group", exact: true })).toBeVisible();
+      await drawer.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(drawer).toBeHidden();
     }
   });
 }
@@ -2029,14 +2043,10 @@ for (const [width, height] of [[375, 812], [390, 844]] as const) {
   });
 }
 
-// A counted pile's count is drawn on its card, at the top-left of the art just below the name bar (the rows of lands and artifacts
-// scroll and cut off whatever reaches past a card): whole, inside the card, and clear of the name, the mana cost, the power and
-// toughness box, the counters and the row's edges. (A full card's name and mana cost are printed on its image, above the art box.)
-// The viewer's own bottom row (lands and support) instead draws main's badge beside the card, overhanging its top-left corner,
-// clear of the hand strip.
+// Every counted shelf uses the same on-face badge, including the viewer's bottom row.
 for (const display of ["art_crop", "full_card"] as const) {
   for (const [width, height, seats, layout] of [[1920, 1080, 2, "focused"], [1024, 768, 2, "focused"], [1920, 1080, 4, "split"]] as const) {
-    test(`${width}x${height}, ${seats} seats, ${display}: a counted pile of creatures, artifacts or lands shows its whole count on its art`, async ({ page }) => {
+    test(`${width}x${height}, ${seats} seats, ${display}: each count has a 4px inset and stays inside its first face`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       const setup = { seats, layout, display, tapRotation: "mtga", tapped: "none", creatures: 1 } as const;
       const state = boardState({ ...setup, extras: { moreArtifacts: 5, moreLands: 10 } });
@@ -2051,53 +2061,55 @@ for (const display of ["art_crop", "full_card"] as const) {
       for (const seat of [0, 1]) {
         const counts = page.getByTestId(`player-area-${seat}`).getByRole("button", { name: /^Expand .* group$/ });
         await expect(counts, `seat ${seat}: one pile of creatures, one of artifacts and two of lands`).toHaveCount(4);
-        const problems = await counts.evaluateAll((badges, [artCrop, bottomRow]) => badges.flatMap((badge) => {
-          const name = badge.getAttribute("aria-label");
-          const at = badge.getBoundingClientRect();
-          const out: string[] = [];
-          const overlaps = (box: DOMRect) => Math.min(at.right, box.right) - Math.max(at.left, box.left) > 0.5
-            && Math.min(at.bottom, box.bottom) - Math.max(at.top, box.top) > 0.5;
-          for (let node = badge.parentElement; node; node = node.parentElement) {
-            const { overflowX, overflowY } = getComputedStyle(node);
-            const edge = node.getBoundingClientRect();
-            if (overflowY !== "visible" && (edge.top - at.top > 0.5 || at.bottom - edge.bottom > 0.5)) out.push(`${name}: cut at the top or bottom of its row`);
-            if (overflowX !== "visible" && (edge.left - at.left > 0.5 || at.right - edge.right > 0.5)) out.push(`${name}: cut at the side of its row`);
-          }
-          // The viewer's own bottom row draws main's badge: beside the card, overhanging its top-left corner.
-          if (bottomRow && badge.closest("[data-testid='player-area-0'] :is([data-flex-zone='lands-col'], [data-flex-zone='support-col'])")) {
-            const sibling = badge.parentElement?.querySelector<HTMLElement>(":scope > [data-permanent-card], :scope > * [data-permanent-card]");
-            if (badge.closest("[data-permanent-card]") || !sibling) return [...out, `${name}: not main's badge beside its card`];
-            const face = sibling.getBoundingClientRect();
-            if (!(at.left < face.left && at.top < face.top && at.right > face.left && at.bottom > face.top)) out.push(`${name}: not over its card's top-left corner`);
+        const { problems, besideAnother } = await counts.evaluateAll((badges) => {
+          let besideAnother = 0;
+          const problems = badges.flatMap((badge) => {
+            const name = badge.getAttribute("aria-label");
+            const at = badge.getBoundingClientRect();
+            const out: string[] = [];
+            if (!/^×\d+$/.test(badge.textContent ?? "")) out.push(`${name}: count has no × prefix`);
+            const overlaps = (box: DOMRect) => Math.min(at.right, box.right) - Math.max(at.left, box.left) > 0.5
+              && Math.min(at.bottom, box.bottom) - Math.max(at.top, box.top) > 0.5;
+            for (let node = badge.parentElement; node; node = node.parentElement) {
+              const { overflowX, overflowY } = getComputedStyle(node);
+              const edge = node.getBoundingClientRect();
+              if (overflowY !== "visible" && (edge.top - at.top > 0.5 || at.bottom - edge.bottom > 0.5)) out.push(`${name}: cut at the top or bottom of its row`);
+              if (overflowX !== "visible" && (edge.left - at.left > 0.5 || at.right - edge.right > 0.5)) out.push(`${name}: cut at the side of its row`);
+            }
+            const card = badge.parentElement?.querySelector<HTMLElement>("[data-permanent-count-anchor]");
+            if (!card) return [...out, `${name}: no counted face`];
+            const row = card.closest("[data-battlefield-row]")!;
+            const face = card.getBoundingClientRect();
+            const inset = 4 * card.currentCSSZoom;
+            if (Math.abs(at.left - face.left - inset) > 0.75 || Math.abs(at.top - face.top - inset) > 0.75
+              || at.right > face.right + 0.5 || at.bottom > face.bottom + 0.5) {
+              out.push(`${name}: badge is not fully inside the first face with a 4px inset`);
+            }
+            for (const other of Array.from(row.querySelectorAll("[data-permanent-card]"))) {
+              const box = other.getBoundingClientRect();
+              if (box.left >= face.left - 0.5) continue;
+              if (box.bottom > face.top && box.top < face.bottom) besideAnother += 1;
+              if (overlaps(box)) out.push(`${name}: overlaps a face to the left`);
+            }
+            for (const counter of Array.from(card.querySelectorAll(".top-0\\.5.right-0\\.5 > *"))) {
+              const box = counter.getBoundingClientRect();
+              if (box.width > 0 && overlaps(box)) out.push(`${name}: over a counter`);
+            }
+            const pt = card.querySelector("[data-permanent-pt]");
+            if (pt && overlaps(pt.getBoundingClientRect())) out.push(`${name}: over power and toughness`);
             return out;
-          }
-          const card = badge.closest<HTMLElement>("[data-permanent-card]");
-          if (!card) return [`${name}: not on its card`];
-          const face = card.getBoundingClientRect();
-          if (at.left < face.left || at.right > face.right || at.top < face.top || at.bottom > face.bottom) out.push(`${name}: not inside its card`);
-          if (artCrop) {
-            const header = Array.from(card.querySelectorAll<HTMLElement>("span.truncate")).find((span) => span.textContent?.trim())?.parentElement;
-            if (!header) out.push(`${name}: no name bar found`);
-            else if (at.top < header.getBoundingClientRect().bottom - 0.5) out.push(`${name}: over the name bar`);
-          } else {
-            // The art box of a printed card: from about 11% to 55% of its height, inside its frame.
-            const top = face.top + 0.11 * face.height, bottom = face.top + 0.56 * face.height;
-            if (at.top < top || at.bottom > bottom || at.left < face.left + 0.05 * face.width) out.push(`${name}: outside the art box`);
-          }
-          for (const other of Array.from(card.querySelectorAll<HTMLElement>('[class*="-right-[3px]"], .top-0\\.5.right-0\\.5 > *'))) {
-            const box = other.getBoundingClientRect();
-            if (box.width > 0 && !badge.contains(other) && overlaps(box)) out.push(`${name}: over the power and toughness or a counter`);
-          }
-          return out;
-        }), [display === "art_crop", seat === 0] as const);
+          });
+          return { problems, besideAnother };
+        });
         expect(problems, `seat ${seat}`).toEqual([]);
+        expect(besideAnother, `seat ${seat}: fixture includes a card to the left of a count`).toBeGreaterThan(0);
       }
     });
   }
 }
 
-// An opponent's fitted creature pile draws the whole pile's ×total badge at its bottom-left, while a front card that is itself a
-// counted pile draws its own ×count at the top-left of its art; both stay readable.
+// An opponent's fitted creature pile shows just the whole pile's ×total at the front card.
+// The drawer keeps the front group's own count.
 const PILE_FRONT_LIONS = 5;
 const PILE_FRONT_OTHER: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "birds of paradise", "elvish mystic", "wall of omens", "mother of runes"];
 const PILE_FRONT_COPIES = 12;
@@ -2105,7 +2117,7 @@ const PILE_FRONT_TOTAL = PILE_FRONT_LIONS + PILE_FRONT_OTHER.length * PILE_FRONT
 for (const [width, height, hasTouch] of [[1024, 768, false], [1920, 1080, false], [1366, 1024, true]] as const) {
   test.describe(`${width}x${height} ${hasTouch ? "touch" : "mouse"}`, () => {
     test.use({ hasTouch });
-    test(`${width}x${height}: an opponent's creature pile shows both its total and its front card's count without overlapping`, async ({ page }) => {
+    test(`${width}x${height}: the folded front shows just the row total; its own count is in the drawer`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       const setup = { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 0 } as const;
       const state = boardState(setup);
@@ -2128,35 +2140,33 @@ for (const [width, height, hasTouch] of [[1024, 768, false], [1920, 1080, false]
         const row = area.locator('[data-battlefield-row="creatures"][data-pile-layout]');
         await expect(row, `seat ${seat}: the creatures fall back to the fitted pile layout`).toBeVisible();
         await expect(row, `seat ${seat}: the pile sits beside or above its controls`).toHaveAttribute("data-pile-layout", /^(beside|stacked)$/);
-        const total = area.locator("[data-pile-total]");
-        const count = area.locator("[data-pile-count]");
-        await expect(total, `seat ${seat}: the whole pile's total is shown`).toBeVisible();
-        await expect(count, `seat ${seat}: the front card's own count is shown`).toBeVisible();
+        const total = row.locator("[data-permanent-count]");
+        await expect(total, `seat ${seat}: the front card draws one badge`).toHaveCount(1);
         await expect(total, `seat ${seat}: the total counts every creature`).toHaveText(`×${PILE_FRONT_TOTAL}`);
-        await expect(count, `seat ${seat}: the front card's count is the five identical Lions`).toHaveText(`×${PILE_FRONT_LIONS}`);
-        const problems = await area.evaluate((node) => {
-          const out: string[] = [];
-          const totalEl = node.querySelector("[data-pile-total]");
-          const countEl = node.querySelector("[data-pile-count]");
-          if (!totalEl || !countEl) return ["the total or count badge is missing"];
-          const totalBox = totalEl.getBoundingClientRect();
-          const countBox = countEl.getBoundingClientRect();
-          if (Math.min(totalBox.right, countBox.right) - Math.max(totalBox.left, countBox.left) > 0.5
-            && Math.min(totalBox.bottom, countBox.bottom) - Math.max(totalBox.top, countBox.top) > 0.5) {
-            out.push("the total badge covers the card's own count");
-          }
-          const card = countEl.closest("[data-permanent-card]");
-          if (!card) return [...out, "the card's count is not on a card"];
-          const face = card.getBoundingClientRect();
-          if (countBox.left < face.left - 0.5 || countBox.right > face.right + 0.5 || countBox.top < face.top - 0.5 || countBox.bottom > face.bottom + 0.5) {
-            out.push("the card's count is not inside its card");
-          }
-          const nameBar = Array.from(card.querySelectorAll<HTMLElement>("span.truncate")).find((span) => span.textContent?.trim())?.parentElement;
-          if (!nameBar) out.push("no name bar found on the card");
-          else if (countBox.top < nameBar.getBoundingClientRect().bottom - 0.5) out.push("the card's count is over its name bar");
-          return out;
+        const geometry = await total.evaluate((badge) => {
+          const card = badge.previousElementSibling!.getBoundingClientRect();
+          const box = badge.getBoundingClientRect();
+          return {
+            topInset: box.top - card.top,
+            leftInset: box.left - card.left,
+            rightInset: card.right - box.right,
+            bottomInset: card.bottom - box.bottom,
+            centerOffsetX: (box.left + box.right - card.left - card.right) / 2,
+            centerOffsetY: (box.top + box.bottom - card.top - card.bottom) / 2,
+          };
         });
-        expect(problems, `seat ${seat}`).toEqual([]);
+        expect(geometry.topInset, `seat ${seat}: badge inside the top edge`).toBeGreaterThanOrEqual(-0.5);
+        expect(geometry.leftInset, `seat ${seat}: badge inside the left edge`).toBeGreaterThanOrEqual(-0.5);
+        expect(geometry.rightInset, `seat ${seat}: badge inside the right edge`).toBeGreaterThanOrEqual(0);
+        expect(geometry.bottomInset, `seat ${seat}: badge inside the bottom edge`).toBeGreaterThanOrEqual(0);
+        expect(geometry.centerOffsetX, `seat ${seat}: badge center left of card center`).toBeLessThan(0);
+        expect(geometry.centerOffsetY, `seat ${seat}: badge center above card center`).toBeLessThan(0);
+        if (hasTouch) await total.tap();
+        else await total.click();
+        const drawer = page.getByRole("dialog", { name: `Creatures (${PILE_FRONT_TOTAL})` });
+        await expect(drawer.getByRole("button", { name: "Expand Savannah Lions group" })).toHaveText(`×${PILE_FRONT_LIONS}`);
+        await page.keyboard.press("Escape");
+        await expect(drawer).not.toBeVisible();
       }
     });
   });

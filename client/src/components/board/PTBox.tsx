@@ -31,6 +31,9 @@ const ptBoxStyle = {
   paddingBlock: "clamp(1px, calc(var(--card-h, 88px) * 0.012), calc(2px * var(--screen-scale)))",
 } as CSSProperties;
 
+// One line at line-height 1 plus the symmetric block padding.
+export const FULL_CARD_PT_INSET = `calc(${ptBoxStyle.fontSize} + 2 * ${ptBoxStyle.paddingBlock})`;
+
 function formatTooltip(
   ptDisplay: PTDisplay,
   sources: PTContribution[],
@@ -61,7 +64,8 @@ export function PTBox({
       : undefined;
   return (
     <div
-      className={`absolute bottom-0 z-20 flex items-center gap-px bg-black/80 font-bold leading-none ${position === "left" ? "left-0 rounded-tr" : "right-0 rounded-tl"}`}
+      data-permanent-pt=""
+      className={`permanent-pt-anchor absolute bottom-0 z-20 flex items-center gap-px bg-black/80 font-bold leading-none ${position === "left" ? "left-0 rounded-tr" : "right-0 rounded-tl"}`}
       title={title}
       style={ptBoxStyle}
     >

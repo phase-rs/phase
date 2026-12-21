@@ -365,6 +365,33 @@
       "off": "Sempre disattivato"
     }
   },
+  "markers": {
+    "keywords": "Parole chiave",
+    "statuses": "Stati",
+    "keywordsOf": "{{name}}: parole chiave",
+    "statusesOf": "{{name}}: stati",
+    "statusesWithAffected": "Stati di {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} su {{total}}",
+    "affectedMembers_many": "{{count}} su {{total}}",
+    "affectedMembers_one": "{{count}} su {{total}}",
+    "affectedMembers_other": "{{count}} su {{total}}",
+    "close": "Chiudi",
+    "printed": "Stampata",
+    "granted": "Conferita",
+    "goaded": "Spronata",
+    "goadedBy": "Spronata da {{players}}",
+    "suspected": "Sospettata",
+    "solved": "Caso risolto",
+    "unsolved": "Caso irrisolto",
+    "phasedOut": "Fuori fase",
+    "ringBearer": "Portatore dell'Anello",
+    "unblockable": "Non può essere bloccata",
+    "paired": "Abbinata",
+    "fanMember": "{{name}} n. {{position}}",
+    "classLevels": "Livello di classe",
+    "classLevel": "Livello di classe {{level}}"
+  },
   "permanent": {
     "expandGroup": "Espandi gruppo {{name}}",
     "collapseGroup": "Comprimi gruppo {{name}}",

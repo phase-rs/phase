@@ -365,6 +365,33 @@
       "off": "常にオフ"
     }
   },
+  "markers": {
+    "keywords": "キーワード",
+    "statuses": "状態",
+    "keywordsOf": "{{name}}のキーワード",
+    "statusesOf": "{{name}}の状態",
+    "statusesWithAffected": "{{name}}の状態：{{statuses}}",
+    "statusWithAffected": "{{status}}（{{affected}}）",
+    "affectedMembers_few": "{{total}}枚中{{count}}枚",
+    "affectedMembers_many": "{{total}}枚中{{count}}枚",
+    "affectedMembers_one": "{{total}}枚中{{count}}枚",
+    "affectedMembers_other": "{{total}}枚中{{count}}枚",
+    "close": "閉じる",
+    "printed": "印刷された能力",
+    "granted": "付与された能力",
+    "goaded": "使嗾されている",
+    "goadedBy": "{{players}}に使嗾されている",
+    "suspected": "容疑をかけられている",
+    "solved": "解明済みの事件",
+    "unsolved": "未解明の事件",
+    "phasedOut": "フェイズ・アウト",
+    "ringBearer": "指輪所持者",
+    "unblockable": "ブロックされない",
+    "paired": "組になっている",
+    "fanMember": "{{name}}（{{position}}枚目）",
+    "classLevels": "クラス・レベル",
+    "classLevel": "クラス・レベル{{level}}"
+  },
   "permanent": {
     "expandGroup": "{{name}}グループを展開",
     "collapseGroup": "{{name}}グループを折りたたむ",

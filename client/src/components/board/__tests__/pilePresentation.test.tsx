@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, AttackerInfo, GameObject } from "../../../adapter/types.ts";
@@ -226,11 +226,14 @@ describe("truthful combat piles", () => {
     }));
     const { container } = overflowRow(objects, attackers);
     expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(1);
-    const count = container.querySelector<HTMLButtonElement>("[data-pile-count-button]")!;
-    expect(count).not.toBeNull();
+    const count = screen.getByRole("button", { name: "Expand Grizzly Bears group" });
+    expect(container.querySelectorAll("[data-permanent-count]")).toHaveLength(1);
+    expect(count.previousElementSibling).toBe(container.querySelector("[data-permanent-card]"));
+    expect(count).toHaveTextContent(/^×5$/);
 
     fireEvent.click(count);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog")).getByText("×5", { exact: true })).toBeVisible();
 
     const state = useGameStore.getState().gameState!;
     act(() => useGameStore.setState({
@@ -258,5 +261,36 @@ describe("truthful combat piles", () => {
     expect(container.querySelector("[data-group-visual]")).toBeNull();
     picker.unmount();
     expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(1);
+  });
+});
+
+describe("folded creature row totals", () => {
+  // The +1/+1 counters make the other copies distinct on the battlefield.
+  const foldedRow = () => overflowRow([
+    ...Array.from({ length: 5 }, (_, i) => bear(i + 1)),
+    ...Array.from({ length: 12 }, (_, i) => bear(i + 6, { counters: { P1P1: i + 1 }, power: 3 + i, toughness: 3 + i })),
+  ], []);
+
+  it("shows the total instead of the front group's own gold count", () => {
+    const { container } = foldedRow();
+    const front = container.querySelector("[data-grouped-ids='1 2 3 4 5']");
+    expect(front).toBeInTheDocument();
+    const total = front?.nextElementSibling;
+    expect(container.querySelectorAll("[data-permanent-count]")).toHaveLength(1);
+    expect(total).toHaveAttribute("data-permanent-count");
+    expect(total).toHaveTextContent(/^×17$/);
+    expect(screen.queryByRole("button", { name: "Expand Grizzly Bears group" })).not.toBeInTheDocument();
+  });
+
+  it.each(["total", "launcher"])("shows the front group's own count in the drawer opened by the %s", (opener) => {
+    const { container } = foldedRow();
+    const trigger = container.querySelector(opener === "total" ? "[data-permanent-count]" : "[data-creature-pile-launcher]");
+    expect(trigger).toBeInTheDocument();
+    fireEvent.click(trigger!);
+    const drawer = screen.getByRole("dialog", { name: "Creatures (17)" });
+    const count = within(drawer).getByRole("button", { name: "Expand Grizzly Bears group" });
+    expect(count).toHaveTextContent("×5");
+    fireEvent.click(count);
+    expect(within(drawer).getByRole("button", { name: "Collapse Grizzly Bears group" })).toBeVisible();
   });
 });

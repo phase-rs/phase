@@ -217,6 +217,23 @@ describe("useCachedArrowRoutes", () => {
     }
   });
 
+  it("does not share a bend around a count badge with an arrow from that pile", () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const from = { x: 0, y: 100 };
+    const to = { x: 400, y: 100 };
+    const obstacles: ArcObstacle[] = [
+      { kind: "count-badge", id: "20", ids: ["20", "21"], left: 185, top: 90, width: 32, height: 19 },
+    ];
+    const requests = [
+      { ...arcRequest("unrelated", from, to), obstacles, excludeIds: ["30"], strokeWidth: 4 },
+      { ...arcRequest("pile-member", from, to), obstacles, excludeIds: ["21"], strokeWidth: 4 },
+    ];
+    const { result } = renderHook(() => useCachedArrowRoutes(requests));
+    const bare = straightArrowPath(from, to);
+    expect(chordBow(result.current.get("unrelated")!)).not.toBe(0);
+    expect(result.current.get("pile-member")).toBe(bare);
+  });
+
   it("routes block arrows through routeBlockArrow with minBend and keys them by source rect", () => {
     const sourceRect = { left: 100, top: 300, width: 60, height: 84 };
     const request: ArrowRouteRequest = {

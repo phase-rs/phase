@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction } from "../../adapter/types.ts";
+import { KEYWORD_BADGE_ATTRIBUTE, MARKER_LIST_ATTRIBUTE } from "../unTouch.ts";
 
 // A plain function, not `vi.fn`: a `vi.fn` mock attaches its own handlers to
 // every promise it returns (to record settled results), which would hide a
@@ -315,5 +316,113 @@ describe("Un-card touch pointer boundary", () => {
     under = card;
     document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 5, buttons: 1, pointerType: "touch", clientX: 200, clientY: 250 }));
     expect(dispatched).toHaveLength(4);
+  });
+
+  it.each(["pile", "collapse", "row-total", "fan"])("touches the %s count's own face only within its bounds", (kind) => {
+    const slot = document.createElement("div");
+    slot.className = "permanent-count-slot";
+    // The meld wrapper surrounds the slot; a fan wraps its anchored face
+    // one level deeper and has other cards in the same slot.
+    elsewhere.innerHTML = '<div data-melded-card><div></div></div>';
+    elsewhere.querySelector("[data-melded-card] > div")!.append(slot);
+    const faceParent = kind === "fan" ? slot.appendChild(document.createElement("div")) : slot;
+    faceParent.append(card);
+    card.setAttribute("data-permanent-count-anchor", kind);
+    if (kind === "fan") {
+      const front = card.cloneNode() as HTMLElement;
+      front.removeAttribute("data-permanent-count-anchor");
+      front.setAttribute("data-permanent-card", "2");
+      front.setAttribute(UN_TOUCH_ATTRIBUTE, "2");
+      slot.append(front);
+    }
+    const count = slot.appendChild(document.createElement("button"));
+    count.setAttribute("data-permanent-count", kind);
+    const text = count.appendChild(document.createElement("span"));
+    const art = card.appendChild(document.createElement("img"));
+    card.style.cssText = "width: 100px; height: 100px; box-sizing: border-box";
+    card.getBoundingClientRect = () => new DOMRect(100, 100, 100, 100);
+
+    const enter = (target: Element, pointerId: number, pointerType: string, clientX: number) => {
+      target.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId, pointerType, clientX, clientY: 125 }));
+    };
+    enter(art, 1, "mouse", 125);
+    enter(text, 1, "mouse", 125);
+    enter(art, 1, "mouse", 125);
+    expect(dispatched).toEqual([touchAction]);
+
+    // Fingers land via pointerover; an outboard count pixel isn't a touch.
+    enter(text, 2, "touch", 95);
+    expect(dispatched).toEqual([touchAction]);
+    enter(text, 3, "touch", 105);
+    expect(dispatched).toEqual([touchAction, touchAction]);
+  });
+
+  describe("marker lists", () => {
+    let marker: HTMLElement;
+    let list: HTMLElement;
+    let listItem: HTMLElement;
+    let hits: Element[];
+
+    beforeEach(() => {
+      card.getBoundingClientRect = () => new DOMRect(100, 100, 100, 100);
+      marker = card.appendChild(document.createElement("button"));
+      marker.setAttribute(KEYWORD_BADGE_ATTRIBUTE, "");
+      list = elsewhere.appendChild(document.createElement("div"));
+      list.setAttribute(MARKER_LIST_ATTRIBUTE, "");
+      listItem = list.appendChild(document.createElement("span"));
+      hits = [listItem, list, card];
+      Object.defineProperty(document, "elementFromPoint", { value: () => hits[0], configurable: true });
+      Object.defineProperty(document, "elementsFromPoint", { value: () => hits, configurable: true });
+    });
+
+    afterEach(() => {
+      Reflect.deleteProperty(document, "elementsFromPoint");
+    });
+
+    function pointer(type: "pointerover" | "pointermove", target: Element, clientX = 125) {
+      target.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, pointerId: 1, pointerType: "mouse", clientX, clientY: 125,
+      }));
+    }
+
+    it("does not touch again when moving from the marker onto its list over the face and back", () => {
+      pointer("pointerover", marker);
+      pointer("pointerover", listItem);
+      pointer("pointerover", marker);
+      expect(dispatched).toEqual([touchAction]);
+    });
+
+    it("touches again after moving out of the face and back within the list", () => {
+      pointer("pointerover", listItem);
+      // The same underlying element may overhang the face.
+      pointer("pointermove", listItem, 95);
+      pointer("pointermove", listItem);
+      expect(dispatched).toEqual([touchAction, touchAction]);
+    });
+
+    it("touches the second card beneath a list rather than the marker's card", () => {
+      const second = elsewhere.appendChild(card.cloneNode() as HTMLElement);
+      second.setAttribute("data-permanent-card", "2");
+      second.setAttribute(UN_TOUCH_ATTRIBUTE, "2");
+      second.getBoundingClientRect = () => new DOMRect(200, 100, 100, 100);
+      pointer("pointerover", marker);
+      hits = [listItem, list, second];
+      pointer("pointerover", listItem, 225);
+      pointer("pointermove", listItem, 225);
+      expect(dispatched).toEqual([
+        touchAction,
+        { type: "UnAction", data: { action: { type: "TouchObject", data: { target: { object_id: 2, incarnation: 0 } } } } },
+      ]);
+    });
+
+    it("does not see through an unrelated overlay, even under a marker list", () => {
+      pointer("pointerover", marker);
+      const overlay = elsewhere.appendChild(document.createElement("div"));
+      hits = [listItem, list, overlay, card];
+      pointer("pointerover", listItem);
+      expect(dispatched).toEqual([touchAction]);
+      pointer("pointerover", marker);
+      expect(dispatched).toEqual([touchAction, touchAction]);
+    });
   });
 });

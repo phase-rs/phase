@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type {
   GameObject,
+  Keyword,
   ObjectAttribution,
   TransientContinuousEffect,
 } from "../../adapter/types";
@@ -10,6 +11,7 @@ import {
   buildGrantedKeywordSources,
   buildPTSources,
   formatPTDelta,
+  lookupKeywordSource,
 } from "../attribution";
 
 function makeObject(overrides: Partial<GameObject>): GameObject {
@@ -231,5 +233,68 @@ describe("buildGrantedKeywordSources still works with refactored helper", () => 
       transientContinuousEffects: [],
     });
     expect(map.get("Flying")).toBe("Lord");
+  });
+});
+
+describe("keyword sources for exact keywords", () => {
+  const memorial = (keywords: unknown[]) => makeObject({
+    id: 10,
+    name: "Akroma's Memorial",
+    static_definitions: [{ modifications: keywords.map((keyword) => ({ type: "AddKeyword", keyword })) }],
+  });
+  const refs = (count: number): ObjectAttribution => ({
+    by_layer: { Ability: Array.from({ length: count }, (_, index) => ({ type: "Static", data: { source: 10, def_index: 0, mod_index: index } })) },
+  });
+  const sources = (keywords: unknown[]) => buildGrantedKeywordSources(refs(keywords.length), 1, {
+    objects: buildObjectMap(memorial(keywords)),
+    transientContinuousEffects: [],
+  });
+
+  it("names the source of the exact granted keyword and not of a same-named one", () => {
+    const red = { Protection: { Color: "Red" } };
+    const blue = { Protection: { Color: "Blue" } };
+    const map = sources(["Flying", red]);
+    expect(lookupKeywordSource(map, red, [blue, red])).toBe("Akroma's Memorial");
+    // A printed Protection from blue is not the granted red one, and two keywords share the name.
+    expect(lookupKeywordSource(map, blue, [blue, red])).toBeUndefined();
+  });
+
+  it("falls back to the lone grant of a name when the engine baked a chosen parameter into the keyword", () => {
+    // The static grants "protection from the chosen color"; the object holds the resolved color.
+    const map = sources([{ Protection: "ChosenColor" }]);
+    expect(lookupKeywordSource(map, { Protection: { Color: "Green" } }, ["Flying", { Protection: { Color: "Green" } }]))
+      .toBe("Akroma's Memorial");
+  });
+
+  it("does not guess between two grants of one name", () => {
+    const map = sources([{ Protection: { Color: "Black" } }, { Protection: { Color: "Red" } }]);
+    expect(lookupKeywordSource(map, { Protection: { Color: "White" } }, [{ Protection: { Color: "White" } }])).toBeUndefined();
+  });
+
+  it("has no source without attribution", () => {
+    expect(lookupKeywordSource(undefined, "Flying", ["Flying"])).toBeUndefined();
+  });
+});
+
+describe("resolved chosen-color keyword sources", () => {
+  const source = "Benevolent Blessing";
+  const red = { Protection: { Color: "Red" } } as const;
+  const blue = { Protection: { Color: "Blue" } } as const;
+  const green = { Protection: { Color: "Green" } } as const;
+  it.each<{ label: string; secondSource: string; keywords: Keyword[]; expected: string | undefined }>([
+    { label: "all grants agree", secondSource: source, keywords: [red, blue], expected: source },
+    { label: "different source names", secondSource: "Another source", keywords: [red, blue], expected: undefined },
+    { label: "one printed keyword", secondSource: source, keywords: [red, blue, green], expected: undefined },
+  ])("resolves the name fallback with $label", ({ secondSource, keywords, expected }) => {
+    const objects = [source, secondSource].map((name, index) => makeObject({
+      id: 10 + index,
+      name,
+      static_definitions: [{ modifications: [{ type: "AddKeyword", keyword: { Protection: "ChosenColor" } }] }],
+    }));
+    const attribution: ObjectAttribution = {
+      by_layer: { Ability: objects.map(({ id }) => ({ type: "Static", data: { source: id, def_index: 0, mod_index: 0 } })) },
+    };
+    const map = buildGrantedKeywordSources(attribution, 1, { objects: buildObjectMap(...objects), transientContinuousEffects: [] });
+    for (const keyword of keywords) expect(lookupKeywordSource(map, keyword, keywords)).toBe(expected);
   });
 });

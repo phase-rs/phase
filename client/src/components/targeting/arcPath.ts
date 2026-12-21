@@ -30,15 +30,6 @@ export interface RectLike {
   outline?: RotatedOutline;
 }
 
-/** A rectangle in a card's own (unturned) frame, as shares of the card's width
- *  and height measured from its top-left corner. */
-export interface CardBand {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-}
-
 /** Card-like rectangle an arc should avoid. `id` lets the source and target
  *  cards be ignored; `ids` lists every object a grouped surface (a collapsed
  *  pile representative) stands for, so excluding any covered member excludes
@@ -46,14 +37,13 @@ export interface CardBand {
 export interface ArcObstacle extends RectLike {
   id?: string | number;
   ids?: readonly (string | number)[];
-  /** Bounds of the card's pile count badge in the card's own frame; protected
-   *  like the name band and P/T corner so an arrow never draws over the
-   *  count control. */
-  countBand?: CardBand;
-  /** True for a count badge measured as its own obstacle (the bottom-row
-   *  overhang badge): it stays protected even when the card it belongs to is
-   *  excluded as an arrow endpoint. */
-  countOnly?: boolean;
+  /** Protect the whole badge in screen space when its pile is not an endpoint. */
+  kind?: "count-badge";
+}
+
+export function isExcludedArcObstacle(obstacle: ArcObstacle, excluded: ReadonlySet<string>): boolean {
+  return (obstacle.id !== undefined && excluded.has(String(obstacle.id)))
+    || obstacle.ids?.some((id) => excluded.has(String(id))) === true;
 }
 
 /** One other arrow's visible tip, whose painted head this route must avoid. */
@@ -392,21 +382,8 @@ function expandedBounds(
   };
 }
 
-/** Count badge bounds in card-local coordinates relative to the card center. */
-interface LocalCountBand {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-}
-
-/** An obstacle with its center, rotation and name-band/P-T/count-badge bounds
- *  resolved once. Bands live in the card's own frame: the name bar is the top
- *  of the card before rotation, so a quarter-turned (tapped) card has its name
- *  band on the matching side, its P/T corner at the matching corner and its
- *  count badge at the matching corner. Any other tilt uses the same inverse
- *  rotation, so the in-card test follows the true outline rather than the
- *  axis-aligned bounds. */
+/** An obstacle with its bounds and rotation resolved once. Name and P/T
+ *  bands follow the card's outline; a count badge protects its entire box. */
 interface ObstacleBand {
   left: number;
   top: number;
@@ -423,8 +400,6 @@ interface ObstacleBand {
   /** Local x/y (relative to the card center) of the P/T box's top-left. */
   ptLeft: number;
   ptTop: number;
-  /** Local bounds of the pile count badge, or null when the card has none. */
-  countBand: LocalCountBand | null;
 }
 
 function activeObstacles(
@@ -435,25 +410,14 @@ function activeObstacles(
   const excluded = new Set((options.excludeIds ?? []).map(String));
   const active: ObstacleBand[] = [];
   for (const obstacle of obstacles) {
-    if (obstacle.width <= 0 || obstacle.height <= 0) continue;
-    if (!obstacle.countOnly) {
-      if (obstacle.id !== undefined && excluded.has(String(obstacle.id))) continue;
-      if (obstacle.ids !== undefined && obstacle.ids.some((id) => excluded.has(String(id)))) continue;
-    }
+    if (obstacle.width <= 0 || obstacle.height <= 0 || isExcludedArcObstacle(obstacle, excluded)) continue;
+    const countBadge = obstacle.kind === "count-badge";
     const { left, top, width, height, outline } = obstacle;
     const radians = outline ? (outline.angleDeg * Math.PI) / 180 : 0;
     const halfWidth = (outline ? outline.width : width) / 2;
     const halfHeight = (outline ? outline.height : height) / 2;
     const cardWidth = halfWidth * 2;
     const cardHeight = halfHeight * 2;
-    const countBand: LocalCountBand | null = obstacle.countBand
-      ? {
-        left: -halfWidth + cardWidth * obstacle.countBand.left,
-        top: -halfHeight + cardHeight * obstacle.countBand.top,
-        right: -halfWidth + cardWidth * obstacle.countBand.right,
-        bottom: -halfHeight + cardHeight * obstacle.countBand.bottom,
-      }
-      : null;
     active.push({
       left,
       top,
@@ -465,10 +429,9 @@ function activeObstacles(
       sin: Math.sin(radians),
       halfWidth,
       halfHeight,
-      nameBandBottom: -halfHeight + cardHeight * NAME_BAND_SHARE,
+      nameBandBottom: countBadge ? halfHeight : -halfHeight + cardHeight * NAME_BAND_SHARE,
       ptLeft: -halfWidth + cardWidth * PT_LEFT_SHARE,
       ptTop: -halfHeight + cardHeight * PT_TOP_SHARE,
-      countBand,
     });
   }
   const strokeWidth = options.strokeWidth ?? ARROW_QUIET_WIDTH;
@@ -489,7 +452,6 @@ function activeObstacles(
       nameBandBottom: half,
       ptLeft: half,
       ptTop: half,
-      countBand: null,
     });
   }
   return active;
@@ -610,7 +572,7 @@ function quadraticObstacleScore(
       continue;
     }
     const {
-      centerX, centerY, cos, sin, halfWidth, halfHeight, nameBandBottom, ptLeft, ptTop, countBand,
+      centerX, centerY, cos, sin, halfWidth, halfHeight, nameBandBottom, ptLeft, ptTop,
     } = obstacle;
     const expandedHalfWidth = halfWidth + margin;
     const expandedHalfHeight = halfHeight + margin;
@@ -622,10 +584,7 @@ function quadraticObstacleScore(
       if (Math.abs(localX) > expandedHalfWidth || Math.abs(localY) > expandedHalfHeight) continue;
       const inNameBand = localY <= nameBandBottom + margin;
       const inPtBox = localX >= ptLeft - margin && localY >= ptTop - margin;
-      const inCountBand = countBand !== null
-        && localX >= countBand.left - margin && localX <= countBand.right + margin
-        && localY >= countBand.top - margin && localY <= countBand.bottom + margin;
-      if (inNameBand || inPtBox || inCountBand) band += 1;
+      if (inNameBand || inPtBox) band += 1;
     }
     // The painted head can sit over a protected band even when the centreline
     // misses it; test the marker footprint too.
@@ -640,10 +599,7 @@ function quadraticObstacleScore(
       if (Math.abs(localX) > expandedHalfWidth || Math.abs(localY) > expandedHalfHeight) continue;
       const inNameBand = localY <= nameBandBottom + margin;
       const inPtBox = localX >= ptLeft - margin && localY >= ptTop - margin;
-      const inCountBand = countBand !== null
-        && localX >= countBand.left - margin && localX <= countBand.right + margin
-        && localY >= countBand.top - margin && localY <= countBand.bottom + margin;
-      if (inNameBand || inPtBox || inCountBand) band += 1;
+      if (inNameBand || inPtBox) band += 1;
     }
     if (
       limit !== null

@@ -994,6 +994,449 @@ select.select-dark option {
   zoom: var(--split-face-scale, var(--screen-scale));
 }
 
+/* Keep fan counts upright, as on main. Position their paint in face units even
+   when the badge itself counter-zooms against the seat and row. */
+.permanent-count-slot {
+  --permanent-count-inset: 4px;
+  --permanent-count-height: 20px;
+  --permanent-count-ring: 1px;
+  --count-position-scale: calc(var(--seat-zoom, 1) * var(--row-zoom, 1) / var(--screen-scale));
+  --count-tilt-cos: cos(var(--permanent-count-tilt));
+  --count-tilt-sin: sin(var(--permanent-count-tilt));
+  --count-clearance: calc(var(--permanent-count-inset) +
+    (var(--permanent-count-height) + var(--permanent-count-ring)) / var(--count-position-scale));
+  --count-card-block-clearance: calc(var(--count-clearance) * var(--count-tilt-cos) +
+    var(--permanent-count-face-h) / 2 * (1 - var(--count-tilt-cos)) +
+    var(--permanent-count-face-w) / 2 * var(--count-tilt-sin));
+  /* For small turns, follow the sloping left edge at the badge's top. */
+  --count-face-x: calc((var(--permanent-count-face-w) * (1 - 1 / var(--count-tilt-cos))) / 2 +
+    (var(--permanent-count-face-h) / 2 - var(--permanent-count-inset)) * tan(var(--permanent-count-tilt)));
+  --count-face-y: 0px;
+  /* Match the badge's padding, glyph and tabular digits in the sword's font.
+     Convert the painted width and 2px gap to face units, then to sword units. */
+  --permanent-count-sword-left: calc(
+    (var(--permanent-count-inset) + var(--count-face-x) +
+      (max(20px, 4px + 1em + var(--permanent-count-digits) * 1ch) +
+        var(--permanent-count-ring) + 2px / var(--screen-scale)) / var(--count-position-scale)) /
+    var(--screen-scale)
+  );
+}
+
+.permanent-count-badge {
+  left: calc((var(--permanent-count-card-inset, 0px) + var(--permanent-count-inset) + var(--count-face-x)) * var(--count-position-scale));
+  top: calc((var(--permanent-count-inset) + var(--count-face-y)) * var(--count-position-scale));
+}
+
+.permanent-counted-copy-label {
+  /* Prefer top-7 without letting a short face clip the label at its bottom.
+     Clear the upright count even when fit or a small turn compresses that row. */
+  top: max(
+    min(calc(7 * var(--spacing)), calc(var(--permanent-count-face-h) / var(--screen-scale) - 1lh - var(--spacing) - 1px)),
+    calc((var(--count-card-block-clearance) + 1px) / var(--screen-scale))
+  );
+}
+
+/* A quarter turn swaps the painted face axes about its centre. */
+.permanent-count-slot:has(> [data-tap-angle="90"], > :first-child > [data-tap-angle="90"]) {
+  --count-face-x: calc((var(--permanent-count-face-w) - var(--permanent-count-face-h)) / 2);
+  --count-face-y: calc(-1 * var(--count-face-x));
+  --count-hit-face-w: var(--permanent-count-face-h);
+  --count-hit-face-h: var(--permanent-count-face-w);
+}
+
+button.permanent-count-badge:hover {
+  filter: brightness(1.15);
+}
+
+/* Keep the paint above the card centre on short faces, shrinking the 20px
+   badge down to 14px if needed. The unpainted target can reach the centre. */
+@media (pointer: coarse) {
+  .permanent-count-slot {
+    --count-hit-face-w: var(--permanent-count-face-w);
+    --count-hit-face-h: var(--permanent-count-face-h);
+    --hit-marker-x0: 0px;
+    --hit-marker-x1: 0px;
+    --hit-marker-y0: 0px;
+    --hit-marker-y1: var(--permanent-count-face-h);
+    --permanent-count-height: clamp(14px,
+      calc((var(--permanent-count-face-h) / 2 - var(--permanent-count-inset) - var(--count-face-y)) *
+        var(--count-position-scale) - var(--permanent-count-ring)),
+      20px);
+  }
+
+  button.permanent-count-badge.permanent-count-pile::before {
+    content: "";
+  }
+
+  button.permanent-count-badge::before {
+    position: absolute;
+    --count-hit-size: calc(44px * var(--row-zoom, 1) / (var(--paint-row-zoom, var(--row-zoom, 1)) * var(--screen-scale)));
+    --count-hit-inset: calc(var(--count-hit-size) / 11); /* 4 screen px */
+    top: 0;
+    left: 0;
+    width: max(100%, min(var(--count-hit-size),
+      calc(var(--count-hit-face-w) * var(--count-position-scale) - var(--count-hit-inset))));
+    height: max(100%, min(var(--count-hit-size),
+      calc(var(--count-hit-face-h) * var(--count-position-scale) - var(--count-hit-inset))));
+
+    /* The target is upright even when the face isn't. Clip its corners to
+       the rotated face, in badge-local units. */
+    --hit-c: calc(var(--count-tilt-cos) * var(--count-position-scale));
+    --hit-s: calc(var(--count-tilt-sin) * var(--count-position-scale));
+    --hit-w: var(--permanent-count-face-w);
+    --hit-h: var(--permanent-count-face-h);
+    --hit-x: calc(
+      (var(--hit-w) / 2 - var(--permanent-count-inset) - var(--count-face-x)) * var(--count-position-scale)
+      - var(--hit-w) * var(--hit-c) / 2 + var(--hit-h) * var(--hit-s) / 2
+    );
+    --hit-y: calc(
+      (var(--hit-h) / 2 - var(--permanent-count-inset) - var(--count-face-y)) * var(--count-position-scale)
+      - var(--hit-w) * var(--hit-s) / 2 - var(--hit-h) * var(--hit-c) / 2
+    );
+    /* The second polygon punches a hole for the keyword column. The count
+       stays over the status layer; neither the count paint nor the marker
+       stacking contexts need to move. */
+    clip-path: polygon(evenodd,
+      var(--hit-x) var(--hit-y),
+      calc(var(--hit-x) + var(--hit-w) * var(--hit-c)) calc(var(--hit-y) + var(--hit-w) * var(--hit-s)),
+      calc(var(--hit-x) + var(--hit-w) * var(--hit-c) - var(--hit-h) * var(--hit-s))
+        calc(var(--hit-y) + var(--hit-w) * var(--hit-s) + var(--hit-h) * var(--hit-c)),
+      calc(var(--hit-x) - var(--hit-h) * var(--hit-s)) calc(var(--hit-y) + var(--hit-h) * var(--hit-c)),
+      var(--hit-x) var(--hit-y),
+      calc(var(--hit-x) + var(--hit-marker-x0) * var(--hit-c) - var(--hit-marker-y0) * var(--hit-s))
+        calc(var(--hit-y) + var(--hit-marker-x0) * var(--hit-s) + var(--hit-marker-y0) * var(--hit-c)),
+      calc(var(--hit-x) + var(--hit-marker-x1) * var(--hit-c) - var(--hit-marker-y0) * var(--hit-s))
+        calc(var(--hit-y) + var(--hit-marker-x1) * var(--hit-s) + var(--hit-marker-y0) * var(--hit-c)),
+      calc(var(--hit-x) + var(--hit-marker-x1) * var(--hit-c) - var(--hit-marker-y1) * var(--hit-s))
+        calc(var(--hit-y) + var(--hit-marker-x1) * var(--hit-s) + var(--hit-marker-y1) * var(--hit-c)),
+      calc(var(--hit-x) + var(--hit-marker-x0) * var(--hit-c) - var(--hit-marker-y1) * var(--hit-s))
+        calc(var(--hit-y) + var(--hit-marker-x0) * var(--hit-s) + var(--hit-marker-y1) * var(--hit-c)),
+      calc(var(--hit-x) + var(--hit-marker-x0) * var(--hit-c) - var(--hit-marker-y0) * var(--hit-s))
+        calc(var(--hit-y) + var(--hit-marker-x0) * var(--hit-s) + var(--hit-marker-y0) * var(--hit-c))
+    );
+  }
+
+  .permanent-count-slot:has(> .permanent-card-face > .counted-keyword-strip, > :first-child > .permanent-card-face > .counted-keyword-strip) {
+    /* The widest keyword marker is 24px at the decoration scale (tapGeometry).
+       Reserve it in face units: the column undoes the seat and row zooms. */
+    --count-marker-width: calc(24px * var(--deco-scale, var(--screen-scale))
+      / (var(--seat-zoom, 1) * var(--row-zoom, 1)));
+    /* Lower bound of the strip's top: omit its outline and left lip. */
+    --hit-marker-y0: min(var(--permanent-count-face-h), calc(
+      var(--count-clearance) * var(--count-tilt-cos) +
+      var(--permanent-count-face-h) / 2 * (1 - var(--count-tilt-cos)) +
+      var(--permanent-count-face-w) / 2 * var(--count-tilt-sin)
+    ));
+    --hit-marker-x1: min(var(--permanent-count-face-w), var(--count-marker-width));
+  }
+
+  .permanent-count-slot:has(> [data-tap-angle="90"] > .counted-keyword-strip, > :first-child > [data-tap-angle="90"] > .counted-keyword-strip) {
+    /* At 90° the strip clears the count along local X. Along local Y,
+       KeywordStrip starts at 17% and spans at most 76% (tapGeometry). */
+    --hit-marker-y0: calc(var(--permanent-count-face-h) * 0.17);
+    --hit-marker-y1: calc(var(--permanent-count-face-h) * 0.93);
+    --hit-marker-x0: min(var(--permanent-count-face-w), var(--count-clearance));
+    --hit-marker-x1: min(var(--permanent-count-face-w), calc(var(--count-clearance) + 1px + var(--count-marker-width)));
+  }
+}
+
+/* Resolve fitted face lengths before entering the counted strip's size container. */
+@property --keyword-face-w {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --keyword-face-h {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --counted-keyword-hit-top {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@media (pointer: coarse) {
+  .permanent-card-face {
+    --keyword-face-w: var(--card-w);
+    --keyword-face-h: var(--card-h);
+  }
+
+  .permanent-card-art-crop {
+    --keyword-face-w: var(--art-crop-w);
+    --keyword-face-h: var(--art-crop-h);
+  }
+
+  .permanent-card-face .permanent-keyword-trigger::before {
+    /* Intersect the centered slop with the face, in the marker's zoomed
+       coordinates. The button itself still answers over its painted body. */
+    --hit-face-w: calc(var(--keyword-face-w) / var(--marker-zoom));
+    --hit-face-h: calc(var(--keyword-face-h) / var(--marker-zoom));
+    --hit-x: calc(var(--counted-keyword-left, 0px) / var(--marker-zoom) - 100% * var(--keyword-overlap-ratio));
+    --hit-y: calc(var(--keyword-hit-top, var(--keyword-face-h) * var(--keyword-top-ratio)) / var(--marker-zoom));
+    --hit-symmetric-inset: min(0px, calc(50% - var(--marker-touch-size) / 2));
+    content: "";
+    position: absolute;
+    place-self: stretch;
+    left: max(var(--hit-symmetric-inset), -1 * var(--hit-x));
+    right: max(var(--hit-symmetric-inset), 100% + var(--hit-x) - var(--hit-face-w));
+    top: max(var(--hit-symmetric-inset), -1 * var(--hit-y));
+    bottom: max(var(--hit-symmetric-inset), 100% + var(--hit-y) - var(--hit-face-h));
+  }
+
+  .counted-keyword-strip > .permanent-keyword-trigger {
+    --keyword-hit-top: var(--counted-keyword-hit-top);
+  }
+}
+
+/* Translate the upright count's bottom edge into the card's tilted axes.
+   Keep an extra pixel at each end for the marker outline. */
+.permanent-card-face > .counted-keyword-strip {
+  position: absolute;
+  z-index: 30;
+  inset-inline: 0;
+  --counted-keyword-clearance: calc(1px + var(--count-clearance) * var(--count-tilt-cos) +
+    var(--permanent-count-face-h) / 2 * (1 - var(--count-tilt-cos)) +
+    (var(--permanent-count-face-w) / 2 + var(--keyword-overlap)) * var(--count-tilt-sin));
+  --counted-keyword-hit-top: max(var(--keyword-face-h) * var(--keyword-top-ratio), var(--counted-keyword-clearance));
+  inset-block-start: max(var(--keyword-rest-top), var(--counted-keyword-clearance));
+  inset-block-end: 1px;
+  max-block-size: var(--keyword-height-cap);
+  container: counted-keywords / size;
+  pointer-events: none;
+}
+
+.counted-keyword-strip > .permanent-keyword-trigger {
+  pointer-events: var(--tap-through-events, auto);
+}
+
+/* At 90°, local left is screen down. Clear the count on that axis and keep
+   the normal top of the strip along the other axis. */
+.permanent-card-face[data-tap-angle="90"] > .counted-keyword-strip {
+  inset-block-start: var(--keyword-rest-top);
+  --counted-keyword-hit-top: calc(var(--keyword-face-h) * var(--keyword-top-ratio));
+  --counted-keyword-left: calc(var(--keyword-overlap) + var(--count-clearance) + 1px);
+}
+
+/* 11px per cell plus 2px between cells. Keep a single overflow cell even
+   when only a compressed cell fits, so the full keyword list is reachable. */
+.counted-keyword-strip :where(.permanent-keyword-overflow-1, .permanent-keyword-overflow-2) {
+  display: none;
+}
+
+@container counted-keywords (height < 37px) {
+  .counted-keyword-strip > .permanent-keyword-trigger { --keyword-cell-cap: 2; }
+  .counted-keyword-strip :where([data-keyword-min-cells="3"], .permanent-keyword-overflow-3) { display: none; }
+  .counted-keyword-strip :where(.permanent-keyword-overflow-2) { display: flex; }
+}
+
+@container counted-keywords (height < 24px) {
+  .counted-keyword-strip > .permanent-keyword-trigger { --keyword-cell-cap: 1; }
+  .counted-keyword-strip :where([data-keyword-min-cells="2"], .permanent-keyword-overflow-2) { display: none; }
+  .counted-keyword-strip :where(.permanent-keyword-overflow-1) { display: flex; }
+}
+
+/* Scope anchors to each face, including members of fans, attached cards and
+   the still copies that don't carry lookup attributes. */
+.permanent-card-face {
+  anchor-scope: --status-pt, --status-keywords;
+}
+
+.permanent-pt-anchor { anchor-name: --status-pt; }
+.permanent-keyword-trigger { anchor-name: --status-keywords; }
+
+.permanent-status-lane {
+  /* Leave the name above; use the space to the right of keywords and above P/T.
+     The lane clips only status paint/slop, not the card or other controls. */
+  --status-face-to-lane: calc(1 / var(--marker-zoom));
+  --status-rest-bottom: 0px;
+  --status-safe-bottom: calc(2px + anchor(--status-pt top, 0px));
+  position: absolute;
+  z-index: 40;
+  inset: var(--status-lane-top, 30%) 2px 2px 2px;
+  bottom: var(--status-measured-bottom, var(--status-safe-bottom));
+  left: max(var(--status-lane-left, 2px), calc(2px + anchor(--status-keywords right, 0px)));
+  zoom: var(--marker-zoom);
+  container: permanent-status / size;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.permanent-status-lane[data-status-display="art_crop"] {
+  --status-rest-bottom: -4px;
+}
+
+@supports not ((anchor-name: --x) and (anchor-scope: --x)) {
+  .permanent-status-lane {
+    /* P/T heights are in face units; the counter-zoomed keyword and status
+       controls use the same units, so only the face lengths need converting. */
+    --status-safe-bottom: calc(2px + var(--status-pt-inset, 0px) * var(--status-face-to-lane));
+    --status-keyword-right: var(--status-keyword-inset, 0px);
+    left: max(var(--status-lane-left, 2px), calc(2px + var(--status-keyword-right)));
+  }
+
+  .permanent-card-counted[data-tap-angle="90"] > .permanent-status-lane {
+    /* The rotated counted column shifts by the count clearance before its 15% overlap. */
+    --status-keyword-right: calc((var(--count-clearance) + 1px) * var(--status-face-to-lane) + var(--status-keyword-size, 0px));
+  }
+}
+
+.permanent-card-counted:not([data-tap-angle="90"]) > .permanent-status-lane {
+  --status-lane-top: max(30%, calc(1px + var(--status-face-to-lane) *
+    (var(--count-clearance) * var(--count-tilt-cos) +
+    var(--permanent-count-face-h) / 2 * (1 - var(--count-tilt-cos)) +
+    var(--permanent-count-face-w) / 2 * var(--count-tilt-sin))));
+}
+
+.permanent-card-counted[data-tap-angle="90"] > .permanent-status-lane {
+  --status-lane-left: calc(1px + var(--count-clearance) * var(--status-face-to-lane));
+}
+
+.permanent-status-trigger {
+  font-size: clamp(9px, 17cqw, 11px);
+}
+
+@media (pointer: coarse) {
+  /* Grow into the lane above the bottom-aligned pill, not toward the next row. */
+  .permanent-status-trigger::before {
+    top: auto;
+    bottom: max(0px, calc(-1 * var(--status-measured-bottom, 0px)));
+    translate: -50% 0;
+  }
+}
+
+.permanent-status-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.permanent-status-ring {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  padding: 1px 4px;
+}
+
+.permanent-status-ring > .permanent-status-label {
+  overflow-wrap: normal;
+  word-break: keep-all;
+  hyphens: none;
+  white-space: normal;
+}
+
+@container permanent-status (width < 68px) {
+  .permanent-status-trigger:has(.permanent-status-ring) > :not(.permanent-status-ring),
+  .permanent-status-ring > .permanent-status-icon {
+    display: none;
+  }
+}
+
+.permanent-status-lane:is([data-ring-fit="compact"], [data-ring-fit="glyph"]) .permanent-status-ring {
+  font-size: 9px;
+  padding-inline: 2px;
+}
+
+.permanent-status-lane:is([data-ring-fit="compact"], [data-ring-fit="glyph"]) .permanent-status-trigger > :not(.permanent-status-ring),
+.permanent-status-lane[data-ring-fit="compact"] .permanent-status-ring > .permanent-status-icon,
+.permanent-status-lane[data-ring-fit="glyph"] .permanent-status-label {
+  display: none;
+}
+
+.permanent-status-lane[data-ring-fit="glyph"] .permanent-status-ring {
+  padding: 0;
+}
+
+.permanent-status-lane[data-ring-fit="glyph"] .permanent-status-ring > .permanent-status-icon {
+  display: block;
+  width: clamp(0px, min(100cqw - 2px, 100cqh - 2px), 9px);
+  height: clamp(0px, min(100cqw - 2px, 100cqh - 2px), 9px);
+}
+
+.permanent-status-level-numeral,
+.permanent-status-counted-numeral {
+  display: none;
+  flex: none;
+  white-space: nowrap;
+}
+
+.permanent-status-lane[data-level-fit] .permanent-status-level {
+  flex-shrink: 0;
+}
+
+.permanent-status-lane[data-level-fit] .permanent-status-level-numeral {
+  display: block;
+}
+
+.permanent-status-lane[data-level-fit] .permanent-status-level > .permanent-status-label,
+.permanent-status-lane[data-level-fit="glyph"] .permanent-status-level > .permanent-status-icon {
+  display: none;
+}
+
+.permanent-status-lane[data-level-fit="glyph"] {
+  /* Grow up from the in-face baseline, even when the art-crop lane can hang below it. */
+  --status-rest-bottom: 2px;
+  bottom: max(var(--status-safe-bottom), var(--status-measured-bottom, 0px));
+}
+
+.permanent-status-lane[data-level-fit="glyph"] .permanent-status-level {
+  /* Budget 0.62em per character for JetBrains Mono (0.60em advance).
+     Let the pill shrink beside other statuses, then fit the text to its actual content box. */
+  --status-level-font: clamp(0px, 100cqh - 2px, 11px);
+  width: calc(2px + var(--status-level-font) * var(--status-level-length) * 0.62);
+  container-type: inline-size;
+  flex-shrink: 1;
+  overflow: visible;
+  padding-inline: 0;
+}
+
+.permanent-status-lane[data-level-fit="glyph"] .permanent-status-level-numeral {
+  font-family: var(--font-mono);
+  font-size: calc(100cqw / (var(--status-level-length) * 0.62));
+  font-weight: 700;
+}
+
+@container permanent-status (width < 28px) or (height < 13px) or ((width < 54px) and (height < 23px)) {
+  .permanent-status-pill:not(.permanent-status-ring) > .permanent-status-label,
+  .permanent-status-more { display: none; }
+  .permanent-status-pill:not(.permanent-status-ring) { padding-inline: 0; }
+}
+
+.permanent-status-count,
+.permanent-status-counted-numeral {
+  line-height: 1.25;
+}
+
+.permanent-status-counted[data-status-count-fit] {
+  font-size: calc(1em * var(--status-count-scale, 1));
+  column-gap: calc(var(--spacing) * 0.5 * var(--status-count-scale, 1));
+}
+
+.permanent-status-counted[data-status-count-fit] > .permanent-status-counted-numeral {
+  display: block;
+}
+
+.permanent-status-counted[data-status-count-fit] > .permanent-status-label,
+.permanent-status-counted[data-status-count-fit]:has(> .permanent-status-counted-numeral) > .permanent-status-icon,
+.permanent-status-counted[data-status-count-fit="glyph"] > .permanent-status-icon {
+  display: none;
+}
+
+.permanent-status-counted:is([data-status-count-fit="scaled"], [data-status-count-fit="glyph"]) {
+  /* The fit already accounts for flex compression; don't compress the ink again. */
+  flex-shrink: 0;
+}
+
+.permanent-status-counted[data-status-count-fit="glyph"] {
+  padding: 0;
+}
+
 /* Only dense split lanes need to trade surplus summary width for room beside
    the compact dock. Never take ordinary lanes' intrinsic width (or card height). */
 [data-dense-split] [data-split-summary] {
@@ -1009,6 +1452,12 @@ select.select-dark option {
    Crowded card/corner controls keep their existing targets instead of taking
    taps from neighbouring cards or nested controls. A mouse sees no change. */
 @media (pointer: coarse) and (min-width: 700px) and (min-height: 700px) {
+  /* Fan Expand and open-pile Collapse gain slop only here. The folded row
+     total stays at its drawn size; its separate launcher is already 44px. */
+  button.permanent-count-badge:not(.permanent-count-row-total)::before {
+    content: "";
+  }
+
   .touch-hit {
     isolation: isolate;
   }
@@ -1024,23 +1473,6 @@ select.select-dark option {
     translate: -50% -50%;
     /* Behind the control's own descendants, never over nested controls. */
     z-index: -1;
-  }
-
-  /* Group counts sit 4px inside the first face. Extend inward only, capped
-     by that face, so the extension cannot reach a neighbouring group/card. */
-  .touch-group-count::after {
-    top: 0;
-    left: 0;
-    translate: none;
-    min-width: 0;
-    min-height: 0;
-    width: max(100%, min(2.75rem, calc(var(--card-w) - 0.25rem)));
-    height: max(100%, min(2.75rem, calc(var(--card-h) - 0.25rem)));
-  }
-
-  .touch-group-count-art::after {
-    width: max(100%, min(2.75rem, calc(var(--art-crop-w) - 0.25rem)));
-    height: max(100%, min(2.75rem, calc(var(--art-crop-h) - 0.25rem)));
   }
 
 

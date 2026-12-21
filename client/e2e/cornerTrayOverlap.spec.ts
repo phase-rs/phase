@@ -737,23 +737,22 @@ test("a pile's expand badge is cleared when the rail covers only the badge", asy
   await expect(badge).toBeVisible({ timeout: 30_000 });
   await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
   const at = (await badge.boundingBox())!;
-  const face = (await badge.locator("..").locator("[data-permanent-card]").boundingBox())!;
-  // Premise: the badge stands proud of the card it counts.
-  expect(at.y).toBeLessThan(face.y - 6);
   const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
   const from = (await panel.boundingBox())!;
-  // The panel's lower left corner stops inside the badge, above the card's face and right of nothing else.
-  const bottom = face.y - 3;
+  // C puts the count inside the card corner. There is no badge-only overlap
+  // above the face, so aim the panel at the count's actual position.
+  const bottom = at.y + at.height / 2;
   await page.keyboard.press("Control+Shift+L");
   await page.mouse.move(from.x + from.width / 2, from.y + 12);
   await page.mouse.down();
   await page.mouse.move(at.x + at.width - 8 + from.width / 2, from.y + 12 + (bottom - from.y - from.height), { steps: 12 });
   await page.mouse.up();
   await page.keyboard.press("Control+Shift+L");
+  // C puts the count inside the card: the rail can only cover it by covering its card.
   await expect.poll(() => badge.evaluate((button) => {
-    const box = button.getBoundingClientRect();
+    const boxes = [button, button.closest(".permanent-count-slot") ?? button].map((element) => element.getBoundingClientRect());
     return Array.from(document.querySelectorAll("[data-mobile-action-right] button, .corner-action-panel, [data-testid='turn-status-line']"), (part) => part.getBoundingClientRect())
-      .filter((part) => part.width && part.left < box.right && part.right > box.left && part.top < box.bottom && part.bottom > box.top).length;
+      .filter((part) => part.width && boxes.some((box) => part.left < box.right && part.right > box.left && part.top < box.bottom && part.bottom > box.top)).length;
   })).toBe(0);
   await badge.click();
   await expect(page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] button[aria-label^='Collapse']")).toBeVisible();

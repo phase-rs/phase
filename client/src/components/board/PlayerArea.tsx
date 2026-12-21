@@ -30,8 +30,8 @@ import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
 import { ColumnEdgeHandle } from "../flexlayout/ColumnEdgeHandle.tsx";
 import { CellAlignControl } from "../flexlayout/CellAlignControl.tsx";
 import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
-import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
-import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
+import { groupCardScale } from "./groupRenderMode.ts";
+import { permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
 import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
 import { useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
@@ -212,6 +212,8 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
         fittedRow.style.zoom = value === null ? "" : String(value);
         // Only what this row shrinks past the probe's own zoom is undone on its controls (KEEP_TAP_SIZE).
         fittedRow.style.setProperty("--row-zoom", String(value === null ? 1 : Math.min(1, value / probeZoom)));
+        // Marker slop also cancels the probe's fit, not only the extra shrink.
+        fittedRow.style.setProperty("--paint-row-zoom", String(value ?? 1));
       };
       // The probe is the one-line footprint of an attachment group. A row taller
       // than the band for any other reason (cards wrapped onto a second line in
@@ -293,6 +295,7 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
       window.clearTimeout(settled);
       fittedRow.style.zoom = "";
       fittedRow.style.removeProperty("--deco-scale");
+      fittedRow.style.removeProperty("--paint-row-zoom");
       probe.parentElement?.style.removeProperty("--deco-scale");
     };
   }, [style, heightFraction, fitActual]);
@@ -512,12 +515,6 @@ export function PlayerArea({
     for (const group of groups) {
       // Staggered/expanded copies already reserve their offsets in layout.
       // Inspect every member, not just the collapsed representative.
-      if (group.count >= GROUP_COLLAPSE_THRESHOLD) {
-        const badge = `calc(${PERMANENT_BADGE_OUTSET_PX}px * var(--deco-scale, var(--screen-scale)))`;
-        starts.push(badge);
-        ends.push(badge);
-        inlines.push(badge);
-      }
       for (const id of group.ids) {
         const paint = permanentPaintEnvelope(id, gameState.objects, gameState.derived, battlefieldCardDisplay, showKeywordStrip, groupCardScale(group), tapAngle);
         starts.push(paint.blockStart);
@@ -557,9 +554,6 @@ export function PlayerArea({
   // ratio it sets is global, so every area reflows in step.
   const isOwnArea = mode === "full";
   const partitioned = battlefieldView;
-  // The viewer's own area stacks creatures, the middle row (lands/support/command), and an optional `other` row, so its
-  // lowest battlefield row — the one against the hand strip — is `other` when present and the middle row otherwise.
-  const middleRowIsBottom = isOwnArea && (partitioned?.other.length ?? 0) === 0;
 
   const creatures = creatureOverride ?? partitioned?.creatures ?? [];
   // User-chosen per-cell content alignment (left/center/right), defaulting to the
@@ -615,7 +609,6 @@ export function PlayerArea({
           side="left"
           className="justify-start px-0"
           showCollapseControl={isOwnArea}
-          viewerBottomRow={middleRowIsBottom}
           splitOverview={splitOverview}
           renderInlineRow={constrainOpponentRows && landCount > 0 ? (row) => (
             <OpponentPaintRow row="lands" style={tapPadding(partitioned?.lands ?? [])} heightFraction={opponentRowsHeightFraction} fitActual>
@@ -644,7 +637,6 @@ export function PlayerArea({
           dividerBeforeIndex={supportDividerIndex}
           className="justify-end px-0"
           showCollapseControl={isOwnArea}
-          viewerBottomRow={middleRowIsBottom}
           splitOverview={splitOverview}
           renderInlineRow={constrainOpponentRows && supportCount > 0 ? (row) => (
             <OpponentPaintRow row="support" style={tapPadding(supportGroups)} heightFraction={opponentRowsHeightFraction} fitActual>
@@ -888,7 +880,7 @@ export function PlayerArea({
             </div>
             {(partitioned?.other.length ?? 0) > 0 && (
               <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined}>
-                <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" viewerBottomRow={isOwnArea} />
+                <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
               </div>
             )}
           </>

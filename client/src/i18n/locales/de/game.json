@@ -365,6 +365,33 @@
       "off": "Immer aus"
     }
   },
+  "markers": {
+    "keywords": "Schlüsselwörter",
+    "statuses": "Status",
+    "keywordsOf": "{{name}}: Schlüsselwörter",
+    "statusesOf": "{{name}}: Status",
+    "statusesWithAffected": "Status von {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} von {{total}}",
+    "affectedMembers_many": "{{count}} von {{total}}",
+    "affectedMembers_one": "{{count}} von {{total}}",
+    "affectedMembers_other": "{{count}} von {{total}}",
+    "close": "Schließen",
+    "printed": "Aufgedruckt",
+    "granted": "Verliehen",
+    "goaded": "Angestachelt",
+    "goadedBy": "Angestachelt von {{players}}",
+    "suspected": "Verdächtigt",
+    "solved": "Fall gelöst",
+    "unsolved": "Fall ungelöst",
+    "phasedOut": "Destabilisiert",
+    "ringBearer": "Ringträger",
+    "unblockable": "Kann nicht geblockt werden",
+    "paired": "Gebunden",
+    "fanMember": "{{name}} Nr. {{position}}",
+    "classLevels": "Klassenstufe",
+    "classLevel": "Klassenstufe {{level}}"
+  },
   "permanent": {
     "expandGroup": "{{name}}-Gruppe aufklappen",
     "collapseGroup": "{{name}}-Gruppe zuklappen",

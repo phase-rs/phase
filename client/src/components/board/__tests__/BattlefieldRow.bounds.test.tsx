@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
+import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
 import { keepHeldOutsets } from "../heldOutsets.ts";
 import { creatureHeightDemand, fitBattlefieldLines, getStackCardSize } from "../boardSizing.ts";
 import { tapRestOverhangCss } from "../tapGeometry.ts";
@@ -385,9 +386,10 @@ describe("measured creature fitting", () => {
     useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
     usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "mtga", cardSize: "medium" });
     const groups = buildPlayerBattlefieldView(state, 1, false).creatures;
+    const openPile = vi.fn();
     const { container } = render(<div data-fit-lane>
       <BattlefieldRow groups={groups} rowType="creatures" fitted opponentCards splitOverview
-        overflow={<button>Creatures · 8</button>} />
+        overflow={<button data-creature-pile-launcher onClick={openPile}>Creatures · 8</button>} />
     </div>);
     const lane = container.querySelector<HTMLElement>("[data-fit-lane]")!;
     let box = new DOMRect(0, 0, 1200, 500);
@@ -406,13 +408,88 @@ describe("measured creature fitting", () => {
     expect(container.querySelector("button")).toBeNull();
     box = new DOMRect(0, 0, 120, 90);
     deliver();
-    // The launcher is the one control; the on-card pile total opens the same drawer.
-    expect(container.querySelectorAll("button:not([data-pile-total])")).toHaveLength(1);
-    expect(container.querySelector("button:not([data-pile-total])")?.textContent).toBe("Creatures · 8");
+    const launcher = container.querySelector<HTMLButtonElement>("[data-creature-pile-launcher]")!;
+    expect(launcher).toHaveTextContent("Creatures · 8");
+    const total = container.querySelector<HTMLButtonElement>("[data-permanent-count]")!;
+    expect(total).toHaveTextContent("×8");
+    expect(total.previousElementSibling).toHaveAttribute("data-permanent-card", "101");
+    fireEvent.click(total);
+    fireEvent.click(launcher);
+    expect(openPile).toHaveBeenCalledTimes(2);
     box = new DOMRect(0, 0, 1200, 500);
     deliver();
     expect(container.querySelectorAll("[data-row-unit]")).toHaveLength(8);
     expect(container.querySelector("button")).toBeNull();
+  });
+
+  it.each([
+    { pile: "front", unbounded: [101, 102], count: "∞" },
+    { pile: "behind the front", unbounded: [103, 104], count: "∞" },
+    { pile: "finite", unbounded: [], count: "×10" },
+  ])("opens the folded creature drawer from the row total with $pile pile", ({ unbounded, count }) => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(2560, 1440);
+    const creatures = [
+      creature("Grizzly Bears", 101), creature("Grizzly Bears", 102),
+      creature("Savannah Lions", 103, 2, 1), creature("Savannah Lions", 104, 2, 1),
+      ...Array.from({ length: 6 }, (_, i) => creature(`Layout-only creature ${i}`, 105 + i)),
+    ].map(builder => builder.ownedBy(1).build());
+    const state = {
+      ...gameStateFactory.withPlayers(0, 1).withObjects(...creatures).priority(0).build(),
+      derived: { unbounded_pile: unbounded },
+    };
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "mtga", cardSize: "medium" });
+    const { container } = render(<div data-fit-lane>
+      <BattlefieldZoneOverflow groups={buildPlayerBattlefieldView(state, 1, false).creatures} zone="creatures"
+        side="left" opponentCards multiplayerOpponent />
+    </div>);
+    const lane = container.querySelector<HTMLElement>("[data-fit-lane]")!;
+    Object.defineProperties(lane, { clientWidth: { value: 120 }, clientHeight: { value: 90 } });
+    act(() => {
+      for (const observer of observers) if (observer.targets.has(lane)) observer.deliver(lane, 120, 90);
+    });
+    const total = container.querySelector("button[data-permanent-count='row-total']");
+    expect(total?.textContent).toBe(count);
+    expect(total?.previousElementSibling).toHaveAttribute("data-permanent-card", "101");
+    fireEvent.click(total!);
+    expect(document.querySelector('[role="dialog"][aria-label="Creatures (10)"]')).toBeVisible();
+  });
+
+  it("counts every creature in the folded row and numbers its copies by name", () => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(2560, 1440);
+    const creatures = [
+      creature("Grizzly Bears", 101), creature("Grizzly Bears", 102),
+      creature("Savannah Lions", 103, 2, 1), creature("Savannah Lions", 104, 2, 1).params({ goaded_by: [0] }),
+      creature("Ring holder", 105), creature("Class creature", 106).params({ class_level: 2 }),
+      ...Array.from({ length: 4 }, (_, i) => creature(`Layout-only creature ${i}`, 107 + i)),
+    ].map(builder => builder.ownedBy(1).build());
+    const state = {
+      ...gameStateFactory.withPlayers(0, 1).withObjects(...creatures).priority(0).build(),
+      ring_bearer: { 1: 105 },
+    };
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "mtga", cardSize: "medium" });
+    const { container, getByRole, getByText, queryByText } = render(<div data-fit-lane>
+      <BattlefieldZoneOverflow groups={buildPlayerBattlefieldView(state, 1, false).creatures} zone="creatures"
+        side="left" opponentCards multiplayerOpponent />
+    </div>);
+    const lane = container.querySelector<HTMLElement>("[data-fit-lane]")!;
+    Object.defineProperties(lane, { clientWidth: { value: 120 }, clientHeight: { value: 90 } });
+    act(() => {
+      for (const observer of observers) if (observer.targets.has(lane)) observer.deliver(lane, 120, 90);
+    });
+    const total = container.querySelector("button[data-permanent-count='row-total']");
+    expect(total).toHaveTextContent("×10");
+    const trigger = getByRole("button", { name: /^Statuses of Grizzly Bears: Goaded, 1 of 10/ });
+    expect(trigger).toHaveTextContent(/Ring-bearer ×1/);
+    const levelPill = trigger.querySelector('[data-permanent-status="level"]');
+    expect(levelPill?.querySelector(".permanent-status-label")).toHaveTextContent(/^Class level 2$/);
+    expect(levelPill?.querySelector(".permanent-status-count")).toHaveTextContent(/^×1$/);
+    fireEvent.click(trigger);
+    expect(getByText("Savannah Lions #2 — Goaded by You")).toBeVisible();
+    expect(queryByText(/^Savannah Lions #4/)).not.toBeInTheDocument();
   });
 
   it.each(["art_crop", "full_card"] as const)("fits a tapped %s face without falling back to invalid pile dimensions", (display) => {

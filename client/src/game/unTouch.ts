@@ -29,6 +29,16 @@ export const ATTACHMENT_CONTROL_ATTRIBUTE = "data-attachment-control";
  */
 export const KEYWORD_BADGE_ATTRIBUTE = "data-keyword-badge";
 
+/** Carried by marker details panels, which do not interrupt touches on the board. */
+export const MARKER_LIST_ATTRIBUTE = "data-marker-list";
+const MARKER_LIST_SELECTOR = `[${MARKER_LIST_ATTRIBUTE}]`;
+
+/**
+ * Carried by the status-pill trigger on the card's bottom edge. Its inboard
+ * portion is part of the card face; anything beyond the edge is not.
+ */
+export const STATUS_BADGE_ATTRIBUTE = "data-status-badge";
+
 /** Carried by every rendered permanent, touchable or not. */
 const PERMANENT_CARD_ATTRIBUTE = "data-permanent-card";
 
@@ -119,20 +129,30 @@ export function cardFaceContainsPoint(
  * strip straddles the card's top-left edge; its overhanging portion is outside
  * the card face and must not register as a touch on the host, but its inboard
  * portion IS part of the card face.
+ * A count belongs to its slot's anchored face, even if the badge renders
+ * beside the face rather than inside it.
  */
 function touchableAt(
   element: Element | null | undefined,
   clientX?: number,
   clientY?: number,
 ): ObjectIncarnationRef | null {
+  if (element?.closest(MARKER_LIST_SELECTOR)) {
+    if (clientX === undefined || clientY === undefined) return null;
+    element = document.elementsFromPoint?.(clientX, clientY)
+      .find((hit) => !hit.closest(MARKER_LIST_SELECTOR));
+  }
   if (element?.closest(`[${ATTACHMENT_CONTROL_ATTRIBUTE}]`)) return null;
-  const card = element?.closest(`[${PERMANENT_CARD_ATTRIBUTE}]`);
+  const count = element?.closest("[data-permanent-count]");
+  const card = count
+    ? count.closest(".permanent-count-slot")?.querySelector("[data-permanent-card][data-permanent-count-anchor]")
+    : element?.closest(`[${PERMANENT_CARD_ATTRIBUTE}]`);
   if (!card) return null;
   if (clientX !== undefined && clientY !== undefined) {
     if (card instanceof HTMLElement && !cardFaceContainsPoint(card, clientX, clientY)) {
       return null;
     }
-  } else if (element?.closest(`[${KEYWORD_BADGE_ATTRIBUTE}]`)) {
+  } else if (element?.closest(`[${KEYWORD_BADGE_ATTRIBUTE}], [${STATUS_BADGE_ATTRIBUTE}]`)) {
     return null;
   }
   const marked = card?.getAttribute(UN_TOUCH_ATTRIBUTE);

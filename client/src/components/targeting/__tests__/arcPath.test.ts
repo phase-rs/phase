@@ -137,37 +137,32 @@ describe("routeArc", () => {
       .toBe(straightArrowPath(from, to));
   });
 
-  it("avoids a pile's count badge and name bar with one gentle bend inside the bounds", () => {
-    // The bounds contain the straight line, so the protected bands force the
-    // reroute. The straight line runs through both the name bar and the badge.
+  it("avoids an upright badge beside the pile's face with one gentle bend inside the bounds", () => {
+    // The base path clears the face but crosses the badge projecting above it.
     const bounds = { left: -20, top: 60, width: 440, height: 100 };
     const pile = {
       id: "pile",
       left: 180,
-      top: 85,
+      top: 102,
       width: 80,
       height: 80,
-      countBand: { left: 0.05, top: 0.1, right: 0.35, bottom: 0.95 },
     };
-    const countLeft = pile.left + pile.width * 0.05;
-    const countRight = pile.left + pile.width * 0.35;
-    const countTop = pile.top + pile.height * 0.1;
-    const countBottom = pile.top + pile.height * 0.95;
-    const inCountBand = (point: Point) => point.x >= countLeft && point.x <= countRight
-      && point.y >= countTop && point.y <= countBottom;
+    const badge: ArcObstacle = { id: "pile", kind: "count-badge", left: 177, top: 86, width: 32, height: 19 };
+    const inBadge = (point: Point) => point.x >= badge.left && point.x <= badge.left + badge.width
+      && point.y >= badge.top && point.y <= badge.top + badge.height;
 
     // Reach guard: the bounds contain the straight line, and it runs through
     // the badge, so only the protected bands can force the reroute.
     const basePoints = sampleArc(straightArrowPath(from, to), 400);
-    expect(basePoints.some(inCountBand)).toBe(true);
+    expect(basePoints.some(inBadge)).toBe(true);
     expect(basePoints.every((point) => point.x >= bounds.left && point.x <= bounds.left + bounds.width
       && point.y >= bounds.top && point.y <= bounds.top + bounds.height)).toBe(true);
 
-    const routed = routeArc(from, to, [pile], { bounds, strokeWidth: 4 });
+    const routed = routeArc(from, to, [pile, badge], { bounds, strokeWidth: 4 });
     const points = sampleArc(routed, 400);
 
     expect(routed).not.toBe(straightArrowPath(from, to));
-    expect(points.some(inCountBand)).toBe(false);
+    expect(points.some(inBadge)).toBe(false);
     for (const point of points) {
       expect(point.x).toBeGreaterThanOrEqual(bounds.left);
       expect(point.x).toBeLessThanOrEqual(bounds.left + bounds.width);
@@ -187,19 +182,11 @@ describe("routeArc", () => {
       top: 85,
       width: 80,
       height: 80,
-      countBand: { left: 0.05, top: 0.1, right: 0.35, bottom: 0.95 },
     };
-    // Bounds that contain the straight line, so an unexcluded pile would be
-    // an obstacle through its bands; excluding it leaves the base route.
+    const badge: ArcObstacle = { id: "200", ids: pile.ids, kind: "count-badge", left: 177, top: 84, width: 32, height: 19 };
     const bounds = { left: -20, top: 60, width: 440, height: 100 };
-    expect(routeArc(from, to, [pile], { excludeIds: ["101"], bounds, strokeWidth: 4 }))
-      .toBe(straightArrowPath(from, to));
-
-    // An attack from the pile's representative leaves it excluded too.
-    const target = { x: 220, y: 400 };
-    const bare = routeAttackArrow(pile, target, []);
-    expect(routeAttackArrow(pile, target, [pile], { excludeIds: ["200"], strokeWidth: 4 }))
-      .toEqual(bare);
+    const options = { excludeIds: ["101"], bounds, strokeWidth: 4 };
+    expect(routeArc(from, to, [pile, badge], options)).toBe(routeArc(from, to, [], options));
   });
 
   it("excludes a grouped pile obstacle when any member it stands for is excluded", () => {
@@ -410,13 +397,13 @@ describe("routeArc", () => {
       x: tipX - ux * back + nx * half,
       y: tipY - uy * back + ny * half,
     };
-    const badge = {
+    const badge: ArcObstacle = {
       id: "badge",
       left: corner.x - 0.25,
       top: corner.y - 0.25,
       width: 0.5,
       height: 0.5,
-      countBand: { left: 0, top: 0, right: 1, bottom: 1 },
+      kind: "count-badge",
     };
     // Reach guard: the centreline misses the badge; only the painted head
     // crosses it.
@@ -475,43 +462,38 @@ describe("routeAttackArrow", () => {
     expect(route.d).toBe(straightArrowPath(aimed, target));
   });
 
-  it("keeps an endpoint pile's overhanging count badge protected when the card body is excluded", () => {
+  it("keeps the aimed tail even when it starts on the endpoint pile's own count", () => {
     const pile = { id: "20", ids: ["20", "21"], left: 300, top: 400, width: 60, height: 84 };
-    const overhang = {
+    const badge: ArcObstacle = {
       id: "20",
       ids: ["20", "21"],
-      left: 288,
-      top: 388,
+      left: 297,
+      top: 384,
       width: 32,
-      height: 32,
-      countBand: { left: 0, top: 0, right: 1, bottom: 1 },
-      countOnly: true,
+      height: 19,
+      kind: "count-badge",
     };
     const target = { x: 100, y: 100 };
     const gap = 6;
     const aimed = trimArrowToPoint(pile, target, gap).from;
-    // Reach guard: the aimed tail starts on the overhanging badge.
-    expect(aimed.x).toBeGreaterThanOrEqual(overhang.left);
-    expect(aimed.x).toBeLessThanOrEqual(overhang.left + overhang.width);
-    expect(aimed.y).toBeGreaterThanOrEqual(overhang.top);
-    expect(aimed.y).toBeLessThanOrEqual(overhang.top + overhang.height);
+    // Reach guard: the aimed tail starts on the badge.
+    expect(aimed.x).toBeGreaterThanOrEqual(badge.left);
+    expect(aimed.x).toBeLessThanOrEqual(badge.left + badge.width);
+    expect(aimed.y).toBeGreaterThanOrEqual(badge.top);
+    expect(aimed.y).toBeLessThanOrEqual(badge.top + badge.height);
 
-    const route = routeAttackArrow(pile, target, [pile, overhang], {
+    const route = routeAttackArrow(pile, target, [pile, badge], {
       excludeIds: ["20"],
       strokeWidth: 4,
       gap,
     });
 
-    expect(route.from).not.toEqual(aimed);
-    const tailOnBadge = route.from.x >= overhang.left
-      && route.from.x <= overhang.left + overhang.width
-      && route.from.y >= overhang.top
-      && route.from.y <= overhang.top + overhang.height;
-    expect(tailOnBadge).toBe(false);
+    expect(route.from).toEqual(aimed);
+    expect(route).toEqual(routeAttackArrow(pile, target, [], { strokeWidth: 4, gap }));
 
     // An unrelated pile's badge stays protected for an arrow that excludes
     // only its own endpoints.
-    const unrelated = { ...overhang, id: "30", ids: ["30"], left: 185, top: 90, width: 40, height: 40 };
+    const unrelated = { ...badge, id: "30", ids: ["30"], left: 185, top: 90 };
     const from = { x: 0, y: 100 };
     const to = { x: 400, y: 100 };
     expect(routeArc(from, to, [unrelated], { excludeIds: ["20"], strokeWidth: 4 }))
@@ -640,17 +622,6 @@ describe("routeBlockArrow", () => {
       && point.y >= card.top && point.y <= card.top + card.height * 0.2;
   }
 
-  function inCountBand(
-    point: Point,
-    card: { left: number; top: number; width: number; height: number },
-    band: { left: number; top: number; right: number; bottom: number },
-  ) {
-    return point.x >= card.left + card.width * band.left
-      && point.x <= card.left + card.width * band.right
-      && point.y >= card.top + card.height * band.top
-      && point.y <= card.top + card.height * band.bottom;
-  }
-
   it("leaves an ordinary block from the centre of the top edge", () => {
     const blocker = { left: 100, top: 400, width: 80, height: 110 };
     const attacker = { left: 100, top: 100, width: 80, height: 120 };
@@ -712,15 +683,15 @@ describe("routeBlockArrow", () => {
     const endpoints = blockArrowEndpoints(blocker, attacker, gap);
     const blockerObstacle: ArcObstacle = { id: "blocker", ...blocker };
     const neighbour = { left: 110, top: 300, width: 70, height: 80 };
-    const countBand = { left: 0.05, top: 0.2, right: 0.35, bottom: 0.9 };
-    const neighbourObstacle: ArcObstacle = { id: "neighbour", ...neighbour, countBand };
-    const inProtectedBand = (point: Point) => (
-      inCardNameBand(point, neighbour) || inCountBand(point, neighbour, countBand)
-    );
+    const neighbourObstacle: ArcObstacle = { id: "neighbour", ...neighbour };
+    const badge: ArcObstacle = { id: "neighbour", kind: "count-badge", left: 107, top: 284, width: 32, height: 19 };
+    const inProtectedBand = (point: Point) => inCardNameBand(point, neighbour)
+      || (point.x >= badge.left && point.x <= badge.left + badge.width
+        && point.y >= badge.top && point.y <= badge.top + badge.height);
 
     // Reach guard: the centre-tail route cannot clear the neighbouring card
     // within the bend cap and runs across its protected bands.
-    const centreOnly = routeArc(endpoints.from, endpoints.to, [neighbourObstacle], {
+    const centreOnly = routeArc(endpoints.from, endpoints.to, [neighbourObstacle, badge], {
       excludeIds: ["attacker"],
       strokeWidth,
       gap,
@@ -732,7 +703,7 @@ describe("routeBlockArrow", () => {
       blocker,
       endpoints.from,
       endpoints.to,
-      [blockerObstacle, neighbourObstacle],
+      [blockerObstacle, neighbourObstacle, badge],
       { excludeIds: ["attacker"], strokeWidth, gap, minBend },
     );
 

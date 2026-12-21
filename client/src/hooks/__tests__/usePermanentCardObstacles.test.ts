@@ -60,20 +60,19 @@ describe("usePermanentCardObstacles", () => {
       width: 60,
       height: 84,
     });
-    expect(result.current[0].countBand).toBeUndefined();
+    expect(result.current[0].kind).toBeUndefined();
   });
 
-  it("measures the viewer bottom row's sibling overhang badge as its own protected obstacle", () => {
+  it("measures the sibling badge in screen space and associates it with the card's grouped ids", () => {
     const shell = document.createElement("div");
     const pile = document.createElement("div");
     pile.dataset.permanentCard = "200";
     pile.dataset.groupedIds = "200 101";
     pile.getBoundingClientRect = () => new DOMRect(100, 200, 60, 84);
-    const overhang = document.createElement("button");
-    overhang.dataset.pileCountButton = "";
-    overhang.dataset.pileCountOverhang = "";
-    overhang.getBoundingClientRect = () => new DOMRect(88, 188, 32, 32);
-    shell.append(pile, overhang);
+    const badge = document.createElement("button");
+    badge.dataset.permanentCount = "";
+    badge.getBoundingClientRect = () => new DOMRect(97, 184, 32, 19);
+    shell.append(pile, badge);
     document.body.append(shell);
 
     const { result } = renderHook(() => usePermanentCardObstacles(true));
@@ -83,39 +82,35 @@ describe("usePermanentCardObstacles", () => {
     expect(result.current).toContainEqual(expect.objectContaining({
       id: "200",
       ids: ["200", "101"],
-      left: 88,
-      top: 188,
+      left: 97,
+      top: 184,
       width: 32,
-      height: 32,
-      countBand: { left: 0, top: 0, right: 1, bottom: 1 },
-      // The badge stays protected when the card body is an excluded endpoint.
-      countOnly: true,
+      height: 19,
+      kind: "count-badge",
     }));
-    // The card body itself still follows the endpoint exclusion.
-    expect(result.current.find((obstacle) => obstacle.countOnly !== true)?.countOnly).toBeUndefined();
+    expect(result.current.find((obstacle) => obstacle.kind === undefined)).toMatchObject({ left: 100, top: 200 });
   });
 
-  it("carries a collapsed pile's count badge as a band in the card frame", () => {
+  it("does not associate a nested permanent's count with its host", () => {
     const pile = document.createElement("div");
     pile.dataset.permanentCard = "200";
     pile.dataset.groupedIds = "200 101";
     pile.getBoundingClientRect = () => new DOMRect(100, 200, 60, 84);
-    const badge = document.createElement("div");
-    badge.dataset.pileCount = "";
-    // Its drawn place: the top-left of the card's art.
-    badge.getBoundingClientRect = () => new DOMRect(104, 214, 18, 16);
-    pile.append(badge);
+    const attached = document.createElement("div");
+    attached.dataset.permanentCard = "201";
+    attached.getBoundingClientRect = () => new DOMRect(122, 200, 60, 84);
+    const badge = document.createElement("button");
+    badge.dataset.permanentCount = "";
+    badge.getBoundingClientRect = () => new DOMRect(119, 184, 32, 19);
+    pile.append(attached, badge);
     document.body.append(pile);
 
     const { result } = renderHook(() => usePermanentCardObstacles(true));
     act(() => flushFrames(6));
 
-    expect(result.current).toHaveLength(1);
-    const band = result.current[0].countBand;
-    expect(band).toBeDefined();
-    expect(band?.left).toBeCloseTo((104 - 100) / 60, 6);
-    expect(band?.top).toBeCloseTo((214 - 200) / 84, 6);
-    expect(band?.right).toBeCloseTo((104 + 18 - 100) / 60, 6);
-    expect(band?.bottom).toBeCloseTo((214 + 16 - 200) / 84, 6);
+    expect(result.current).toHaveLength(3);
+    expect(result.current.filter(obstacle => obstacle.kind === "count-badge")).toEqual([
+      expect.objectContaining({ id: "201", ids: ["201"] }),
+    ]);
   });
 });

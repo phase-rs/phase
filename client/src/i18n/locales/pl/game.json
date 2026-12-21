@@ -365,6 +365,33 @@
       "off": "Zawsze wył."
     }
   },
+  "markers": {
+    "keywords": "Słowa kluczowe",
+    "statuses": "Stany",
+    "keywordsOf": "{{name}}: słowa kluczowe",
+    "statusesOf": "{{name}}: stany",
+    "statusesWithAffected": "Stany karty {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} karty z {{total}}",
+    "affectedMembers_many": "{{count}} kart z {{total}}",
+    "affectedMembers_one": "{{count}} karta z {{total}}",
+    "affectedMembers_other": "{{count}} karty z {{total}}",
+    "close": "Zamknij",
+    "printed": "Wydrukowane",
+    "granted": "Przyznane",
+    "goaded": "Podjudzony",
+    "goadedBy": "Podjudzony przez {{players}}",
+    "suspected": "Podejrzany",
+    "solved": "Sprawa rozwiązana",
+    "unsolved": "Sprawa nierozwiązana",
+    "phasedOut": "Poza fazą",
+    "ringBearer": "Powiernik Pierścienia",
+    "unblockable": "Nie może być blokowany",
+    "paired": "Sparowany",
+    "fanMember": "{{name}} nr {{position}}",
+    "classLevels": "Poziom klasy",
+    "classLevel": "Poziom klasy {{level}}"
+  },
   "permanent": {
     "expandGroup": "Rozwiń grupę {{name}}",
     "collapseGroup": "Zwiń grupę {{name}}",

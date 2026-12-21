@@ -367,12 +367,12 @@ for (const touch of [false, true]) {
       await load(page, 4, "block", false, "art_crop", false, CROWD);
       for (const seat of [1, 2, 3]) {
         await expect(pile(page, seat)).toHaveText(`Creatures · ${CROWD}`);
-        await expect(page.getByTestId(`player-area-${seat}`).locator("[data-pile-total]")).toHaveText(`×${CROWD}`);
+        await expect(page.getByTestId(`player-area-${seat}`).locator("[data-pile-layout] [data-permanent-count]")).toHaveText(`×${CROWD}`);
         await expect(page.getByTestId(`player-area-${seat}`).locator("[data-permanent-card]")).toHaveCount(2); // Front creature and Forest.
       }
       await outlined(card(page, 100), "sky-400");
       await point(page, card(page, 100), touch);
-      const pileTotal = page.getByTestId("player-area-1").locator("[data-pile-total]");
+      const pileTotal = page.getByTestId("player-area-1").locator("[data-pile-layout] [data-permanent-count]");
       await point(page, pileTotal, touch);
       await expect(drawer(page)).toBeVisible();
       await settle(page);

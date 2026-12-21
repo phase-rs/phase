@@ -11,7 +11,7 @@ import {
   getKeywordDisplayText,
   getKeywordName,
   getKeywordReminderText,
-  isGrantedKeyword,
+  getGrantedKeywordFlags,
   sortKeywords,
 } from "../keywordProps";
 
@@ -344,6 +344,29 @@ describe("getKeywordDetail", () => {
   });
 });
 
+describe("getKeywordDetail for object-shaped numeric keywords", () => {
+  it("prints the number for Bloodthirst and the quality for Devour, never an object", () => {
+    expect(getKeywordDetail({ Bloodthirst: { type: "Fixed", data: 2 } })).toBe("2");
+    expect(getKeywordDetail({ Bloodthirst: { type: "X" } })).toBe("X");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: "Creature" } })).toBe("2 Creature");
+    expect(getKeywordDetail({ Devour: { n: 1, quality: { Subtype: "Goblin" } } })).toBe("1");
+  });
+
+  it("prints the number for the later u32 keywords", () => {
+    for (const name of ["Afflict", "StartingIntensity", "Frenzy", "Ripple", "Teamwork", "Casualty", "Discover"]) {
+      expect(getKeywordDetail({ [name]: 3 })).toBe("3");
+    }
+  });
+
+  it("renders Hexproof from through the protection wording and string payloads as text", () => {
+    expect(getKeywordDetail({ HexproofFrom: { type: "Color", data: "Blue" } })).toBe("from blue");
+    expect(getKeywordDetail({ HexproofFrom: { type: "ChosenColor" } })).toBe("from chosen color");
+    expect(getKeywordDetail({ Offering: "Goblin" })).toBe("Goblin");
+    expect(getKeywordDetail({ Champion: "Elf" })).toBe("Elf");
+    expect(getKeywordDetail({ BandsWithOther: "Legend" })).toBe("Legend");
+  });
+});
+
 describe("getKeywordDisplayText", () => {
   it("combines name and detail", () => {
     expect(getKeywordDisplayText({ Equip: { type: "Cost", shards: [], generic: 3 } })).toBe("Equip {3}");
@@ -354,6 +377,18 @@ describe("getKeywordDisplayText", () => {
       } as unknown as Keyword),
     ).toBe("Crew 3");
     expect(getKeywordDisplayText({ Firebending: { type: "Fixed", value: 2 } })).toBe("Firebending 2");
+  });
+
+  it.each<{ keyword: Keyword; text: string }>([
+    { keyword: { HexproofFrom: { type: "CardType", data: "instants" } }, text: "Hexproof from instants" },
+    { keyword: { HexproofFrom: { type: "Color", data: "Black" } }, text: "Hexproof from black" },
+    { keyword: { HexproofFrom: { type: "Color", data: "White" } }, text: "Hexproof from white" },
+    { keyword: { HexproofFrom: { type: "CardType", data: "Planeswalkers" } }, text: "Hexproof from planeswalkers" },
+    { keyword: { HexproofFrom: { type: "ChosenColor" } }, text: "Hexproof from chosen color" },
+    { keyword: { HexproofFrom: { type: "CardType", data: "" } }, text: "Hexproof From" },
+  ])("renders $text without changing the printed/granted name", ({ keyword, text }) => {
+    expect(getKeywordDisplayText(keyword)).toBe(text);
+    expect(getKeywordName(keyword)).toBe("Hexproof From");
   });
 
   it("returns just name for simple keywords", () => {
@@ -382,19 +417,30 @@ describe("getKeywordReminderText", () => {
   });
 });
 
-describe("isGrantedKeyword", () => {
+describe("getGrantedKeywordFlags", () => {
   it("returns true when keyword is not in base", () => {
-    expect(isGrantedKeyword("Flying", ["Deathtouch"])).toBe(true);
+    expect(getGrantedKeywordFlags(["Flying"], ["Deathtouch"])).toEqual([true]);
   });
 
   it("returns false when keyword is in base", () => {
-    expect(isGrantedKeyword("Flying", ["Flying", "Deathtouch"])).toBe(false);
+    expect(getGrantedKeywordFlags(["Flying"], ["Flying", "Deathtouch"])).toEqual([false]);
   });
 
   it("compares by name for parameterized keywords", () => {
     const current: Keyword = { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } };
     const base: Keyword[] = [{ Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 1 } } }];
-    expect(isGrantedKeyword(current, base)).toBe(false);
+    expect(getGrantedKeywordFlags([current], base)).toEqual([false]);
+  });
+
+  it("does not mark additional instances of a base keyword as granted", () => {
+    const ward = { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } };
+    expect(getGrantedKeywordFlags([ward, ward, ward], [ward])).toEqual([false, false, false]);
+  });
+
+  it("marks neither Protection quality granted when Protection is in the base keywords", () => {
+    const blue: Keyword = { Protection: { Color: "Blue" } };
+    const red: Keyword = { Protection: { Color: "Red" } };
+    expect(getGrantedKeywordFlags([blue, red], [blue])).toEqual([false, false]);
   });
 });
 

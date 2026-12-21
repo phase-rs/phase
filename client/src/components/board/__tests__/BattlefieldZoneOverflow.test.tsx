@@ -595,7 +595,9 @@ describe("BattlefieldZoneOverflow", () => {
         expect(container.querySelectorAll("[data-object-id]")).toHaveLength(1);
         expect(face.getAttribute("data-grouped-ids")?.split(" ")).toEqual(["12", "14", "15", "16", "17"]);
         const shell = face.closest("[data-group-shell]")!;
-        expect(shell).toHaveTextContent("×5");
+        expect(container.querySelectorAll("[data-permanent-count]")).toHaveLength(1);
+        expect(face.nextElementSibling).toHaveAttribute("data-permanent-count");
+        expect(face.nextElementSibling).toHaveTextContent(/^×17$/);
         if (kind !== "incoming") {
           expect(shell.querySelector("[data-pile-ring]")).toHaveClass(
             kind === "blocker" || kind === "committedBlocker" ? "ring-sky-400" : "ring-orange-400",

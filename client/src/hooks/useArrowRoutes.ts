@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import {
   blockArrowTailCandidates,
+  isExcludedArcObstacle,
   routeArc,
   routeAttackArrow,
   routeBlockArrow,
@@ -264,12 +265,7 @@ function obstacleSignature(obstacles: readonly ArcObstacle[]): string {
     if (obstacle.outline) {
       signature += `~${Math.round(obstacle.outline.width)},${Math.round(obstacle.outline.height)},${Math.round(obstacle.outline.angleDeg)}`;
     }
-    if (obstacle.countBand) {
-      const band = obstacle.countBand;
-      signature += `+${Math.round(band.left * 1000)},${Math.round(band.top * 1000)}`
-        + `,${Math.round(band.right * 1000)},${Math.round(band.bottom * 1000)}`;
-    }
-    if (obstacle.countOnly) signature += "c";
+    if (obstacle.kind === "count-badge") signature += "c";
     signature += `#${obstacle.id ?? ""}:${obstacle.ids?.join(",") ?? ""};`;
   }
   obstacleSignatures.set(obstacles, signature);
@@ -799,7 +795,7 @@ export function useCachedArrowRoutes(
   const wallNow = Date.now();
   const inMotion = cardsInMotion();
   const routes = new Map<string, string>();
-  const passFull = new Map<string, string>();
+  const passFull = new Map<string, { d: string; request: ArrowRouteRequest; excludeKey: string }>();
   const passBase = new Map<string, string>();
   const seen = new Set<string>();
   let stalePending = false;
@@ -819,16 +815,25 @@ export function useCachedArrowRoutes(
     return base;
   };
 
-  const routedWithinBudget = (request: ArrowRouteRequest, geometry: string): string | null => {
+  const routedWithinBudget = (request: ArrowRouteRequest, geometry: string, excludeKey: string): string | null => {
     const cached = passFull.get(geometry);
-    if (cached !== undefined) return cached;
+    if (cached && cached.request.obstacles === request.obstacles) {
+      if (cached.excludeKey === excludeKey) return cached.d;
+      // Covered pile members share a route only when they exclude the same
+      // surfaces, including the count badges those surfaces carry.
+      const before = new Set(cached.request.excludeIds?.map(String));
+      const after = new Set(request.excludeIds?.map(String));
+      if (request.obstacles.every((obstacle) =>
+        isExcludedArcObstacle(obstacle, before) === isExcludedArcObstacle(obstacle, after)
+      )) return cached.d;
+    }
     if (fullSearchCount >= MAX_FULL_ROUTES_PER_RENDER) return null;
     if (!routeSearchAllowed()) return null;
     const started = performance.now();
     fullSearchCount += 1;
     const d = routeFull(request, router, headsByKey.get(request.key) ?? EMPTY_HEADS);
     chargeRouteSearch(performance.now() - started);
-    passFull.set(geometry, d);
+    passFull.set(geometry, { d, request, excludeKey });
     return d;
   };
 
@@ -873,9 +878,9 @@ export function useCachedArrowRoutes(
 
     // A new arrow has nothing to hold onto; it is routed within this pass's
     // search budget, or draws the plain arc now and is routed on a later
-    // frame. One search per pile geometry per pass.
+    // frame. Pile arrows can share a search when their exclusions agree.
     if (entry.cachedD === null) {
-      const d = routedWithinBudget(request, geometry);
+      const d = routedWithinBudget(request, geometry, excludeKey);
       if (d === null) {
         routeQueuePending = true;
         const base = baseWithinPass(request, geometry);
@@ -961,7 +966,7 @@ export function useCachedArrowRoutes(
       continue;
     }
 
-    const d = routedWithinBudget(request, geometry);
+    const d = routedWithinBudget(request, geometry, excludeKey);
     if (d === null) {
       routeQueuePending = true;
       entry.stale = true;

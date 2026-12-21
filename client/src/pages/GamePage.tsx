@@ -90,6 +90,7 @@ import { SharedArrowMeasurementsProvider } from "../hooks/useSharedArrowMeasurem
 import { BlockRequirementBadges } from "../components/combat/BlockRequirementBadges.tsx";
 import { AttackRequirementBadges } from "../components/combat/AttackRequirementBadges.tsx";
 import { BlockerConstraintBadges } from "../components/combat/BlockerConstraintBadges.tsx";
+import { BoardInputGatedContext } from "../components/board/BoardInteractionContext.tsx";
 import { GameBoard } from "../components/board/GameBoard.tsx";
 import { CardImage } from "../components/card/CardImage.tsx";
 import { GameCardPreview } from "../components/card/GameCardPreview.tsx";
@@ -2240,17 +2241,19 @@ function GamePageContent({
           data-flex-zone="battlefield"
           data-tap-through
         >
-          <GameBoard
-            effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
-            oppHud={oppHud}
-            playerHud={slimBar ? undefined : playerHud}
-            commandUnderPilesFor={opponentDockPlayerId}
-            commandReserve={commandReserve}
-            commandInRail={slimBar && !isSpectatorMode}
-            onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
-            onViewZone={handleViewZone}
-            tableWashHost={tableWashHost}
-          />
+          <BoardInputGatedContext.Provider value={isReconnecting}>
+            <GameBoard
+              effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
+              oppHud={oppHud}
+              playerHud={slimBar ? undefined : playerHud}
+              commandUnderPilesFor={opponentDockPlayerId}
+              commandReserve={commandReserve}
+              commandInRail={slimBar && !isSpectatorMode}
+              onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
+              onViewZone={handleViewZone}
+              tableWashHost={tableWashHost}
+            />
+          </BoardInputGatedContext.Provider>
         </div>
 
         {/* Row 3: Player hand + zones. The hand is top-anchored in this row, so

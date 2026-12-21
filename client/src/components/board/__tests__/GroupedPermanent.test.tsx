@@ -98,7 +98,6 @@ function renderGroup(options: {
   committedBlockerIds?: Set<number>;
   group?: GroupedPermanentType;
   rowType?: BattlefieldRowType;
-  viewerBottomRow?: boolean;
   onExpand?: () => void;
 } = {}) {
   const group = options.group ?? makeGroup();
@@ -127,7 +126,6 @@ function renderGroup(options: {
           manualExpanded: false,
           containsBlockableAttackerDuringBlockers: false,
         })}
-        viewerBottomRow={options.viewerBottomRow}
         onExpand={options.onExpand ?? vi.fn()}
       />
     </BoardInteractionContext.Provider>,
@@ -198,6 +196,109 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     cleanup();
     motionState.reduced = false;
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  });
+
+  it("shows the ordered union once on the front of the fan, also when mana preview changes the front", () => {
+    const gameState = useGameStore.getState().gameState!;
+    const ids = [1, 2, 3, 4];
+    const objects = {
+      ...gameState.objects,
+      1: { ...gameState.objects[1], is_suspected: true },
+      2: { ...gameState.objects[2], goaded_by: [0] },
+      3: { ...gameState.objects[3], goaded_by: [0] },
+    };
+    useGameStore.setState({ gameState: { ...gameState, objects, battlefield: ids } });
+    renderGroup({ group: makeGroup(ids) });
+    const expectUnionOn = (id: string) => {
+      const trigger = screen.getByRole("button", { name: "Statuses of Saproling: Goaded, 2 of 4 and Suspected, 1 of 4" });
+      expect(trigger.closest("[data-permanent-card]")).toHaveAttribute("data-permanent-card", id);
+      expect(trigger).toHaveTextContent(/Goaded ×2.*Suspected ×1/);
+    };
+    expectUnionOn("4");
+    act(() => useGameStore.setState({ manaPaymentPreviewSourceIds: [1, 2] }));
+    expectUnionOn("2");
+    act(() => useGameStore.setState({ manaPaymentPreviewSourceIds: [] }));
+    expectUnionOn("4");
+  });
+
+  it("names affected copies and keeps their individual status details", () => {
+    const gameState = useGameStore.getState().gameState!;
+    const objects = {
+      ...gameState.objects,
+      1: { ...gameState.objects[1], goaded_by: [0], paired_with: 4, class_level: 2 },
+      2: { ...gameState.objects[2], paired_with: 5, class_level: 3 },
+      4: { ...gameState.objects[4], name: "Grizzly Bears" },
+      5: { ...gameState.objects[5], name: "Serra Angel" },
+    };
+    const ids = [1, 2, 3];
+    useGameStore.setState({ gameState: {
+      ...gameState, objects, battlefield: ids,
+      derived: { temporary_cant_be_blocked: { 2: 5 } },
+    } });
+    renderGroup({ group: makeGroup(ids) });
+    fireEvent.click(screen.getByRole("button", { name: /^Statuses of Saproling:/ }));
+    const rows = within(screen.getByRole("dialog", { name: "Statuses of Saproling" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Goaded1 of 3Saproling #1 — Goaded by You",
+      "Can't be blocked1 of 3Saproling #2 — (from Serra Angel)",
+      "Paired2 of 3Saproling #1 — Grizzly BearsSaproling #2 — Serra Angel",
+      "Class level2 of 3Saproling #1 — Class level 2Saproling #2 — Class level 3",
+    ]);
+  });
+
+  it("shows a status shared by every fan member without repeating names or details", () => {
+    const gameState = useGameStore.getState().gameState!;
+    const ids = [1, 2, 3];
+    const objects = buildObjectMap(...ids.map((id) => ({ ...gameState.objects[id], goaded_by: [0] })));
+    useGameStore.setState({ gameState: { ...gameState, objects, battlefield: ids } });
+    renderGroup({ group: makeGroup(ids) });
+    fireEvent.click(screen.getByRole("button", { name: "Statuses of Saproling" }));
+    const rows = within(screen.getByRole("dialog", { name: "Statuses of Saproling" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual(["GoadedGoaded by You"]);
+  });
+
+  it.each([
+    { size: 3, goaded: [1] },
+    { size: 3, goaded: [2] },
+    { size: 3, goaded: [3] },
+    { size: 5, goaded: [1] },
+    { size: 5, goaded: [3] },
+    { size: 5, goaded: [5] },
+    { size: 5, goaded: [2, 4] },
+    { size: 5, goaded: [1, 2, 3, 4, 5] },
+  ])("lists only the goaded copies $goaded on a counted group of $size", ({ size, goaded }) => {
+    const gameState = useGameStore.getState().gameState!;
+    const ids = Array.from({ length: size }, (_, i) => i + 1);
+    const objects = buildObjectMap(...ids.map((id) => ({
+      ...gameState.objects[id], goaded_by: goaded.includes(id) ? [0] : [],
+    })));
+    useGameStore.setState({ gameState: { ...gameState, objects, battlefield: ids } });
+    const { container } = renderGroup({ group: makeGroup(ids) });
+    expect(container.querySelector("[data-permanent-count]")).toHaveTextContent(`×${size}`);
+    const count = goaded.length;
+    const mixed = count < size;
+    const trigger = screen.getByRole("button", { name: mixed
+      ? `Statuses of Saproling: Goaded, ${count} of ${size}`
+      : "Statuses of Saproling" });
+    expect(trigger.closest("[data-permanent-card]")).toHaveAttribute("data-permanent-card", size === 3 ? "3" : "1");
+    expect(trigger).toHaveTextContent(mixed ? `Goaded ×${count}` : /^Goaded$/);
+    if (mixed) {
+      act(() => trigger.focus());
+      const tooltip = screen.getByRole("tooltip");
+      expect(tooltip).toBeVisible();
+      expect(tooltip).toContainElement(document.getElementById(trigger.getAttribute("aria-describedby") ?? ""));
+      expect(trigger).toHaveAccessibleDescription(new RegExp(`Saproling #${goaded[0]} — Goaded by You`));
+    }
+    fireEvent.click(trigger);
+    const list = within(screen.getByRole("dialog", { name: "Statuses of Saproling" }));
+    if (mixed) {
+      expect(list.getByText(`${count} of ${size}`)).toBeVisible();
+      expect(list.getAllByText(/^Saproling #/).map((member) => member.textContent))
+        .toEqual(goaded.map((position) => `Saproling #${position} — Goaded by You`));
+    } else {
+      expect(list.getByText("Goaded by You")).toBeVisible();
+      expect(list.queryByText(/of 5|Saproling #/)).not.toBeInTheDocument();
+    }
   });
 
   it.each([
@@ -298,9 +399,12 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
   // SHOULD-FIX #1 (singleton trap): count <= 1 → "single" mode renders no count
   // badge, but ∞ is COUNT-INDEPENDENT, so a 1-member pile must still show ∞.
   it("renders ∞ for a single-member unbounded-pile group", () => {
-    renderGroup({ group: { ...makeGroup([1]), isUnboundedPile: true } });
-
-    expect(screen.getByText("∞")).toBeInTheDocument();
+    const { container } = renderGroup({ group: { ...makeGroup([1]), isUnboundedPile: true } });
+    const [badge] = container.querySelectorAll("[data-permanent-count]");
+    expect(container.querySelectorAll("[data-permanent-count]")).toHaveLength(1);
+    expect(badge).toHaveTextContent(/^∞$/);
+    expect(badge?.previousElementSibling).toHaveAttribute("data-permanent-card", "1");
+    expect(screen.queryByRole("button", { name: /Saproling group/ })).not.toBeInTheDocument();
   });
 
   it("renders a melded permanent inside the oversized melded frame", () => {
@@ -334,6 +438,7 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
 
     expect(container.querySelector("[data-melded-card]")).toBeNull();
     expect(container.querySelector('[data-object-id="1"]')).not.toBeNull();
+    expect(container.querySelector("[data-permanent-count]")).toBeNull();
   });
 
   it("renders ×N (not ∞) when a group is not an unbounded pile", () => {
@@ -350,41 +455,33 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     fireEvent.click(screen.getByRole("button", { name: "Expand Saproling group" }));
 
     expect(container.querySelectorAll("[data-object-id]")).toHaveLength(5);
+    const collapse = screen.getByRole("button", { name: "Collapse Saproling group" });
+    expect(collapse).toHaveTextContent(/^×5$/);
+    expect(container.querySelectorAll("[data-permanent-count]")).toHaveLength(1);
+    expect(collapse.previousElementSibling).toHaveAttribute("data-permanent-card", "1");
+    fireEvent.click(collapse);
+    expect(container.querySelectorAll("[data-object-id]")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Expand Saproling group" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Regroup duplicate creature groups" }));
 
     expect(container.querySelectorAll("[data-object-id]")).toHaveLength(1);
   });
 
-  it("draws the overhanging sibling badge only for the viewer's own bottom row", () => {
+  it.each([
+    { size: 3, rowType: "creatures" },
+    { size: 5, rowType: "lands" },
+  ] as const)("shows one ×$size badge for the first $rowType face and expands on click", ({ size, rowType }) => {
+    useUiStore.setState({ combatMode: "blockers" });
     const onExpand = vi.fn();
-    const view = renderGroup({ rowType: "lands", viewerBottomRow: true, onExpand });
-    const bottomBadge = screen.getByRole("button", { name: "Expand Saproling group" });
-    // Main's badge: a sibling of the card, overhanging its top-left, with no on-art count inside the card.
-    expect(bottomBadge.closest("[data-permanent-card]")).toBeNull();
-    expect(bottomBadge.closest("[data-pile-count]")).toBeNull();
-    expect(bottomBadge.hasAttribute("data-pile-count-overhang")).toBe(true);
-    expect(view.container.querySelector("[data-pile-count]")).toBeNull();
-    expect(bottomBadge.parentElement?.querySelector("[data-permanent-card]")).not.toBeNull();
-    expect(bottomBadge.className).toContain("-left-3");
-    expect(bottomBadge.className).toContain("-top-3");
-    fireEvent.click(bottomBadge);
+    const { container } = renderGroup({ group: makeGroup([1, 2, 3, 4, 5].slice(0, size)), rowType, onExpand });
+    const badge = screen.getByRole("button", { name: "Expand Saproling group" });
+    expect(container.querySelectorAll("[data-permanent-count]")).toHaveLength(1);
+    expect(badge.parentElement?.querySelector("[data-permanent-count-anchor]")).toHaveAttribute("data-permanent-card", "1");
+    expect(badge).toHaveTextContent(`×${size}`);
+    if (size === 3) expect(badge).toHaveClass("ring-sky-400");
+    fireEvent.click(badge);
     expect(onExpand).toHaveBeenCalledTimes(1);
-    view.unmount();
-
-    const higherRow = renderGroup({ rowType: "lands" });
-    const higherBadge = screen.getByRole("button", { name: "Expand Saproling group" });
-    expect(higherBadge.closest("[data-pile-count]")).not.toBeNull();
-    expect(higherBadge.closest("[data-permanent-card]")).not.toBeNull();
-    higherRow.unmount();
-
-    const waitingFor = useGameStore.getState().waitingFor as WaitingFor;
-    useGameStore.setState({ gameState: makeState(waitingFor, 1) });
-    const opponentRow = renderGroup({ rowType: "lands", viewerBottomRow: true });
-    const opponentBadge = screen.getByRole("button", { name: "Expand Saproling group" });
-    expect(opponentBadge.closest("[data-pile-count]")).not.toBeNull();
-    expect(opponentBadge.closest("[data-permanent-card]")).not.toBeNull();
-    opponentRow.unmount();
   });
 
   it("takes a mouse press on the count without firing the card's primary click", () => {
@@ -392,7 +489,8 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     const onExpand = vi.fn();
     renderGroup({ validAttackerIds: new Set([1, 2, 3, 4, 5]), onExpand });
     const badge = screen.getByRole("button", { name: "Expand Saproling group" });
-    const card = badge.closest<HTMLElement>("[data-permanent-card]")!;
+    const card = badge.previousElementSibling as HTMLElement;
+    expect(card).toHaveAttribute("data-permanent-card");
     const capture = vi.fn();
     Object.defineProperty(card, "setPointerCapture", { configurable: true, value: capture });
     Object.defineProperty(card, "releasePointerCapture", { configurable: true, value: vi.fn() });

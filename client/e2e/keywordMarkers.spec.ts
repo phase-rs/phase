@@ -1,0 +1,1471 @@
+// The page callbacks below run in the browser; the Node project this spec is
+// type-checked in has no DOM types of its own.
+/// <reference lib="dom" />
+/// <reference lib="es2024.promise" />
+import { readFileSync } from "node:fs";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openOnlineFixture } from "./onlineGameFixture";
+
+// Keyword markers and status pills on the battlefield. The Load Game State tests
+// use the real WASM adapter and its keyword projection; the reconnect test drives
+// the real WebSocket adapter. Names, costs, types, stats and Oracle text are printed.
+//
+// Viewer (seat 0) controls Serra Angel (printed Flying and Vigilance), Wall of
+// Omens (printed Defender, nothing granted) and Akroma's Memorial, which grants
+// flying, first strike, vigilance, trample, haste and protection from black and
+// from red. So Serra Angel mixes printed and granted keywords, the Wall's
+// granted list is the Memorial's whole list, and the Memorial's own source name
+// reaches the details list through `state.attribution`.
+// Every opponent controls a Grizzly Bears that Disrupt Decorum goaded for seat 0.
+const envelope: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
+if (!envelope || typeof envelope !== "object" || !("data" in envelope)
+  || !envelope.data || typeof envelope.data !== "object" || !("state" in envelope.data)
+  || !envelope.data.state || typeof envelope.data.state !== "object") {
+  throw new Error("StateUpdate contract fixture has no state");
+}
+const nativeDefaults = envelope.data.state;
+const objectContract: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/game_object.json", import.meta.url), "utf8"));
+if (!objectContract || typeof objectContract !== "object" || Array.isArray(objectContract)) {
+  throw new Error("GameObject contract fixture is not an object");
+}
+const nativeObjectDefaults = objectContract;
+if (!("players" in nativeDefaults) || !Array.isArray(nativeDefaults.players)) {
+  throw new Error("StateUpdate contract fixture has no players");
+}
+const playerContract: unknown = nativeDefaults.players[0];
+if (!playerContract || typeof playerContract !== "object" || Array.isArray(playerContract)) {
+  throw new Error("StateUpdate contract fixture has no player defaults");
+}
+const nativePlayerDefaults = playerContract;
+
+const GRANTED = [
+  "Flying", "FirstStrike", "Vigilance", "Trample", "Haste",
+  { Protection: { Color: "Black" } }, { Protection: { Color: "Red" } },
+];
+const noAbilities = { abilities: [], triggers: [], replacements: [] };
+const database = {
+  forest: {
+    name: "Forest", mana_cost: { type: "NoCost" },
+    card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
+    power: null, toughness: null, loyalty: null, defense: null, oracle_text: "({T}: Add {G}.)",
+    ...noAbilities, static_abilities: [], keywords: [],
+  },
+  mountain: {
+    name: "Mountain", mana_cost: { type: "NoCost" },
+    card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Mountain"] },
+    power: null, toughness: null, loyalty: null, defense: null, oracle_text: "({T}: Add {R}.)",
+    ...noAbilities, static_abilities: [], keywords: [],
+  },
+  island: {
+    name: "Island", mana_cost: { type: "NoCost" },
+    card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Island"] },
+    power: null, toughness: null, loyalty: null, defense: null, oracle_text: "({T}: Add {U}.)",
+    ...noAbilities, static_abilities: [], keywords: [],
+  },
+  isamaru: {
+    name: "Isamaru, Hound of Konda", mana_cost: { type: "Cost", generic: 0, shards: ["White"] },
+    card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Dog"] },
+    power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: null,
+    ...noAbilities, static_abilities: [], keywords: [],
+  },
+  "serra angel": {
+    name: "Serra Angel", mana_cost: { type: "Cost", generic: 3, shards: ["White", "White"] },
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Angel"] },
+    power: "4", toughness: "4", loyalty: null, defense: null, oracle_text: "Flying, vigilance",
+    ...noAbilities, static_abilities: [], keywords: ["Flying", "Vigilance"],
+  },
+  "wall of omens": {
+    name: "Wall of Omens", mana_cost: { type: "Cost", generic: 1, shards: ["White"] },
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Wall"] },
+    power: "0", toughness: "4", loyalty: null, defense: null,
+    oracle_text: "Defender\nWhen this creature enters, draw a card.",
+    ...noAbilities, static_abilities: [], keywords: ["Defender"],
+  },
+  "grizzly bears": {
+    name: "Grizzly Bears", mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
+    power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: null,
+    ...noAbilities, static_abilities: [], keywords: [],
+  },
+  "vile bile": {
+    name: "Vile Bile", mana_cost: { type: "Cost", generic: 1, shards: ["Black"] },
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Ooze"] },
+    // The engine stores integer stats; printed Vile Bile is 2½/2½.
+    power: "2", toughness: "2", loyalty: null, defense: null,
+    oracle_text: "Whenever a player's skin or fingernail touches this creature, that player loses 2 life.",
+    ...noAbilities, static_abilities: [], keywords: [],
+    triggers: [{
+      mode: "Touched",
+      execute: {
+        kind: "Spell",
+        effect: { type: "LoseLife", amount: { type: "Fixed", value: 2 }, target: { type: "TriggeringPlayer" } },
+        cost: null, sub_ability: null, duration: null, description: null, target_prompt: null, condition: null,
+        optional_targeting: false, optional: false, forward_result: false,
+      },
+      valid_card: { type: "SelfRef" }, origin: null, destination: null, trigger_zones: ["Battlefield"],
+      phase: null, optional: false, damage_kind: "Any", secondary: false, valid_target: { type: "Player" },
+      valid_source: null, description: "Whenever a player's skin or fingernail touches ~, that player loses 2 life.",
+      constraint: null, condition: null, batched: false,
+    }],
+  },
+  "akroma's memorial": {
+    name: "Akroma's Memorial", mana_cost: { type: "Cost", generic: 7, shards: [] },
+    card_type: { supertypes: ["Legendary"], core_types: ["Artifact"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "Creatures you control have flying, first strike, vigilance, trample, haste, and protection from black and from red.",
+    ...noAbilities,
+    static_abilities: [{
+      mode: "Continuous",
+      affected: { type: "Typed", type_filters: ["Creature"], controller: "You", properties: [] },
+      modifications: GRANTED.map((keyword) => ({ type: "AddKeyword", keyword })),
+      condition: null, affected_zone: null, effect_zone: null, active_zones: [], characteristic_defining: false,
+      description: "Creatures you control have flying, first strike, vigilance, trample, haste, and protection from black and from red.",
+    }],
+    keywords: [],
+  },
+  "barbarian class": {
+    name: "Barbarian Class", mana_cost: { type: "Cost", generic: 0, shards: ["Red"] },
+    card_type: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Class"] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "(Gain the next level as a sorcery to add its ability.)\nIf you would roll one or more dice, instead roll that many dice plus one and ignore the lowest roll.\n{1}{R}: Level 2\nWhenever you roll one or more dice, target creature you control gets +2/+0 and gains menace until end of turn.\n{2}{R}: Level 3\nCreatures you control have haste.",
+    ...noAbilities, static_abilities: [], keywords: [],
+  },
+} as const;
+type CardKey = keyof typeof database;
+const identities: Record<CardKey, { cardId: number; color: string[] }> = {
+  forest: { cardId: 1, color: [] },
+  "serra angel": { cardId: 2, color: ["White"] },
+  "wall of omens": { cardId: 3, color: ["White"] },
+  "grizzly bears": { cardId: 4, color: ["Green"] },
+  "akroma's memorial": { cardId: 5, color: [] },
+  mountain: { cardId: 6, color: [] },
+  island: { cardId: 7, color: [] },
+  isamaru: { cardId: 8, color: ["White"] },
+  "barbarian class": { cardId: 9, color: ["Red"] },
+  "vile bile": { cardId: 10, color: ["Black"] },
+};
+
+const SERRA = 101;
+const WALL = 102;
+const MEMORIAL = 103;
+const bearOf = (seat: number) => 110 + seat;
+const SERRA_PILE = 300;
+const OPPONENT_MEMORIAL = 306;
+const MOUNTAIN_FAN = 310;
+const BARBARIAN_CLASS = 320;
+const SERRA_PRINTED_REF = { oracle_id: "4b7ac066-e5c7-43e6-9e7e-2739b24a905d", face_name: "Serra Angel" };
+
+function boardObject(key: CardKey, id: number, owner: number, zone: "Battlefield" | "Library" | "Command", overrides: Record<string, unknown> = {}) {
+  const card = database[key];
+  const identity = identities[key];
+  const power = card.power === null ? null : Number(card.power);
+  const toughness = card.toughness === null ? null : Number(card.toughness);
+  return {
+    ...nativeObjectDefaults,
+    id, card_id: identity.cardId, owner, controller: owner, zone,
+    name: card.name, base_name: card.name,
+    card_types: card.card_type, base_card_types: card.card_type,
+    mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
+    power, base_power: power, toughness, base_toughness: toughness,
+    loyalty: card.loyalty, base_loyalty: card.loyalty,
+    color: identity.color, base_color: identity.color,
+    keywords: card.keywords, base_keywords: card.keywords,
+    abilities: card.abilities, base_abilities: card.abilities,
+    trigger_definitions: card.triggers, base_trigger_definitions: card.triggers,
+    static_definitions: card.static_abilities, base_static_definitions: card.static_abilities,
+    replacement_definitions: card.replacements, base_replacement_definitions: card.replacements,
+    counters: {},
+    timestamp: 1,
+    entered_battlefield_turn: 0,
+    ...overrides,
+  };
+}
+
+const libraries = [0, 1, 2, 3, 4, 5].map((seat) => Array.from({ length: 20 }, (_, index) =>
+  boardObject("forest", (seat < 4 ? 200 : 500) + seat * 20 + index, seat, "Library")));
+
+/** The viewer's creatures hold Memorial's keywords on top of their printed ones. */
+function granted(printed: readonly unknown[]) {
+  return { keywords: [...printed, ...GRANTED.filter((keyword) => !printed.includes(keyword))] };
+}
+
+function boardState(seats: 2 | 4 | 6, tapSerra: boolean, crowded: boolean, counted = false, mountainFan = false, tokenCopies = false, withClass = false) {
+  const opponents = Array.from({ length: seats - 1 }, (_, index) => index + 1);
+  // Put a land row and a commander alongside the counted creature in the narrow split pane.
+  const commanders = seats === 6 ? [boardObject("isamaru", 410, 1, "Command", { is_commander: true })] : [];
+  const objects = [
+    boardObject("serra angel", SERRA, 0, "Battlefield", { ...granted(database["serra angel"].keywords), tapped: tapSerra }),
+    boardObject("wall of omens", WALL, 0, "Battlefield", granted(database["wall of omens"].keywords)),
+    boardObject("akroma's memorial", MEMORIAL, 0, "Battlefield"),
+    ...(withClass ? [boardObject("barbarian class", BARBARIAN_CLASS, 0, "Battlefield", { class_level: 3 })] : []),
+    ...(mountainFan ? Array.from({ length: 3 }, (_, index) =>
+      boardObject("mountain", MOUNTAIN_FAN + index, 0, "Battlefield", { tapped: true })) : []),
+    ...(crowded || counted ? Array.from({ length: 5 }, (_, index) =>
+      boardObject("serra angel", SERRA_PILE + index, 1, "Battlefield", {
+        goaded_by: [0],
+        ...(counted && {
+          ...granted(database["serra angel"].keywords), tapped: tapSerra,
+          base_characteristics_initialized: true, base_controller: 1,
+        }),
+        ...(tokenCopies && {
+          is_token: true, display_source: "Card",
+          printed_ref: SERRA_PRINTED_REF, base_printed_ref: SERRA_PRINTED_REF,
+        }),
+      })) : []),
+    ...(counted ? [boardObject("akroma's memorial", OPPONENT_MEMORIAL, 1, "Battlefield", {
+      base_characteristics_initialized: true, base_controller: 1,
+    })] : []),
+    ...Array.from({ length: crowded ? 84 : counted && seats === 4 ? 6 : seats === 6 ? 4 : 0 }, (_, index) =>
+      boardObject("grizzly bears", 400 + index, 1, "Battlefield", {
+        goaded_by: [0], counters: { P1P1: index + 1 },
+        ...(counted && { base_characteristics_initialized: true, base_controller: 1 }),
+      })),
+    ...(!crowded ? opponents.filter(seat => !counted || seat !== 1).map((seat) =>
+      boardObject("grizzly bears", bearOf(seat), seat, "Battlefield", { goaded_by: [0] })) : []),
+    ...(seats === 6 ? (["forest", "mountain", "island"] as const).map((key, index) => boardObject(key, 411 + index, 1, "Battlefield")) : []),
+    ...commanders,
+    ...libraries.slice(0, seats).flat(),
+  ];
+  // The engine records one reference per granting modification. A printed
+  // keyword's row never reads its reference: only a granted instance does.
+  const memorialRefs = GRANTED.map((_keyword, index) => ({ type: "Static", data: { source: MEMORIAL, def_index: 0, mod_index: index } }));
+  return {
+    ...nativeDefaults,
+    rng_seed: 1,
+    players: libraries.slice(0, seats).map((library, id) => ({
+      ...nativePlayerDefaults, id, library: library.map((object) => object.id), hand: [],
+    })),
+    seat_order: Array.from({ length: seats }, (_, id) => id),
+    objects: Object.fromEntries(objects.map((object) => [object.id, object])),
+    battlefield: objects.filter((object) => object.zone === "Battlefield").map((object) => object.id),
+    ...(commanders.length ? { command_zone: commanders.map((commander) => commander.id) } : {}),
+    next_object_id: seats === 6 ? 700 : 500,
+    stack: [],
+    waiting_for: { type: "Priority", data: { player: 0 } },
+    turn_number: 2,
+    priority_passing_modes: { 0: "FullControl" },
+    ring_bearer: { 0: SERRA },
+    attribution: {
+      [SERRA]: { by_layer: { Ability: memorialRefs } },
+      [WALL]: { by_layer: { Ability: memorialRefs } },
+    },
+  };
+}
+
+async function loadBoard(page: Page, seats: 2 | 4 | 6, { display = "full_card", tapRotation = "mtga", tapSerra = false, crowded = false, counted = false, mountainFan = false, tokenCopies = false, withClass = false, withVileBile = false, customize }: {
+  display?: "art_crop" | "full_card"; tapRotation?: "mtga" | "classic"; tapSerra?: boolean; crowded?: boolean; counted?: boolean; mountainFan?: boolean; tokenCopies?: boolean; withClass?: boolean; withVileBile?: boolean;
+  customize?: (state: { objects: Record<number, object>; battlefield: number[] }) => void;
+} = {}) {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript(({ display, tapRotation, split, mountainFan, withVileBile }) => {
+    if (localStorage.getItem("phase-preferences") !== null) return;
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 41,
+      state: {
+        language: "en", cardSize: "medium", multiplayerBoardLayout: split ? "split" : "focused",
+        multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: 0,
+        battlefieldCardDisplay: display, tapRotation,
+        cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
+        priorityPassingMode: "FullControl",
+        ...(withVileBile && { unCardActionsEnabled: true }),
+        // The right-aligned lands cell puts Mountain's top-left corner below Serra's row.
+        ...(mountainFan && { flexLayout: { activePreset: "custom", landSupportRatio: 0.53, cellAlign: { lands: "end" } } }),
+      },
+    }));
+  }, { display, tapRotation, split: crowded || counted && seats > 2, mountainFan, withVileBile });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  const state = boardState(seats, tapSerra, crowded, counted, mountainFan, tokenCopies, withClass);
+  if (withVileBile) {
+    state.objects[bearOf(1)] = boardObject("vile bile", bearOf(1), 1, "Battlefield", granted([]));
+    state.objects[OPPONENT_MEMORIAL] = boardObject("akroma's memorial", OPPONENT_MEMORIAL, 1, "Battlefield");
+    state.battlefield.push(OPPONENT_MEMORIAL);
+  }
+  customize?.(state);
+  await page.getByRole("textbox").fill(JSON.stringify(withVileBile
+    ? { ...state, un_actions: { enabled_players: [0, 1] } }
+    : state));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+}
+
+const card = (page: Page, id: number): Locator => page.locator(`[data-permanent-card="${id}"]`);
+const keywordTrigger = (page: Page, id: number): Locator => card(page, id).locator("[data-keyword-badge]").first();
+const statusTrigger = (page: Page, id: number): Locator => card(page, id).locator("[data-status-badge]").first();
+const markerPanel = (page: Page, kind: "Keywords" | "Statuses", name: string, role: "dialog" | "tooltip" = "dialog"): Locator =>
+  page.getByRole(role, { name: `${kind} of ${name}`, exact: true });
+
+const SIZES = [
+  { name: "desktop 1920x1080", width: 1920, height: 1080, seats: 2 },
+  { name: "four seats 1440x900", width: 1440, height: 900, seats: 4 },
+  { name: "iPad landscape 1024x768", width: 1024, height: 768, seats: 4 },
+] as const;
+
+for (const size of SIZES) {
+  test.describe(size.name, () => {
+    test.beforeEach(async ({ page }) => {
+      await page.setViewportSize({ width: size.width, height: size.height });
+      await loadBoard(page, size.seats);
+    });
+
+    test("a card with printed and granted keywords shows two markers and the rest as +N, in engine order", async ({ page }) => {
+      const trigger = keywordTrigger(page, SERRA);
+      await expect(trigger).toBeVisible();
+      // Seven keywords on one card: Flying and Vigilance printed, five granted.
+      await expect(trigger.locator("[data-marker-shape]")).toHaveCount(2);
+      await expect(trigger.locator("[data-marker-shape]").first()).toHaveAttribute("data-marker-shape", "circle");
+      await expect(trigger).toContainText("+5");
+      const box = (await trigger.boundingBox())!;
+      const face = (await card(page, SERRA).boundingBox())!;
+      // Straddles the left edge, stays within three cells of the face's height.
+      expect(box.x).toBeLessThan(face.x);
+      expect(box.x + box.width).toBeGreaterThan(face.x);
+      expect(box.y).toBeGreaterThanOrEqual(face.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(face.y + face.height);
+      expect(box.width).toBeGreaterThanOrEqual(10.5);
+    });
+
+    test("hover lists every keyword as printed or granted, with the granting source", async ({ page }) => {
+      const trigger = keywordTrigger(page, SERRA);
+      await trigger.hover();
+      const tooltip = markerPanel(page, "Keywords", "Serra Angel", "tooltip");
+      await expect(tooltip).toBeVisible();
+      const rows = tooltip.getByRole("listitem");
+      await expect(rows).toHaveCount(7);
+      await expect(rows.nth(0)).toContainText("Flying");
+      await expect(rows.nth(0)).toContainText("Printed");
+      await expect(rows.nth(1)).toContainText("Vigilance");
+      await expect(rows.nth(1)).toContainText("Printed");
+      await expect(rows.nth(2)).toContainText("First Strike");
+      await expect(rows.nth(2)).toContainText("Granted");
+      await expect(rows.nth(2)).toContainText("Akroma's Memorial");
+      // Two different protection qualities stay two rows with their own text.
+      await expect(rows.nth(5)).toContainText("from black");
+      await expect(rows.nth(6)).toContainText("from red");
+      const panel = (await tooltip.boundingBox())!;
+      expect(panel.x).toBeGreaterThanOrEqual(0);
+      expect(panel.y).toBeGreaterThanOrEqual(0);
+      expect(panel.x + panel.width).toBeLessThanOrEqual(size.width);
+      expect(panel.y + panel.height).toBeLessThanOrEqual(size.height);
+    });
+
+    test("a mixed strip draws a granted diamond, names its source, and the panel pins, then closes with Escape", async ({ page }) => {
+      const trigger = keywordTrigger(page, WALL);
+      await expect(trigger.locator("[data-marker-shape]").first()).toHaveAttribute("data-marker-shape", "circle");
+      await expect(trigger.locator("[data-marker-shape]").nth(1)).toHaveAttribute("data-marker-shape", "diamond");
+      await trigger.click();
+      const dialog = markerPanel(page, "Keywords", "Wall of Omens");
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toBeFocused();
+      await expect(dialog.getByRole("listitem").first()).toContainText("Defender");
+      await expect(dialog.getByRole("listitem").first()).toContainText("Printed");
+      await expect(dialog.getByRole("listitem").nth(1)).toContainText("Granted");
+      await expect(dialog.getByRole("listitem").nth(1)).toContainText("Akroma's Memorial");
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+    });
+
+    test("an opponent's goaded creature shows its status pill and lists who goaded it", async ({ page }) => {
+      const trigger = statusTrigger(page, bearOf(1));
+      await expect(trigger).toBeVisible();
+      await expect(trigger).toContainText("Goaded");
+      await trigger.click();
+      const dialog = markerPanel(page, "Statuses", "Grizzly Bears");
+      // Seat 0 is the viewer: named "You", not by its engine id.
+      await expect(dialog).toContainText("Goaded by You");
+      await expect(dialog).not.toContainText("players 0");
+      const pill = (await trigger.locator("[data-permanent-status=goaded]").boundingBox())!;
+      const face = (await card(page, bearOf(1)).boundingBox())!;
+      expect(pill.y).toBeGreaterThanOrEqual(face.y - 0.5);
+      expect(pill.y + pill.height).toBeLessThanOrEqual(face.y + face.height + 0.5);
+    });
+
+    test("the Ring-bearer appears as one status pill", async ({ page }) => {
+      await expect(statusTrigger(page, SERRA)).toContainText("Ring-bearer");
+      // One element on the card names the Ring at all: the pill. The old corner
+      // badge (text "Ring", title = its tooltip) would make it two.
+      await expect(card(page, SERRA).getByText(/ring/i)).toHaveCount(1);
+      await expect(card(page, SERRA).locator("[title]").filter({ hasText: /ring/i })).toHaveCount(0);
+    });
+
+    // Real hit-testing, not bounding boxes: a row that clips a pill, a card or
+    // sibling painted over a marker, or a trigger switched to pointer-events:none
+    // all show up as another element answering at the pill's own points.
+    test("every marker and pill answers a pointer at its centre and edges, not the row or a neighbour", async ({ page }) => {
+      const pairs = [
+        { trigger: keywordTrigger(page, SERRA), attribute: "data-keyword-badge" },
+        { trigger: keywordTrigger(page, WALL), attribute: "data-keyword-badge" },
+        { trigger: statusTrigger(page, SERRA), attribute: "data-status-badge" },
+        { trigger: statusTrigger(page, bearOf(1)), attribute: "data-status-badge" },
+      ];
+      for (const { trigger, attribute } of pairs) {
+        await expect(trigger).toBeVisible();
+        const answers = await trigger.evaluate((element, attr) => {
+          const box = element.getBoundingClientRect();
+          const inset = 2;
+          const cx = box.left + box.width / 2;
+          const cy = box.top + box.height / 2;
+          // Centre and the middle of each edge: pills are rounded, so their corners are not theirs.
+          const points = [
+            [cx, cy], [box.left + inset, cy], [box.right - inset, cy], [cx, box.top + inset], [cx, box.bottom - inset],
+          ];
+          return points.map(([x, y]) => document.elementFromPoint(x, y)?.closest(`[${attr}]`) === element);
+        }, attribute);
+        expect(answers).toEqual([true, true, true, true, true]);
+      }
+    });
+  });
+}
+
+test("crossing a keyword list over Vile Bile's face does not touch it again", async ({ page }) => {
+  type TouchObservation = { touchMessages: number };
+  await page.addInitScript(() => {
+    const observed = window as unknown as TouchObservation;
+    observed.touchMessages = 0;
+    type PostArguments = [message: unknown, options?: Transferable[] | StructuredSerializeOptions];
+    const send = Worker.prototype.postMessage as (...args: PostArguments) => void;
+    Worker.prototype.postMessage = function (this: Worker, ...args: PostArguments) {
+      send.apply(this, args);
+      if (JSON.stringify(args[0])?.includes('"TouchObject"')) observed.touchMessages++;
+    };
+  });
+  const touchCount = () => page.evaluate(() => {
+    const observed = window as unknown as TouchObservation;
+    return observed.touchMessages;
+  });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, { withVileBile: true });
+
+  const bile = card(page, bearOf(1));
+  await expect(bile).toHaveAttribute("data-un-touch-object-id", String(bearOf(1)));
+  const trigger = keywordTrigger(page, bearOf(1));
+  await expect(trigger).toBeVisible();
+  const [face, badge] = await Promise.all([bile.boundingBox(), trigger.boundingBox()]);
+  if (!face || !badge) throw new Error("Vile Bile or its marker has no bounding box");
+  const marker = {
+    x: (Math.max(face.x, badge.x) + Math.min(face.x + face.width, badge.x + badge.width)) / 2,
+    y: (Math.max(face.y, badge.y) + Math.min(face.y + face.height, badge.y + badge.height)) / 2,
+  };
+  expect(await trigger.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), marker)).toBe(true);
+  expect(await touchCount()).toBe(0);
+  await page.mouse.move(marker.x, marker.y);
+  const panel = markerPanel(page, "Keywords", "Vile Bile", "tooltip");
+  await expect(panel).toBeVisible();
+  await expect(page.locator("[data-stack-entry]").first()).toBeVisible();
+  expect(
+    await trigger.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), marker),
+    "The marker point must still hit the trigger after the stack panel opens",
+  ).toBe(true);
+
+  const list = await panel.boundingBox();
+  if (!list) throw new Error("Keyword list has no bounding box");
+  const left = Math.max(face.x, list.x);
+  const right = Math.min(face.x + face.width, list.x + list.width);
+  const top = Math.max(face.y, list.y);
+  const bottom = Math.min(face.y + face.height, list.y + list.height);
+  expect(right).toBeGreaterThan(left);
+  expect(bottom).toBeGreaterThan(top);
+  const onList = { x: (left + right) / 2, y: (top + bottom) / 2 };
+  expect(await panel.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), onList)).toBe(true);
+  await page.mouse.move(onList.x, onList.y);
+  await page.mouse.move(marker.x, marker.y);
+  expect(await touchCount()).toBe(1);
+
+  const empty = await page.getByTestId("player-area-1").evaluate((seat, y) => {
+    const box = seat.getBoundingClientRect();
+    for (let x = box.left + 12; x < box.right - 12; x += 12) {
+      const hit = document.elementFromPoint(x, y);
+      if (hit && seat.contains(hit) && !hit.closest("[data-permanent-card]")) return { x, y };
+    }
+    return null;
+  }, face.y + face.height / 2);
+  if (!empty) throw new Error("No empty board point next to Vile Bile");
+  await page.mouse.move(empty.x, empty.y);
+  await page.mouse.move(marker.x, marker.y);
+  await expect.poll(touchCount).toBe(2);
+  const bileTriggers = page.locator('[data-stack-entry]:not([data-stack-departing])[aria-label^="Vile Bile,"]');
+  await expect.poll(() => bileTriggers.evaluateAll((entries) => entries.reduce(
+    (count, entry) => count + (entry.getAttribute("data-grouped-ids")?.split(" ").length ?? 1), 0,
+  ))).toBe(2);
+  // Two rendered triggers can still precede a queued third touch.
+  await page.waitForTimeout(200);
+  expect(await touchCount()).toBe(2);
+});
+
+test("Escape passes through hovered markers but is consumed by pinned or keyboard-focused markers", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadBoard(page, 2);
+  const trigger = keywordTrigger(page, WALL);
+  const dialog = markerPanel(page, "Keywords", "Wall of Omens");
+  const tooltip = markerPanel(page, "Keywords", "Wall of Omens", "tooltip");
+  const escapes = await page.evaluateHandle(() => {
+    const observed = { count: 0 };
+    window.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") observed.count++;
+    });
+    return observed;
+  });
+  const escapeCount = () => escapes.evaluate(({ count }) => count);
+  const rehover = async () => {
+    await page.mouse.move(0, 0);
+    await trigger.hover();
+    await expect(tooltip).toBeVisible();
+  };
+
+  await test.step("mouse unpin leaves hover-only Escape to the game", async () => {
+    await trigger.click();
+    await expect(dialog).toBeFocused();
+    await trigger.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await rehover();
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toHaveCount(0);
+    expect(await escapeCount()).toBe(1);
+  });
+
+  await test.step("pinned Escape restores mouse focus without claiming the next hover Escape", async () => {
+    const before = await escapeCount();
+    await trigger.click();
+    await expect(dialog).toBeFocused();
+    await page.keyboard.down("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(tooltip).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    expect(await escapeCount()).toBe(before);
+    await page.keyboard.up("Escape");
+    await rehover();
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toHaveCount(0);
+    expect(await escapeCount()).toBe(before + 1);
+  });
+
+  await test.step("keyboard focus owns Escape through repeats, but not past keyup", async () => {
+    const before = await escapeCount();
+    await page.mouse.move(0, 0);
+    await page.keyboard.press("Shift+Tab");
+    await expect(trigger).not.toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(trigger).toBeFocused();
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.down("Escape");
+    await expect(tooltip).toHaveCount(0);
+    await page.keyboard.down("Escape");
+    expect(await escapeCount()).toBe(before);
+    await page.keyboard.up("Escape");
+    await page.keyboard.press("Escape");
+    expect(await escapeCount()).toBe(before + 1);
+  });
+});
+
+test("a reconnect closes the pinned marker panel and gates pointer and keyboard input", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const state = boardState(2, false, false);
+  const { promise: back, resolve: resume } = Promise.withResolvers<void>();
+  const { sockets } = await openOnlineFixture(page, {
+    ...state,
+    derived: { battlefield_keyword_badges: { [SERRA]: state.objects[SERRA].keywords } },
+  }, { database, playerCount: 2, resume: back });
+  const keyword = keywordTrigger(page, SERRA);
+  const status = statusTrigger(page, bearOf(1));
+  const panel = page.getByRole("dialog", { name: /^(?:Keywords|Statuses) of .+$/ });
+  await expect(keyword).toBeVisible();
+  await expect(status).toBeVisible();
+  const centres = async () => {
+    const result: Record<string, boolean> = {};
+    for (const [name, trigger, attribute] of [
+      ["keywords", keywordTrigger(page, SERRA), "data-keyword-badge"],
+      ["statuses", statusTrigger(page, bearOf(1)), "data-status-badge"],
+    ] as const) {
+      result[name] = await trigger.evaluate((element, attr) => {
+        const box = element.getBoundingClientRect();
+        return Boolean(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest(`[${attr}]`));
+      }, attribute);
+    }
+    return result;
+  };
+  await expect.poll(centres).toEqual({ keywords: true, statuses: true });
+  await keyword.press("Enter");
+  await expect(panel).toBeVisible();
+  await expect(panel).toBeFocused();
+  await expect(panel.getByText("Flying", { exact: true })).toBeVisible();
+
+  await sockets[0].close();
+  const reconnecting = page.getByText(/^Reconnecting… \(attempt/);
+  await expect(reconnecting).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await expect.poll(centres).toEqual({ keywords: false, statuses: false });
+  for (const trigger of [keyword, status]) {
+    await expect(trigger).toBeDisabled();
+    await trigger.press("Enter");
+    await trigger.press("Space");
+    await expect(trigger).not.toBeFocused();
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(panel).toHaveCount(0);
+  }
+
+  resume();
+  await expect(reconnecting).toBeHidden();
+  await expect.poll(centres).toEqual({ keywords: true, statuses: true });
+  await expect(panel).toHaveCount(0);
+  for (const trigger of [keyword, status]) {
+    await expect(trigger).toBeEnabled();
+    await trigger.press("Enter");
+    await expect(panel).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+  }
+});
+
+test("a tapped card keeps its markers on the card and inside the viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, 2, { tapRotation: "classic", tapSerra: true });
+  const trigger = keywordTrigger(page, SERRA);
+  const tappedCard = card(page, SERRA);
+  await expect(tappedCard).toHaveAttribute("data-tap-angle", "90");
+  await expect(trigger).toBeVisible();
+  // The column is a child of the turned card, so it turns with it: the left-edge
+  // column lies along a long edge of the landscape face as a row, straddling that
+  // edge, and never leaves the face's span.
+  await expect(async () => {
+    const [box, face] = await Promise.all([trigger.boundingBox(), tappedCard.boundingBox()]);
+    if (!box || !face) throw new Error("Marker trigger or card face has no bounding box");
+    // Space the samples; the equality check, not the delay, decides readiness.
+    await page.waitForTimeout(100);
+    expect(await Promise.all([trigger.boundingBox(), tappedCard.boundingBox()])).toEqual([box, face]);
+    expect(face.width).toBeGreaterThan(face.height);
+    expect(box.width).toBeGreaterThan(box.height);
+    expect(box.x).toBeGreaterThanOrEqual(face.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(face.x + face.width);
+    const straddlesTop = box.y < face.y && box.y + box.height > face.y;
+    const straddlesBottom = box.y < face.y + face.height && box.y + box.height > face.y + face.height;
+    expect(straddlesTop !== straddlesBottom).toBe(true);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+  }).toPass({ timeout: 5000 });
+  await trigger.hover();
+  await expect(markerPanel(page, "Keywords", "Serra Angel", "tooltip")).toBeVisible();
+});
+
+for (const [width, height] of [[1024, 768], [1920, 1080]] as const) {
+  for (const display of ["art_crop", "full_card"] as const) {
+    for (const tapRotation of [undefined, "mtga", "classic"] as const) {
+      test(`${width}x${height} ${display}: the ${tapRotation ?? "upright"} gold pile count clears the keyword strip`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await loadBoard(page, 2, { display, tapRotation, tapSerra: tapRotation !== undefined, counted: true });
+        const face = card(page, SERRA_PILE);
+        const count = face.locator("..").getByRole("button", { name: "Expand Serra Angel group" });
+        const strip = keywordTrigger(page, SERRA_PILE);
+        const print = face.getByTestId("card-art-fallback");
+        await expect(count).toHaveText("×5");
+        await expect(count).toHaveCSS("color", "rgb(246, 196, 83)");
+        await expect(strip.locator("[data-keyword-overflow]:visible")).toHaveText(/^\+[5-7]$/);
+        await expect(face.locator("[data-permanent-pt]")).toBeVisible();
+        await expect(face.locator("[data-permanent-status=goaded]")).toBeVisible();
+        if (display === "full_card") await expect(print).toContainText("Flying");
+        if (tapRotation) await expect(face).toHaveAttribute("data-tap-angle", tapRotation === "classic" ? "90" : "8");
+
+        const problems = () => count.evaluate((badge, turned) => {
+          const host = badge.previousElementSibling as HTMLElement;
+          const at = badge.getBoundingClientRect();
+          const frame = host.getBoundingClientRect();
+          const zoom = host.currentCSSZoom;
+          const out: string[] = [];
+          if (!turned && (Math.abs(at.left - frame.left - 4 * zoom) > 0.75 || Math.abs(at.top - frame.top - 4 * zoom) > 0.75)) {
+            out.push("count does not have a 4px face inset");
+          }
+          if (at.left < frame.left - 0.5 || at.top < frame.top - 0.5 || at.right > frame.right + 0.5 || at.bottom > frame.bottom + 0.5) {
+            out.push("count hangs past the face");
+          }
+          if (turned) {
+            // The face's bounding box includes empty corners after a small turn.
+            // Bring each badge corner back into the face's local rectangle.
+            const style = getComputedStyle(host);
+            const centreX = frame.left + frame.width / 2;
+            const centreY = frame.top + frame.height / 2;
+            const width = parseFloat(style.width) * zoom;
+            const height = parseFloat(style.height) * zoom;
+            const angle = Number(host.dataset.tapAngle) * Math.PI / 180;
+            const cos = Math.cos(angle), sin = Math.sin(angle);
+            const corners = [[at.left, at.top], [at.left, at.bottom], [at.right, at.top], [at.right, at.bottom]];
+            if (corners.some(([left, top]) => {
+              const x = left - centreX, y = top - centreY;
+              return Math.abs(x * cos + y * sin) > width / 2 + 0.75 || Math.abs(-x * sin + y * cos) > height / 2 + 0.75;
+            })) out.push("count hangs past the tilted face");
+          }
+          const ring = badge.currentCSSZoom;
+          const overlaps = (rect: DOMRect) => Math.min(at.right + ring, rect.right) - Math.max(at.left - ring, rect.left) > 0.5
+            && Math.min(at.bottom + ring, rect.bottom) - Math.max(at.top - ring, rect.top) > 0.5;
+          for (const selector of ["[data-keyword-badge]", "[data-permanent-status=goaded]", "[data-permanent-pt]"]) {
+            const element = host.querySelector(selector);
+            if (!element) out.push(`missing ${selector}`);
+            else if (selector === "[data-keyword-badge]" ? Array.from(element.children).some(child => overlaps(child.getBoundingClientRect())) : overlaps(element.getBoundingClientRect())) {
+              out.push(`overlaps ${selector}`);
+            }
+          }
+          return out;
+        }, tapRotation !== undefined);
+        await expect.poll(problems).toEqual([]);
+      });
+    }
+  }
+}
+
+for (const { width, height, display, seats, wide } of [
+  { width: 1920, height: 1080, display: "full_card", seats: 2, wide: true },
+  { width: 1024, height: 768, display: "full_card", seats: 4, wide: false },
+  { width: 844, height: 390, display: "full_card", seats: 2, wide: false },
+  { width: 844, height: 390, display: "art_crop", seats: 2, wide: false },
+] as const) {
+  test.describe(`${width}x${height} ${display}`, () => {
+    if (width === 844) test.use({ hasTouch: true, isMobile: true });
+
+    test("a Class level is fully painted in its status lane", async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await loadBoard(page, seats, { display, withClass: true });
+      const pill = statusTrigger(page, BARBARIAN_CLASS).locator("[data-permanent-status=level]");
+      const label = pill.locator(".permanent-status-label");
+      const numeral = pill.locator(".permanent-status-level-numeral");
+      const paint = wide ? label : numeral;
+      await expect(paint).toHaveText(wide ? "Class level 3" : "III");
+      await expect(wide ? numeral : label).toBeHidden();
+      await expect(paint).toBeVisible();
+      await expect.poll(() => paint.evaluate((text) => {
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const bounds = text.getBoundingClientRect();
+        const content = range.getBoundingClientRect();
+        const pill = text.closest(".permanent-status-pill")!.getBoundingClientRect();
+        const lane = text.closest(".permanent-status-lane")!.getBoundingClientRect();
+        return content.width > 0 && content.left >= bounds.left - 0.5 && content.right <= bounds.right + 0.5
+          && [pill, lane].every((rect) => bounds.left >= rect.left - 0.5 && bounds.right <= rect.right + 0.5
+            && bounds.top >= rect.top - 0.5 && bounds.bottom <= rect.bottom + 0.5);
+      })).toBe(true);
+    });
+  });
+}
+
+test("a counted keyword strip drops cells only as its face gets shorter", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, 2, { display: "art_crop", counted: true });
+  const face = card(page, SERRA_PILE);
+  const strip = keywordTrigger(page, SERRA_PILE);
+  const overflow = strip.locator("[data-keyword-overflow]:visible");
+  for (const [height, glyphs, hidden] of [[68, 2, 5], [54, 1, 6], [44, 0, 7]]) {
+    await face.locator("..").evaluate((slot, height) => {
+      (slot as HTMLElement).style.setProperty("--art-crop-h", `${height}px`);
+      (slot as HTMLElement).style.setProperty("--art-crop-w", `${height * 4 / 3}px`);
+    }, height);
+    await expect(strip.locator("[role=img]:visible")).toHaveCount(glyphs);
+    await expect(overflow).toHaveText(`+${hidden}`);
+  }
+  await strip.focus();
+  await strip.press("Enter");
+  await expect(markerPanel(page, "Keywords", "Serra Angel").getByText("Flying", { exact: true })).toBeVisible();
+});
+
+test("a still split seat paints its counted keyword cells, status and count where the live seat did", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, 6, { counted: true });
+  const pane = page.getByTestId("player-area-1");
+  const live = pane.locator(":scope > .flex-col");
+  const strip = keywordTrigger(page, SERRA_PILE);
+  await expect(strip.locator("[data-keyword-overflow]:visible")).toBeVisible();
+  await expect(statusTrigger(page, SERRA_PILE).locator(".permanent-status-pill")).toBeVisible();
+  await expect.poll(() => live.evaluate((content) => Number(getComputedStyle(content).zoom)), {
+    message: "the marked seat must already be fitted below full size",
+  }).toBeLessThan(1);
+
+  // Start before the resize so even a one-frame hold is observed. Use the
+  // shared DOM structure, not the lookup attributes that a still drops.
+  const sampler = await pane.evaluateHandle((area) => {
+    type MarkerRect = { label: string; rect: [number, number, number, number] };
+    type Sample = { live: MarkerRect[]; still: MarkerRect[]; liveZoom: number };
+    const content = area.querySelector<HTMLElement>(":scope > .flex-col")!;
+    const paint = (root: Element) => {
+      const strip = root.querySelector(".counted-keyword-strip");
+      const face = strip?.parentElement;
+      const nodes = [
+        ...Array.from(strip?.querySelector("button")?.children ?? [], (cell) => ({
+          label: cell.getAttribute("aria-label") ?? cell.textContent?.trim() ?? "", node: cell,
+        })),
+        { label: "Goaded pill", node: face?.querySelector(".permanent-status-pill") },
+        { label: "Count", node: face?.nextElementSibling },
+      ];
+      return nodes.flatMap<MarkerRect>(({ label, node }) => {
+        if (!node || !node.getClientRects().length) return [];
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return [{ label, rect: [x, y, width, height] }];
+      });
+    };
+    const { promise, resolve } = Promise.withResolvers<Sample | null>();
+    let frame = 0;
+    const timeout = window.setTimeout(() => {
+      cancelAnimationFrame(frame);
+      resolve(null);
+    }, 5000);
+    let livePaint = paint(content);
+    const sample = () => {
+      const still = area.querySelector(":scope > [data-seat-hold] > *");
+      if (still) {
+        window.clearTimeout(timeout);
+        resolve({ live: livePaint, still: paint(still), liveZoom: Number(content.style.zoom || 1) });
+      } else {
+        livePaint = paint(content);
+        frame = requestAnimationFrame(sample);
+      }
+    };
+    frame = requestAnimationFrame(sample);
+    return { promise };
+  });
+  // The pane's real ResizeObserver asks to relax after resizing; the fit
+  // hook holds the picture while trying zoom 1 under it.
+  await page.setViewportSize({ width: 1028, height: 768 });
+  const sample = await sampler.evaluate(({ promise }) => promise);
+  await sampler.dispose();
+  if (!sample) throw new Error("The live fit did not create a still seat");
+  expect(sample.liveZoom).toBe(1);
+  const labels = sample.live.map(({ label }) => label);
+  expect(labels).toEqual(expect.arrayContaining([expect.stringMatching(/^\+\d+$/), "Goaded pill", "Count"]));
+  expect(labels.filter((label) => label.startsWith("+"))).toHaveLength(1);
+  expect(sample.still.map(({ label }) => label)).toEqual(labels);
+  for (const [index, { label, rect }] of sample.live.entries()) {
+    const held = sample.still[index].rect;
+    for (const [axis, value] of rect.entries()) expect(Math.abs(held[axis] - value), `${label} rectangle axis ${axis}`).toBeLessThanOrEqual(0.5);
+  }
+});
+
+test("a five-token copy pile keeps its provenance label clear of the count and keyword column", async ({ browser, baseURL }) => {
+  for (const viewport of [{ width: 1024, height: 768 }, { width: 844, height: 390 }]) {
+    for (const display of ["full_card", "art_crop"] as const) {
+      await test.step(`${viewport.width}x${viewport.height} ${display}`, async () => {
+        const page = await browser.newPage({ baseURL, viewport, hasTouch: true, isMobile: true, serviceWorkers: "block" });
+        try {
+          await loadBoard(page, 2, { display, counted: true, tokenCopies: true });
+          const face = card(page, SERRA_PILE);
+          const count = face.locator("..").getByRole("button", { name: "Expand Serra Angel group" });
+          const label = face.getByText("Token", { exact: true });
+          const column = keywordTrigger(page, SERRA_PILE);
+          await expect(count).toHaveText("×5");
+          await expect(label).toBeVisible();
+          await expect(column).toBeVisible();
+          await expect(async () => {
+            const [copy, badge, markers, bounds] = await Promise.all([label, count, column, face].map((item) => item.boundingBox()));
+            if (!copy || !badge || !markers || !bounds) throw new Error("Missing token pile geometry");
+            const intersects = (other: typeof copy) =>
+              copy.x < other.x + other.width && other.x < copy.x + copy.width &&
+              copy.y < other.y + other.height && other.y < copy.y + copy.height;
+            expect(intersects(badge)).toBe(false);
+            expect(intersects(markers)).toBe(false);
+            expect(copy.x).toBeGreaterThanOrEqual(bounds.x - 0.5);
+            expect(copy.y).toBeGreaterThanOrEqual(bounds.y - 0.5);
+            expect(copy.y + copy.height).toBeLessThanOrEqual(bounds.y + bounds.height + 0.5);
+          }).toPass({ timeout: 5000 });
+        } finally {
+          await page.close();
+        }
+      });
+    }
+  }
+});
+
+test.describe("coarse pointer", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 1024, height: 768 } });
+
+  test("phone fans and open piles keep their count hit area at the painted badge", async ({ page }) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await loadBoard(page, 2, { display: "art_crop", counted: true, mountainFan: true });
+    expect(await page.evaluate(() => [innerWidth, innerHeight, matchMedia("(pointer: coarse)").matches]))
+      .toEqual([844, 390, true]);
+
+    const beforeContent = (badge: Locator) => badge.evaluate((button) => getComputedStyle(button, "::before").content);
+    const fan = page.getByRole("button", { name: "Expand Mountain group", exact: true });
+    const pile = page.getByRole("button", { name: "Expand Serra Angel group", exact: true });
+    expect(await beforeContent(fan)).toBe("none");
+    expect(await beforeContent(pile)).toBe('""');
+    await pile.tap();
+    const collapse = page.getByRole("button", { name: "Collapse Serra Angel group", exact: true });
+    expect(await beforeContent(collapse)).toBe("none");
+  });
+
+  test("tapping Serra Angel's keyword marker at 1024x768 pins its list without opening a card preview", async ({ page }) => {
+    await loadBoard(page, 4);
+    expect(await page.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([1024, 768]);
+    // A touchscreen has no resting cursor; the earlier mouse clicks leave one over the board.
+    await page.mouse.move(1024 - 2, 768 / 2);
+    const preview = page.locator("[data-card-preview]");
+    await expect(preview).toHaveCount(0);
+    const previewWatch = await page.evaluateHandle(() => {
+      let mounted = false;
+      const observer = new MutationObserver((records) => {
+        mounted ||= records.some(({ addedNodes }) => Array.from(addedNodes).some((node) =>
+          node instanceof Element && (node.matches("[data-card-preview]") || node.querySelector("[data-card-preview]") !== null)));
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      return {
+        async finish() {
+          // Watch beyond the click so a short-lived preview cannot slip past the assertion.
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, 300);
+          await promise;
+          observer.disconnect();
+          return mounted;
+        },
+      };
+    });
+    await keywordTrigger(page, SERRA).tap();
+    const dialog = markerPanel(page, "Keywords", "Serra Angel");
+    await expect(dialog).toBeFocused();
+    await expect(dialog.getByText("Flying", { exact: true })).toBeVisible();
+    expect(await previewWatch.evaluate((watch) => watch.finish())).toBe(false);
+    await expect(preview).toHaveCount(0);
+  });
+
+  for (const display of ["art_crop", "full_card"] as const) {
+    test(`${display}: Serra Angel's on-card status leaves the tapped Mountain fan count tappable`, async ({ page }) => {
+      await loadBoard(page, 2, { display, mountainFan: true });
+      expect(await page.evaluate(() => [innerWidth, innerHeight, matchMedia("(pointer: coarse)").matches]))
+        .toEqual([1024, 768, true]);
+      const pill = statusTrigger(page, SERRA).locator("[data-permanent-status=ring]");
+      const fan = card(page, MOUNTAIN_FAN).locator("xpath=ancestor::*[@data-staggered-group]");
+      const count = fan.getByRole("button", { name: "Expand Mountain group" });
+      await expect(pill.getByText("Ring-bearer", { exact: true })).toBeVisible();
+      await expect(fan.locator('[data-permanent-card][data-tap-angle="8"]')).toHaveCount(3);
+      await expect(count).toHaveText("×3");
+      await expect.poll(() => pill.evaluate((element, mode) => {
+        const ownCard = element.closest("[data-permanent-card]")!;
+        const face = ownCard.getBoundingClientRect();
+        const at = element.getBoundingClientRect();
+        const tolerance = 0.5;
+        return {
+          limitedOverhang: at.left >= face.left - tolerance && at.right <= face.right + tolerance
+            && at.top >= face.top - tolerance && at.bottom <= face.bottom + (mode === "art_crop" ? 4 : 0) + tolerance,
+          crossesAnotherCard: Array.from(document.querySelectorAll("[data-permanent-card]")).some((card) => {
+            if (card === ownCard) return false;
+            const other = card.getBoundingClientRect();
+            return Math.min(at.right, other.right) - Math.max(at.left, other.left) > tolerance
+              && Math.min(at.bottom, other.bottom) - Math.max(at.top, other.top) > tolerance;
+          }),
+        };
+      }, display)).toEqual({ limitedOverhang: true, crossesAnotherCard: false });
+      await expect.poll(() => count.evaluate((button, { id, mode }) => {
+        const box = button.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        const countWins = button.contains(document.elementFromPoint(x, y));
+        // With the original row spacing restored, only art crop puts this
+        // fixture's count centre in the old below-card slop. Both modes still
+        // check the pill's bounds, who wins the hit, and both actual taps.
+        if (mode === "full_card") return { countWins };
+        const face = document.querySelector(`[data-permanent-card="${id}"]`)!.getBoundingClientRect();
+        return {
+          withinOldSlop: x > face.left && x < face.right && y >= face.bottom + 4 && y < face.bottom + 44,
+          countWins,
+        };
+      }, { id: SERRA, mode: display })).toEqual(display === "art_crop"
+        ? { withinOldSlop: true, countWins: true }
+        : { countWins: true });
+      const at = (await count.boundingBox())!;
+      await page.touchscreen.tap(at.x + at.width / 2, at.y + at.height / 2);
+      await expect(page.getByRole("button", { name: "Collapse Mountain group" })).toBeVisible();
+      const body = (await pill.boundingBox())!;
+      await page.touchscreen.tap(body.x + body.width / 2, body.y + body.height / 2);
+      await expect(markerPanel(page, "Statuses", "Serra Angel").getByText("Ring-bearer", { exact: true })).toBeVisible();
+    });
+  }
+
+  test("the Mountain count does not take taps from the face directly above it", async ({ page }) => {
+    await loadBoard(page, 2, { display: "art_crop", mountainFan: true });
+    expect(await page.evaluate(() => [innerWidth, innerHeight, matchMedia("(pointer: coarse)").matches]))
+      .toEqual([1024, 768, true]);
+    const upper = card(page, SERRA);
+    const count = card(page, MOUNTAIN_FAN).locator("xpath=ancestor::*[@data-staggered-group]")
+      .getByRole("button", { name: "Expand Mountain group" });
+    await expect(upper).toBeVisible();
+    await expect(count).toHaveText("×3");
+
+    const probe = await count.evaluate((badge, id) => {
+      const face = document.querySelector(`[data-permanent-card="${id}"]`)!.getBoundingClientRect();
+      const box = badge.getBoundingClientRect();
+      // Before the fix the unbounded 44px box ended at the badge's bottom-right.
+      const oldLeft = box.right - Math.max(44, box.width);
+      const oldTop = box.bottom - 44;
+      const x = Math.round((Math.max(face.left, oldLeft) + Math.min(face.right, box.right)) / 2);
+      const y = Math.round((Math.max(face.top, oldTop) + Math.min(face.bottom, box.top)) / 2);
+      return {
+        x, y,
+        inOldBox: x > oldLeft && x < box.right && y > oldTop && y < box.top,
+        inUpperFace: x > face.left && x < face.right && y > face.top && y < face.bottom,
+        hitCard: document.elementFromPoint(x, y)?.closest("[data-permanent-card]")?.getAttribute("data-permanent-card"),
+      };
+    }, SERRA);
+    expect(probe).toMatchObject({ inOldBox: true, inUpperFace: true });
+
+    const stolen = await page.evaluate(() => {
+      const faces = Array.from(document.querySelectorAll<HTMLElement>("[data-permanent-card]")).flatMap((card) => {
+        const rect = card.getBoundingClientRect();
+        const style = getComputedStyle(card);
+        if (style.visibility !== "visible" || !rect.width || !rect.height) return [];
+        // Bounding boxes include empty corners on a tilted face.
+        const inverse = (style.transform === "none" ? new DOMMatrixReadOnly() : new DOMMatrixReadOnly(style.transform)).inverse();
+        const halfWidth = parseFloat(style.width) * card.currentCSSZoom / 2;
+        const halfHeight = parseFloat(style.height) * card.currentCSSZoom / 2;
+        return [{ card, rect, inverse, halfWidth, halfHeight }];
+      });
+      const problems: Array<{ count: string | null; card: string | undefined; x: number; y: number }> = [];
+      for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-permanent-count]"))) {
+        const box = button.getBoundingClientRect();
+        if (!box.width || !box.height) continue;
+        const slop = getComputedStyle(button, "::before");
+        const dx = Math.max(44, parseFloat(slop.width) * button.currentCSSZoom);
+        const dy = Math.max(44, parseFloat(slop.height) * button.currentCSSZoom);
+        const ownSlot = button.closest(".permanent-count-slot");
+        const others = faces.filter(({ card }) => !ownSlot?.contains(card));
+        for (let x = Math.max(0, Math.floor(box.left - dx)); x < Math.min(innerWidth, box.right + dx); x += 2) {
+          for (let y = Math.max(0, Math.floor(box.top - dy)); y < Math.min(innerHeight, box.bottom + dy); y += 2) {
+            if (!button.contains(document.elementFromPoint(x, y))) continue;
+            for (const { card, rect, inverse, halfWidth, halfHeight } of others) {
+              if (x <= rect.left || x >= rect.right || y <= rect.top || y >= rect.bottom) continue;
+              const u = x - rect.left - rect.width / 2, v = y - rect.top - rect.height / 2;
+              if (Math.abs(inverse.a * u + inverse.c * v) < halfWidth && Math.abs(inverse.b * u + inverse.d * v) < halfHeight) {
+                problems.push({ count: button.getAttribute("aria-label"), card: card.dataset.permanentCard, x, y });
+              }
+            }
+          }
+        }
+      }
+      return problems;
+    });
+
+    await page.touchscreen.tap(probe.x, probe.y);
+    await expect(page.getByRole("button", { name: /^Collapse .* group$/ })).toHaveCount(0);
+    expect(probe.hitCard).toBe(String(SERRA));
+    expect(stolen).toEqual([]);
+
+    const box = (await count.boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.getByRole("button", { name: "Collapse Mountain group" })).toBeVisible();
+  });
+
+  for (const viewport of [{ width: 844, height: 390 }, { width: 1024, height: 768 }]) {
+    for (const display of ["art_crop", "full_card"] as const) {
+      test(`${viewport.width}x${viewport.height} ${display}: keyword markers leave neighbouring faces tappable`, async ({ page }) => {
+        await page.setViewportSize(viewport);
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        const creatures = [0, 1].flatMap(seat => Array.from({ length: 8 }, (_, index) =>
+          // Distinct power keeps each copy on its own card instead of in a pile.
+          boardObject("serra angel", 700 + 8 * seat + index, seat, "Battlefield", { power: 4 + index })));
+        await openOnlineFixture(page, {
+          ...boardState(2, false, false),
+          objects: Object.fromEntries([...creatures, ...libraries.slice(0, 2).flat()].map(object => [object.id, object])),
+          battlefield: creatures.map(object => object.id),
+          next_object_id: 800,
+          ring_bearer: {},
+          attribution: {},
+          derived: { battlefield_keyword_badges: Object.fromEntries(creatures.map(object => [object.id, object.keywords])) },
+        }, { database, playerCount: 2, preferences: { battlefieldCardDisplay: display, cardSize: "medium" } });
+        expect(await page.evaluate(() => [innerWidth, innerHeight, matchMedia("(pointer: coarse)").matches]))
+          .toEqual([viewport.width, viewport.height, true]);
+        const faces = page.locator('[data-battlefield-row="creatures"] [data-permanent-card]');
+        await expect(faces).toHaveCount(16);
+        await expect(faces.locator("[data-keyword-badge]")).toHaveCount(16);
+        await expect.poll(() => faces.evaluateAll(cards => cards.flatMap(face => {
+          const id = face.getAttribute("data-permanent-card");
+          const { left, top, right, bottom } = face.getBoundingClientRect();
+          if (left < 0 || top < 0 || right > innerWidth || bottom > innerHeight || right <= left || bottom <= top) {
+            return [`face ${id} is not fully in the viewport`];
+          }
+          for (let x = left + 1; x < right; x += 4) {
+            for (let y = top + 1; y < bottom; y += 4) {
+              const other = document.elementFromPoint(x, y)?.closest("[data-keyword-badge]")?.closest("[data-permanent-card]");
+              if (other && other !== face) return [`face ${id} hit marker of ${other.getAttribute("data-permanent-card")} at ${x},${y}`];
+            }
+          }
+          return [];
+        }))).toEqual([]);
+
+        const marker = keywordTrigger(page, 704);
+        const flying = marker.getByRole("img", { name: "Flying" });
+        await expect(flying).toBeVisible();
+        const body = (await flying.boundingBox())!;
+        await page.touchscreen.tap(body.x + body.width / 2, body.y + body.height / 2);
+        await expect(marker).toHaveAttribute("aria-expanded", "true");
+        await expect(markerPanel(page, "Keywords", "Serra Angel").getByText("Flying", { exact: true })).toBeVisible();
+      });
+    }
+  }
+
+  test("pills still request 44px of coarse slop; keywords keep the centred slop only on their face", async ({ page }) => {
+    await loadBoard(page, 4);
+    const trigger = keywordTrigger(page, SERRA);
+    await expect(trigger).toBeVisible();
+    await expect.poll(() => page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+    const status = statusTrigger(page, SERRA);
+    await expect(status).toBeVisible();
+    const hit = await status.evaluate((element) => {
+      const zoom = element.currentCSSZoom;
+      const slop = getComputedStyle(element, "::before");
+      return { width: parseFloat(slop.minWidth) * zoom, height: parseFloat(slop.minHeight) * zoom };
+    });
+    expect(hit.width).toBeCloseTo(44, 1);
+    expect(hit.height).toBeCloseTo(44, 1);
+    const drawn = (await trigger.boundingBox())!;
+    expect(drawn.width).toBeLessThan(44);
+    // Probe just inside the old target on each side, then just past its right edge.
+    const reached = await trigger.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const cx = box.left + box.width / 2;
+      const cy = box.top + box.height / 2;
+      const face = element.closest("[data-permanent-card]")!.getBoundingClientRect();
+      return [[cx - 21, cy], [cx + 21, cy], [cx, cy - 21], [cx, cy + 21], [cx + 23, cy]]
+        .map(([x, y], index) => ({
+          hits: document.elementFromPoint(x, y)?.closest("[data-keyword-badge]") === element,
+          expected: index !== 4 && x > face.left && x < face.right && y > face.top && y < face.bottom,
+        }));
+    });
+    expect(reached[0].expected).toBe(false);
+    expect(reached[1].expected).toBe(true);
+    expect(reached.map(({ hits }) => hits)).toEqual(reached.map(({ expected }) => expected));
+    // And the Close button of the pinned list is a 44px target too.
+    await trigger.tap();
+    const close = markerPanel(page, "Keywords", "Serra Angel").getByRole("button", { name: "Close" });
+    await expect(close).toBeVisible();
+    const closeBox = (await close.boundingBox())!;
+    expect(closeBox.width).toBeGreaterThanOrEqual(44);
+    expect(closeBox.height).toBeGreaterThanOrEqual(44);
+  });
+
+  test("the on-face count extends its coarse target inward and leaves the keyword strip tappable", async ({ page }) => {
+    await loadBoard(page, 4, { display: "art_crop", counted: true });
+    const face = card(page, SERRA_PILE);
+    const count = face.locator("..").getByRole("button", { name: "Expand Serra Angel group" });
+    const strip = keywordTrigger(page, SERRA_PILE);
+    await expect(count).toBeVisible();
+    await expect(strip.locator("[data-keyword-overflow]:visible")).toBeVisible();
+    const hit = await count.evaluate((button) => {
+      const slop = getComputedStyle(button, "::before");
+      const width = parseFloat(slop.width) * button.currentCSSZoom;
+      const height = parseFloat(slop.height) * button.currentCSSZoom;
+      const box = button.getBoundingClientRect();
+      const extension = { x: box.right + 1, y: box.top + box.height / 2 };
+      const face = button.previousElementSibling!.getBoundingClientRect();
+      return { width, height, extension, faceWidth: face.width, faceHeight: face.height,
+        badgeWidth: box.width, badgeHeight: box.height,
+        countWins: button.contains(document.elementFromPoint(extension.x, extension.y)),
+      };
+    });
+    expect(hit.width).toBeCloseTo(Math.max(hit.badgeWidth, Math.min(44, hit.faceWidth - 4)), 0);
+    expect(hit.height).toBeCloseTo(Math.max(hit.badgeHeight, Math.min(44, hit.faceHeight - 4)), 0);
+    await expect(strip).toBeVisible();
+    expect(hit.countWins).toBe(true);
+    expect(await strip.evaluate((trigger) => {
+      const box = trigger.getBoundingClientRect();
+      return trigger.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    })).toBe(true);
+    await strip.tap();
+    const details = markerPanel(page, "Keywords", "Serra Angel");
+    await expect(details.getByText("Vigilance", { exact: true })).toBeVisible();
+    await details.getByRole("button", { name: "Close" }).tap();
+    await page.touchscreen.tap(hit.extension.x, hit.extension.y);
+    await expect(page.getByRole("button", { name: "Collapse Serra Angel group" })).toBeVisible();
+  });
+
+  test("the folded row uses one tappable count; the drawer keeps the group's own count", async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 1024 });
+    await loadBoard(page, 4, { display: "art_crop", crowded: true });
+    const area = page.getByTestId("player-area-1");
+    const total = area.locator("[data-permanent-count]");
+    const strip = area.locator("[data-keyword-badge]");
+    const status = area.locator("[data-permanent-status=goaded]");
+    await expect(total).toHaveCount(1);
+    await expect(total).toHaveText("×89");
+    await expect(total).toHaveCSS("color", "rgb(246, 196, 83)");
+    await expect(strip).toBeVisible();
+    await expect(status).toBeVisible();
+    const stripBox = (await strip.boundingBox())!;
+    const totalBox = (await total.boundingBox())!;
+    expect(totalBox.y + totalBox.height).toBeLessThanOrEqual(stripBox.y + 0.5);
+    expect(stripBox.x + stripBox.width).toBeLessThanOrEqual((await status.boundingBox())!.x + 0.5);
+    await total.tap();
+    const drawer = page.getByRole("dialog", { name: "Creatures (89)" });
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByRole("button", { name: "Expand Serra Angel group" })).toHaveText("×5");
+  });
+});
+
+test("a mixed pile and fan paint the whole affected count on desktop and landscape phone", async ({ page }) => {
+  const fanId = 330;
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, {
+    display: "art_crop",
+    counted: true,
+    customize: (state) => {
+      for (let i = 0; i < 5; i++) {
+        Object.assign(state.objects[SERRA_PILE + i], { goaded_by: i === 2 ? [0] : [] });
+      }
+      for (let i = 0; i < 3; i++) {
+        const id = fanId + i;
+        state.objects[id] = boardObject("grizzly bears", id, 0, "Battlefield", { goaded_by: i === 0 ? [1] : [] });
+        state.battlefield.push(id);
+      }
+    },
+  });
+
+  for (const [width, height] of [[1366, 768], [844, 390]]) {
+    await page.setViewportSize({ width, height });
+    await expect(page.getByRole("button", { name: "Expand Serra Angel group", exact: true })).toHaveText("×5");
+    await expect(page.getByRole("button", { name: "Expand Grizzly Bears group", exact: true })).toHaveText("×3");
+    for (const [id, name, total] of [[SERRA_PILE, "Serra Angel", 5], [fanId + 2, "Grizzly Bears", 3]] as const) {
+      const trigger = statusTrigger(page, id);
+      await expect(trigger).toHaveAccessibleName(`Statuses of ${name}: Goaded, 1 of ${total}`);
+      const count = trigger.locator(".permanent-status-count");
+      await expect(count).toHaveText("×1");
+      await expect(count).toBeVisible();
+      await expect.poll(() => count.evaluate((text) => {
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const ink = range.getBoundingClientRect();
+        const pill = text.closest(".permanent-status-pill")!.getBoundingClientRect();
+        const lane = text.closest(".permanent-status-lane")!.getBoundingClientRect();
+        return ink.width > 0 && ink.height > 0 && [pill, lane].every((rect) =>
+          ink.left >= rect.left - 0.5 && ink.right <= rect.right + 0.5
+          && ink.top >= rect.top - 0.5 && ink.bottom <= rect.bottom + 0.5);
+      }), { message: `${name} ×1 fits at ${width}×${height}` }).toBe(true);
+    }
+  }
+});
+
+for (const { seats, total, affected, unblockable } of [
+  { seats: 2, total: 5, affected: 1, unblockable: false },
+  { seats: 2, total: 5, affected: 1, unblockable: true },
+  { seats: 4, total: 5, affected: 1, unblockable: true },
+  { seats: 4, total: 13, affected: 12, unblockable: true },
+] as const) {
+  test(`landscape phone, ${seats} seats: a pile of ${total} fits ${unblockable ? "every" : "its lone"} status icon and count`, async ({ page }) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    const firstBear = 400;
+    const hasPair = affected > 1;
+    const cantBeBlocked = [{
+      mode: "CantBeBlocked", affected: { type: "SelfRef" }, modifications: [],
+      condition: null, affected_zone: null, effect_zone: null, active_zones: [],
+      characteristic_defining: false, description: "~ can't be blocked.",
+    }];
+    await loadBoard(page, seats, {
+      display: "full_card",
+      customize: (state) => {
+        delete state.objects[bearOf(1)];
+        state.battlefield = state.battlefield.filter(id => id !== bearOf(1));
+        for (let index = 0; index < total; index++) {
+          const id = firstBear + index;
+          const marked = index > 0 && index <= affected;
+          state.objects[id] = boardObject("grizzly bears", id, 1, "Battlefield", {
+            base_characteristics_initialized: true, base_controller: 1,
+            ...(marked && { goaded_by: [0] }),
+            ...(marked && unblockable && { static_definitions: cantBeBlocked, base_static_definitions: cantBeBlocked }),
+            ...(hasPair && index === 1 && { paired_with: 390, pair_controller: 1 }),
+          });
+          state.battlefield.push(id);
+        }
+        if (hasPair) {
+          state.objects[390] = boardObject("isamaru", 390, 1, "Battlefield", { paired_with: firstBear + 1, pair_controller: 1 });
+          state.battlefield.push(390);
+        }
+      },
+    });
+    const area = page.getByTestId("player-area-1");
+    await expect(area.getByRole("button", { name: "Expand Grizzly Bears group", exact: true })).toHaveText(`×${total}`);
+    const trigger = statusTrigger(page, firstBear);
+    const keys = ["goaded", ...(unblockable ? ["unblockable"] : []), ...(hasPair ? ["paired"] : [])];
+    await expect(trigger.locator(".permanent-status-pill")).toHaveCount(keys.length);
+    for (const key of keys) {
+      const pill = trigger.locator(`[data-permanent-status="${key}"]`);
+      await expect(pill.locator(".permanent-status-icon")).toBeVisible();
+      await expect(pill.locator(".permanent-status-count")).toHaveText(`×${key === "paired" ? 1 : affected}`);
+    }
+    await expect.poll(() => trigger.locator(".permanent-status-pill").evaluateAll(pills => {
+      const contains = (box: DOMRect, inner: DOMRect) =>
+        inner.width > 0 && inner.height > 0
+        && inner.left >= box.left - 0.5 && inner.right <= box.right + 0.5
+        && inner.top >= box.top - 0.5 && inner.bottom <= box.bottom + 0.5;
+      const widths = [];
+      const clipped = [];
+      for (const pill of pills) {
+        const box = pill.getBoundingClientRect();
+        const lane = pill.closest(".permanent-status-lane")!.getBoundingClientRect();
+        const face = pill.closest("[data-permanent-card]")!.getBoundingClientRect();
+        const icon = pill.querySelector(".permanent-status-icon")!.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(pill.querySelector(".permanent-status-count")!);
+        if (!contains(lane, box) || !contains(face, box) || !contains(box, icon) || !contains(box, range.getBoundingClientRect())) {
+          clipped.push(pill.getAttribute("data-permanent-status"));
+        }
+        widths.push(icon.width);
+      }
+      return { clipped, sameIconSize: Math.max(...widths) - Math.min(...widths) <= 0.5 };
+    })).toEqual({ clipped: [], sameIconSize: true });
+  });
+}
+
+for (const { width, height, display } of [
+  { width: 1024, height: 768, display: "art_crop" },
+  { width: 844, height: 390, display: "full_card" },
+] as const) {
+  test(`a hidden Ring-bearer does not hide whole-row Goaded on a folded row at ${width}×${height} (${display})`, async ({ page }) => {
+    const hiddenRing = 483;
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 4, {
+      display, crowded: true,
+      customize: state => { Object.assign(state, { ring_bearer: { 0: SERRA, 1: hiddenRing } }); },
+    });
+    const area = page.getByTestId("player-area-1");
+    await expect(area.locator("[data-permanent-count]")).toHaveText("×89");
+    await expect(card(page, hiddenRing)).toHaveCount(0);
+    const goaded = area.locator("[data-permanent-status=goaded]");
+    await expect(goaded).toBeVisible();
+    await expect(goaded.locator(".permanent-status-count")).toHaveCount(0);
+    const ring = area.locator("[data-permanent-status=ring]");
+    await expect(ring.locator(".permanent-status-count")).toHaveText("×1");
+    await expect(ring.locator(".permanent-status-icon")).toBeVisible();
+    await expect(ring.locator(".permanent-status-label")).toBeHidden();
+  });
+
+  test(`a counted Class keeps its numeral and count on a folded row at ${width}×${height} (${display})`, async ({ page }) => {
+    const classId = 650;
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 4, {
+      display, crowded: true,
+      customize: (state) => {
+        for (const object of Object.values(state.objects)) Object.assign(object, { goaded_by: [] });
+        const cardTypes = { supertypes: [], core_types: ["Enchantment", "Creature"], subtypes: ["Class"] };
+        state.objects[classId] = boardObject("barbarian class", classId, 1, "Battlefield", {
+          class_level: 3, card_types: cardTypes, base_card_types: cardTypes,
+          power: 1, toughness: 1, base_power: 1, base_toughness: 1,
+          base_characteristics_initialized: true, base_controller: 1,
+        });
+        state.battlefield.unshift(classId);
+      },
+    });
+    const area = page.getByTestId("player-area-1");
+    await expect(area.locator("[data-permanent-count]")).toHaveText("×90");
+    const pill = statusTrigger(page, classId).locator("[data-permanent-status=level]");
+    await expect(pill.getByText("III", { exact: true })).toBeVisible();
+    await expect(pill.getByText("×1", { exact: true })).toBeVisible();
+    await expect(pill.locator(".permanent-status-label")).toBeHidden();
+    await expect(pill.locator(".permanent-status-icon")).toBeHidden();
+    await expect.poll(() => pill.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const lane = element.closest(".permanent-status-lane")!.getBoundingClientRect();
+      const contains = (outer: DOMRect, inner: DOMRect) =>
+        inner.width > 0 && inner.height > 0
+        && inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5
+        && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+      const range = document.createRange();
+      return contains(lane, box) && [".permanent-status-counted-numeral", ".permanent-status-count"].every((selector) => {
+        range.selectNodeContents(element.querySelector(selector)!);
+        return contains(box, range.getBoundingClientRect());
+      });
+    })).toBe(true);
+  });
+}
+
+for (const [control, copySelector] of [
+  ["keyword marker", ".counted-keyword-strip button"],
+  ["status pill", ".permanent-status-pill"],
+  ["count badge", ".permanent-count-badge"],
+  ["open list", null],
+] as const) {
+  test(`a still split seat retires promptly when a ${control} press ends`, async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await loadBoard(page, 6, { counted: true });
+    const pane = page.getByTestId("player-area-1");
+    await expect.poll(() => pane.evaluate((area) => {
+      const live = area.querySelector(":scope > .flex-col");
+      return live !== null && Number(getComputedStyle(live).zoom) < 1 && !area.querySelector("[data-seat-hold]");
+    }), { message: "the live seat must be zoomed out and free of any still picture" }).toBe(true);
+
+    const list = markerPanel(page, "Keywords", "Serra Angel");
+    if (copySelector === null) {
+      await keywordTrigger(page, SERRA_PILE).click();
+      await expect(list).toBeVisible();
+    }
+
+    const probe = await pane.evaluateHandle((area) => {
+      type PressSample = { target: EventTarget | null; at: number; pointerId: number };
+      const events = new AbortController();
+      let frame = 0;
+      const state = {
+        picture: null as Element | null,
+        down: null as PressSample | null,
+        up: null as PressSample | null,
+        removedAt: null as number | null,
+        stop() {
+          cancelAnimationFrame(frame);
+          events.abort();
+        },
+      };
+      const sample = () => {
+        state.picture ??= area.querySelector("[data-seat-hold]");
+        if (state.picture && !state.picture.isConnected) {
+          state.removedAt = performance.now();
+        } else {
+          frame = requestAnimationFrame(sample);
+        }
+      };
+      frame = requestAnimationFrame(sample);
+      const options = { capture: true, signal: events.signal };
+      window.addEventListener("pointerdown", (event) => {
+        if (!event.isTrusted) return;
+        state.down ??= { target: event.target, at: performance.now(), pointerId: event.pointerId };
+      }, options);
+      window.addEventListener("pointerup", (event) => {
+        if (!event.isTrusted || state.down?.pointerId !== event.pointerId) return;
+        state.up ??= { target: event.target, at: performance.now(), pointerId: event.pointerId };
+      }, options);
+      return state;
+    });
+    try {
+      await page.setViewportSize({ width: 1028, height: 768 });
+      const point = await page.waitForFunction(({ state, selector }) => {
+        if (!state.picture?.isConnected) return null;
+        const target = selector === null
+          ? document.querySelector("[role=dialog] strong")
+          : state.picture.querySelector(selector);
+        const box = target?.getBoundingClientRect();
+        return box && box.width > 0 && box.height > 0
+          ? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+          : null;
+      }, { state: probe, selector: copySelector }, { polling: "raf", timeout: 5000 });
+      const center = await point.jsonValue();
+      await point.dispose();
+      if (!center) throw new Error(`Missing ${control} geometry`);
+      await page.mouse.move(center.x, center.y);
+      await page.mouse.down();
+      await (await page.waitForFunction(({ down }) => down !== null && performance.now() - down.at >= 150,
+        probe, { polling: "raf", timeout: 1500 })).dispose();
+      await page.mouse.up();
+
+      const press = await probe.evaluate(({ picture, down, up }, fromList) => ({
+        hit: down?.target instanceof Element && (fromList
+          ? down.target.closest("[role=dialog]") !== null
+          : picture?.contains(down.target) === true),
+        downAt: down?.at,
+        upAt: up?.at,
+      }), copySelector === null);
+      expect(press.hit, `trusted pointerdown must hit the ${copySelector === null ? "dialog" : "first still picture"}`).toBe(true);
+      if (press.downAt === undefined || press.upAt === undefined) throw new Error("Missing trusted press timestamps");
+      const removal = await page.waitForFunction(({ removedAt }) => removedAt, probe, { polling: "raf", timeout: 5000 });
+      const removedAt = await removal.jsonValue();
+      await removal.dispose();
+      if (removedAt === null) throw new Error("The first still picture did not leave");
+      expect(removedAt).toBeGreaterThanOrEqual(copySelector === null ? press.downAt : press.upAt);
+      expect(removedAt - press.upAt).toBeLessThan(1500);
+      if (copySelector === null) await expect(list).toBeVisible();
+    } finally {
+      await probe.evaluate(({ stop }) => stop());
+      await probe.dispose();
+    }
+  });
+}

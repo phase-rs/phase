@@ -1,4 +1,4 @@
-import { artCropHeaderHeight } from "./artCropGeometry.ts";
+import { ART_CROP_PT_INNER_PADDING, ART_CROP_PT_NUMBER_SIZE, ART_CROP_PT_OUTER_PADDING, ART_CROP_PT_OVERHANG, artCropHeaderHeight } from "./artCropGeometry.ts";
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { memo, useMemo, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,7 +13,7 @@ import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImage
 import { faceDownMarkerName, faceDownMarkerRef } from "./faceDownMarker.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { COUNTER_COLORS, computePTDisplay, hasOtherPrintedFace, toRoman } from "../../viewmodel/cardProps.ts";
+import { COUNTER_COLORS, computePTDisplay, hasOtherPrintedFace } from "../../viewmodel/cardProps.ts";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
@@ -145,15 +145,15 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
     fontSize: "clamp(6.5px, calc(var(--art-crop-h) * 0.085), calc(9px * var(--screen-scale)))",
   } as CSSProperties;
   const ptOuterStyle = {
-    padding: "clamp(1px, calc(var(--art-crop-h) * 0.018), calc(2px * var(--screen-scale)))",
+    padding: ART_CROP_PT_OUTER_PADDING,
   } as CSSProperties;
   const ptInnerStyle = {
     minWidth: "clamp(1.55rem, calc(var(--art-crop-w) * 0.42), calc(2.75rem * var(--screen-scale)))",
     paddingInline: "clamp(4px, calc(var(--art-crop-w) * 0.075), calc(8px * var(--screen-scale)))",
-    paddingBlock: "clamp(0px, calc(var(--art-crop-h) * 0.012), calc(1px * var(--screen-scale)))",
+    paddingBlock: ART_CROP_PT_INNER_PADDING,
   } as CSSProperties;
   const ptNumStyle = {
-    fontSize: "clamp(9px, calc(var(--art-crop-h) * 0.145), calc(14px * var(--screen-scale)))",
+    fontSize: ART_CROP_PT_NUMBER_SIZE,
   } as CSSProperties;
   const ptSlashStyle = {
     fontSize: "clamp(8px, calc(var(--art-crop-h) * 0.13), calc(13px * var(--screen-scale)))",
@@ -268,17 +268,6 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
         </div>
       </div>
 
-      {/* 5a. CLASS LEVEL BADGE (CR 716) — gold-leaf bookmark */}
-      {obj.class_level != null && (
-        <div className="game-scaled-chrome absolute -bottom-[3px] -left-[3px] z-20 flex items-center justify-center">
-          <div className="rounded-t-[3px] rounded-b-none bg-gradient-to-b from-amber-950 to-stone-900 px-1.5 pt-[3px] pb-[5px] border border-amber-800/60 shadow-[inset_0_1px_1px_rgba(255,255,255,0.15),0_2px_4px_rgba(0,0,0,0.8)] clip-bookmark">
-            <span className="font-serif font-bold text-amber-300 text-[10px] leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
-              {toRoman(obj.class_level)}
-            </span>
-          </div>
-        </div>
-      )}
-
       {/* 5b. GOLDEN DEVOTION/TRACKER BADGE */}
       {!isToken && devotionValue != null && (
         <div className="game-scaled-chrome absolute -bottom-[2px] -left-[2px] z-20 flex items-center justify-center">
@@ -292,7 +281,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
 
       {/* 6. P/T BOX */}
       {ptDisplay && (
-        <div className="absolute -bottom-[3px] -right-[3px] z-20">
+        <div data-permanent-pt="" className="permanent-pt-anchor absolute -right-[3px] z-20" style={{ bottom: -ART_CROP_PT_OVERHANG }}>
           <div
             className="rounded-[6px] bg-gradient-to-b from-[#e2e4e6] to-[#888c91] shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),inset_0_-1px_1px_rgba(0,0,0,0.5),0_2px_4px_rgba(0,0,0,0.8)] border border-black/80"
             style={ptOuterStyle}

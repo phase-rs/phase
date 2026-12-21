@@ -2,6 +2,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PermanentCard } from "../PermanentCard.tsx";
 import { PlayerArea } from "../PlayerArea.tsx";
 import { useFitSeatZoom } from "../useFitSeatZoom.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -10,7 +11,7 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction";
 import { gameStateFactory, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
-import type { Phase } from "../../../adapter/types.ts";
+import type { Keyword, Phase } from "../../../adapter/types.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -238,6 +239,59 @@ describe("useFitSeatZoom", () => {
     } finally {
       usePreferencesStore.setState({ collapseLands });
       useGameStore.setState(original, true);
+    }
+  });
+
+  it("keeps the paint of a counted card and its markers without copying lookup attributes", async () => {
+    function CountedCardSeat() {
+      const ref = useRef<HTMLDivElement>(null);
+      useFitSeatZoom(ref, true, "1,2");
+      return (
+        <div data-rect="0,0,200,200">
+          <div ref={ref}>
+            <div data-battlefield-row="creatures" data-rect="0,0,200,100">
+              <PermanentCard objectId={1} countBadge={{ kind: "pile", value: 5 }} />
+            </div>
+            <div data-battlefield-row="lands" data-rect="0,100,200,100">
+              <div data-permanent-card="2" data-rect="180,100,50,50" />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const { gameState: previousGameState } = useGameStore.getState();
+    const { battlefieldCardDisplay, showKeywordStrip } = usePreferencesStore.getState();
+    const keywords: Keyword[] = ["Flying", "FirstStrike", "Vigilance", "Trample"];
+    const creature = gameObjectFactory.creature().named("Serra Angel").onBattlefield().ownedBy(1).withId(1).build();
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", showKeywordStrip: true });
+    useGameStore.setState({ gameState: {
+      ...gameStateFactory.withPlayers(0, 1).withObjects(creature).priority(0).build(),
+      ring_bearer: { 1: 1 },
+      derived: { battlefield_keyword_badges: { 1: keywords } },
+    } });
+    const { container, unmount } = render(<CountedCardSeat />);
+    try {
+      await pass(5000);
+      // Simulate the result of the live Ring-bearer fit measurement; this DOM has no text layout.
+      container.querySelector(".permanent-status-lane")!.setAttribute("data-ring-fit", "compact");
+      container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+
+      const copy = container.querySelector("[data-seat-hold]")!;
+      const face = copy.querySelector(".permanent-count-slot > .permanent-card-face.permanent-card-counted")!;
+      expect(face.querySelector(".permanent-pt-anchor")).not.toBeNull();
+      const strip = face.querySelector(".counted-keyword-strip > .permanent-keyword-trigger")!;
+      expect(strip.querySelector('[data-keyword-min-cells="3"]')).toHaveAttribute("aria-label", "First Strike");
+      for (const cap of [1, 2, 3]) expect(strip.querySelector(`.permanent-keyword-overflow-${cap}`)).toHaveTextContent(`+${5 - cap}`);
+      expect(face.querySelector('.permanent-status-lane[data-status-display="art_crop"][data-ring-fit="compact"] .permanent-status-trigger .permanent-status-ring')).toHaveTextContent("Ring-bearer");
+      expect(face.nextElementSibling).toHaveClass("permanent-count-badge", "permanent-count-pile");
+      expect(face.nextElementSibling).toHaveTextContent("×5");
+      expect(copy.querySelector("[data-permanent-card], [data-permanent-count-anchor], [data-permanent-count], [data-permanent-pt], [data-keyword-badge], [data-keyword-overflow], [data-status-badge], [data-permanent-status]")).toBeNull();
+    } finally {
+      unmount();
+      usePreferencesStore.setState({ battlefieldCardDisplay, showKeywordStrip });
+      useGameStore.setState({ gameState: previousGameState });
     }
   });
 

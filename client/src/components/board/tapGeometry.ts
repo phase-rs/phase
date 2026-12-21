@@ -25,14 +25,18 @@ export function attachmentPeekPx(index: number): number {
   return ATTACHMENT_PEEK_PX + index * ATTACHMENT_STACK_STEP_PX;
 }
 
-// KeywordStrip's local geometry. Its column starts INSIDE the face; only the
-// protruding part needs clearance, not the column's entire height.
+// KeywordStrip's local geometry (design A). Its column starts INSIDE the face;
+// only the protruding part needs clearance, not the column's entire height.
+// The budget is three cells including the "+N" overflow cell, so the column
+// never runs below the card: top + height cap < 100% of the face.
 export const KEYWORD_STRIP_GEOMETRY = {
-  top: 0.26,
+  top: 0.17,
   leftOverlap: 0.15,
-  gap: 0.18,
-  detailFontScale: 0.4,
-  detailOffset: 0.12,
+  /** Fixed 2px between cells, not an em fraction: it stays a hairline at every size. */
+  gapPx: 2,
+  maxCells: 3,
+  /** Share of the face height the column may occupy. */
+  maxHeight: 0.76,
 } as const;
 
 export function permanentKeywordStrip(
@@ -48,16 +52,17 @@ export function permanentKeywordStrip(
   const height = `calc(var(${face}-h) * ${faceScale})`;
   const badgeSize = artCrop
     ? `clamp(11px, calc(${width} * 0.22), calc(22px * var(--deco-scale, var(--screen-scale))))`
-    : `clamp(13px, calc(${width} * 0.2), calc(26px * var(--deco-scale, var(--screen-scale))))`;
-  const maxVisible = artCrop ? 4 : 5;
-  const cells = Math.min(keywordCount, maxVisible);
-  const { top, leftOverlap, gap, detailFontScale, detailOffset } = KEYWORD_STRIP_GEOMETRY;
-  // Include the 1px badge rings and the detail's bottom protrusion. Sum the
-  // orthogonal overhangs: their sum bounds their distance at every tap angle.
-  const bottom = `max(0px, calc(${height} * ${top} + ${badgeSize} * ${cells + (cells - 1) * gap + detailFontScale * detailOffset} + 1px - ${height}))`;
+    : `clamp(11px, calc(${width} * 0.2), calc(24px * var(--deco-scale, var(--screen-scale))))`;
+  const { top, leftOverlap, gapPx, maxCells, maxHeight } = KEYWORD_STRIP_GEOMETRY;
+  const availableHeight = `calc(${height} * ${maxHeight})`;
+  const cells = Math.min(keywordCount, maxCells);
+  const column = `min(calc(${badgeSize} * ${cells} + ${(cells - 1) * gapPx}px), ${availableHeight})`;
+  // Include the 1px marker outline. Sum the orthogonal overhangs: their sum
+  // bounds their distance at every tap angle.
+  const bottom = `max(0px, calc(${height} * ${top} + ${column} + 1px - ${height}))`;
   return {
     badgeSize,
-    maxVisible,
+    availableHeight,
     outset: `calc(${badgeSize} * ${leftOverlap} + 1px + ${bottom})`,
   };
 }
@@ -83,7 +88,7 @@ export function permanentPaintEnvelope(
     return { blockStart: "0px", blockEnd: "0px", inline: "0px", rotations: 0, hasAttachments: false, layoutBlock: 0 };
   }
   path.add(objectId);
-  const outsets = [object.class_level != null ? "5px" : "0px"];
+  const outsets = ["0px"];
   let rotations = 1;
   if (object.attachments.length > 0) outsets.push(`calc(${PERMANENT_BADGE_OUTSET_PX}px * var(--deco-scale, var(--screen-scale)))`);
   const starts: string[] = [];

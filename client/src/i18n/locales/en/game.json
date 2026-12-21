@@ -365,6 +365,33 @@
       "off": "Always off"
     }
   },
+  "markers": {
+    "keywords": "Keywords",
+    "statuses": "Statuses",
+    "keywordsOf": "Keywords of {{name}}",
+    "statusesOf": "Statuses of {{name}}",
+    "statusesWithAffected": "Statuses of {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} of {{total}}",
+    "affectedMembers_many": "{{count}} of {{total}}",
+    "affectedMembers_one": "{{count}} of {{total}}",
+    "affectedMembers_other": "{{count}} of {{total}}",
+    "close": "Close",
+    "printed": "Printed",
+    "granted": "Granted",
+    "goaded": "Goaded",
+    "goadedBy": "Goaded by {{players}}",
+    "suspected": "Suspected",
+    "solved": "Case solved",
+    "unsolved": "Case unsolved",
+    "phasedOut": "Phased out",
+    "ringBearer": "Ring-bearer",
+    "unblockable": "Can't be blocked",
+    "paired": "Paired",
+    "fanMember": "{{name}} #{{position}}",
+    "classLevels": "Class level",
+    "classLevel": "Class level {{level}}"
+  },
   "permanent": {
     "expandGroup": "Expand {{name}} group",
     "collapseGroup": "Collapse {{name}} group",
