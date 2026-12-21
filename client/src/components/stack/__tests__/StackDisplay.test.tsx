@@ -300,9 +300,9 @@ describe("StackDisplay real grouped surfaces", () => {
     }
   });
 
-  it("records no stack-slide wait for a cancelled cast return", () => {
-    const state = seed({ printings: [printingA], grouped: false, holdCatalog: true });
-    const next = buildGameState({ ...state, stack: [] });
+  it("records no stack-slide wait for a cancelled cast return with another entry remaining", () => {
+    const state = seed({ printings: [printingA, printingB], grouped: false, holdCatalog: true });
+    const next = buildGameState({ ...state, stack: [state.stack[1]!] });
     const cancelled: GameEvent = {
       type: "SpellCastCancelled",
       data: { player_id: 0, object_id: 10, returned_to: "Hand" },

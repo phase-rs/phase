@@ -1610,9 +1610,9 @@ describe("a cancelled cast return", () => {
     onTestFinished(() => { panel.remove(); entry.remove(); });
   }
 
-  function mountHold() {
+  function mountHold(id: number = CARD) {
     const hold = document.createElement("div");
-    hold.setAttribute("data-pending-cast-hold", String(CARD));
+    hold.setAttribute("data-pending-cast-hold", String(id));
     hold.getBoundingClientRect = () => new DOMRect(620, 160, 100, 140);
     Object.defineProperty(hold, "offsetWidth", { value: 100 });
     Object.defineProperty(hold, "offsetHeight", { value: 140 });
@@ -1670,6 +1670,85 @@ describe("a cancelled cast return", () => {
     const { shown, spawnCastArc } = presentCancel();
     expect(shown).toBe(true);
     expect(spawnCastArc.mock.calls[0]?.[3].from).toEqual({ x: 670, y: 230, w: 100, h: 140, angleDeg: 0 });
+  });
+
+  it("skips the return when the held copy is hidden behind the incoming cast flight", () => {
+    mountStack();
+    const hold = mountHold();
+    hold.style.visibility = "hidden";
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel();
+    expect(shown).toBe(false);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(CARD)).toBe(false);
+  });
+
+  describe("returning to the command zone", () => {
+    const COMMANDER = 46;
+    const atraxa = (zone: GameObject["zone"]) => buildGameObject({
+      id: COMMANDER,
+      name: "Atraxa, Praetors' Voice",
+      zone,
+      card_types: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Phyrexian", "Angel", "Horror"] },
+      display_visible_to_viewer: true,
+    });
+    const commandEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: COMMANDER, returned_to: "Command" },
+    } as const;
+
+    function seedCommandCancel() {
+      const pre: GameState = {
+        ...gameState(atraxa("Command")),
+        stack: [buildStackEntry({ id: COMMANDER, source_id: COMMANDER })],
+        waiting_for: buildManaPaymentWaitingFor(),
+        has_pending_cast: true,
+        pending_cast: buildPendingCast({ object_id: COMMANDER }),
+      };
+      seed(pre, gameState(atraxa("Command")));
+    }
+
+    function presentCommandCancel() {
+      const effect = effectFor(commandEvent);
+      const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+      const shown = presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+        vfxQuality: "full", reduceMotion: false,
+        classic: { ...recordingClassic([]), spawnCastArc },
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      return { shown, spawnCastArc };
+    }
+
+    it("skips the return when no real Command card anchor is mounted", () => {
+      mountStack();
+      mountHold(COMMANDER);
+      seedCommandCancel();
+      const { shown, spawnCastArc } = presentCommandCancel();
+      expect(shown).toBe(false);
+      expect(spawnCastArc).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(COMMANDER)).toBe(false);
+    });
+
+    it("flies the return to the Command card anchor when one is mounted", () => {
+      mountStack();
+      mountHold(COMMANDER);
+      const anchor = document.createElement("div");
+      anchor.setAttribute("data-command-card", String(COMMANDER));
+      anchor.getBoundingClientRect = () => new DOMRect(300, 200, 80, 112);
+      Object.defineProperty(anchor, "offsetWidth", { value: 80 });
+      Object.defineProperty(anchor, "offsetHeight", { value: 112 });
+      document.body.appendChild(anchor);
+      onTestFinished(() => anchor.remove());
+      seedCommandCancel();
+      const { shown, spawnCastArc } = presentCommandCancel();
+      expect(shown).toBe(true);
+      expect(spawnCastArc).toHaveBeenCalledTimes(1);
+      const call = spawnCastArc.mock.calls[0]!;
+      expect(call[1]).toBe("stack-transfer");
+      expect(call[3].from).toEqual({ x: 670, y: 230, w: 100, h: 140, angleDeg: 0 });
+      expect(call[3].aim()).toEqual({ x: 340, y: 256, w: 80, h: 112, angleDeg: 0 });
+    });
   });
 
   it("drops the return flight when the card is cast again or leaves the returned zone", () => {

@@ -39,7 +39,8 @@ function track(seq: number, cancel: () => void, kind: "active" | "landedVeils", 
   };
 }
 
-/** `draw` marks a hand draw: opening or closing the hand cuts only those. */
+/** `draw` marks a flight aimed at the hand (a draw or a hand return):
+ *  opening or closing the hand cuts only those. */
 export function trackFlight(seq: number, cancel: () => void, draw = false): () => void {
   return track(seq, cancel, "active", draw);
 }

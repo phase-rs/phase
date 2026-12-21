@@ -1,5 +1,5 @@
 import {
-  boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, sourceElement,
+  boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, ownNode, sourceElement,
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -7,7 +7,7 @@ import { flashCardArrival, playCardLanding, rememberCardLanding } from "../cardL
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import { holdFlightVeil } from "../presenters/flightVeilHold.ts";
 import { takeRelease } from "../releaseOrigin.ts";
-import { pendingCastHoldPose, stackCardPose } from "../stackAnchor.ts";
+import { drawnPendingCastHold, pendingCastHoldPose, stackCardPose } from "../stackAnchor.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { pendingCastObjectId } from "../../viewmodel/pendingCast.ts";
@@ -49,8 +49,12 @@ export const presentBoardFlight = (
   const pending = event.type === "StackPushed";
   const incarnation = event.type === "ZoneChanged" ? event.data.record?.entered_incarnation
     : event.type === "SpellCast" ? event.data.cast_incarnation : undefined;
-  const held = route.to === "Stack" || cancelling
-    ? viewportCardPose(document.querySelector<HTMLElement>(`[data-pending-cast-hold="${objectId}"]`)) : null;
+  const holdElement = route.to === "Stack" || cancelling
+    ? document.querySelector<HTMLElement>(`[data-pending-cast-hold="${objectId}"]`) : null;
+  // A hold hidden behind the incoming cast flight is not a painted source copy:
+  // the return does not start from a copy the viewer never saw.
+  const cancellingHoldHidden = cancelling && holdElement !== null && drawnPendingCastHold(objectId) === null;
+  const held = viewportCardPose(holdElement);
   const source = cancelling ? null : sourceElement(route, objectId);
   const measured = cancelling ? null : viewportCardPose(source);
   // A cast that starts in the drawer keeps its layer: the source card is gone
@@ -142,7 +146,11 @@ export const presentBoardFlight = (
     // step must not reserve a fallback wait for it here.
     return false;
   }
-  if (!from || (cancelling && !stackSurfaceShown())) {
+  // A compact Command dock with its popover closed paints no real Command card
+  // anchor; a return would aim at the seat HUD instead. Skip it like main.
+  const commandAnchor = cancelling && route.to === "Command" ? ownNode(route, objectId) : null;
+  if (!from || (cancelling && (!stackSurfaceShown() || cancellingHoldHidden
+    || (route.to === "Command" && !commandAnchor)))) {
     releaseVeil?.();
     return false;
   }

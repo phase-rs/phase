@@ -273,6 +273,14 @@ export function pendingCastHoldSlot(id: ObjectId): PendingCastSlot {
   return { mode: "in-slot", rect: fitted, panel };
 }
 
+/** A pending cast's held copy, while it is actually drawn (not hidden behind
+ *  a cast flight's own mask). Its hold veil replaces the stack entry. */
+export function drawnPendingCastHold(id: ObjectId): HTMLElement | null {
+  const el = document.querySelector<HTMLElement>(`[data-pending-cast-hold="${id}"]`);
+  if (!el) return null;
+  return el.style.visibility === "hidden" || getComputedStyle(el).visibility === "hidden" ? null : el;
+}
+
 /** Where the held copy stands: its mounted box, else the slot's fitted or
  *  fallback rect. When no copy is drawn because the stack UI cannot fit it, a
  *  flight to the stack aims at the stack entry/tab (`stackCardPose`). Null when
