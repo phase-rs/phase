@@ -316,7 +316,7 @@ async function installEngineActionHook(page: Page) {
         if (command?.kind === "action" && command.action?.type) {
           const action = command.action;
           const sourceId = action.data?.source_id ?? action.data?.object_id ?? action.data?.selection?.source?.object_id ?? null;
-          w.__engineActions.push({ type: action.type, sourceId });
+          w.__engineActions.push({ type: action.type ?? "", sourceId });
         }
       } catch {
         // Never break the worker channel.
