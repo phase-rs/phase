@@ -2720,16 +2720,7 @@ impl SimultaneousEntrants {
         deliver: impl FnOnce(&mut GameState) -> R,
     ) -> R {
         std::mem::swap(&mut state.active_simultaneous_entrants, &mut self.entrants);
-        let previous = std::mem::replace(
-            &mut state.active_departure_combat,
-            self.departure_combat
-                .iter()
-                .find(|snapshot| snapshot.identity.object_id == member)
-                .cloned()
-                .map(Box::new),
-        );
-        let result = deliver(state);
-        state.active_departure_combat = previous;
+        let result = zones::with_departure_snapshot(state, &self.departure_combat, member, deliver);
         std::mem::swap(&mut state.active_simultaneous_entrants, &mut self.entrants);
         result
     }
