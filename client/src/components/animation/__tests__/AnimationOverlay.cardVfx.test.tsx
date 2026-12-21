@@ -22,6 +22,7 @@ import { GAME_Z } from "../../../constants/ui.ts";
 import { useStillPendingCast } from "../../../hooks/useStillPendingCast.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
@@ -1125,6 +1126,52 @@ describe("commit-owned cast and arrival", () => {
     expect(document.querySelector('[data-board-card-flight="stack-transfer"]')).toBeNull();
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+  });
+
+  it("keeps a spectator from interrupting a seat-0 cancelled cast return", () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    layer.supported = false;
+    classic.render = true;
+    useUiStore.setState({ mobileHandOpen: false });
+    useMultiplayerStore.setState({ isSpectator: true });
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+    const cancelled = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: X, returned_to: "Hand" },
+    } as const;
+    const { container } = render(<div />);
+    mountAnchor(container, "data-stack-entry", X, 40, 270);
+    const fan = document.createElement("div");
+    fan.setAttribute("data-draw-hand", "0");
+    const slot = document.createElement("div");
+    slot.setAttribute("data-draw-hand-card", String(X));
+    Object.defineProperty(slot, "offsetWidth", { value: 63 });
+    Object.defineProperty(slot, "offsetHeight", { value: 88 });
+    slot.getBoundingClientRect = () => new DOMRect(120, 520, 63, 88);
+    fan.append(slot);
+    container.append(fan);
+    seed(cancelled, bolt.params({ zone: "Stack" }).build(), bolt.params({ zone: "Hand" }).build());
+    try {
+      renderOverlay();
+      commitPresentedState([cancelled]);
+
+      expect(castArcs().at(-1)?.board.flight?.returnsCancelledCast).toBe(true);
+      // A spectator sees seat 0's hand but does not own it: the flight takes
+      // the plain full veil, not the interruptible own-hand scope.
+      expect(useAnimationStore.getState().flightVeilScopes.get(X)).toEqual(new Set(["all"]));
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+
+      act(() => { cancelDrawFlights(); });
+
+      const flight = document.querySelector('[data-board-card-flight="stack-transfer"]');
+      expect(flight).not.toBeNull();
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+      act(() => castArcs().at(-1)?.onComplete());
+      expect(document.querySelector('[data-board-card-flight="stack-transfer"]')).toBeNull();
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+    } finally {
+      useMultiplayerStore.setState({ isSpectator: false });
+    }
   });
 
   it("keeps an opponent's cancelled cast return to their hand in flight when the hand surface changes", () => {

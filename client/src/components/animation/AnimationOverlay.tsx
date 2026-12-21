@@ -48,6 +48,7 @@ import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { getPerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { cancelCardSlams } from "./CardSlamAnimation.tsx";
 import { CardRevealBurst } from "./CardRevealBurst.tsx";
@@ -272,7 +273,8 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     // press on the card or a change of hand surface (fan/drawer).
     const returnsToOwnHand = board.flight?.returnsCancelledCast === true
       && board.flight.route.to === "Hand"
-      && board.flight.route.ownerId === getPerspectivePlayerId();
+      && board.flight.route.ownerId === getPerspectivePlayerId()
+      && !useMultiplayerStore.getState().isSpectator;
     const finish = trackFlight(board.snapshotSeq, complete, returnsToOwnHand);
     let fellBack = false;
     let launchedBoard: CastArc["board"] | undefined;
