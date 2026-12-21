@@ -7699,10 +7699,8 @@ fn apply_create_token_replacement(
                 // CR 614.1c + CR 614.6: as for an added batch above — its own
                 // entry state, carrying the creating instruction's `tapped`.
                 extra.tapped |= spec.tapped;
-                // CR 614.6 + CR 509.4 + CR 616.1f: the added batch is part of
-                // the one modified event, so it inherits the event-level
-                // blocking request (a unanimous pin or the controller's
-                // choice) exactly like the appending branch above.
+                // CR 614.6 + CR 509.4: each added token carries the blocking
+                // instruction of the batch this replacement expands.
                 appended_blocking.apply_to(&mut extra);
                 push_appended_token_batch(
                     &mut appended,

@@ -5110,8 +5110,11 @@ fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches
 /// incarnation, CR 400.7), so the Walker aimed at the old Jace is no longer
 /// attacking anything (CR 506.4c) even though it stays listed in combat.
 /// Queen Allenal's Soldier may be offered only the two attackers aimed at P0;
-/// the stale Jace attacker is excluded. The copy of that stale attacker enters
-/// unblocking, while the other copies keep their own pins.
+/// the stale Jace attacker is excluded. Mirror Match's Oracle text copies only
+/// creatures attacking you or a planeswalker you control, so the stale attacker
+/// should get no copy; the engine still creates one (a pre-existing filter gap:
+/// it reads the recorded defending player), and this test pins only that such a
+/// copy enters unblocking (CR 506.3e), while the other copies keep their own pins.
 #[test]
 fn mirror_match_blinked_planeswalker_attacker_is_not_offered_and_its_copy_does_not_block() {
     let db = shared_card_db().expect("integration card fixture must load");
@@ -5286,8 +5289,9 @@ fn mirror_match_blinked_planeswalker_attacker_is_not_offered_and_its_copy_does_n
 /// CR 400.7 + CR 506.3e + CR 506.4c + CR 509.4: with only one attacker aimed at
 /// P0 and a second Walker aimed at P0's Jace that Displacer Kitten blinks, the
 /// sole live legal attacker is forced onto Queen Allenal's Soldier with no
-/// EntryBlockingAttackerChoice prompt. The stale Jace attacker's copy enters
-/// unblocking.
+/// EntryBlockingAttackerChoice prompt. Mirror Match's Oracle text gives the stale
+/// Jace attacker no copy; the engine still creates one (a pre-existing filter
+/// gap), and this test pins only that it enters unblocking (CR 506.3e).
 #[test]
 fn mirror_match_blinked_planeswalker_attacker_sole_live_attacker_is_forced_without_prompt() {
     let db = shared_card_db().expect("integration card fixture must load");
