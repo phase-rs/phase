@@ -1,7 +1,8 @@
 /**
- * A canonical key for an inline style text: parsed declarations, ignored names dropped, values
- * whitespace-normalised, and the rest sorted, so an ignored declaration (present, changed,
- * removed, reordered or respaced) cannot change the key. Semicolons inside quotes or parentheses
+ * A canonical key for an inline style text: parsed declarations, ignored names dropped and values
+ * whitespace-normalised, so an ignored declaration (present, changed, removed, moved or respaced)
+ * cannot change the key. The other declarations keep their order, because it can decide which one
+ * applies (`padding-left` against `padding-inline-start`). Semicolons inside quotes or parentheses
  * do not end a declaration. Standard property names are lower-cased; custom properties (`--*`)
  * are case-sensitive.
  */
@@ -21,7 +22,7 @@ export function layoutStyleKey(style: string | null, ignored: readonly string[])
     const value = declaration.slice(colon + 1).trim().replace(/\s+/g, " ");
     declarations.push(`${name}:${value}`);
   }
-  return declarations.sort().join(";");
+  return declarations.join(";");
 }
 
 /** Splits a style text at top-level `;`: parentheses (`url()`, `calc()`) and quoted strings keep theirs. */

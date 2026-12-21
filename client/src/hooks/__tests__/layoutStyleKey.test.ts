@@ -14,7 +14,7 @@ describe("layoutStyleKey", () => {
 
   it("keeps the same key when an ignored declaration is added, changed or removed", () => {
     const base = layoutStyleKey(BASE, IGNORED);
-    expect(base).toBe("--corner-hand-reserve:176px;--player-piles-widget-scale:1");
+    expect(base).toBe("--player-piles-widget-scale:1;--corner-hand-reserve:176px");
     for (const [name, added, changed] of [
       ["transform", "transform: translate(1px, 2px);", "transform: translate(0px, 0px);"],
       ["translate", "translate: 0 2px;", "translate: 4px 0;"],
@@ -36,17 +36,21 @@ describe("layoutStyleKey", () => {
     expect(layoutStyleKey("--corner-grow-cap: 1.2;", IGNORED)).toBe("");
   });
 
-  it("ignores trailing separators, extra whitespace and declaration order", () => {
+  it("ignores trailing separators and extra whitespace", () => {
     const base = layoutStyleKey(BASE, IGNORED);
     expect(layoutStyleKey(`${BASE};`, IGNORED)).toBe(base);
     expect(layoutStyleKey(`  ${BASE.replace("; ", ";")};  `, IGNORED)).toBe(base);
-    expect(layoutStyleKey("  --corner-hand-reserve :   176px ; --player-piles-widget-scale:1; ", IGNORED)).toBe(base);
-    expect(layoutStyleKey("--corner-hand-reserve: 176px; --player-piles-widget-scale: 1", IGNORED)).toBe(base);
+    expect(layoutStyleKey("  --player-piles-widget-scale :   1 ; --corner-hand-reserve:176px; ", IGNORED)).toBe(base);
     expect(layoutStyleKey("--player-piles-widget-scale:   1;--corner-hand-reserve:176px", IGNORED)).toBe(base);
     expect(layoutStyleKey("font-family: Comic   Sans MS; color: red", IGNORED))
       .toBe(layoutStyleKey("font-family: Comic Sans MS;\ncolor:red", IGNORED));
     // Standard property names are case-insensitive; the key writes them lower-cased.
     expect(layoutStyleKey("COLOR: red; transform: none", IGNORED)).toBe(layoutStyleKey("color:red", IGNORED));
+  });
+
+  it("tells apart an order of the kept declarations that changes which one applies", () => {
+    expect(layoutStyleKey("padding-left: 30px; padding-inline-start: 0", IGNORED))
+      .not.toBe(layoutStyleKey("padding-inline-start: 0; padding-left: 30px", IGNORED));
   });
 
   it("tells real layout variable changes apart", () => {
@@ -81,11 +85,11 @@ describe("layoutStyleKey", () => {
       .toBe(layoutStyleKey("--x: url(data:image/png;base64,AA)", IGNORED));
 
     const doubleQuoted = 'content: "a;b"; color: red';
-    expect(layoutStyleKey(doubleQuoted, IGNORED)).toBe('color:red;content:"a;b"');
+    expect(layoutStyleKey(doubleQuoted, IGNORED)).toBe('content:"a;b";color:red');
     expect(layoutStyleKey(doubleQuoted, IGNORED))
       .not.toBe(layoutStyleKey('content: "a;c"; color: red', IGNORED));
-    expect(layoutStyleKey("content: 'a;b'; color: red", IGNORED)).toBe("color:red;content:'a;b'");
+    expect(layoutStyleKey("content: 'a;b'; color: red", IGNORED)).toBe("content:'a;b';color:red");
     // An escaped quote does not end the string.
-    expect(layoutStyleKey('content: "a\\";b"; color: red', IGNORED)).toBe('color:red;content:"a\\";b"');
+    expect(layoutStyleKey('content: "a\\";b"; color: red', IGNORED)).toBe('content:"a\\";b";color:red');
   });
 });
