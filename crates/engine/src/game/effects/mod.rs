@@ -16502,10 +16502,12 @@ fn condition_tests_scoped_player(condition: &AbilityCondition) -> bool {
 /// `split_player_scope_chain` detaches, and a "this way" ledger must not be
 /// re-read between seats.
 ///
-/// Deliberately a closed list: any other effect or condition shape keeps the
-/// per-seat evaluation.
+/// Deliberately a closed list: any other effect, condition or filter shape keeps
+/// the per-seat evaluation. A head with an "otherwise" branch keeps it too: the
+/// false path runs that branch without walking later independent instructions.
 fn scope_gate_is_table_wide(ability: &ResolvedAbility) -> bool {
     if ability.player_scope.is_none()
+        || ability.else_ability.is_some()
         || !matches!(ability.effect, Effect::LoseLife { target: None, .. })
     {
         return false;
@@ -16516,40 +16518,54 @@ fn scope_gate_is_table_wide(ability: &ResolvedAbility) -> bool {
     if condition_references_scoped_player(condition) {
         return false;
     }
+    // Only a type/subtype filter with at most a zone qualifier is proven not to
+    // read the iterated seat: other properties can nest a player or a quantity.
+    let plain = |filter: &TargetFilter| {
+        matches!(
+            filter,
+            TargetFilter::Typed(typed)
+                if !matches!(typed.controller, Some(ControllerRef::ScopedPlayer))
+                    && typed
+                        .properties
+                        .iter()
+                        .all(|prop| matches!(prop, FilterProp::InZone { .. }))
+        )
+    };
     match condition {
         AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref { qty },
             rhs: QuantityExpr::Fixed { .. },
             ..
         } => match qty {
-            QuantityRef::ObjectCount { .. } => true,
-            QuantityRef::PropertyAggregate(aggregate) => {
-                matches!(aggregate.source(), CardTypeSetSource::Objects { .. })
-            }
-            QuantityRef::ZoneCardCount { scope, .. } => {
-                *scope != crate::types::ability::CountScope::ScopedPlayer
+            QuantityRef::ObjectCount { filter } => plain(filter),
+            QuantityRef::PropertyAggregate(aggregate) => matches!(
+                aggregate.source(),
+                CardTypeSetSource::Objects { filter } if plain(filter)
+            ),
+            QuantityRef::ZoneCardCount { scope, filter, .. } => {
+                *scope == crate::types::ability::CountScope::Controller && filter.is_none()
             }
             QuantityRef::CountersOn { scope, .. } => *scope == ObjectScope::Source,
             _ => false,
         },
         AbilityCondition::ZoneChangedThisWay {
+            filter,
             arrival_controller: None,
             ..
-        } => !node_references_scoped_player(ability),
+        } => plain(filter) && !node_references_scoped_player(ability),
         _ => false,
     }
 }
 
 /// CR 608.2c: `ability` with its settled-true table-wide gate
 /// ([`scope_gate_is_table_wide`]) removed, including the copies repeated on its
-/// continuation steps, and with the branch that can no longer run dropped.
+/// continuation steps.
 /// Boxed to stay out of `resolve_chain_body`'s recursive frame.
 #[inline(never)]
 fn settled_table_gate(ability: &ResolvedAbility) -> Box<ResolvedAbility> {
     let shared = settle_shared_continuation_gate(ability);
     rebound_ability(shared.as_ref().unwrap_or(ability), |settled| {
         settled.condition = None;
-        settled.else_ability = None;
     })
 }
 

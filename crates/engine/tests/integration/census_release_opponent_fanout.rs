@@ -2,7 +2,7 @@
 //! "each opponent ..." instruction. Three seats, so an instruction that fans out
 //! once per opponent cannot hide behind a single opponent.
 //!
-//! CR 109.5: "you" on an object is its controller, never the player the
+//! CR 109.5: "you" in these abilities is their controller, not the opponent the
 //! instruction is currently being performed for.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -234,12 +234,19 @@ fn flare_of_malice_takes_each_opponents_own_greatest_mana_value() {
 #[test]
 fn crackling_doom_takes_each_opponents_own_greatest_power() {
     let mut s = table();
-    let b = board(&mut s);
+    let mut b = board(&mut s);
+    // Lower mana value, higher power than the board's "big" creatures.
+    let wurm = b.one_big;
+    let giant = b.two_big;
+    b.one_big = card(&mut s, P1, "Phyrexian Dreadnought", Zone::Battlefield);
+    b.two_big = card(&mut s, P2, "Ball Lightning", Zone::Battlefield);
     let doom = card(&mut s, P0, "Crackling Doom", Zone::Hand);
     let mut r = s.build();
     cast(&mut r, doom);
     assert_eq!(lives(&r), [20, 18, 18]);
     assert_each_opponent_lost_the_big_one(&r, &b);
+    assert_eq!(zone(&r, wurm), Zone::Battlefield);
+    assert_eq!(zone(&r, giant), Zone::Battlefield);
 }
 
 #[test]
@@ -298,12 +305,39 @@ fn arterial_flow_with_no_vampire_changes_no_life() {
     assert_eq!(lives(&r), [20, 20, 20]);
 }
 
-#[test]
-fn dawnhand_eulogist_without_an_elf_card_changes_no_life() {
+fn dawnhand_eulogist(elf_owner: Option<PlayerId>) -> GameRunner {
     let mut s = table();
+    if let Some(player) = elf_owner {
+        card(&mut s, player, "Llanowar Elves", Zone::Graveyard);
+    }
     let eulogist = card(&mut s, P0, "Dawnhand Eulogist", Zone::Hand);
     let mut r = s.build();
     cast(&mut r, eulogist);
+    r
+}
+
+fn graveyard_size(r: &GameRunner) -> usize {
+    r.state().players[0].graveyard.len()
+}
+
+#[test]
+fn dawnhand_eulogist_without_an_elf_card_changes_no_life() {
+    let r = dawnhand_eulogist(None);
+    // Reach guard: the enters trigger milled the two library cards.
+    assert_eq!(graveyard_size(&r), 2);
+    assert_eq!(lives(&r), [20, 20, 20]);
+}
+
+#[test]
+fn dawnhand_eulogist_with_an_elf_card_drains_each_opponent_once() {
+    let r = dawnhand_eulogist(Some(P0));
+    assert_eq!(lives(&r), [22, 18, 18]);
+}
+
+#[test]
+fn dawnhand_eulogist_ignores_an_opponents_elf_card() {
+    let r = dawnhand_eulogist(Some(P1));
+    assert_eq!(graveyard_size(&r), 2);
     assert_eq!(lives(&r), [20, 20, 20]);
 }
 
