@@ -20,7 +20,16 @@ export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undef
     let frame = 0;
     const schedule = () => { frame ||= requestAnimationFrame(measure); };
     const sizes = new ResizeObserver(schedule);
-    const layout = new MutationObserver(schedule);
+    // While cards animate, the board column is nudged by transforms (which move the bar with it) and re-publishes
+    // --corner-grow-cap every few frames (it sizes the rail, whose effect on the band arrives through the band's
+    // shift). Only a change of the other style values (or the class) can move the bar's home against the column.
+    const layoutValue = (name: string, value: string | null) =>
+      name === "style" ? (value ?? "").replace(/(^|;)\s*(transform|translate|rotate|scale|--corner-grow-cap)\s*:[^;]*/g, "$1") : value ?? "";
+    const layout = new MutationObserver((records) => {
+      if (records.some((record) => record.attributeName &&
+        layoutValue(record.attributeName, (record.target as HTMLElement).getAttribute(record.attributeName)) !==
+          layoutValue(record.attributeName, record.oldValue))) schedule();
+    });
     const mounts = new MutationObserver(schedule);
     const onSlotTransition = (event: TransitionEvent) => {
       if (event.target === slot && event.propertyName === "translate") schedule();
@@ -39,7 +48,7 @@ export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undef
         // Observe only its layout path. Card and widget transforms live below the slot.
         for (let node = slot; node && node !== root; node = node.parentElement) {
           sizes.observe(node);
-          layout.observe(node, { attributes: true, attributeFilter: ["style", "class"] });
+          layout.observe(node, { attributes: true, attributeOldValue: true, attributeFilter: ["style", "class"] });
           if (node === column) break;
         }
       }
