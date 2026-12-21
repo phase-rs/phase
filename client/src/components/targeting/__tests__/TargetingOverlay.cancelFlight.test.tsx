@@ -7,9 +7,10 @@ import type { AnimationStep } from "../../../animation/types";
 import { abandonPendingDispatches } from "../../../game/dispatch";
 import { useGameStore } from "../../../stores/gameStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
+import { cardFlightSpecFor } from "../../animation/cardVfx/cardFlightSpecs.ts";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../../test/factories/engineAdapterFactory";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory";
-import { buildGameState } from "../../../test/factories/gameStateFactory";
+import { buildGameState, buildPendingCast, buildStackEntry } from "../../../test/factories/gameStateFactory";
 import { TargetingOverlay } from "../TargetingOverlay.tsx";
 
 vi.mock("../../../services/gamePersistence", async (importOriginal) => ({
@@ -21,21 +22,51 @@ vi.mock("../../../services/gamePersistence", async (importOriginal) => ({
   saveAuthoritativeGameStrict: vi.fn().mockResolvedValue(undefined),
 }));
 
+const SPARK_HARVEST = 5;
 const MEMNITE = 7;
+
+/** Spark Harvest — {B} Sorcery: “As an additional cost to cast this spell,
+ *  sacrifice a creature or pay {3}{B}. Destroy target creature or planeswalker.”
+ *  Object 5 is the spell being cast; Memnite is the battlefield creature offered
+ *  for the sacrifice. */
+function sparkHarvest(zone: "Hand" | "Stack") {
+  return buildGameObject({
+    id: SPARK_HARVEST,
+    card_id: SPARK_HARVEST,
+    name: "Spark Harvest",
+    zone,
+    display_visible_to_viewer: true,
+    card_types: { supertypes: [], core_types: ["Sorcery"], subtypes: [] },
+  });
+}
+
+/** Memnite — {0} Artifact Creature — Construct 1/1. */
+function memnite() {
+  return buildGameObject({
+    id: MEMNITE,
+    card_id: MEMNITE,
+    name: "Memnite",
+    // A sacrifice cost's choices are battlefield permanents
+    // (`isBattlefieldCostChoice`); a Hand object yields no board choice and
+    // the overlay renders nothing.
+    zone: "Battlefield",
+    display_visible_to_viewer: true,
+    card_types: { supertypes: [], core_types: ["Artifact", "Creature"], subtypes: ["Construct"] },
+  });
+}
 
 /** A cast waiting on its sacrifice cost: the overlay's Cancel backs out of it. */
 function sacrificeCostState() {
   return buildGameState({
-    objects: buildObjectMap(buildGameObject({
-      id: MEMNITE,
-      card_id: MEMNITE,
-      name: "Memnite",
-      // A sacrifice cost's choices are battlefield permanents
-      // (`isBattlefieldCostChoice`); a Hand object yields no board choice and
-      // the overlay renders nothing.
-      zone: "Battlefield",
-      display_visible_to_viewer: true,
-    })),
+    objects: buildObjectMap(
+      // CR 601.2a: the object's zone stays its origin until finalize; the stack
+      // entry is the announcement of the spell.
+      sparkHarvest("Hand"),
+      memnite(),
+    ),
+    stack: [buildStackEntry({ id: SPARK_HARVEST, source_id: SPARK_HARVEST, controller: 0 })],
+    has_pending_cast: true,
+    pending_cast: buildPendingCast({ object_id: SPARK_HARVEST, card_id: SPARK_HARVEST }),
     waiting_for: {
       type: "PayCost",
       data: {
@@ -47,8 +78,8 @@ function sacrificeCostState() {
         resume: {
           type: "Spell",
           Spell: {
-            object_id: 5,
-            card_id: 10,
+            object_id: SPARK_HARVEST,
+            card_id: SPARK_HARVEST,
             ability: { targets: [] },
             cost: { type: "NoCost" },
           },
@@ -58,10 +89,11 @@ function sacrificeCostState() {
   });
 }
 
-/** CR 733.1: the cancelled spell returns to its origin zone. */
+/** CR 733.1: the cancelled Spark Harvest spell (object 5) returns to its origin
+ *  hand; Memnite was only offered as the sacrifice cost and stays on the battlefield. */
 const CANCELLED: GameEvent = {
   type: "SpellCastCancelled",
-  data: { player_id: 0, object_id: MEMNITE, returned_to: "Hand" },
+  data: { player_id: 0, object_id: SPARK_HARVEST, returned_to: "Hand" },
 };
 
 afterEach(() => {
@@ -78,13 +110,7 @@ describe("TargetingOverlay Cancel reaches the animation pipeline", () => {
     useGameStore.getState().reset();
     const initial = sacrificeCostState();
     const advanced = buildGameState({
-      objects: buildObjectMap(buildGameObject({
-        id: MEMNITE,
-        card_id: MEMNITE,
-        name: "Memnite",
-        zone: "Hand",
-        display_visible_to_viewer: true,
-      })),
+      objects: buildObjectMap(sparkHarvest("Hand"), memnite()),
       turn_number: 2,
     });
     const before = mockLocalPosition(initial);
@@ -134,7 +160,32 @@ describe("TargetingOverlay Cancel reaches the animation pipeline", () => {
     expect(mutateLocal).toHaveBeenCalledOnce();
     expect(played.flat().flatMap(({ effects }) => effects.map(({ event }) => event))).toContainEqual(CANCELLED);
     // Presentation-only after the commit: no step wait to hold the next input.
-    expect(played[0][0]?.duration).toBe(0);
-    expect(played[0][0]?.effects[0]?.boardFlightPacing).toBe(1);
+    const step = played[0]![0]!;
+    expect(step.duration).toBe(0);
+    expect(step.effects[0]?.boardFlightPacing).toBe(1);
+    // The return flight is the cancelled spell, Spark Harvest — not the Memnite
+    // offered as the sacrifice cost.
+    const stepEvents = step.effects.map(({ event }) => event);
+    expect(stepEvents).toEqual([CANCELLED]);
+    const flight = cardFlightSpecFor(CANCELLED, {
+      pre: initial,
+      post: advanced,
+      pace: step.effects[0]?.boardFlightPacing ?? 0,
+      owningStepMs: step.duration,
+      snapshotSeq: 1,
+      stepEvents,
+    });
+    expect(flight).toMatchObject({
+      kind: "flight",
+      objectId: SPARK_HARVEST,
+      sourceId: SPARK_HARVEST,
+      route: { from: "Stack", to: "Hand", ownerId: 0 },
+      returnsCancelledCast: true,
+    });
+    expect(flight?.startFace).toMatchObject({ cardName: "Spark Harvest" });
+    expect(flight?.endFace).toMatchObject({ cardName: "Spark Harvest" });
+    expect(flight?.objectId).not.toBe(MEMNITE);
+    // Memnite stays on the battlefield and gets no flight of its own.
+    expect(advanced.objects[String(MEMNITE)]?.zone).toBe("Battlefield");
   });
 });

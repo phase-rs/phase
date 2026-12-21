@@ -343,17 +343,28 @@ describe("cardFlightSpecFor", () => {
     expect(spec?.endBack).toEqual(slate);
   });
 
-  it("a cancelled cast with no zone to return to has no flight", () => {
-    // CR 707.13 + CR 400.11: a copy created outside the game has no zone to return to.
-    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+  it("a cancelled Garth One-Eye copy cast from outside the game has no flight", () => {
+    // Garth One-Eye — {W}{U}{B}{R}{G} Legendary Creature — Human Wizard 5/5;
+    // “{T}: Choose a card name that hasn't been chosen from among Disenchant,
+    // Braingeyser, Terror, Shivan Dragon, Regrowth, and Black Lotus. Create a copy
+    // of the card with the chosen name. You may cast the copy. (You still pay its
+    // costs.)”
+    // Black Lotus — {0} Artifact; “{T}, Sacrifice Black Lotus: Add three mana of
+    // any one color.”
+    // CR 707.13 + CR 400.11 + CR 733.1: Garth creates the Black Lotus copy outside
+    // the game and stages it in exile; the cast is from no zone, so cancelling it
+    // reports no zone to return to.
+    const garth = visible(gameObjectFactory.withId(1).named("Garth One-Eye").legendary().creature(5, 5).onBattlefield().build());
+    const lotusCopy = visible(gameObjectFactory.withId(X).named("Black Lotus").artifact().params({
+      is_copy: true,
+      zone: "Exile",
+    }).build());
     const pre = buildGameState({
-      objects: buildObjectMap(visible(bolt.inHand().build())),
+      objects: buildObjectMap(garth, lotusCopy),
       stack: [buildStackEntry({ id: X, source_id: X })],
-      waiting_for: buildManaPaymentWaitingFor(),
-      has_pending_cast: true,
-      pending_cast: buildPendingCast({ object_id: X }),
     });
-    const post = stateWith(visible(bolt.inHand().build()));
+    // CR 704.5e: a copy in a zone other than the stack or battlefield ceases to exist.
+    const post = stateWith(garth);
     const cancelled: AnimationEvent = {
       type: "SpellCastCancelled",
       data: { player_id: 0, object_id: X, returned_to: null },

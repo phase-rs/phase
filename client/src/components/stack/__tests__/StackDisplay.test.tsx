@@ -307,6 +307,11 @@ describe("StackDisplay real grouped surfaces", () => {
       type: "SpellCastCancelled",
       data: { player_id: 0, object_id: 10, returned_to: "Hand" },
     };
+    const steps = normalizeEvents([cancelled]);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]?.effects).toHaveLength(1);
+    expect(steps[0]?.effects[0]).toMatchObject({ event: cancelled, duration: 0, boardFlightPacing: 1 });
+    expect(steps[0]?.duration).toBe(0);
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
       return this.getAttribute("data-testid") === "stack-panel"
@@ -320,11 +325,10 @@ describe("StackDisplay real grouped surfaces", () => {
         const animation = useAnimationStore.getState();
         animation.clearQueue();
         animation.setAnimationNewState(next);
-        animation.enqueueSteps([
-          { effects: [{ event: cancelled, duration: 0, boardFlightPacing: 1 }], duration: 0 },
-        ], 1);
+        animation.enqueueSteps(steps, 1);
       });
       const step = useAnimationStore.getState().activeStep!;
+      expect(step.effects).toEqual(steps[0]!.effects);
       expect(stackSlideWaitMs(step)).toBe(0);
     } finally {
       unmount();

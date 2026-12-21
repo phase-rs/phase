@@ -277,6 +277,16 @@ describe("a cancelled cast reaches the animation pipeline", () => {
       // The queued choice was legal on the board the click was made on.
       expect(useGameStore.getState().legalActions).toContainEqual(STALE_TARGET_CHOICE);
       await settleMicrotasks(() => useAnimationStore.getState().activeStep !== null);
+      // The cancel reached the animation pipeline as its own presentation-only step.
+      const active = useAnimationStore.getState().activeStep;
+      expect(active).not.toBeNull();
+      expect(active?.duration).toBe(0);
+      expect(active?.effects.map(({ event }) => event)).toEqual([CANCELLED]);
+      expect(active?.effects[0]).toMatchObject({
+        event: CANCELLED,
+        duration: 0,
+        boardFlightPacing: 1,
+      });
       expect(mutateLocal).toHaveBeenCalledTimes(1);
 
       await vi.advanceTimersByTimeAsync(0);
