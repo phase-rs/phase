@@ -10586,7 +10586,7 @@ fn parse_prevent_effect_with_context(
         TargetFilter::Controller
     } else if let Some(filter) = recipient
         .map(|r| {
-            // CR 115.1a (issue #2437): reuse the window-tolerant recipient
+            // CR 115.10a (issue #2437): reuse the window-tolerant recipient
             // marker (`dealt [this turn] to`, shared with the declared path
             // above) instead of re-stripping on the bare "dealt to ", which
             // misses the duration window and drops descriptor recipients
@@ -34254,7 +34254,7 @@ mod tests {
         assert_eq!(target, TargetFilter::Any);
     }
 
-    /// CR 115.1a + CR 615.2 (issue #2437): a descriptor recipient behind the
+    /// CR 115.10a + CR 615.1 (issue #2437): a descriptor recipient behind the
     /// "this turn" duration window ("...dealt this turn to Dogs you control" —
     /// Pack Leader; Divine Light and Sivvi's Ruse share the shape) must lower
     /// to its typed filter, not the `Any` broadcast fallback. The recipient
