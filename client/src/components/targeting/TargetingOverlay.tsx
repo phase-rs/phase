@@ -7,6 +7,7 @@ import type { TFunction } from "i18next";
 import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { useTargetingPromptStore } from "../../stores/targetingPromptStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -289,6 +290,9 @@ export function TargetingOverlay({
   const localPlayerId = usePlayerId();
   const waitingFor = useGameStore((s) => s.waitingFor);
   const dispatch = useGameStore((s) => s.dispatch);
+  // CR 733.1: a cancelled cast carries SpellCastCancelled, which the animation
+  // pipeline normalizes into the stack-withdrawal / return-flight step.
+  const cancelDispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const stack = useGameStore((s) => s.gameState?.stack);
   const seatOrder = useGameStore((s) => s.gameState?.seat_order);
@@ -374,13 +378,14 @@ export function TargetingOverlay({
   // CR 115.1: a player is a legal target like any other. The board has no
   // clickable object for a player, so the overlay lists every legal player
   // target as its own control instead of relying on the seat chrome alone.
+  // `getWaitingForPlayerChoiceIds` is the shared player-axis projection for
+  // these two click prompts; other overlay variants keep their existing
+  // no-player-controls rendering rather than gaining new targets here.
   const legalPlayerTargets = useMemo(
-    () => isChooseObjectsSinglePick
+    () => (isTargetSelection || isChooseObjectsSinglePick)
       ? getWaitingForPlayerChoiceIds(waitingFor)
-      : (selection?.current_legal_targets ?? []).flatMap((target) =>
-        "Player" in target ? [target.Player] : [],
-      ),
-    [isChooseObjectsSinglePick, selection, waitingFor],
+      : [],
+    [isTargetSelection, isChooseObjectsSinglePick, waitingFor],
   );
   const sourceId = boardChoice?.sourceId ?? (
     waitingFor?.type === "TriggerTargetSelection"
@@ -580,8 +585,8 @@ export function TargetingOverlay({
   }, [measurePromptEdges, setPromptEdges]);
 
   const handleCancel = useCallback(() => {
-    dispatch({ type: "CancelCast" });
-  }, [dispatch]);
+    void cancelDispatch({ type: "CancelCast" });
+  }, [cancelDispatch]);
 
   const handlePlayerTarget = useCallback(
     (targetPlayerId: number) => {
@@ -610,8 +615,8 @@ export function TargetingOverlay({
 
   const handleCancelBoardChoice = useCallback(() => {
     if (!boardChoice?.cancelAction) return;
-    dispatch(boardChoice.cancelAction);
-  }, [boardChoice, dispatch]);
+    void cancelDispatch(boardChoice.cancelAction);
+  }, [boardChoice, cancelDispatch]);
 
   const titleId = useId();
 
