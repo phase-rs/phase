@@ -56,9 +56,11 @@ function elementAt(event: PointerEvent): Element | null {
   return event.target instanceof Element ? event.target : null;
 }
 
-/** Records a mouse event's screen point unless the hit is a seat's still picture. */
-function rememberMousePoint(event: PointerEvent, element: Element | null | undefined): void {
-  if (element instanceof Element && element.closest("[data-seat-hold]") != null) return;
+/**
+ * Records a mouse event's screen point, over a seat's still picture too: when the picture goes,
+ * the card shown at that point was put there by the page, not by the mouse.
+ */
+function rememberMousePoint(event: PointerEvent): void {
   mousePointByPointer.set(event.pointerId, { screenX: event.screenX, screenY: event.screenY });
 }
 
@@ -208,7 +210,7 @@ function onPointerOver(event: PointerEvent): void {
   if (event.pointerType === "mouse") {
     if (!mousePointByPointer.has(event.pointerId)) return;
     if (isSameMousePoint(event)) return;
-    rememberMousePoint(event, element);
+    rememberMousePoint(event);
   }
   pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
 }
@@ -229,7 +231,7 @@ function onPointerMove(event: PointerEvent): void {
   const element = elementAt(event);
   if (event.pointerType === "mouse") {
     if (isSameMousePoint(event)) return;
-    rememberMousePoint(event, element);
+    rememberMousePoint(event);
   }
   pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
 }
@@ -239,11 +241,13 @@ function onPointerMove(event: PointerEvent): void {
  * remembered, and remembers that point: pressing is the player's own action,
  * not the page moving. Pressing the card already entered is not a second
  * touch; a press on a different card that slid under the pointer is its first.
+ * The press's own target is the card it reached: a seat replays a press on its
+ * still picture to the live card while the picture still covers that card.
  */
 function onPointerDown(event: PointerEvent): void {
   if (event.pointerType !== "mouse") return;
-  const element = elementAt(event);
-  rememberMousePoint(event, element);
+  const element = event.target instanceof Element ? event.target : null;
+  rememberMousePoint(event);
   pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
 }
 
