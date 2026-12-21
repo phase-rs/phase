@@ -17562,13 +17562,18 @@ mod hosted_takeback_tests {
         ] {
             let mut state = bolt_3h();
             state.loop_detection = mode;
-            state.set_loop_recording_key(
-                P0,
-                LoopRecordingKey::Held {
-                    scope: PhaseStopScope::AllTurns,
-                },
-            );
             host(state);
+            assert_eq!(
+                applied(
+                    P0,
+                    GameAction::SetLoopRecordingKey {
+                        key: LoopRecordingKey::Held {
+                            scope: PhaseStopScope::AllTurns,
+                        },
+                    },
+                ),
+                None
+            );
             assert!(
                 installed().records_loops_for(P0),
                 "{mode:?}: reach: P0's window is open"
@@ -17600,6 +17605,43 @@ mod hosted_takeback_tests {
             assert!(state.loop_keys_held.is_empty(), "{mode:?}");
             assert_eq!(
                 state.records_loops_for(P0),
+                mode == LoopDetectionMode::Interactive,
+                "{mode:?}"
+            );
+        }
+    }
+
+    /// CR 732.2a: a P2P host resume releases a guest's persisted key before any action, so a
+    /// stale window cannot decide a mandatory loop; Interactive restores carry no key.
+    #[test]
+    fn a_host_resume_releases_a_guests_loop_recording_key() {
+        use engine::types::game_state::{LoopDetectionMode, LoopRecordingKey};
+        use engine::types::phase::PhaseStopScope;
+
+        for mode in [
+            LoopDetectionMode::Tournament,
+            LoopDetectionMode::Interactive,
+        ] {
+            let mut state = bolt_3h();
+            state.loop_detection = mode;
+            state.set_loop_recording_key(
+                P1,
+                LoopRecordingKey::Held {
+                    scope: PhaseStopScope::AllTurns,
+                },
+            );
+            assert_eq!(
+                state.loop_keys_held.contains_key(&P1),
+                mode == LoopDetectionMode::Tournament,
+                "{mode:?}: reach: the snapshot holds P1's key"
+            );
+            assert!(state.records_loops_for(P1), "{mode:?}");
+
+            host(state);
+            let resumed = installed();
+            assert!(resumed.loop_keys_held.is_empty(), "{mode:?}");
+            assert_eq!(
+                resumed.records_loops_for(P1),
                 mode == LoopDetectionMode::Interactive,
                 "{mode:?}"
             );

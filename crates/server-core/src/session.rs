@@ -1774,13 +1774,6 @@ impl GameSession {
             bind_interaction_session(&mut state, &ps.game_code);
         }
 
-        // A restored session starts with every seat disconnected, and a disconnect releases the
-        // seat's loop-recording key.
-        let held: Vec<PlayerId> = state.loop_keys_held.keys().copied().collect();
-        for seat in held {
-            state.set_loop_recording_key(seat, LoopRecordingKey::Released);
-        }
-
         let ai_seats: HashSet<PlayerId> = ps.ai_seats.iter().map(|&s| PlayerId(s)).collect();
 
         let ai_configs: HashMap<PlayerId, AiConfig> = ps

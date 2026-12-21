@@ -29090,6 +29090,12 @@ impl PreparedPersistedGameState {
                 legacy_unrecorded_damage_history,
             )?;
         }
+        // CR 732.2a: a seat's key outlives its client wherever that client stops
+        // speaking; no client speaks for a restored seat yet, so every key is released.
+        let held: Vec<PlayerId> = state.loop_keys_held.keys().copied().collect();
+        for seat in held {
+            state.set_loop_recording_key(seat, LoopRecordingKey::Released);
+        }
         // The repairs above allocate ordinals: publish nothing that the next
         // restore would refuse.
         state.refuse_exhausted_rules_journal()?;
