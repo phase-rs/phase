@@ -1444,8 +1444,8 @@ pub fn resolve(
         {
             return Ok(());
         }
-        // CR 608.2d + CR 305.9: A player can't choose an option that's illegal or
-        // impossible. A land is never cast as a spell, a spell with no legal target
+        // CR 608.2d + CR 305.1 + CR 601.2c: A player can't choose an option that's
+        // illegal or impossible. A land is never a spell, a spell with no legal target
         // or under a casting prohibition/restriction cannot be cast — so no offer
         // opens, the instruction casts nothing, and the chained "If you don't"
         // directive runs from the decline path. Probe on the same resolution-cast
@@ -6673,7 +6673,7 @@ mod tests {
         id
     }
 
-    /// CR 608.2d + CR 305.9: the paid during-resolution offer never opens for a
+    /// CR 608.2d + CR 305.1: the paid during-resolution offer never opens for a
     /// printed land — Island is never cast as a spell — while the same shape
     /// opens for printed Shock, which has a legal target (player P1). Reverting
     /// the feasibility probe makes the Island case open `CastOffer`.
@@ -6701,7 +6701,7 @@ mod tests {
 
         assert!(
             !matches!(state.waiting_for, WaitingFor::CastOffer { .. }),
-            "CR 305.9: a land card must never open a paid resolution cast offer, got {:?}",
+            "CR 305.1: a land card must never open a paid resolution cast offer, got {:?}",
             state.waiting_for
         );
         assert_eq!(

@@ -12,7 +12,7 @@
 //! impossible option, so an exiled land or a spell with no legal target is not
 //! offered and the "If you don't" decline branch runs. CR 608.2c + CR 601.2i:
 //! once the cast commits, the optional-effect-performed gate flips and the
-//! decline branch does not run. CR 305.9: a land is never cast as a spell.
+//! decline branch does not run. CR 305.1: a land is never a spell.
 //!
 //! Every printed card under test is built from its verbatim Oracle text (or
 //! `add_real_card` from the committed integration fixture for Chandra, Torch of
@@ -636,7 +636,7 @@ fn chandra_first_ability_cancelled_payment_deals_two_to_each_opponent_and_leaves
     assert_priority_with_empty_stack(&runner, "Chandra Shock cancel");
 }
 
-/// CR 608.2d + CR 305.9: a legally uncastable spell (Murder with no legal
+/// CR 608.2d + CR 601.2c: a legally uncastable spell (Murder with no legal
 /// creature target) never opens the offer and the decline branch deals 2; with
 /// a creature on the battlefield the same offer opens.
 #[test]
