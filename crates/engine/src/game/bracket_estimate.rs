@@ -1396,7 +1396,8 @@ mod tests {
             .unwrap();
             assert_eq!(estimate.tier, CommanderBracketTier::Upgraded, "{name}");
             assert_eq!(
-                estimate.axes[&BracketAxis::GameChangers].count, 1,
+                estimate.axes[&BracketAxis::GameChangers].count,
+                1,
                 "{name} counts one Game Changer"
             );
         }

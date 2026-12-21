@@ -979,7 +979,10 @@ impl CardDatabase {
     fn front_face_name(&self, name: &str) -> Option<String> {
         let resolved = self.resolve_name(name)?;
         let face = self.face_index.get(&resolved.key)?;
-        self.faces_of_card(face).into_iter().next().map(|front| front.name.clone())
+        self.faces_of_card(face)
+            .into_iter()
+            .next()
+            .map(|front| front.name.clone())
     }
 
     fn signals_for_single_face(&self, name: &str) -> BracketSignals {
