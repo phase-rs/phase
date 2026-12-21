@@ -8,7 +8,7 @@ import {
   type KeywordQualityArt,
   type KeywordQualityShape,
 } from "./keywordQualityArt";
-import { keywordIcon, keywordQualifier, keywordQualityKey, keywordQualityShape, keywordVariant, type KeywordQualifier } from "./keywordIcons";
+import { keywordDrawingOverflows, keywordIcon, keywordQualifier, keywordQualityKey, keywordQualityShape, keywordVariant, type KeywordQualifier } from "./keywordIcons";
 
 function markerArtTransform(offset: { readonly x: number; readonly y: number } | undefined): string | undefined {
   return offset && (offset.x !== 0 || offset.y !== 0) ? `translate(${offset.x} ${offset.y})` : undefined;
@@ -101,7 +101,7 @@ export function KeywordIcon({ keyword }: { keyword: Keyword }) {
   const variant = keywordVariant(keyword);
   return (
     <span aria-hidden="true" data-keyword-icon={variant} className="relative inline-flex h-full w-full items-center justify-center">
-      <svg viewBox="0 0 24 24" className="h-full w-full" fill="currentColor">
+      <svg viewBox="0 0 24 24" className="h-full w-full" fill="currentColor" overflow={keywordDrawingOverflows(keyword) ? "visible" : undefined}>
         <KeywordDrawing keyword={keyword} />
       </svg>
       {!keywordQualityShape(keyword) && <KeywordCornerBadge qualifier={keywordQualifier(keyword)} />}

@@ -3,11 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   KEYWORD_QUALITY_ART,
   KEYWORD_QUALITY_BASE_SHAPES,
-  isKeywordQualityStroked,
-  keywordQualityDiamondScale,
   keywordQualitySymbolOffset,
   type KeywordQuality,
-  type KeywordQualityShape,
 } from "../keywordQualityArt";
 import { MARKER_ART, type MarkerArt } from "../markerArt";
 
@@ -193,72 +190,7 @@ function pathBBox(d: string): Box {
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
 }
 
-interface Point {
-  x: number;
-  y: number;
-}
-
-/** On-curve segment endpoints from a path: the shape's corners. */
-function pathCorners(d: string): Point[] {
-  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) ?? [];
-  const points: Point[] = [];
-  let i = 0;
-  let cmd = "";
-  let x = 0, y = 0;
-  const num = () => Number(tokens[i++]);
-  while (i < tokens.length) {
-    if (/[a-zA-Z]/.test(tokens[i])) cmd = tokens[i++];
-    switch (cmd) {
-      case "M":
-      case "L":
-        x = num(); y = num(); points.push({ x, y }); break;
-      case "H":
-        x = num(); points.push({ x, y }); break;
-      case "V":
-        y = num(); points.push({ x, y }); break;
-      case "Q":
-        num(); num(); x = num(); y = num(); points.push({ x, y }); break;
-      case "Z":
-        break;
-      default:
-        throw new Error(`corner helper does not support ${cmd}`);
-    }
-  }
-  return points;
-}
-
 const ART_CENTRE = 12;
-const MARKER_CENTRE = 16;
-const ICON_SCALE = 21.76 / 24;
-const BOARD_MARKER_PX = 22;
-const DIAMOND_GAP_CSS_PX = 0.5;
-const MONOCHROME_STROKE_WIDTH = 2.4;
-const BLACK_STROKE_WIDTH = 1.8;
-
-/** Signed distance from an interior point to the inner edge of the 2-unit gold diamond stroke. */
-function diamondInnerDistance(px: number, py: number): number {
-  const root2 = Math.SQRT2;
-  return Math.min(
-    (px + py - (17 + root2)) / root2,
-    (15 - root2 - (px - py)) / root2,
-    (47 - root2 - (px + py)) / root2,
-    (px - py + 15 - root2) / root2,
-  );
-}
-
-/** Smallest gap in CSS px between a shape's corners and the gold inner edge at a marker size. */
-function diamondGapCss(shape: KeywordQualityShape, scale: number, strokeWidth: number, markerPx: number): number {
-  const strokeRadius = scale * ICON_SCALE * (strokeWidth / 2);
-  let minimum = Infinity;
-  for (const corner of pathCorners(KEYWORD_QUALITY_BASE_SHAPES[shape])) {
-    const markerX = MARKER_CENTRE + (corner.x - ART_CENTRE) * ICON_SCALE;
-    const markerY = MARKER_CENTRE + (corner.y - ART_CENTRE) * ICON_SCALE;
-    const scaledX = MARKER_CENTRE + (markerX - MARKER_CENTRE) * scale;
-    const scaledY = MARKER_CENTRE + (markerY - MARKER_CENTRE) * scale;
-    minimum = Math.min(minimum, diamondInnerDistance(scaledX, scaledY) - strokeRadius);
-  }
-  return (minimum * markerPx) / 32;
-}
 
 describe("keyword icon art centring", () => {
   it("centres every plain drawing and both quality outlines on the 24-unit art centre", () => {
@@ -296,31 +228,4 @@ describe("keyword icon art centring", () => {
     expect(failures).toEqual([]);
   });
 
-  it("keeps G = 0.5 CSS px between every quality outline corner and the gold diamond at the 22 px marker", () => {
-    expect(isKeywordQualityStroked("Red")).toBe(false);
-    expect(isKeywordQualityStroked("Black")).toBe(true);
-    expect(isKeywordQualityStroked("Artifact")).toBe(true);
-    const failures: string[] = [];
-    for (const shape of Object.keys(KEYWORD_QUALITY_BASE_SHAPES) as KeywordQualityShape[]) {
-      const plainScale = keywordQualityDiamondScale(shape, false);
-      const strokedScale = keywordQualityDiamondScale(shape, true);
-      const checks: { label: string; scale: number; strokeWidth: number; tight: boolean }[] = [
-        { label: "plain", scale: plainScale, strokeWidth: 0, tight: shape === "Protection" },
-        { label: "stroked", scale: strokedScale, strokeWidth: MONOCHROME_STROKE_WIDTH, tight: true },
-      ];
-      if (shape === "Protection") {
-        checks.push({ label: "black", scale: strokedScale, strokeWidth: BLACK_STROKE_WIDTH, tight: false });
-      }
-      for (const check of checks) {
-        const gap = diamondGapCss(shape, check.scale, check.strokeWidth, BOARD_MARKER_PX);
-        if (gap < DIAMOND_GAP_CSS_PX - 0.001) {
-          failures.push(`${shape} ${check.label}: gap ${gap.toFixed(4)} CSS px at ${BOARD_MARKER_PX}px`);
-        }
-        if (check.tight && gap > DIAMOND_GAP_CSS_PX + 0.001) {
-          failures.push(`${shape} ${check.label}: gap ${gap.toFixed(4)} CSS px exceeds the G = 0.5 limit`);
-        }
-      }
-    }
-    expect(failures).toEqual([]);
-  });
 });

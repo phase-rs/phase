@@ -1,6 +1,6 @@
 import type { Keyword } from "../../adapter/types";
 import { getKeywordDetail } from "../../viewmodel/keywordProps";
-import type { KeywordQuality, KeywordQualityShape } from "./keywordQualityArt";
+import { KEYWORD_QUALITY_MANA_COLORS, type KeywordQuality, type KeywordQualityShape } from "./keywordQualityArt";
 import { MARKER_ART, type MarkerArt } from "./markerArt";
 
 export type KeywordIconSpec = MarkerArt;
@@ -371,6 +371,13 @@ export function keywordQualityShape(keyword: Keyword): KeywordQualityShape | und
   return (variant === "Protection" || variant === "HexproofFrom") && keywordQualityKey(keyword)
     ? variant
     : undefined;
+}
+
+/** The monochrome 2.4-unit outline of a quality shield or hexagon extends past the 24-unit art box. */
+export function keywordDrawingOverflows(keyword: Keyword): boolean {
+  const qualityShape = keywordQualityShape(keyword);
+  const quality = keywordQualityKey(keyword);
+  return qualityShape !== undefined && quality !== undefined && !(quality in KEYWORD_QUALITY_MANA_COLORS);
 }
 
 export type KeywordQualifier = { path?: string; text?: string };
