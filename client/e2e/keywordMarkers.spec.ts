@@ -1533,6 +1533,43 @@ for (const [control, copySelector] of [
     const probe = await pane.evaluateHandle((area) => {
       type PressSample = { target: EventTarget | null; at: number; pointerId: number };
       const events = new AbortController();
+      const requestFrame = window.requestAnimationFrame;
+      const cancelFrame = window.cancelAnimationFrame;
+      const heldFrames = new Map<number, FrameRequestCallback | number>();
+      let nextHeldId = -1;
+
+      // Keep the still picture under the mouse until the trusted press lands.
+      const holdFrame: typeof requestFrame = (callback) => {
+        if (!area.querySelector(":scope > [data-seat-hold]")) return requestFrame.call(window, callback);
+        const id = nextHeldId--;
+        heldFrames.set(id, callback);
+        return id;
+      };
+      const forgetFrame = (id: number) => {
+        heldFrames.delete(id);
+        if (heldFrames.size === 0 && window.requestAnimationFrame === requestFrame) {
+          window.cancelAnimationFrame = cancelFrame;
+        }
+      };
+      window.requestAnimationFrame = holdFrame;
+      window.cancelAnimationFrame = (id) => {
+        const held = heldFrames.get(id);
+        if (id >= 0) cancelFrame.call(window, id);
+        else if (typeof held === "number") cancelFrame.call(window, held);
+        forgetFrame(id);
+      };
+      const resumeFrames = () => {
+        window.requestAnimationFrame = requestFrame;
+        if (heldFrames.size === 0) window.cancelAnimationFrame = cancelFrame;
+        for (const [id, callback] of heldFrames) {
+          if (typeof callback === "number") continue;
+          heldFrames.set(id, requestFrame.call(window, (time) => {
+            forgetFrame(id);
+            callback(time);
+          }));
+        }
+      };
+
       let frame = 0;
       const state = {
         picture: null as Element | null,
@@ -1540,8 +1577,9 @@ for (const [control, copySelector] of [
         up: null as PressSample | null,
         removedAt: null as number | null,
         stop() {
-          cancelAnimationFrame(frame);
+          cancelFrame.call(window, frame);
           events.abort();
+          resumeFrames();
         },
       };
       const sample = () => {
@@ -1549,14 +1587,15 @@ for (const [control, copySelector] of [
         if (state.picture && !state.picture.isConnected) {
           state.removedAt = performance.now();
         } else {
-          frame = requestAnimationFrame(sample);
+          frame = requestFrame.call(window, sample);
         }
       };
-      frame = requestAnimationFrame(sample);
+      frame = requestFrame.call(window, sample);
       const options = { capture: true, signal: events.signal };
       window.addEventListener("pointerdown", (event) => {
-        if (!event.isTrusted) return;
-        state.down ??= { target: event.target, at: performance.now(), pointerId: event.pointerId };
+        if (!event.isTrusted || state.down) return;
+        state.down = { target: event.target, at: performance.now(), pointerId: event.pointerId };
+        resumeFrames();
       }, options);
       window.addEventListener("pointerup", (event) => {
         if (!event.isTrusted || state.down?.pointerId !== event.pointerId) return;
@@ -1575,7 +1614,7 @@ for (const [control, copySelector] of [
         return box && box.width > 0 && box.height > 0
           ? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
           : null;
-      }, { state: probe, selector: copySelector }, { polling: "raf", timeout: 5000 });
+      }, { state: probe, selector: copySelector }, { polling: 16, timeout: 5000 });
       const center = await point.jsonValue();
       await point.dispose();
       if (!center) throw new Error(`Missing ${control} geometry`);
