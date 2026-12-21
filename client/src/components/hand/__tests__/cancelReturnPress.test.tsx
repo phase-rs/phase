@@ -191,7 +191,7 @@ function expectFlightEnded() {
   expect(flightVeilCovers(useAnimationStore.getState(), BOLT, "Hand")).toBe(false);
 }
 
-function renderPlayableHand() {
+function renderPlayableHand(slim: boolean) {
   const { post } = states();
   useGameStore.setState({
     gameMode: "local",
@@ -201,12 +201,15 @@ function renderPlayableHand() {
     legalActionsByObject: { [BOLT]: [CAST] },
   });
   useUiStore.setState({ mobileHandOpen: true });
-  return render(<><PlayerHand /><MobileHandDrawer /></>);
+  return render(<><PlayerHand slimBar={slim} /><MobileHandDrawer /></>);
 }
 
 describe("press on a card returning from a cancelled cast", () => {
-  it.each(["mouse", "touch"])("ends the fan return on the first %s press and continues as select + double-click", (pointerType) => {
-    const card = startReturn();
+  it.each([
+    ["mouse", "classic"], ["touch", "classic"], ["mouse", "slim"], ["touch", "slim"],
+  ])("ends the fan return on the first %s press in the %s fan and continues as select + double-click", (pointerType, fan) => {
+    const card = startReturn(false, fan === "slim");
+    expect(card.closest("[data-slim-player-hand]") !== null).toBe(fan === "slim");
     expect(card).toHaveClass("opacity-0!");
     const contact = { ...PRIMARY, pointerType };
     fireEvent.pointerDown(card, contact);
@@ -274,9 +277,10 @@ describe("press on a card returning from a cancelled cast", () => {
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(CAST);
   });
 
-  it("keeps a draw veil hidden and a press does not end it", () => {
+  it.each(["classic", "slim"])("keeps a draw veil hidden and a press does not end it (%s fan)", (fan) => {
     const release = useAnimationStore.getState().holdDrawVeil(BOLT);
-    const { container } = renderPlayableHand();
+    const { container } = renderPlayableHand(fan === "slim");
+    expect(container.querySelector("[data-slim-player-hand]") !== null).toBe(fan === "slim");
     try {
       const cards = container.querySelectorAll<HTMLElement>(`${HAND_SELECTOR}, ${DRAWER_SELECTOR}`);
       expect(cards).toHaveLength(2);
@@ -296,9 +300,10 @@ describe("press on a card returning from a cancelled cast", () => {
     }
   });
 
-  it("keeps a non-cancel flight veil hidden and a press does not release it", () => {
+  it.each(["classic", "slim"])("keeps a non-cancel flight veil hidden and a press does not release it (%s fan)", (fan) => {
     const release = holdFlightVeil(BOLT);
-    const { container } = renderPlayableHand();
+    const { container } = renderPlayableHand(fan === "slim");
+    expect(container.querySelector("[data-slim-player-hand]") !== null).toBe(fan === "slim");
     try {
       const cards = container.querySelectorAll<HTMLElement>(`${HAND_SELECTOR}, ${DRAWER_SELECTOR}`);
       expect(cards).toHaveLength(2);
