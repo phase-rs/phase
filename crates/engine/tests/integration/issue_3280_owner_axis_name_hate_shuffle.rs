@@ -1713,27 +1713,19 @@ impl CommandeeredZenith {
 }
 
 /// CR 608.2c + CR 701.24a + CR 400.3: in a resumed released chain, P0's
-/// searched library is shuffled exactly once, before Zenith moves; after the
-/// move only P1's library is shuffled, at least once, and the resolution's
-/// last shuffle names P1. (A released chain's per-object self-move shuffles
-/// P1's library too; how often P1's library is shuffled is not asserted.)
+/// searched library is shuffled exactly once, before Zenith moves. After the
+/// move, P1's library is shuffled twice: first by the released per-object
+/// self-move itself, then by the terminal "shuffle" instruction, which must
+/// name Zenith's owner P1. Pinning the second P1 shuffle proves the terminal
+/// instruction resolved to P1 rather than to no player.
 fn assert_released_zenith_shuffles(shuffles: &[(usize, PlayerId)], zenith_move: usize) {
-    let p0: Vec<_> = shuffles.iter().filter(|(_, lib)| *lib == P0).collect();
     assert!(
-        matches!(p0.as_slice(), [(at, _)] if *at < zenith_move),
-        "expected one shuffle of P0's searched library, before Zenith's move at {zenith_move}: {shuffles:?}"
-    );
-    let after: Vec<_> = shuffles
-        .iter()
-        .filter(|(at, _)| *at > zenith_move)
-        .collect();
-    assert!(
-        !after.is_empty() && after.iter().all(|(_, lib)| *lib == P1),
-        "expected only P1's library shuffled after Zenith's move at {zenith_move}: {shuffles:?}"
-    );
-    assert!(
-        matches!(shuffles.last(), Some((_, P1))),
-        "expected the last shuffle to name P1's library: {shuffles:?}"
+        matches!(
+            shuffles,
+            [(a, P0), (b, P1), (c, P1)] if *a < zenith_move && zenith_move < *b && b < c
+        ),
+        "expected P0's searched library once before Zenith's move at {zenith_move}, then \
+         P1's library by the self-move and by the terminal shuffle: {shuffles:?}"
     );
 }
 
