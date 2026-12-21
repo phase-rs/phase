@@ -1,6 +1,6 @@
 import type { Keyword } from "../../adapter/types";
 import { getKeywordDetail } from "../../viewmodel/keywordProps";
-import type { KeywordQuality } from "./keywordQualityArt";
+import type { KeywordQuality, KeywordQualityShape } from "./keywordQualityArt";
 import { MARKER_ART, type MarkerArt } from "./markerArt";
 
 export type KeywordIconSpec = MarkerArt;
@@ -365,8 +365,18 @@ export function keywordQualityKey(keyword: Keyword): KeywordQuality | undefined 
   return undefined;
 }
 
+/** The quality outline a keyword draws, or undefined when it uses the plain marker art. */
+export function keywordQualityShape(keyword: Keyword): KeywordQualityShape | undefined {
+  const variant = keywordVariant(keyword);
+  return (variant === "Protection" || variant === "HexproofFrom") && keywordQualityKey(keyword)
+    ? variant
+    : undefined;
+}
+
+export type KeywordQualifier = { path?: string; text?: string };
+
 /** Display-only qualifier; never resolves a chosen color, filter or cost. */
-export function keywordQualifier(keyword: Keyword): { path?: string; text?: string } {
+export function keywordQualifier(keyword: Keyword): KeywordQualifier {
   if (typeof keyword === "string") return {};
   const variant = keywordVariant(keyword);
   const payload: unknown = keyword[variant];

@@ -40,7 +40,32 @@ export const KEYWORD_QUALITY_ART = {
 
 export type KeywordQuality = keyof typeof KEYWORD_QUALITY_ART;
 
+/** Scaling centre of the quality symbols on the 24-unit art grid (shield-friendly, above the box centre). */
 export const KEYWORD_QUALITY_CENTER = { x: 12, y: 11.3 } as const;
+
+/** Diamond-marker downscale for the quality outlines: the largest factor that keeps
+ *  G = 0.5 CSS px of dark fill between the closest outline corner and the inner edge
+ *  of the 2-unit gold stroke on the 22 px 1080p marker, including the shape's stroke. */
+export interface KeywordQualityDiamondScale {
+  readonly plain: number;
+  readonly stroked?: number;
+}
+
+export const KEYWORD_QUALITY_DIAMOND_SCALE: Record<KeywordQualityShape, KeywordQualityDiamondScale> = {
+  Protection: { plain: 0.76944, stroked: 0.70314 },
+  HexproofFrom: { plain: 0.82948 },
+};
+
+/** Diamond scale for a quality shape and drawing variant. */
+export function keywordQualityDiamondScale(shape: KeywordQualityShape, stroked: boolean): number {
+  const scale = KEYWORD_QUALITY_DIAMOND_SCALE[shape];
+  return stroked ? (scale.stroked ?? scale.plain) : scale.plain;
+}
+
+/** Symbols stay buoyant inside the shield; the symmetrical hexagon centres them on the box. */
+export function keywordQualitySymbolOffset(shape: KeywordQualityShape, quality: KeywordQuality): { x: number; y: number } {
+  return shape === "HexproofFrom" && quality !== "Several" ? { x: 0, y: 0.7 } : { x: 0, y: 0 };
+}
 
 export const KEYWORD_QUALITY_MANA_COLORS = {
   White: { fill: "#f8f6d8", ink: "#1a1718" },
@@ -49,3 +74,8 @@ export const KEYWORD_QUALITY_MANA_COLORS = {
   Red: { fill: "#d3202a", ink: "#ffffff" },
   Green: { fill: "#00733e", ink: "#ffffff" },
 } as const;
+
+/** Whether a quality drawing carries an outline stroke (monochrome or the dark Black palette). */
+export function isKeywordQualityStroked(quality: KeywordQuality): boolean {
+  return !(quality in KEYWORD_QUALITY_MANA_COLORS) || quality === "Black";
+}
