@@ -34,6 +34,7 @@ use crate::types::ability::{
     PossessionAxis, QuantityModification, RepeatContinuation, RuntimeHandler, SeatDirection,
     TurnJournalKind, VoteTally, VoteVisibility, VoterScope,
 };
+use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard};
 use crate::types::statics::CostModifyMode;
@@ -125685,43 +125686,35 @@ fn gollum_damage_history_subject_uses_printed_order_and_commits_to_gaps() {
     }
 }
 
-/// Every `ChangeZone` / `ChangeZoneAll` node over a tracked set in a parsed
-/// card, with its effect tag, choice timing and `up_to` flag, in tree order.
-/// Walks the serialized tree so trigger bodies, die rows and sub-ability
-/// chains are all reached.
-fn tracked_set_put_nodes(parsed: &ParsedAbilities) -> Vec<(String, String, bool)> {
-    fn walk(value: &serde_json::Value, out: &mut Vec<(String, String, bool)>) {
-        match value {
-            serde_json::Value::Object(map) => {
-                if let Some(effect) = map.get("effect").and_then(|e| e.as_object()) {
-                    let kind = effect.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                    let target = effect
-                        .get("target")
-                        .and_then(|t| t.get("type"))
-                        .and_then(|t| t.as_str());
-                    if matches!(kind, "ChangeZone" | "ChangeZoneAll")
-                        && matches!(target, Some("TrackedSetFiltered" | "TrackedSet"))
-                    {
-                        let timing = map
-                            .get("target_choice_timing")
-                            .and_then(|t| t.as_str())
-                            .unwrap_or("Stack")
-                            .to_string();
-                        let up_to = effect
-                            .get("up_to")
-                            .and_then(|u| u.as_bool())
-                            .unwrap_or(false);
-                        out.push((kind.to_string(), timing, up_to));
-                    }
-                }
-                map.values().for_each(|v| walk(v, out));
-            }
-            serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
-            _ => {}
-        }
-    }
+/// Every `ChangeZone` / `ChangeZoneAll` put over a tracked set in a parsed card,
+/// with its choice timing, in tree order. The shared definition walk reaches
+/// trigger bodies, die rows and sub-ability chains.
+fn tracked_set_put_nodes(parsed: &ParsedAbilities) -> Vec<(Effect, TargetChoiceTiming)> {
     let mut out = Vec::new();
-    walk(&serde_json::to_value(parsed).unwrap(), &mut out);
+    let mut visit = |node: DefinitionNode<'_>| {
+        let DefinitionNode::Ability(def) = node else {
+            return std::ops::ControlFlow::Continue(());
+        };
+        if matches!(
+            &*def.effect,
+            Effect::ChangeZone {
+                target: TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. },
+                ..
+            } | Effect::ChangeZoneAll {
+                target: TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. },
+                ..
+            }
+        ) {
+            out.push(((*def.effect).clone(), def.target_choice_timing));
+        }
+        std::ops::ControlFlow::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut visit);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut visit);
+    }
     out
 }
 
@@ -125794,7 +125787,9 @@ fn put_singular_tracked_set_member_is_a_single_pick() {
     let nodes = tracked_set_put_nodes(&zimone);
     assert_eq!(nodes.len(), 2, "{nodes:?}");
     assert!(
-        nodes.iter().all(|(kind, _, _)| kind == "ChangeZoneAll"),
+        nodes
+            .iter()
+            .all(|(effect, _)| matches!(effect, Effect::ChangeZoneAll { .. })),
         "{nodes:?}"
     );
 
@@ -125808,8 +125803,10 @@ fn put_singular_tracked_set_member_is_a_single_pick() {
     );
     let nodes = tracked_set_put_nodes(&mind_roots);
     assert_eq!(nodes.len(), 1, "{nodes:?}");
-    assert_eq!(nodes[0].0, "ChangeZone");
-    assert!(nodes[0].2, "Mind Roots' pick stays up-to");
+    assert!(
+        matches!(&nodes[0].0, Effect::ChangeZone { up_to: true, .. }),
+        "Mind Roots' pick stays up-to: {nodes:?}"
+    );
 }
 
 /// CR 608.2c: each printed singular "a/an <type> card … this way" / "from
@@ -125865,13 +125862,16 @@ fn singular_from_among_and_this_way_puts_are_single_picks() {
     for (name, oracle, types, subtypes) in cases {
         let nodes = tracked_set_put_nodes(&parse_printed(name, types, subtypes, oracle));
         assert!(
-            nodes
-                .iter()
-                .any(|(kind, timing, _)| kind == "ChangeZone" && timing == "Resolution"),
+            nodes.iter().any(|(effect, timing)| matches!(
+                (effect, timing),
+                (Effect::ChangeZone { .. }, TargetChoiceTiming::Resolution)
+            )),
             "{name}: expected a resolution-timed single ChangeZone pick, got {nodes:?}"
         );
         assert!(
-            nodes.iter().all(|(kind, _, _)| kind != "ChangeZoneAll"),
+            nodes
+                .iter()
+                .all(|(effect, _)| !matches!(effect, Effect::ChangeZoneAll { .. })),
             "{name}: the singular put must not lower to a whole-set move, got {nodes:?}"
         );
     }
@@ -125903,10 +125903,12 @@ fn tracked_set_member_picks_are_resolution_timed() {
     ] {
         let nodes = tracked_set_put_nodes(parsed);
         assert_eq!(nodes.len(), 1, "{name}: {nodes:?}");
-        assert_eq!(
-            (nodes[0].0.as_str(), nodes[0].1.as_str()),
-            ("ChangeZone", "Resolution"),
-            "{name}"
+        assert!(
+            matches!(
+                &nodes[0],
+                (Effect::ChangeZone { .. }, TargetChoiceTiming::Resolution)
+            ),
+            "{name}: {nodes:?}"
         );
     }
 
@@ -125920,8 +125922,11 @@ fn tracked_set_member_picks_are_resolution_timed() {
     );
     let nodes = tracked_set_put_nodes(&gigamole);
     assert_eq!(nodes.len(), 1, "{nodes:?}");
-    assert_eq!(
-        (nodes[0].0.as_str(), nodes[0].1.as_str()),
-        ("ChangeZone", "Stack")
+    assert!(
+        matches!(
+            &nodes[0],
+            (Effect::ChangeZone { .. }, TargetChoiceTiming::Stack)
+        ),
+        "{nodes:?}"
     );
 }
