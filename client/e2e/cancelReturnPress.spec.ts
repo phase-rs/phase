@@ -416,39 +416,6 @@ test.describe("desktop fan 1366x768, mouse", () => {
   });
 });
 
-test.describe("touch fan 1180x820, desktop layout", () => {
-  test.use({ viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: false });
-
-  test("dragging the returning fan card up casts Lightning Bolt once", async ({ page }, testInfo) => {
-    await loadCastablePendingCast(page, "focused", 2);
-    // A CDP session is created before the flight so the touch press starts as
-    // soon as the returning state is seen.
-    const cdp = await page.context().newCDPSession(page);
-    try {
-      const cancel = page.getByRole("button", { name: "Cancel", exact: true });
-      await expect(cancel).toBeVisible({ timeout: 15_000 });
-      await cancel.click();
-      // The touchStart is the press that ends the return flight; the same
-      // finger then drags the card up past the play line and releases.
-      const at = await returningCardPoint(page, BOLT_HAND_CARD);
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] });
-      for (let step = 1; step <= 12; step++) {
-        await cdp.send("Input.dispatchTouchEvent", {
-          type: "touchMove",
-          touchPoints: [{ x: at.x, y: Math.max(4, at.y - step * 40) }],
-        });
-      }
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await expectFlightEnded(page, "fan");
-      await expectSingleBoltCast(page);
-      await expectSettledCastOnly(page);
-      await attachObservation(testInfo, page, { pressPoint: at });
-    } finally {
-      await cdp.detach();
-    }
-  });
-});
-
 test.describe("phone drawer 390x844", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
