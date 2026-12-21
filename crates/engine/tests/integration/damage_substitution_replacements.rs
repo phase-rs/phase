@@ -27,7 +27,9 @@ use std::collections::BTreeSet;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{Effect, EffectKind, ResolvedAbility, TargetRef};
+use engine::types::ability::{
+    Effect, EffectKind, PreventionAmount, ResolvedAbility, ShieldKind, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, LossReason};
@@ -5693,6 +5695,76 @@ fn rakdos_charm_shared_shield_only_asks_for_a_material_split() {
         assert_eq!(prevented, [count.min(4) as u32]);
         assert_completes_once_after_its_damage(&events, EffectKind::EachSourceDealsDamage, charm);
     }
+}
+
+/// CR 614.9 + CR 615.7 + CR 616.1: P1 can redirect the Nighthawk's own
+/// hit before committing its shield to the four incoming Bears.
+#[test]
+fn pending_whole_redirect_can_add_a_dealer_to_a_fully_covered_recipient() {
+    let mut scenario = scenario();
+    let bears = [(); 4].map(|()| scenario.add_creature(P0, "Grizzly Bears", 2, 2).id());
+    let hawk = scenario
+        .add_creature(P1, "Vampire Nighthawk", 2, 3)
+        .with_subtypes(vec!["Vampire", "Shaman"])
+        .from_oracle_text_with_keywords(
+            &["Flying", "Deathtouch", "Lifelink"],
+            "Flying\nDeathtouch (Any amount of damage this deals to a creature is enough to destroy it.)\nLifelink (Damage dealt by this creature also causes you to gain that much life.)",
+        )
+        .id();
+    let pariahs = [P0, P1].map(|owner| {
+        scenario
+            .add_enchantment_from_oracle(owner, "Pariah", PARIAH)
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], PARIAH)
+            .id()
+    });
+    let personal = instant(&mut scenario, "Mending Hands", MENDING_HANDS);
+    let creature = instant(&mut scenario, "Mending Hands", MENDING_HANDS);
+    let charm = instant(&mut scenario, "Rakdos Charm", RAKDOS_CHARM);
+    let mut runner = scenario.build();
+    for pariah in pariahs {
+        attach_to(runner.state_mut(), pariah, hawk);
+    }
+    cast(&mut runner, personal, vec![player_target(P1)]);
+    let unspent = runner.state().pending_damage_replacements.clone();
+    assert_eq!(unspent.len(), 1);
+    assert_eq!(
+        unspent[0].shield_kind,
+        ShieldKind::Prevention {
+            amount: PreventionAmount::Next(4),
+        }
+    );
+    cast(&mut runner, creature, vec![object_target(hawk)]);
+    let mut events = cast_rakdos_charm_damage_mode(&mut runner, charm);
+    assert_damage_chooser(&runner, P1);
+    choose_source(&mut runner, &mut events, pariahs[1]);
+    let mut dealers = Vec::from(bears);
+    dealers.push(hawk);
+    for chosen in [hawk, bears[0], bears[1], bears[2]] {
+        prevent_point(
+            &mut runner,
+            &mut events,
+            object_target(hawk),
+            &dealers,
+            chosen,
+        );
+        dealers.retain(|id| *id != chosen);
+    }
+
+    assert_at_rest(&runner);
+    assert_completes_once_after_its_damage(&events, EffectKind::EachSourceDealsDamage, charm);
+    assert_eq!(runner.state().pending_damage_replacements, unspent);
+    assert_eq!(zone(&runner, hawk), Zone::Battlefield);
+    assert_eq!(damage(&runner, hawk), 1);
+    assert_eq!(dealt(&events), 1);
+    // CR 702.2b + CR 702.15b: the prevented hit neither kills the Hawk nor gains life.
+    assert_eq!(life_gains(&events), 0);
+    assert!(events.iter().any(|event| matches!(event,
+        GameEvent::DamageDealt { source_id, target, amount: 1, .. }
+            if *source_id == bears[3] && *target == object_target(hawk)
+    )));
+    assert_eq!(life(&runner, P0), 20);
+    assert_eq!(life(&runner, P1), 20);
 }
 
 /// CR 614.9 + CR 615.7: Pariah sends the Giant's hit to the Bears.

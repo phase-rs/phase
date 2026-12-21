@@ -8148,6 +8148,9 @@ struct DamageMember<'a> {
 struct DamageOffer<'a> {
     player: PlayerId,
     operation: DamageOperation,
+    // CR 614.9 + CR 616.1: local redirects can compete for a shield at
+    // their destination without becoming batch redirect operations.
+    local_redirect_destination: Option<TargetRef>,
     members: Vec<DamageMember<'a>>,
     prevention_capacity: Option<u32>,
 }
@@ -8166,6 +8169,7 @@ impl DamageOffer<'_> {
             .filter(|other| {
                 other.player == self.player
                     && (other.operation.destination.as_ref() == Some(recipient)
+                        || other.local_redirect_destination.as_ref() == Some(recipient)
                         || other
                             .members
                             .iter()
@@ -8356,6 +8360,7 @@ fn damage_offers<'a>(
             || (tier.len() > 1 && replacement_ordering_is_material(state, &tier, &event));
         let id = member.occurrence.id;
         for rid in tier {
+            let mut local_redirect_destination = None;
             let operation = if intercepts_redirect(state, &event, rid) {
                 let incarnation = leg
                     .context
@@ -8430,6 +8435,7 @@ fn damage_offers<'a>(
                 || replacement_is_optional(state, rid)
                 || replacement_spends_shared_capacity(state, &event, rid)
             {
+                local_redirect_destination = redirect_destination(state, &event, rid);
                 damage_operation(state, id, rid, None)
             } else {
                 continue;
@@ -8437,6 +8443,7 @@ fn damage_offers<'a>(
             offers.push(DamageOffer {
                 player,
                 operation,
+                local_redirect_destination,
                 members: vec![member],
                 prevention_capacity: batch_prevention_capacity(state, &event, rid),
             });
