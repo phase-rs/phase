@@ -236,6 +236,22 @@ const NAME_OVERRIDES: Record<string, string> = {
   LevelUp: "Level Up",
 };
 
+/**
+ * CR 702.16a + CR 205.2: a protection card type arrives as the noun phrase the
+ * card prints ("artifacts", "sorceries") and is shown as is. Only a card type
+ * chosen during the game arrives as a singular word (the engine's
+ * `CoreType::protection_quality_str`), and it reads as its plural.
+ */
+const PROTECTION_CHOSEN_CARD_TYPE_PLURALS: ReadonlyMap<string, string> = new Map([
+  ["artifact", "artifacts"],
+  ["creature", "creatures"],
+  ["enchantment", "enchantments"],
+  ["instant", "instants"],
+  ["sorcery", "sorceries"],
+  ["planeswalker", "planeswalkers"],
+  ["land", "lands"],
+]);
+
 /** Split PascalCase into words: "FirstStrike" -> "First Strike". */
 function splitPascalCase(s: string): string {
   return NAME_OVERRIDES[s] ?? s.replace(/([a-z])([A-Z])/g, "$1 $2");
@@ -525,7 +541,10 @@ function formatProtection(val: unknown): string {
   if (val && typeof val === "object") {
     const obj = val as Record<string, string>;
     if ("Color" in obj) return `from ${obj.Color.toLowerCase()}`;
-    if ("CardType" in obj) return `from ${obj.CardType.toLowerCase()}s`;
+    if ("CardType" in obj) {
+      const cardType = obj.CardType.toLowerCase();
+      return `from ${PROTECTION_CHOSEN_CARD_TYPE_PLURALS.get(cardType) ?? cardType}`;
+    }
     if ("Quality" in obj) return `from ${obj.Quality}`;
     if ("Filter" in obj) return formatProtectionFilter(obj.Filter);
   }
