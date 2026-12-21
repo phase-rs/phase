@@ -6117,9 +6117,6 @@ pub(crate) struct MandatoryReading {
     pub(crate) certificate: Option<OutcomeCertificate>,
     /// The count the span's offer names, read only for a period offered.
     pub(crate) offered: OfferedCount,
-    /// CR 104.4b + CR 732.4: whether the period's certified instructed departure relieves a
-    /// counter writer, whose growth on the cards it mills the two cycles cannot predict.
-    pub(crate) relieves_writer: bool,
     /// How the second cycle ended.
     second: CycleEnd,
 }
@@ -6212,9 +6209,9 @@ impl MandatoryReading {
 pub(crate) struct OfferedCount {
     choices: Vec<DrawnResult>,
     unforceable: bool,
-    /// Whether the period's two forecast cycles show its holder a card hidden from it at the first
-    /// cycle's start.
-    reveals: bool,
+    /// Whether the two forecast cycles show a card that every reading seat was blind to at the
+    /// first cycle's start.
+    pub(crate) reveals: bool,
 }
 
 impl OfferedCount {
@@ -6254,14 +6251,15 @@ impl OfferedCount {
 /// Which board a mandatory reading replays its span from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ReadOn {
-    /// The game itself.
+    /// The view blanking what no seat may look at
+    /// ([`shared_hidden_view`](crate::game::visibility::shared_hidden_view) over every seat).
     Game,
     /// The view of the holder of priority at the frame ([`replay_base`]).
     Holder,
 }
 
 /// The mandatory span `span` replayed for two cycles from `frame` on the board `on` names. On
-/// `ReadOn::Game` it is the engine's reading of the game, whose draw or win no player declares
+/// `ReadOn::Game` it is the engine's reading, on that view, whose draw or win no player declares
 /// (CR 104.4b, CR 104.2a, CR 732.4) and where an out in any player's hand that is legal only
 /// mid-period is a way to stop the loop (CR 732.5); on `ReadOn::Holder` it is the holder's, the
 /// reading an offer publishes (CR 732.2a, CR 401.2).
@@ -6275,8 +6273,14 @@ pub(crate) fn mandatory_reading(
         return None;
     };
     let items = period_items(play_trace::span_entries(frame, span)?, span, frame);
+    let viewers: Vec<PlayerId> = match on {
+        ReadOn::Game => seats(frame).into_iter().collect(),
+        ReadOn::Holder => vec![holder],
+    };
     let mut replay = match on {
-        ReadOn::Game => without_standing_passes(frame.clone()),
+        ReadOn::Game => {
+            without_standing_passes(crate::game::visibility::shared_hidden_view(frame, &viewers))
+        }
         ReadOn::Holder => replay_base(frame, holder),
     };
     let out = PriorityOut::at(&replay);
@@ -6286,7 +6290,11 @@ pub(crate) fn mandatory_reading(
     let outcomes = OutcomesAdmitted::enter();
     outcomes.follow_writes();
     let end = FrameEnd::of(&replay, holder, span.reach);
-    let hidden = crate::game::visibility::hidden_from(&replay, holder);
+    let hidden = viewers
+        .iter()
+        .map(|viewer| crate::game::visibility::hidden_from(&replay, *viewer))
+        .reduce(|a, b| &a & &b)
+        .unwrap_or_default();
     let mut lead = Vec::new();
     replay_cycle(
         &mut replay,
@@ -6320,7 +6328,11 @@ pub(crate) fn mandatory_reading(
         .chain([&s1])
         .chain(frames.iter())
         .chain([&s2])
-        .any(|frame| !crate::game::visibility::shown(frame, holder, &hidden).is_empty());
+        .any(|frame| {
+            viewers
+                .iter()
+                .any(|viewer| !crate::game::visibility::shown(frame, *viewer, &hidden).is_empty())
+        });
     let certificate = outcomes.certificate(&s2, &events);
     let mut profile = LoopDecisionProfile::of_window(
         [&s1.loop_decision_marks_with(out)],
@@ -6343,8 +6355,7 @@ pub(crate) fn mandatory_reading(
         profile.members.remove(&LoopDecision::Random);
     }
     let delta = period_delta(&s1, &s2);
-    let (_, loss, departure) = relieved_period_delta(&s1, &s2, delta.clone(), holder);
-    let relieves_writer = departure.is_some_and(|departure| !departure.relieved_writes.is_empty());
+    let (_, loss, _) = relieved_period_delta(&s1, &s2, delta.clone(), holder);
     let fallers: Vec<PlayerId> = seats(&s2)
         .into_iter()
         .filter(|seat| delta.life.get(seat).copied().unwrap_or(0) < 0)
@@ -6383,7 +6394,6 @@ pub(crate) fn mandatory_reading(
             unforceable,
             reveals,
         },
-        relieves_writer,
         second,
     })
 }

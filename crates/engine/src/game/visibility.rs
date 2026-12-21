@@ -1284,9 +1284,10 @@ pub(crate) fn identity_projection_for_unseated_viewer(
 /// Every decision a shortcut publishes — its offer's shape, count and statement, where its take
 /// stops, a Shorten's verdict — reads only what this view, or its co-viewer form
 /// [`shared_hidden_view`], shows, since the live state holds cards its players cannot see
-/// (CR 401.2); whether it is a draw still reads every player's cards, and so do whether a player
-/// can stop the loop and whether it is offered at all when the game's own reading comes round
-/// (CR 104.4b, phase-rs/phase#12310).
+/// (CR 401.2); whether a span is a draw or a win, whether a player can stop it, and whether it is
+/// offered read [`shared_hidden_view`] over every seat. This view blanks every card no seat may
+/// look at, such as a library's, and keeps every hand, and the engine rules nothing on a reading
+/// that shows a card it blanked (CR 104.4b, CR 401.2).
 pub(crate) fn proposer_hidden_view(state: &GameState, proposer: PlayerId) -> GameState {
     proposer_hidden_view_as_of(state, state, proposer)
 }
@@ -1299,17 +1300,12 @@ pub(crate) fn proposer_hidden_view_as_of(
     state: &GameState,
     proposer: PlayerId,
 ) -> GameState {
-    hidden_view(projection_source, state, proposer, None)
+    hidden_view(projection_source, state, &[proposer])
 }
 
-/// CR 401.2 + CR 400.2 + CR 732.2a: [`proposer_hidden_view`] blanking only what `sharer` may not
-/// look at either: the proposal tells `sharer` what the proposer's choices use (CR 732.2a).
-pub(crate) fn shared_hidden_view(
-    state: &GameState,
-    proposer: PlayerId,
-    sharer: PlayerId,
-) -> GameState {
-    hidden_view(state, state, proposer, Some(sharer))
+/// CR 401.2 + CR 400.2 + CR 732.2a: the view blanking only what no seat in `viewers` may look at.
+pub(crate) fn shared_hidden_view(state: &GameState, viewers: &[PlayerId]) -> GameState {
+    hidden_view(state, state, viewers)
 }
 
 /// CR 400.2 + CR 406.3 + CR 708.5: the objects `viewer` may not look at in `state`.
@@ -1340,16 +1336,18 @@ pub(crate) fn shown(
 fn hidden_view(
     projection_source: &GameState,
     state: &GameState,
-    proposer: PlayerId,
-    sharer: Option<PlayerId>,
+    viewers: &[PlayerId],
 ) -> GameState {
-    let shared = sharer.map(|sharer| hidden_from(projection_source, sharer));
+    let [first, others @ ..] = viewers else {
+        return state.clone();
+    };
+    let shared: Vec<_> = others
+        .iter()
+        .map(|viewer| hidden_from(projection_source, *viewer))
+        .collect();
     let mut view = state.clone();
-    for (obj_id, projection) in identity_projection_for_viewer(projection_source, proposer) {
-        if shared
-            .as_ref()
-            .is_some_and(|shared| !shared.contains(&obj_id))
-        {
+    for (obj_id, projection) in identity_projection_for_viewer(projection_source, *first) {
+        if shared.iter().any(|shared| !shared.contains(&obj_id)) {
             continue;
         }
         match projection {

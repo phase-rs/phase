@@ -5889,7 +5889,9 @@ fn assert_mill_loop_refused(board: Board, leg: &str) -> Option<Run> {
 /// CR 701.17a + CR 701.17b + CR 104.4b: Altar of the Brood mills P1 two cards each repetition
 /// (the Dragon and Animate Dead enter), and nothing on the board makes a player lose. Milling an
 /// empty library does nothing and loses no one, so once P1's library is empty the loop repeats
-/// with nothing changing: the mandatory loop is a draw on either library.
+/// with nothing changing: the mandatory loop is a draw on either library. Each repetition mills a
+/// card no player may look at (CR 401.2), so the engine rules the draw only once P1's library is
+/// milled out (CR 104.4b + CR 732.2a).
 #[test]
 fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
     for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
@@ -5898,14 +5900,18 @@ fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
             p1_library: library,
             ..ALTAR_MILL
         };
-        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 120) else {
+        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 600) else {
             return;
         };
         assert!(
             played.state().library_of(P1).len() < 60,
             "{leg}: reach: Altar milled P1"
         );
-        assert_eq!(played.terminal, Terminal::GameOver(None), "{leg}");
+        assert_eq!(
+            (&played.terminal, played.state().library_of(P1).len()),
+            (&Terminal::GameOver(None), 0),
+            "{leg}"
+        );
     }
 }
 
@@ -5913,7 +5919,9 @@ fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
 /// creature deals combat damage to a player, they get four rad counters. / Whenever a player mills
 /// a nonland card, you gain 1 life.") under P1 gains P1 1 life for each nonland card Altar of the
 /// Brood mills. That gain moves no player toward losing, so the mandatory mill loop is a draw on
-/// either library, as it is without Glowing One.
+/// either library, as it is without Glowing One. Each repetition mills a card no player may look at
+/// (CR 401.2), so the engine rules the draw only once P1's library is milled out (CR 104.4b +
+/// CR 732.2a).
 #[test]
 fn a_mill_observer_that_only_gains_its_controller_life_is_a_draw() {
     for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
@@ -5923,7 +5931,7 @@ fn a_mill_observer_that_only_gains_its_controller_life_is_a_draw() {
             p1_library: library,
             ..ALTAR_MILL
         };
-        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 120) else {
+        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 600) else {
             return;
         };
         assert!(
@@ -5936,8 +5944,46 @@ fn a_mill_observer_that_only_gains_its_controller_life_is_a_draw() {
                 "{leg}: reach: Glowing One gained P1 life for a milled Bolt"
             );
         }
-        assert_eq!(played.terminal, Terminal::GameOver(None), "{leg}");
+        assert_eq!(
+            (&played.terminal, played.state().library_of(P1).len()),
+            (&Terminal::GameOver(None), 0),
+            "{leg}"
+        );
     }
+}
+
+/// CR 401.2 + CR 104.4b + CR 702.34a: Altar of the Brood mills P1's library, where Coffin Purge
+/// ("Exile target card from a graveyard. / Flashback {B}") is third and every fourth card after,
+/// and P1 has a Swamp. P1's out is Coffin Purge's flashback, which no player can see while the
+/// card is in P1's library, so the loop is not drawn before Coffin Purge is public, and is offered
+/// once it is in P1's graveyard.
+#[test]
+fn an_out_a_milled_card_makes_is_offered_once_that_card_is_public() {
+    let board = Board {
+        p1_cards: &["Swamp"],
+        p1_library: (60, &["Swamp", "Swamp", "Coffin Purge", "Swamp"]),
+        ..ALTAR_MILL
+    };
+    let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 120) else {
+        return;
+    };
+    let state = played.state();
+    assert!(
+        matches!(played.terminal, Terminal::Offer { .. }) && state.library_of(P1).len() == 57,
+        "{:?} at P1 library {}",
+        played.terminal,
+        state.library_of(P1).len()
+    );
+    assert_eq!(
+        in_graveyard(state, P1, "Coffin Purge"),
+        1,
+        "reach: Coffin Purge is public at the offer"
+    );
+    assert!(
+        matches!(offered_count(state), IterationCount::Fixed(_)),
+        "{:?}",
+        offered_count(state)
+    );
 }
 
 /// CR 120.3a + CR 401.2 + CR 732.2a: with Impact Tremors ("Whenever a creature you control
@@ -6543,9 +6589,36 @@ fn seats_differ(
 /// and Hallar deals that much damage to target opponent.") deals P0, at 1 life, that much. Whether
 /// the first Swamp under the Lightning Bolts on top is milled within the next two repetitions is
 /// hidden from P0, so each seat is sent the same frames and the same offer on three, five or
-/// twelve Bolts, and a take stops at P0's priority once that Swamp is public.
+/// twelve Bolts, and a take stops at P0's priority once that Swamp is public. With the Lightning
+/// Bolt in P1's hand in place of P0's, each seat is sent the same frames and offer too: whether a
+/// player can stop the loop is read on a view that blanks the library and keeps both hands.
 #[test]
 fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
+    let shalai = Board {
+        p1_cards: &["Slogurk, the Overslime", "Shalai and Hallar"],
+        p0_life: 1,
+        ..ALTAR_MILL
+    };
+    assert_one_life_offer_reads_no_hidden_card(
+        Board {
+            p0_out: true,
+            ..shalai
+        },
+        3,
+    );
+    assert_one_life_offer_reads_no_hidden_card(
+        Board {
+            optional: true,
+            ..shalai
+        },
+        2,
+    );
+}
+
+/// [`a_shortcut_offer_at_one_life_reads_no_hidden_card`] on `out` over three, five and twelve
+/// Bolts on Swamps, each offered once `milled` Bolts are milled.
+fn assert_one_life_offer_reads_no_hidden_card(out: Board, milled: usize) {
+    let leg = if out.p0_out { "P0 out" } else { "P1 out" };
     let mut legs = Vec::new();
     for (library, diverges) in [
         (THREE_BOLTS_ON_SWAMPS, 3),
@@ -6553,11 +6626,8 @@ fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
         (BOLTS_ON_SWAMPS, 12),
     ] {
         let board = Board {
-            p1_cards: &["Slogurk, the Overslime", "Shalai and Hallar"],
-            p0_out: true,
-            p0_life: 1,
             p1_library: library,
-            ..ALTAR_MILL
+            ..out
         };
         let Some(built) = build(board, LoopDetectionMode::Interactive) else {
             return;
@@ -6587,11 +6657,11 @@ fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
                 let differs = seats_differ(seats, other_seats);
                 assert!(
                     differs.is_empty(),
-                    "{bolts} vs {other} Bolts, frame {frame}: {differs:?}"
+                    "{leg}, {bolts} vs {other} Bolts, frame {frame}: {differs:?}"
                 );
                 compared += 1;
             }
-            assert!(compared > 0, "{bolts} vs {other} Bolts: reach");
+            assert!(compared > 0, "{leg}, {bolts} vs {other} Bolts: reach");
         }
     }
     for (bolts, frames, run) in &legs {
@@ -6599,14 +6669,14 @@ fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
         let (_, [holder, _]) = frames.last().expect("a frame");
         assert!(
             matches!(run.terminal, Terminal::Offer { .. })
-                && in_graveyard(offered, P1, "Lightning Bolt") == 3
-                && offered.players[1].graveyard.len() == 3
+                && in_graveyard(offered, P1, "Lightning Bolt") == milled
+                && offered.players[1].graveyard.len() == milled
                 && holder.interaction.availability == InteractionAvailability::InputRequired
                 && holder.interaction.opportunities.len() == 1,
-            "{bolts} Bolts: reach: {:?}",
+            "{leg}, {bolts} Bolts: reach: {:?}",
             run.terminal
         );
-        assert_eq!(frames.len(), legs[0].1.len(), "{bolts} Bolts");
+        assert_eq!(frames.len(), legs[0].1.len(), "{leg}, {bolts} Bolts");
     }
 
     // CR 732.2a: P0 declares the offered count, P1 accepts, and the take stops at P0's priority
@@ -6616,7 +6686,7 @@ fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
         let offered = run.state();
         let mut proposed = offered.clone();
         let declared = apply(&mut proposed, P0, declare(offered_count(offered).clone()))
-            .unwrap_or_else(|error| panic!("{bolts} Bolts: {error:?}"));
+            .unwrap_or_else(|error| panic!("{leg}, {bolts} Bolts: {error:?}"));
         declarations.push((
             bolts,
             [P0, P1].map(|seat| SeatFrame::at(&proposed, Some(&declared), seat)),
@@ -6645,7 +6715,7 @@ fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
                 &WaitingFor::Priority { player: P0 },
                 1,
             ),
-            "{bolts} Bolts"
+            "{leg}, {bolts} Bolts"
         );
     }
     let (first, first_seats) = &declarations[0];
@@ -6653,7 +6723,7 @@ fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
         let differs = seats_differ(first_seats, seats);
         assert!(
             differs.is_empty(),
-            "{first} vs {bolts} Bolts, declaration: {differs:?}"
+            "{leg}, {first} vs {bolts} Bolts, declaration: {differs:?}"
         );
     }
 }

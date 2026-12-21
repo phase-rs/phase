@@ -4351,8 +4351,8 @@ fn mandatory_outcome(
 }
 
 /// CR 104.4b + CR 104.2a + CR 603.3b: what the mandatory span `span` decides: the engine's own
-/// outcome on its reading of the game, else what its holder's reading offers; `proof` keeps the
-/// every-option proof when one is asked.
+/// outcome on its reading of the view no seat may look past, else what its holder's reading
+/// offers; `proof` keeps the every-option proof when one is asked.
 fn decide_mandatory_span(
     state: &GameState,
     span: super::play_trace::NamedSpan,
@@ -4364,36 +4364,43 @@ fn decide_mandatory_span(
     use super::period_confirm::{mandatory_reading, ReadOn};
     use super::play_trace::Witnessed;
     use crate::analysis::loop_check::CountedTake;
-    let game = mandatory_reading(state, span, ReadOn::Game);
-    if let Some(outcome) = game
-        .as_ref()
-        .and_then(|game| referee_outcome(state, span, proof, game))
-    {
+    let Some(game) = mandatory_reading(state, span, ReadOn::Game) else {
+        return MandatoryDecision::Keep(Witnessed::Refused);
+    };
+    if let Some(outcome) = referee_outcome(state, span, proof, &game) {
         return outcome;
+    }
+    let continuing = game
+        .profile
+        .clone()
+        .with_option_proof(|| super::period_confirm::OptionProof::Continues);
+    // A period with no loss axis that the refusal below refuses needs no holder reading.
+    if has_no_loss_axis(&game.loss) && !continuing.is_offered() {
+        return MandatoryDecision::Keep(Witnessed::Refused);
     }
     // CR 732.2a + CR 401.2: an offer publishes only what its holder can see.
     let Some(mut reading) = mandatory_reading(state, span, ReadOn::Holder) else {
         return MandatoryDecision::Keep(Witnessed::Refused);
     };
-    // CR 104.4b + CR 732.5: whether a player can stop the loop reads every player's outs, on the
-    // game's reading when it came round.
-    if let Some(game) = game {
-        reading.profile = game.profile;
-    }
+    // CR 104.4b + CR 732.5: whether a player can stop the loop reads every player's outs on the
+    // shared view.
+    reading.profile = game.profile;
     // CR 704.5a + CR 732.2a: a loss period moves a player toward losing, so its holder may
     // shortcut it.
     if !has_no_loss_axis(&reading.loss) {
         return MandatoryDecision::Keep(Witnessed::Breakable);
+    }
+    // CR 104.4b: a period forced even were every option to continue is the referee's alone to
+    // draw, and one neither forced nor offered is no offer.
+    if !continuing.is_offered() {
+        return MandatoryDecision::Keep(Witnessed::Refused);
     }
     let proved = reading.profile.clone();
     let certificate = reading.certificate.as_ref();
     let prove = || reading_proof(state, span, proof, &proved, certificate);
     let settle = |profile: &crate::types::game_state::LoopDecisionProfile,
                   mut period: super::period_confirm::ConfirmedPeriod| {
-        // CR 104.4b: a forced loop the engine did not draw is no offer.
-        if profile.is_forced() {
-            Witnessed::Refused
-        } else if profile.is_offered() {
+        if profile.is_offered() {
             let (signature, objects, stated_until) = reading.statement(state, span);
             period.stated_until = stated_until;
             Witnessed::Offered {
@@ -4408,12 +4415,6 @@ fn decide_mandatory_span(
             Witnessed::Refused
         }
     };
-    // A profile refused even were every option to continue is refused before any proof or replay.
-    let continuing = (reading.profile.clone())
-        .with_option_proof(|| super::period_confirm::OptionProof::Continues);
-    if !continuing.is_forced() && !continuing.is_offered() {
-        return MandatoryDecision::Keep(Witnessed::Refused);
-    }
     let profile = reading.profile.clone();
     let verdict = if profile.holds_unproven_option() {
         // An option tree costs more than the replay, so only a period that holds is asked it.
@@ -4423,8 +4424,8 @@ fn decide_mandatory_span(
             })
     } else {
         let profile = profile.with_option_proof(prove);
-        // A profile neither drawn nor offered is refused before any replay.
-        if !profile.is_forced() && !profile.is_offered() {
+        // A profile not offered is refused before any replay.
+        if !profile.is_offered() {
             return MandatoryDecision::Keep(Witnessed::Refused);
         }
         super::period_confirm::mandatory_period_holds(state, span)
@@ -4447,6 +4448,11 @@ fn referee_outcome(
 ) -> Option<MandatoryDecision> {
     use super::play_trace::Witnessed;
     use crate::analysis::loop_check::CountedTake;
+    // CR 401.2 + CR 732.2a: a reading that shows a card no player could look at read it blank, so
+    // the engine rules no draw or win on it.
+    if reading.offered.reveals {
+        return None;
+    }
     let prove = || {
         reading_proof(
             state,
@@ -4483,11 +4489,6 @@ fn referee_outcome(
         return Some(MandatoryDecision::Keep(Witnessed::Refused));
     }
     if !continuing.is_forced() || !reading.profile.clone().with_option_proof(prove).is_forced() {
-        return None;
-    }
-    // CR 104.4b + CR 732.4: a counter writer's growth on the cards the period mills is no
-    // repeated sequence of events the two cycles show, so it grounds no draw.
-    if reading.relieves_writer {
         return None;
     }
     Some(MandatoryDecision::Keep(
@@ -9410,7 +9411,7 @@ fn shorten_run_to(
         // CR 732.2b + CR 401.2: a verdict reads only what the responder and the proposer can see.
         ShortenBoard::Verdict => extend_shorten_run(
             &mut run,
-            &crate::game::visibility::shared_hidden_view(state, proposal.proposer, seat),
+            &crate::game::visibility::shared_hidden_view(state, &[proposal.proposer, seat]),
             proposal,
             place,
         ),
