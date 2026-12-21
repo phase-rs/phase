@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use engine::database::{
-    BracketLists, CardDatabase, ComboCardinality, ComboCoverage, ComboEntry, ComboFilterCounts,
-    ComboOmission, ComboOutcome, ComboPiece, ComboPieceZone, ComboProvenance, ComboRelevance,
-    ComboResource, ComboSetup, ComboTable, ComboTableDoc, EarlyComboReading,
+    BracketCardClass, BracketLists, CardDatabase, ComboCardinality, ComboCoverage, ComboEntry,
+    ComboFilterCounts, ComboOmission, ComboOutcome, ComboPiece, ComboPieceZone, ComboProvenance,
+    ComboRelevance, ComboResource, ComboSetup, ComboTable, ComboTableDoc, EarlyComboReading,
 };
 use engine::game::bracket_estimate::reconcile;
 use engine::game::{
@@ -20,9 +20,17 @@ const KIKI: &str = "Kiki-Jiki, Mirror Breaker";
 const CONSCRIPTS: &str = "Zealous Conscripts";
 const SCEPTER: &str = "Isochron Scepter";
 const REVERSAL: &str = "Dramatic Reversal";
+const CONSULTATION: &str = "Demonic Consultation";
 
 fn db() -> CardDatabase {
     CardDatabase::default().with_bracket_lists(BracketLists::from_pairs("combo-floor-test", &[]))
+}
+
+fn db_with_game_changers(names: &[&str]) -> CardDatabase {
+    CardDatabase::default().with_bracket_lists(BracketLists::from_pairs(
+        "combo-floor-test",
+        &[(BracketCardClass::GameChangers, names)],
+    ))
 }
 
 fn provenance() -> ComboProvenance {
@@ -301,6 +309,61 @@ fn ruled_out_pair_is_evidence_not_a_violation() {
             ),
         }
     }
+}
+
+/// A ruled-out pair must not hide a lower card floor: Kiki-Jiki plus Zealous
+/// Conscripts (a measured B4 pair) with Demonic Consultation (a Game Changer
+/// on its own, B3) and a `NoneIntended` answer still violates a B2
+/// declaration at the B3 card floor, accepts B3, and floors to B4 when the
+/// pair is intended instead.
+#[test]
+fn ruled_out_pair_yields_to_a_lower_card_floor() {
+    let table = table_with(pair_entry(
+        KIKI,
+        CONSCRIPTS,
+        ComboRelevance::Standalone,
+        ComboSetup::AsPrinted,
+        10,
+        ComboOutcome::Unbounded(ComboResource::Tokens),
+        &[],
+    ));
+    let db = db_with_game_changers(&[CONSULTATION]);
+    let deck = deck_with_declaration(
+        &[KIKI, CONSCRIPTS, CONSULTATION],
+        ComboDeclaration::NoneIntended,
+    );
+    let estimate = estimate_bracket(&deck, &db, &table).unwrap();
+    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+
+    assert_eq!(
+        reconcile(CommanderBracketTier::Core, &estimate),
+        DeclarationVerdict::BelowFloor {
+            floor: CommanderBracketTier::Upgraded,
+            raised_by: vec![BracketAxis::GameChangers],
+            raised_by_combo_floor: None,
+        },
+        "the B3 card floor still binds under a ruled-out pair"
+    );
+    assert_eq!(
+        reconcile(CommanderBracketTier::Upgraded, &estimate),
+        DeclarationVerdict::AtOrAboveFloor,
+        "B3 is accepted once the pair is set aside"
+    );
+
+    let intended = deck_with_declaration(
+        &[KIKI, CONSCRIPTS, CONSULTATION],
+        ComboDeclaration::Intended { window: None },
+    );
+    let intended_estimate = estimate_bracket(&intended, &db, &table).unwrap();
+    assert_eq!(
+        reconcile(CommanderBracketTier::Upgraded, &intended_estimate),
+        DeclarationVerdict::BelowFloor {
+            floor: CommanderBracketTier::Optimized,
+            raised_by: vec![],
+            raised_by_combo_floor: Some(ComboFloorTrigger::StandaloneTwoCard),
+        },
+        "the same deck with the pair intended still reports B4"
+    );
 }
 
 /// Isochron Scepter + Dramatic Reversal loops only with nonland mana sources

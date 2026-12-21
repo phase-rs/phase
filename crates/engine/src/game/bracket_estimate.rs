@@ -685,23 +685,45 @@ pub fn reconcile(declared: CommanderBracketTier, estimate: &BracketEstimate) -> 
         return DeclarationVerdict::AtOrAboveFloor;
     }
     // A measured pair the owner ruled out is evidence, not a violation: the
-    // B1–B3 combo line bars *intentional* two-card combos, so a `NoneIntended`
-    // answer over a floor that rests solely on the table-backed standalone row
-    // reports `AtOrAboveFloor`. The pair still fires its check, so it stays in
-    // `why` as evidence, and any card axis that independently reaches the floor
-    // still reports `BelowFloor` above. (`NoneIntended` implies no declared-combo
-    // floor, so `raised_by_declared_combo` is false here by construction.)
-    if raised_by.is_empty()
-        && matches!(
-            raised_by_combo_floor,
-            Some(ComboFloorTrigger::StandaloneTwoCard)
-        )
-        && matches!(
-            estimate.combo_barometer.declaration,
-            ComboDeclaration::NoneIntended
-        )
-    {
-        return DeclarationVerdict::AtOrAboveFloor;
+    // B1–B3 combo line bars *intentional* two-card combos. Set the pair aside
+    // and compare the declaration with the highest floor that is left. The
+    // pair still fires its check, so it stays in `why` as evidence.
+    // (`NoneIntended` implies no declared-combo floor, so
+    // `raised_by_declared_combo` is false here by construction.)
+    if matches!(
+        raised_by_combo_floor,
+        Some(ComboFloorTrigger::StandaloneTwoCard)
+    ) && matches!(
+        estimate.combo_barometer.declaration,
+        ComboDeclaration::NoneIntended
+    ) {
+        let mut rest_floor = BASE_FLOOR;
+        let mut rest_by = Vec::new();
+        for check in estimate
+            .checks
+            .iter()
+            .filter(|check| check.outcome == BracketCheckOutcome::Fired)
+        {
+            if check.floor.as_u8() > rest_floor.as_u8() {
+                rest_floor = check.floor;
+                rest_by.clear();
+            }
+            if check.floor.as_u8() == rest_floor.as_u8() {
+                rest_by.push(check.axis);
+            }
+        }
+        // Only `BASE_FLOOR` can stand unraised: nothing in the deck establishes it.
+        if rest_by.is_empty() {
+            return DeclarationVerdict::AtOrAboveFloor;
+        }
+        if declared.as_u8() >= rest_floor.as_u8() {
+            return DeclarationVerdict::AtOrAboveFloor;
+        }
+        return DeclarationVerdict::BelowFloor {
+            floor: rest_floor,
+            raised_by: rest_by,
+            raised_by_combo_floor: None,
+        };
     }
     DeclarationVerdict::BelowFloor {
         floor: estimate.tier,

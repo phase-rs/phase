@@ -260,11 +260,12 @@ impl BracketLists {
 
     /// Which lists an export-loaded database attaches: the full compiled-in
     /// revision when the export predates the Permanent Fast Mana field
-    /// entirely (no record stamps it), so a stale export cannot silently
-    /// suppress floors the bundled revision prices; the version-only
-    /// revision otherwise, reading the export's stamps alone. Export
-    /// loaders and the fixture-cache decoder share this rule so a cached
-    /// database observes the same signals as the load it stands in for.
+    /// entirely (no record stamps it) — the export's stamps are dropped, since
+    /// the bundled lists are the authority and a union cannot express the
+    /// removals between revisions; the version-only revision otherwise,
+    /// reading the export's stamps alone. Export loaders and the fixture-cache
+    /// decoder share this rule so a cached database observes the same signals
+    /// as the load it stands in for.
     pub(crate) fn for_export_stamps(export_has_permanent_fast_mana: bool) -> Self {
         if export_has_permanent_fast_mana {
             Self::bundled_revision()

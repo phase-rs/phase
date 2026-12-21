@@ -227,12 +227,13 @@ pub struct CardDatabase {
     pub(crate) rulings_index: HashMap<String, Vec<Ruling>>,
     pub(crate) errors: Vec<(PathBuf, String)>,
     /// Non-MTGJSON bracket-axis name lists, attached by `with_bracket_lists`.
-    /// A database loaded from an export holds the full compiled-in lists when
-    /// the export predates a signal field entirely
-    /// (`BracketLists::bundled_lists`), and only the engine's compiled-in list
-    /// revision (`BracketLists::bundled_revision`) otherwise, reading its
-    /// signals from each entry's stamps; that function says when the two can
-    /// differ.
+    /// A database loaded from an export holds the full compiled-in lists and
+    /// no per-entry stamps when the export predates the Permanent Fast Mana
+    /// field entirely (`BracketLists::bundled_lists`): the bundled lists are
+    /// the authority, as a union cannot express the removals between
+    /// revisions. Otherwise it holds only the engine's compiled-in list
+    /// revision (`BracketLists::bundled_revision`) and reads its signals
+    /// from each entry's stamps; that function says when the two can differ.
     pub(crate) bracket_lists: BracketLists,
     /// Stamped during `from_export_entries` from each `CardExportEntry`'s
     /// `bracket_signals` field. Keyed by lowercased card name. Read by
@@ -476,12 +477,18 @@ impl CardDatabase {
         // field, so its silence is absence of data, not absence of fast mana:
         // backfill the category (and every other curated axis) from the
         // compiled-in lists. An export that stamps the field keeps its stamps
-        // alone, exactly as before.
-        let bracket_lists = BracketLists::for_export_stamps(
-            bracket_signals_by_name
-                .values()
-                .any(|signals| signals.permanent_fast_mana),
-        );
+        // alone, exactly as before. The bundled lists are the authority for
+        // every axis on a field-less export: a union cannot express removals
+        // (a card the December update removed would stay flagged), so the
+        // stale stamps are dropped.
+        let export_has_permanent_fast_mana = bracket_signals_by_name
+            .values()
+            .any(|signals| signals.permanent_fast_mana);
+        let mut bracket_signals_by_name = bracket_signals_by_name;
+        if !export_has_permanent_fast_mana {
+            bracket_signals_by_name = HashMap::new();
+        }
+        let bracket_lists = BracketLists::for_export_stamps(export_has_permanent_fast_mana);
 
         Self {
             cards: HashMap::new(),
