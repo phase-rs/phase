@@ -17030,6 +17030,20 @@ fn split_keyword_list_non_protection_and() {
     );
 }
 
+/// CR 113.3 + CR 702.6a: a quoted grant followed by a bare keyword ("have
+/// "Equipped creature gets +2/+0" and equip {2}") reaches the list with the
+/// quote blanked and its trailing "and" leading the list (Arterial Alchemy,
+/// Armed with Proof). The list splitter peels that one connector.
+#[test]
+fn split_keyword_list_peels_connector_left_by_stripped_quote() {
+    assert_eq!(kw_list("and equip {2}"), vec!["equip {2}"]);
+    // Building block: a later "and" is still a list separator.
+    assert_eq!(kw_list("and haste and trample"), vec!["haste", "trample"]);
+    // Positive control and the "and/or" hostile: unchanged.
+    assert_eq!(kw_list("equip {2}"), vec!["equip {2}"]);
+    assert_eq!(kw_list("flying, and/or haste"), vec!["flying", "haste"]);
+}
+
 #[test]
 fn split_keyword_list_mixed_keywords_and_protection() {
     // expand_protection_parts lowercases protection fragments
@@ -23436,6 +23450,334 @@ fn additive_type_clause_composes_trailing_bare_keyword() {
             keyword: Keyword::Defender
         }),
         "trailing 'and has defender' keyword dropped: {mods:?}"
+    );
+}
+
+/// The granted equip abilities (CR 702.6a) in `modifications`.
+fn granted_equips(
+    modifications: &[ContinuousModification],
+) -> Vec<&crate::types::ability::AbilityDefinition> {
+    use crate::types::ability::AbilityTag;
+    modifications
+        .iter()
+        .filter_map(|modification| match modification {
+            ContinuousModification::GrantAbility { definition }
+                if definition.ability_tag == Some(AbilityTag::Equip) =>
+            {
+                Some(definition.as_ref())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The generic mana cost of a granted ability, `None` for any other cost.
+fn generic_mana_cost(definition: &crate::types::ability::AbilityDefinition) -> Option<u32> {
+    use crate::types::ability::AbilityCost;
+    match &definition.cost {
+        Some(AbilityCost::Mana {
+            cost: ManaCost::Cost { generic, shards },
+        }) if shards.is_empty() => Some(*generic),
+        _ => None,
+    }
+}
+
+/// CR 205.1b + CR 613.1d + CR 613.1f + CR 702.6a: the primary class ("<subject>
+/// are Equipment in addition to their other types and have "<static>" and
+/// equip {N}") makes the subject Equipment and grants the quoted static and
+/// the equip, each exactly once (Arterial Alchemy, Armed with Proof, Dan
+/// Lewis — verbatim Oracle lines).
+#[test]
+fn additive_equipment_type_grant_keeps_quoted_static_and_equip() {
+    for (line, pump, equip_cost) in [
+        (
+            "Blood tokens you control are Equipment in addition to their other types and have \"Equipped creature gets +2/+0\" and equip {2}.",
+            2,
+            2,
+        ),
+        (
+            "Clues you control are Equipment in addition to their other types and have \"Equipped creature gets +2/+0\" and equip {2}.",
+            2,
+            2,
+        ),
+        (
+            "Noncreature, non-Equipment artifacts you control are Equipment in addition to their other types and have \"Equipped creature gets +1/+0\" and equip {1}.",
+            1,
+            1,
+        ),
+    ] {
+        let def = parse_static_line(line).expect("the additive Equipment line parses");
+        // Reach guard: a typed continuous static.
+        assert_eq!(def.mode, StaticMode::Continuous, "{line}");
+        assert!(
+            matches!(def.affected, Some(TargetFilter::Typed(_))),
+            "{line}: {:?}",
+            def.affected
+        );
+        let equipment = def
+            .modifications
+            .iter()
+            .filter(|m| {
+                matches!(m, ContinuousModification::AddSubtype { subtype } if subtype == "Equipment")
+            })
+            .count();
+        assert_eq!(equipment, 1, "{line}: {:?}", def.modifications);
+        let pumps: Vec<_> = def
+            .modifications
+            .iter()
+            .filter_map(|m| match m {
+                ContinuousModification::GrantStaticAbility { definition } => Some(definition),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pumps.len(), 1, "{line}: {:?}", def.modifications);
+        // CR 613.4c: the granted "Equipped creature gets +N/+0".
+        assert!(
+            pumps[0]
+                .modifications
+                .contains(&ContinuousModification::AddPower { value: pump }),
+            "{line}: {:?}",
+            pumps[0]
+        );
+        let equips = granted_equips(&def.modifications);
+        assert_eq!(equips.len(), 1, "{line}: {:?}", def.modifications);
+        assert!(matches!(*equips[0].effect, Effect::Attach { .. }), "{line}");
+        assert_eq!(generic_mana_cost(equips[0]), Some(equip_cost), "{line}");
+        // CR 702.6a + CR 602.5d: equip is activated only as a sorcery.
+        assert!(
+            equips[0]
+                .activation_restrictions
+                .contains(&ActivationRestriction::AsSorcery),
+            "{line}: {:?}",
+            equips[0].activation_restrictions
+        );
+    }
+}
+
+/// CR 702.6c + CR 702.6d: Gemcutter Buccaneer's comma list grants its two
+/// equip abilities once each — equip Pirate {1} (only a Pirate you control)
+/// and equip {3} (any creature you control).
+#[test]
+fn additive_equipment_type_grant_with_two_equip_qualities() {
+    let def = parse_static_line(
+        "Treasures you control are Equipment in addition to their other types and have \"Equipped creature gets +2/+0,\" equip Pirate {1}, and equip {3}.",
+    )
+    .expect("the Treasure line parses");
+    let count = |pred: fn(&ContinuousModification) -> bool| {
+        def.modifications.iter().filter(|m| pred(m)).count()
+    };
+    assert_eq!(
+        count(
+            |m| matches!(m, ContinuousModification::AddSubtype { subtype } if subtype == "Equipment")
+        ),
+        1
+    );
+    assert_eq!(
+        count(|m| matches!(m, ContinuousModification::GrantStaticAbility { .. })),
+        1
+    );
+    assert_eq!(
+        count(|m| matches!(m, ContinuousModification::GrantAbility { .. })),
+        2,
+        "one GrantAbility per printed equip: {:?}",
+        def.modifications
+    );
+    let mut equips: Vec<(Option<u32>, TargetFilter)> = granted_equips(&def.modifications)
+        .into_iter()
+        .map(|definition| {
+            let Effect::Attach { target, .. } = definition.effect.as_ref() else {
+                panic!("equip attaches: {definition:?}");
+            };
+            (generic_mana_cost(definition), target.clone())
+        })
+        .collect();
+    equips.sort_by_key(|(cost, _)| *cost);
+    let [(pirate_cost, pirate_target), (generic_cost, generic_target)] = equips.as_slice() else {
+        panic!("expected two equips: {equips:?}");
+    };
+    assert_eq!(*pirate_cost, Some(1));
+    let TargetFilter::Typed(pirate_filter) = pirate_target else {
+        panic!("typed Pirate filter: {pirate_target:?}");
+    };
+    assert!(pirate_filter.type_filters.contains(&TypeFilter::Creature));
+    assert!(pirate_filter
+        .type_filters
+        .contains(&TypeFilter::Subtype("Pirate".to_string())));
+    assert_eq!(pirate_filter.controller, Some(ControllerRef::You));
+    assert_eq!(*generic_cost, Some(3));
+    let TargetFilter::Typed(generic_filter) = generic_target else {
+        panic!("typed creature filter: {generic_target:?}");
+    };
+    assert!(generic_filter.type_filters.contains(&TypeFilter::Creature));
+    assert!(!generic_filter
+        .type_filters
+        .contains(&TypeFilter::Subtype("Pirate".to_string())));
+    assert_eq!(generic_filter.controller, Some(ControllerRef::You));
+}
+
+/// CR 205.1b + CR 613.1d: the additive-type reader returns the type words and
+/// the unread tail; the composite keeps reading the tail (CR 613.1f).
+/// Aurification's predicate, verbatim.
+#[test]
+fn additive_type_clause_reader_returns_types_and_tail() {
+    let text = "is a Wall in addition to its other creature types and has defender";
+    let (types, tail) = parse_additive_type_clause(text).expect("additive clause");
+    assert_eq!(
+        types,
+        vec![ContinuousModification::AddSubtype {
+            subtype: "Wall".to_string()
+        }]
+    );
+    assert_eq!(tail.trim(), "and has defender");
+    assert_eq!(
+        parse_additive_type_clause_modifications(text).expect("composite"),
+        vec![
+            ContinuousModification::AddSubtype {
+                subtype: "Wall".to_string()
+            },
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Defender
+            },
+        ]
+    );
+}
+
+/// CR 613.1f: a bare-keyword tail after an additive-type clause is read once
+/// when the whole predicate goes through `parse_continuous_modifications`
+/// (building block; Aurification's predicate, verbatim).
+#[test]
+fn continuous_modifications_read_additive_keyword_tail_once() {
+    let mods = parse_continuous_modifications(
+        "is a Wall in addition to its other creature types and has defender",
+    );
+    // Reach guard: the additive clause was read.
+    assert_eq!(
+        mods.iter()
+            .filter(
+                |m| matches!(m, ContinuousModification::AddSubtype { subtype } if subtype == "Wall")
+            )
+            .count(),
+        1,
+        "{mods:?}"
+    );
+    assert_eq!(
+        mods.iter()
+            .filter(|m| matches!(
+                m,
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Defender
+                }
+            ))
+            .count(),
+        1,
+        "defender is granted once: {mods:?}"
+    );
+}
+
+/// Hostile neighbour: a non-keyword conjunct after a quoted grant adds no
+/// keyword (Black Mage's Rod, verbatim). CR 613.4c pump, CR 113.3c granted
+/// trigger, CR 205.1b added Wizard subtype.
+#[test]
+fn quoted_grant_then_type_conjunct_adds_no_keyword() {
+    let def = parse_static_line(
+        "Equipped creature gets +1/+0, has \"Whenever you cast a noncreature spell, this creature deals 1 damage to each opponent,\" and is a Wizard in addition to its other types.",
+    )
+    .expect("Black Mage's Rod line parses");
+    let kinds: Vec<&str> = def
+        .modifications
+        .iter()
+        .map(|m| match m {
+            ContinuousModification::AddPower { value: 1 } => "AddPower",
+            ContinuousModification::AddToughness { value: 0 } => "AddToughness",
+            ContinuousModification::GrantTrigger { .. } => "GrantTrigger",
+            ContinuousModification::AddSubtype { subtype } if subtype == "Wizard" => "Wizard",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["AddPower", "AddToughness", "GrantTrigger", "Wizard"],
+        "{:?}",
+        def.modifications
+    );
+}
+
+/// Hostile neighbour: "and lose all other abilities" after a quoted grant
+/// (Toxicrene, verbatim) keeps the removal before the grant (CR 613.1f, CR
+/// 613.7a: one static, one timestamp).
+#[test]
+fn quoted_grant_then_lose_conjunct_unchanged() {
+    use crate::types::ability::AbilityCost;
+    let def = parse_static_line(
+        "All lands have \"{T}: Add one mana of any color\" and lose all other abilities.",
+    )
+    .expect("Toxicrene line parses");
+    let [ContinuousModification::RemoveAllAbilities, ContinuousModification::GrantAbility { definition }] =
+        def.modifications.as_slice()
+    else {
+        panic!(
+            "expected [RemoveAllAbilities, GrantAbility]: {:?}",
+            def.modifications
+        );
+    };
+    assert!(
+        matches!(definition.cost, Some(AbilityCost::Tap)),
+        "{definition:?}"
+    );
+}
+
+/// CR 702.6a: The Covert Blue Mage's token gains the equip that follows its
+/// quoted grant ("It has "Equipped creature can't be blocked" and equip
+/// {2}{W/U}."), alongside the granted can't-be-blocked static.
+#[test]
+fn covert_sunglasses_token_static_grants_equip() {
+    use crate::parser::oracle::parse_oracle_text;
+    let parsed = parse_oracle_text(
+        "If The Covert Blue Mage is your commander, your starting deck can contain any number of cards beyond the maximum deck size. (For example, your deck can be 120 cards.)\nWhen The Covert Blue Mage enters, create a colorless Equipment artifact token named Covert Sunglasses. It has \"Equipped creature can't be blocked\" and equip {2}{W/U}.",
+        "The Covert Blue Mage",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Rogue".to_string()],
+    );
+    let token_statics = parsed
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .find_map(|execute| match execute.effect.as_ref() {
+            Effect::Token {
+                name,
+                static_abilities,
+                ..
+            } if name == "Covert Sunglasses" => Some(static_abilities.clone()),
+            _ => None,
+        })
+        .expect("the enters trigger creates Covert Sunglasses");
+    let modifications: Vec<ContinuousModification> = token_statics
+        .iter()
+        .flat_map(|definition| definition.modifications.clone())
+        .collect();
+    // Reach guard: the quoted static is still granted.
+    assert!(
+        modifications.iter().any(|m| matches!(
+            m,
+            ContinuousModification::GrantStaticAbility { definition }
+                if definition.mode == StaticMode::CantBeBlocked
+        )),
+        "{modifications:?}"
+    );
+    let equips = granted_equips(&modifications);
+    assert_eq!(equips.len(), 1, "{modifications:?}");
+    assert!(matches!(*equips[0].effect, Effect::Attach { .. }));
+    // {2}{W/U}: two generic plus one white/blue hybrid shard.
+    assert!(
+        matches!(
+            &equips[0].cost,
+            Some(crate::types::ability::AbilityCost::Mana {
+                cost: ManaCost::Cost { generic: 2, shards },
+            }) if shards.len() == 1
+        ),
+        "{:?}",
+        equips[0].cost
     );
 }
 

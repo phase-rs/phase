@@ -13,6 +13,7 @@ use engine::game::deck_validation::{
     evaluate_deck_compatibility, DeckCompatibilityRequest, DeckCoverage, UnsupportedCard,
 };
 use engine::game::gap_analysis::{analyze_gaps, GapClass};
+use engine::types::ability::{AbilityTag, ContinuousModification};
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
@@ -837,6 +838,79 @@ fn jaws_relentless_predator_census_row_is_retired() {
 
     let restored = stamped_export(&marked, committed);
     assert_eq!(restored, raw);
+}
+
+/// Shared body of the additive-Equipment retired rows: the row is gone, the
+/// fixture face carries no marker and grants exactly one equip (CR 702.6a),
+/// the card is supported, and re-stamping the old `missing_effect` row marks
+/// it unsupported again.
+fn assert_additive_equipment_row_retired(key: &str) {
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(key), None, "the fixed row is retired");
+
+    // Coverage checks an added subtype against the subtypes printed in the
+    // database, so a printed Equipment (Adventuring Gear) joins the one-card
+    // database as the lexicon witness for "Equipment".
+    let raw: Map<String, Value> = [key, "adventuring gear"]
+        .into_iter()
+        .map(|name| (name.to_string(), fixture()[name].clone()))
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(key).expect("fixture face");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let equip_grants = face
+        .static_abilities
+        .iter()
+        .flat_map(|definition| &definition.modifications)
+        .filter(|modification| {
+            matches!(
+                modification,
+                ContinuousModification::GrantAbility { definition }
+                    if definition.ability_tag == Some(AbilityTag::Equip)
+            )
+        })
+        .count();
+    assert_eq!(equip_grants, 1, "the static grants its equip once");
+    let current = report(&db);
+    assert!(current[key].supported, "{:?}", current[key].gap_details);
+    assert!(current[key].gap_details.is_empty());
+
+    let old = one_row(key, MisparseClass::MissingEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[key].supported);
+    assert_eq!(handlers(&before[key]), ["Misparse:missing_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Arterial Alchemy: "Blood tokens you control are Equipment in addition to
+/// their other types and have "Equipped creature gets +2/+0" and equip {2}."
+/// The equip after the quoted grant is now parsed. Runtime coverage lives in
+/// `additive_equipment_type_equip_grant.rs`.
+#[test]
+fn arterial_alchemy_census_row_is_retired() {
+    assert_additive_equipment_row_retired("arterial alchemy");
+}
+
+/// Armed with Proof: "Clues you control are Equipment in addition to their
+/// other types and have "Equipped creature gets +2/+0" and equip {2}."
+#[test]
+fn armed_with_proof_census_row_is_retired() {
+    assert_additive_equipment_row_retired("armed with proof");
+}
+
+/// Dan Lewis: "Noncreature, non-Equipment artifacts you control are Equipment
+/// in addition to their other types and have "Equipped creature gets +1/+0"
+/// and equip {1}." Runtime coverage lives in
+/// `additive_equipment_type_equip_grant.rs`.
+#[test]
+fn dan_lewis_census_row_is_retired() {
+    assert_additive_equipment_row_retired("dan lewis");
 }
 
 fn eligible_schemes(db: &CardDatabase) -> usize {

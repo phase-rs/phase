@@ -1752,8 +1752,12 @@ pub(super) fn parse_continuous_modifications_for(
         modifications.push(modification);
     }
 
-    if let Some(additive_modifications) = parse_additive_type_clause_modifications(&unquoted_text) {
-        modifications.extend(additive_modifications);
+    // CR 205.1b + CR 613.1d: this function already reads every conjunct of the
+    // predicate (quoted grants above, keyword/lose/restriction clauses below), so
+    // the additive clause contributes only its type words; its tail is not read
+    // a second time.
+    if let Some((type_modifications, _tail)) = parse_additive_type_clause(&unquoted_text) {
+        modifications.extend(type_modifications);
     }
 
     // CR 702: Guard "can't have or gain [keyword]" from extract_keyword_clause —
@@ -2272,6 +2276,14 @@ pub(crate) fn split_keyword_list(text: &str) -> Vec<Cow<'_, str>> {
     // like "has first strike, trample, haste, and \"Whenever...\""— the connector
     // `, and` is dropped but the comma after the last bare keyword remains.
     let text = text.trim().trim_end_matches(['.', ',']).trim();
+    // CR 113.3 + CR 702.6a: a quoted ability followed by a bare keyword ("have
+    // "Equipped creature gets +2/+0" and equip {2}") reaches here with the quote
+    // blanked by `strip_quoted_segments` and its trailing connector leading the
+    // list. No keyword begins with "and", so a leading "and" only joins the
+    // blanked quote to the list. `space1` keeps "and/or" out of the peel.
+    let (text, _) = opt(terminated(tag::<_, _, OracleError<'_>>("and"), space1))
+        .parse(text)
+        .unwrap_or((text, None));
     // Split on ", and/or ", ", and ", " and ", or ", " — longest-match-first
     // ordering prevents ", and " from consuming the prefix of ", and/or ".
     let mut parts: Vec<&str> = Vec::new();
