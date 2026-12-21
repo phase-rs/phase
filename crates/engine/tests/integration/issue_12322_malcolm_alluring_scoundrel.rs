@@ -9,12 +9,18 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{ReplacementChoiceKind, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    ActionResult, CastPaymentMode, ManaChoice, ManaChoicePrompt, PayCostKind,
+    ReplacementChoiceKind, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaType};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
 const FEED: &str = "Feed the Swarm";
+const THALIA: &str = "Thalia, Guardian of Thraben";
+const GUIDE: &str = "Simian Spirit Guide";
 
 fn opposing_targets(s: &mut GameScenario) -> [ObjectId; 2] {
     let db = shared_card_db().unwrap();
@@ -35,13 +41,18 @@ fn combat_discard(
     let db = shared_card_db().unwrap();
     s.at_phase(Phase::PreCombatMain);
     let malcolm = s.add_real_card(P0, "Malcolm, Alluring Scoundrel", Zone::Battlefield, db);
-    let chorus = CounterType::Generic("chorus".into());
-    s.with_counter(malcolm, chorus.clone(), counters);
+    s.with_counter(malcolm, CounterType::Generic("chorus".into()), counters);
     let drawn = s.add_real_card(P0, other_draw.unwrap_or(discard), Zone::Library, db);
     let chosen = other_draw.map(|_| s.add_real_card(P0, discard, Zone::Hand, db));
     let mut r = s.build();
     engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
-    let events = run_combat_and_collect_events(&mut r, vec![malcolm], vec![]);
+    attack(&mut r, malcolm);
+    resolve_discard(&mut r, malcolm, counters, drawn, chosen);
+    (r, malcolm, chosen.unwrap_or(drawn))
+}
+
+fn attack(r: &mut GameRunner, malcolm: ObjectId) {
+    let events = run_combat_and_collect_events(r, vec![malcolm], vec![]);
     assert!(events.iter().any(|e| matches!(e, GameEvent::DamageDealt {
         source_id, target: TargetRef::Player(P1), amount: 2, is_combat: true, ..
     } if *source_id == malcolm)));
@@ -56,11 +67,20 @@ fn combat_discard(
         r.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     ));
+}
+
+fn resolve_discard(
+    r: &mut GameRunner,
+    malcolm: ObjectId,
+    counters: u32,
+    drawn: ObjectId,
+    chosen: Option<ObjectId>,
+) {
     r.resolve_top();
     assert_eq!(
         r.state().objects[&malcolm]
             .counters(Reader::Outside)
-            .get(&chorus),
+            .get(&CounterType::Generic("chorus".into())),
         Some(&(counters + 1))
     );
     if let Some(card) = chosen {
@@ -86,10 +106,9 @@ fn combat_discard(
             .unwrap();
         assert_eq!(r.state().objects[&drawn].zone, Zone::Hand);
     }
-    (r, malcolm, chosen.unwrap_or(drawn))
 }
 
-fn answer_cast(r: &mut GameRunner, malcolm: ObjectId, accept: bool) {
+fn answer_cast(r: &mut GameRunner, malcolm: ObjectId, accept: bool) -> ActionResult {
     assert!(
         matches!(r.state().waiting_for, WaitingFor::OptionalEffectChoice {
         player: P0, source_id, ..
@@ -97,7 +116,7 @@ fn answer_cast(r: &mut GameRunner, malcolm: ObjectId, accept: bool) {
         "expected Malcolm's offer, got {:?}",
         r.state().waiting_for
     );
-    r.act(GameAction::DecideOptionalEffect { accept }).unwrap();
+    r.act(GameAction::DecideOptionalEffect { accept }).unwrap()
 }
 
 fn assert_finished(r: &GameRunner, life: i32) {
@@ -233,6 +252,247 @@ fn feed_without_an_opposing_target_is_not_offered() {
     let (r, _, feed) = combat_discard(GameScenario::new(), 3, FEED, Some("Grizzly Bears"));
     assert_eq!(r.state().objects[&feed].zone, Zone::Graveyard);
     assert_finished(&r, 20);
+}
+
+// CR 605.3a: activate the Guide while holding priority.
+fn exile_guide(r: &mut GameRunner, guide: ObjectId) {
+    let action = GameAction::ActivateAbility {
+        source_id: guide,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    assert!(engine::ai_support::legal_actions(r.state()).contains(&action));
+    r.act(action).unwrap();
+    assert_eq!(r.state().objects[&guide].zone, Zone::Exile);
+    assert_eq!(r.state().players[0].mana_pool.count_color(ManaType::Red), 1);
+}
+
+// CR 118.9d + CR 601.2f: Thalia's increase applies to the alternative cost.
+fn target_thalia(r: &GameRunner, feed: ObjectId, thalia: ObjectId, other: ObjectId) -> GameAction {
+    let WaitingFor::TargetSelection {
+        player: P0,
+        pending_cast,
+        target_slots,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!(
+            "expected Feed target selection, got {:?}",
+            r.state().waiting_for
+        );
+    };
+    assert_eq!(pending_cast.object_id, feed);
+    assert_eq!(pending_cast.cost, ManaCost::generic(1));
+    assert_eq!(target_slots.len(), 1);
+    let target = TargetRef::Object(thalia);
+    let legal = &target_slots[0].legal_targets;
+    assert_eq!(legal.len(), 2);
+    assert!(legal.contains(&target) && legal.contains(&TargetRef::Object(other)));
+    GameAction::ChooseTarget {
+        target: Some(target),
+    }
+}
+
+fn resolve_taxed_feed(
+    r: &mut GameRunner,
+    malcolm: ObjectId,
+    feed: ObjectId,
+    thalia: ObjectId,
+    other: Option<ObjectId>,
+    manual_payment: Option<(ObjectId, ObjectId)>,
+) {
+    assert_eq!(r.state().objects[&feed].zone, Zone::Graveyard);
+    let mut result = answer_cast(r, malcolm, true);
+    if let Some(other) = other {
+        result = r.act(target_thalia(r, feed, thalia, other)).unwrap();
+    }
+    if let Some((altar, bears)) = manual_payment {
+        // CR 601.2g: choose the sacrifice and mana color during payment.
+        assert!(
+            matches!(
+                result.waiting_for,
+                WaitingFor::ManaPayment {
+                    player: P0,
+                    convoke_mode: None
+                }
+            ),
+            "expected manual payment, got {:?}, events {:?}",
+            result.waiting_for,
+            result.events
+        );
+        let pending = r.state().pending_cast.as_ref().unwrap();
+        assert_eq!(pending.object_id, feed);
+        assert_eq!(pending.cost, ManaCost::generic(1));
+        let activate = GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        };
+        assert!(engine::ai_support::legal_actions(r.state()).contains(&activate));
+        r.act(activate).unwrap();
+        let WaitingFor::PayCost {
+            player: P0,
+            kind: PayCostKind::Sacrifice,
+            count: 1,
+            choices,
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!("expected Altar sacrifice, got {:?}", r.state().waiting_for);
+        };
+        assert_eq!(choices.len(), 2);
+        assert!(choices.contains(&bears) && choices.contains(&malcolm));
+        r.act(GameAction::SelectCards { cards: vec![bears] })
+            .unwrap();
+        assert_eq!(r.state().objects[&bears].zone, Zone::Graveyard);
+        assert!(matches!(
+            &r.state().waiting_for,
+            WaitingFor::ChooseManaColor {
+                player: P0,
+                choice: ManaChoicePrompt::SingleColor { options },
+                ..
+            } if options.contains(&ManaType::Red)
+        ));
+        r.act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .unwrap();
+        assert_eq!(r.state().players[0].mana_pool.count_color(ManaType::Red), 1);
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ManaPayment {
+                player: P0,
+                convoke_mode: None
+            }
+        ));
+        result = r.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(
+        result
+            .events
+            .iter()
+            .any(|e| matches!(e, GameEvent::SpellCast {
+        controller: P0, object_id, cast_mana_spent: Some(1), ..
+    } if *object_id == feed)),
+        "expected taxed Feed, got {:?}, events {:?}",
+        result.waiting_for,
+        result.events
+    );
+    let state = r.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(state.stack.len(), 1);
+    let spell = &state.stack[0];
+    assert_eq!((spell.id, spell.controller), (feed, P0));
+    let StackEntryKind::Spell {
+        ability: Some(ability),
+        actual_mana_spent: 1,
+        ..
+    } = &spell.kind
+    else {
+        panic!("expected Feed cast for one mana, got {:?}", spell.kind);
+    };
+    assert_eq!(ability.targets, [TargetRef::Object(thalia)]);
+    assert!(state.players[0].mana_pool.is_empty());
+    assert_eq!(state.objects[&feed].zone, Zone::Stack);
+    assert_eq!(state.objects[&feed].cast_from_zone, Some(Zone::Graveyard));
+    assert_eq!(state.objects[&thalia].zone, Zone::Battlefield);
+    assert_eq!(r.life(P0), 20);
+    r.resolve_top();
+    assert_eq!(r.state().objects[&feed].zone, Zone::Graveyard);
+    assert_eq!(r.state().objects[&thalia].zone, Zone::Graveyard);
+    if let Some(other) = other {
+        assert_eq!(r.state().objects[&other].zone, Zone::Battlefield);
+    }
+    assert!(r.state().pending_cast.is_none());
+    assert_finished(r, 18);
+}
+
+#[test]
+fn thalia_requires_the_mana_to_still_be_available_at_discard() {
+    check_thalia_payment(false);
+}
+
+#[test]
+fn thalia_tax_is_checked_before_offering_a_choice_of_targets() {
+    check_thalia_payment(true);
+}
+
+fn check_thalia_payment(with_other_target: bool) {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+    let other = with_other_target.then(|| s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db));
+    let malcolm = s.add_real_card(P0, "Malcolm, Alluring Scoundrel", Zone::Battlefield, db);
+    s.with_counter(malcolm, CounterType::Generic("chorus".into()), 3);
+    let feed = s.add_real_card(P0, FEED, Zone::Hand, db);
+    let guide = s.add_real_card(P0, GUIDE, Zone::Hand, db);
+    let drawn = s.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+
+    // CR 106.4: mana floated in response to the trigger lasts through its
+    // resolution. Mana floated before combat has already emptied.
+    let mut funded = GameRunner::from_state(r.state().clone());
+    attack(&mut funded, malcolm);
+    exile_guide(&mut funded, guide);
+    resolve_discard(&mut funded, malcolm, 3, drawn, Some(feed));
+    assert_eq!(funded.state().players[0].mana_pool.total(), 1);
+    resolve_taxed_feed(&mut funded, malcolm, feed, thalia, other, None);
+
+    exile_guide(&mut r, guide);
+    attack(&mut r, malcolm);
+    resolve_discard(&mut r, malcolm, 3, drawn, Some(feed));
+    assert!(r.state().players[0].mana_pool.is_empty());
+    assert_eq!(r.state().objects[&guide].zone, Zone::Exile);
+    assert_eq!(r.state().objects[&feed].zone, Zone::Graveyard);
+    assert_eq!(r.state().objects[&thalia].zone, Zone::Battlefield);
+    // CR 608.2d + CR 118.3: without a way to pay, no cast can be offered.
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { player: P0 }),
+        "unpayable Feed must not be offered, got {:?}",
+        r.state().waiting_for
+    );
+    assert!(r.state().pending_cast.is_none());
+    assert_finished(&r, 20);
+}
+
+#[test]
+fn thalia_tax_can_be_paid_by_auto_tapping_an_island() {
+    let mut s = GameScenario::new();
+    let db = shared_card_db().unwrap();
+    let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+    let island = s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let (mut r, malcolm, feed) = combat_discard(s, 3, FEED, Some("Grizzly Bears"));
+    assert!(r.state().players[0].mana_pool.is_empty());
+    assert!(!r.state().objects[&island].tapped);
+    resolve_taxed_feed(&mut r, malcolm, feed, thalia, None, None);
+    assert!(r.state().objects[&island].tapped);
+}
+
+#[test]
+fn thalia_tax_can_be_paid_manually_with_phyrexian_altar() {
+    let mut s = GameScenario::new();
+    let db = shared_card_db().unwrap();
+    let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+    let other = s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db);
+    let altar = s.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let (mut r, malcolm, feed) = combat_discard(s, 3, FEED, Some("Island"));
+    assert!(r.state().players[0].mana_pool.is_empty());
+    resolve_taxed_feed(
+        &mut r,
+        malcolm,
+        feed,
+        thalia,
+        Some(other),
+        Some((altar, bears)),
+    );
+    assert_eq!(r.state().objects[&malcolm].zone, Zone::Battlefield);
 }
 
 #[test]

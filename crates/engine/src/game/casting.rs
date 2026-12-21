@@ -18440,11 +18440,10 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
             ..
         })
     );
-    let capped_free_cast = policy.constraint.is_some()
-        && original
-            .casting_permissions
-            .get(permission_index.0)
-            .is_some_and(is_free_exile_cast_permission);
+    let free_cast = original
+        .casting_permissions
+        .get(permission_index.0)
+        .is_some_and(is_free_exile_cast_permission);
     let mut legality = ResolutionSpellFaceLegality {
         front: false,
         back: false,
@@ -18523,7 +18522,7 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
             // CR 601.2f + CR 601.2h: screen fixed life and unsupported costs
             // here. The declaration pipeline prices mana additions, including
             // waterbend, together with the chosen targets' modifiers.
-            && (!capped_free_cast
+            && (!free_cast
                 || casting_costs::required_resolution_cost_passes(
                     object.additional_cost.as_ref(),
                     |cost| {
@@ -18556,9 +18555,7 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 CastingMode::Actual,
             )
             .is_ok_and(|prepared| {
-                !capped_free_cast
-                    || !needs_capped_resolution_cast_trial(projected, &prepared)
-                    || trial_capped_resolution_cast(projected, player, prepared)
+                !free_cast || free_resolution_cast_passes(projected, player, prepared, policy)
             });
         if back_face {
             legality.back = allowed;
@@ -18587,9 +18584,7 @@ fn needs_capped_resolution_cast_trial(state: &GameState, prepared: &PreparedSpel
             .as_ref()
             .is_some_and(|ability| ability.announced_x.is_some() || ability.distribute.is_some())
         || !prepared.base_mana_cost.is_without_paying_mana()
-        || !prepared.mana_cost.is_without_paying_mana()
         || object.additional_cost.is_some()
-        || object.strive_cost.is_some()
         || casting_costs::cost_has_x(&object.mana_cost)
         || object.mutate_form.is_some()
         || object
@@ -18603,16 +18598,42 @@ fn needs_capped_resolution_cast_trial(state: &GameState, prepared: &PreparedSpel
         || transient_modify_cost_present(state)
 }
 
-/// CR 608.2d + CR 107.3b: start the ordinary cast on the projected face using
-/// its exact permission, so target selection sees the X the caster can announce.
-/// CR 601.2c + CR 601.2f + CR 118.9d: when targets are still pending and the
-/// spell has a required additional cost, try legal assignments through the
-/// ordinary cost continuation so each total includes its target-dependent modifiers.
-fn trial_capped_resolution_cast(
+/// CR 608.2d + CR 118.9d: a free cast must still cover additional costs and
+/// increases, whether or not its permission limits the spell's mana value.
+/// CR 601.2c + CR 601.2f: the prepared price can rise or fall with the chosen
+/// targets. Try legal assignments through the ordinary payment continuation.
+fn free_resolution_cast_passes(
     state: &mut GameState,
     player: PlayerId,
     prepared: PreparedSpellCast,
+    policy: &crate::types::ability::ResolutionCastFacePolicy,
 ) -> bool {
+    let object_id = prepared.object_id;
+    let check_payment = !prepared.mana_cost.is_without_paying_mana()
+        || matches!(
+            state.objects[&object_id].additional_cost,
+            Some(AdditionalCost::Required(_) | AdditionalCost::Choice(_))
+        )
+        || !spell_cost_modifiers_are_stable_before_targets(
+            state, player, object_id, prepared.casting_variant,
+        )
+        // CR 601.2f: player-wide grants are outside the functioning statics.
+        // Only a matching target-dependent increase can raise a zero price.
+        || (transient_modify_cost_present(state)
+            && collect_target_dependent_cost_modifiers(
+                &SpellCostView::for_variant(state, player, object_id, Some(prepared.casting_variant)),
+                SpellCostTargets::Any,
+            )
+            .iter()
+            .any(|modifier| modifier.is_raise));
+    // CR 107.3b: even without a payment, a capped cast may need an
+    // announcement trial to check its targets with X fixed at zero.
+    if !check_payment
+        && (policy.constraint.is_none() || !needs_capped_resolution_cast_trial(state, &prepared))
+    {
+        return true;
+    }
+
     #[cfg(test)]
     record_resolution_cast_projection_measurement(|measurements| {
         measurements.trial_casts += 1;
@@ -18642,17 +18663,12 @@ fn trial_capped_resolution_cast(
     {
         *remaining_casts = Some(1);
     }
-    let has_required_cost = matches!(
-        state.objects[&prepared.object_id].additional_cost,
-        Some(AdditionalCost::Required(_) | AdditionalCost::Choice(_))
-    );
-    let object_id = prepared.object_id;
     // CR 733.1: this cast runs on a disposable projection, so it needs no
     // live undo checkpoint. The confirmed-take guard suppresses recording
     // the action boundary just as it does for an already-confirmed cast.
     let _take = super::engine_casting::ConfirmedTakeGuard::enter();
     continue_with_prepared(state, player, prepared, &mut Vec::new()).is_ok_and(|prompt| {
-        !has_required_cost || trial_resolution_required_cost(state, player, object_id, prompt)
+        !check_payment || trial_resolution_required_cost(state, player, object_id, prompt)
     })
 }
 
@@ -27969,15 +27985,26 @@ pub(crate) fn pending_mana_obligation_is_stable_before_targets(
         return false;
     }
 
-    let Some(spell) = state.objects.get(&pending.object_id) else {
-        return false;
-    };
-    let view = SpellCostView::for_variant(
+    spell_cost_modifiers_are_stable_before_targets(
         state,
         player,
         pending.object_id,
-        Some(pending.casting_variant),
-    );
+        pending.casting_variant,
+    )
+}
+
+/// CR 601.2c + CR 601.2f: check the spell and the functioning statics for
+/// costs that can still change once the caster declares targets.
+fn spell_cost_modifiers_are_stable_before_targets(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    variant: CastingVariant,
+) -> bool {
+    let Some(spell) = state.objects.get(&object_id) else {
+        return false;
+    };
+    let view = SpellCostView::for_variant(state, player, object_id, Some(variant));
     if spell.strive_cost.is_some()
         || spell.static_definitions.iter_all().any(|definition| {
             self_spell_cost_modifier_applies_on_view(&view, definition, SpellCostTargets::Any, true)
@@ -28018,11 +28045,7 @@ pub(crate) fn pending_mana_obligation_is_stable_before_targets(
             ),
             StaticMode::ImposeAdditionalCost { .. } => {
                 imposed_additional_cost_applies_before_targets(
-                    state,
-                    player,
-                    pending.object_id,
-                    source,
-                    definition,
+                    state, player, object_id, source, definition,
                 )
             }
             _ => false,
