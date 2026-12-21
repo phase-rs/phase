@@ -81,7 +81,6 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "sakashima of a thousand faces",
     "sanctum lurker",
     "sphinx of foresight",
-    "urza's rage",
     "voltaic visionary",
     "witherbloom apprentice",
     "zimone the calculating",
