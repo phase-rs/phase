@@ -34,6 +34,7 @@ use crate::types::ability::{
     PossessionAxis, QuantityModification, RepeatContinuation, RuntimeHandler, SeatDirection,
     TurnJournalKind, VoteTally, VoteVisibility, VoterScope,
 };
+use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard};
 use crate::types::statics::CostModifyMode;
@@ -16129,6 +16130,165 @@ fn and_joined_windowed_graveyard_redirect_is_its_own_chunk() {
     );
 }
 
+/// CR 611.2a + CR 608.2c: an "and"-joined conjunct headed by its own leading
+/// duration ("…, and until your next turn, …") is its own instruction: the
+/// chunker cuts it off after its "and " so the chunk opens with its window.
+#[test]
+fn and_led_duration_conjunct_splits_off_its_own_chunk() {
+    let chunks = split_clause_sequence(
+        "all permanents you control phase out, and until your next turn, your life total \
+         can't change and you gain protection from everything",
+    );
+    let texts: Vec<_> = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "all permanents you control phase out",
+            "until your next turn, your life total can't change",
+            "you gain protection from everything",
+        ]
+    );
+    assert_eq!(chunks[0].boundary_after, Some(ClauseBoundary::Comma));
+}
+
+/// Negative rows for the leading-duration conjunct cut. An "and" conjunct with no
+/// leading window is not cut by it; an "or until …" alternative window (Drop Tower)
+/// is part of its clause's duration, not a conjunct; and a full sentence behind a
+/// prefix clause ("If the gift was promised, …") keeps the outer split whole, so
+/// the chunk loop lifts the guard first.
+#[test]
+fn leading_duration_conjunct_cut_leaves_other_shapes_alone() {
+    let texts = |text: &str| -> Vec<String> {
+        split_clause_sequence(text)
+            .into_iter()
+            .map(|chunk| chunk.text)
+            .collect()
+    };
+    // Synthetic: Perch Protection's clause minus its "until your next turn, "
+    // window. Perch Protection is the nearest printed card, and the only one that
+    // prints "phase out, and …". No earlier arm cuts this ", and <subject> …"
+    // conjunct, so only the leading-duration recognizer could, and it must not
+    // without a window.
+    assert_eq!(
+        texts("all permanents you control phase out, and your life total can't change"),
+        vec!["all permanents you control phase out, and your life total can't change"]
+    );
+    assert_eq!(
+        texts(
+            "target creature gains flying until end of turn, or until any player rolls a 1, \
+             whichever comes first"
+        ),
+        vec![
+            "target creature gains flying until end of turn, or until any player rolls a 1, \
+             whichever comes first"
+        ]
+    );
+    assert_eq!(
+        texts(
+            "if the gift was promised, all permanents you control phase out, and until your \
+             next turn, your life total can't change and you gain protection from everything"
+        )
+        .len(),
+        2,
+        "the prefix clause keeps the outer split whole up to the bare \" and \" conjunct"
+    );
+}
+
+/// CR 611.2a + CR 608.2c + CR 702.174k: Perch Protection keeps its gift-gated
+/// phase-out, and "until your next turn" scopes the life lock and the protection
+/// grant it heads — not the phase-out before it.
+#[test]
+fn gift_gated_phase_out_and_next_turn_protection() {
+    let parsed = parse_oracle_text(
+        "Gift an extra turn (You may promise an opponent a gift as you cast this spell. If you \
+         do, they take an extra turn after this one.)\nCreate four 2/2 blue Bird creature \
+         tokens with flying. If the gift was promised, all permanents you control phase out, \
+         and until your next turn, your life total can't change and you gain protection from \
+         everything.\nExile Perch Protection.",
+        "Perch Protection",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let nodes = chain_nodes(&parsed.abilities[0]);
+    let printed = Some(Duration::UntilNextTurnOf {
+        player: PlayerScope::Controller,
+    });
+    assert!(
+        nodes
+            .iter()
+            .all(|node| !matches!(*node.effect, Effect::Unimplemented { .. })),
+        "{nodes:#?}"
+    );
+    let token = nodes
+        .iter()
+        .position(|node| matches!(*node.effect, Effect::Token { .. }))
+        .expect("the Bird tokens");
+    let [phase_out, life_lock, protection] = &nodes[token + 1..] else {
+        panic!("phase-out, life lock and protection after the tokens: {nodes:#?}");
+    };
+    assert!(matches!(*phase_out.effect, Effect::PhaseOut { .. }));
+    assert!(matches!(
+        phase_out.condition,
+        Some(AbilityCondition::AdditionalCostPaid {
+            origin: Some(crate::types::ability::AdditionalCostOrigin::Gift),
+            ..
+        })
+    ));
+    assert_eq!(phase_out.duration, None, "phasing states no window");
+    for node in [life_lock, protection] {
+        assert_eq!(node.duration, printed, "{node:#?}");
+        let Effect::GenericEffect { duration, .. } = node.effect.as_ref() else {
+            panic!("a GenericEffect, got {node:#?}");
+        };
+        assert_eq!(*duration, printed, "{node:#?}");
+    }
+    assert!(
+        !parsed
+            .parse_warnings
+            .iter()
+            .any(|warning| matches!(warning, OracleDiagnostic::SwallowedClause { .. })),
+        "{:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 611.2a + CR 608.2c: a sentence-head "Until end of turn," still governs every
+/// coordinated predicate when the conjunct takeover runs (The Pride of Hull Clade's
+/// activated ability) — the pump-and-grant node and the attack permission both carry
+/// `UntilEndOfTurn`, on the carrier and in the embedded window.
+#[test]
+fn sentence_head_window_governs_every_coordinated_predicate() {
+    let parsed = parse_oracle_text(
+        "This spell costs {X} less to cast, where X is the total toughness of creatures you \
+         control.\nDefender\n{2}{U}{U}: Until end of turn, target creature you control gets \
+         +1/+0, gains \"Whenever this creature deals combat damage to a player, draw cards \
+         equal to its toughness,\" and can attack as though it didn't have defender.",
+        "The Pride of Hull Clade",
+        &[],
+        &["Creature".to_string()],
+        &[
+            "Crocodile".to_string(),
+            "Elk".to_string(),
+            "Turtle".to_string(),
+        ],
+    );
+    let activated = parsed
+        .abilities
+        .iter()
+        .find(|ability| ability.kind == AbilityKind::Activated)
+        .expect("the activated ability");
+    let nodes = chain_nodes(activated);
+    assert_eq!(nodes.len(), 2, "{nodes:#?}");
+    for node in nodes {
+        assert_eq!(node.duration, Some(Duration::UntilEndOfTurn), "{node:#?}");
+        let Effect::GenericEffect { duration, .. } = node.effect.as_ref() else {
+            panic!("a GenericEffect, got {node:#?}");
+        };
+        assert_eq!(*duration, Some(Duration::UntilEndOfTurn), "{node:#?}");
+    }
+}
+
 /// CR 601.3 + CR 614.1a: Forgotten Cellar's unlock trigger grants the casts and
 /// installs the graveyard redirect until end of turn. Its "may" is the later
 /// cast, so neither the trigger nor the resolving ability is optional: the
@@ -18881,6 +19041,472 @@ fn effect_turn_the_exiled_cards_face_up() {
         ),
         "expected TurnFaceUp {{ ExiledBySource }}, got: {e:?}"
     );
+}
+
+// --- TurnFaceUp target accessor / timing classification (SHAPE tests) ---
+
+const KAUST_ORACLE: &str = "Whenever a creature you control that was turned face up this turn deals combat damage to a player, draw a card.\n{T}: Turn target face-down attacking creature you control face up.";
+const EXPOSE_THE_CULPRIT_ORACLE: &str = "Choose one or both —\n• Turn target face-down creature face up.\n• Exile any number of face-up creatures you control with disguise in a face-down pile, shuffle that pile, then cloak them. (To cloak a card, put it onto the battlefield face down as a 2/2 creature with ward {2}. Turn it face up any time for its mana cost if it's a creature card.)";
+const IXIDOR_ORACLE: &str =
+    "Face-down creatures get +1/+1.\n{2}{U}: Turn target face-down creature face up.";
+const SKIRK_ALARMIST_ORACLE: &str = "Haste\n{T}: Turn target face-down creature you control face up. At the beginning of the next end step, sacrifice it.";
+const BREAK_OPEN_ORACLE: &str = "Turn target face-down creature an opponent controls face up.";
+const BUSTLE_ORACLE: &str = "Creatures you control get +2/+2 and gain trample until end of turn. You may turn a creature you control face up.";
+const UGINS_MASTERY_ORACLE: &str = "Whenever you cast a colorless creature spell, manifest the top card of your library. (Put it onto the battlefield face down as a 2/2 creature. Turn it face up any time for its mana cost if it's a creature card.)\nWhenever you attack with creatures with total power 6 or greater, you may turn a face-down creature you control face up.";
+const ZIMONE_MYSTERY_UNRAVELER_ORACLE: &str = "Landfall — Whenever a land you control enters, manifest dread if this is the first time this ability has resolved this turn. Otherwise, you may turn a permanent you control face up. (To manifest dread, look at the top two cards of your library. Put one onto the battlefield face down as a 2/2 creature and the other into your graveyard. Turn it face up any time for its mana cost if it's a creature card.)";
+const CLONE_SHELL_ORACLE: &str = "Imprint — When this creature enters, look at the top four cards of your library, exile one face down, then put the rest on the bottom of your library in any order.\nWhen this creature dies, turn the exiled card face up. If it's a creature card, put it onto the battlefield under your control.";
+const COMPLEATED_CLONE_SHELL_ORACLE: &str = "Imprint — When Compleated Clone Shell enters the battlefield, look at four random cards from your sideboard and exile one face down.\nWhen Compleated Clone Shell dies, turn the exiled card face up. You may cast it without paying its mana cost.";
+const SUMMONERS_EGG_ORACLE: &str = "Imprint — When this creature enters, you may exile a card from your hand face down.\nWhen this creature dies, turn the exiled card face up. If it's a creature card, put it onto the battlefield under your control.";
+const CREATION_OF_AVACYN_ORACLE: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Search your library for a card, exile it face down, then shuffle.\nII — Turn the exiled card face up. If it's a creature card, you lose life equal to its mana value.\nIII — You may put the exiled card onto the battlefield if it's a creature card. If you don't put it onto the battlefield, put it into its owner's hand.";
+const ETRATA_DEADLY_FUGITIVE_ORACLE: &str = "Deathtouch\nFace-down creatures you control have \"{2}{U}{B}: Turn this creature face up. If you can't, exile it, then you may cast the exiled card without paying its mana cost.\"\nWhenever an Assassin you control deals combat damage to an opponent, cloak the top card of that player's library.";
+const HAUNTWOODS_SHRIEKER_ORACLE: &str = "Whenever this creature attacks, manifest dread. (Look at the top two cards of your library. Put one onto the battlefield face down as a 2/2 creature and the other into your graveyard. Turn it face up any time for its mana cost if it's a creature card.)\n{1}{G}: Reveal target face-down permanent. If it's a creature card, you may turn it face up.";
+const YARUS_ROAR_OF_THE_OLD_GODS_ORACLE: &str = "Other creatures you control have haste.\nWhenever one or more face-down creatures you control deal combat damage to a player, draw a card.\nWhenever a face-down creature you control dies, return it to the battlefield face down under its owner's control if it's a permanent card, then turn it face up.";
+
+/// Every `Effect::TurnFaceUp` definition node reachable from `parsed` (abilities,
+/// triggers, statics, replacements, and nested carriers), as
+/// `(target_choice_timing, optional, target, extract_is_some)`.
+fn collected_turn_face_up_nodes(
+    parsed: &crate::parser::oracle::ParsedAbilities,
+) -> Vec<(TargetChoiceTiming, bool, TargetFilter, bool)> {
+    use crate::types::ability_visit::{nodes, DefinitionNode};
+    use std::ops::ControlFlow;
+    let mut out = Vec::new();
+    let mut collect = |node: DefinitionNode<'_>| {
+        if let DefinitionNode::Ability(def) = node {
+            if let Effect::TurnFaceUp { target } = def.effect.as_ref() {
+                out.push((
+                    def.target_choice_timing,
+                    def.optional,
+                    target.clone(),
+                    extract_target_filter_from_effect(&def.effect).is_some(),
+                ));
+            }
+        }
+        ControlFlow::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut collect);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut collect);
+    }
+    for static_def in &parsed.statics {
+        let _ = nodes::visit_static(static_def, &mut collect);
+    }
+    for replacement in &parsed.replacements {
+        let _ = nodes::visit_replacement(replacement, &mut collect);
+    }
+    out
+}
+
+/// CR 601.2c + CR 608.2c: the parser's declared-slot registry must number a
+/// Stack-timed TurnFaceUp's single slot so later chained clauses ("sacrifice
+/// it" on Skirk Alarmist) can bind it instead of going Indeterminate.
+#[test]
+fn parser_turn_face_up_stack_slot_is_numbered_in_declared_slot_registry() {
+    let mut ctx = ParseContext::default();
+    let ir = parse_effect_chain_ir(
+        "Turn target face-down creature you control face up. At the beginning of the next end step, sacrifice it.",
+        AbilityKind::Activated,
+        &mut ctx,
+    );
+    let registry = super::chain_declared_slot_registry(&ir.clauses);
+    let DeclaredSlotRegistry::Known(entries) = registry else {
+        panic!("Stack-timed TurnFaceUp chain must have a known declared-slot registry");
+    };
+    assert!(
+        !entries.is_empty(),
+        "the TurnFaceUp slot must be numbered, not dropped"
+    );
+    assert_eq!(
+        entries[0].index,
+        Some(0),
+        "the Stack-timed TurnFaceUp target is declared slot 0"
+    );
+    assert!(
+        matches!(entries[0].filter, TargetFilter::Typed(_)),
+        "slot 0 must carry the parsed face-down creature filter, got {:?}",
+        entries[0].filter
+    );
+}
+
+/// CR 115.1 + CR 115.1a + CR 115.1c + CR 115.1d: scalar literal-`target`
+/// turn-face-up clauses are Stack-timed and surface their filter through the
+/// target accessors (Kaust, Expose, Ixidor, Skirk, Break Open).
+#[test]
+fn parser_turn_face_up_targeted_forms_are_stack_timed() {
+    let kaust = parse_oracle_text(
+        KAUST_ORACLE,
+        "Kaust, Eyes of the Glade",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let kaust_nodes = collected_turn_face_up_nodes(&kaust);
+    assert!(
+        !kaust_nodes.is_empty(),
+        "Kaust activation must emit TurnFaceUp"
+    );
+    for (timing, _, target, extracted) in &kaust_nodes {
+        assert_eq!(
+            *timing,
+            TargetChoiceTiming::Stack,
+            "Kaust literal target is Stack-timed"
+        );
+        assert!(*extracted, "Kaust target must surface through the accessor");
+        assert!(!target.is_context_ref());
+        assert!(
+            target_filter_tree_has_property(target, |p| matches!(p, FilterProp::FaceDown)),
+            "Kaust target must be FaceDown: {target:?}"
+        );
+        assert!(
+            target_filter_tree_has_property(target, |p| matches!(p, FilterProp::Attacking { .. })),
+            "Kaust target must be Attacking: {target:?}"
+        );
+        assert!(target_filter_tree_has_controller(
+            target,
+            &ControllerRef::You
+        ));
+    }
+
+    let expose = parse_oracle_text(
+        EXPOSE_THE_CULPRIT_ORACLE,
+        "Expose the Culprit",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert!(expose.modal.is_some(), "Expose the Culprit is modal");
+    let expose_nodes = collected_turn_face_up_nodes(&expose);
+    assert!(
+        !expose_nodes.is_empty(),
+        "Expose mode 0 must emit TurnFaceUp"
+    );
+    for (timing, _, target, extracted) in &expose_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Stack);
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_property(target, |p| matches!(
+            p,
+            FilterProp::FaceDown
+        )));
+    }
+
+    let ixidor = parse_oracle_text(
+        IXIDOR_ORACLE,
+        "Ixidor, Reality Sculptor",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let ixidor_nodes = collected_turn_face_up_nodes(&ixidor);
+    assert!(!ixidor_nodes.is_empty(), "Ixidor must emit TurnFaceUp");
+    for (timing, _, target, extracted) in &ixidor_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Stack);
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_property(target, |p| matches!(
+            p,
+            FilterProp::FaceDown
+        )));
+    }
+
+    let skirk = parse_oracle_text(
+        SKIRK_ALARMIST_ORACLE,
+        "Skirk Alarmist",
+        &["Haste".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let skirk_nodes = collected_turn_face_up_nodes(&skirk);
+    assert!(
+        !skirk_nodes.is_empty(),
+        "Skirk Alarmist must emit TurnFaceUp"
+    );
+    for (timing, _, target, extracted) in &skirk_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Stack);
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_property(target, |p| matches!(
+            p,
+            FilterProp::FaceDown
+        )));
+        assert!(target_filter_tree_has_controller(
+            target,
+            &ControllerRef::You
+        ));
+    }
+
+    let break_open = parse_oracle_text(
+        BREAK_OPEN_ORACLE,
+        "Break Open",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let break_open_nodes = collected_turn_face_up_nodes(&break_open);
+    assert!(
+        !break_open_nodes.is_empty(),
+        "Break Open must emit TurnFaceUp"
+    );
+    for (timing, _, target, extracted) in &break_open_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Stack);
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_property(target, |p| matches!(
+            p,
+            FilterProp::FaceDown
+        )));
+        assert!(target_filter_tree_has_controller(
+            target,
+            &ControllerRef::Opponent
+        ));
+    }
+}
+
+/// CR 115.1a + CR 115.1d + CR 115.10a + CR 608.2d: described untargeted
+/// turn-face-up clauses are Resolution-timed (Bustle spell, Ugin's Mastery
+/// emitted triggered body, Zimone).
+/// Ugin's attack trigger head remains unsupported (`TriggerMode::Unknown`);
+/// only its emitted body's timing/filter is asserted here.
+#[test]
+fn parser_turn_face_up_described_forms_are_resolution_timed() {
+    let bustle = parse_oracle_text(BUSTLE_ORACLE, "Bustle", &[], &["Sorcery".to_string()], &[]);
+    let bustle_nodes = collected_turn_face_up_nodes(&bustle);
+    assert_eq!(bustle_nodes.len(), 1, "Bustle has one optional turn-up sub");
+    let (timing, optional, target, extracted) = &bustle_nodes[0];
+    assert_eq!(*timing, TargetChoiceTiming::Resolution);
+    assert!(*optional, "Bustle's \"You may\" surface must be present");
+    assert!(*extracted, "described filter surfaces through the accessor");
+    assert!(!target.is_context_ref());
+    assert!(target_filter_tree_has_controller(
+        target,
+        &ControllerRef::You
+    ));
+    assert!(
+        !target_filter_tree_has_property(target, |p| matches!(p, FilterProp::FaceDown)),
+        "Bustle says \"a creature\", not a face-down creature: {target:?}"
+    );
+
+    let ugin = parse_oracle_text(
+        UGINS_MASTERY_ORACLE,
+        "Ugin's Mastery",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let ugin_nodes = collected_turn_face_up_nodes(&ugin);
+    assert!(
+        !ugin_nodes.is_empty(),
+        "Ugin's emitted body must contain TurnFaceUp"
+    );
+    for (timing, _, target, extracted) in &ugin_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Resolution);
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_property(target, |p| matches!(
+            p,
+            FilterProp::FaceDown
+        )));
+        assert!(target_filter_tree_has_controller(
+            target,
+            &ControllerRef::You
+        ));
+    }
+    let ugin_turn_trigger = ugin
+        .triggers
+        .iter()
+        .find(|trigger| {
+            trigger.execute.as_deref().is_some_and(|execute| {
+                let mut defs = Vec::new();
+                collect_test_tree(execute, true, &mut defs);
+                defs.iter()
+                    .any(|def| matches!(&*def.effect, Effect::TurnFaceUp { .. }))
+            })
+        })
+        .expect("reach: the emitted TurnFaceUp body lives on a parsed trigger");
+    assert!(
+        matches!(ugin_turn_trigger.mode, TriggerMode::Unknown(_)),
+        "Ugin's Mastery attack trigger head remains an honest unsupported parse disposition, got {:?}",
+        ugin_turn_trigger.mode
+    );
+
+    let zimone = parse_oracle_text(
+        ZIMONE_MYSTERY_UNRAVELER_ORACLE,
+        "Zimone, Mystery Unraveler",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let zimone_nodes = collected_turn_face_up_nodes(&zimone);
+    assert!(
+        !zimone_nodes.is_empty(),
+        "Zimone otherwise branch must emit TurnFaceUp"
+    );
+    for (timing, optional, target, extracted) in &zimone_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Resolution);
+        assert!(*optional, "Zimone's \"you may\" surface must be present");
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_controller(
+            target,
+            &ControllerRef::You
+        ));
+        assert!(
+            !target_filter_tree_has_property(target, |p| matches!(p, FilterProp::FaceDown)),
+            "Zimone says \"a permanent\", not a face-down permanent: {target:?}"
+        );
+    }
+}
+
+/// CR 115.10a + CR 608.2d: context-reference TurnFaceUp nodes remain slotless
+/// (no extracted target filter) and are not promoted to Resolution timing.
+fn assert_context_turn_face_up_stays_slotless(
+    name: &str,
+    oracle: &str,
+    types: &[&str],
+    subtypes: &[&str],
+    keywords: &[&str],
+) {
+    let type_strings: Vec<String> = types.iter().map(|s| s.to_string()).collect();
+    let subtype_strings: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+    let keyword_strings: Vec<String> = keywords.iter().map(|s| s.to_string()).collect();
+    let parsed = parse_oracle_text(
+        oracle,
+        name,
+        &keyword_strings,
+        &type_strings,
+        &subtype_strings,
+    );
+    let nodes = collected_turn_face_up_nodes(&parsed);
+    assert!(
+        !nodes.is_empty(),
+        "{name}: expected a parsed TurnFaceUp node in the context-ref class"
+    );
+    for (timing, _, target, extracted) in nodes {
+        assert!(
+            target.is_context_ref(),
+            "{name}: target must be a context reference: {target:?}"
+        );
+        assert!(
+            !extracted,
+            "{name}: context-ref TurnFaceUp must surface no stack target filter"
+        );
+        assert_ne!(
+            timing,
+            TargetChoiceTiming::Resolution,
+            "{name}: context refs stay slotless and must not be promoted to Resolution timing"
+        );
+    }
+}
+
+#[test]
+fn parser_turn_face_up_context_refs_stay_slotless() {
+    assert_context_turn_face_up_stays_slotless(
+        "Clone Shell",
+        CLONE_SHELL_ORACLE,
+        &["Creature"],
+        &["Construct"],
+        &[],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "Compleated Clone Shell",
+        COMPLEATED_CLONE_SHELL_ORACLE,
+        &["Creature"],
+        &["Phyrexian", "Construct"],
+        &[],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "Summoner's Egg",
+        SUMMONERS_EGG_ORACLE,
+        &["Creature"],
+        &["Construct"],
+        &[],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "The Creation of Avacyn",
+        CREATION_OF_AVACYN_ORACLE,
+        &["Enchantment"],
+        &["Saga"],
+        &[],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "Etrata, Deadly Fugitive",
+        ETRATA_DEADLY_FUGITIVE_ORACLE,
+        &["Creature"],
+        &["Assassin"],
+        &["Deathtouch"],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "Hauntwoods Shrieker",
+        HAUNTWOODS_SHRIEKER_ORACLE,
+        &["Creature"],
+        &["Beast"],
+        &[],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "Yarus, Roar of the Old Gods",
+        YARUS_ROAR_OF_THE_OLD_GODS_ORACLE,
+        &["Creature"],
+        &["Centaur", "Druid"],
+        &[],
+    );
+}
+
+/// CR 400.7j + CR 608.2c: Yarus's returned face-down card is forwarded to the
+/// "then turn it face up" sub-ability (`forward_result: true`, `ParentTarget`).
+#[test]
+fn parser_yarus_death_chain_forwards_returned_card_to_turn_face_up() {
+    let parsed = parse_oracle_text(
+        YARUS_ROAR_OF_THE_OLD_GODS_ORACLE,
+        "Yarus, Roar of the Old Gods",
+        &[],
+        &["Creature".to_string()],
+        &["Centaur".to_string(), "Druid".to_string()],
+    );
+    let dies = parsed
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .find(|execute| {
+            matches!(
+                &*execute.effect,
+                Effect::ChangeZone {
+                    destination: Zone::Battlefield,
+                    ..
+                }
+            )
+        })
+        .expect("Yarus must parse a return-to-battlefield dies trigger");
+    assert!(
+        dies.forward_result,
+        "CR 400.7j + CR 608.2c: the returned permanent must forward to the following turn-up instruction"
+    );
+    assert!(
+        matches!(
+            &*dies.effect,
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                target: TargetFilter::TriggeringSource,
+                ..
+            }
+        ),
+        "unexpected Yarus return effect: {:?}",
+        dies.effect
+    );
+    let turn_up = dies
+        .sub_ability
+        .as_deref()
+        .expect("Yarus must chain the turn-up as a sub-ability");
+    match &*turn_up.effect {
+        Effect::TurnFaceUp { target } => {
+            assert!(matches!(target, TargetFilter::ParentTarget));
+            assert!(target.is_context_ref());
+            assert_eq!(extract_target_filter_from_effect(&turn_up.effect), None);
+            assert_ne!(turn_up.target_choice_timing, TargetChoiceTiming::Resolution);
+        }
+        other => panic!("expected TurnFaceUp {{ ParentTarget }}, got {other:?}"),
+    }
 }
 
 #[test]
@@ -125524,4 +126150,249 @@ fn gollum_damage_history_subject_uses_printed_order_and_commits_to_gaps() {
             "{source}: {effect:?}"
         );
     }
+}
+
+/// Every `ChangeZone` / `ChangeZoneAll` put over a tracked set in a parsed card,
+/// with its choice timing, in tree order. The shared definition walk reaches
+/// trigger bodies, die rows and sub-ability chains.
+fn tracked_set_put_nodes(parsed: &ParsedAbilities) -> Vec<(Effect, TargetChoiceTiming)> {
+    let mut out = Vec::new();
+    let mut visit = |node: DefinitionNode<'_>| {
+        let DefinitionNode::Ability(def) = node else {
+            return std::ops::ControlFlow::Continue(());
+        };
+        if matches!(
+            &*def.effect,
+            Effect::ChangeZone {
+                target: TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. },
+                ..
+            } | Effect::ChangeZoneAll {
+                target: TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. },
+                ..
+            }
+        ) {
+            out.push(((*def.effect).clone(), def.target_choice_timing));
+        }
+        std::ops::ControlFlow::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut visit);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut visit);
+    }
+    out
+}
+
+const ANZRAGS_RAMPAGE: &str = "Destroy all artifacts you don't control, then exile the top X cards of your library, where X is the number of artifacts that were put into graveyards from the battlefield this turn. You may put a creature card exiled this way onto the battlefield. It gains haste. Return it to your hand at the beginning of the next end step.";
+
+/// CR 608.2c + CR 608.2d: a singular indefinite tracked-set put ("a creature
+/// card exiled this way") is ONE member chosen while the effect is applied:
+/// a single `ChangeZone` over the tracked set, still optional, forwarding the
+/// moved object to "It gains haste" / "Return it", timed at resolution.
+/// Plural and counted forms keep their existing lowering.
+#[test]
+fn put_singular_tracked_set_member_is_a_single_pick() {
+    // Positive: Anzrag's Rampage (verbatim).
+    let def = parse_effect_chain(ANZRAGS_RAMPAGE, AbilityKind::Spell);
+    let mut node = Some(&def);
+    let mut pick = None;
+    while let Some(current) = node {
+        if matches!(
+            &*current.effect,
+            Effect::ChangeZone {
+                target: TargetFilter::TrackedSetFiltered { .. },
+                ..
+            } | Effect::ChangeZoneAll {
+                target: TargetFilter::TrackedSetFiltered { .. },
+                ..
+            }
+        ) {
+            pick = Some(current);
+            break;
+        }
+        node = current.sub_ability.as_deref();
+    }
+    let pick = pick.expect("Anzrag's Rampage must lower a tracked-set put");
+    let Effect::ChangeZone {
+        destination,
+        target: TargetFilter::TrackedSetFiltered { filter, .. },
+        up_to,
+        ..
+    } = &*pick.effect
+    else {
+        panic!(
+            "\"a creature card exiled this way\" must be a single ChangeZone, got {:?}",
+            pick.effect
+        );
+    };
+    assert_eq!(*destination, Zone::Battlefield);
+    assert!(
+        !up_to,
+        "the pick is optional through \"you may\", not up-to"
+    );
+    assert!(
+        typed_leg(filter).is_some_and(|tf| tf.type_filters == vec![TypeFilter::Creature]),
+        "the pick keeps its creature filter, got {filter:?}"
+    );
+    assert!(pick.optional, "\"You may put\" stays optional");
+    assert!(
+        pick.forward_result,
+        "the moved creature is forwarded to \"It gains haste\" / \"Return it\""
+    );
+    assert_eq!(pick.target_choice_timing, TargetChoiceTiming::Resolution);
+
+    // Negative (printed): Zimone's Experiment's "put all … revealed this way"
+    // puts stay whole-set moves.
+    let zimone = parse_printed(
+        "Zimone's Experiment",
+        &["Sorcery"],
+        &[],
+        "Look at the top five cards of your library. You may reveal up to two creature and/or land cards from among them, then put the rest on the bottom of your library in a random order. Put all land cards revealed this way onto the battlefield tapped and put all creature cards revealed this way into your hand.",
+    );
+    let nodes = tracked_set_put_nodes(&zimone);
+    assert_eq!(nodes.len(), 2, "{nodes:?}");
+    assert!(
+        nodes
+            .iter()
+            .all(|(effect, _)| matches!(effect, Effect::ChangeZoneAll { .. })),
+        "{nodes:?}"
+    );
+
+    // Negative (printed): Mind Roots' counted "up to one" pick stays a
+    // single up-to ChangeZone.
+    let mind_roots = parse_printed(
+        "Mind Roots",
+        &["Sorcery"],
+        &[],
+        "Target player discards two cards. Put up to one land card discarded this way onto the battlefield tapped under your control.",
+    );
+    let nodes = tracked_set_put_nodes(&mind_roots);
+    assert_eq!(nodes.len(), 1, "{nodes:?}");
+    assert!(
+        matches!(&nodes[0].0, Effect::ChangeZone { up_to: true, .. }),
+        "Mind Roots' pick stays up-to: {nodes:?}"
+    );
+}
+
+/// CR 608.2c: each printed singular "a/an <type> card … this way" / "from
+/// among them" put whose lowering this change moves is a single `ChangeZone`
+/// pick over the tracked set, and no tracked-set node of the card stays a
+/// whole-set `ChangeZoneAll`.
+#[test]
+fn singular_from_among_and_this_way_puts_are_single_picks() {
+    let cases: [(&str, &str, &[&str], &[&str]); 7] = [
+        (
+            "Aminatou's Augury",
+            "Exile the top eight cards of your library. You may put a land card from among them onto the battlefield. Until end of turn, for each nonland card type, you may cast a spell of that type from among the exiled cards without paying its mana cost.",
+            &["Sorcery"],
+            &[],
+        ),
+        (
+            "Elvish Elegy",
+            "Mill three cards, then each creature card in your graveyard perpetually gets +1/+1. You may put an Elf or land card from among the milled cards into your hand.",
+            &["Kindred", "Sorcery"],
+            &["Elf"],
+        ),
+        (
+            "Glint Raker",
+            "Flying\nThis creature gets +X/+0, where X is the greatest mana value among artifacts you control.\nWhenever this creature deals combat damage to a player, you may reveal that many cards from the top of your library. Put an artifact card revealed this way into your hand and the rest into your graveyard.",
+            &["Creature"],
+            &["Drake"],
+        ),
+        (
+            "Itazura, Lingering Wick",
+            "At the beginning of your upkeep, exile the top three cards of your library. Each opponent secretly chooses a number 0 or greater. Then those numbers are revealed. Choose an opponent with the highest number. Itazura deals that much damage to them, then they may cast a spell from among those cards without paying its mana cost. You put a card from among them that wasn't cast this way into your hand.",
+            &["Legendary", "Creature"],
+            &["Spirit"],
+        ),
+        (
+            "Journey to the Lost City",
+            "At the beginning of your upkeep, exile the top four cards of your library, then roll a d20.\n1\u{2014}9 | You may put a land card from among those cards onto the battlefield.\n10\u{2014}19 | Create a 2/2 green Wolf creature token, then put a +1/+1 counter on it for each creature card among those cards.\n20 | Put all permanent cards exiled with this enchantment onto the battlefield, then sacrifice it.",
+            &["Enchantment"],
+            &[],
+        ),
+        (
+            "Lonis, Cryptozoologist",
+            "Whenever another nontoken creature you control enters, investigate.\n{T}, Sacrifice X Clues: Target opponent reveals the top X cards of their library. You may put a nonland permanent card with mana value X or less from among them onto the battlefield under your control. That player puts the rest on the bottom of their library in a random order.",
+            &["Legendary", "Creature"],
+            &["Snake", "Elf", "Scout"],
+        ),
+        (
+            "Lord of the Void",
+            "Flying\nWhenever this creature deals combat damage to a player, exile the top seven cards of that player's library, then put a creature card from among them onto the battlefield under your control.",
+            &["Creature"],
+            &["Demon"],
+        ),
+    ];
+    for (name, oracle, types, subtypes) in cases {
+        let nodes = tracked_set_put_nodes(&parse_printed(name, types, subtypes, oracle));
+        assert!(
+            nodes.iter().any(|(effect, timing)| matches!(
+                (effect, timing),
+                (Effect::ChangeZone { .. }, TargetChoiceTiming::Resolution)
+            )),
+            "{name}: expected a resolution-timed single ChangeZone pick, got {nodes:?}"
+        );
+        assert!(
+            nodes
+                .iter()
+                .all(|(effect, _)| !matches!(effect, Effect::ChangeZoneAll { .. })),
+            "{name}: the singular put must not lower to a whole-set move, got {nodes:?}"
+        );
+    }
+}
+
+/// CR 608.2d + CR 115.10a: a non-targeted pick from a published tracked set is
+/// chosen while the effect is applied, so it is `Resolution`-timed even with
+/// no singular change (Xenagos's "any number of", Mind Roots' "up to one").
+/// A mill-continuation pick builds its own definition and keeps its timing.
+#[test]
+fn tracked_set_member_picks_are_resolution_timed() {
+    let xenagos = parse_printed(
+        "Xenagos, the Reveler",
+        &["Legendary", "Planeswalker"],
+        &["Xenagos"],
+        "[+1]: Add X mana in any combination of {R} and/or {G}, where X is the number of creatures you control.\n[0]: Create a 2/2 red and green Satyr creature token with haste.\n[\u{2212}6]: Exile the top seven cards of your library. You may put any number of creature and/or land cards from among them onto the battlefield.",
+    );
+    let mind_roots = parse_printed(
+        "Mind Roots",
+        &["Sorcery"],
+        &[],
+        "Target player discards two cards. Put up to one land card discarded this way onto the battlefield tapped under your control.",
+    );
+    let anzrag = parse_printed("Anzrag's Rampage", &["Sorcery"], &[], ANZRAGS_RAMPAGE);
+    for (name, parsed) in [
+        ("Xenagos, the Reveler", &xenagos),
+        ("Mind Roots", &mind_roots),
+        ("Anzrag's Rampage", &anzrag),
+    ] {
+        let nodes = tracked_set_put_nodes(parsed);
+        assert_eq!(nodes.len(), 1, "{name}: {nodes:?}");
+        assert!(
+            matches!(
+                &nodes[0],
+                (Effect::ChangeZone { .. }, TargetChoiceTiming::Resolution)
+            ),
+            "{name}: {nodes:?}"
+        );
+    }
+
+    // Negative: Ravenous Gigamole's mill-continuation pick is built by the
+    // continuation, not the timing classifier, and keeps its Stack default.
+    let gigamole = parse_printed(
+        "Ravenous Gigamole",
+        &["Creature"],
+        &["Mole", "Horror"],
+        "When this creature enters, mill three cards. You may put a creature card from among the cards milled this way into your hand. If you don't, put a +1/+1 counter on this creature. (To mill a card, put the top card of your library into your graveyard.)",
+    );
+    let nodes = tracked_set_put_nodes(&gigamole);
+    assert_eq!(nodes.len(), 1, "{nodes:?}");
+    assert!(
+        matches!(
+            &nodes[0],
+            (Effect::ChangeZone { .. }, TargetChoiceTiming::Stack)
+        ),
+        "{nodes:?}"
+    );
 }

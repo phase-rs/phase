@@ -1569,7 +1569,7 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert!(events.iter().any(|e| matches!(e, GameEvent::PermanentSacrificed { object_id, player_id } if *object_id == obj_id && *player_id == PlayerId(0))));
+        assert!(events.iter().any(|e| matches!(e, GameEvent::PermanentSacrificed { object_id, player_id, .. } if *object_id == obj_id && *player_id == PlayerId(0))));
     }
 
     #[test]

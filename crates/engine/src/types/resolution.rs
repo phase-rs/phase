@@ -15548,7 +15548,7 @@ mod tests {
             events.extend(restored.act(action).unwrap().events);
         }
         assert!(restored.state().stack.is_empty() && restored.state().resolution_stack.is_empty());
-        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == aura && *source == day)).count(), 1);
+        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == aura && *source == day)).count(), 1);
         assert!(restored.state().pending_replacement.is_none());
         assert_eq!(
             restored.state().objects[&host].zone,

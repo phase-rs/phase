@@ -1047,6 +1047,7 @@ fn a_take_of_the_smaug_loop_keeps_its_first_and_last_repetition() {
                     GameEvent::PermanentSacrificed {
                         object_id,
                         player_id: P0,
+                        ..
                     } => Some(*object_id),
                     _ => None,
                 })

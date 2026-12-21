@@ -2257,6 +2257,11 @@
     "attachments": "Z: {{names}}"
   },
   "optionalCost": {
+    "buyback": {
+      "question": "Zapłacić koszt wykupu {{cost}}?",
+      "pay": "Zapłać za wykup",
+      "without": "Kontynuuj bez wykupu"
+    },
     "kicker": {
       "question": "Zapłacić podbicie {{cost}}?",
       "multi": "Zapłacić wielokrotne podbicie {{cost}}?",

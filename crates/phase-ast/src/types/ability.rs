@@ -12396,7 +12396,24 @@ fn filter_prop_refs_parent_target(prop: &FilterProp) -> bool {
 /// it covers both scalar `InZone` (Broken Bond) and mixed `InAnyZone`
 /// (Worldsoul's Rage), while context references such as Beseech the Mirror's
 /// exile-linked card remain bound continuations rather than fresh choices.
+///
+/// CR 608.2d: a resolution-timed pick of one member of a published tracked set
+/// ("a creature card exiled this way", "a land card from among them") also owns
+/// a fresh choice. The tracked set is its provenance marker: it is the
+/// published set's id, not a reference to an object an earlier instruction
+/// chose, so the producer's moved objects are never its pick.
 pub fn effect_owns_resolution_zone_choice(effect: &Effect, timing: TargetChoiceTiming) -> bool {
+    if timing == TargetChoiceTiming::Resolution
+        && matches!(
+            effect,
+            Effect::ChangeZone {
+                target: TargetFilter::TrackedSetFiltered { .. },
+                ..
+            }
+        )
+    {
+        return true;
+    }
     let (target, origin) = match effect {
         Effect::ChangeZone { origin, target, .. } if timing == TargetChoiceTiming::Resolution => {
             (target, *origin)
@@ -12442,6 +12459,40 @@ mod r2_resolution_choice_authority_tests {
             TargetChoiceTiming::Stack
         ));
         assert_eq!(effect.target_filter(), Some(&target));
+        let Effect::ChangeZone { target: slot, .. } = &mut effect else {
+            unreachable!()
+        };
+        *slot = TargetFilter::ParentTarget;
+        assert!(!effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Resolution
+        ));
+    }
+
+    /// CR 608.2d: a resolution-timed pick of one member of a published tracked
+    /// set ("a creature card exiled this way") owns a fresh choice; the same
+    /// node announced on the stack does not, and a parent-target reference
+    /// stays a bound continuation.
+    #[test]
+    fn tracked_set_member_pick_owns_a_resolution_choice_only_at_resolution() {
+        let mut effect: Effect =
+            serde_json::from_str(r#"{"type":"ChangeZone","destination":"Battlefield"}"#).unwrap();
+        let Effect::ChangeZone { target: slot, .. } = &mut effect else {
+            unreachable!()
+        };
+        *slot = TargetFilter::TrackedSetFiltered {
+            id: crate::types::identifiers::TrackedSetId(0),
+            filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+            caused_by: Some(ThisWayCause::Exiled),
+        };
+        assert!(effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Resolution
+        ));
+        assert!(!effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Stack
+        ));
         let Effect::ChangeZone { target: slot, .. } = &mut effect else {
             unreachable!()
         };
@@ -24714,7 +24765,10 @@ pub enum PerpetualGrantModification {
     /// as a synthetic self-affecting `StaticDefinition` onto `static_definitions`
     /// + `base_static_definitions`.
     AddStaticMode {
-        #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+        #[serde(
+            serialize_with = "crate::types::statics::serialize_static_mode_compat",
+            deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+        )]
         mode: StaticMode,
     },
     /// A full spell/activated ability body (Topsoil Turner's "{T}: Add {G}{G}."
@@ -29239,6 +29293,11 @@ pub enum Effect {
     /// source exiled). Reveals the card's real characteristics; any conditional
     /// follow-up ("if it's a creature card, put it onto the battlefield …")
     /// chains as a sub-ability.
+    ///
+    /// CR 115.10a: this turn-face-up instruction declares a target when it says "target";
+    /// an untargeted described form ("turn a creature you control face up") chooses
+    /// its object while the effect is applied (CR 608.2d). CR 608.2b: a targeted
+    /// form is checked for target legality as it resolves.
     TurnFaceUp {
         #[serde(default = "default_target_filter_exiled_by_source")]
         target: TargetFilter,
@@ -35700,6 +35759,14 @@ impl Effect {
             // cast-time target slot is built and CR 608.2b re-validates it at
             // resolution.
             | Effect::TurnFaceDown { target, .. }
+            // CR 115.1 + CR 115.1a + CR 115.1c + CR 115.1d + CR 708.7 + CR 608.2b:
+            // "Turn target face-down ... face up" declares a real target at
+            // announcement; surface it so the cast/activation/trigger target slot
+            // is built and re-validated at resolution. Described untargeted forms
+            // ("turn a creature you control face up") are parser Resolution-timed
+            // and surface no stack slot; context refs are filtered by
+            // extract_target_filter_from_effect's is_context_ref guard.
+            | Effect::TurnFaceUp { target }
             // CR 709.5f-g: the Room is a real declared target ("target Room you
             // control"); surface it so the cast/trigger-time target slot is
             // built and CR 608.2b re-validates it at resolution.
@@ -36149,7 +36216,6 @@ impl Effect {
             | Effect::Manifest { .. }
             | Effect::ManifestDread
             | Effect::Cloak { .. }
-            | Effect::TurnFaceUp { .. }
             | Effect::RollDie { .. }
             | Effect::FlipCoins { .. }
             | Effect::RingTemptsYou
@@ -36373,6 +36439,7 @@ impl Effect {
             | Effect::Goad { target, .. }
             | Effect::Detain { target, .. }
             | Effect::TurnFaceDown { target, .. }
+            | Effect::TurnFaceUp { target }
             | Effect::SetRoomDoorLock { target, .. }
             | Effect::ExtraTurn { target, .. }
             | Effect::GrantExtraLoyaltyActivations { target, .. }
@@ -36656,7 +36723,6 @@ impl Effect {
             | Effect::Manifest { .. }
             | Effect::ManifestDread
             | Effect::Cloak { .. }
-            | Effect::TurnFaceUp { .. }
             | Effect::RollDie { .. }
             | Effect::FlipCoins { .. }
             | Effect::RingTemptsYou
@@ -46158,6 +46224,16 @@ impl DamageReceivedGrouping {
     }
 }
 
+/// CR 603.1 + CR 603.2c: which matching zone-change events qualify,
+/// independent of how often the ability triggers on a qualifying event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ZoneChangeOccurrence {
+    #[default]
+    Any,
+    /// The first matching group this turn, even if it preceded the source.
+    FirstEachTurn,
+}
+
 /// Trigger definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
@@ -46304,6 +46380,11 @@ pub struct TriggerDefinition {
     /// CR 508.3a: Required attack declaration ordinal for the attacking creature this turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attack_declaration_ordinal: Option<u32>,
+    /// CR 603.2: an event qualifier. Omission normally means Any. A grouped
+    /// arrival from anywhere with a triggering-spent OncePerTurn must encode
+    /// Any explicitly to distinguish it from the legacy first-event encoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_change_occurrence: Option<ZoneChangeOccurrence>,
     /// CR 509.3e: the attacker-side "becomes blocked by N or more <noun>"
     /// blocker-count threshold. Read only by `TriggerMode::BecomesBlocked`.
     /// When `Some`, the trigger fires once for an attacker whose matching
@@ -47274,6 +47355,7 @@ impl TriggerDefinition {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
+            zone_change_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -47418,7 +47500,10 @@ impl TriggerDefinition {
 /// Static ability definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaticDefinition {
-    #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+    #[serde(
+        serialize_with = "crate::types::statics::serialize_static_mode_compat",
+        deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+    )]
     pub mode: StaticMode,
     #[serde(default)]
     pub affected: Option<TargetFilter>,
@@ -49805,7 +49890,10 @@ pub enum ContinuousModification {
     /// Grants a rule-modification static mode (e.g. MustBeBlocked, CantBeBlocked)
     /// to the affected object. Applied at layer 6 (ability-modifying).
     AddStaticMode {
-        #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+        #[serde(
+            serialize_with = "crate::types::statics::serialize_static_mode_compat",
+            deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+        )]
         mode: StaticMode,
     },
     /// CR 113.3d + CR 604.1 + CR 613.1f: Grant a full static ability to the
@@ -54957,6 +55045,30 @@ mod tests {
     // --- Serde roundtrip tests for new typed definitions ---
 
     #[test]
+    fn zone_change_occurrence_roundtrip() {
+        use ZoneChangeOccurrence::{Any, FirstEachTurn};
+        let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
+        trigger.batched = true;
+        trigger.destination = Some(Zone::Graveyard);
+        for (occurrence, encoded) in [
+            (None, None),
+            (Some(Any), Some("Any")),
+            (Some(FirstEachTurn), Some("FirstEachTurn")),
+        ] {
+            trigger.zone_change_occurrence = occurrence;
+            let wire = serde_json::to_value(&trigger).unwrap();
+            assert_eq!(
+                wire.get("zone_change_occurrence"),
+                encoded.map(serde_json::Value::from).as_ref()
+            );
+            assert_eq!(
+                serde_json::from_value::<TriggerDefinition>(wire).unwrap(),
+                trigger
+            );
+        }
+    }
+
+    #[test]
     fn trigger_definition_roundtrip() {
         let trigger = TriggerDefinition {
             mode: TriggerMode::ChangesZone,
@@ -54998,6 +55110,7 @@ mod tests {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
+            zone_change_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,

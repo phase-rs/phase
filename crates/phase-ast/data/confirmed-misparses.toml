@@ -1047,7 +1047,6 @@ face = [
   { key = "jalira's show", class = "trigger_wrong", clauses = ["Whenever you planeswalk here or chaos ensues, destroy up to one target creature.", "The player puts that card onto the battlefield, then puts the rest on the bottom of their library in a random order."] },
   { key = "jar of eyeballs", class = "missing_effect", clauses = ["Put one of them into your hand and the rest on the bottom of your library in any order."] },
   { key = "jasmine seer", class = "dropped_qualifier", clauses = ["{2}{W}, {T}: Reveal any number of white cards in your hand."] },
-  { key = "jaws, relentless predator", class = "trigger_wrong", clauses = ["Whenever a noncreature artifact is sacrificed or destroyed, Jaws deals 1 damage to each opponent."] },
   { key = "jecht, reluctant guardian", class = "wrong_object", clauses = ["Whenever Jecht deals combat damage to a player, you may exile it, then return it to the battlefield transformed under its owner's control."] },
   { key = "jerren, corrupted bishop", class = "trigger_wrong", clauses = ["Whenever Jerren enters or another nontoken Human you control dies, you lose 1 life and create a 1/1 white Human creature token."] },
   { key = "jeska and kamahl", class = "target_wrong", clauses = ["{T}: Jeska and Kamahl deals 2 damage to target opponent, battle, or planeswalker."] },

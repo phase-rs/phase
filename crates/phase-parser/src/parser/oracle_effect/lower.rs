@@ -2758,10 +2758,12 @@ pub(super) fn change_zone_selects_battlefield_permanent(
 /// subject prefix like "Target player …", which would false-positive the
 /// `"target "` scan and force Stack.
 ///
-/// Used by `target_choice_timing_for_clause` (`ChangeZone` only — mass
-/// `ChangeZoneAll` keeps the historical Stack default there) and by the
-/// `"target player" + ChangeZone/ChangeZoneAll` TargetOnly wrap (Strategic
-/// Betrayal #6505, Relic of Progenitus #6446).
+/// Used by `target_choice_timing_for_clause` / `target_choice_timing_for_parsed`
+/// (`ChangeZone` only — mass `ChangeZoneAll` keeps the historical Stack default
+/// there) and by the `"target player" + ChangeZone/ChangeZoneAll` TargetOnly
+/// wrap (Strategic Betrayal #6505, Relic of Progenitus #6446). A non-targeted
+/// pick from a published tracked set ("a creature card exiled this way",
+/// "a land card from among them") is a resolution choice.
 pub(super) fn change_zone_target_choice_timing(
     origin: Option<Zone>,
     target: &TargetFilter,
@@ -2789,6 +2791,10 @@ pub(super) fn change_zone_target_choice_timing(
         }
     } else if nom_primitives::scan_contains(fragment_lower, "target ") {
         TargetChoiceTiming::Stack
+    } else if matches!(target, TargetFilter::TrackedSetFiltered { .. }) {
+        // CR 608.2d + CR 115.10a: a member of a published tracked set is chosen
+        // while the effect is applied; it is not a target.
+        TargetChoiceTiming::Resolution
     } else if change_zone_selects_battlefield_permanent(origin, target) {
         // CR 115.1: battlefield non-targeted picks (Sothera / Strategic Betrayal
         // edict class) resolve via EffectZoneChoice after player_scope rebinding,
@@ -3200,6 +3206,19 @@ pub(super) fn target_choice_timing_for_parsed(
         // replicated keyword-counter chain must offer its own untargeted
         // choice at ITS OWN resolution (CR 608.2d), not inherit one shared
         // choice made once when the whole ability went on the stack.
+        if !nom_primitives::scan_contains(&lower, "target ") && !target.is_context_ref() {
+            return TargetChoiceTiming::Resolution;
+        }
+    }
+    // CR 115.1a + CR 115.1c + CR 115.1d + CR 115.10a + CR 608.2d: a turn-face-up
+    // instruction declares a target when its text identifies an object with
+    // "target [something]";
+    // a described form ("turn a creature you control face up" — Bustle,
+    // Ugin's Mastery, Zimone) chooses its object while applying the effect, so
+    // it claims no stack slot. Context references
+    // ("the exiled card", "this creature", "it") are determined by the game and
+    // keep their existing slotless reading.
+    if let Effect::TurnFaceUp { target } = &parsed.effect {
         if !nom_primitives::scan_contains(&lower, "target ") && !target.is_context_ref() {
             return TargetChoiceTiming::Resolution;
         }
@@ -13820,6 +13839,13 @@ pub(super) fn compute_sentence_where_x(chunks: &[ClauseChunk]) -> Vec<Option<Str
 /// among them" grammar it was added for; fixing it means teaching the chunk
 /// splitter about subject changes inside a coordinated predicate, which is a
 /// change to the splitter rather than to this binding.
+///
+/// Only the sentence HEAD is read here. A mid-sentence conjunct headed by its
+/// own window (", and until your next turn, …" — Perch Protection) is cut off
+/// by the chunk splitter and scoped in `assemble_effect_chain_with_provenance`,
+/// which lets that window take over for the predicates it heads (CR 611.2a). No
+/// printed card follows such a conjunct with a coordinated cast permission, so
+/// this pass does not track it.
 pub(super) fn compute_sentence_leading_duration(chunks: &[ClauseChunk]) -> Vec<Option<Duration>> {
     let mut out = vec![None; chunks.len()];
     let mut group_start = 0usize;

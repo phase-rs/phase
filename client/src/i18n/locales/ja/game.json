@@ -2298,6 +2298,11 @@
     "attachments": "{{names}}がついている"
   },
   "optionalCost": {
+    "buyback": {
+      "question": "バイバック・コスト{{cost}}を支払いますか？",
+      "pay": "バイバックを支払う",
+      "without": "バイバックなしで続ける"
+    },
     "kicker": {
       "question": "キッカー {{cost}} を支払いますか？",
       "multi": "多重キッカー {{cost}} を支払いますか？",

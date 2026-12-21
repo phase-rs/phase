@@ -302,7 +302,7 @@ fn real_mutated_components_settle_sba_deaths_after_restore() {
         if let Some(target) = setup_target {
             assert!(targeted);
             assert_eq!(runner.state().objects[&target].zone, Zone::Exile);
-            assert_eq!(setup_events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == target && *source == host)).count(), 1);
+            assert_eq!(setup_events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == target && *source == host)).count(), 1);
         } else {
             assert!(!targeted);
             // No opposing permanent was a legal mutate-trigger target. Install
@@ -489,7 +489,7 @@ fn real_mutated_components_settle_sba_deaths_after_restore() {
                 .count(),
             1
         );
-        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: None } if *object_id == host)).count(), usize::from(!zero_toughness));
+        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: None, .. } if *object_id == host)).count(), usize::from(!zero_toughness));
         assert!(!events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == gemrazer)));
     }
 }

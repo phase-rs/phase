@@ -2981,19 +2981,21 @@ fn handle_replacement_choice_inner(
                             // Emit this exactly once, after the move completes,
                             // so sacrifice triggers see its real event rather
                             // than a generic ZoneChanged surrogate.
-                            events.push(GameEvent::PermanentSacrificed {
+                            events.push(GameEvent::permanent_sacrificed(
+                                state,
                                 object_id,
-                                player_id: provenance.player_id,
-                            });
+                                provenance.player_id,
+                            ));
                         }
                     }
                     if let Some(provenance) = parked_destroy_provenance {
                         if provenance.object_id == object_id {
                             // CR 701.8a: terminal delivery owns the one report.
-                            events.push(GameEvent::CreatureDestroyed {
+                            events.push(GameEvent::creature_destroyed(
+                                state,
                                 object_id,
-                                source_id: provenance.source_id,
-                            });
+                                provenance.source_id,
+                            ));
                         }
                     }
                     // CR 701.9a + CR 616.1: a discard move that paused for
@@ -4067,10 +4069,11 @@ fn handle_replacement_choice_inner(
                 if parked_zone_change_object_id == Some(provenance.object_id) {
                     // Compatibility: an inner prevention after outer approval
                     // has the same report as synchronous inner prevention.
-                    events.push(GameEvent::CreatureDestroyed {
-                        object_id: provenance.object_id,
-                        source_id: provenance.source_id,
-                    });
+                    events.push(GameEvent::creature_destroyed(
+                        state,
+                        provenance.object_id,
+                        provenance.source_id,
+                    ));
                 }
             }
             // CR 120.3f + CR 120.4b + CR 120.4c + CR 614.6: a prevented poison
