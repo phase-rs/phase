@@ -22164,6 +22164,20 @@ pub(crate) fn publish_tracked_set_for_resolution(
     publish_tracked_set_with_damage_delivery(state, producer, input, None);
 }
 
+fn reads_named_hand_reveal(producer: &ResolvedAbility) -> bool {
+    use crate::types::ability::{is_card_with_chosen_name, whole_hand_reveal_target};
+    producer.scoped_player.is_none()
+        && whole_hand_reveal_target(&producer.effect).is_some()
+        && matches!(
+            producer.sub_ability.as_deref().and_then(|next| next.condition.as_ref()),
+            Some(AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize {
+                    filter, caused_by: None, destination: None,
+                } }, ..
+            }) if is_card_with_chosen_name(filter)
+        )
+}
+
 fn publish_tracked_set_with_damage_delivery(
     state: &mut GameState,
     producer: &ResolvedAbility,
@@ -22198,6 +22212,12 @@ fn publish_tracked_set_with_damage_delivery(
                     let cause = this_way_cause_for_resolved(state, &ability.effect, events, id);
                     affected.push((id, cause));
                 }
+            }
+            // CR 701.20a + CR 608.2c: "a card with the chosen name
+            // is revealed this way" counts only this disclosure. Even an
+            // empty event window must start a new row, not extend a chain.
+            if reads_named_hand_reveal(producer) {
+                state.chain_tracked_set_id = None;
             }
             publish_tracked_set_with_causes(state, affected);
         }
@@ -61703,6 +61723,66 @@ mod tests {
             affected_objects_from_events(&state, &ability, &effect, &events),
             vec![top, second]
         );
+    }
+
+    // CR 701.20a + CR 608.2c: synthetic prior membership. Neither printed
+    // chain (nearest: Denied!) can seed an earlier matching disclosure.
+    #[test]
+    fn named_hand_reveal_replaces_prior_members_even_when_empty() {
+        let def = crate::parser::oracle_effect::parse_effect_chain(
+            "Choose a card name, then target spell's controller reveals their hand. If a card with the chosen name is revealed this way, counter that spell.",
+            AbilityKind::Spell,
+        );
+        let root =
+            crate::game::ability_utils::build_resolved_from_def(&def, ObjectId(0), PlayerId(0));
+        let reveal = root
+            .sub_ability
+            .as_deref()
+            .unwrap()
+            .sub_ability
+            .as_deref()
+            .unwrap();
+        let mut state = GameState::new_two_player(42);
+        let prior = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Lightning Bolt".into(),
+            Zone::Hand,
+        );
+        let miss = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Forest".into(),
+            Zone::Hand,
+        );
+        for ids in [vec![], vec![miss]] {
+            let old = publish_fresh_tracked_set(&mut state, vec![prior]);
+            let events = if ids.is_empty() {
+                vec![]
+            } else {
+                vec![GameEvent::CardsRevealed {
+                    player: PlayerId(1),
+                    card_ids: ids.clone(),
+                    card_names: vec!["Forest".into()],
+                    occurrences: state.disclosed_occurrences(&ids),
+                }]
+            };
+            publish_tracked_set_for_resolution(
+                &mut state,
+                reveal,
+                TrackedSetPublicationInput::ResolvedEvents {
+                    ability: reveal,
+                    events: &events,
+                    selection: &[],
+                },
+            );
+            let current = state.chain_tracked_set_id.expect("published disclosure");
+            assert_ne!(old, current);
+            assert_eq!(state.tracked_object_sets[&current], ids);
+            assert_eq!(state.tracked_object_sets[&old], vec![prior]);
+        }
     }
 
     /// CR 701.20a + CR 608.2f: an Indomitable Creativity-style

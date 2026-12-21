@@ -30029,6 +30029,31 @@ pub fn reveal_hand_parks_card_choice(card_filter: &TargetFilter, choice_optional
     choice_optional || !matches!(card_filter, TargetFilter::None)
 }
 
+/// CR 701.20a–b: the entire hand is disclosed publicly, with no selection
+/// before or after the disclosure. Return the player whose hand it is.
+pub fn whole_hand_reveal_target(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
+        Effect::RevealHand {
+            target,
+            card_filter: TargetFilter::None,
+            count: None,
+            selection: CardSelectionMode::Chosen,
+            choice_optional: false,
+            reveal: true,
+            cardinality,
+            choice_count: None,
+        } if cardinality.is_single() => Some(target),
+        _ => None,
+    }
+}
+
+/// CR 201.2a + CR 201.4: the card noun qualified only by the chosen name.
+pub fn is_card_with_chosen_name(filter: &TargetFilter) -> bool {
+    matches!(filter, TargetFilter::And { filters }
+        if matches!(filters.as_slice(), [TargetFilter::Typed(card), TargetFilter::HasChosenName]
+            if card.type_filters == [TypeFilter::Card] && card.properties.is_empty() && card.controller.is_none()))
+}
+
 /// CR 608.2d + CR 701.20a: "this effect parks a post-reveal card choice" over a
 /// whole `Effect` — read by the fan-out referent predicate, the trigger-lowering
 /// chosen-object boundary and the parser's per-player reveal-choice rule; the

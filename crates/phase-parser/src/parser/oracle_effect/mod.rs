@@ -2286,7 +2286,12 @@ fn strip_reveal_top_count_gate(
 /// reveal-top is the chain's sole instruction, so the set holds only its
 /// revealed cards.
 fn reveal_top_gate_condition(filter: TargetFilter) -> AbilityCondition {
-    AbilityCondition::when_you_do_with_guard(AbilityCondition::QuantityCheck {
+    AbilityCondition::when_you_do_with_guard(revealed_set_contains(filter))
+}
+
+// CR 701.20a + CR 608.2c: test existence in the producer's disclosed set.
+fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
+    AbilityCondition::QuantityCheck {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::FilteredTrackedSetSize {
                 filter: Box::new(filter),
@@ -2296,7 +2301,7 @@ fn reveal_top_gate_condition(filter: TargetFilter) -> AbilityCondition {
         },
         comparator: Comparator::GE,
         rhs: QuantityExpr::Fixed { value: 1 },
-    })
+    }
 }
 
 /// CR 603.12 + CR 608.2c: whether the instructions before a reveal-this-way
@@ -54730,6 +54735,11 @@ struct SearchDeliveryEvidence {
 }
 
 fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
+    clause.parsed.sub_ability.is_none() && is_plain_clause_head(clause)
+}
+
+// A possessive subject can carry its only instruction as a wrapped child.
+fn is_plain_clause_head(clause: &ClauseIr) -> bool {
     !clause.is_optional
         && !clause.parsed.optional
         && !clause.parsed.optional_targeting
@@ -54739,7 +54749,6 @@ fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
         && clause.unless_pay.is_none()
         && clause.parsed.unless_pay.is_none()
         && clause.parsed.duration.is_none()
-        && clause.parsed.sub_ability.is_none()
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
         && clause.player_scope.is_none()
@@ -54917,6 +54926,50 @@ fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
     ) && body.multi_target.is_none()
         && body.sub_ability.is_none()
         && !is_ownership_candidate(GuardReading::State, body)
+}
+
+/// CR 608.2c + CR 608.2d + CR 117.2e: the name and disclosure must be
+/// consecutive mandatory instructions in this resolution. A possessive
+/// subject declares the spell without replacing it with a revealed card.
+fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
+    use crate::types::ability::whole_hand_reveal_target;
+    let [.., choice, reveal] = clauses else {
+        return false;
+    };
+    if !is_plain_effect_clause(choice)
+        || !choice.disposition.is_plain_emit()
+        || !is_plain_clause_head(reveal)
+        || !reveal.disposition.is_plain_emit()
+        || !matches!(
+            choice.parsed.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::CardName { .. },
+                persist: true,
+                ..
+            }
+        )
+    {
+        return false;
+    }
+    match (&reveal.parsed.effect, reveal.parsed.sub_ability.as_deref()) {
+        (
+            Effect::TargetOnly {
+                target: TargetFilter::StackSpell,
+            },
+            Some(inner),
+        ) => {
+            inner.sub_ability.is_none()
+                && inner.condition.is_none()
+                && !inner.optional
+                && inner.player_scope.is_none()
+                && inner.repeat_for.is_none()
+                && inner.multi_target.is_none()
+                && whole_hand_reveal_target(&inner.effect)
+                    == Some(&TargetFilter::ParentTargetController)
+        }
+        (effect, None) => whole_hand_reveal_target(effect) == Some(&TargetFilter::TriggeringPlayer),
+        _ => false,
+    }
 }
 
 /// CR 701.20a + CR 608.2c: assembly turns an unpatched public Dig into
@@ -57603,6 +57656,25 @@ fn parse_effect_chain_ir_body(
         } else {
             (condition, text)
         };
+        let named_guard = condition
+            .is_none()
+            .then(|| conditions::chosen_name_reveal_guard(&text))
+            .flatten();
+        let named_hand_guard = named_guard.is_some();
+        let (condition, text) = if let Some((gate, body)) = named_guard {
+            if !named_hand_reveal(builder.clauses()) {
+                unimplemented_clause(
+                    &mut builder,
+                    "reveal_outcome_unbound",
+                    normalized_text,
+                    chunk.boundary_after,
+                );
+                continue;
+            }
+            (Some(gate), body)
+        } else {
+            (condition, text)
+        };
         // CR 608.2c + CR 701.20a: hand reveals and searches have their own
         // selection and delivery rules. Never infer a library top from them.
         let (condition, text) = if condition.is_none()
@@ -58422,7 +58494,17 @@ fn parse_effect_chain_ir_body(
                         last.boundary = chunk.boundary_after;
                     }
                 }
-                for clause in &mut body_ir.clauses {
+                // CR 701.23a + CR 701.23b + CR 701.24a: even a search
+                // finding nothing shuffles. Test the hand once, before the
+                // search can replace it with the found population.
+                let dependent_shuffle = named_hand_guard
+                    && body_ir.clauses.len() == 2
+                    && search_closed_by_shuffle(&body_ir.clauses, 1) == Some(0);
+                for (index, clause) in body_ir.clauses.iter_mut().enumerate() {
+                    if dependent_shuffle && index == 1 {
+                        clause.incoming_link = Some(SubAbilityLink::ContinuationStep);
+                        continue;
+                    }
                     apply_outer_condition_to_clause(outer_condition, clause);
                     // CR 115.1 + CR 608.2c: the outer gate governs every body
                     // clause, so each one that announces its own target is

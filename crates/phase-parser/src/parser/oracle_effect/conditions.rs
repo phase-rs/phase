@@ -2096,7 +2096,7 @@ pub(super) fn parse_you_reveal_this_way_condition(guard: &str) -> Option<Ability
     let tail = nom_primitives::scan_at_word_boundaries(desc, |i| {
         all_consuming(recognize((tag("this way"), opt(tag("."))))).parse(i)
     })?;
-    revealed_description_condition(pair, desc, tail)
+    revealed_description_filter(pair, desc, tail).map(revealed_target_condition)
 }
 
 /// CR 608.2c + CR 701.20a: preserve the established type-list and property
@@ -2107,6 +2107,26 @@ pub(super) fn single_reveal_guard(text: &str) -> Option<(AbilityCondition, Strin
     if let Some(condition) = parse_you_reveal_this_way_condition(&guard) {
         return Some((condition, body));
     }
+    let filter = passive_reveal_description(&guard)?;
+    if parse_if_revealed_card_type_conditional(text).is_some() {
+        return None;
+    }
+    // A bare name can describe a match anywhere in a hand or pile.
+    let TargetFilter::Typed(typed) = &filter else {
+        return None;
+    };
+    if typed.type_filters.is_empty()
+        || typed
+            .properties
+            .iter()
+            .any(|p| matches!(p, FilterProp::Named { .. }))
+    {
+        return None;
+    }
+    Some((revealed_target_condition(filter), body))
+}
+
+fn passive_reveal_description(guard: &str) -> Option<TargetFilter> {
     let lower = guard.to_lowercase();
     let rest = parse_leading_conditional_prefix(&lower)?;
     let (desc, _) = nom_primitives::parse_article(rest).ok()?;
@@ -2118,34 +2138,25 @@ pub(super) fn single_reveal_guard(text: &str) -> Option<(AbilityCondition, Strin
         )))
         .parse(i)
     })?;
-    if parse_if_revealed_card_type_conditional(text).is_some() {
-        return None;
-    }
-    let condition = revealed_description_condition(TextPair::new(&guard, &lower), desc, tail)?;
-    // A bare name can describe a match anywhere in a hand or pile.
-    let AbilityCondition::TargetMatchesFilter {
-        filter: TargetFilter::Typed(typed),
-        ..
-    } = &condition
-    else {
-        return None;
-    };
-    if typed.type_filters.is_empty()
-        || typed
-            .properties
-            .iter()
-            .any(|p| matches!(p, FilterProp::Named { .. }))
-    {
-        return None;
-    }
-    Some((condition, body))
+    revealed_description_filter(TextPair::new(guard, &lower), desc, tail)
 }
 
-fn revealed_description_condition(
+/// CR 608.2c + CR 701.20a: existence in a disclosure, not a predicate
+/// on the target of the following instruction.
+pub(super) fn chosen_name_reveal_guard(text: &str) -> Option<(AbilityCondition, String)> {
+    let (guard, body) = split_leading_conditional(text)?;
+    let filter = passive_reveal_description(&guard)?;
+    if !crate::types::ability::is_card_with_chosen_name(&filter) {
+        return None;
+    }
+    Some((super::revealed_set_contains(filter), body))
+}
+
+fn revealed_description_filter(
     pair: TextPair<'_>,
     desc_lower: &str,
     tail_lower: &str,
-) -> Option<AbilityCondition> {
+) -> Option<TargetFilter> {
     let from_desc = pair.original_remainder(desc_lower)?;
     let tail = pair.original_remainder(tail_lower)?;
     let description = from_desc.strip_suffix(tail)?.trim_end(); // allow-noncombinator: split at a TextPair-mapped boundary, as split_leading_conditional does (conditions.rs:175)
@@ -2222,12 +2233,11 @@ fn revealed_description_condition(
         | TargetFilter::Owner
         | TargetFilter::AllPlayers => return None,
     }
-    Some(referent_condition(
-        filter,
-        ReferentTense::Present,
-        ObjectScope::Target,
-        None,
-    ))
+    Some(filter)
+}
+
+fn revealed_target_condition(filter: TargetFilter) -> AbilityCondition {
+    referent_condition(filter, ReferentTense::Present, ObjectScope::Target, None)
 }
 
 /// CR 701.20a + CR 608.2c: `"If all cards revealed this way are <types> cards,
