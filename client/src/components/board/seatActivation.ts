@@ -1,4 +1,5 @@
-import { useGameStore } from "../../stores/gameStore.ts";
+import type { ObjectIncarnationRef } from "../../adapter/types.ts";
+import { type GameStore, useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 
 export const COPIED_SURFACES = "[data-permanent-card], [data-grouped-ids], [data-object-id], [data-command-dock]";
@@ -40,14 +41,20 @@ function decisionIdentity(game: ReturnType<typeof useGameStore.getState>) {
   ]);
 }
 
+export interface SeatAuthority {
+  (origin: PressIdentity | undefined, target: Element | null): boolean;
+  /** Continue this press on the new decision its own touch opened. */
+  carryDecision(before: string | null, after: string | null): boolean;
+}
+
 /** A still picture snapshots authority at paint; a direct press snapshots it at pointerdown. */
-export function seatAuthority(content: HTMLElement, seat: HTMLElement) {
+export function seatAuthority(content: HTMLElement, seat: HTMLElement): SeatAuthority {
   const seatId = seat.dataset.playSurface;
   const initial = useGameStore.getState();
   const { gameSessionGeneration, rewindCount, viewerInteraction, waitingFor } = initial;
-  const decision = decisionIdentity(initial);
+  let decision = decisionIdentity(initial);
   const { activePlayerId, isSpectator } = useMultiplayerStore.getState();
-  return (origin: PressIdentity | undefined, target: Element | null) => {
+  const authority = (origin: PressIdentity | undefined, target: Element | null) => {
     const game = useGameStore.getState();
     const viewer = useMultiplayerStore.getState();
     if (game.gameSessionGeneration !== gameSessionGeneration
@@ -65,6 +72,15 @@ export function seatAuthority(content: HTMLElement, seat: HTMLElement) {
       && data?.objectIncarnation === origin.incarnation && data?.groupedIds === origin.group
       && data?.groupedOccurrences === origin.occurrences;
   };
+  return Object.assign(authority, {
+    carryDecision(before: string | null, after: string | null): boolean {
+      // A press with no identity keeps today's rewind/prompt/viewer checks; only
+      // the decision moves, and only from the one this press began on.
+      if (decision === null || after === null || decision !== before) return false;
+      decision = after;
+      return true;
+    },
+  });
 }
 
 /** No pointer ID on a compatibility click: only a unique release is authoritative. */
@@ -81,13 +97,14 @@ export function uniqueRelease<T extends { released: boolean }>(presses: Iterable
 interface LivePress {
   content: HTMLElement;
   origin: PressIdentity;
-  current: ReturnType<typeof seatAuthority>;
+  current: SeatAuthority;
   capture: Element | null;
   owner: PressIdentity | null;
   path: Element[];
   pointerType: string;
   isPrimary: boolean;
   button: number;
+  ownTouchCarried: boolean;
 }
 
 /** The element that received the down and its ancestors, nearest first. */
@@ -173,6 +190,9 @@ interface Activation {
 // is outstanding. A cancelled press retains its ID, not the unmounted seat,
 // until the physical lift/cancel or the next down reusing that pointer.
 const active = new Map<number, Activation>();
+// A touch whose outcome has not arrived yet: the pointer's next touch replaces
+// it, which unsubscribes the stale note.
+const pendingOwnTouches = new Map<number, () => void>();
 // The press that owned the pointer when an event arrived, before handlers can reuse its ID.
 const owners = new WeakMap<Event, Activation>();
 // dblclick is a separate MouseEvent, often without a pointer ID, after
@@ -188,6 +208,114 @@ export function onConsumedEnd(listener: (event: MouseEvent) => void, signal: Abo
   if (signal.aborted) return;
   consumedEndListeners.add(listener);
   signal.addEventListener("abort", () => consumedEndListeners.delete(listener), { once: true });
+}
+
+/**
+ * Whether the single transition was this touch's own priority decision and
+ * nothing else. Each fact rules out a snapshot that also carried another
+ * action:
+ * - priority_window_identity rises by exactly one per applied action that
+ *   opens a new ordinary Priority decision, the same for every player; a jump
+ *   means an opponent's action arrived in the same snapshot, so carrying the
+ *   press would answer a decision the player never saw;
+ * - waiting_for_identity must stay the same non-empty prompt, or the touch
+ *   moved the player to a different question;
+ * - turn, active player and phase must not move, and the viewer's rewind and
+ *   submit authority must not change, or the press would act on a board or
+ *   authority the player was never shown;
+ * - the event batch must name this card's touch and contain neither a pass nor
+ *   a stack resolution. The commit replaces `events` with the action's own
+ *   batch, so a pass or resolution there means other progress arrived in the
+ *   same snapshot even when the window and prompt look unchanged;
+ * - every stack entry must remain at the bottom in the same order, at least one
+ *   new entry must have appeared, and every new entry must come from the
+ *   touched card. Only the card's own trigger(s) may have been added; an entry
+ *   from any other source means something else happened.
+ */
+function isOwnTouchTransition(before: GameStore, after: GameStore, target: ObjectIncarnationRef): boolean {
+  const beforeState = before.gameState;
+  const afterState = after.gameState;
+  if (!beforeState || !afterState) return false;
+  const beforeDerived = beforeState.derived;
+  const afterDerived = afterState.derived;
+  const beforeWindow = beforeDerived?.priority_window_identity;
+  const afterWindow = afterDerived?.priority_window_identity;
+  if (typeof beforeWindow !== "number" || typeof afterWindow !== "number" || afterWindow !== beforeWindow + 1) return false;
+  const prompt = beforeDerived?.waiting_for_identity;
+  if (!prompt || afterDerived?.waiting_for_identity !== prompt) return false;
+  if (beforeState.turn_number !== afterState.turn_number
+    || beforeState.active_player !== afterState.active_player
+    || beforeState.phase !== afterState.phase) return false;
+  const rewind = (state: GameStore) =>
+    state.viewerInteraction?.interactionIds?.length ? null : state.rewindCount;
+  if (rewind(before) !== rewind(after)
+    || before.viewerInteraction?.canSubmit !== after.viewerInteraction?.canSubmit
+    || JSON.stringify(before.viewerInteraction?.authorizedSubmitters)
+      !== JSON.stringify(after.viewerInteraction?.authorizedSubmitters)) return false;
+  const events = after.events;
+  if (!Array.isArray(events)) return false;
+  if (!events.some((event) => event.type === "ObjectTouched" && event.data.object_id === target.object_id)) return false;
+  if (events.some((event) => event.type === "PriorityPassed" || event.type === "StackResolved")) return false;
+  if (afterState.stack.length <= beforeState.stack.length) return false;
+  if (!beforeState.stack.every((entry, index) => afterState.stack[index]?.id === entry.id)) return false;
+  return afterState.stack
+    .slice(beforeState.stack.length)
+    .every((entry) => entry.source_id === target.object_id);
+}
+
+interface OwnTouchTransition {
+  before: GameStore;
+  after: GameStore;
+}
+
+/**
+ * Record the decision changes after `pointerId` sends a touch of `target` and
+ * return the callback for its outcome. The press may start after the touch was
+ * sent, so it is looked up when the outcome arrives. Only an applied touch, one
+ * transition, that transition still being the store's present game state, and
+ * that transition being the touch's own decision change alone let the press
+ * continue on the new decision. The press itself must be on the same card
+ * incarnation the touch named — the same pointer can touch another card while
+ * held, and an old hover's outcome can arrive after a new press elsewhere — and
+ * a press is carried at most once, so a second touch during the same press
+ * cannot move its decision again.
+ */
+export function noteOwnTouch(pointerId: number, target: ObjectIncarnationRef): (applied: boolean) => void {
+  pendingOwnTouches.get(pointerId)?.();
+  const transitions: OwnTouchTransition[] = [];
+  let previous = decisionIdentity(useGameStore.getState());
+  let settled = false;
+  const unsubscribe = useGameStore.subscribe((state, before) => {
+    const after = decisionIdentity(state);
+    if (after === previous) return;
+    transitions.push({ before, after: state });
+    previous = after;
+  });
+  const stop = () => {
+    if (settled) return;
+    settled = true;
+    unsubscribe();
+    if (pendingOwnTouches.get(pointerId) === stop) pendingOwnTouches.delete(pointerId);
+  };
+  pendingOwnTouches.set(pointerId, stop);
+  return (applied: boolean) => {
+    if (settled) return;
+    stop();
+    if (!applied || transitions.length !== 1) return;
+    const transition = transitions[0]!;
+    if (transition.after.gameState !== useGameStore.getState().gameState) return;
+    if (!isOwnTouchTransition(transition.before, transition.after, target)) return;
+    const live = active.get(pointerId)?.live;
+    if (!live || live.ownTouchCarried) return;
+    const card = live.origin.control.closest<HTMLElement>("[data-permanent-card]");
+    if (!card
+      || card.dataset.permanentCard !== String(target.object_id)
+      || card.dataset.objectIncarnation !== String(target.incarnation)) return;
+    if (live.current.carryDecision(
+      decisionIdentity(transition.before),
+      decisionIdentity(transition.after),
+    )) live.ownTouchCarried = true;
+  };
 }
 
 function forget(press: Activation) {
@@ -351,6 +479,7 @@ export function trackSeatActivations(content: HTMLElement): SeatActivationTracke
       live: {
         content, origin: pressIdentity(control), current: seatAuthority(content, seat), capture: null, owner: null,
         path: pressPath(target), pointerType: event.pointerType, isPrimary: event.isPrimary, button: event.button,
+        ownTouchCarried: false,
       },
     });
   };
