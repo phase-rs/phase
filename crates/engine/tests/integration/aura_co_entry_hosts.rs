@@ -2925,6 +2925,30 @@ fn pass_all_players_until_prompt_or_settled(runner: &mut GameRunner) {
     );
 }
 
+/// Submit `action`, keeping the events it published.
+fn act_recording(runner: &mut GameRunner, events: &mut Vec<GameEvent>, action: GameAction) {
+    let result = runner.act(action).expect("the action is accepted");
+    events.extend(result.events);
+}
+
+/// CR 122.6 + CR 614.5: each separate placement of counters on `entrant`, in
+/// order. Final counter totals cannot tell one placement of N from N placements,
+/// and only the former gives a counter replacement a single opportunity.
+fn counter_placements(events: &[GameEvent], entrant: ObjectId) -> Vec<(CounterType, u32)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CounterAdded {
+                object_id,
+                counter_type,
+                count,
+                ..
+            } if *object_id == entrant => Some((counter_type.clone(), *count)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// How a test carries a paused copied entry choice to its answer.
 #[derive(Clone, Copy)]
 enum ChoiceCarry {
@@ -3006,6 +3030,7 @@ fn clone_copies_canker_beside_renata(carry: ChoiceCarry, pending_plus_counters: 
 
     // Accept Clone's optional copy replacement (Renata's mandatory +1/+1 counter
     // and Clone's optional copy may present an ordering choice or direct optional).
+    let mut events = Vec::new();
     let mut saw_copy_choice = false;
     let mut saw_opponent_choice = false;
     for _ in 0..16 {
@@ -3016,9 +3041,11 @@ fn clone_copies_canker_beside_renata(carry: ChoiceCarry, pending_plus_counters: 
                     .iter()
                     .position(|c| c.description.contains("copy") || c.source_name == "Clone")
                     .unwrap_or(0);
-                runner
-                    .act(GameAction::ChooseReplacement { index: idx })
-                    .expect("choose replacement");
+                act_recording(
+                    &mut runner,
+                    &mut events,
+                    GameAction::ChooseReplacement { index: idx },
+                );
             }
             WaitingFor::CopyTargetChoice {
                 source_id,
@@ -3028,11 +3055,13 @@ fn clone_copies_canker_beside_renata(carry: ChoiceCarry, pending_plus_counters: 
                 assert_eq!(source_id, clone);
                 assert!(valid_targets.contains(&canker));
                 saw_copy_choice = true;
-                runner
-                    .act(GameAction::ChooseTarget {
+                act_recording(
+                    &mut runner,
+                    &mut events,
+                    GameAction::ChooseTarget {
                         target: Some(TargetRef::Object(canker)),
-                    })
-                    .expect("choose Canker Abomination as copy target");
+                    },
+                );
             }
             WaitingFor::NamedChoice {
                 player,
@@ -3044,15 +3073,17 @@ fn clone_copies_canker_beside_renata(carry: ChoiceCarry, pending_plus_counters: 
                 assert_eq!(options.len(), 2, "three-player game offers both opponents");
                 saw_opponent_choice = true;
                 carry_choice(&mut runner, carry);
-                runner
-                    .act(GameAction::ChooseOption {
+                act_recording(
+                    &mut runner,
+                    &mut events,
+                    GameAction::ChooseOption {
                         choice: P1.0.to_string(),
-                    })
-                    .expect("choose opponent P1");
+                    },
+                );
             }
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
             WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass priority");
+                act_recording(&mut runner, &mut events, GameAction::PassPriority);
             }
             other => panic!("unexpected prompt while resolving Clone: {other:?}"),
         }
@@ -3067,6 +3098,11 @@ fn clone_copies_canker_beside_renata(carry: ChoiceCarry, pending_plus_counters: 
     assert_eq!(zone(&runner, clone), Zone::Battlefield);
     let obj = &runner.state().objects[&clone];
     assert_eq!(obj.name, "Canker Abomination");
+    assert_eq!(
+        counter_placements(&events, clone),
+        vec![(CounterType::Plus1Plus1, 1 + pending_plus_counters)],
+        "Renata's and any pending counter are one placement"
+    );
     assert_eq!(
         obj.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
@@ -3096,6 +3132,25 @@ fn clone_copies_canker_beside_renata(carry: ChoiceCarry, pending_plus_counters: 
 /// single creature -> 1 -1/-1 counter cancels 1 of the 3 +1/+1 counters).
 #[test]
 fn spark_double_copying_canker_abomination_merges_renata_static_and_copied_counters() {
+    spark_double_copies_beside_renata_and_deanna_troi(SparkDoubleDonor::CankerAbomination);
+}
+
+/// CR 614.1c + CR 122.6 + CR 614.5: the same three +1/+1 contributions are one
+/// placement when the copy has no entry choice and enters without pausing.
+#[test]
+fn spark_double_copying_a_vanilla_creature_places_its_entry_counters_once() {
+    spark_double_copies_beside_renata_and_deanna_troi(SparkDoubleDonor::GrizzlyBears);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SparkDoubleDonor {
+    /// Copied choice: the counters wait for the opponent to be chosen.
+    CankerAbomination,
+    /// No entry choice: delivery places the counters itself.
+    GrizzlyBears,
+}
+
+fn spark_double_copies_beside_renata_and_deanna_troi(donor: SparkDoubleDonor) {
     let mut scenario = GameScenario::new_n_player(3, 2);
     scenario.at_phase(Phase::PreCombatMain);
 
@@ -3106,9 +3161,12 @@ fn spark_double_copying_canker_abomination_merges_renata_static_and_copied_count
     scenario
         .add_creature_from_oracle(P0, "Deanna Troi, Psychic Counsel", 2, 3, DEANNA_TROI_ORACLE)
         .as_legendary();
-    let canker = scenario
-        .add_creature_from_oracle(P0, "Canker Abomination", 6, 6, CANKER_ABOMINATION_ORACLE)
-        .id();
+    let copied = match donor {
+        SparkDoubleDonor::CankerAbomination => scenario
+            .add_creature_from_oracle(P0, "Canker Abomination", 6, 6, CANKER_ABOMINATION_ORACLE)
+            .id(),
+        SparkDoubleDonor::GrizzlyBears => scenario.add_creature(P0, "Grizzly Bears", 2, 2).id(),
+    };
     // P1 controls 1 creature; P2 controls 0 creatures.
     scenario.add_creature(P1, "Grizzly Bears", 2, 2);
     let spark_double = scenario
@@ -3126,6 +3184,7 @@ fn spark_double_copying_canker_abomination_merges_renata_static_and_copied_count
         .expect("cast Spark Double");
     pass_all_players_until_prompt_or_settled(&mut runner);
 
+    let mut events = Vec::new();
     let mut saw_copy_choice = false;
     let mut saw_opponent_choice = false;
     for _ in 0..16 {
@@ -3139,51 +3198,63 @@ fn spark_double_copying_canker_abomination_merges_renata_static_and_copied_count
                             || c.source_name == "Superior Spider-Man"
                     })
                     .unwrap_or(0);
-                runner
-                    .act(GameAction::ChooseReplacement { index: idx })
-                    .expect("choose replacement");
+                act_recording(
+                    &mut runner,
+                    &mut events,
+                    GameAction::ChooseReplacement { index: idx },
+                );
             }
             WaitingFor::CopyTargetChoice { source_id, .. } => {
                 assert_eq!(source_id, spark_double);
                 saw_copy_choice = true;
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Object(canker)),
-                    })
-                    .expect("choose Canker Abomination");
+                act_recording(
+                    &mut runner,
+                    &mut events,
+                    GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(copied)),
+                    },
+                );
             }
             WaitingFor::NamedChoice {
                 choice_type: ChoiceType::Opponent { .. },
                 ..
             } => {
                 saw_opponent_choice = true;
-                runner
-                    .act(GameAction::ChooseOption {
+                act_recording(
+                    &mut runner,
+                    &mut events,
+                    GameAction::ChooseOption {
                         choice: P1.0.to_string(),
-                    })
-                    .expect("choose P1 (controls 1 creature)");
+                    },
+                );
             }
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
             WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass priority");
+                act_recording(&mut runner, &mut events, GameAction::PassPriority);
             }
             other => panic!("unexpected prompt while resolving Spark Double: {other:?}"),
         }
     }
 
     assert!(saw_copy_choice);
-    assert!(saw_opponent_choice);
+    let pauses = donor == SparkDoubleDonor::CankerAbomination;
+    assert_eq!(saw_opponent_choice, pauses);
     assert_settled(&runner);
     assert_eq!(zone(&runner, spark_double), Zone::Battlefield);
+    // 1 (Renata) + 1 (Deanna Troi static) + 1 (Spark Double exception) as ONE
+    // +1/+1 placement, then Canker Abomination's one -1/-1 counter for P1's bear.
+    let mut expected = vec![(CounterType::Plus1Plus1, 3)];
+    if pauses {
+        expected.push((CounterType::Minus1Minus1, 1));
+    }
+    assert_eq!(counter_placements(&events, spark_double), expected);
     let obj = &runner.state().objects[&spark_double];
-    // 1 (Renata) + 1 (Deanna Troi static) + 1 (Spark Double exception) - 1 (P1's bear) = 2 +1/+1
     assert_eq!(
         obj.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
-        2,
-        "Renata + Deanna Troi + Spark Double (3 +1/+1) minus 1 -1/-1 from P1 leaves 2 +1/+1"
+        if pauses { 2 } else { 3 },
     );
     assert_eq!(
         obj.counters(Reader::Outside)
