@@ -9,7 +9,7 @@
  * gesture that sends twice or sends on a cancel is observable.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { PanInfo } from "framer-motion";
+import { MotionGlobalConfig, type PanInfo } from "framer-motion";
 import { createElement, forwardRef, useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -212,6 +212,22 @@ async function settle(): Promise<void> {
   });
 }
 
+/** A flicked card holds the preview back until its carry springs come to rest, and
+ *  real springs take as long as the machine's frames do. A test about what the
+ *  preview shows afterwards rests them in one frame instead, then waits for that. */
+function restCarryAtOnce(): void {
+  MotionGlobalConfig.skipAnimations = true;
+}
+
+/** Right after a flick, before any frame: the card's carry holds the preview. */
+function expectCarryHeld(): void {
+  expect(useUiStore.getState().cardCarrySettleOwners.size).toBeGreaterThan(0);
+}
+
+async function carryAtRest(): Promise<void> {
+  await act(() => vi.waitFor(() => expect(useUiStore.getState().cardCarrySettleOwners.size).toBe(0)));
+}
+
 function castSpell(objectId: number): GameAction {
   return { type: "CastSpell", data: { object_id: objectId, card_id: 1, targets: [] } };
 }
@@ -322,6 +338,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  MotionGlobalConfig.skipAnimations = false;
   cleanup();
   dragDouble.handlers.clear();
   dragDouble.motionProps.clear();
@@ -926,6 +943,7 @@ describe("hand card surface", () => {
     const { cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice } = usePreferencesStore.getState();
     const { logPanelOpen } = useUiStore.getState();
     usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0, logPanelLastChoice: "open" });
+    restCarryAtOnce();
     const card = setup({ offered: false, besideHand: <><GameLogPanel /><GameCardPreview /></> });
     act(() => useGameStore.setState({
       logHistory: [{
@@ -940,6 +958,7 @@ describe("hand card surface", () => {
     const finishGlide = suspendRefusalGlide(card);
     try {
       drive(card, { x: 0, y: -120 });
+      expectCarryHeld();
       await settle();
 
       fireEvent.click(screen.getByRole("button", { name: "Lightning Bolt" }));
@@ -948,9 +967,8 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
-      // The preview also waits for the carried face's Motion springs to come to rest.
-      await waitFor(() =>
-        expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true));
+      await carryAtRest();
+      expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
     } finally {
       finishGlide();
       await settle();
@@ -966,6 +984,7 @@ describe("hand card surface", () => {
     const { cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice } = usePreferencesStore.getState();
     const { logPanelOpen } = useUiStore.getState();
     usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0, logPanelLastChoice: "open" });
+    restCarryAtOnce();
     const card = setup({ besideHand: <><GameLogPanel /><GameCardPreview /></> });
     act(() => useGameStore.setState({
       logHistory: [{
@@ -982,6 +1001,7 @@ describe("hand card surface", () => {
     const finishGlide = suspendRefusalGlide(card);
     try {
       drive(card, { x: 0, y: -120 });
+      expectCarryHeld();
       await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
 
       fireEvent.click(screen.getByRole("button", { name: "Lightning Bolt" }));
@@ -994,9 +1014,8 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
-      // The preview also waits for the carried face's Motion springs to come to rest.
-      await waitFor(() =>
-        expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true));
+      await carryAtRest();
+      expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
     } finally {
       finishGlide();
       await settle();
@@ -1013,6 +1032,7 @@ describe("hand card surface", () => {
     const { logPanelOpen } = useUiStore.getState();
     usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0, logPanelLastChoice: "open" });
     const permanent = gameObjectFactory.creature().withId(401).named("Flying Men").build();
+    restCarryAtOnce();
     const card = setup({
       battlefield: [permanent],
       besideHand: <><GameLogPanel /><PermanentCard objectId={permanent.id} /><GameCardPreview /></>,
@@ -1032,6 +1052,7 @@ describe("hand card surface", () => {
     const finishGlide = suspendRefusalGlide(card);
     try {
       drive(card, { x: 0, y: -120 });
+      expectCarryHeld();
       await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
 
       fireEvent.click(screen.getByRole("button", { name: "Lightning Bolt" }));
@@ -1046,6 +1067,7 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
+      await carryAtRest();
       expect(useUiStore.getState().inspectedObjectId).toBe(42);
       expect(screen.queryAllByRole("img", { name: "Flying Men" }).some((image) =>
         image.closest("[data-card-preview]") !== null,
@@ -1072,6 +1094,8 @@ describe("hand card surface", () => {
     const { cardPreviewMode, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
     usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0 });
     const permanent = gameObjectFactory.creature().withId(401).named("Flying Men").build();
+    // Only the press case flicks a card, so only it has a carry to rest.
+    if (!isTap) restCarryAtOnce();
     const card = setup({
       offered: false,
       battlefield: [permanent],
@@ -1088,6 +1112,7 @@ describe("hand card surface", () => {
         act(() => useUiStore.getState().suppressCardReturnPreview("mobile-glide"));
       } else {
         drive(card, { x: 0, y: -120 });
+        expectCarryHeld();
         await settle();
       }
       if (!isTap) {
@@ -1104,9 +1129,12 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
+      if (!isTap) await carryAtRest();
       expect(screen.queryAllByRole("img", { name: "Flying Men" }).some((image) =>
         image.closest("[data-card-preview]") !== null,
       )).toBe(true);
+      // The press's own preview, not a hover replayed on release.
+      if (!isTap) expect(useUiStore.getState().previewInput).toBe("touch");
     } finally {
       finishGlide();
       await settle();
