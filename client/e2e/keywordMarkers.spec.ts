@@ -2140,7 +2140,14 @@ for (const [squeezed, room] of [["no width", "max-width: 0"], ["no height", "max
         const { left, right, top, bottom } = element.getBoundingClientRect();
         return [(left + right) / 2, (top + bottom) / 2] as const;
       };
-      const before = triggers.map(centre);
+      // The board may still be placing its statuses: start from two equal looks.
+      let before = triggers.map(centre);
+      for (let last = ""; last !== String(before);) {
+        last = String(before);
+        await new Promise((done) => setTimeout(done, 250));
+        await frames();
+        before = triggers.map(centre);
+      }
       const board = document.querySelector("[data-game-board-column]")!;
       board.setAttribute("data-seat-held", "");
       const squeeze = document.head.appendChild(document.createElement("style"));
