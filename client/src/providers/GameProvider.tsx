@@ -111,11 +111,11 @@ import {
   hasLocalInstallation,
   retireLocalInstallation,
   nextGameSessionGeneration,
-  presentTerminalResult,
   saveActiveGame,
   useGameStore,
   type LocalGameSetup,
 } from "../stores/gameStore";
+import { presentTerminalResult } from "../stores/terminalResult";
 import { currentEngineClaim } from "../stores/engineRecoveryGate";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";

@@ -4,7 +4,8 @@ import { useShallow } from "zustand/react/shallow";
 
 import type { DerivedViews, KeywordOriginView, KeywordView, ObjectId } from "../../adapter/types";
 import { useGameStore } from "../../stores/gameStore";
-import { getKeywordDisplayText, getKeywordOriginText, keywordIdentity } from "../../viewmodel/keywordProps";
+import { keywordIdentity } from "../../viewmodel/keywordIdentity";
+import { getKeywordDisplayText, getKeywordOriginText } from "../../viewmodel/keywordProps";
 import { getKeywordRows } from "../../viewmodel/keywordRows";
 import { KeywordMarker, MarkerCircle } from "./KeywordMarker";
 import { MarkerDetails } from "./MarkerDetails";

@@ -1,5 +1,5 @@
 import type { DerivedViews, GameState, Keyword, KeywordView, PermanentStatusView } from "../adapter/types";
-import { getKeywordDetail, getKeywordName, keywordIdentity } from "../viewmodel/keywordProps";
+import { keywordIdentity } from "../viewmodel/keywordIdentity";
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -25,19 +25,11 @@ function readKeywords(values: unknown, excluded?: ReadonlySet<string>): LegacyKe
     }
     const entry = record(value);
     if (!entry) continue;
-    const keys = Object.keys(entry);
-    if (keys.length !== 1 || entry[keys[0]] == null) continue;
-    // Use the consumer's open-union readers rather than re-specifying every
-    // parameterized keyword payload for this old writer.
-    try {
-      if (!getKeywordName(entry)) continue;
-      const detail = getKeywordDetail(entry);
-      if (detail !== null && typeof detail !== "string") continue;
-      const key = keywordIdentity(entry);
-      if (!excluded?.has(key)) keywords.push({ keyword: entry, key });
-    } catch {
-      // A damaged keyword row must not prevent the rest of the board opening.
-    }
+    // A parameterized keyword is one name with its payload.
+    const names = Object.keys(entry);
+    if (names.length !== 1 || entry[names[0]] == null) continue;
+    const key = keywordIdentity(entry);
+    if (!excluded?.has(key)) keywords.push({ keyword: entry, key });
   }
   return keywords;
 }

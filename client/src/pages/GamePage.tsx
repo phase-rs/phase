@@ -216,10 +216,10 @@ import {
   clearGame,
   hasRemoteHumans,
   loadActiveGame,
-  presentTerminalResult,
   seatSource,
   useGameStore,
 } from "../stores/gameStore.ts";
+import { presentTerminalResult } from "../stores/terminalResult.ts";
 import { CONFIRM_ACTIVATION_GUARD_MS, PLAYER_ID } from "../constants/game";
 import { useAnimationStore } from "../stores/animationStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";

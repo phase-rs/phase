@@ -74,7 +74,8 @@ import { loadP2PTerminalResult } from "../services/p2pTerminalResult";
 import { debugLog } from "../game/debugLog";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
-import { nextGameSessionGeneration, presentTerminalResult, useGameStore } from "./gameStore";
+import { nextGameSessionGeneration, useGameStore } from "./gameStore";
+import { presentTerminalResult } from "./terminalResult";
 import { adoptLoadedReturnMode, priorityModeAtLoadStart, type PriorityModeAtLoad } from "./loadedReturnMode";
 import {
   DraftPodHostAdapter,
