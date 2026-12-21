@@ -76698,6 +76698,159 @@ fn coin_outcome_orcish_captain_moves_the_shared_declaration_above_the_flip() {
     }
 }
 
+// Synthetic test prefix used with varied loss clauses (nearest card: Orcish Captain).
+const SYNTHETIC_COIN_ORC_WIN: &str =
+    "Flip a coin. If you win the flip, target Orc creature gets +2/+0 until end of turn.";
+
+fn unlifted_orc_coin_outcomes(
+    flip: &AbilityDefinition,
+) -> (&AbilityDefinition, &AbilityDefinition) {
+    let Effect::FlipCoins {
+        win_effect: Some(win),
+        lose_effect: Some(lose),
+        ..
+    } = flip.effect.as_ref()
+    else {
+        panic!("expected an unlifted flip with both outcomes, got {flip:#?}");
+    };
+    assert!(matches!(
+        win.effect.as_ref(),
+        Effect::Pump {
+            target: TargetFilter::Typed(_),
+            ..
+        }
+    ));
+    assert_eq!(win.declares_chosen_group, None);
+    assert_eq!(win.reads_chosen_group, None);
+    assert_eq!(lose.declares_chosen_group, None);
+    assert_eq!(lose.reads_chosen_group, None);
+    (win, lose)
+}
+
+fn assert_refused_coin_loss(lose: &AbilityDefinition, fragment: &str) {
+    assert_eq!(
+        unimplemented_name(lose),
+        Some("coin_outcome_target_binding")
+    );
+    assert_eq!(lose.effect.unimplemented_description(), Some(fragment));
+    assert!(lose.sub_ability.is_none());
+    assert!(lose.else_ability.is_none());
+}
+
+/// SHAPE, synthetic grammar: Orcish Captain is the nearest printed card. It
+/// starts with the flip; no printed shared-target outcome has a lead-in draw.
+#[test]
+fn coin_outcome_shared_target_is_refused_when_the_flip_is_not_first() {
+    let root = parse_effect_chain(
+        &format!(
+            "Draw a card. {SYNTHETIC_COIN_ORC_WIN} If you lose the flip, it gets -0/-2 until end of turn."
+        ),
+        AbilityKind::Activated,
+    );
+    assert!(matches!(root.effect.as_ref(), Effect::Draw { .. }));
+    let (_, lose) =
+        unlifted_orc_coin_outcomes(root.sub_ability.as_deref().expect("flip after draw"));
+    assert_refused_coin_loss(lose, "it gets -0/-2 until end of turn");
+}
+
+/// SHAPE, synthetic grammar: Orcish Captain is the nearest printed card. It
+/// says "it", not "the creature"; no printed shared-target outcome uses that noun.
+#[test]
+fn coin_outcome_definite_noun_does_not_lift_the_win_target() {
+    let root = parse_effect_chain(
+        &format!(
+            "{SYNTHETIC_COIN_ORC_WIN} If you lose the flip, the creature gets -0/-2 until end of turn."
+        ),
+        AbilityKind::Activated,
+    );
+    let (_, lose) = unlifted_orc_coin_outcomes(&root);
+    assert!(
+        matches!(lose.effect.as_ref(), Effect::Pump { .. }),
+        "{lose:#?}"
+    );
+}
+
+/// SHAPE, synthetic grammar: Orcish Captain is the nearest printed card. Its
+/// loss is only a pump; no printed shared-target loss adds a second instruction.
+#[test]
+fn coin_outcome_shared_target_is_refused_for_a_compound_loss() {
+    let fragment = "it gets -0/-2 until end of turn and draw a card";
+    let root = parse_effect_chain(
+        &format!("{SYNTHETIC_COIN_ORC_WIN} If you lose the flip, {fragment}."),
+        AbilityKind::Activated,
+    );
+    let (_, lose) = unlifted_orc_coin_outcomes(&root);
+    assert_refused_coin_loss(lose, fragment);
+}
+
+fn assert_coin_loss_ir_is_refused(mut lose: AbilityDefinition, fragment: &str) {
+    let mut ir = parse_effect_chain_ir(
+        SYNTHETIC_COIN_ORC_WIN,
+        AbilityKind::Activated,
+        &mut ParseContext::default(),
+    );
+    let [_, win_stub] = ir.clauses.as_slice() else {
+        panic!("expected bare flip and win stub");
+    };
+    let Effect::FlipCoins {
+        win_effect: Some(win),
+        ..
+    } = &win_stub.parsed.effect
+    else {
+        panic!("expected win stub");
+    };
+    assert!(matches!(
+        win.effect.target_filter(),
+        Some(TargetFilter::Typed(_))
+    ));
+    assert_eq!(lose.effect.target_filter(), Some(&TargetFilter::SelfRef));
+
+    bind_coin_loss_to_won_target(&mut ir.clauses, 1, &mut lose, fragment);
+
+    let Effect::FlipCoins {
+        win_effect: Some(win),
+        ..
+    } = &ir.clauses[1].parsed.effect
+    else {
+        panic!("expected win stub");
+    };
+    assert_eq!(win.declares_chosen_group, None);
+    assert_eq!(lose.reads_chosen_group, None);
+    assert_refused_coin_loss(&lose, fragment);
+}
+
+/// SHAPE, synthetic lowered grammar: Orcish Captain is the nearest printed
+/// card; no printed shared-target loss adds an otherwise branch. Supply the
+/// alternate directly so sentence splitting cannot attach it outside the loss.
+#[test]
+fn coin_outcome_shared_target_is_refused_for_a_loss_with_an_alternate() {
+    let fragment = "it gets -0/-2 until end of turn. Otherwise, draw a card";
+    let mut lose = parse_effect_chain("it gets -0/-2 until end of turn", AbilityKind::Activated);
+    lose.else_ability = Some(Box::new(parse_effect_chain(
+        "Draw a card.",
+        AbilityKind::Activated,
+    )));
+    assert_coin_loss_ir_is_refused(lose, fragment);
+}
+
+/// SHAPE, synthetic lowered grammar: Orcish Captain shares the won target but
+/// does not deal damage. Volatile Rig uses a bare damage subject on loss but
+/// has no won outcome declaring that subject. CR 120.2b: the source is a
+/// separate operand, so rewriting the recipient would not bind the subject.
+#[test]
+fn coin_outcome_shared_target_is_refused_for_a_damage_loss() {
+    let lose = AbilityDefinition::new(
+        AbilityKind::Activated,
+        Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: 2 },
+            target: TargetFilter::SelfRef,
+            damage_source: None,
+            excess: None,
+        },
+    );
+    assert_coin_loss_ir_is_refused(lose, "it deals 2 damage to itself");
+}
+
 /// Every `Effect::FlipCoins` node reachable from `def`, outcome bodies and
 /// delayed payloads included.
 fn flip_coin_nodes(def: &AbilityDefinition) -> Vec<Effect> {

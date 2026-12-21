@@ -6654,6 +6654,17 @@ fn effect_targets_last_created(effect: &Effect) -> bool {
     }
 }
 
+pub(super) fn reject_coin_outcome_target_binding(
+    lose: &mut AbilityDefinition,
+    fragment: impl Into<String>,
+) {
+    lose.reads_chosen_group = None;
+    // The attached instructions may depend on the same unbound referent.
+    lose.sub_ability = None;
+    lose.else_ability = None;
+    *lose.effect = Effect::unimplemented("coin_outcome_target_binding", fragment);
+}
+
 /// CR 601.2c + CR 608.2c: publish a target shared across outcomes on the
 /// announcement head so neither outcome can replace the other's binding.
 fn lift_shared_coin_target(
@@ -6687,11 +6698,8 @@ fn lift_shared_coin_target(
 
     // The cross-outcome binding cannot be published on the announcement head.
     // Keep the proved win instruction, but do not let loss read some other target.
-    lose.reads_chosen_group = None;
-    *lose.effect = Effect::unimplemented(
-        "coin_outcome_target_binding",
-        lose.description.take().unwrap_or_default(),
-    );
+    let fragment = lose.description.take().unwrap_or_default();
+    reject_coin_outcome_target_binding(lose, fragment);
     None
 }
 

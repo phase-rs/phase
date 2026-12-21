@@ -53207,6 +53207,7 @@ fn bind_coin_loss_to_won_target(
     {
         return;
     }
+    let deals_damage = matches!(lose.effect.as_ref(), Effect::DealDamage { .. });
     let Some(lost_target @ TargetFilter::SelfRef) = lose.effect.target_filter_mut() else {
         return;
     };
@@ -53257,6 +53258,13 @@ fn bind_coin_loss_to_won_target(
         return;
     };
     if filter.is_context_ref() || filter_names_only_players(filter) {
+        return;
+    }
+
+    // CR 608.2c + CR 120.2b: rewriting only the root target does not bind
+    // attached instructions or the object dealing damage.
+    if lose.sub_ability.is_some() || lose.else_ability.is_some() || deals_damage {
+        lower::reject_coin_outcome_target_binding(lose, text);
         return;
     }
 
