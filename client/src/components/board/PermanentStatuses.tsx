@@ -151,8 +151,13 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
     const dropOrder = more ? [...priority, more] : priority;
     const loneIcons = pills.filter(pill => pill !== level && !pill.querySelector(".permanent-status-count"));
     const fit = () => {
+      const laneStyle = getComputedStyle(lane);
+      const width = parseFloat(laneStyle.width);
+      const height = parseFloat(laneStyle.height);
+      // A hidden lane, or one a seat's trial size leaves no room, paints nothing. Keep the last fit: the seat is about to return
+      // to it, and a press must find the trigger before the next measurement.
+      if (!(width > 0 && height > 0)) return;
       delete paint.dataset.statusFit;
-      if (!lane.getClientRects().length) return;
       paint.style.removeProperty("--status-paint-scale");
       trigger.style.removeProperty("width");
       trigger.style.removeProperty("height");
@@ -161,9 +166,6 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
 
       // Measure intrinsic paint in local CSS units, before rotation. Only
       // children change presentation; the observed lane keeps its bounds.
-      const laneStyle = getComputedStyle(lane);
-      const width = parseFloat(laneStyle.width);
-      const height = parseFloat(laneStyle.height);
       const measure = () => {
         const style = getComputedStyle(paint);
         return { width: parseFloat(style.width), height: parseFloat(style.height) };
@@ -199,8 +201,9 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
       if (scale < 1) {
         // Scale paint without shrinking the trigger's touch slop or the lane.
         paint.style.setProperty("--status-paint-scale", String(scale));
-        trigger.style.width = `${size.width * scale}px`;
-        trigger.style.height = `${size.height * scale}px`;
+        // In the lane's own units, so the trigger never waits for a measurement to follow its lane.
+        trigger.style.width = `min(${size.width}px, 100cqw, 100cqh * ${size.width / size.height})`;
+        trigger.style.height = `min(${size.height}px, 100cqh, 100cqw * ${size.height / size.width})`;
         return;
       }
 

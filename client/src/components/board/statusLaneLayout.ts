@@ -1,5 +1,7 @@
 const CARD = "[data-permanent-card]";
 const SCROLLPORT = "[data-card-swing-clip], [data-opponent-rows-scroller]";
+/** A seat that is trying a size under its still picture (useFitSeatZoom). */
+const HELD_SEAT = "data-seat-held";
 const GUTTER = 0.5;
 
 type Rect = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
@@ -36,11 +38,13 @@ function recordLaneInset(
   const own = bounds?.box;
   const scrollport = bounds?.scrollport ? scrollports.get(bounds.scrollport) : undefined;
   if (own && scrollport && (own.top >= scrollport.bottom || own.bottom <= scrollport.top)) return null;
+  const box = lane.getBoundingClientRect();
   const style = getComputedStyle(lane);
   const current = parseFloat(style.bottom);
   const nominal = parseFloat(style.getPropertyValue("--status-rest-bottom"));
   const pill = trigger.getBoundingClientRect();
-  if (!own || !pill.width || !pill.height || !Number.isFinite(current) || !Number.isFinite(nominal)) {
+  // A pill keeps its last size in a lane without room, where its place says nothing. Drop the inset: it may be what took the room.
+  if (!own || !box.width || !box.height || !pill.width || !pill.height || !Number.isFinite(current) || !Number.isFinite(nominal)) {
     return lane.style.getPropertyValue("--status-measured-bottom") ? null : undefined;
   }
   const transform = getComputedStyle(card).transform;
@@ -82,7 +86,6 @@ function recordLaneInset(
   const inset = Math.ceil(nominal + Math.max(0, (y - limit) / downY) - 0.01);
   if (inset <= current) return `${inset}px`;
 
-  const box = lane.getBoundingClientRect();
   // Remove the projected width from both bounding boxes before comparing local heights.
   const widthSlope = Math.abs(matrix ? matrix.b / matrix.a : Math.tan(radians));
   const spareHeight = (box.height - pill.height - (box.width - pill.width) * widthSlope)
@@ -124,8 +127,9 @@ function statusLaneBoard(root: Element): StatusLaneBoard {
       resize.unobserve(element);
       observed.delete(element);
     }
+    // A press on the still picture lands on the seat as it was, so a trial size must not move its lanes.
     const updates = Array.from(lanes, ([lane, { card, trigger }]) =>
-      [lane, recordLaneInset(lane, trigger, card, cards, scrollports)] as const);
+      [lane, lane.closest(`[${HELD_SEAT}]`) ? undefined : recordLaneInset(lane, trigger, card, cards, scrollports)] as const);
     for (const [lane, inset] of updates) {
       if (inset === undefined) continue;
       if (lane.style.getPropertyValue("--status-measured-bottom") === (inset ?? "")) continue;
@@ -139,11 +143,11 @@ function statusLaneBoard(root: Element): StatusLaneBoard {
   const resize = new ResizeObserver(invalidate);
   resize.observe(root);
   const mutations = new MutationObserver((records) => {
-    if (records.some(({ target, type }) => type === "childList" || (target instanceof Element && target.matches(
+    if (records.some(({ target, type, attributeName }) => type === "childList" || attributeName === HELD_SEAT || (target instanceof Element && target.matches(
       `${CARD}, [data-battlefield-row], [data-play-surface], [data-seat-fit-probe], [data-group-visual]`,
     )))) invalidate();
   });
-  mutations.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "data-tap-angle"] });
+  mutations.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "data-tap-angle", HELD_SEAT] });
   root.addEventListener("scroll", invalidate, { capture: true, passive: true });
   return { lanes, invalidate, resize, dispose() {
     cancelAnimationFrame(frame);

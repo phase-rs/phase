@@ -2128,6 +2128,37 @@ for (const { width, height, display } of [
   });
 }
 
+for (const [squeezed, room] of [["no width", "max-width: 0"], ["no height", "max-height: 0"], ["3px", "max-width: 3px"]]) {
+  test(`a status keeps its press target right after its lane had ${squeezed}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 1024 });
+    await loadBoard(page, 2, { counted: true, withClass: true });
+    await expect(statusTrigger(page, SERRA)).toBeVisible();
+    const lost = await page.evaluate(async ({ room, empty }) => {
+      const frames = () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+      const triggers = Array.from<HTMLElement>(document.querySelectorAll<HTMLElement>(".permanent-status-trigger"));
+      const centre = (element: Element) => {
+        const { left, right, top, bottom } = element.getBoundingClientRect();
+        return [(left + right) / 2, (top + bottom) / 2] as const;
+      };
+      const before = triggers.map(centre);
+      const board = document.querySelector("[data-game-board-column]")!;
+      board.setAttribute("data-seat-held", "");
+      const squeeze = document.head.appendChild(document.createElement("style"));
+      squeeze.textContent = `.permanent-status-lane { ${room} }`;
+      await frames();
+      squeeze.remove();
+      board.removeAttribute("data-seat-held");
+      // No frame has run since: a seat's refit replays a held press at such a moment.
+      // After an empty lane the status is where it was. A narrow one was fitted, so only the target's size is back.
+      return triggers.filter((trigger, i) => empty
+        ? !trigger.contains(document.elementFromPoint(...before[i]))
+        : trigger.offsetWidth < 10 || trigger.offsetHeight < 10)
+        .map((trigger) => trigger.getAttribute("aria-label"));
+    }, { room, empty: squeezed !== "3px" });
+    expect(lost).toEqual([]);
+  });
+}
+
 for (const [control, copySelector] of [
   ["keyword marker", ".counted-keyword-strip button"],
   ["status pill", ".permanent-status-pill"],
