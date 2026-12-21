@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, Keyword, KeywordView, WaitingFor } from "../../../adapter/types";
+import { dispatchAction } from "../../../game/dispatch";
 import { MARKER_LIST_ATTRIBUTE } from "../../../game/unTouch";
 import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts";
@@ -16,6 +17,11 @@ import {
 } from "../../../test/factories/gameStateFactory";
 import { keywordMarkerOrigins, wardTwo } from "../../../test/fixtures/keywordMarkerOrigins";
 import { KeywordStrip } from "../KeywordStrip";
+
+vi.mock("../../../game/dispatch", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../game/dispatch")>(),
+  dispatchAction: vi.fn(async () => {}),
+}));
 
 const cardName = "Serra Angel";
 const markerName = "Keywords of Serra Angel";
@@ -63,6 +69,9 @@ describe("KeywordStrip", () => {
   ])("does not pass a consumed Escape press through to $label", ({ waitingFor, action, removeMarker, blur }) => {
     const previous = useGameStore.getState();
     const dispatch = vi.fn().mockResolvedValue([]);
+    vi.mocked(dispatchAction).mockClear();
+    // Escape answers a prompt through the store, or cancels a cast through the animated dispatch.
+    const sent = () => [...dispatch.mock.calls, ...vi.mocked(dispatchAction).mock.calls].map(([sentAction]) => sentAction);
     const gameState = buildGameState({ waiting_for: waitingFor });
     useGameStore.setState({ gameState, waitingFor, dispatch, stateHistory: [], viewerInteraction: null });
     try {
@@ -70,18 +79,18 @@ describe("KeywordStrip", () => {
       fireEvent.click(screen.getByRole("button"));
       fireEvent.keyDown(screen.getByRole("dialog"), { ...escapeKey, repeat: false });
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      expect(dispatch).not.toHaveBeenCalled();
+      expect(sent()).toEqual([]);
       if (removeMarker) rerender(<KeyboardHarness showMarker={false} />);
 
       for (let n = 0; n < 2; n++) {
         fireEvent.keyDown(document.activeElement ?? document.body, { ...escapeKey, repeat: true });
       }
-      expect(dispatch).not.toHaveBeenCalled();
+      expect(sent()).toEqual([]);
 
       if (blur) fireEvent.blur(window);
       else fireEvent.keyUp(document.activeElement ?? document.body, escapeKey);
       fireEvent.keyDown(document.activeElement ?? document.body, { ...escapeKey, repeat: false });
-      expect(dispatch).toHaveBeenCalledExactlyOnceWith(action);
+      expect(sent()).toEqual([action]);
     } finally {
       fireEvent.keyUp(document.body, escapeKey);
       useGameStore.setState(previous);
