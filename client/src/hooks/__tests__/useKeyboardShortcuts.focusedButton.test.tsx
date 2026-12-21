@@ -1,9 +1,12 @@
-import { act, useEffect, useRef, useState } from "react";
+import { act, createRef, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { useKeyboardShortcuts } from "../useKeyboardShortcuts";
+import { ChoiceModal } from "../../components/modal/ChoiceModal";
+import { FocusScope } from "../../components/ui/FocusScope";
+import { MenuSelect } from "../../components/ui/MenuSelect";
 import { dispatchAction } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -38,10 +41,14 @@ function keydownOn(target: Element, key: string, init: KeyboardEventInit = {}): 
   return notPrevented;
 }
 
-function keyupOn(target: Element, key: string): void {
+function keyupOn(target: Element, key: string, init: KeyboardEventInit = {}): boolean {
+  let notPrevented = true;
   act(() => {
-    target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true, cancelable: true }));
+    notPrevented = target.dispatchEvent(
+      new KeyboardEvent("keyup", { key, bubbles: true, cancelable: true, ...init }),
+    );
   });
+  return notPrevented;
 }
 
 function SelfRemovingButton({ label = "Open game log" }: { label?: string }) {
@@ -63,6 +70,84 @@ function Drawer() {
     <div>
       <button ref={closeRef} type="button">Close creatures drawer</button>
     </div>
+  );
+}
+
+function ScopedDialog({
+  initialFocusRef,
+  onCancel,
+  children,
+}: {
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  onCancel: () => void;
+  children: ReactNode | ((controls: { close: () => void; onCancel: () => void }) => ReactNode);
+}) {
+  const [open, setOpen] = useState(false);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <KeyboardHarness />
+      <button type="button" onClick={() => setOpen(true)}>Open dialog</button>
+      <FocusScope
+        active={open}
+        containerRef={dialogRef}
+        ownerRef={overlayRef}
+        initialFocusRef={initialFocusRef}
+        onEscape={() => setOpen(false)}
+      >
+        {({ onKeyDown }) =>
+          open ? (
+            <div ref={overlayRef} onKeyDown={onKeyDown}>
+              <div ref={dialogRef} role="alertdialog" aria-label="Confirm" tabIndex={-1}>
+                {typeof children === "function"
+                  ? children({ close: () => setOpen(false), onCancel })
+                  : children}
+              </div>
+            </div>
+          ) : null
+        }
+      </FocusScope>
+    </>
+  );
+}
+
+function SettingsDialog() {
+  const [open, setOpen] = useState(false);
+  const [background, setBackground] = useState("default");
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <KeyboardHarness />
+      <button type="button" onClick={() => setOpen(true)}>Open settings</button>
+      <FocusScope
+        active={open}
+        containerRef={dialogRef}
+        ownerRef={overlayRef}
+        onEscape={() => setOpen(false)}
+      >
+        {({ onKeyDown }) =>
+          open ? (
+            <div ref={overlayRef} onKeyDown={onKeyDown}>
+              <div ref={dialogRef} role="dialog" aria-label="Settings" tabIndex={-1}>
+                <MenuSelect
+                  ariaLabel="Board Background"
+                  label={background}
+                  selectedValue={background}
+                  items={[
+                    { value: "default", label: "Default" },
+                    { value: "dark", label: "Dark" },
+                  ]}
+                  onSelect={setBackground}
+                  menuLayout="dropdown"
+                />
+              </div>
+            </div>
+          ) : null
+        }
+      </FocusScope>
+    </>
   );
 }
 
@@ -325,7 +410,240 @@ describe("Enter and Space on keyboard-focused controls", () => {
     await expectEnterAndSpaceStillPass(button);
   });
 
-  it("ends held-key memory on a pointer press", async () => {
+  it("keeps a held Enter inert across a window blur until it is released", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <KeyboardHarness />
+        <button type="button">Open creatures drawer</button>
+      </>,
+    );
+    const button = view.getByRole("button", { name: "Open creatures drawer" });
+    await user.tab();
+    expect(document.activeElement).toBe(button);
+
+    // Press left held on the control, so the code is remembered.
+    expect(keydownOn(button, "Enter")).toBe(true);
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+
+    // The blur may have lost the keyup; the still-held key's repeat stays inert.
+    expect(keydownOn(button, "Enter", { repeat: true })).toBe(false);
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
+
+  it("does not let a held game Enter activate a button reached by Tab", async () => {
+    const user = userEvent.setup();
+    const firstClick = vi.fn();
+    const secondClick = vi.fn();
+    const view = render(
+      <>
+        <KeyboardHarness />
+        <button type="button" onClick={firstClick}>First</button>
+        <button type="button" onClick={secondClick}>Second</button>
+      </>,
+    );
+    const first = view.getByRole("button", { name: "First" });
+    const second = view.getByRole("button", { name: "Second" });
+    await user.click(first);
+    expect(document.activeElement).toBe(first);
+    expect(firstClick).toHaveBeenCalledTimes(1);
+    firstClick.mockClear();
+
+    // A pointer-focused button leaves Enter to the game, as on main.
+    expect(keydownOn(first, "Enter")).toBe(false);
+    await vi.waitFor(() => expect(dispatchAction).toHaveBeenCalledWith(SET_AUTO_PASS));
+    expect(firstClick).not.toHaveBeenCalled();
+
+    // Tab moves focus (and keyboard mode) onto the next button while Enter is
+    // still held: its repeat must not press the button it did not start on.
+    await user.tab();
+    expect(document.activeElement).toBe(second);
+    vi.mocked(dispatchAction).mockClear();
+    expect(keydownOn(second, "Enter", { repeat: true })).toBe(false);
+    expect(secondClick).not.toHaveBeenCalled();
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
+
+  it("cancels a game-held Space Tabbed onto a button without swallowing its repeat", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <KeyboardHarness />
+        <button type="button">First</button>
+        <button type="button">Second</button>
+      </>,
+    );
+    const first = view.getByRole("button", { name: "First" });
+    const second = view.getByRole("button", { name: "Second" });
+    await user.click(first);
+    expect(document.activeElement).toBe(first);
+
+    // Pointer focus leaves Space to the game: the game claims it and passes priority.
+    expect(keydownOn(first, " ", { code: "Space" })).toBe(false);
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });
+
+    // Tab moves focus (and keyboard mode) onto the next button while Space is
+    // still held: its repeat must not click the button, but a focused control
+    // still sees the repeat.
+    await user.tab();
+    expect(document.activeElement).toBe(second);
+    vi.mocked(dispatchAction).mockClear();
+    let sawRepeat = false;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat) sawRepeat = true;
+    };
+    second.addEventListener("keydown", onKeyDown);
+    expect(keydownOn(second, " ", { code: "Space", repeat: true })).toBe(false);
+    second.removeEventListener("keydown", onKeyDown);
+    expect(sawRepeat).toBe(true);
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
+
+  it("prevents a held Space repeat on a control Tabbed to from another control and keeps it propagating", async () => {
+    const user = userEvent.setup();
+    const firstClick = vi.fn();
+    const secondClick = vi.fn();
+    const view = render(
+      <>
+        <KeyboardHarness />
+        <button type="button" onClick={firstClick}>Pass priority</button>
+        <button type="button" onClick={secondClick}>End turn</button>
+      </>,
+    );
+    const first = view.getByRole("button", { name: "Pass priority" });
+    const second = view.getByRole("button", { name: "End turn" });
+    await user.tab();
+    expect(document.activeElement).toBe(first);
+
+    // Space is claimed by the first control, then Tab moves focus to the second
+    // while the key is still held.
+    expect(keydownOn(first, " ", { code: "Space" })).toBe(true);
+    await user.tab();
+    expect(document.activeElement).toBe(second);
+
+    let sawRepeat = false;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat) sawRepeat = true;
+    };
+    second.addEventListener("keydown", onKeyDown);
+    const repeatAllowed = keydownOn(second, " ", { code: "Space", repeat: true });
+    second.removeEventListener("keydown", onKeyDown);
+    expect(repeatAllowed).toBe(false);
+    expect(sawRepeat).toBe(true);
+
+    // A default-prevented keydown cancels the browser's keyup activation.
+    const releaseAllowed = keyupOn(second, " ", { code: "Space" });
+    if (repeatAllowed && releaseAllowed) {
+      act(() => {
+        second.click();
+      });
+    }
+    expect(firstClick).not.toHaveBeenCalled();
+    expect(secondClick).not.toHaveBeenCalled();
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
+
+  it("leaves a held Space repeat on the control that claimed it unprevented", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <KeyboardHarness />
+        <button type="button">Open creatures drawer</button>
+      </>,
+    );
+    const button = view.getByRole("button", { name: "Open creatures drawer" });
+    await user.tab();
+    expect(document.activeElement).toBe(button);
+
+    expect(keydownOn(button, " ", { code: "Space" })).toBe(true);
+    expect(keydownOn(button, " ", { code: "Space", repeat: true })).toBe(true);
+    expect(dispatchAction).not.toHaveBeenCalled();
+    keyupOn(button, " ", { code: "Space" });
+  });
+
+  it("lets a held Space repeat reach a ChoiceModal row so its release cannot choose", async () => {
+    const user = userEvent.setup();
+    const onChoose = vi.fn();
+    const view = render(
+      <>
+        <KeyboardHarness />
+        <button type="button">Background</button>
+      </>,
+    );
+    await user.tab();
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Background" }));
+
+    // The chooser opened while keyboard mode was on; focus lands on its row.
+    view.rerender(
+      <>
+        <KeyboardHarness />
+        <button type="button">Background</button>
+        <ChoiceModal
+          title="Kick this spell?"
+          suppressHeldKeyRepeat
+          options={[{ id: "Accept", label: "Kick this spell" }]}
+          onChoose={onChoose}
+        />
+      </>,
+    );
+    const row = view.getByRole("button", { name: "Kick this spell" });
+    act(() => {
+      row.focus();
+    });
+
+    expect(keydownOn(row, " ", { code: "Space" })).toBe(true);
+    let sawRepeat = false;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat) sawRepeat = true;
+    };
+    row.addEventListener("keydown", onKeyDown);
+    keydownOn(row, " ", { code: "Space", repeat: true });
+    row.removeEventListener("keydown", onKeyDown);
+
+    // The component's own held-key guard cancels the Space release click; the
+    // browser would emit the click only when the keyup is not prevented.
+    const releaseAllowed = keyupOn(row, " ", { code: "Space" });
+    if (releaseAllowed) {
+      act(() => {
+        row.click();
+      });
+    }
+    expect(sawRepeat).toBe(true);
+    expect(releaseAllowed).toBe(false);
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+
+  it("keeps a held claimed Space from passing priority after a pointer click", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <KeyboardHarness />
+        <button type="button">Open creatures drawer</button>
+      </>,
+    );
+    const button = view.getByRole("button", { name: "Open creatures drawer" });
+    await user.tab();
+    expect(document.activeElement).toBe(button);
+
+    // Space is claimed by the keyboard-focused control.
+    expect(keydownOn(button, " ", { code: "Space" })).toBe(true);
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    // The pointer press leaves keyboard mode while Space is still held.
+    await user.click(button);
+    expect(document.activeElement).toBe(button);
+
+    vi.mocked(dispatchAction).mockClear();
+    keydownOn(button, " ", { code: "Space", repeat: true });
+    expect(dispatchAction).not.toHaveBeenCalled();
+    keyupOn(button, " ", { code: "Space" });
+  });
+
+  it("keeps a held Enter inert across a pointer press until keyup", async () => {
     const user = userEvent.setup();
     const view = render(
       <>
@@ -344,8 +662,120 @@ describe("Enter and Space on keyboard-focused controls", () => {
     await user.click(button);
     expect(document.activeElement).toBe(button);
 
+    // The pointer turned keyboard mode off, but the key is still held.
     expect(keydownOn(button, "Enter", { repeat: true })).toBe(false);
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    keyupOn(button, "Enter");
+    expect(keydownOn(button, "Enter")).toBe(false);
     await vi.waitFor(() => expect(dispatchAction).toHaveBeenCalledWith(SET_AUTO_PASS));
+  });
+
+  it("keeps Enter held on a FocusScope opener from activating the dialog it opens", async () => {
+    const user = userEvent.setup();
+    const cancelRef = createRef<HTMLButtonElement>();
+    const onCancel = vi.fn();
+    const view = render(
+      <ScopedDialog
+        initialFocusRef={cancelRef}
+        onCancel={onCancel}
+      >
+        {({ close }) => (
+          <>
+            <button
+              ref={cancelRef}
+              type="button"
+              onClick={() => {
+                onCancel();
+                close();
+              }}
+            >
+              Cancel
+            </button>
+            <button type="button">Confirm</button>
+          </>
+        )}
+      </ScopedDialog>,
+    );
+    const opener = view.getByRole("button", { name: "Open dialog" });
+    await user.tab();
+    expect(document.activeElement).toBe(opener);
+
+    await user.keyboard("{Enter>}");
+    const cancel = view.getByRole("button", { name: "Cancel" });
+    await vi.waitFor(() => expect(cancel).toHaveFocus());
+
+    // Auto-repeats while the key is down must not reach the dialog's Cancel.
+    expect(keydownOn(document.activeElement!, "Enter", { repeat: true })).toBe(false);
+    expect(keydownOn(document.activeElement!, "Enter", { repeat: true })).toBe(false);
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(view.getAllByRole("alertdialog")).toHaveLength(1);
+
+    await user.keyboard("{/Enter}");
+    await user.keyboard("{Enter}");
+    await vi.waitFor(() => expect(view.queryByRole("alertdialog")).toBeNull());
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Enter and Space passing after closing a FocusScope dialog over a MenuSelect list", async () => {
+    const user = userEvent.setup();
+    const view = render(<SettingsDialog />);
+    const opener = view.getByRole("button", { name: "Open settings" });
+    await user.click(opener);
+
+    const trigger = view.getByRole("button", { name: "Board Background" });
+    await user.click(trigger);
+    await view.findByRole("listbox", { name: "Board Background" });
+    const first = view.getByRole("option", { name: "Default" });
+    const second = view.getByRole("option", { name: "Dark" });
+    expect(first).toHaveFocus();
+
+    keydownOn(first, "ArrowDown");
+    expect(second).toHaveFocus();
+
+    keydownOn(document.activeElement!, "Escape");
+    await vi.waitFor(() => expect(view.queryByRole("listbox")).toBeNull());
+    await vi.waitFor(() => expect(trigger).toHaveFocus());
+
+    keydownOn(trigger, "Escape");
+    await vi.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+    expect(opener).toHaveFocus();
+
+    await expectEnterAndSpaceStillPass(opener);
+  });
+
+  it("keeps Enter and Space passing after a dialog closes while an arrow key is held", async () => {
+    const user = userEvent.setup();
+    const cancelRef = createRef<HTMLButtonElement>();
+    const onCancel = vi.fn();
+    const view = render(
+      <ScopedDialog initialFocusRef={cancelRef} onCancel={onCancel}>
+        {({ close }) => (
+          <button
+            ref={cancelRef}
+            type="button"
+            onClick={() => {
+              onCancel();
+              close();
+            }}
+          >
+            Cancel
+          </button>
+        )}
+      </ScopedDialog>,
+    );
+    const opener = view.getByRole("button", { name: "Open dialog" });
+    await user.click(opener);
+    const cancel = view.getByRole("button", { name: "Cancel" });
+    await vi.waitFor(() => expect(cancel).toHaveFocus());
+
+    // Arrow key held inside the dialog (no keyup).
+    keydownOn(cancel, "ArrowLeft");
+    keydownOn(cancel, "Escape");
+    await vi.waitFor(() => expect(view.queryByRole("alertdialog")).toBeNull());
+    await vi.waitFor(() => expect(opener).toHaveFocus());
+
+    await expectEnterAndSpaceStillPass(opener);
   });
 
   it("keeps the keyboard mode across a scripted blur and refocus of the same button", async () => {
