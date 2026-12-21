@@ -1141,6 +1141,7 @@ pub(crate) fn deal_hands(
             events.push(GameEvent::CardsDrawn {
                 player_id: recipient,
                 count: count as u32,
+                hand_slot: None,
             });
         }
     }
@@ -2875,7 +2876,7 @@ mod tests {
         let drawn_p0 = events
             .iter()
             .position(
-                |e| matches!(e, GameEvent::CardsDrawn { player_id, count: 7 } if *player_id == p0),
+                |e| matches!(e, GameEvent::CardsDrawn { player_id, count: 7, .. } if *player_id == p0),
             )
             .expect("P0 CardsDrawn");
         let last_move = events
@@ -2887,7 +2888,7 @@ mod tests {
             "P0's CardsDrawn precedes P1's last card"
         );
         assert!(
-            matches!(events.last(), Some(GameEvent::CardsDrawn { player_id, count: 7 }) if *player_id == p1)
+            matches!(events.last(), Some(GameEvent::CardsDrawn { player_id, count: 7, .. }) if *player_id == p1)
         );
     }
 

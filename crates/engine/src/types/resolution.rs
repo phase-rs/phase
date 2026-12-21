@@ -646,6 +646,12 @@ pub struct PendingDieRoll {
     /// was ignored" (stamp `None`) from "the surviving total happens to be 0".
     #[serde(default)]
     pub rolled_any: bool,
+    /// CR 706.4 + CR 706.6: the surviving dice's post-modifier results counted
+    /// so far, in roll order, carried across a mid-loop branch suspension so the
+    /// completed instruction publishes every result to
+    /// `GameState::die_results_this_resolution`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rolled_results: Vec<u8>,
     /// CR 706.6: the rolls the ignore rules DETERMINED must go, held across the
     /// tie-break prompt.
     ///
@@ -5293,6 +5299,21 @@ impl ResolutionStack {
         self.push_inner(ResolutionFrame::PostReplacement(frame));
     }
 
+    /// Parks and identifies the rider owned by a staged delivery's shuffle capture.
+    pub(crate) fn push_identified_post_replacement(
+        &mut self,
+        mut frame: PostReplacementDrainStack,
+    ) -> PostReplacementFrameId {
+        let candidate =
+            PostReplacementFrameId(self.last_post_replacement_frame_id.saturating_add(1));
+        let id = frame.stamp_frame_id(candidate);
+        if id == candidate {
+            self.last_post_replacement_frame_id = candidate.0;
+        }
+        self.push_post_replacement(frame);
+        id
+    }
+
     /// Re-parks the active general post-replacement frame without clearing its
     /// resident event context.
     pub fn replace_active_post_replacement(
@@ -8593,6 +8614,7 @@ impl ResolutionStateWire {
                 {
                     crate::game::turns::validate_cleanup_ownership(&wire.state)?;
                 }
+                crate::types::game_state::normalize_stale_kicker_stamps(&mut wire.state);
                 crate::types::game_state::validate_restored_event_context_pins(&wire.state)?;
                 Ok(wire)
             })
@@ -15385,7 +15407,7 @@ mod tests {
             events.extend(restored.act(action).unwrap().events);
         }
         assert!(restored.state().stack.is_empty() && restored.state().resolution_stack.is_empty());
-        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == aura && *source == day)).count(), 1);
+        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == aura && *source == day)).count(), 1);
         assert!(restored.state().pending_replacement.is_none());
         assert_eq!(
             restored.state().objects[&host].zone,
@@ -15826,6 +15848,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: None,
@@ -16474,6 +16497,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: context,

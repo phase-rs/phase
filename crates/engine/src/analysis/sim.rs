@@ -322,6 +322,7 @@ mod tests {
             GameEvent::CardsDrawn {
                 player_id: PlayerId(0),
                 count: 2,
+                hand_slot: None,
             },
             GameEvent::SpellCast {
                 card_id: CardId(5),
@@ -350,6 +351,7 @@ mod tests {
             GameEvent::PermanentSacrificed {
                 object_id: ObjectId(23),
                 player_id: PlayerId(0),
+                incarnation: None,
             },
             GameEvent::PlayerPerformedAction {
                 player_id: PlayerId(0),

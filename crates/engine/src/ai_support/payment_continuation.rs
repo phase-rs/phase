@@ -353,6 +353,7 @@ fn step_is_information_safe(
                 } | GameEvent::CardDrawn { .. }
                     | GameEvent::CardsDrawn { .. }
                     | GameEvent::Milled { .. }
+                    | GameEvent::LibraryPileDisclosed(_)
                     | GameEvent::HiddenSearchViewed { .. }
                     | GameEvent::Clash { .. }
                     | GameEvent::DieRolled { .. }
@@ -1946,6 +1947,7 @@ mod tests {
             },
             deferred_cost_events: Vec::new(),
             departure_record_indices: Vec::new(),
+            departure_snapshots: Vec::new(),
         });
 
         assert_eq!(

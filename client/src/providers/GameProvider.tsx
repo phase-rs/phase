@@ -45,7 +45,7 @@ import {
 import { pickRandomDeckCandidate } from "../services/randomDeckSelection";
 import { withCatalogSavedNames } from "../services/randomPoolSelection";
 import { cedhSeatProblem, pickAiSeatDecks, resolveRandomDrawPool } from "../services/aiRandomPool";
-import { resolveLocalAiSeatPlan, type LocalAiSeatPlan } from "../services/localAiSeatPlan";
+import { launchedAiSeats, resolveLocalAiSeatPlan, type LocalAiSeatPlan } from "../services/localAiSeatPlan";
 import { adoptLoadedReturnMode, priorityModeAtLoadStart } from "../stores/loadedReturnMode";
 import { AI_DECK_RANDOM, usePreferencesStore } from "../stores/preferencesStore";
 import { CEDH_DIFFICULTY, effectiveAiDifficulty } from "../services/cedhLock";
@@ -90,6 +90,7 @@ import {
   loadP2PHostSessionStrict,
   markNativeSoloSessionTerminal,
   type NativeSoloSessionIdentity,
+  type AiSeatMeta,
 } from "../services/gamePersistence";
 import type { DraftRunState } from "../services/quickDraftPersistence";
 import { draftSessionFormatConfig } from "../services/draftFormatConfig";
@@ -131,19 +132,19 @@ import { getSeatCount } from "../viewmodel/seatCount";
 import { releaseEngineOnLeave } from "../game/engineRecovery";
 
 /** Build per-seat AI controller bindings for a game about to start. Reads
- *  the session-scoped `aiSeats` snapshot from `ActiveGameMeta` (written at
- *  game start by the setup page); falls back to a flat `difficulty` applied
- *  to every seat when no snapshot exists (e.g. resuming a pre-multi-AI save). */
+ *  the seats the game was launched with; falls back to a flat `difficulty`
+ *  applied to every seat when there are none (e.g. resuming a pre-multi-AI
+ *  save). */
 function resolveAiSeatBindings(
   gameId: string,
   playerCount: number | undefined,
   fallbackDifficulty: string | undefined,
+  launchAiSeats: AiSeatMeta[] | undefined,
 ): AISeatBinding[] | undefined {
   const count = playerCount ?? 2;
   const opponentCount = Math.max(0, count - 1);
   if (opponentCount === 0) return undefined;
-  const meta = loadActiveGame();
-  const snapshot = meta?.id === gameId ? meta.aiSeats : undefined;
+  const snapshot = launchedAiSeats(gameId, launchAiSeats);
   const fallback = fallbackDifficulty ?? "Medium";
   return Array.from({ length: opponentCount }, (_, i) => ({
     playerId: i + 1,
@@ -518,18 +519,20 @@ function saveWasmAiResumePointer(
   playerCount: number | undefined,
   formatConfig: FormatConfig | undefined,
   pile: string | undefined,
+  launchAiSeats: AiSeatMeta[] | undefined,
 ): void {
-  // A start flow that already wrote this game's seat snapshot (Host Game's
-  // all-AI path) owns the per-seat difficulty and deck: keep it rather than
+  // A start flow that chose this game's seats (Host Game's all-AI path, a deck
+  // link) owns the per-seat difficulty and deck: keep it rather than
   // re-deriving the seats from single-player preferences.
   const existing = loadActiveGame();
-  if (existing?.id === gameId && existing.aiSeats && existing.aiSeats.length > 0) {
+  const launched = launchedAiSeats(gameId, launchAiSeats);
+  if (launched && launched.length > 0) {
     saveActiveGame({
       id: gameId,
       mode: "ai",
-      difficulty: existing.aiSeats[0].difficulty,
-      aiSeats: existing.aiSeats,
-      formatConfig: existing.formatConfig ?? formatConfig,
+      difficulty: launched[0].difficulty,
+      aiSeats: launched,
+      formatConfig: (existing?.id === gameId ? existing.formatConfig : undefined) ?? formatConfig,
       pile,
     });
     return;
@@ -895,6 +898,8 @@ export interface GameProviderProps {
   /** Only the Start Match push that allocated this ID, never reload or Back. */
   freshAiLaunch?: boolean;
   launchDeck?: LaunchDeckSnapshot;
+  /** The AI seats this game was launched with, used when its resume pointer could not be stored. */
+  launchAiSeats?: AiSeatMeta[];
   onWsEvent?: (event: WsAdapterEvent) => void;
   onP2PEvent?: (event: P2PAdapterEvent) => void;
   onReady?: () => void;
@@ -926,6 +931,7 @@ export function GameProvider({
   serverUrl: originUrl,
   pile,
   launchDeck,
+  launchAiSeats,
   freshAiLaunch = false,
   onWsEvent,
   onP2PEvent,
@@ -1945,7 +1951,7 @@ export function GameProvider({
         localSelection.bracket,
         localSelection.combo,
         suppliedPile,
-        resolveLocalAiSeatPlan(gameId, playerCount ?? 2),
+        resolveLocalAiSeatPlan(gameId, playerCount ?? 2, launchAiSeats),
         localSelection,
         localSleeves,
       );
@@ -2027,7 +2033,7 @@ export function GameProvider({
           if (cancelled || outcome !== "installed") return;
           controller = createGameLoopController({
             mode: mode === "local" ? "local" : "ai", difficulty,
-            aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty), playerCount,
+            aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty, launchAiSeats), playerCount,
           });
           controller.start();
           if (cancelled) return;
@@ -2059,7 +2065,7 @@ export function GameProvider({
           if (cancelled || outcome !== "installed") return;
           controller = createGameLoopController({
             mode: mode === "local" ? "local" : "ai", difficulty,
-            aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty), playerCount,
+            aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty, launchAiSeats), playerCount,
           });
           controller.start();
           if (!cancelled) audioManager.setContext("battlefield");
@@ -2128,7 +2134,7 @@ export function GameProvider({
           const resumedPlayerCount = persistedGameStateView(savedState).players.length;
           controller = createGameLoopController({
             mode: mode === "local" ? "local" : "ai", difficulty,
-            aiSeats: resolveAiSeatBindings(gameId, resumedPlayerCount, difficulty),
+            aiSeats: resolveAiSeatBindings(gameId, resumedPlayerCount, difficulty, launchAiSeats),
             playerCount: resumedPlayerCount,
           });
           controller.start();
@@ -2162,7 +2168,7 @@ export function GameProvider({
           controller = createGameLoopController({
             mode: mode === "local" ? "local" : "ai",
             difficulty,
-            aiSeats: resolveAiSeatBindings(gameId, resumedPlayerCount, difficulty),
+            aiSeats: resolveAiSeatBindings(gameId, resumedPlayerCount, difficulty, launchAiSeats),
             playerCount: resumedPlayerCount,
           });
           controller.start();
@@ -2209,7 +2215,7 @@ export function GameProvider({
             controller = createGameLoopController({
               mode: mode === "local" ? "local" : "ai",
               difficulty,
-              aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty),
+              aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty, launchAiSeats),
               playerCount,
             });
             controller.start();
@@ -2278,7 +2284,7 @@ export function GameProvider({
         controller = createGameLoopController({
           mode: mode === "local" ? "local" : "ai",
           difficulty,
-          aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty),
+          aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty, launchAiSeats),
           playerCount,
         });
         controller.start();
@@ -2670,7 +2676,7 @@ export function GameProvider({
                 : "common:engineBadge.inBrowserTooltip",
             ),
           );
-          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig, pile);
+          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig, pile, launchAiSeats);
           await setupLocal(deckList);
         }
       };
@@ -2699,7 +2705,7 @@ export function GameProvider({
       audioManager.setContext("menu");
       resetLocalStore();
     };
-  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, hostBroker, roomName, source, draftId, originUrl, pile, launchDeck, freshAiLaunch]);
+  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, hostBroker, roomName, source, draftId, originUrl, pile, launchDeck, launchAiSeats, freshAiLaunch]);
 
   // Seat identities derive AFTER the setup effect above: setup re-seeds the
   // random fallback on every mount, so a derivation placed before it would

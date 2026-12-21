@@ -233,8 +233,8 @@
         "body": "Resolver significa que você passa a prioridade para que a mágica ou habilidade do topo da pilha possa resolver se todos os outros também passarem."
       },
       "passToEnd": {
-        "title": "Passar até o Fim",
-        "body": "Passar até o Fim continua passando a prioridade durante o turno, a menos que uma escolha, parada ou o Controle Total interrompa."
+        "title": "Encerrar turno",
+        "body": "Encerrar turno, no turno de qualquer jogador, continua passando a prioridade até o turno atual terminar, a menos que uma escolha, uma parada ou o Controle Total interrompa. Quando outro jogador conjura uma mágica ou ativa uma habilidade que não seja de mana, você recebe a prioridade; em Menos paradas, só se puder responder."
       },
       "manaPayment": {
         "title": "Pagamento de mana",

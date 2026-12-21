@@ -102,6 +102,77 @@ fn declared_death_watch_slot(condition: &DelayedTriggerCondition) -> Option<usiz
     (**trigger == expected).then_some(index)
 }
 
+/// Which parent reference a control-change watch's subject names, read from the
+/// parser-emitted condition (before the binders erase it).
+#[derive(Clone, Copy)]
+enum ControlWatchSubject {
+    /// A declared target slot (`ParentTargetSlot`: Stolen Uniform).
+    Slot(usize),
+    /// The bare `ParentTarget` anaphor, bound at install time to the chain's sole declared object target (Ogre Geargrabber).
+    Parent,
+}
+
+/// CR 400.7 + CR 603.7c: the parent reference whose creation-time occurrence a
+/// lose-control delayed watch is bound to, if any.
+fn control_change_watch_subject(
+    condition: &DelayedTriggerCondition,
+) -> Option<ControlWatchSubject> {
+    let trigger = match condition {
+        DelayedTriggerCondition::WhenNextEvent {
+            trigger,
+            or_trigger: None,
+            ..
+        }
+        | DelayedTriggerCondition::WheneverEvent { trigger, .. } => trigger,
+        // An `or_trigger` is a second event shape the one stamp could not
+        // describe; every other condition carries no trigger definition.
+        DelayedTriggerCondition::WhenNextEvent {
+            or_trigger: Some(_),
+            ..
+        }
+        | DelayedTriggerCondition::AtNextPhase { .. }
+        | DelayedTriggerCondition::AtNextPhaseForPlayer { .. }
+        | DelayedTriggerCondition::AtBeginningOfAddedPhase { .. }
+        | DelayedTriggerCondition::AtBeginningOfGrantedTurn { .. }
+        | DelayedTriggerCondition::WhenLeavesPlay { .. }
+        | DelayedTriggerCondition::WhenDies { .. }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered { .. }
+        | DelayedTriggerCondition::WhenEntersBattlefield { .. }
+        | DelayedTriggerCondition::WhenDiesOrExiled { .. } => return None,
+    };
+    // CR 603.10d: only the lose side is a look-back trigger, judged on the
+    // observation its event carries, which is the occurrence the stamp names.
+    // The gain side matches without an observation and is not stamped.
+    if !crate::game::triggers::is_look_back_control_change(&trigger.mode) {
+        return None;
+    }
+    // Same let-else shape as `declared_death_watch_slot`: only the two parent
+    // anaphors name a creation-time object; `SelfRef` and typed subjects are
+    // judged by the matcher itself.
+    if let Some(TargetFilter::ParentTargetSlot { index }) = trigger.valid_card {
+        return Some(ControlWatchSubject::Slot(index));
+    }
+    (trigger.valid_card == Some(TargetFilter::ParentTarget)).then_some(ControlWatchSubject::Parent)
+}
+
+/// CR 608.2c + CR 115.1: "that <permanent>" in a chain that announced one
+/// target names that target. The installing clause can sit below a
+/// resolution-time instruction (Ogre Geargrabber's `Attach`) and inherit no
+/// targets, so the referent is read from the chain root through the
+/// declared-slot authority, with its announced pin and its CR 608.2b
+/// legality stamp. A chain with a second declared slot names no single
+/// object here, and a player slot is not a permanent: neither binds.
+fn sole_declared_object_entry(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<crate::game::ability_utils::DeclaredTargetEntry> {
+    if crate::game::targeting::resolve_parent_slot_from_root(state, ability, 1).is_some() {
+        return None;
+    }
+    crate::game::targeting::resolve_live_parent_slot_entry_from_root(state, ability, 0)
+        .filter(|entry| matches!(entry.target, TargetRef::Object(_)))
+}
+
 fn bind_death_return_to_arrival(effect: &mut Effect) {
     // CR 400.7e + CR 603.7c: A direct return finds the object the death put
     // in the graveyard. Both spellings use the event-subject currency check.
@@ -198,6 +269,19 @@ pub fn resolve(
     // CR 603.7a: the origin is the parsed condition and effect, before any binder rewrites them,
     // so each resolution of one creating ability makes the same delayed ability.
     let parsed_origin = (condition.clone(), (*effect_def.effect).clone());
+    // CR 400.7 + CR 603.7c + CR 608.2c: a lose-control watch's subject, and the
+    // declared-slot entry it names, read from the chain root.
+    let control_watch = control_change_watch_subject(&condition).map(|subject| {
+        let entry = match subject {
+            ControlWatchSubject::Slot(index) => {
+                crate::game::targeting::resolve_live_parent_slot_entry_from_root(
+                    state, ability, index,
+                )
+            }
+            ControlWatchSubject::Parent => sole_declared_object_entry(state, ability),
+        };
+        (subject, entry)
+    });
     let delayed_watch_incarnation = if let Some(index) = declared_death_watch_slot(&condition) {
         // CR 400.7 + CR 603.7c: The ID-level read can succeed for an inherited
         // operand after a blink. Check this exact declaration's pin as well.
@@ -221,6 +305,38 @@ pub fn resolve(
         };
         bind_death_return_to_arrival(&mut effect_def.effect);
         Some(pin)
+    } else if matches!(&condition, DelayedTriggerCondition::WheneverEvent { trigger, .. }
+        if trigger.mode == crate::types::triggers::TriggerMode::DamageDone
+            && trigger.valid_source == Some(TargetFilter::ParentTarget))
+    {
+        // CR 603.7c + CR 400.7: "that creature" watches the chosen
+        // incarnation even when the payload itself names only its source.
+        ability
+            .context
+            .forwarded_result_context
+            .as_deref()
+            .and_then(|result| {
+                match (
+                    ability.targets.as_slice(),
+                    result.object_incarnations.as_slice(),
+                ) {
+                    ([TargetRef::Object(id)], [pin]) if *id == pin.object_id => Some(*pin),
+                    _ => None,
+                }
+            })
+    } else if let Some((_, entry)) = &control_watch {
+        // CR 400.7 + CR 603.7c: "that <permanent>" in a lose-control watch names
+        // the object the creating instruction referred to, at its announced
+        // occurrence; a later object with the same id is a new object.
+        entry.as_ref().and_then(|entry| match entry.target {
+            TargetRef::Object(id) => entry.pin.filter(|pin| pin.object_id == id).or_else(|| {
+                state
+                    .objects
+                    .get(&id)
+                    .map(ObjectIncarnationRef::from_object)
+            }),
+            TargetRef::Player(_) => None,
+        })
     } else {
         None
     };
@@ -394,7 +510,18 @@ pub fn resolve(
         | DelayedTriggerCondition::WhenEntersBattlefield { .. }
         | DelayedTriggerCondition::WhenDiesOrExiled { .. } => Vec::new(),
     };
-    let references_empty_parent = ability.targets.is_empty()
+    // CR 608.2c: the referents a bare `ParentTarget` in the condition names. A
+    // lose-control watch on the parent anaphor reads the chain's sole declared
+    // object target (above); every other condition keeps the installing
+    // clause's own targets, so the empty-parent refusal below (#8721) is
+    // unchanged for them.
+    let condition_parent_targets: Vec<TargetRef> = match &control_watch {
+        Some((ControlWatchSubject::Parent, entry)) => {
+            entry.iter().map(|entry| entry.target.clone()).collect()
+        }
+        Some((ControlWatchSubject::Slot(_), _)) | None => ability.targets.clone(),
+    };
+    let references_empty_parent = condition_parent_targets.is_empty()
         && over_fire_prone_triggers.iter().any(|trigger| {
             [
                 &trigger.valid_source,
@@ -414,7 +541,7 @@ pub fn resolve(
         return Ok(());
     }
 
-    bind_contextual_filter_to_condition(&mut condition, &ability.targets);
+    bind_contextual_filter_to_condition(&mut condition, &condition_parent_targets);
 
     // CR 603.7b: The next-turn window is fixed at creation. The parser emits the
     // symbolic `AfterCreationTurn` floor (compile-time AST has no runtime turn
@@ -2740,6 +2867,107 @@ mod tests {
     use crate::types::player::PlayerId;
     use crate::types::triggers::{PlaneswalkRole, TriggerMode};
 
+    /// CR 608.2c + CR 603.7c: a lose-control watch on the bare `ParentTarget`
+    /// anaphor ("When you lose control of that Equipment", Ogre Geargrabber)
+    /// binds the chain's sole declared object target, read from the chain root.
+    /// A chain with two declared slots names no single object, and a chain with
+    /// none names nothing: neither installs (the #8721 over-fire guard for this
+    /// shape). No printed card has the refused shapes; they are the fail-closed
+    /// floor under the binding, not coverage of a live card.
+    #[test]
+    fn a_lose_control_parent_watch_binds_only_a_sole_declared_object_target() {
+        fn run(root: &[usize], sub: &[usize]) -> (GameState, Vec<ObjectId>) {
+            let mut state = GameState::new_two_player(42);
+            let ids: Vec<ObjectId> = [10u64, 11]
+                .iter()
+                .map(|card| {
+                    crate::game::zones::create_object(
+                        &mut state,
+                        CardId(*card),
+                        PlayerId(1),
+                        format!("Equipment {card}"),
+                        Zone::Battlefield,
+                    )
+                })
+                .collect();
+            let pick = |slots: &[usize]| -> Vec<TargetRef> {
+                slots
+                    .iter()
+                    .map(|slot| TargetRef::Object(ids[*slot]))
+                    .collect()
+            };
+            let trigger = TriggerDefinition::new(TriggerMode::ChangesController {
+                side: crate::types::triggers::ControlChangeSide::Loses,
+            })
+            .valid_card(TargetFilter::ParentTarget);
+            let mut ability = ResolvedAbility::new(
+                Effect::CreateDelayedTrigger {
+                    condition: DelayedTriggerCondition::WhenNextEvent {
+                        trigger: Box::new(trigger),
+                        or_trigger: None,
+                        lifetime: DelayedTriggerLifetime::Persistent,
+                    },
+                    effect: Box::new(AbilityDefinition::new(
+                        AbilityKind::Spell,
+                        Effect::UnattachAll {
+                            attachment: TargetFilter::ParentTarget,
+                            target: TargetFilter::Any,
+                        },
+                    )),
+                    uses_tracked_set: false,
+                },
+                pick(root),
+                ObjectId(1),
+                PlayerId(0),
+            );
+            if !sub.is_empty() {
+                ability.sub_ability = Some(Box::new(ResolvedAbility::new(
+                    Effect::Bounce {
+                        target: TargetFilter::ParentTarget,
+                        destination: None,
+                        selection: BounceSelection::Targeted,
+                    },
+                    pick(sub),
+                    ObjectId(1),
+                    PlayerId(0),
+                )));
+            }
+            let mut events = Vec::new();
+            resolve(&mut state, &ability, &mut events).expect("resolve");
+            (state, ids)
+        }
+
+        // One declared slot: installs, bound to it at its current incarnation.
+        let (state, ids) = run(&[0], &[]);
+        assert_eq!(state.delayed_triggers.len(), 1, "the sole slot binds");
+        let installed = &state.delayed_triggers[0];
+        let DelayedTriggerCondition::WhenNextEvent { trigger, .. } = &installed.condition else {
+            panic!("unexpected condition {:?}", installed.condition);
+        };
+        assert_eq!(
+            trigger.valid_card,
+            Some(TargetFilter::SpecificObject { id: ids[0] })
+        );
+        assert_eq!(
+            installed.ability.context.delayed_watch_incarnation,
+            Some(ObjectIncarnationRef::from_object(&state.objects[&ids[0]]))
+        );
+
+        // Two declared slots: "that Equipment" names no single object.
+        let (state, _) = run(&[0], &[1]);
+        assert!(
+            state.delayed_triggers.is_empty(),
+            "two declared slots must not bind either one"
+        );
+
+        // No declared slot: the empty-parent refusal holds for this shape.
+        let (state, _) = run(&[], &[]);
+        assert!(
+            state.delayed_triggers.is_empty(),
+            "no declared slot must not widen the watch"
+        );
+    }
+
     /// CR 603.7c (issue #8721): the over-fire guard covers `WhenNextEvent`, not
     /// only `WheneverEvent`.
     ///
@@ -3267,6 +3495,7 @@ mod tests {
         let non_departure_event = crate::types::events::GameEvent::CardsDrawn {
             player_id: PlayerId(0),
             count: 1,
+            hand_slot: None,
         };
 
         let trigger = || Box::new(TriggerDefinition::new(TriggerMode::ChangesZone));

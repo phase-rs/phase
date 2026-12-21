@@ -1481,8 +1481,9 @@ pub enum ResolvedTurnTally {
         source: ObjectId,
         ability_index: usize,
     },
+    /// CR 400.7: the exact incarnation that became tapped.
     ObjectTapped {
-        object: ObjectId,
+        object: ObjectIncarnationRef,
     },
     CounterPlacement {
         object: ObjectId,
@@ -1495,6 +1496,23 @@ pub enum ResolvedTurnTally {
     CardsDiscarded {
         player: PlayerId,
     },
+}
+
+/// The direction of one `ResolvedLedgerEdit::TurnTally` change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResolvedTallyChange {
+    /// The tally counts `by` more occurrences.
+    #[default]
+    Increase,
+    /// An undone manual mana tap withdraws the tap occurrence it
+    /// counted; the entry is removed when it reaches zero.
+    Decrease,
+}
+
+impl ResolvedTallyChange {
+    pub fn is_increase(&self) -> bool {
+        matches!(self, Self::Increase)
+    }
 }
 
 /// A named once-per-turn permission slot consumed by a completed play or cast.
@@ -1590,12 +1608,15 @@ pub enum ResolvedLedgerEdit {
         counter: ResolvedLoopDecisionCounter,
         expected_old: u64,
     },
-    /// One increase of a per-turn tally by `by` from its prior value.
+    /// One change of a per-turn tally by `by` from its prior value, in the
+    /// direction `change` names.
     TurnTally {
         tally: ResolvedTurnTally,
         expected_old: u32,
         #[serde(default = "one_u32")]
         by: u32,
+        #[serde(default, skip_serializing_if = "ResolvedTallyChange::is_increase")]
+        change: ResolvedTallyChange,
     },
     /// Append one player action to this turn's action history.
     PlayerActionRecorded {
@@ -3122,6 +3143,7 @@ pub enum ResolvedLedgerEditReplayInvariantError {
     },
     PermissionAlreadyConsumed(ResolvedOncePerTurnPermission),
     CounterOverflow,
+    CounterUnderflow,
     LoopDecisionTallyMismatch {
         counter: ResolvedLoopDecisionCounter,
         expected: u64,
@@ -3194,6 +3216,7 @@ impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
                 write!(f, "resolved {permission:?} permission was already consumed")
             }
             Self::CounterOverflow => write!(f, "resolved ledger command overflows a counter"),
+            Self::CounterUnderflow => write!(f, "resolved ledger command underflows a counter"),
             Self::LoopDecisionTallyMismatch {
                 counter,
                 expected,
@@ -5785,8 +5808,17 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
         } => turn_zone_change_keys.is_empty() || has_duplicate_values(turn_zone_change_keys),
         ResolvedLedgerEdit::LoopDecisionTallied { expected_old, .. } => *expected_old == u64::MAX,
         ResolvedLedgerEdit::TurnTally {
-            expected_old, by, ..
-        } => *by == 0 || expected_old.checked_add(*by).is_none(),
+            expected_old,
+            by,
+            change,
+            ..
+        } => {
+            *by == 0
+                || match change {
+                    ResolvedTallyChange::Increase => expected_old.checked_add(*by).is_none(),
+                    ResolvedTallyChange::Decrease => *by > *expected_old,
+                }
+        }
         ResolvedLedgerEdit::PlayerActionRecorded { expected_len, .. }
         | ResolvedLedgerEdit::DamageDealt { expected_len, .. } => *expected_len == u32::MAX,
         ResolvedLedgerEdit::TriggerFired { .. }
@@ -7324,6 +7356,80 @@ mod tests {
             .unwrap();
     }
 
+    /// CR 400.7: a journal written before the tap tally was keyed by incarnation
+    /// stored the tapped object as a bare id, which decodes to
+    /// `LEGACY_INCARNATION`. An `Increase` omits `change`, and a `Decrease`
+    /// includes it.
+    #[test]
+    fn object_tapped_tally_edit_reads_legacy_journals_and_omits_an_increase() {
+        let legacy: ResolvedLedgerEdit = serde_json::from_str(
+            r#"{"TurnTally":{"tally":{"ObjectTapped":{"object":3}},"expected_old":0,"by":1}}"#,
+        )
+        .expect("a legacy object-tapped edit decodes");
+        assert_eq!(
+            legacy,
+            ResolvedLedgerEdit::TurnTally {
+                tally: ResolvedTurnTally::ObjectTapped {
+                    object: ObjectIncarnationRef::of(ObjectId(3), LEGACY_INCARNATION),
+                },
+                expected_old: 0,
+                by: 1,
+                change: ResolvedTallyChange::Increase,
+            }
+        );
+
+        let tally = ResolvedTurnTally::ObjectTapped {
+            object: ObjectIncarnationRef::of(ObjectId(3), 2),
+        };
+        let increase = ResolvedLedgerEdit::TurnTally {
+            tally,
+            expected_old: 0,
+            by: 1,
+            change: ResolvedTallyChange::Increase,
+        };
+        assert_eq!(
+            serde_json::to_value(&increase).unwrap(),
+            serde_json::json!({"TurnTally": {
+                "tally": {"ObjectTapped": {"object": {"object_id": 3, "incarnation": 2}}},
+                "expected_old": 0,
+                "by": 1,
+            }}),
+            "an increase serializes with no change field"
+        );
+        let decrease = ResolvedLedgerEdit::TurnTally {
+            tally,
+            expected_old: 1,
+            by: 1,
+            change: ResolvedTallyChange::Decrease,
+        };
+        let json = serde_json::to_value(&decrease).unwrap();
+        assert_eq!(json["TurnTally"]["change"], "Decrease");
+        assert_eq!(
+            serde_json::from_value::<ResolvedLedgerEdit>(json).unwrap(),
+            decrease
+        );
+    }
+
+    /// A decrease must withdraw at least one and no more than the tally holds.
+    #[test]
+    fn a_decrease_past_zero_is_an_invalid_turn_tally_edit() {
+        let edit = |expected_old, by| ResolvedLedgerEdit::TurnTally {
+            tally: ResolvedTurnTally::ObjectTapped {
+                object: ObjectIncarnationRef::of(ObjectId(3), 2),
+            },
+            expected_old,
+            by,
+            change: ResolvedTallyChange::Decrease,
+        };
+        assert!(
+            !ledger_edit_is_invalid(&edit(1, 1)),
+            "reach: 1 - 1 is valid"
+        );
+        assert!(ledger_edit_is_invalid(&edit(1, 2)));
+        assert!(ledger_edit_is_invalid(&edit(0, 1)));
+        assert!(ledger_edit_is_invalid(&edit(1, 0)));
+    }
+
     /// CR 732.1b: a turn tally and a loop-decision tally live on the state, so retiring drops
     /// their edits, while a spell-cast edit is kept.
     #[test]
@@ -7333,10 +7439,11 @@ mod tests {
         for edit in [
             ResolvedLedgerEdit::TurnTally {
                 tally: ResolvedTurnTally::ObjectTapped {
-                    object: ObjectId(3),
+                    object: ObjectIncarnationRef::of(ObjectId(3), 1),
                 },
                 expected_old: 0,
                 by: 1,
+                change: ResolvedTallyChange::Increase,
             },
             ResolvedLedgerEdit::LoopDecisionTallied {
                 counter: ResolvedLoopDecisionCounter::Optional,

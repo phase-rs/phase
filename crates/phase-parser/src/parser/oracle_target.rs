@@ -4713,6 +4713,15 @@ fn parse_type_phrase_folding_unbound<'a>(
             let right_is_bare_card = is_article_led_bare_card(after_trimmed);
             let qualified_card_candidate =
                 *separator == "or " && left_card_suffix && right_is_bare_card;
+            // CR 109.2 + CR 115.1a + CR 110.5: "artifact or tapped creature"
+            // describes one target. Require a noun on each side so shared-head
+            // statuses ("tapped or blocking creature") stay in the prefix parser.
+            let right_has_tap_status = *separator == "or "
+                && (card_type.is_some() || subtype.is_some())
+                && parse_combat_status_prefix(after_trimmed).is_some_and(|(prop, consumed)| {
+                    matches!(prop, FilterProp::Tapped | FilterProp::Untapped)
+                        && starts_with_type_word(&after_trimmed[consumed..])
+                });
             let can_recurse = if separator.starts_with(',') {
                 starts_with_or_article_type_segment(after_trimmed)
             } else {
@@ -4748,16 +4757,8 @@ fn parse_type_phrase_folding_unbound<'a>(
                     // shared trailing controller suffix, collapsing to
                     // `Typed{[Subtype(Spider)]}` with no controller.
                     //
-                    // NOTE the precise delta: the third disjunct below ALREADY
-                    // accepts a supertype-led right conjunct when the left conjunct
-                    // carried a "card" noun (`left_card_suffix`). What this adds is
-                    // the no-card-suffix case, and ONLY the supertype lead — not
-                    // the rest of `starts_with_type_phrase_lead` (color,
-                    // color-quality, combat-status, leading P/T). Those leads are
-                    // deliberately excluded: "tapped and attacking" / "tapped and
-                    // transformed" are conjoined STATUS adjectives, not a type
-                    // union, and admitting them here would put a heavily-pinned
-                    // combat-status family in the blast radius for no card's gain.
+                    // Keep bare connectors narrower than the card-suffix case:
+                    // "tapped and attacking" conjoins adjectives on one noun.
                     //
                     // The supertype must be FOLLOWED by a type-phrase lead. A
                     // supertype word alone is an ADJECTIVE conjunction, not a type
@@ -4773,6 +4774,7 @@ fn parse_type_phrase_folding_unbound<'a>(
                     // "basic Plains card").
                     || nom_target::parse_supertype_prefix(after_trimmed)
                         .is_ok_and(|(rest, _)| starts_with_type_phrase_lead(rest))
+                    || right_has_tap_status
                     || (left_card_suffix
                         && !right_is_bare_card
                         && starts_with_or_article_type_segment(after_trimmed))
@@ -4877,16 +4879,21 @@ fn parse_type_phrase_folding_unbound<'a>(
                 let right_is_article_led = alt((tag::<_, _, OracleError<'_>>("an "), tag("a ")))
                     .parse(after_trimmed)
                     .is_ok();
-                let shared_props: Vec<FilterProp> =
-                    if right_is_article_led || left_head_noun || right_repeats_left_head {
-                        properties
-                            .iter()
-                            .filter(|prop| !is_adjective_prefix_prop(prop))
-                            .cloned()
-                            .collect()
-                    } else {
-                        properties.clone()
-                    };
+                // CR 608.2c + CR 110.5: a separately tap-qualified noun also
+                // keeps its own adjectives. Trailing controller scope still spreads.
+                let shared_props: Vec<FilterProp> = if right_is_article_led
+                    || left_head_noun
+                    || right_repeats_left_head
+                    || right_has_tap_status
+                {
+                    properties
+                        .iter()
+                        .filter(|prop| !is_adjective_prefix_prop(prop))
+                        .cloned()
+                        .collect()
+                } else {
+                    properties.clone()
+                };
                 return (finalize_or_disjunction(combined, &shared_props), final_rest);
             }
         }
@@ -5997,6 +6004,21 @@ fn classify_negation(negated: &str) -> NegationResult {
                 prop: Box::new(FilterProp::IsCommander),
             })
         }),
+        // CR 508.1k / CR 509.1g: "nonattacking" and "nonblocking" negate combat
+        // status (`FilterProp::Attacking` / `FilterProp::Blocking`), never subtypes.
+        map(tag("attacking"), |_| {
+            NegationResult::Prop(FilterProp::Not {
+                prop: Box::new(FilterProp::Attacking {
+                    defender: None,
+                    scope: AttackDefenderMatch::default(),
+                }),
+            })
+        }),
+        map(tag("blocking"), |_| {
+            NegationResult::Prop(FilterProp::Not {
+                prop: Box::new(FilterProp::Blocking),
+            })
+        }),
     )))
     .parse(negated)
     {
@@ -6879,13 +6901,25 @@ pub(crate) fn is_adjective_prefix_prop(prop: &FilterProp) -> bool {
             // "exiled") qualify only the noun they precede.
             | FilterProp::FaceDown
             | FilterProp::InZone { zone: Zone::Exile }
-    ) || is_face_up_adjective_prop(prop)
+    ) || is_negated_adjective_prefix_prop(prop)
 }
 
-/// CR 406.3: "face-up" is read as "not face down"; like its "face-down"
-/// sibling it qualifies only the noun it precedes.
-fn is_face_up_adjective_prop(prop: &FilterProp) -> bool {
-    matches!(prop, FilterProp::Not { prop } if **prop == FilterProp::FaceDown)
+/// CR 406.3 + CR 508.1k + CR 509.1g: negated adjective prefixes ("face-up",
+/// "nonattacking", "nonblocking") qualify only the noun they precede.
+/// `FilterProp::IsCommander` stays excluded because postnominal `"except for
+/// commanders"` (e.g. Slash the Ranks) also lowers to `Not(IsCommander)` and
+/// must distribute across `Or` legs.
+fn is_negated_adjective_prefix_prop(prop: &FilterProp) -> bool {
+    matches!(
+        prop,
+        FilterProp::Not { prop }
+            if matches!(
+                &**prop,
+                FilterProp::FaceDown
+                    | FilterProp::Attacking { defender: None, .. }
+                    | FilterProp::Blocking
+            )
+    )
 }
 
 /// Returns true when `prop` reads a creature's power and/or toughness.
@@ -10040,8 +10074,11 @@ fn parse_cost_paid_mana_value_reference(
 }
 
 /// CR 608.2k: the object noun of a cost participle phrase ("the sacrificed
-/// creature", "the discarded card"). The single vocabulary shared by every
-/// reader of an object paid for an ability's cost.
+/// creature", "the discarded card") and of the sole single-object untap
+/// demonstrative cost reference ("that land"). The single vocabulary shared by
+/// every reader of an object paid for an ability's cost; only the demonstrative
+/// arm is gated by the enclosing ability's sole slot-binding cost kind and
+/// single-object untap binding.
 pub(crate) fn parse_cost_paid_object_noun(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
@@ -10977,6 +11014,25 @@ pub(crate) fn parse_cost_paid_object_reference<'a>(
                     not(tag("'")),
                 ),
             ),
+            // CR 608.2k + CR 701.26b: a demonstrative "that <noun>" names the
+            // object selected to pay a sole-slot-binding untap cost that
+            // selects exactly one object (Benthic Explorers: "Untap a tapped
+            // land an opponent controls: Add one mana of any type that land
+            // could produce"). Multi-object untap costs (e.g. Halo Fountain's
+            // "Untap two tapped creatures you control") bind no singular
+            // runtime snapshot, so any other, multi-object, or ambiguous cost
+            // context leaves the phrase unbound. The possessive guard keeps
+            // "that land's controller" on the later ParentTargetController arm.
+            |i| {
+                if !ctx.sole_single_object_untap_cost_binding() {
+                    return Err(oracle_err(i));
+                }
+                value(
+                    (),
+                    (tag("that "), parse_cost_paid_object_noun, not(tag("'"))),
+                )
+                .parse(i)
+            },
         )),
     )
     .parse(input)
@@ -20932,6 +20988,124 @@ mod tests {
     }
 
     #[test]
+    fn that_land_is_cost_paid_object_only_under_sole_untap_context() {
+        let untap_ctx = || ParseContext {
+            current_ability_cost_components: vec![
+                vec![CostCategory::TapsSelf, CostCategory::ManaOnly],
+                vec![CostCategory::UntapsOtherPermanents],
+            ],
+            current_ability_single_object_cost_binding: Some(CostCategory::UntapsOtherPermanents),
+            ..Default::default()
+        };
+
+        let mut ctx = untap_ctx();
+        let (filter, rest) = parse_target_with_ctx("that land", &mut ctx);
+        assert_eq!(
+            filter,
+            TargetFilter::CostPaidObject,
+            "CR 608.2k + CR 701.26b: sole single-object Untap cost binds the demonstrative"
+        );
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+
+        let mut ctx = untap_ctx();
+        let (filter, rest) = parse_target_with_ctx("that land's controller", &mut ctx);
+        assert_eq!(
+            filter,
+            TargetFilter::ParentTargetController,
+            "possessive guard: \"that land's controller\" keeps its controller arm"
+        );
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+
+        let (default_filter, _) = parse_target("that land");
+        assert_ne!(
+            default_filter,
+            TargetFilter::CostPaidObject,
+            "default context leaves \"that land\" unbound"
+        );
+
+        let mut tap_ctx = ParseContext {
+            current_ability_cost_components: vec![vec![CostCategory::TapsOtherCreatures]],
+            ..Default::default()
+        };
+        let (tap_filter, _) = parse_target_with_ctx("that land", &mut tap_ctx);
+        assert_ne!(
+            tap_filter,
+            TargetFilter::CostPaidObject,
+            "Tap cost is not the sole Untap cost binding authority"
+        );
+
+        let mut multi_object_ctx = ParseContext {
+            current_ability_cost_components: vec![
+                vec![CostCategory::TapsSelf, CostCategory::ManaOnly],
+                vec![CostCategory::UntapsOtherPermanents],
+            ],
+            current_ability_single_object_cost_binding: None,
+            ..Default::default()
+        };
+        let (multi_filter, _) = parse_target_with_ctx("that land", &mut multi_object_ctx);
+        assert_ne!(
+            multi_filter,
+            TargetFilter::CostPaidObject,
+            "multi-object untap cost does not bind a singular demonstrative"
+        );
+
+        let (sacrificed, rest) = parse_target("the sacrificed creature");
+        assert_eq!(sacrificed, TargetFilter::CostPaidObject);
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+    }
+
+    /// CR 608.2k + CR 701.26b: the context's singular-object signal is computed
+    /// from the parsed `AbilityCost`: only an Untap-direction `TapCreatures`
+    /// with fixed `Count { count: 1 }` qualifies; multi-object, variable,
+    /// aggregate, and Tap-direction requirements fail closed.
+    #[test]
+    fn sole_single_object_cost_binding_requires_fixed_count_one_untap() {
+        use crate::parser::oracle_ir::context::sole_single_object_cost_binding;
+        use crate::types::ability::{AbilityCost, TapCreaturesRequirement, TapStateChange};
+
+        let untap = |requirement| AbilityCost::TapCreatures {
+            requirement,
+            filter: TargetFilter::Any,
+            direction: TapStateChange::Untap,
+        };
+        let with_tap_self = |leg| AbilityCost::Composite {
+            costs: vec![AbilityCost::Tap, leg],
+        };
+        assert_eq!(
+            sole_single_object_cost_binding(&with_tap_self(untap(
+                TapCreaturesRequirement::Count { count: 1 }
+            ))),
+            Some(CostCategory::UntapsOtherPermanents)
+        );
+        for requirement in [
+            TapCreaturesRequirement::Count { count: 2 },
+            TapCreaturesRequirement::AnnouncedX,
+            TapCreaturesRequirement::ResolutionX,
+            TapCreaturesRequirement::total_power_at_least(2),
+        ] {
+            assert_eq!(
+                sole_single_object_cost_binding(&with_tap_self(untap(requirement))),
+                None,
+                "non-singular untap requirement {requirement:?} must not bind one object"
+            );
+        }
+        assert_eq!(
+            sole_single_object_cost_binding(&AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::Count { count: 1 },
+                filter: TargetFilter::Any,
+                direction: TapStateChange::Tap,
+            }),
+            None,
+            "Tap-direction Count1 is not an Untap cost-paid binding"
+        );
+        assert_eq!(
+            sole_single_object_cost_binding(&AbilityCost::Tap),
+            None,
+            "a cost with no slot-binding component binds nothing"
+        );
+    }
+
+    #[test]
     fn the_blighted_creature_is_an_effect_bound_object_reference() {
         // CR 701.68c: the phrase names the object chosen when blighting.
         let (filter, rest) = parse_target("the blighted creature");
@@ -21807,6 +21981,230 @@ mod tests {
             "FilterProp::Goaded must register as a leg-local adjective prefix, or it \
              distributes across earlier Or legs and silently breaks 'goaded X or Y' filters"
         );
+    }
+
+    #[test]
+    fn nonattacking_and_nonblocking_are_registered_as_leg_local_adjective_prefixes() {
+        let not_attacking = FilterProp::Not {
+            prop: Box::new(FilterProp::Attacking {
+                defender: None,
+                scope: AttackDefenderMatch::default(),
+            }),
+        };
+        let not_blocking = FilterProp::Not {
+            prop: Box::new(FilterProp::Blocking),
+        };
+        let not_face_down = FilterProp::Not {
+            prop: Box::new(FilterProp::FaceDown),
+        };
+        let not_commander = FilterProp::Not {
+            prop: Box::new(FilterProp::IsCommander),
+        };
+        for prop in [&not_attacking, &not_blocking, &not_face_down] {
+            assert!(
+                is_adjective_prefix_prop(prop),
+                "{prop:?} must stay leg-local in is_adjective_prefix_prop"
+            );
+        }
+        assert!(
+            !is_adjective_prefix_prop(&not_commander),
+            "{not_commander:?} must remain distributable so postnominal \"except for commanders\" reaches all Or legs"
+        );
+
+        // Slash the Ranks: trailing postnominal "except for commanders" must
+        // distribute Not(IsCommander) across both Creature and Planeswalker legs.
+        let slash = crate::parser::parse_oracle_text(
+            "Destroy all creatures and planeswalkers except for commanders.",
+            "Slash the Ranks",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let crate::types::Effect::DestroyAll { target, .. } = &*slash.abilities[0].effect else {
+            panic!(
+                "Slash the Ranks: expected DestroyAll effect, got {:?}",
+                slash.abilities[0].effect
+            );
+        };
+        let TargetFilter::Or { filters } = target else {
+            panic!("Slash the Ranks: expected Or target filter, got {target:?}");
+        };
+        assert_eq!(filters.len(), 2, "Slash the Ranks: expected 2 Or legs");
+        for expected_type in [TypeFilter::Creature, TypeFilter::Planeswalker] {
+            let matching_leg = filters
+                .iter()
+                .find_map(|f| match f {
+                    TargetFilter::Typed(tf) if tf.type_filters.contains(&expected_type) => Some(tf),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "Slash the Ranks: expected Typed leg with {expected_type:?} in {filters:?}"
+                    )
+                });
+            assert!(
+                matching_leg.properties.contains(&not_commander),
+                "Slash the Ranks: {expected_type:?} leg must carry Not(IsCommander): {matching_leg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nonattacking_and_nonblocking_parse_without_subtype_fallback() {
+        let not_attacking = FilterProp::Not {
+            prop: Box::new(FilterProp::Attacking {
+                defender: None,
+                scope: AttackDefenderMatch::default(),
+            }),
+        };
+        let not_blocking = FilterProp::Not {
+            prop: Box::new(FilterProp::Blocking),
+        };
+
+        let assert_typed = |filter: &TargetFilter,
+                            expected_props: &[FilterProp],
+                            expected_controller: Option<ControllerRef>,
+                            label: &str| {
+            let TargetFilter::Typed(tf) = filter else {
+                panic!("{label}: expected Typed filter, got {filter:?}");
+            };
+            assert!(
+                tf.type_filters.contains(&TypeFilter::Creature),
+                "{label}: expected Creature type filter in {tf:?}"
+            );
+            assert!(
+                !tf.type_filters
+                    .iter()
+                    .any(|t| matches!(t, TypeFilter::Non(_))),
+                "{label}: must not lower combat status to Non(Subtype): {tf:?}"
+            );
+            for prop in expected_props {
+                assert!(
+                    tf.properties.contains(prop),
+                    "{label}: expected property {prop:?} in {tf:?}"
+                );
+            }
+            assert_eq!(tf.controller, expected_controller, "{label}: controller");
+        };
+
+        // Domineering Will
+        let domineering = crate::parser::parse_oracle_text(
+            "Target player gains control of up to three target nonattacking creatures until end of turn. Untap those creatures. They block this turn if able.",
+            "Domineering Will",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_typed(
+            domineering.abilities[0].effect.target_filter().unwrap(),
+            std::slice::from_ref(&not_attacking),
+            None,
+            "Domineering Will",
+        );
+
+        // Alarum
+        let alarum = crate::parser::parse_oracle_text(
+            "Untap target nonattacking creature. It gets +1/+3 until end of turn.",
+            "Alarum",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_typed(
+            alarum.abilities[0].effect.target_filter().unwrap(),
+            std::slice::from_ref(&not_attacking),
+            None,
+            "Alarum",
+        );
+
+        // Ruthless Instincts (first bullet)
+        let ruthless = crate::parser::parse_oracle_text(
+            "Choose one —\n• Target nonattacking creature gains reach and deathtouch until end of turn. Untap it.\n• Target attacking creature gets +2/+2 and gains trample until end of turn.",
+            "Ruthless Instincts",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_typed(
+            ruthless.abilities[0].effect.target_filter().unwrap(),
+            std::slice::from_ref(&not_attacking),
+            None,
+            "Ruthless Instincts mode 1",
+        );
+
+        // Spider-Man, To the Rescue (reflexive trigger)
+        let spider_man = crate::parser::parse_oracle_text(
+            "Flash\nReach, vigilance\nNo One Dies! — When Spider-Man enters, you may tap him. When you do, another target nonattacking creature you control gains indestructible until end of turn. (Damage and effects that say \"destroy\" don't destroy it.)",
+            "Spider-Man, To the Rescue",
+            &["Flash".to_string(), "Reach".to_string(), "Vigilance".to_string()],
+            &["Creature".to_string()],
+            &["Spider".to_string(), "Human".to_string(), "Hero".to_string()],
+        );
+        let reflexive_target = spider_man.triggers[0]
+            .execute
+            .as_deref()
+            .and_then(|e| e.sub_ability.as_deref())
+            .and_then(|s| s.effect.target_filter())
+            .expect("Spider-Man reflexive target");
+        assert_typed(
+            reflexive_target,
+            &[not_attacking.clone(), FilterProp::Another],
+            Some(ControllerRef::You),
+            "Spider-Man, To the Rescue",
+        );
+
+        // Unlikely Alliance (stacked comma adjectives)
+        let alliance = crate::parser::parse_oracle_text(
+            "{1}{W}: Target nonattacking, nonblocking creature gets +0/+2 until end of turn.",
+            "Unlikely Alliance",
+            &[],
+            &["Enchantment".to_string()],
+            &[],
+        );
+        assert_typed(
+            alliance.abilities[0].effect.target_filter().unwrap(),
+            &[not_attacking.clone(), not_blocking],
+            None,
+            "Unlikely Alliance",
+        );
+
+        // Hyphenated variant
+        let (hyphenated, rest) = parse_type_phrase_folding("non-attacking creature");
+        assert_eq!(rest.trim(), "");
+        assert_typed(
+            &hyphenated,
+            std::slice::from_ref(&not_attacking),
+            None,
+            "non-attacking creature",
+        );
+
+        // Disjunction locality: right_is_article_led, left_head_noun, and right-leg harvest
+        for (phrase, creature_idx, enchantment_idx) in [
+            ("nonattacking creature, or an enchantment", 0, 1),
+            ("nonattacking creature card or enchantment card", 0, 1),
+            ("enchantment or nonattacking creature", 1, 0),
+        ] {
+            let (parsed, rest) = parse_type_phrase_folding(phrase);
+            assert_eq!(rest.trim(), "", "{phrase}: expected full parse");
+            let TargetFilter::Or { filters } = parsed else {
+                panic!("{phrase}: expected Or filter, got {parsed:?}");
+            };
+            assert_eq!(filters.len(), 2, "{phrase}: expected 2 legs");
+            let TargetFilter::Typed(creature_tf) = &filters[creature_idx] else {
+                panic!("{phrase}: expected Typed creature leg");
+            };
+            let TargetFilter::Typed(enchantment_tf) = &filters[enchantment_idx] else {
+                panic!("{phrase}: expected Typed enchantment leg");
+            };
+            assert!(
+                creature_tf.properties.contains(&not_attacking),
+                "{phrase}: creature leg must carry Not(Attacking): {creature_tf:?}"
+            );
+            assert!(
+                !enchantment_tf.properties.contains(&not_attacking),
+                "{phrase}: Not(Attacking) must stay local and not leak onto enchantment leg: {enchantment_tf:?}"
+            );
+        }
     }
 
     #[test]
@@ -23288,12 +23686,121 @@ mod tests {
         }
     }
 
-    /// V5's paired negative: the disjunct is deliberately narrowed to SUPERTYPE
-    /// leads. Colour, colour-quality, combat-status and leading-P/T leads (the
-    /// rest of `starts_with_type_phrase_lead`) stay OUT, so the heavily-pinned
-    /// "tapped and attacking" family is not in the blast radius; so do the
-    /// commander and article-led-non-card forms the condition layer folds one
-    /// level up.
+    /// SHAPE — CR 115.1a + CR 110.5: only the creature alternative requires a tap.
+    #[test]
+    fn radiant_strike_has_one_disjunctive_target_then_gains_life() {
+        use crate::types::ability::{AbilityKind, Effect};
+
+        let parsed = crate::parser::parse_oracle_text(
+            "Destroy target artifact or tapped creature. You gain 3 life.",
+            "Radiant Strike",
+            &[],
+            &["Instant".into()],
+            &[],
+        );
+        let [spell] = parsed.abilities.as_slice() else {
+            panic!("expected one spell, got {:?}", parsed.abilities);
+        };
+        assert_eq!(spell.kind, AbilityKind::Spell);
+        let target = TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact)),
+                TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::Tapped])),
+            ],
+        };
+        // CR 701.8a + CR 608.2c: destroy the chosen permanent first.
+        assert_eq!(
+            *spell.effect,
+            Effect::Destroy {
+                target,
+                cant_regenerate: false
+            }
+        );
+        // CR 109.5 + CR 119.3: "you" gives the spell controller the life.
+        let gain = spell
+            .sub_ability
+            .as_deref()
+            .expect("life gain after destruction");
+        assert_eq!(
+            *gain.effect,
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 3 },
+                player: TargetFilter::Controller,
+            }
+        );
+        assert!(gain.sub_ability.is_none());
+    }
+
+    /// SHAPE — CR 115.1a + CR 115.1c + CR 115.1d: spells, activated abilities
+    /// and triggers share the same grammar for the object described by "target".
+    #[test]
+    fn tap_status_qualifies_its_own_noun_in_target_lists() {
+        use FilterProp::{Blocking, Tapped, Untapped};
+        use TypeFilter::{Artifact, Creature, Enchantment};
+
+        // CR 110.5: tap status belongs to its noun. A trailing controller
+        // restriction, by contrast, applies to all alternatives.
+        for (phrase, controller, legs) in [
+            (
+                "target artifact or tapped creature",
+                None,
+                vec![(Artifact, None), (Creature, Some(Tapped))],
+            ),
+            // No printed opposite-status pair. Vary Radiant Strike's two heads.
+            (
+                "target tapped artifact or untapped creature you control",
+                Some(ControllerRef::You),
+                vec![(Artifact, Some(Tapped)), (Creature, Some(Untapped))],
+            ),
+            // Nahiri, the Harbinger
+            (
+                "target enchantment, tapped artifact, or tapped creature",
+                None,
+                vec![
+                    (Enchantment, None),
+                    (Artifact, Some(Tapped)),
+                    (Creature, Some(Tapped)),
+                ],
+            ),
+            // Summon: Yojimbo
+            (
+                "target artifact, enchantment, or tapped creature an opponent controls",
+                Some(ControllerRef::Opponent),
+                vec![
+                    (Artifact, None),
+                    (Enchantment, None),
+                    (Creature, Some(Tapped)),
+                ],
+            ),
+            // CR 509.1g: Tetsuo Umezawa's blocking alternative shares "creature".
+            (
+                "target tapped or blocking creature",
+                None,
+                vec![(Creature, Some(Tapped)), (Creature, Some(Blocking))],
+            ),
+        ] {
+            let (filter, rest) = parse_target(phrase);
+            assert_eq!(rest, "", "{phrase}");
+            let TargetFilter::Or { filters } = filter else {
+                panic!("{phrase}: expected alternatives, got {filter:?}");
+            };
+            assert_eq!(filters.len(), legs.len(), "{phrase}");
+            for (i, (noun, status)) in legs.into_iter().enumerate() {
+                let leg = typed_or_leg(&filters, i);
+                assert_eq!(leg.type_filters, [noun], "{phrase}");
+                assert_eq!(leg.controller, controller, "{phrase}");
+                assert_eq!(leg.properties, status.as_slice(), "{phrase}");
+            }
+        }
+
+        // Truncating Radiant Strike before the right noun leaves the connector.
+        let (left, rest) = parse_target("target artifact or tapped");
+        assert_eq!(left, TargetFilter::Typed(TypedFilter::new(Artifact)));
+        assert_eq!(rest.trim(), "or tapped");
+    }
+
+    /// Bare "and" still excludes status leads and the article-led non-card
+    /// forms handled by the condition layer.
     #[test]
     fn bare_and_non_supertype_lead_is_not_a_type_union() {
         // Positive reach-guard in the SAME test: the harness does see a working

@@ -661,6 +661,7 @@ pub(crate) fn prevention_rider_choice_rank(
                     counter_type,
                     count,
                     cause,
+                    ability_tag,
                 } = addition
                 else {
                     continue;
@@ -674,6 +675,8 @@ pub(crate) fn prevention_rider_choice_rank(
                                 object_id,
                                 counter_type,
                                 cause,
+                                // CR 702.43a: the probe mirrors the resolver's placement, keyword origin included.
+                                ability_tag,
                             },
                             count,
                             applied: Default::default(),
@@ -1817,6 +1820,7 @@ mod tests {
                         object_id: victim,
                         counter_type: CounterType::Plus1Plus1,
                         cause: CounterCause::Other,
+                        ability_tag: None,
                     },
                     count,
                     applied: Default::default(),

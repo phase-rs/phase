@@ -735,6 +735,10 @@ mod reflect_damage {
         options: usize,
     ) -> Vec<GameEvent> {
         let mut events = reflect(runner, spell, source);
+        crate::support::assert_legacy_replacement(
+            runner.state(),
+            engine::types::game_state::ReplacementChoiceKind::DamageBatch,
+        );
         let WaitingFor::ReplacementChoice {
             player: P1,
             kind: ReplacementChoiceKind::DamageBatch,
@@ -2253,6 +2257,7 @@ fn homing_lightning_resumes_nested_replacement_when_last_chooser_concedes() {
             GameEvent::PermanentSacrificed {
                 player_id,
                 object_id,
+                ..
             } => Some((*player_id, *object_id)),
             _ => None,
         })
@@ -2554,6 +2559,7 @@ fn oracle_text_homing_lightning_settles_dralnu_without_a_choice_after_owner_conc
                 GameEvent::PermanentSacrificed {
                     player_id,
                     object_id,
+                    ..
                 } => Some((*player_id, *object_id)),
                 _ => None,
             })

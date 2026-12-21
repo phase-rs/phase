@@ -3260,6 +3260,7 @@ pub(crate) fn replicate_cost_instance(
         ReplicateCost::TapOne(filter) => AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::count(1),
             filter: *filter,
+            direction: TapStateChange::Tap,
         },
         ReplicateCost::PayEnergy(amount) => AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed {
@@ -3424,6 +3425,7 @@ pub fn synthesize_conspire(face: &mut CardFace) {
             cost: AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(2),
                 filter: conspire_tap_filter(),
+                direction: TapStateChange::Tap,
             },
             printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -3541,6 +3543,7 @@ pub fn synthesize_teamwork(face: &mut CardFace) {
                     n as i32,
                 ),
                 filter: teamwork_tap_filter(),
+                direction: TapStateChange::Tap,
             },
             printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -8003,7 +8006,11 @@ fn is_dies_return_with_counter_trigger(t: &TriggerDefinition, counter_type: &Cou
 ///      added counters from other sources, or -1/-1 counter annihilation).
 ///      The ability is marked `.optional()` per CR 603.5 — optional triggered
 ///      abilities go on the stack and the controller is prompted "you may"
-///      when the ability resolves.
+///      when the ability resolves. Its `ability_tag` is `AbilityTag::Modular`
+///      (CR 702.43a: only this triggered half is "a modular triggered
+///      ability"; the ETB replacement above stays untagged), so origin-gated
+///      counter replacements (Zabaz, the Glimmerwasp) can identify the
+///      placements it proposes.
 ///
 /// Build-for-the-class: any future "dies → transfer counters of one type to a
 /// target permanent of a fixed type/property class" keyword can lift this
@@ -8089,7 +8096,7 @@ pub fn synthesize_modular(face: &mut CardFace) {
         // snapshot captured by `apply_zone_exit_cleanup` — capturing any
         // counters added by Hardened Scales, removed by -1/-1 annihilation,
         // etc. before death.
-        let transfer = AbilityDefinition::new(
+        let mut transfer = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::PutCounter {
                 counter_type: CounterType::Plus1Plus1,
@@ -8110,6 +8117,8 @@ pub fn synthesize_modular(face: &mut CardFace) {
         // CR 603.5: "you may" — optional triggered abilities go on the stack
         // and the controller is prompted to skip the option during resolution.
         .optional();
+        // CR 702.43a: mark the dies-transfer triggered ability (not the ETB static half) as a modular triggered ability so origin-gated replacements (Zabaz, the Glimmerwasp) identify its counter placements.
+        transfer.ability_tag = Some(AbilityTag::Modular);
 
         let trigger = TriggerDefinition::new(TriggerMode::ChangesZone)
             .origin(Zone::Battlefield)
@@ -8158,7 +8167,13 @@ fn is_modular_etb_replacement(replacement: &ReplacementDefinition, expected_n: u
 /// trigger. True iff `trigger` is a dies trigger (Battlefield → Graveyard) on
 /// `SelfRef` whose execute body is `Effect::PutCounter` placing P1P1 counters
 /// on an artifact-creature target with an LKI-counter-count quantity ref.
-fn is_modular_dies_transfer_trigger(t: &TriggerDefinition) -> bool {
+///
+/// CR 702.43a: also the shape authority the legacy-save migration
+/// (`migrate_legacy_modular_trigger_origins` in `types/game_state.rs`) uses to
+/// recognize a saved Modular dies-transfer definition that predates its
+/// `AbilityTag::Modular` origin, so the stamp it restores is exactly the one
+/// `synthesize_modular` writes.
+pub(crate) fn is_modular_dies_transfer_trigger(t: &TriggerDefinition) -> bool {
     if !matches!(t.mode, TriggerMode::ChangesZone)
         || t.origin != Some(Zone::Battlefield)
         || t.destination != Some(Zone::Graveyard)
@@ -8166,11 +8181,18 @@ fn is_modular_dies_transfer_trigger(t: &TriggerDefinition) -> bool {
     {
         return false;
     }
-    let Some(execute) = t.execute.as_deref() else {
-        return false;
-    };
+    t.execute
+        .as_deref()
+        .is_some_and(|execute| is_modular_dies_transfer_effect(&execute.effect))
+}
+
+/// CR 702.43a: the synthesized Modular dies-transfer body ("put a +1/+1
+/// counter on target artifact creature for each +1/+1 counter on this
+/// permanent") — the single shape authority shared by synthesis idempotency
+/// and legacy-save refusal.
+pub(crate) fn is_modular_dies_transfer_effect(effect: &Effect) -> bool {
     matches!(
-        &*execute.effect,
+        effect,
         Effect::PutCounter {
             counter_type,
             count: QuantityExpr::Ref {
@@ -14487,6 +14509,7 @@ mod fabricate_runtime_tests {
             from: Some(Zone::Stack),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: name.to_string(),
                 core_types: vec![CoreType::Creature],
                 subtypes: vec![],
@@ -22700,6 +22723,7 @@ mod conspire_synthesis_tests {
                     AbilityCost::TapCreatures {
                         requirement,
                         filter,
+                        direction: TapStateChange::Tap,
                     },
                 printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -22824,6 +22848,9 @@ mod modular_synthesis_tests {
         assert_eq!(counter_type, &CounterType::Plus1Plus1);
         assert!(matches!(target, TargetFilter::SelfRef));
         assert!(matches!(count, QuantityExpr::Fixed { value: 2 }));
+        // CR 702.43a: the "enters with N counters" half is a static ability,
+        // not "a modular triggered ability" — it carries no keyword origin.
+        assert_eq!(execute.ability_tag, None);
     }
 
     /// CR 702.43a clause 2: Dies-transfer trigger reads the source's LKI P1P1
@@ -22856,6 +22883,9 @@ mod modular_synthesis_tests {
             execute.optional,
             "modular dies-transfer must be optional per CR 702.43a 'you may'"
         );
+        // CR 702.43a: the dies-transfer half is "a modular triggered ability";
+        // its keyword origin rides to runtime via `ResolvedAbility.context`.
+        assert_eq!(execute.ability_tag, Some(AbilityTag::Modular));
 
         let Effect::PutCounter {
             counter_type,
@@ -22918,6 +22948,14 @@ mod modular_synthesis_tests {
             1,
             "dies-transfer trigger should be deduped"
         );
+        // The surviving dies trigger keeps its keyword origin after a re-run.
+        let dies = face
+            .triggers
+            .iter()
+            .find(|t| is_modular_dies_transfer_trigger(t))
+            .and_then(|t| t.execute.as_deref())
+            .expect("dies-transfer trigger execute");
+        assert_eq!(dies.ability_tag, Some(AbilityTag::Modular));
     }
 
     /// A face without `Keyword::Modular` is unaffected.
@@ -22986,6 +23024,15 @@ mod modular_synthesis_tests {
             triggers, 2,
             "each Modular instance independently emits its dies-transfer"
         );
+        // CR 702.43b: every instance's dies trigger is a modular triggered ability.
+        assert!(face
+            .triggers
+            .iter()
+            .filter(|t| is_modular_dies_transfer_trigger(t))
+            .all(|t| t
+                .execute
+                .as_deref()
+                .is_some_and(|e| e.ability_tag == Some(AbilityTag::Modular))));
     }
 
     /// Negative test: unrelated keywords do not synthesize Modular.

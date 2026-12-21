@@ -114,7 +114,7 @@ impl AiDecisionContract {
             // target requirements or its final mana obligation cross the reducer
             // before issue. Submission still performs the public action-boundary
             // apply after exact-membership and owner checks.
-            candidates: {
+            candidates: crate::game::casting::with_untap_witness_search_scope(|| {
                 let state = ai_decision_state(state);
                 let mut candidates =
                     candidate_actions_for_semantic_owner_with_probe(&state, semantic_owner, None);
@@ -123,7 +123,7 @@ impl AiDecisionContract {
                 }
                 candidates.sort_by(|left, right| left.action.cmp_stable(&right.action));
                 candidates
-            },
+            }),
         }
     }
 
@@ -211,7 +211,7 @@ impl AiDecisionContract {
                 WaitingFor::DeclareBlockers { player, .. },
                 GameAction::DeclareBlockers { assignments },
             ) if turn_control::decision_owners(state).contains(&self.semantic_owner) => {
-                crate::game::combat::validate_blockers_for_player(
+                crate::game::combat::validate_block_declaration_for_apply(
                     &ai_decision_state(state),
                     *player,
                     assignments,

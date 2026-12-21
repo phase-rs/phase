@@ -13,6 +13,7 @@ import { useLocalizedCardContent } from "./useLocalizedCardContent.ts";
  * Mirrors the Rust `CardFace` struct — same shape as card-data.json entries.
  */
 export interface EngineCardFace {
+  other_faces?: EngineCardFace[];
   name: string;
   card_type: { supertypes: string[]; core_types: string[]; subtypes: string[] };
   oracle_text?: string | null;
@@ -74,17 +75,18 @@ export function useEngineCardData(cardName: string | null): EngineCardFace | nul
       // English. Identity (lookup key) stays English; only display strings change.
       const localeMap = await ensureCardLocale(language);
       if (cancelled) return;
-      const localized = localeMap.get(result.name.toLowerCase());
-      setData(
-        localized
+      const localize = (face: EngineCardFace): EngineCardFace => {
+        const localized = localeMap.get(face.name.toLowerCase());
+        return localized
           ? {
-              ...result,
-              name: localized.name ?? result.name,
-              oracle_text: localized.oracle_text ?? result.oracle_text,
+              ...face,
+              name: localized.name ?? face.name,
+              oracle_text: localized.oracle_text ?? face.oracle_text,
               localized_type_line: localized.type_line ?? undefined,
             }
-          : result,
-      );
+          : face;
+      };
+      setData({ ...localize(result), other_faces: result.other_faces?.map(localize) });
     })().catch(() => {
       if (!cancelled) setData(null);
     });

@@ -848,6 +848,16 @@ pub(crate) fn single_prompt_id_for_viewer(
         .map(|slot| slot.interaction_id.clone())
 }
 
+/// A local game may be unbound. A bound prompt needs exactly the current
+/// slots and a usable occurrence, even when first-match lookup succeeds.
+pub(super) fn valid_single_prompt_binding(state: &GameState, id: Option<&InteractionId>) -> bool {
+    if state.interaction_session_id.is_none() {
+        return state.active_interaction_slots.is_empty();
+    }
+    slots_describe_current_decision(state, &state.active_interaction_slots)
+        && id.is_some_and(|id| !id.0.trim().is_empty() && id.0.len() <= MAX_INTERACTION_STRING_LEN)
+}
+
 pub(crate) fn increment_decimal(value: &str) -> Option<String> {
     if !interaction_serial_is_valid(value) {
         return None;
@@ -3138,6 +3148,7 @@ fn amount_assignment_projection(
         WaitingFor::RemoveCountersChoice {
             available,
             max_total,
+            min_total,
             optionality,
             ..
         } => {
@@ -3157,7 +3168,9 @@ fn amount_assignment_projection(
                         available: row.count,
                     })
                     .collect(),
-                min_total: 0,
+                // CR 608.2d: the prompt's published minimum, the same value the
+                // reducer enforces.
+                min_total: *min_total,
                 max_total: max_total.unwrap_or(available_total),
                 exact_total: None,
                 action: AmountAssignmentAction::RemoveCounters {
@@ -5150,7 +5163,10 @@ fn pay_cost_intent(kind: &PayCostKind) -> InteractionIntentCode {
         | PayCostKind::ExileAggregate { .. } => InteractionIntentCode::Exile,
         PayCostKind::UnattachFrom { .. } => InteractionIntentCode::Choose,
         PayCostKind::RemoveCounter { .. } => InteractionIntentCode::Pay,
-        PayCostKind::TapCreatures { .. } => InteractionIntentCode::Tap,
+        PayCostKind::TapCreatures { direction, .. } => match direction {
+            crate::types::ability::TapStateChange::Tap => InteractionIntentCode::Tap,
+            crate::types::ability::TapStateChange::Untap => InteractionIntentCode::Untap,
+        },
     }
 }
 
@@ -5355,6 +5371,7 @@ fn selection_projection(
             let constraint = match kind {
                 PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                    ..
                 } => match aggregate.stat {
                     TapCreaturesAggregateStat::TotalPower => SelectionConstraint::Aggregate {
                         function: InteractionAggregateFunction::Sum,
@@ -5380,6 +5397,7 @@ fn selection_projection(
                 // already encoded in the bounds the registration site published.
                 PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                    ..
                 }
                 | PayCostKind::Discard
                 | PayCostKind::Reveal { shared_quality: _ }
@@ -6307,6 +6325,8 @@ fn interaction_mana_spell_property(property: SpellProperty) -> InteractionManaSp
         SpellProperty::NotOwnedByCaster => InteractionManaSpellProperty::NotOwnedByCaster,
         SpellProperty::NoAbilities => InteractionManaSpellProperty::NoAbilities,
         SpellProperty::WithoutXInManaCost => InteractionManaSpellProperty::WithoutXInManaCost,
+        SpellProperty::Noncreature => InteractionManaSpellProperty::Noncreature,
+        SpellProperty::Kicked => InteractionManaSpellProperty::Kicked,
     }
 }
 
@@ -12472,7 +12492,7 @@ fn amount_assignment_capacity(
     Ok((total, remaining))
 }
 
-/// Control state for an amount editor with a zero minimum and optional shared cap.
+/// Control state for an amount editor with a shared minimum and optional shared cap.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AmountAssignmentControls {
@@ -12489,20 +12509,23 @@ pub struct AmountAssignmentRowControls {
     pub can_decrement: bool,
 }
 
-/// Project the controls against the published row limits and shared cap.
-/// Both the opaque amount interaction and the raw removal prompt carry these
-/// bounds. This stateless projection never submits or mutates a game action.
+/// Project the controls against the published row limits, shared minimum and
+/// shared cap. Both the opaque amount interaction and the raw removal prompt
+/// carry these bounds. A draft below `min_total` stays editable but is not
+/// confirmable. This stateless projection never submits or mutates a game action.
 pub fn project_amount_assignment_controls(
     rows: &[(u32, u32)],
+    min_total: u32,
     max_total: Option<u32>,
 ) -> AmountAssignmentControls {
-    let capacity = amount_assignment_capacity(
+    let assigned = amount_assignment_capacity(
         rows.iter().map(|(_, amount)| *amount),
         max_total.unwrap_or(u32::MAX),
     )
-    .ok()
-    .map(|(_, remaining)| remaining);
-    let confirmable = capacity.is_some() && rows.iter().all(|(max, amount)| amount <= max);
+    .ok();
+    let capacity = assigned.map(|(_, remaining)| remaining);
+    let within_limits = capacity.is_some() && rows.iter().all(|(max, amount)| amount <= max);
+    let confirmable = within_limits && assigned.is_some_and(|(total, _)| total >= min_total);
     let remaining = max_total.and(capacity);
     AmountAssignmentControls {
         remaining,
@@ -12511,7 +12534,7 @@ pub fn project_amount_assignment_controls(
         rows: rows
             .iter()
             .map(|(max, amount)| AmountAssignmentRowControls {
-                can_increment: confirmable && *amount < *max && capacity.is_some_and(|n| n > 0),
+                can_increment: within_limits && *amount < *max && capacity.is_some_and(|n| n > 0),
                 can_decrement: *amount > 0,
             })
             .collect(),
@@ -14964,6 +14987,7 @@ mod counter_removal_projection_tests {
                 })
                 .collect(),
             max_total: Some(3),
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(ResolvedAbility::new(
@@ -15070,5 +15094,19 @@ mod counter_removal_projection_tests {
                 .constraint;
             assert_eq!(constraint, SelectionConstraint::Count { min, max: 2 });
         }
+    }
+
+    #[test]
+    fn pay_cost_intent_distinguishes_tap_and_untap_tap_creatures() {
+        let tap = PayCostKind::TapCreatures {
+            mode: crate::types::ability::TapCreaturesSelectionMode::Fixed,
+            direction: crate::types::ability::TapStateChange::Tap,
+        };
+        let untap = PayCostKind::TapCreatures {
+            mode: crate::types::ability::TapCreaturesSelectionMode::Fixed,
+            direction: crate::types::ability::TapStateChange::Untap,
+        };
+        assert_eq!(pay_cost_intent(&tap), InteractionIntentCode::Tap);
+        assert_eq!(pay_cost_intent(&untap), InteractionIntentCode::Untap);
     }
 }

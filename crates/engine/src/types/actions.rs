@@ -918,9 +918,10 @@ pub enum GameAction {
     ChooseCounterMoveDistribution {
         selections: Vec<CounterMoveChoice>,
     },
-    /// CR 107.1c + CR 608.2d: Submit the resolution-time "remove any number of
-    /// counters" selection (Rhys, the Evermore; Tetravus). Answers a
-    /// `WaitingFor::RemoveCountersChoice`. Removing zero is a legal election.
+    /// CR 107.1c + CR 608.2d: Submit the resolution-time counter-removal
+    /// selection (Rhys, the Evermore; Tetravus; Thrull Parasite). Answers a
+    /// `WaitingFor::RemoveCountersChoice`. Removing zero is a legal election
+    /// only when the effect lets the player choose how many to remove.
     ChooseCountersToRemove {
         response: CounterRemovalResponse,
     },

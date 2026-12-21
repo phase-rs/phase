@@ -64,7 +64,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "canonicalize_lki_incarnations_for_loop",
     ),
     ("types/game_state.rs", "for_each_loop_ability_carrier_mut"),
-    ("types/game_state.rs", "visit_loop_equip_pins_mut"),
+    ("types/game_state.rs", "visit_loop_keyword_pins_mut"),
     (
         "types/game_state.rs",
         "for_each_trigger_event_carrier_mut_with",
@@ -83,6 +83,10 @@ const ALLOWLIST: &[(&str, &str)] = &[
     (
         "types/game_state.rs",
         "validate_or_recover_legacy_damage_each_player_source",
+    ),
+    (
+        "types/game_state.rs",
+        "resolve_legacy_give_control_recipients_untargeted",
     ),
 ];
 

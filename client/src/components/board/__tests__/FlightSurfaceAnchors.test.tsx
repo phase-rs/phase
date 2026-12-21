@@ -103,6 +103,7 @@ function renderBoard() {
         blockableAttackerIds: new Set(),
         boardChoiceObjectIds: new Set(),
         committedAttackerIds: new Set(),
+        committedBlockerIds: new Set<number>(),
         incomingAttackerCounts: new Map(),
         manaTappableObjectIds: new Set(),
         selectableSacrificeObjectIds: new Set(),
@@ -184,6 +185,13 @@ describe("flight surface anchors", () => {
     expect(only(container, ANCHORS.groupRepresentative).style.visibility).toBe("");
 
     act(() => useAnimationStore.getState().veilFlight(R));
+
+    // The representative's own flight leaves the tile its surviving members share visible.
+    expect(only(container, ANCHORS.groupRepresentative).style.visibility).toBe("");
+
+    act(() => {
+      for (const id of GROUP_IDS) useAnimationStore.getState().veilFlight(id);
+    });
 
     expect(only(container, ANCHORS.groupRepresentative).style.visibility).toBe("hidden");
   });

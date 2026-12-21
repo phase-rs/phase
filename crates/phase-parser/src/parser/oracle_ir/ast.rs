@@ -488,6 +488,10 @@ pub(crate) enum ContinuationAst {
         /// CR 608.2c: how the consuming clause refers to the card chosen from
         /// the revealed hand.
         binding: RevealChoiceBinding,
+        /// CR 608.2c + CR 608.2d: the printed "for each <quantity>" count of the
+        /// choice ("… a nonland card from it for each card discarded this way"
+        /// — Last Rites); `None` keeps the single-card choice.
+        choice_count: Option<QuantityExpr>,
     },
     ManaRestriction {
         restrictions: Vec<ManaSpendRestriction>,
@@ -2054,6 +2058,9 @@ pub(crate) enum HandRevealImperativeAst {
         /// CR 608.2d + CR 107.1c: how many `card_filter` cards are selected
         /// (`AnyNumber` for "reveal any number of [type] cards").
         cardinality: crate::types::ability::ObjectSelectionCardinality,
+        /// CR 608.2c + CR 608.2d: the fused choice's printed "for each
+        /// <quantity>" count; `None` keeps `cardinality`.
+        choice_count: Option<crate::types::ability::QuantityExpr>,
     },
     /// CR 107.1c + CR 701.20a: "reveal any number of [type] cards" whose card
     /// type phrase the parser cannot read (Sacellum Godspeaker's "creature cards
@@ -2298,6 +2305,14 @@ pub(crate) enum PutImperativeAst {
         /// only for the iteration member of a per-member for-each
         /// (`ParseContext::iterated_member_ref`); lowered as an `Attach` sub.
         attach_host: Option<TargetFilter>,
+        /// CR 608.2c: the grammatical number of a tracked-set noun phrase.
+        /// `Singular` is an indefinite "a/an/one <type> card … this way" or
+        /// "… from among them/those cards" (Anzrag's Rampage: "put a creature
+        /// card exiled this way onto the battlefield"), which names ONE member
+        /// of the set, chosen as the instruction is followed. `Plural` ("put
+        /// them", "put those cards", and every non-anaphoric put) keeps the
+        /// whole-set reading the lowering gives a tracked-set target.
+        tracked_set_number: AnaphorNumber,
     },
     /// CR 400.7 + CR 110.2a: Mass put effects ("put all creature cards from all
     /// graveyards onto the battlefield") lower to `Effect::ChangeZoneAll`.
