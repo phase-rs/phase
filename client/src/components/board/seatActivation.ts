@@ -125,6 +125,18 @@ export function isPressCancel(event: Event): boolean {
   return pressCancels.has(event);
 }
 
+const seatReplays = new WeakSet<Event>();
+
+/** Marks an event a seat replays from its still picture: it says what happened then, not now. */
+export function markSeatReplay(event: Event): void {
+  seatReplays.add(event);
+}
+
+/** Whether a seat replayed this event from its still picture. */
+export function isSeatReplay(event: Event): boolean {
+  return seatReplays.has(event);
+}
+
 export interface PressCancelSource {
   pointerId: number;
   pointerType: string;

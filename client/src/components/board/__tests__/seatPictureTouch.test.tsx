@@ -21,12 +21,12 @@ const touchOf = (objectId: number): GameAction => ({
   data: { action: { type: "TouchObject", data: { target: { object_id: objectId, incarnation: 0 } } } },
 });
 
-/** Two touchable Vile Biles in a seat; a land past its row's edge makes the seat fit itself. */
+/** Two touchable Vile Biles in a seat, and a third outside it; a land past its row's edge makes the seat fit itself. */
 function Seat() {
   const ref = useRef<HTMLDivElement>(null);
   useFitSeatZoom(ref, true, "1,2,3");
   const touchable = (id: number) => ({ "data-permanent-card": id, [UN_TOUCH_ATTRIBUTE]: id });
-  return (
+  return (<>
     <div data-play-surface="0" data-rect="0,0,200,200">
       <div ref={ref} data-testid="content">
         <div data-battlefield-row="creatures" data-rect="0,0,200,100">
@@ -38,7 +38,8 @@ function Seat() {
         </div>
       </div>
     </div>
-  );
+    <div {...touchable(4)} data-testid="outside" data-rect="300,0,50,50" />
+  </>);
 }
 
 const pass = (ms: number) => act(async () => {
@@ -70,26 +71,30 @@ describe("Un-card touches through a seat's still picture", () => {
     const { container, getByTestId } = render(<Seat />);
     await pass(5000);
     const live = [...getByTestId("content").querySelectorAll("button")];
+    const outside = getByTestId("outside");
     const hold = () => container.querySelector<HTMLElement>("[data-seat-hold]");
     const at = (x: number) => (x < 55 ? 0 : 1);
     // The picture is what a hit test finds, unless it is out of the way.
     vi.spyOn(document, "elementFromPoint").mockImplementation((x) => {
+      if (x >= 300) return outside;
       const picture = hold();
       return picture && picture.style.display !== "none" ? picture.querySelectorAll("button")[at(x)] : live[at(x)];
     });
-    const mouse = (type: string, x: number) => {
+    const pointer = (type: string, x: number, pointerId: number, pointerType: string) => {
       document.elementFromPoint(x, 10)!.dispatchEvent(new PointerEvent(type, {
-        bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0,
-        clientX: x, clientY: 10, screenX: x, screenY: 10,
+        bubbles: true, cancelable: true, pointerId, pointerType, isPrimary: true, button: 0,
+        clientX: x, clientY: 10, screenX: x, screenY: 10, relatedTarget: null,
       }));
     };
+    const mouse = (type: string, x: number) => pointer(type, x, 1, "mouse");
+    const finger = (type: string, x: number) => pointer(type, x, 7, "touch");
     mouse("pointerover", 10);
     mouse("pointermove", 10);
     expect(dispatched).toEqual([touchOf(1)]);
     container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
     await pass(910);
     expect(hold()).not.toBeNull();
-    return { hold, live, mouse };
+    return { hold, live, mouse, finger };
   }
 
   it("does not touch the card the picture uncovers under a mouse that stopped over the picture", async () => {
@@ -126,5 +131,83 @@ describe("Un-card touches through a seat's still picture", () => {
     mouse("pointerup", 70);
     await pass(200);
     expect(dispatched).toEqual([touchOf(1), touchOf(2)]);
+  });
+
+  it("counts a return to the window after a press that was replayed once the mouse had left", async () => {
+    const { hold, mouse } = await setup();
+    mouse("pointerover", 70);
+    mouse("pointermove", 70);
+    mouse("pointerdown", 70);
+    mouse("pointerup", 70);
+    mouse("pointerout", 70);
+    expect(dispatched).toEqual([touchOf(1)]);
+
+    await pass(400);
+    expect(hold()).toBeNull();
+    expect(dispatched, "the press itself").toEqual([touchOf(1), touchOf(2)]);
+
+    mouse("pointerover", 70);
+    mouse("pointermove", 70);
+    expect(dispatched, "the return to the same point").toEqual([touchOf(1), touchOf(2), touchOf(2)]);
+  });
+
+  it("keeps the card the mouse has moved onto when the press before it is replayed", async () => {
+    const { mouse } = await setup();
+    mouse("pointerover", 70);
+    mouse("pointermove", 70);
+    mouse("pointerdown", 70);
+    mouse("pointerover", 310);
+    mouse("pointermove", 310);
+    expect(dispatched).toEqual([touchOf(1), touchOf(4)]);
+
+    await pass(60);
+    expect(dispatched).toEqual([touchOf(1), touchOf(4), touchOf(2)]);
+    mouse("pointermove", 311);
+    expect(dispatched, "still the one contact with the card outside").toHaveLength(3);
+  });
+
+  it("lets a late replay change nothing once the mouse has left the picture and come back to it", async () => {
+    const { hold, mouse } = await setup();
+    mouse("pointerover", 70);
+    mouse("pointermove", 70);
+    mouse("pointerdown", 70);
+    mouse("pointerup", 70);
+    mouse("pointerout", 70);
+    mouse("pointerover", 70);
+    mouse("pointermove", 70);
+    await pass(400);
+    expect(hold()).toBeNull();
+    expect(dispatched, "the press itself").toEqual([touchOf(1), touchOf(2)]);
+    mouse("pointermove", 71);
+    expect(dispatched, "the return to the window").toEqual([touchOf(1), touchOf(2), touchOf(2)]);
+  });
+
+  it("keeps the card outside through a drag back onto the picture before the replay", async () => {
+    const { mouse } = await setup();
+    mouse("pointerover", 70);
+    mouse("pointermove", 70);
+    mouse("pointerdown", 70);
+    mouse("pointermove", 310);
+    mouse("pointermove", 10);
+    await pass(60);
+    expect(dispatched).toEqual([touchOf(1), touchOf(4), touchOf(2)]);
+    mouse("pointermove", 311);
+    expect(dispatched, "still the one contact with the card outside").toHaveLength(3);
+  });
+
+  it("counts one touch for a finger's press through the picture, and one for its next tap", async () => {
+    const { hold, finger } = await setup();
+    finger("pointerover", 70);
+    finger("pointerdown", 70);
+    finger("pointerup", 70);
+    finger("pointerout", 70);
+    expect(dispatched).toEqual([touchOf(1)]);
+
+    await pass(400);
+    expect(hold()).toBeNull();
+    expect(dispatched).toEqual([touchOf(1), touchOf(2)]);
+
+    finger("pointerover", 70);
+    expect(dispatched).toEqual([touchOf(1), touchOf(2), touchOf(2)]);
   });
 });

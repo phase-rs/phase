@@ -1,7 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
 import {
-  COPIED_SURFACES, isPressCancel, onConsumedEnd, PRESS_TARGET, pressIdentity, pressPath,
+  COPIED_SURFACES, isPressCancel, markSeatReplay, onConsumedEnd, PRESS_TARGET, pressIdentity, pressPath,
   type PressIdentity, seatAuthority, type SeatActivationTracker, sendPressCancel, trackSeatActivations, uniqueRelease,
 } from "./seatActivation.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -342,6 +342,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
             if (!gestures.has(gesture)) return;
           }
           replaying = new ("pointerId" in event ? PointerEvent : MouseEvent)(event.type, event);
+          markSeatReplay(replaying);
           target.dispatchEvent(replaying);
           replaying = null;
         }

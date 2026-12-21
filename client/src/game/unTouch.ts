@@ -1,6 +1,6 @@
 import type { GameAction, ObjectIncarnationRef } from "../adapter/types.ts";
 import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
-import { carryOwnTouch, isPressCancel, onConsumedEnd } from "../components/board/seatActivation.ts";
+import { carryOwnTouch, isPressCancel, isSeatReplay, onConsumedEnd } from "../components/board/seatActivation.ts";
 import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
 /**
@@ -36,18 +36,39 @@ const PERMANENT_CARD_ATTRIBUTE = "data-permanent-card";
 /** The touchable object each pointer is currently over, if any. */
 const overByPointer = new Map<number, ObjectIncarnationRef | null>();
 
-interface ScreenPoint {
-  screenX: number;
-  screenY: number;
+/** Each pointer's press on a seat's still picture, until the seat replays it. */
+const picturePresses = new Map<number, {
+  /** The touchable object the pointer was over when it pressed. */
+  entry: ObjectIncarnationRef | null;
+  /** Whether it has since lifted, left the window or been anywhere but on the picture. */
+  left: boolean;
+}>();
+
+function leavePicturePress(pointerId: number): void {
+  const press = picturePresses.get(pointerId);
+  if (press) press.left = true;
 }
 
 /**
- * The last screen point seen for each mouse pointer that has proved motion.
- * Kept in screen coordinates because they follow the player's hand: moving the
- * window changes the pointer's client point while the hand stays still. `null`
- * once the pointer has left the window: wherever it comes back, it has moved.
+ * Where a pointer last was. The screen point follows the player's hand: moving
+ * the window changes a mouse's client point while the hand stays still.
  */
-const mousePointByPointer = new Map<number, ScreenPoint | null>();
+interface PointerPosition {
+  screenX: number;
+  screenY: number;
+  clientX: number;
+  clientY: number;
+}
+
+/**
+ * Each pointer's last position; for a mouse, only once it has proved motion.
+ * `null` once the pointer has left the window: wherever it comes back, it has moved.
+ */
+const positionByPointer = new Map<number, PointerPosition | null>();
+
+function isOnPicture(element: Element | null | undefined): boolean {
+  return element?.closest("[data-seat-hold]") != null;
+}
 
 /** The element under the pointer at this event. */
 function elementAt(event: PointerEvent): Element | null {
@@ -57,17 +78,22 @@ function elementAt(event: PointerEvent): Element | null {
 }
 
 /**
- * Records a mouse event's screen point, over a seat's still picture too: when the picture goes,
- * the card shown at that point was put there by the page, not by the mouse.
+ * Records where the pointer is, over a seat's still picture too: when the picture goes, the
+ * card shown at a still mouse's point was put there by the page, not by the mouse.
  */
-function rememberMousePoint(event: PointerEvent): void {
-  mousePointByPointer.set(event.pointerId, { screenX: event.screenX, screenY: event.screenY });
+function rememberPosition(event: PointerEvent): void {
+  const { screenX, screenY, clientX, clientY } = event;
+  positionByPointer.set(event.pointerId, { screenX, screenY, clientX, clientY });
 }
 
-/** Whether `event` is a mouse event at the screen point already remembered for its pointer. */
-function isSameMousePoint(event: PointerEvent): boolean {
-  const point = mousePointByPointer.get(event.pointerId);
-  return point != null && point.screenX === event.screenX && point.screenY === event.screenY;
+/** Whether `event` is at the screen point already remembered for its pointer. */
+function isSamePoint(event: PointerEvent): boolean {
+  const last = positionByPointer.get(event.pointerId);
+  return last != null && last.screenX === event.screenX && last.screenY === event.screenY;
+}
+
+function isSameObject(a: ObjectIncarnationRef | null | undefined, b: ObjectIncarnationRef | null | undefined): boolean {
+  return a?.object_id === b?.object_id && a?.incarnation === b?.incarnation;
 }
 
 /**
@@ -77,10 +103,13 @@ function isSameMousePoint(event: PointerEvent): boolean {
  * change. A mouse event that proves no motion never reaches here.
  */
 function pointerOverTouchable(pointerId: number, target: ObjectIncarnationRef | null): void {
-  const current = overByPointer.get(pointerId) ?? null;
-  if (current?.object_id === target?.object_id && current?.incarnation === target?.incarnation) return;
+  if (isSameObject(overByPointer.get(pointerId), target)) return;
   overByPointer.set(pointerId, target);
-  if (target === null) return;
+  if (target !== null) sendTouch(pointerId, target);
+}
+
+/** Reports one touch of `target` to the engine. */
+function sendTouch(pointerId: number, target: ObjectIncarnationRef): void {
   const action: GameAction = {
     type: "UnAction",
     data: { action: { type: "TouchObject", data: { target } } },
@@ -194,7 +223,8 @@ function pointerOverHit(
   clientX?: number,
   clientY?: number,
 ): void {
-  if (element?.closest("[data-seat-hold]")) return;
+  if (isOnPicture(element)) return;
+  leavePicturePress(pointerId);
   pointerOverTouchable(pointerId, touchableAt(element, clientX, clientY));
 }
 
@@ -208,10 +238,10 @@ function pointerOverHit(
 function onPointerOver(event: PointerEvent): void {
   const element = event.target as Element | null;
   if (event.pointerType === "mouse") {
-    if (!mousePointByPointer.has(event.pointerId)) return;
-    if (isSameMousePoint(event)) return;
-    rememberMousePoint(event);
+    if (!positionByPointer.has(event.pointerId)) return;
+    if (isSamePoint(event)) return;
   }
+  rememberPosition(event);
   pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
 }
 
@@ -229,10 +259,8 @@ function onPointerOver(event: PointerEvent): void {
  */
 function onPointerMove(event: PointerEvent): void {
   const element = elementAt(event);
-  if (event.pointerType === "mouse") {
-    if (isSameMousePoint(event)) return;
-    rememberMousePoint(event);
-  }
+  if (event.pointerType === "mouse" && isSamePoint(event)) return;
+  rememberPosition(event);
   pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
 }
 
@@ -241,27 +269,54 @@ function onPointerMove(event: PointerEvent): void {
  * remembered, and remembers that point: pressing is the player's own action,
  * not the page moving. Pressing the card already entered is not a second
  * touch; a press on a different card that slid under the pointer is its first.
- * The press's own target is the card it reached: a seat replays a press on its
- * still picture to the live card while the picture still covers that card.
+ * A press on a seat's still picture waits for the seat to replay it.
  */
 function onPointerDown(event: PointerEvent): void {
-  if (event.pointerType !== "mouse") return;
   const element = event.target instanceof Element ? event.target : null;
-  rememberMousePoint(event);
+  if (isOnPicture(element)) {
+    picturePresses.set(event.pointerId, { entry: overByPointer.get(event.pointerId) ?? null, left: false });
+  }
+  if (event.pointerType !== "mouse") return;
+  rememberPosition(event);
   pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
+}
+
+/**
+ * A press the seat replays from its still picture touches the live card it reaches, unless
+ * the pointer was already on that card when it pressed. It comes late, so it never replaces
+ * what the pointer has done since: the card counts as entered only if the pointer has stayed
+ * on the picture and is still on that card. Otherwise it has left, and coming back is a new
+ * touch.
+ */
+function onReplayedPress(event: PointerEvent): void {
+  const { pointerId } = event;
+  const press = picturePresses.get(pointerId);
+  picturePresses.delete(pointerId);
+  const card = event.target instanceof Element ? event.target : null;
+  const target = touchableAt(card, event.clientX, event.clientY);
+  if (target === null || isSameObject(press?.entry, target) || isSameObject(overByPointer.get(pointerId), target)) return;
+  const last = positionByPointer.get(pointerId);
+  if (last && press && !press.left) {
+    const stillOnIt = isSameObject(touchableAt(card, last.clientX, last.clientY), target);
+    overByPointer.set(pointerId, stillOnIt ? target : null);
+  }
+  sendTouch(pointerId, target);
 }
 
 /** A pointer that left the window is over nothing; coming back is a new entry. */
 function onPointerOut(event: PointerEvent): void {
   if (event.relatedTarget !== null) return;
+  leavePicturePress(event.pointerId);
   pointerOverTouchable(event.pointerId, null);
-  if (event.pointerType === "mouse") mousePointByPointer.set(event.pointerId, null);
+  positionByPointer.set(event.pointerId, null);
 }
 
 /** A lifted finger stops touching; its next contact is a new touch. */
 function onPointerEnd(event: PointerEvent): void {
   if (event.pointerType !== "touch" || isPressCancel(event)) return;
+  leavePicturePress(event.pointerId);
   overByPointer.delete(event.pointerId);
+  positionByPointer.delete(event.pointerId);
 }
 
 const listeners: [string, (event: PointerEvent) => void][] = [
@@ -273,6 +328,16 @@ const listeners: [string, (event: PointerEvent) => void][] = [
   ["pointercancel", onPointerEnd],
 ];
 
+/** Of what a seat replays, only the press is news: the rest was heard on the picture as it happened. */
+function trackPointer(event: Event): void {
+  const pointer = event as PointerEvent;
+  if (isSeatReplay(event)) {
+    if (event.type === "pointerdown") onReplayedPress(pointer);
+    return;
+  }
+  for (const [type, listener] of listeners) if (type === event.type) listener(pointer);
+}
+
 let listenerHolders = 0;
 /** Stops hearing about finger ends the press guard consumes at window capture. */
 let consumedEnd: AbortController | undefined;
@@ -283,14 +348,11 @@ let consumedEnd: AbortController | undefined;
  */
 export function retainTouchTracking(): () => void {
   if (listenerHolders === 0) {
-    for (const [type, listener] of listeners) {
-      document.addEventListener(type, listener as EventListener, { capture: true, passive: true });
+    for (const [type] of listeners) {
+      document.addEventListener(type, trackPointer, { capture: true, passive: true });
     }
     consumedEnd = new AbortController();
-    onConsumedEnd((event) => {
-      const pointer = event as PointerEvent;
-      if (pointer.pointerType === "touch" && !isPressCancel(event)) overByPointer.delete(pointer.pointerId);
-    }, consumedEnd.signal);
+    onConsumedEnd((event) => onPointerEnd(event as PointerEvent), consumedEnd.signal);
   }
   listenerHolders += 1;
   let released = false;
@@ -299,12 +361,13 @@ export function retainTouchTracking(): () => void {
     released = true;
     listenerHolders -= 1;
     if (listenerHolders > 0) return;
-    for (const [type, listener] of listeners) {
-      document.removeEventListener(type, listener as EventListener, { capture: true });
+    for (const [type] of listeners) {
+      document.removeEventListener(type, trackPointer, { capture: true });
     }
     consumedEnd?.abort();
     consumedEnd = undefined;
     overByPointer.clear();
-    mousePointByPointer.clear();
+    positionByPointer.clear();
+    picturePresses.clear();
   };
 }
