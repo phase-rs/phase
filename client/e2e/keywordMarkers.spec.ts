@@ -1748,8 +1748,8 @@ for (const [control, copySelector] of [
   ["status pill", ".permanent-status-pill"],
 ] as const) {
   test(`a still split seat retires promptly when a ${control} press ends`, async ({ page }) => {
-    // At 1024×768 this seat fits without shrinking.
-    await page.setViewportSize({ width: 1024, height: 600 });
+    // At 1280×600 the seat shrinks, but its still copy keeps room for a marker.
+    await page.setViewportSize({ width: 1280, height: 600 });
     await loadBoard(page, 6, { counted: true });
     const pane = page.getByTestId("player-area-1");
     await expectShrunkSeat(pane);
@@ -1828,7 +1828,7 @@ for (const [control, copySelector] of [
       return state;
     });
     try {
-      await page.setViewportSize({ width: 1028, height: 600 });
+      await page.setViewportSize({ width: 1284, height: 600 });
       const point = await page.waitForFunction(({ state, selector }) => {
         if (!state.picture?.isConnected) return null;
         const target = state.picture.querySelector(selector);
@@ -1900,7 +1900,7 @@ test("the board and preview keep each protection's own origin", async ({ page })
   await page.setViewportSize({ width: 1920, height: 1080 });
   const [target, source, secondSource] = [370, 371, 372];
   const check = async (name: string, protections: { color: string; source?: string }[]) => {
-    await keywordTrigger(page, target).click();
+    await card(page, target).getByRole("button", { name: `Keywords of ${name}`, exact: true }).click();
     const panel = markerPanel(page, "Keywords", name);
     for (const { color, source } of protections) {
       const row = panel.getByRole("listitem").filter({ hasText: `Protection from ${color}` });
