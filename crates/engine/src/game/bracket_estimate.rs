@@ -1258,7 +1258,8 @@ mod tests {
     }
 
     /// A stale export that predates the Permanent Fast Mana field: no record
-    /// carries `bracket_signals` at all, so every stamp reads false.
+    /// stamps it, while one record (Consecrated Sphinx) carries a stale
+    /// `game_changer` stamp the bundled lists override.
     const CARD_DATA_WITHOUT_PFM_FIELD: &str = r#"{
         "known commander": {
             "name": "Known Commander", "mana_cost": { "type": "NoCost" },

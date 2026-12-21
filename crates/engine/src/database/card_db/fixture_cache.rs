@@ -401,13 +401,6 @@ fn encode(key: Key, db: &CardDatabase) -> Option<Vec<u8>> {
     {
         return None;
     }
-    if !cards.is_empty()
-        || !errors.is_empty()
-        || (*bracket_lists != BracketLists::bundled_revision()
-            && *bracket_lists != BracketLists::bundled_lists())
-    {
-        return None;
-    }
     let mut atoms = AtomTables::default();
     let mut out = Writer(Vec::new());
     let mut records = Vec::new();
