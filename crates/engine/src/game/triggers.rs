@@ -571,7 +571,8 @@ impl TriggerFiringCap {
     /// qualifier ("becomes the target ... for the first time each turn"), which
     /// decides whether an event qualifies, not how many times the ability
     /// triggers for it: a doubled qualifying event triggers that ability an
-    /// additional time. The remaining constraints record nothing at admission.
+    /// additional time. The other constraints carry no cap, so their additional
+    /// firings are queued as they are.
     fn of(matched: &MatchedTrigger, event: &GameEvent) -> Option<Self> {
         let ledger_ref = matched.ledger_ref.as_ref()?;
         match matched.constraint.as_ref()? {

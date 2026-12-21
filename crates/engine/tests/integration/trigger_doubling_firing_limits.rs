@@ -13,8 +13,9 @@
 //! * A look-back control-change trigger (Khârn the Betrayer, CR 603.10d) counts
 //!   every doubler latched with it, one additional firing each.
 //!
-//! Every card is loaded from the printed card data, Roaming Throne is cast for
-//! its printed cost, and its creature-type choice is answered at its prompt.
+//! The cards whose abilities are under test are loaded from the printed card
+//! data; the library cards they reveal or draw are staged. Roaming Throne is
+//! cast for its printed {4}, and its creature type is chosen at its prompt.
 
 use engine::database::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -144,9 +145,9 @@ fn cast_printed_throne_naming(runner: &mut GameRunner, throne: ObjectId, chosen:
     );
 }
 
-/// CR 602.2 + CR 601.2c: P0 activates Equip {1} of `equipment` targeting
-/// `target` and pays for it, stopping with the ability on the stack above any
-/// triggers its targeting caused.
+/// CR 602.2b + CR 601.2c + CR 603.3: P0 activates Equip {1} of `equipment`
+/// targeting `target` and pays for it, stopping at priority with the ability on
+/// the stack below any triggers its targeting caused.
 fn announce_equip(runner: &mut GameRunner, equipment: ObjectId, target: ObjectId) {
     runner
         .act(GameAction::ActivateAbility {
