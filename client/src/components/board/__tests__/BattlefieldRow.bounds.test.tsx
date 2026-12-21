@@ -423,10 +423,10 @@ describe("measured creature fitting", () => {
   });
 
   it.each([
-    { pile: "front", unbounded: [101, 102], kind: "pile", count: "∞" },
-    { pile: "behind the front", unbounded: [103, 104], kind: "row-total", count: "×10" },
-    { pile: "finite", unbounded: [], kind: "row-total", count: "×10" },
-  ])("opens the folded creature drawer from the front count with $pile pile", ({ unbounded, kind, count }) => {
+    { pile: "front", unbounded: [101, 102], count: "∞" },
+    { pile: "behind the front", unbounded: [103, 104], count: "×10" },
+    { pile: "finite", unbounded: [], count: "×10" },
+  ])("opens the folded creature drawer from the front count with $pile pile", ({ unbounded, count }) => {
     vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
     size(2560, 1440);
     const creatures = [
@@ -449,7 +449,7 @@ describe("measured creature fitting", () => {
     act(() => {
       for (const observer of observers) if (observer.targets.has(lane)) observer.deliver(lane, 120, 90);
     });
-    const badge = container.querySelector(`button[data-permanent-count='${kind}']`);
+    const badge = container.querySelector("button[data-permanent-count='row-total']");
     expect(badge?.textContent).toBe(count);
     expect(badge?.previousElementSibling).toHaveAttribute("data-permanent-card", "101");
     expect(getByRole("button", { name: "Open creatures drawer (10 creatures)" })).toHaveTextContent(/^Creatures · 10$/);

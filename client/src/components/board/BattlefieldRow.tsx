@@ -1035,9 +1035,8 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
     const m = geometry(entry, representativeId);
     const total = entries.reduce((sum, e) => sum + e.group.count, 0);
     const rowTotal = total > entry.group.count ? {
-      ...(entry.group.isUnboundedPile
-        ? { kind: "pile" as const, value: "∞" as const }
-        : { kind: "row-total" as const, value: total }),
+      kind: "row-total" as const,
+      value: entry.group.isUnboundedPile ? "∞" as const : total,
       memberIds: entries.flatMap(({ group }) => group.ids),
       action: { run: openDrawer },
     } : undefined;
