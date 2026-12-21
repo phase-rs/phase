@@ -1408,7 +1408,11 @@ mod tests {
                     &ComboTable::default(),
                 )
                 .unwrap();
-                assert_eq!(estimate.tier, CommanderBracketTier::Upgraded, "{label} {name}");
+                assert_eq!(
+                    estimate.tier,
+                    CommanderBracketTier::Upgraded,
+                    "{label} {name}"
+                );
                 assert_eq!(
                     estimate.axes[&BracketAxis::GameChangers].count,
                     1,

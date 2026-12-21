@@ -988,13 +988,19 @@ impl CardDatabase {
             None => return Vec::new(),
         };
         let faces = self.faces_of_card(face);
-        let ordered = faces
-            .iter()
-            .all(|card| self.face_order_index.contains_key(&card.name.to_lowercase()));
+        let ordered = faces.iter().all(|card| {
+            self.face_order_index
+                .contains_key(&card.name.to_lowercase())
+        });
         if ordered {
             // Every face, including a lone face, has recorded order: the
             // first one is the front face.
-            return faces.into_iter().next().map(|front| front.name.clone()).into_iter().collect();
+            return faces
+                .into_iter()
+                .next()
+                .map(|front| front.name.clone())
+                .into_iter()
+                .collect();
         }
         faces.into_iter().map(|card| card.name.clone()).collect()
     }
