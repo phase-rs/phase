@@ -3809,11 +3809,34 @@ for (const seats of [2, 4] as const) {
           mutations.observe(element, { childList: true, subtree: true });
           quiet();
         }));
-        // One reading of both faces and their row, taken in one frame.
+        // One reading of both faces and their row, plus the hand/permanent clearance, taken in one frame.
         const settled = await area.evaluate((element) => {
           const box = (selector: string) => { const r = element.querySelector(selector)!.getBoundingClientRect(); return { y: r.y, width: r.width, height: r.height }; };
           const row = element.querySelector('[data-debug-label="Middle Row"]')!.parentElement!.parentElement!.getBoundingClientRect();
-          return { land: box('[data-permanent-card="111"]'), support: box('[data-permanent-card="121"]'), row: { y: row.y, height: row.height } };
+          const visibleRects = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector))
+            .map((node) => node.getBoundingClientRect())
+            .filter((r) => r.width > 0 && r.height > 0);
+          const hand = visibleRects("[data-hand-card]");
+          const permanents = visibleRects("[data-permanent-card]");
+          const tolerance = 0.5;
+          const handOverlaps: { hand: number; permanent: number; x: number; y: number }[] = [];
+          for (const [handIndex, h] of hand.entries()) {
+            for (const [permanentIndex, p] of permanents.entries()) {
+              const overlapX = Math.min(h.right, p.right) - Math.max(h.left, p.left);
+              const overlapY = Math.min(h.bottom, p.bottom) - Math.max(h.top, p.top);
+              if (overlapX > tolerance && overlapY > tolerance) {
+                handOverlaps.push({ hand: handIndex, permanent: permanentIndex, x: Math.round(overlapX), y: Math.round(overlapY) });
+              }
+            }
+          }
+          return {
+            land: box('[data-permanent-card="111"]'),
+            support: box('[data-permanent-card="121"]'),
+            row: { y: row.y, height: row.height },
+            handCards: hand.length,
+            permanents: permanents.length,
+            handOverlaps,
+          };
         });
         const { land: landBox, support: supportBox, row: rowBox } = settled;
         expect(landBox.width, `lands at ${cardSize}`).toBeGreaterThanOrEqual(previousLandWidth * step);
@@ -3821,6 +3844,11 @@ for (const seats of [2, 4] as const) {
         // This fixture must be unconstrained: neither face is clipped/scrolled.
         expect(Math.min(landBox.y, supportBox.y)).toBeGreaterThanOrEqual(rowBox.y - 0.6);
         expect(Math.max(landBox.y + landBox.height, supportBox.y + supportBox.height)).toBeLessThanOrEqual(rowBox.y + rowBox.height + 0.6);
+        // Card Size growth must not come at the hand's expense: no hand card may
+        // intersect any battlefield permanent on any seat.
+        expect(settled.handCards, `hand cards at ${cardSize}`).toBeGreaterThan(0);
+        expect(settled.permanents, `battlefield permanents at ${cardSize}`).toBeGreaterThan(0);
+        expect(settled.handOverlaps, `hand cards over battlefield permanents at ${cardSize} (${seats} seats, ${viewport.width}px)`).toEqual([]);
         previousLandWidth = landBox.width;
         previousSupportWidth = supportBox.width;
       }

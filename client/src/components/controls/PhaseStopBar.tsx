@@ -348,15 +348,6 @@ export function PhaseBarTiles({ className = "" }: { className?: string } = {}) {
   );
 }
 
-/**
- * The one phase tile the slim bar keeps when the hand area is too narrow for
- * all ten. It still carries its own stop control; the bar's overflow popover
- * exposes the other nine steps' stops.
- */
-export function PhaseCurrentTile({ phase }: { phase: Phase }) {
-  return <PhaseDot phase={phase} density="bar" />;
-}
-
 /** BeginCombat through EndCombat — landscape phones keep this copy in the
  *  action rail; the desktop bar renders every phase itself. */
 export function CombatPhaseIndicator() {
