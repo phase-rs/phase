@@ -178,6 +178,37 @@ describe("DungeonBadge map panel", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("keeps inside and still-copy presses and dismisses stopped outside presses while pinned", async () => {
+    render(
+      <>
+        <DungeonBadge room={lostMine()} />
+        <div data-seat-hold="">
+          <button type="button">Copied dungeon chip</button>
+        </div>
+        <button type="button" onPointerDown={(event) => event.stopPropagation()}>Outside</button>
+      </>,
+    );
+    const chip = screen.getByRole("button", { name: /venturing in/i });
+
+    fireEvent.click(chip);
+    const art = await screen.findByRole("img", { name: "Lost Mine of Phandelver" });
+    fireEvent.pointerDown(art);
+    expect(screen.getByRole("dialog")).toBeVisible();
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Copied dungeon chip" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+
+    fireEvent.pointerDown(chip);
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.click(chip);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    fireEvent.click(chip);
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   // CR 309.4a: the marker sits on the room the engine reports, positioned from
   // that room's own card geometry — never the first room, and never a position
   // the client computed.

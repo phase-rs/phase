@@ -245,6 +245,38 @@ describe("CommandDock Horde Bosses", () => {
     ).toBeNull();
   });
 
+  it("keeps the compact dock open on inside and still-copy presses and dismisses stopped outside presses", () => {
+    dockDisplay.mode = "compact";
+    seedStage2();
+    render(
+      <>
+        <CommandDock playerId={1} isMirrored={false} />
+        <div data-seat-hold="">
+          <button type="button">Copied dock opener</button>
+        </div>
+        <button type="button" onPointerDown={(event) => event.stopPropagation()}>Outside</button>
+      </>,
+    );
+    const opener = screen.getByRole("button", { expanded: false });
+    fireEvent.click(opener);
+    const boss = screen.getByRole("button", { name: /Slash/ });
+
+    fireEvent.pointerDown(boss);
+    expect(boss).toBeVisible();
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Copied dock opener" }));
+    expect(boss).toBeVisible();
+
+    // The opener opens an already-open dock; it does not toggle it closed.
+    fireEvent.pointerDown(opener);
+    expect(boss).toBeVisible();
+    fireEvent.click(opener);
+    expect(boss).toBeVisible();
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }));
+    expect(boss).not.toBeInTheDocument();
+  });
+
   it("renders nothing for the Horde seat with no deployed Bosses", () => {
     seedStage2();
     const state = useGameStore.getState().gameState;

@@ -4,6 +4,7 @@
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { GameState } from "../src/adapter/types";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 // Keyword markers and status pills on the battlefield. The Load Game State tests
@@ -254,7 +255,7 @@ function boardState(seats: 2 | 4 | 6, tapSerra: boolean, crowded: boolean, count
 
 async function loadBoard(page: Page, seats: 2 | 4 | 6, { display = "full_card", tapRotation = "mtga", tapSerra = false, crowded = false, counted = false, mountainFan = false, tokenCopies = false, withClass = false, withVileBile = false, customize }: {
   display?: "art_crop" | "full_card"; tapRotation?: "mtga" | "classic"; tapSerra?: boolean; crowded?: boolean; counted?: boolean; mountainFan?: boolean; tokenCopies?: boolean; withClass?: boolean; withVileBile?: boolean;
-  customize?: (state: { objects: Record<number, object>; battlefield: number[] }) => void;
+  customize?: (state: { objects: Record<number, object>; battlefield: number[] } & Pick<GameState, "dungeon_progress">) => void;
 } = {}) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
@@ -1469,3 +1470,33 @@ for (const [control, copySelector] of [
     }
   });
 }
+
+test("a pinned dungeon closes on keyword, fan count, and opener presses", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, 2, {
+    mountainFan: true,
+    customize: (state) => {
+      state.dungeon_progress = { 1: { current_dungeon: "LostMineOfPhandelver", current_room: 1, completed: [] } };
+    },
+  });
+  const opener = page.getByRole("button", { name: /Lost Mine of Phandelver/ });
+  const dungeon = page.getByRole("dialog", { name: /Lost Mine of Phandelver/ });
+
+  await opener.click();
+  await expect(dungeon).toBeVisible();
+  await keywordTrigger(page, SERRA).click();
+  await expect(dungeon).toHaveCount(0);
+  await expect(markerPanel(page, "Keywords", "Serra Angel")).toBeVisible();
+
+  await opener.click();
+  await expect(dungeon).toBeVisible();
+  await page.getByRole("button", { name: /^Expand Mountain/ }).click();
+  await expect(dungeon).toHaveCount(0);
+
+  await opener.click();
+  await expect(dungeon).toBeVisible();
+  await opener.click();
+  // Hover also opens the panel; leave the chip before checking the pin.
+  await page.mouse.move(0, 0);
+  await expect(dungeon).toHaveCount(0);
+});

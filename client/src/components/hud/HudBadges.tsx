@@ -290,6 +290,8 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
   useEffect(() => {
     if (!pinned) return undefined;
     const onPointerDown = (event: PointerEvent) => {
+      // The press on a still copy is replayed on the live control.
+      if (event.target instanceof Element && event.target.closest("[data-seat-hold]")) return;
       // Both roots, not just the chip: the panel is portaled out of this
       // subtree, so testing the chip alone dismisses on a tap INSIDE the
       // panel. Desktop hides that (the wrapper span still receives the
@@ -306,10 +308,10 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setPinned(false);
     };
-    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [pinned]);
