@@ -129,8 +129,8 @@ export function cardFaceContainsPoint(
  * strip straddles the card's top-left edge; its overhanging portion is outside
  * the card face and must not register as a touch on the host, but its inboard
  * portion IS part of the card face.
- * A count belongs to its slot's anchored face, even if the badge renders
- * beside the face rather than inside it.
+ * Pile, collapse, and row-total counts belong to their slot's anchored face,
+ * even if the badge renders beside it; a fan count is not part of any face.
  */
 function touchableAt(
   element: Element | null | undefined,
@@ -145,7 +145,7 @@ function touchableAt(
   if (element?.closest(`[${ATTACHMENT_CONTROL_ATTRIBUTE}]`)) return null;
   const count = element?.closest("[data-permanent-count]");
   const card = count
-    ? count.closest(".permanent-count-slot")?.querySelector("[data-permanent-card][data-permanent-count-anchor]")
+    ? count.closest(".permanent-count-slot")?.querySelector('[data-permanent-card][data-permanent-count-anchor]:not([data-permanent-count-anchor="fan"])')
     : element?.closest(`[${PERMANENT_CARD_ATTRIBUTE}]`);
   if (!card) return null;
   if (clientX !== undefined && clientY !== undefined) {

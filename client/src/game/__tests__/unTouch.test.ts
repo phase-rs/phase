@@ -318,23 +318,14 @@ describe("Un-card touch pointer boundary", () => {
     expect(dispatched).toHaveLength(4);
   });
 
-  it.each(["pile", "collapse", "row-total", "fan"])("touches the %s count's own face only within its bounds", (kind) => {
+  it.each(["pile", "collapse", "row-total"])("touches the %s count's own face only within its bounds", (kind) => {
     const slot = document.createElement("div");
     slot.className = "permanent-count-slot";
-    // The meld wrapper surrounds the slot; a fan wraps its anchored face
-    // one level deeper and has other cards in the same slot.
+    // The meld wrapper surrounds the slot.
     elsewhere.innerHTML = '<div data-melded-card><div></div></div>';
     elsewhere.querySelector("[data-melded-card] > div")!.append(slot);
-    const faceParent = kind === "fan" ? slot.appendChild(document.createElement("div")) : slot;
-    faceParent.append(card);
+    slot.append(card);
     card.setAttribute("data-permanent-count-anchor", kind);
-    if (kind === "fan") {
-      const front = card.cloneNode() as HTMLElement;
-      front.removeAttribute("data-permanent-count-anchor");
-      front.setAttribute("data-permanent-card", "2");
-      front.setAttribute(UN_TOUCH_ATTRIBUTE, "2");
-      slot.append(front);
-    }
     const count = slot.appendChild(document.createElement("button"));
     count.setAttribute("data-permanent-count", kind);
     const text = count.appendChild(document.createElement("span"));
@@ -354,6 +345,35 @@ describe("Un-card touch pointer boundary", () => {
     enter(text, 2, "touch", 95);
     expect(dispatched).toEqual([touchAction]);
     enter(text, 3, "touch", 105);
+    expect(dispatched).toEqual([touchAction, touchAction]);
+  });
+
+  it.each(["mouse", "touch"])("leaves the fan face while its count is under a %s pointer", (pointerType) => {
+    const slot = elsewhere.appendChild(document.createElement("div"));
+    slot.className = "permanent-count-slot";
+    slot.appendChild(document.createElement("div")).append(card);
+    card.setAttribute("data-permanent-count-anchor", "fan");
+    card.getBoundingClientRect = () => new DOMRect(100, 100, 100, 100);
+    const count = slot.appendChild(document.createElement("button"));
+    count.setAttribute("data-permanent-count", "fan");
+
+    let hit: Element = elsewhere;
+    Object.defineProperty(document, "elementFromPoint", { value: () => hit, configurable: true });
+    const pointAt = (target: Element, type: "pointerover" | "pointermove", clientX: number) => {
+      hit = target;
+      (type === "pointerover" ? target : document).dispatchEvent(new PointerEvent(type, {
+        bubbles: true, pointerId: 1, pointerType, clientX, clientY: 125,
+        buttons: pointerType === "touch" ? 1 : 0,
+      }));
+    };
+    pointAt(elsewhere, "pointerover", 95);
+    pointAt(count, "pointerover", 105);
+    expect(dispatched).toEqual([]);
+    pointAt(card, "pointermove", 125);
+    expect(dispatched).toEqual([touchAction]);
+    pointAt(count, "pointermove", 105);
+    expect(dispatched).toEqual([touchAction]);
+    pointAt(card, "pointermove", 125);
     expect(dispatched).toEqual([touchAction, touchAction]);
   });
 

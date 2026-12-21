@@ -4,7 +4,7 @@
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { GameState } from "../src/adapter/types";
+import type { GameAction, GameState } from "../src/adapter/types";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 // Keyword markers and status pills on the battlefield. The Load Game State tests
@@ -496,6 +496,85 @@ test("crossing a keyword list over Vile Bile's face does not touch it again", as
   await page.waitForTimeout(200);
   expect(await touchCount()).toBe(2);
 });
+
+for (const pointer of ["mouse", "finger"] as const) {
+  test.describe(pointer, () => {
+    test.use({ hasTouch: pointer === "finger" });
+
+    test("expanding Vile Bile's fan by its count does not touch a card", async ({ page }) => {
+      type TouchObservation = { touchTargets: number[] };
+      await page.addInitScript(() => {
+        const observed = window as unknown as TouchObservation;
+        observed.touchTargets = [];
+        type PostArguments = [message: unknown, options?: Transferable[] | StructuredSerializeOptions];
+        const send = Worker.prototype.postMessage as (...args: PostArguments) => void;
+        Worker.prototype.postMessage = function (this: Worker, ...args: PostArguments) {
+          send.apply(this, args);
+          const message = args[0] as { type?: string; action?: GameAction } | null;
+          if (message?.type === "submitAction" && message.action?.type === "UnAction") {
+            const action = message.action.data.action;
+            if (action.type === "TouchObject") observed.touchTargets.push(action.data.target.object_id);
+          }
+        };
+      });
+      const touchTargets = () => page.evaluate(() => (window as unknown as TouchObservation).touchTargets);
+      const bileIds = [330, 331] as const;
+      await page.setViewportSize({ width: 1366, height: 768 });
+      await loadBoard(page, 2, {
+        withVileBile: true,
+        customize: (state) => {
+          for (const id of bileIds) {
+            state.objects[id] = boardObject("vile bile", id, 0, "Battlefield", granted([]));
+            state.battlefield.push(id);
+          }
+        },
+      });
+
+      const [anchor, front] = bileIds.map(id => card(page, id));
+      for (const id of bileIds) await expect(card(page, id)).toHaveAttribute("data-un-touch-object-id", String(id));
+      const count = page.getByRole("button", { name: "Expand Vile Bile group", exact: true });
+      await expect(count).toHaveAttribute("data-permanent-count", "fan");
+      await expect(count).toHaveText("×2");
+      const [badge, firstFace] = await Promise.all([count.boundingBox(), anchor.boundingBox()]);
+      if (!badge || !firstFace) throw new Error("Vile Bile's count or anchored face has no bounding box");
+      const point = { x: badge.x + badge.width / 2, y: badge.y + badge.height / 2 };
+      expect(point.x).toBeGreaterThan(firstFace.x);
+      expect(point.x).toBeLessThan(firstFace.x + firstFace.width);
+      expect(point.y).toBeGreaterThan(firstFace.y);
+      expect(point.y).toBeLessThan(firstFace.y + firstFace.height);
+      expect(await count.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), point)).toBe(true);
+
+      if (pointer === "mouse") {
+        const outside = { x: 1, y: point.y };
+        expect(outside.x).toBeLessThan(firstFace.x);
+        expect(await page.evaluate(({ x, y }) =>
+          document.elementFromPoint(x, y)?.closest("[data-permanent-card], [data-staggered-group]") == null, outside)).toBe(true);
+        await page.mouse.move(outside.x, outside.y);
+        // One event from outside the fan to the badge; no intermediate face hit.
+        await page.mouse.move(point.x, point.y, { steps: 1 });
+        expect(await touchTargets()).toEqual([]);
+        await page.mouse.down();
+        await page.mouse.up();
+      } else {
+        expect(await touchTargets()).toEqual([]);
+        await page.touchscreen.tap(point.x, point.y);
+      }
+      await expect(page.getByRole("button", { name: "Collapse Vile Bile group", exact: true })).toBeVisible();
+      expect(await touchTargets()).toEqual([]);
+
+      const face = await front.boundingBox();
+      if (!face) throw new Error("Expanded Vile Bile has no face");
+      const center = { x: face.x + face.width / 2, y: face.y + face.height / 2 };
+      expect(await front.evaluate((el, { x, y }) => {
+        const hit = document.elementFromPoint(x, y);
+        return hit?.closest("[data-permanent-card]") === el && !hit.closest("[data-permanent-count]");
+      }, center)).toBe(true);
+      if (pointer === "mouse") await page.mouse.move(center.x, center.y);
+      else await page.touchscreen.tap(center.x, center.y);
+      await expect.poll(touchTargets).toEqual([bileIds[1]]);
+    });
+  });
+}
 
 test("Escape passes through hovered markers but is consumed by pinned or keyboard-focused markers", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
