@@ -7,22 +7,26 @@ import type { WidgetOffsetBounds } from "./useDraggableWidget.ts";
 
  * board column (which ends at the docked game log and clips what leaves it) and the viewport, so no control of it (life total, step tiles, mode buttons, mana) can be parked past a screen edge.
  * The limits are measured from the bar's place with no drag (its painted box less the drag's translation) and
- * follow its size and the column's. Only the docked bar uses this: the other HUD widgets keep main's limits.
+ * follow its size, the column's size and the home's band-centre shift.
  */
 export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undefined {
   const [bounds, setBounds] = useState<WidgetOffsetBounds | undefined>();
   useLayoutEffect(() => {
     if (!enabled) return;
+    const root = document.documentElement;
     let widget: HTMLElement | null = null;
     let observed: HTMLElement | null = null;
     let frame = 0;
-    const observer = new ResizeObserver(() => { frame ||= requestAnimationFrame(measure); });
+    const schedule = () => { frame ||= requestAnimationFrame(measure); };
+    const observer = new ResizeObserver(schedule);
+    const mounts = new MutationObserver(schedule);
     const measure = () => {
       frame = 0;
-      // The widget mounts with the bar, which can come after this hook first runs: look again next frame.
+      // The bar can mount after this effect first runs.
       if (!widget) {
-        widget = document.querySelector<HTMLElement>("[data-flex-zone='playerHud']");
-        if (!widget) { frame = requestAnimationFrame(measure); return; }
+        widget = document.querySelector<HTMLElement>("[data-player-bar-slot] [data-flex-zone='playerHud']");
+        if (!widget) { mounts.observe(root, { childList: true, subtree: true }); return; }
+        mounts.disconnect();
         observer.observe(widget);
       }
       const box = widget.getBoundingClientRect();
@@ -47,15 +51,36 @@ export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undef
       setBounds((prev) => (prev && prev.left === left && prev.right === right && prev.top === top && prev.bottom === bottom
         ? prev : { left, right, top, bottom }));
     };
-    const schedule = () => { frame ||= requestAnimationFrame(measure); };
-    observer.observe(document.documentElement);
+    let bandShift = root.style.getPropertyValue("--band-centre-shift");
+    const bandMoves = new MutationObserver(() => {
+      const nextShift = root.style.getPropertyValue("--band-centre-shift");
+      if (nextShift === bandShift) return;
+      bandShift = nextShift;
+      // With reduced motion the home is already in place on the next frame.
+      schedule();
+    });
+    bandMoves.observe(root, { attributes: true, attributeFilter: ["style"] });
+    const onBandTransition = (event: TransitionEvent) => {
+      if (event.propertyName === "translate" && event.target === widget?.closest("[data-player-bar-slot]")) schedule();
+    };
+    root.addEventListener("transitionend", onBandTransition);
+    root.addEventListener("transitioncancel", onBandTransition);
+    observer.observe(root);
     window.addEventListener("resize", schedule);
-    // The band centring moves the bar's home without resizing anything an observer sees: measure as a drag begins too.
-    const onPointerDown = () => { if (widget) measure(); };
+    // A new drag can start while the home is still moving. Read its current painted anchor.
+    const onPointerDown = () => {
+      if (!widget) return;
+      cancelAnimationFrame(frame);
+      measure();
+    };
     document.addEventListener("pointerdown", onPointerDown, true);
     measure();
     return () => {
       observer.disconnect();
+      mounts.disconnect();
+      bandMoves.disconnect();
+      root.removeEventListener("transitionend", onBandTransition);
+      root.removeEventListener("transitioncancel", onBandTransition);
       window.removeEventListener("resize", schedule);
       document.removeEventListener("pointerdown", onPointerDown, true);
       cancelAnimationFrame(frame);
