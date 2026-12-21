@@ -40,6 +40,7 @@ describe("keyword icon wire coverage", () => {
     expect(keywordIcon({ Crew: { power: 2 } })).toBe(keywordIcon({ Crew: { power: 3 } }));
     expect(keywordQualifier({ Crew: { power: 2 } }).text).toBe("2");
     expect(keywordQualifier({ Crew: { power: 3 } }).text).toBe("3");
+    expect(keywordQualifier({ Devour: { n: 1, quality: "Artifact" } }).text).toBe("1");
     const ward = (color: string) => ({ Ward: { type: "Mana", data: { type: "Cost", generic: 0, shards: [color] } } });
     expect(keywordQualifier(ward("Red"))).not.toEqual(keywordQualifier(ward("Green")));
   });

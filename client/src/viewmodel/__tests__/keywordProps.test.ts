@@ -380,11 +380,19 @@ describe("getKeywordDetail", () => {
 });
 
 describe("getKeywordDetail for object-shaped numeric keywords", () => {
-  it("prints the number for Bloodthirst and the quality for Devour, never an object", () => {
+  it("prints the number or X for Bloodthirst, never an object", () => {
     expect(getKeywordDetail({ Bloodthirst: { type: "Fixed", data: 2 } })).toBe("2");
     expect(getKeywordDetail({ Bloodthirst: { type: "X" } })).toBe("X");
-    expect(getKeywordDetail({ Devour: { n: 2, quality: "Creature" } })).toBe("2 Creature");
-    expect(getKeywordDetail({ Devour: { n: 1, quality: { Subtype: "Goblin" } } })).toBe("1");
+  });
+
+  it("formats Devour's simple qualities and leaves compound filters unnamed", () => {
+    expect(getKeywordDetail({ Devour: { n: 2, quality: "Creature" } })).toBe("2");
+    expect(getKeywordDetail({ Devour: { n: 1, quality: { Subtype: "Goblin" } } })).toBe("Goblin 1");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: { Non: "Artifact" } } })).toBe("nonartifact 2");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: { Non: { Subtype: "Food" } } } })).toBe("non-Food 2");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: { AnyOf: ["Artifact", "Land"] } } })).toBe("2");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: "Any" } })).toBe("2");
+    expect(getKeywordDetail({ Devour: 2 })).toBe("2");
   });
 
   it("prints the number for the later u32 keywords", () => {
@@ -412,6 +420,14 @@ describe("getKeywordDisplayText", () => {
       } as unknown as Keyword),
     ).toBe("Crew 3");
     expect(getKeywordDisplayText({ Firebending: { type: "Fixed", value: 2 } })).toBe("Firebending 2");
+  });
+
+  it.each([
+    { card: "Feasting Hobbit", quality: { Subtype: "Food" }, n: 3, text: "Devour Food 3" },
+    { card: "Caprichrome", quality: "Artifact", n: 1, text: "Devour artifact 1" },
+    { card: "Mycoloth", quality: "Creature", n: 2, text: "Devour 2" },
+  ])("renders $card's $text as printed", ({ quality, n, text }) => {
+    expect(getKeywordDisplayText({ Devour: { n, quality } })).toBe(text);
   });
 
   it.each<{ keyword: Keyword; text: string }>([
@@ -559,6 +575,7 @@ describe("keyword detail over the engine's keyword payload golden", () => {
     expect(detailOf("Impending")).toBe("Impending 4—{2}{W}");
     expect(detailOf("Splice")).toBe("Splice onto Arcane {1}{U}");
     expect(detailOf("Prototype")).toBe("Prototype {1}{U} — 2/3");
+    expect(detailOf("Devour")).toBe("Devour artifact 3");
     expect(detailOf("Ward", isType("Compound"))).toBe("Ward {2}, pay 2 life");
     expect(detailOf("Ward", isType("Waterbend"))).toBe("Ward waterbend {4}");
     expect(detailOf("Blitz", isType("NonMana"))).toBe("Blitz Pay 3 life");

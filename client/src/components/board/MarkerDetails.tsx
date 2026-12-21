@@ -144,7 +144,11 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !trigger.current?.contains(event.target) && !panel.current?.contains(event.target)) dismiss();
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      // The press on a still copy is replayed on the live control.
+      if (target instanceof Element && target.closest("[data-seat-hold]")) return;
+      if (!trigger.current?.contains(target) && !panel.current?.contains(target)) dismiss();
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;

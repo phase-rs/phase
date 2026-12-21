@@ -542,12 +542,17 @@ export function getKeywordDetail(kw: Keyword): string | null {
   return null;
 }
 
-/** Devour N: the creature quality is a bare type name for the common shapes. */
+/** The optional printed quality goes before the count. Creature is the unqualified form. */
 function formatDevour(val: unknown): string | null {
+  if (typeof val === "number") return String(val);
   if (!val || typeof val !== "object") return null;
   const { n, quality } = val as { n?: unknown; quality?: unknown };
   if (typeof n !== "number") return null;
-  return typeof quality === "string" ? `${n} ${quality}` : String(n);
+  const leaf = quality && typeof quality === "object" && "Non" in quality ? quality.Non : quality;
+  const word = quality === "Creature" || leaf === "Any" || leaf === "Card" || leaf === "Permanent"
+    ? null
+    : formatTypeFilterWord(quality);
+  return word ? `${word} ${n}` : String(n);
 }
 
 /** HexproofFrom's card type payload already contains the plural. */
@@ -644,6 +649,20 @@ function formatProtectionProperty(prop: unknown): string | null {
   }
 }
 
+/** A single type or subtype, optionally negated; not a compound filter. */
+function formatTypeFilterWord(filter: unknown): string | null {
+  if (typeof filter === "string") return filter.toLowerCase();
+  if (!filter || typeof filter !== "object") return null;
+  if ("Subtype" in filter && typeof filter.Subtype === "string") return filter.Subtype;
+  if (!("Non" in filter)) return null;
+  const inner = filter.Non;
+  if (typeof inner === "string") return `non${inner.toLowerCase()}`;
+  if (inner && typeof inner === "object" && "Subtype" in inner && typeof inner.Subtype === "string") {
+    return `non-${inner.Subtype}`;
+  }
+  return null;
+}
+
 /**
  * CR 702.16a: a typed protection quality prints the engine-provided property
  * and type words inside localized controller and protection templates. A shape
@@ -668,24 +687,11 @@ function formatProtectionFilter(filter: unknown): string {
   const subtypes: string[] = [];
   const cardTypes: string[] = [];
   for (const typeFilter of typed.type_filters ?? []) {
-    if (typeof typeFilter === "string") {
-      cardTypes.push(typeFilter.toLowerCase());
-      continue;
-    }
-    if (!typeFilter || typeof typeFilter !== "object") return "";
-    const { Non: negated, Subtype: subtype } = typeFilter as {
-      Non?: unknown;
-      Subtype?: unknown;
-    };
-    if (typeof subtype === "string") {
-      subtypes.push(subtype);
-    } else if (typeof negated === "string") {
-      negations.push(`non${negated.toLowerCase()}`);
-    } else if (negated && typeof (negated as { Subtype?: unknown }).Subtype === "string") {
-      negations.push(`non-${(negated as { Subtype: string }).Subtype}`);
-    } else {
-      return "";
-    }
+    const word = formatTypeFilterWord(typeFilter);
+    if (word === null) return "";
+    if (typeof typeFilter === "string") cardTypes.push(word);
+    else if (typeFilter && typeof typeFilter === "object" && "Subtype" in typeFilter && typeof typeFilter.Subtype === "string") subtypes.push(word);
+    else negations.push(word);
   }
   const typeLine = [...negations, ...subtypes, ...cardTypes].join(" ");
   if (typeLine) {

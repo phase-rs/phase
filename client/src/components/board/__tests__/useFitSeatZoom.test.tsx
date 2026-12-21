@@ -1,7 +1,8 @@
-import { act, cleanup, render } from "@testing-library/react";
-import { useRef } from "react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useRef, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { KeywordStrip } from "../KeywordStrip";
 import { PermanentCard } from "../PermanentCard.tsx";
 import { PlayerArea } from "../PlayerArea.tsx";
 import { useFitSeatZoom } from "../useFitSeatZoom.ts";
@@ -23,7 +24,9 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
  * The fit's scheduling, on a stand-in seat. The test DOM lays nothing out, so each element reports the rectangle in its
  * `data-rect` ("x,y,width,height"), and a card placed past its row's right edge is a seat that does not fit.
  */
-function Seat({ strayLand, enabled = true, mounted = true, surface = "0" }: { strayLand: boolean; enabled?: boolean; mounted?: boolean; surface?: string }) {
+function Seat({ strayLand, enabled = true, mounted = true, surface = "0", children }: {
+  strayLand: boolean; enabled?: boolean; mounted?: boolean; surface?: string; children?: ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useFitSeatZoom(ref, enabled, "1,2");
   // A seat with no game yet renders nothing under the hook.
@@ -32,7 +35,9 @@ function Seat({ strayLand, enabled = true, mounted = true, surface = "0" }: { st
     <div data-play-surface={surface} data-rect="0,0,200,200">
       <div ref={ref} data-testid="content">
         <div data-battlefield-row="creatures" data-rect="0,0,200,100">
-          <div data-permanent-card="1" data-rect="0,0,50,50"><button type="button">Grizzly Bears</button></div>
+          <div data-permanent-card="1" data-rect="0,0,50,50">
+            {children ?? <button type="button">Grizzly Bears</button>}
+          </div>
         </div>
         <div data-battlefield-row="lands" data-rect="0,100,200,100">
           <div data-permanent-card="2" data-rect={strayLand ? "180,100,50,50" : "0,100,50,50"} />
@@ -375,6 +380,41 @@ describe("useFitSeatZoom", () => {
     expect(seen).toEqual([]);
     await pass(60);
     expect(seen).toEqual(["pointerdown", "pointerup", "click"]);
+    expect(container.querySelector("[data-seat-hold]")).toBeNull();
+  });
+
+  it.each([
+    { target: "the same marker", selector: "button" },
+    { target: "outside the marker", selector: '[data-battlefield-row="lands"]' },
+  ])("closes the pinned list after replaying a still-copy press on $target", async ({ selector }) => {
+    const name = "Keywords of Feasting Hobbit";
+    const { container, getByTestId } = render(
+      <Seat strayLand>
+        <KeywordStrip cardName="Feasting Hobbit" badgeSize="16px" keywords={[
+          { keyword: { Devour: { n: 3, quality: { Subtype: "Food" } } }, origin: { kind: "printed" } },
+        ]} />
+      </Seat>,
+    );
+    await pass(5000);
+    const content = getByTestId("content");
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(screen.getByRole("dialog", { name })).toBeVisible();
+
+    content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+    const picture = hold.querySelector(selector)!;
+    const live = content.querySelector(selector)!;
+    vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? live : picture));
+
+    const pointer = { pointerId: 61, pointerType: "mouse", isPrimary: true, button: 0, clientX: 5, clientY: 5 };
+    fireEvent.pointerDown(picture, pointer);
+    expect(screen.getByRole("dialog", { name })).toBeVisible();
+    fireEvent.pointerUp(picture, pointer);
+    fireEvent.click(picture, { detail: 1, clientX: 5, clientY: 5 });
+    await pass(60);
+
+    expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();
     expect(container.querySelector("[data-seat-hold]")).toBeNull();
   });
 

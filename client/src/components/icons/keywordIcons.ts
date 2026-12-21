@@ -291,6 +291,10 @@ export function keywordQualifier(keyword: Keyword): { path?: string; text?: stri
     const amount = getKeywordDetail(keyword)?.match(/\d+|X/)?.[0] ?? "";
     const mana = getKeywordDetail(keyword)?.replace(/[{}\s]/g, "") ?? "";
     return { text: cost.type === "Mana" ? mana.slice(0, 3) : `${marks[cost.type] ?? cost.type[0]}${amount}`.slice(0, 3) };
+  } else if (variant === "Devour") {
+    // The compact glyph keeps the count; the full label shows the quality.
+    const count = payload && typeof payload === "object" && "n" in payload ? payload.n : payload;
+    return typeof count === "number" ? { text: String(count).slice(0, 3) } : {};
   }
   if (typeof quality === "string") {
     const key = Object.keys(QUALIFIER_PATHS).find((name) => name.toLowerCase() === quality.toLowerCase());
