@@ -2732,6 +2732,131 @@ for (const stale of [true, false] as const) {
   });
 }
 
+type TouchResultGate = {
+  requestId: number | null;
+  responseHeld: boolean;
+  released: boolean;
+  releasedAt: number | null;
+  pointerdownAt: number | null;
+  pointerdownOnCard: boolean;
+  stackAtPointerdown: boolean;
+  heldAtPointerdown: boolean;
+  pointerupAt: number | null;
+  stackAt: number | null;
+  arm(): void;
+  release(): void;
+};
+
+/** Holds the engine's reply to the touch a hover submits (`UnAction`/`TouchObject`) until release(), so a press that follows the
+ *  move starts before that touch can commit. Only that request's reply is buffered; every other request and reply
+ *  passes through. Records page-side timestamps for the press and the first `[data-stack-entry]`. */
+async function holdTouchResult(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    let deliver: (() => void) | null = null;
+    const gate: TouchResultGate = {
+      requestId: null,
+      responseHeld: false,
+      released: false,
+      releasedAt: null,
+      pointerdownAt: null,
+      pointerdownOnCard: false,
+      stackAtPointerdown: false,
+      heldAtPointerdown: false,
+      pointerupAt: null,
+      stackAt: null,
+      // The board loader presses buttons of its own; arm the recording just before the gesture under test.
+      arm() {
+        gate.requestId = null;
+        gate.responseHeld = false;
+        gate.released = false;
+        gate.releasedAt = null;
+        gate.pointerdownAt = null;
+        gate.pointerdownOnCard = false;
+        gate.stackAtPointerdown = false;
+        gate.heldAtPointerdown = false;
+        gate.pointerupAt = null;
+        gate.stackAt = null;
+        deliver = null;
+      },
+      release() {
+        if (gate.released) return;
+        gate.released = true;
+        gate.releasedAt = performance.now();
+        const held = deliver;
+        deliver = null;
+        held?.();
+      },
+    };
+    (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate = gate;
+
+    const postMessage = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]) {
+      const request = message as { type?: string; id?: number } | null;
+      if (gate.requestId === null && (request?.type === "submitAction" || request?.type === "mutateLocal")
+        && typeof request.id === "number" && JSON.stringify(message).includes('"type":"TouchObject"')) {
+        gate.requestId = request.id;
+      }
+      return Reflect.apply(postMessage, this, [message, ...rest]);
+    } as unknown as typeof Worker.prototype.postMessage;
+
+    // The worker client installs its reply handler with `worker.onmessage = ...`; wrap that assignment so the held reply can be
+    // buffered and replayed from release().
+    let owner: object = Worker.prototype;
+    let descriptor = Object.getOwnPropertyDescriptor(owner, "onmessage");
+    while (!descriptor) {
+      const parent = Object.getPrototypeOf(owner) as object | null;
+      if (!parent) break;
+      owner = parent;
+      descriptor = Object.getOwnPropertyDescriptor(owner, "onmessage");
+    }
+    const nativeSet = descriptor?.set;
+    if (!nativeSet) throw new Error("Worker.onmessage is not an accessor");
+    const handlers = new WeakMap<Worker, unknown>();
+    Object.defineProperty(Worker.prototype, "onmessage", {
+      configurable: true,
+      enumerable: descriptor?.enumerable ?? true,
+      get(this: Worker) {
+        return handlers.get(this) ?? null;
+      },
+      set(this: Worker, handler: unknown) {
+        handlers.set(this, handler);
+        if (typeof handler !== "function") {
+          Reflect.apply(nativeSet, this, [handler]);
+          return;
+        }
+        Reflect.apply(nativeSet, this, [function (this: Worker, event: MessageEvent) {
+          const reply = event.data as { type?: string; id?: number } | null;
+          if (gate.requestId !== null && !gate.released && reply?.id === gate.requestId
+            && (reply.type === "result" || reply.type === "error")) {
+            gate.responseHeld = true;
+            deliver = () => Reflect.apply(handler, this, [event]);
+            return;
+          }
+          return Reflect.apply(handler, this, [event]);
+        }]);
+      },
+    });
+
+    const observeStack = () => {
+      if (gate.stackAt === null && document.querySelector("[data-stack-entry]") !== null) {
+        gate.stackAt = performance.now();
+      }
+    };
+    new MutationObserver(observeStack).observe(document, { childList: true, subtree: true });
+    // On window and before the app loads: a refused press stops its events there, and the recording must still hear them.
+    window.addEventListener("pointerdown", (event) => {
+      if (gate.pointerdownAt !== null) return;
+      gate.pointerdownAt = performance.now();
+      gate.pointerdownOnCard = event.target instanceof Element && event.target.closest("[data-permanent-card]") !== null;
+      gate.stackAtPointerdown = document.querySelector("[data-stack-entry]") !== null;
+      gate.heldAtPointerdown = gate.responseHeld && !gate.released;
+    }, true);
+    window.addEventListener("pointerup", () => {
+      if (gate.pointerdownAt !== null && gate.pointerupAt === null) gate.pointerupAt = performance.now();
+    }, true);
+  });
+}
+
 async function recordTouchMessages(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const recorded: string[] = [];
@@ -2821,13 +2946,66 @@ for (const display of ["full_card", "art_crop"] as const) {
 
     const mouse = `a mouse that enters and clicks a touchable pile's count opens the pile (${display})`;
     test(mouse, async ({ page }) => {
+      await holdTouchResult(page);
       await loadTouchBoard(page, display, true);
+      await page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!.arm());
       const point = await touchPoint(page);
       await page.mouse.move(2, 2);
       await page.mouse.move(point.x, point.y);
+      await expect.poll(
+        () => page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate?.requestId ?? null),
+        { message: `${mouse}: moving onto the count sent the TouchObject action` },
+      ).not.toBeNull();
+      // The reply must already be sitting in the gate: otherwise the press could race its arrival.
+      await expect.poll(
+        () => page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate?.responseHeld === true),
+        { message: `${mouse}: the engine answered the touch and its result was held back before the press` },
+      ).toBe(true);
       await page.mouse.down();
-      await waitForTouchDecision(page);
+      const press = await page.evaluate(() => {
+        const gate = (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!;
+        return {
+          pointerdownAt: gate.pointerdownAt,
+          pointerdownOnCard: gate.pointerdownOnCard,
+          stackAtPointerdown: gate.stackAtPointerdown,
+          heldAtPointerdown: gate.heldAtPointerdown,
+          pointerupAt: gate.pointerupAt,
+        };
+      });
+      expect(press.pointerdownAt, `${mouse}: the button press was heard as a pointerdown`).not.toBeNull();
+      expect(press.pointerdownOnCard, `${mouse}: the pointerdown was heard on the count's card`).toBe(true);
+      expect(press.stackAtPointerdown, `${mouse}: no [data-stack-entry] existed when the button went down`).toBe(false);
+      expect(press.heldAtPointerdown, `${mouse}: the held touch result was still held when the button went down`).toBe(true);
+      expect(press.pointerupAt, `${mouse}: the button is still down before the result is released`).toBeNull();
+      await page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!.release());
+      await expect.poll(
+        () => page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate?.stackAt != null),
+        { message: `${mouse}: releasing the held result puts the touch trigger on the stack` },
+      ).toBe(true);
+      const beforeUp = await page.evaluate(() => {
+        const gate = (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!;
+        return { pointerupAt: gate.pointerupAt };
+      });
+      expect(beforeUp.pointerupAt, `${mouse}: no pointerup is heard while the trigger is on the stack`).toBeNull();
       await page.mouse.up();
+      await expect.poll(
+        () => page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate?.pointerupAt != null),
+        { message: `${mouse}: the mouse release was heard as a pointerup` },
+      ).toBe(true);
+      const times = await page.evaluate(() => {
+        const gate = (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!;
+        return { pointerdownAt: gate.pointerdownAt, releasedAt: gate.releasedAt, stackAt: gate.stackAt, pointerupAt: gate.pointerupAt };
+      });
+      expect(times.pointerdownAt, `${mouse}: pointerdown was recorded`).not.toBeNull();
+      expect(times.releasedAt, `${mouse}: the result release was recorded`).not.toBeNull();
+      expect(times.stackAt, `${mouse}: the first [data-stack-entry] was recorded`).not.toBeNull();
+      expect(times.pointerupAt, `${mouse}: pointerup was recorded`).not.toBeNull();
+      expect(times.pointerdownAt!, `${mouse}: pointerdown happened before the result was released`)
+        .toBeLessThan(times.releasedAt!);
+      expect(times.releasedAt!, `${mouse}: the result was released before the stack entry appeared`)
+        .toBeLessThanOrEqual(times.stackAt!);
+      expect(times.stackAt!, `${mouse}: the stack entry appeared before pointerup`)
+        .toBeLessThan(times.pointerupAt!);
       await reportUntouch(page, mouse, true);
     });
 
