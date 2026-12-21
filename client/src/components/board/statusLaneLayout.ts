@@ -38,13 +38,14 @@ function recordLaneInset(
   const own = bounds?.box;
   const scrollport = bounds?.scrollport ? scrollports.get(bounds.scrollport) : undefined;
   if (own && scrollport && (own.top >= scrollport.bottom || own.bottom <= scrollport.top)) return null;
-  const box = lane.getBoundingClientRect();
   const style = getComputedStyle(lane);
+  // Its own axes: a tilted lane's bounding box is never empty.
+  const hasRoom = parseFloat(style.width) > 0 && parseFloat(style.height) > 0;
   const current = parseFloat(style.bottom);
   const nominal = parseFloat(style.getPropertyValue("--status-rest-bottom"));
   const pill = trigger.getBoundingClientRect();
   // A pill keeps its last size in a lane without room, where its place says nothing. Drop the inset: it may be what took the room.
-  if (!own || !box.width || !box.height || !pill.width || !pill.height || !Number.isFinite(current) || !Number.isFinite(nominal)) {
+  if (!own || !hasRoom || !pill.width || !pill.height || !Number.isFinite(current) || !Number.isFinite(nominal)) {
     return lane.style.getPropertyValue("--status-measured-bottom") ? null : undefined;
   }
   const transform = getComputedStyle(card).transform;
@@ -86,6 +87,7 @@ function recordLaneInset(
   const inset = Math.ceil(nominal + Math.max(0, (y - limit) / downY) - 0.01);
   if (inset <= current) return `${inset}px`;
 
+  const box = lane.getBoundingClientRect();
   // Remove the projected width from both bounding boxes before comparing local heights.
   const widthSlope = Math.abs(matrix ? matrix.b / matrix.a : Math.tan(radians));
   const spareHeight = (box.height - pill.height - (box.width - pill.width) * widthSlope)
@@ -133,8 +135,11 @@ function statusLaneBoard(root: Element): StatusLaneBoard {
     for (const [lane, inset] of updates) {
       if (inset === undefined) continue;
       if (lane.style.getPropertyValue("--status-measured-bottom") === (inset ?? "")) continue;
-      if (inset === null) lane.style.removeProperty("--status-measured-bottom");
-      else lane.style.setProperty("--status-measured-bottom", inset);
+      if (inset === null) {
+        lane.style.removeProperty("--status-measured-bottom");
+        // The lane may have its room back while no card or pill changes size: look once more.
+        invalidate();
+      } else lane.style.setProperty("--status-measured-bottom", inset);
     }
   }
   function invalidate() {

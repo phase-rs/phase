@@ -2166,9 +2166,33 @@ for (const [squeezed, room] of [["no width", "max-width: 0"], ["no height", "max
   });
 }
 
-for (const [control, copySelector] of [
-  ["keyword marker", ".counted-keyword-strip button"],
-  ["status pill", ".permanent-status-pill"],
+test("a status on a tilted card comes back from an inset that took its lane's room", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 1024 });
+  await loadBoard(page, 2, { tapSerra: true });
+  const status = statusTrigger(page, SERRA);
+  await expect(card(page, SERRA)).toHaveAttribute("data-tap-angle", "8");
+  await expect(status).toBeVisible();
+  const look = () => status.evaluate((trigger) => {
+    const { left, right, top, bottom } = trigger.getBoundingClientRect();
+    const [x, y] = [(left + right) / 2, (top + bottom) / 2];
+    return `${trigger.contains(document.elementFromPoint(x, y))} ${Math.round(x)},${Math.round(y)}`;
+  });
+  await expect.poll(async () => {
+    const before = await look();
+    await page.waitForTimeout(250);
+    return before.startsWith("true") && before === await look();
+  }).toBe(true);
+  const settled = await look();
+  // A card that shrank keeps the inset of its old size until the next look.
+  await status.evaluate((trigger) => trigger.closest<HTMLElement>(".permanent-status-lane")!
+    .style.setProperty("--status-measured-bottom", "500px"));
+  await card(page, SERRA).evaluate((face) => { face.style.setProperty("--test-nudge", "1"); });
+  await expect.poll(look).toBe(settled);
+});
+
+for (const [control, copySelector, panel] of [
+  ["keyword marker", ".counted-keyword-strip button", "Keywords"],
+  ["status pill", ".permanent-status-pill", "Statuses"],
 ] as const) {
   test(`a still split seat retires promptly when a ${control} press ends`, async ({ page }) => {
     // At 1280×600 the seat shrinks, but its still copy keeps room for a marker.
@@ -2282,6 +2306,7 @@ for (const [control, copySelector] of [
       if (removedAt === null) throw new Error("The first still picture did not leave");
       expect(removedAt).toBeGreaterThanOrEqual(press.upAt);
       expect(removedAt - press.upAt).toBeLessThan(1500);
+      await expect(page.getByRole("dialog", { name: new RegExp(`^${panel} of `) }), "the press opens its list").toBeVisible();
     } finally {
       await probe.evaluate(({ stop }) => stop());
       await probe.dispose();
