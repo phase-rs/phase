@@ -99,6 +99,11 @@ fn settle(r: &mut GameRunner) {
                 })
                 .expect("pay the sacrifice cost");
             }
+            // The only replacement offered here is Stinkweed Imp's dredge.
+            WaitingFor::ReplacementChoice { .. } => {
+                r.act(GameAction::ChooseReplacement { index: 0 })
+                    .expect("take the dredge replacement");
+            }
             other => panic!("unexpected prompt {other:?}"),
         }
     }
@@ -420,4 +425,22 @@ fn vohar_discarding_a_land_changes_no_life() {
 fn vohar_discarding_an_instant_drains_each_opponent_and_gains_once() {
     let r = vohar_discarding("Shock");
     assert_eq!(lives(&r), [21, 19, 19]);
+}
+
+/// Dredge pauses the draw, so the gated clause resumes without its parent's
+/// sub-walk having checked the condition.
+#[test]
+fn unholy_annex_resumed_after_dredge_costs_only_its_controller_once() {
+    let mut s = table();
+    let imp = card(&mut s, P0, "Stinkweed Imp", Zone::Graveyard);
+    s.with_library_top(P0, &["Third", "Fourth", "Fifth"]);
+    let annex = card(&mut s, P0, "Unholy Annex", Zone::Hand);
+    let mut r = s.build();
+    r.cast(annex).modal_back_face(false).resolve();
+    settle(&mut r);
+    r.advance_to_end_step();
+    settle(&mut r);
+    // Reach guard: the draw was replaced.
+    assert_eq!(zone(&r, imp), Zone::Hand);
+    assert_eq!(lives(&r), [18, 20, 20]);
 }

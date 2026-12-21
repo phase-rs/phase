@@ -16503,11 +16503,16 @@ fn condition_tests_scoped_player(condition: &AbilityCondition) -> bool {
 /// re-read between seats.
 ///
 /// Deliberately a closed list: any other effect, condition or filter shape keeps
-/// the per-seat evaluation. A head with an "otherwise" branch keeps it too: the
-/// false path runs that branch without walking later independent instructions.
+/// the per-seat evaluation. So does a head with both an "otherwise" branch and a
+/// later independent instruction: the false path runs the branch without walking
+/// that instruction.
 fn scope_gate_is_table_wide(ability: &ResolvedAbility) -> bool {
+    let independent_tail = std::iter::successors(ability.sub_ability.as_deref(), |node| {
+        node.sub_ability.as_deref()
+    })
+    .any(starts_independent_instruction);
     if ability.player_scope.is_none()
-        || ability.else_ability.is_some()
+        || (ability.else_ability.is_some() && independent_tail)
         || !matches!(ability.effect, Effect::LoseLife { target: None, .. })
     {
         return false;
@@ -16559,13 +16564,14 @@ fn scope_gate_is_table_wide(ability: &ResolvedAbility) -> bool {
 
 /// CR 608.2c: `ability` with its settled-true table-wide gate
 /// ([`scope_gate_is_table_wide`]) removed, including the copies repeated on its
-/// continuation steps.
+/// continuation steps, and with the branch that can no longer run dropped.
 /// Boxed to stay out of `resolve_chain_body`'s recursive frame.
 #[inline(never)]
 fn settled_table_gate(ability: &ResolvedAbility) -> Box<ResolvedAbility> {
     let shared = settle_shared_continuation_gate(ability);
     rebound_ability(shared.as_ref().unwrap_or(ability), |settled| {
         settled.condition = None;
+        settled.else_ability = None;
     })
 }
 
