@@ -1,12 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AttackTarget, AttackerInfo, GameObject } from "../../../adapter/types.ts";
+import type { AttackTarget, AttackerInfo, DerivedViews, GameObject } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
-import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
 import { groupByName } from "../../../viewmodel/battlefieldProps.ts";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
 import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
@@ -66,11 +67,12 @@ function row(objects: GameObject[], attackers: AttackerInfo[] = [], fitted = fal
   }}><BattlefieldRow groups={groups} rowType="creatures" fitted={fitted} /></BoardInteractionContext.Provider>, { container });
 }
 
-function overflowRow(objects: GameObject[], attackers: AttackerInfo[], laneSize = { width: 120, height: 90 }) {
+function overflowRow(objects: GameObject[], attackers: AttackerInfo[], derived: DerivedViews = {}) {
+  const laneSize = { width: 120, height: 90 };
   const state = buildGameState({
     players: buildPlayers([0, 1, 2, 3, 4, 5, 6, 7]),
     objects: buildObjectMap(...objects), battlefield: objects.map(object => object.id),
-    derived: { attack_targets: Object.fromEntries(attackers.map(attacker => [String(attacker.object_id), attacker.attack_target] as const)) },
+    derived: { ...derived, attack_targets: Object.fromEntries(attackers.map(attacker => [String(attacker.object_id), attacker.attack_target] as const)) },
     combat: {
       attackers, blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
       pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
@@ -265,10 +267,13 @@ describe("truthful combat piles", () => {
 });
 
 describe("folded creature row totals", () => {
-  // The +1/+1 counters make the other copies distinct on the battlefield.
+  // The +1/+1 counters keep the back row crowded with distinct groups.
+  const distinctBears = (firstId: number) => Array.from({ length: 12 }, (_, i) =>
+    bear(firstId + i, { counters: { P1P1: i + 1 }, power: 3 + i, toughness: 3 + i }));
+
   const foldedRow = () => overflowRow([
     ...Array.from({ length: 5 }, (_, i) => bear(i + 1)),
-    ...Array.from({ length: 12 }, (_, i) => bear(i + 6, { counters: { P1P1: i + 1 }, power: 3 + i, toughness: 3 + i })),
+    ...distinctBears(6),
   ], []);
 
   it("shows the total instead of the front group's own gold count", () => {
@@ -292,5 +297,49 @@ describe("folded creature row totals", () => {
     expect(count).toHaveTextContent("×5");
     fireEvent.click(count);
     expect(within(drawer).getByRole("button", { name: "Collapse Grizzly Bears group" })).toBeVisible();
+  });
+
+  it("keeps the front card's printed keywords while counting statuses across the folded row", () => {
+    const serra = gameObjectFactory.creature(4, 4).onBattlefield().named("Serra Angel").withId(1).colored("White")
+      .params({ keywords: ["Flying", "Vigilance"], base_keywords: ["Flying", "Vigilance"] }).build();
+    usePreferencesStore.setState({ showKeywordStrip: true });
+    const { container } = overflowRow([serra, ...distinctBears(2)], [], {
+      ...buildKeywordViews({
+        1: [
+          { keyword: "Flying", origin: { kind: "printed" } },
+          { keyword: "Vigilance", origin: { kind: "printed" } },
+        ],
+      }),
+      battlefield_statuses: { 2: [{ kind: "goaded", players: [1] }] },
+    });
+
+    expect(container.querySelector("[data-permanent-count='row-total']")).toHaveTextContent(/^×13$/);
+    expect(screen.getByRole("button", { name: "Statuses of Serra Angel: Goaded, 1 of 13" })).toHaveTextContent("Goaded ×1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Keywords of Serra Angel" }));
+    const list = within(screen.getByRole("dialog", { name: "Keywords of Serra Angel" }));
+    for (const keyword of ["Flying", "Vigilance"]) {
+      const row = list.getByText(keyword, { exact: true }).closest("li");
+      expect(row).toHaveTextContent("Printed");
+      expect(row?.querySelector("[data-marker-shape]")).toHaveAttribute("data-marker-shape", "circle");
+    }
+    expect(list.queryByText("Granted")).not.toBeInTheDocument();
+  });
+
+  it("shows plain Granted when the front pile's members have different granters", () => {
+    const front = [bear(1, { keywords: ["Flying"] }), bear(2, { keywords: ["Flying"] })];
+    usePreferencesStore.setState({ showKeywordStrip: true });
+    const { container } = overflowRow([...front, ...distinctBears(3)], [], buildKeywordViews({
+      1: [{ keyword: "Flying", origin: { kind: "granted", source_name: "Jump" } }],
+      2: [{ keyword: "Flying", origin: { kind: "granted", source_name: "Leap" } }],
+    }));
+
+    const total = container.querySelector("[data-permanent-count='row-total']");
+    expect(total).toHaveTextContent(/^×14$/);
+    expect(total?.previousElementSibling).toHaveAttribute("data-grouped-ids", "1 2");
+
+    fireEvent.click(screen.getByRole("button", { name: "Keywords of Grizzly Bears" }));
+    const row = within(screen.getByRole("dialog", { name: "Keywords of Grizzly Bears" })).getByRole("listitem");
+    expect(row).toHaveTextContent(/^FlyingGranted$/);
   });
 });

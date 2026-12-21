@@ -2,13 +2,17 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it } from "vitest";
 
 import "../../../i18n";
-import type { GameObject, GameState } from "../../../adapter/types";
+import type { GameObject, PermanentStatusView } from "../../../adapter/types";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory";
-import { buildGameState } from "../../../test/factories/gameStateFactory";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory";
 import { PermanentStatuses } from "../PermanentStatuses";
+
+function statusView(battlefield_statuses: Record<number, PermanentStatusView[]>, ...objects: GameObject[]) {
+  return gameStateFactory.withObjects(...objects).build({ derived: { battlefield_statuses } });
+}
 
 afterEach(async () => {
   cleanup();
@@ -18,11 +22,10 @@ afterEach(async () => {
 
 describe("PermanentStatuses", () => {
   it("names goaded, suspected and solved Case state directly from the wire", () => {
-    const object = gameObjectFactory.enchantment().onBattlefield().params({
-      goaded_by: [0, 2, 4],
-      is_suspected: true,
-      case_state: { is_solved: true, solve_condition: null },
-    }).build();
+    const object = gameObjectFactory.enchantment().onBattlefield().named("Case of the Stashed Skeleton").build();
+    useGameStore.setState({ gameState: statusView({ [object.id]: [
+      { kind: "goaded", players: [0, 2, 4] }, { kind: "suspected" }, { kind: "solved" },
+    ] }, object) });
     render(<PermanentStatuses object={object} />);
     const trigger = screen.getByRole("button", { name: `Statuses of ${object.name}` });
     expect(trigger).toHaveTextContent("GoadedSuspectedCase solved");
@@ -38,7 +41,8 @@ describe("PermanentStatuses", () => {
     useGameStore.setState({ gameMode: "spectate" });
     useMultiplayerStore.setState({ playerNames: new Map([[0, "Alice"]]), isSpectator: false });
     try {
-      const object = gameObjectFactory.creature().onBattlefield().params({ goaded_by: [0] }).build();
+      const object = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").build();
+      useGameStore.setState({ gameState: statusView({ [object.id]: [{ kind: "goaded", players: [0] }] }, object) });
       render(<PermanentStatuses object={object} />);
       fireEvent.click(screen.getByRole("button", { name: `Statuses of ${object.name}` }));
       const list = within(screen.getByRole("dialog"));
@@ -65,7 +69,8 @@ describe("PermanentStatuses", () => {
     const playerNames = new Map([[1, "Alice"], [2, "Bob"], [3, "Carol"]]);
     useMultiplayerStore.setState({ playerNames });
     try {
-      const object = gameObjectFactory.creature().onBattlefield().params({ goaded_by: goaders }).build();
+      const object = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").build();
+      useGameStore.setState({ gameState: statusView({ [object.id]: [{ kind: "goaded", players: goaders }] }, object) });
       render(<PermanentStatuses object={object} />);
       fireEvent.click(screen.getByRole("button", { name: `Statuses of ${object.name}` }));
       const list = within(screen.getByRole("dialog"));
@@ -83,17 +88,19 @@ describe("PermanentStatuses", () => {
   });
 
   it("does not infer suspected, goaded or solved from abilities or card types", () => {
-    const object = gameObjectFactory.creature().onBattlefield().params({ keywords: ["Menace"], is_suspected: false, goaded_by: [] }).build();
-    const { rerender } = render(<PermanentStatuses object={object} />);
+    const object = gameObjectFactory.enchantment().onBattlefield().named("Case of the Stashed Skeleton")
+      .params({ case_state: { is_solved: false, solve_condition: null } }).build();
+    useGameStore.setState({ gameState: statusView({}, object) });
+    render(<PermanentStatuses object={object} />);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
-    rerender(<PermanentStatuses object={{ ...object, case_state: { is_solved: false, solve_condition: null } }} />);
+    act(() => useGameStore.setState({ gameState: statusView({ [object.id]: [{ kind: "case" }] }, object) }));
     expect(screen.getByRole("button", { name: `Statuses of ${object.name}` })).toHaveTextContent("Case unsolved");
     expect(screen.queryByText("Case solved")).not.toBeInTheDocument();
   });
 
   it("keeps the full Ring-bearer name in a tapped card's status details", () => {
     const object = gameObjectFactory.creature().onBattlefield().tapped().build();
-    useGameStore.setState({ gameState: buildGameState({ ring_bearer: { [object.controller]: object.id } }) });
+    useGameStore.setState({ gameState: statusView({ [object.id]: [{ kind: "ring_bearer" }] }, object) });
     render(<PermanentStatuses object={object} />);
     const trigger = screen.getByRole("button", { name: `Statuses of ${object.name}` });
     expect(within(trigger).getByText("Ring-bearer", { exact: true })).toBeVisible();
@@ -102,16 +109,12 @@ describe("PermanentStatuses", () => {
   });
 
   it("keeps additional engine statuses accessible without a wide strip over adjacent seats", () => {
-    const object = gameObjectFactory.creature().onBattlefield().tapped().params({
-      phase_status: { status: "PhasedOut", cause: "Directly" },
-      has_summoning_sickness: true,
-      paired_with: 42,
-      class_level: 3,
-    }).build();
-    useGameStore.setState({ gameState: buildGameState({
-      ring_bearer: { [object.controller]: object.id },
-      derived: { cant_be_blocked: [object.id] },
-    }) });
+    const object = gameObjectFactory.enchantment().onBattlefield().tapped().named("Barbarian Class")
+      .params({ has_summoning_sickness: true }).build();
+    useGameStore.setState({ gameState: statusView({ [object.id]: [
+      { kind: "phased_out" }, { kind: "ring_bearer" }, { kind: "cant_be_blocked" },
+      { kind: "paired", partner_name: "Wingcrafter" }, { kind: "class_level", level: 3 },
+    ] }, object) });
     render(<PermanentStatuses object={object} />);
     const trigger = screen.getByRole("button", { name: `Statuses of ${object.name}` });
     expect(within(trigger).getByText("Ring-bearer", { exact: true })).toBeVisible();
@@ -122,21 +125,17 @@ describe("PermanentStatuses", () => {
   });
 
   it("names the public source of a temporary can't-be-blocked state, and only when one is given", () => {
-    const object = gameObjectFactory.creature().onBattlefield().build();
-    const source = gameObjectFactory.creature().named("Test Equipment").params({ id: object.id + 1 }).build();
-    const gameState = buildGameState({
-      objects: { [source.id]: source },
-      derived: { temporary_cant_be_blocked: { [object.id]: source.id } },
-    });
+    const object = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").build();
+    const gameState = statusView({ [object.id]: [{ kind: "cant_be_blocked", source_name: "Rogue's Passage" }] }, object);
     useGameStore.setState({ gameState });
     render(<PermanentStatuses object={object} />);
     const trigger = screen.getByRole("button", { name: `Statuses of ${object.name}` });
     fireEvent.click(trigger);
-    expect(within(screen.getByRole("dialog")).getByText("(from Test Equipment)")).toBeVisible();
+    expect(within(screen.getByRole("dialog")).getByText("(from Rogue's Passage)")).toBeVisible();
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     fireEvent.keyUp(trigger, { key: "Escape" });
     act(() => useGameStore.setState({
-      gameState: { ...gameState, derived: { cant_be_blocked: [object.id] } },
+      gameState: statusView({ [object.id]: [{ kind: "cant_be_blocked" }] }, object),
     }));
     fireEvent.click(trigger);
     expect(within(screen.getByRole("dialog")).getByText("Can't be blocked")).toBeVisible();
@@ -145,44 +144,52 @@ describe("PermanentStatuses", () => {
 
   it("names the partner of a paired permanent and never prints its object id", () => {
     const partner = gameObjectFactory.creature(2, 2).onBattlefield().named("Grizzly Bears").params({ id: 42 }).build();
-    const object = gameObjectFactory.creature().onBattlefield().params({ id: 7, paired_with: 42 }).build();
-    const gameState = buildGameState({ objects: { 7: object, 42: partner } });
+    const object = gameObjectFactory.creature().onBattlefield().named("Wingcrafter").params({ id: 7, paired_with: 42 }).build();
+    const gameState = statusView({ [object.id]: [{ kind: "paired", partner_name: partner.name }] }, object, partner);
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     try {
-      const { rerender } = render(<PermanentStatuses object={object} />);
+      render(<PermanentStatuses object={object} />);
       const trigger = screen.getByRole("button", { name: `Statuses of ${object.name}` });
       fireEvent.click(trigger);
       const list = within(screen.getByRole("dialog"));
       expect(list.getByText("Grizzly Bears")).toBeVisible();
       expect(screen.getByRole("dialog")).not.toHaveTextContent("42");
-      // A partner the state no longer holds is left unnamed rather than shown as a number.
+      // The row, not the live partner object, decides whether a name is public.
       fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
       fireEvent.keyUp(trigger, { key: "Escape" });
-      act(() => { useGameStore.setState({ gameState: buildGameState({ objects: { 7: object } }) }); });
-      rerender(<PermanentStatuses object={{ ...object }} />);
+      act(() => useGameStore.setState({ gameState: statusView({ [object.id]: [{ kind: "paired" }] }, object, partner) }));
       fireEvent.click(trigger);
       expect(screen.getByRole("dialog")).toHaveTextContent("Paired");
+      expect(screen.getByRole("dialog")).toHaveTextContent("Face-down card");
+      expect(screen.getByRole("dialog")).not.toHaveTextContent(partner.name);
       expect(screen.getByRole("dialog")).not.toHaveTextContent("42");
     } finally {
       useGameStore.setState({ gameState: null });
     }
   });
 
-  it("hides the Case and Class state of a face-down permanent and keeps its public statuses (CR 708.2)", () => {
-    const state = { case_state: { is_solved: true, solve_condition: null }, class_level: 2, goaded_by: [1] };
-    const faceUp = gameObjectFactory.creature().onBattlefield().params(state).build();
-    const { rerender } = render(<PermanentStatuses object={faceUp} />);
-    // Precondition: face up, the same object names all three.
-    expect(screen.getByRole("button", { name: `Statuses of ${faceUp.name}` })).toHaveTextContent("GoadedCase solvedClass level 2");
-    rerender(<PermanentStatuses object={{ ...faceUp, face_down: true }} />);
-    const trigger = screen.getByRole("button", { name: "Statuses of Face-down card" });
-    expect(trigger).toHaveTextContent("Goaded");
-    expect(trigger).not.toHaveTextContent("Case");
-    expect(trigger).not.toHaveTextContent("Class");
-  });
+  it.each([
+    { name: "Barbarian Class", raw: { class_level: 1 }, row: { kind: "class_level", level: 1 }, label: "Class level 1" },
+    { name: "Case of the Stashed Skeleton", raw: { case_state: { is_solved: true, solve_condition: null } }, row: { kind: "solved" }, label: "Case solved" },
+  ] satisfies { name: string; raw: Partial<GameObject>; row: PermanentStatusView; label: string }[])(
+    "names $label on a face-down $name only when it has the row", ({ name, raw, row, label }) => {
+      const object = gameObjectFactory.enchantment().onBattlefield().named(name)
+        .params({ ...raw, face_down: true }).build();
+      const goaded: PermanentStatusView = { kind: "goaded", players: [1] };
+      useGameStore.setState({ gameState: statusView({ [object.id]: [goaded, row] }, object) });
+      render(<PermanentStatuses object={object} />);
+      const trigger = screen.getByRole("button", { name: "Statuses of Face-down card" });
+      expect(trigger).toHaveTextContent(`Goaded${label}`);
+      act(() => useGameStore.setState({ gameState: statusView({ [object.id]: [goaded] }, object) }));
+      expect(trigger).toHaveTextContent(/^Goaded$/);
+    },
+  );
 
   it("updates status names when the locale changes without changing engine data", async () => {
-    const object = gameObjectFactory.creature().onBattlefield().params({ is_suspected: true, goaded_by: [3] }).build();
+    const object = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").build();
+    useGameStore.setState({ gameState: statusView({ [object.id]: [
+      { kind: "goaded", players: [3] }, { kind: "suspected" },
+    ] }, object) });
     render(<PermanentStatuses object={object} />);
     expect(screen.getByRole("button", { name: `Statuses of ${object.name}` })).toHaveTextContent("Suspected");
     await act(async () => { usePreferencesStore.getState().setLanguage("de"); });
@@ -190,18 +197,18 @@ describe("PermanentStatuses", () => {
     expect(screen.queryByText("Suspected")).not.toBeInTheDocument();
   });
 
-  it.each<{ name: string; params: Partial<GameObject>; derived?: GameState["derived"] }>([
-    { name: "Suspected", params: { is_suspected: true } },
-    { name: "Paired", params: { paired_with: 3 } },
-    { name: "Can't be blocked", params: {}, derived: { cant_be_blocked: [2] } },
-    { name: "Phased out", params: { phase_status: { status: "PhasedOut", cause: "Directly" } } },
-    { name: "Case solved", params: { case_state: { is_solved: true, solve_condition: null } } },
-    { name: "Case unsolved", params: { case_state: { is_solved: false, solve_condition: null } } },
-  ])("counts $name only on affected members", ({ name, params, derived }) => {
+  it.each<{ name: string; row: PermanentStatusView }>([
+    { name: "Suspected", row: { kind: "suspected" } },
+    { name: "Paired", row: { kind: "paired", partner_name: "Wingcrafter" } },
+    { name: "Can't be blocked", row: { kind: "cant_be_blocked" } },
+    { name: "Phased out", row: { kind: "phased_out" } },
+    { name: "Case solved", row: { kind: "solved" } },
+    { name: "Case unsolved", row: { kind: "case" } },
+  ])("counts $name only on affected members", ({ name, row: status }) => {
     const first = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").withId(1).build();
-    const second = { ...first, ...params, id: 2 };
+    const second = { ...first, id: 2 };
     const third = { ...first, id: 3 };
-    useGameStore.setState({ gameState: buildGameState({ objects: { 1: first, 2: second, 3: third }, derived }) });
+    useGameStore.setState({ gameState: statusView({ 2: [status] }, first, second, third) });
     render(<PermanentStatuses object={first} memberIds={[1, 2, 3]} />);
     const trigger = screen.getByRole("button", { name: `Statuses of Grizzly Bears: ${name}, 1 of 3` });
     expect(trigger).toHaveTextContent(`${name} ×1`);
@@ -215,25 +222,29 @@ describe("PermanentStatuses", () => {
     { otherLevel: undefined, count: 1, name: "Class level 3", text: /III ×1$/ },
     { otherLevel: 2, count: 2, name: "Class level", text: /^Class level ×2$/ },
   ])("shows a numeral alongside the count only for a shared Class level ($name)", ({ otherLevel, count, name, text }) => {
-    const first = gameObjectFactory.enchantment().onBattlefield().named("Barbarian Class").withId(1)
-      .params({ class_level: 3 }).build();
-    const second = { ...first, id: 2, class_level: otherLevel };
-    const third = { ...first, id: 3, class_level: undefined };
-    useGameStore.setState({ gameState: buildGameState({ objects: { 1: first, 2: second, 3: third } }) });
+    const first = gameObjectFactory.enchantment().onBattlefield().named("Barbarian Class").withId(1).build();
+    const second = { ...first, id: 2 };
+    const third = { ...first, id: 3 };
+    const statuses: Record<number, PermanentStatusView[]> = {
+      1: [{ kind: "class_level", level: 3 }],
+    };
+    if (otherLevel !== undefined) {
+      statuses[2] = [{ kind: "class_level", level: otherLevel }];
+    }
+    useGameStore.setState({ gameState: statusView(statuses, first, second, third) });
     render(<PermanentStatuses object={first} memberIds={[1, 2, 3]} />);
     const trigger = screen.getByRole("button", { name: `Statuses of Barbarian Class: ${name}, ${count} of 3` });
     expect(trigger).toHaveTextContent(text);
   });
 
   it("does not promote a counted Ring-bearer over statuses that fit in the strip", () => {
-    const first = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").withId(1)
-      .params({ goaded_by: [0] }).build();
-    const second = { ...first, id: 2, is_suspected: true, paired_with: 3 };
+    const first = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").withId(1).build();
+    const second = { ...first, id: 2 };
     const third = { ...first, id: 3 };
-    useGameStore.setState({ gameState: buildGameState({
-      objects: { 1: first, 2: second, 3: third },
-      ring_bearer: { [second.controller]: second.id },
-    }) });
+    useGameStore.setState({ gameState: statusView({
+      1: [{ kind: "goaded", players: [0] }],
+      2: [{ kind: "suspected" }, { kind: "ring_bearer" }, { kind: "paired", partner_name: third.name }],
+    }, first, second, third) });
     render(<PermanentStatuses object={first} memberIds={[1, 2, 3]} />);
     const trigger = screen.getByRole("button", { name: /^Statuses of Grizzly Bears:/ });
     expect(within(trigger).getByText("Goaded", { exact: true })).toBeVisible();
@@ -245,8 +256,8 @@ describe("PermanentStatuses", () => {
 
   it("describes the affected copy and goader on focus without losing the count in the name", () => {
     const first = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").withId(1).build();
-    const second = { ...first, id: 2, goaded_by: [0] };
-    useGameStore.setState({ gameState: buildGameState({ objects: { 1: first, 2: second } }) });
+    const second = { ...first, id: 2 };
+    useGameStore.setState({ gameState: statusView({ 2: [{ kind: "goaded", players: [0] }] }, first, second) });
     render(<PermanentStatuses object={first} memberIds={[1, 2]} />);
     const trigger = screen.getByRole("button", { name: "Statuses of Grizzly Bears: Goaded, 1 of 2" });
     act(() => trigger.focus());
@@ -261,8 +272,12 @@ describe("PermanentStatuses", () => {
   ])("uses the Polish plural for $wording in the trigger and the list", async ({ count, wording }) => {
     await act(async () => { usePreferencesStore.getState().setLanguage("pl"); });
     const members = Array.from({ length: 6 }, (_, i) => gameObjectFactory.creature().onBattlefield()
-      .named("Grizzly Bears").withId(i + 1).params({ goaded_by: i < count ? [0] : [] }).build());
-    useGameStore.setState({ gameState: buildGameState({ objects: Object.fromEntries(members.map((member) => [member.id, member])) }) });
+      .named("Grizzly Bears").withId(i + 1).build());
+    const goaded: PermanentStatusView = { kind: "goaded", players: [0] };
+    useGameStore.setState({ gameState: statusView(
+      Object.fromEntries(members.slice(0, count).map(({ id }) => [id, [goaded]])),
+      ...members,
+    ) });
     render(<PermanentStatuses object={members[5]} memberIds={members.map((member) => member.id)} />);
     const trigger = screen.getByRole("button", { name: `Stany karty Grizzly Bears: Podjudzony, ${wording}` });
     expect(trigger).toHaveTextContent(`Podjudzony ×${count}`);

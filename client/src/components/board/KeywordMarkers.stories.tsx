@@ -18,12 +18,17 @@ function KeywordMarkersGallery() {
     { Ward: { type: "PayLife", data: 2 } },
     { Crew: { power: 3, once_per_turn: null } },
   ];
+  const serraKeywords = [
+    ...(["Flying", "Vigilance"] as const).map((keyword) => ({ keyword, origin: { kind: "printed" as const } })),
+    ...(["FirstStrike", "Trample", "Haste", { Protection: { Color: "Black" } }, { Protection: { Color: "Red" } }] satisfies Keyword[])
+      .map((keyword) => ({ keyword, origin: { kind: "granted" as const, source_name: "Akroma's Memorial" } })),
+  ];
   return (
     <div className="min-h-screen space-y-8 bg-slate-900 p-6 text-slate-100">
       <div className="flex flex-wrap items-start gap-10 pb-6">
         {[76, 104, 150].map((width) => (
           <div key={width} className="relative rounded-lg border border-slate-400 bg-gradient-to-br from-slate-600 to-slate-800" style={{ width, height: width * 0.76 }}>
-            <KeywordStrip cardName="Example permanent" keywords={["Flying", "FirstStrike", "Vigilance", "Trample", "Haste", { Protection: { Color: "Red" } }]} baseKeywords={["Flying", "FirstStrike"]} badgeSize="clamp(11px, 2vw, 24px)" />
+            <KeywordStrip cardName="Serra Angel" keywords={serraKeywords} badgeSize="clamp(11px, 2vw, 24px)" />
           </div>
         ))}
       </div>
@@ -36,8 +41,8 @@ function KeywordMarkersGallery() {
               {[11, 16, 24].map((size) => (
                 <div key={size} className="flex items-center gap-2" style={{ fontSize: size }}>
                   <span style={{ width: size, height: size }}><KeywordIcon keyword={variant} /></span>
-                  <span aria-label={t("markers.printed")} style={{ width: size, height: size }}><KeywordMarker keyword={variant} granted={false} /></span>
-                  <span aria-label={t("markers.granted")} style={{ width: size, height: size }}><KeywordMarker keyword={variant} granted /></span>
+                  <span aria-label={t("markers.printed")} style={{ width: size, height: size }}><KeywordMarker keyword={variant} diamond={false} /></span>
+                  <span aria-label={t("markers.granted")} style={{ width: size, height: size }}><KeywordMarker keyword={variant} diamond /></span>
                 </div>
               ))}
             </div>

@@ -4,7 +4,8 @@
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { GameState, LocalMutationRequest } from "../src/adapter/types";
+import type { GameState, Keyword, KeywordView, LocalMutationRequest } from "../src/adapter/types";
+import { buildKeywordViews } from "../src/test/factories/keywordViews";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 // Keyword markers and status pills on the battlefield. The Load Game State tests
@@ -15,8 +16,7 @@ import { openOnlineFixture } from "./onlineGameFixture";
 // Omens (printed Defender, nothing granted) and Akroma's Memorial, which grants
 // flying, first strike, vigilance, trample, haste and protection from black and
 // from red. So Serra Angel mixes printed and granted keywords, the Wall's
-// granted list is the Memorial's whole list, and the Memorial's own source name
-// reaches the details list through `state.attribution`.
+// granted list is the Memorial's whole list, which the engine projects.
 // Every opponent controls a Grizzly Bears that Disrupt Decorum goaded for seat 0.
 const envelope: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
 if (!envelope || typeof envelope !== "object" || !("data" in envelope)
@@ -164,6 +164,10 @@ const database = {
     oracle_text: "{T}: Add {C}.\n{4}, {T}: Target creature can't be blocked this turn.",
     ...noAbilities, static_abilities: [], keywords: [],
   },
+  "benevolent blessing": printedCard("b", "benevolent blessing"),
+  "flickering ward": printedCard("f", "flickering ward"),
+  "black knight": printedCard("b", "black knight"),
+  "mother of runes": printedCard("m", "mother of runes"),
   "deadeye navigator": printedCard("d", "deadeye navigator"),
   "invasion of kamigawa": {
     name: "Invasion of Kamigawa", mana_cost: { type: "Cost", generic: 3, shards: ["Blue"] },
@@ -191,6 +195,10 @@ const identities: Record<CardKey, { cardId: number; color: string[] }> = {
   "deadeye navigator": { cardId: 13, color: ["Blue"] },
   "invasion of kamigawa": { cardId: 14, color: ["Blue"] },
   "lightning bolt": { cardId: 15, color: ["Red"] },
+  "benevolent blessing": { cardId: 16, color: ["White"] },
+  "flickering ward": { cardId: 17, color: ["White"] },
+  "black knight": { cardId: 18, color: ["Black"] },
+  "mother of runes": { cardId: 19, color: ["White"] },
 };
 
 const SERRA = 101;
@@ -276,9 +284,6 @@ function boardState(seats: 2 | 4 | 6, tapSerra: boolean, crowded: boolean, count
     ...commanders,
     ...libraries.slice(0, seats).flat(),
   ];
-  // The engine records one reference per granting modification. A printed
-  // keyword's row never reads its reference: only a granted instance does.
-  const memorialRefs = GRANTED.map((_keyword, index) => ({ type: "Static", data: { source: MEMORIAL, def_index: 0, mod_index: index } }));
   return {
     ...nativeDefaults,
     // The current printed fixtures omit entry_onset only for WhenFollowed.
@@ -297,10 +302,6 @@ function boardState(seats: 2 | 4 | 6, tapSerra: boolean, crowded: boolean, count
     turn_number: 2,
     priority_passing_modes: { 0: "FullControl" },
     ring_bearer: { 0: SERRA },
-    attribution: {
-      [SERRA]: { by_layer: { Ability: memorialRefs } },
-      [WALL]: { by_layer: { Ability: memorialRefs } },
-    },
   };
 }
 
@@ -810,7 +811,19 @@ test("a reconnect closes the pinned marker panel and gates pointer and keyboard 
   const { promise: back, resolve: resume } = Promise.withResolvers<void>();
   const { sockets } = await openOnlineFixture(page, {
     ...state,
-    derived: { battlefield_keyword_badges: { [SERRA]: state.objects[SERRA].keywords } },
+    // Playwright supplies these WebSocket frames without going through WASM.
+    derived: {
+      ...buildKeywordViews({
+        [SERRA]: (state.objects[SERRA].keywords as Keyword[]).map((keyword, index): KeywordView => ({
+          keyword,
+          origin: index < 2 ? { kind: "printed" } : { kind: "granted", source_name: "Akroma's Memorial" },
+        })),
+      }),
+      battlefield_statuses: {
+        [SERRA]: [{ kind: "ring_bearer" }],
+        [bearOf(1)]: [{ kind: "goaded", players: [0] }],
+      },
+    },
   }, { database, playerCount: 2, resume: back });
   const keyword = keywordTrigger(page, SERRA);
   const status = statusTrigger(page, bearOf(1));
@@ -1342,6 +1355,10 @@ test.describe("coarse pointer", () => {
           boardObject("serra angel", 700 + 8 * seat + index, seat, "Battlefield", {
             counters: index ? { P1P1: index } : {}, power: 4 + index, toughness: 4 + index,
           })));
+        const printedRows: KeywordView[] = [
+          { keyword: "Flying", origin: { kind: "printed" } },
+          { keyword: "Vigilance", origin: { kind: "printed" } },
+        ];
         await openOnlineFixture(page, {
           ...boardState(2, false, false),
           objects: Object.fromEntries([...creatures, ...libraries.slice(0, 2).flat()].map(object => [object.id, object])),
@@ -1349,7 +1366,7 @@ test.describe("coarse pointer", () => {
           next_object_id: 800,
           ring_bearer: {},
           attribution: {},
-          derived: { battlefield_keyword_badges: Object.fromEntries(creatures.map(object => [object.id, object.keywords])) },
+          derived: buildKeywordViews(Object.fromEntries(creatures.map(({ id }) => [id, printedRows]))),
         }, { database, playerCount: 2, preferences: { battlefieldCardDisplay: display, cardSize: "medium" } });
         expect(await page.evaluate(() => [innerWidth, innerHeight, matchMedia("(pointer: coarse)").matches]))
           .toEqual([viewport.width, viewport.height, true]);
@@ -1601,7 +1618,7 @@ for (const { seats, total, affected, unblockable } of [
           state.battlefield.push(id);
           if (marked && unblockable) {
             grants.push({
-              id: index, source_id: passage, source_name: "Rogue's Passage", controller: 0,
+              id: index, source_id: passage, source_name: "Rogue's Passage", public_source_name: "Rogue's Passage", controller: 0,
               timestamp: index + 1, duration: "UntilEndOfTurn",
               affected: { type: "SpecificObject", id },
               affected_recipient: { object_id: id, incarnation: 0 },
@@ -1877,4 +1894,65 @@ test("a pinned dungeon closes on keyword, fan count, and opener presses", async 
   // Hover also opens the panel; leave the chip before checking the pin.
   await page.mouse.move(0, 0);
   await expect(dungeon).toHaveCount(0);
+});
+
+test("the board and preview keep each protection's own origin", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const [target, source, secondSource] = [370, 371, 372];
+  const check = async (name: string, protections: { color: string; source?: string }[]) => {
+    await keywordTrigger(page, target).click();
+    const panel = markerPanel(page, "Keywords", name);
+    for (const { color, source } of protections) {
+      const row = panel.getByRole("listitem").filter({ hasText: `Protection from ${color}` });
+      await expect(row.locator("[data-marker-shape]")).toHaveAttribute("data-marker-shape", source ? "diamond" : "circle");
+      await expect(row).toHaveText(`Protection from ${color}${source ? `Granted(from ${source})` : "Printed"}`);
+    }
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await card(page, target).hover();
+    const preview = page.locator("[data-card-preview]");
+    for (const { color, source } of protections) {
+      const row = preview.getByText(`Protection from ${color}`, { exact: true }).locator("..");
+      if (source) await expect(row.getByText(`(from ${source})`, { exact: true })).toBeVisible();
+      else {
+        await expect(row).toBeVisible();
+        await expect(row).toHaveClass(/\btext-white\b/);
+        await expect(row.getByText(/^\(from/)).toHaveCount(0);
+      }
+    }
+  };
+
+  await loadBoard(page, 2, { customize: (state) => {
+    const attached_to = { type: "Object", data: target };
+    state.objects[target] = boardObject("grizzly bears", target, 0, "Battlefield", { attachments: [source, secondSource] });
+    state.objects[source] = boardObject("benevolent blessing", source, 0, "Battlefield", {
+      attached_to, chosen_attributes: [{ type: "Color", value: "Red" }], timestamp: 2,
+    });
+    state.objects[secondSource] = boardObject("flickering ward", secondSource, 0, "Battlefield", {
+      attached_to, chosen_attributes: [{ type: "Color", value: "Green" }], timestamp: 3,
+    });
+    state.battlefield = [target, source, secondSource, bearOf(1)];
+    for (const id of [SERRA, WALL, MEMORIAL]) delete state.objects[id];
+    Object.assign(state, { next_timestamp: 4, ring_bearer: {} });
+  } });
+  await check("Grizzly Bears", [{ color: "red", source: "Benevolent Blessing" }, { color: "green", source: "Flickering Ward" }]);
+
+  await loadBoard(page, 2, { customize: (state) => {
+    state.objects[target] = boardObject("black knight", target, 0, "Battlefield");
+    state.objects[source] = boardObject("mother of runes", source, 0, "Battlefield", { tapped: true });
+    state.battlefield = [target, source, bearOf(1)];
+    for (const id of [SERRA, WALL, MEMORIAL]) delete state.objects[id];
+    Object.assign(state, {
+      ring_bearer: {},
+      transient_continuous_effects: [{
+        id: 1, source_id: source, source_name: "Mother of Runes", public_source_name: "Mother of Runes",
+        controller: 0, timestamp: 2, duration: "UntilEndOfTurn",
+        affected: { type: "SpecificObject", id: target },
+        affected_recipient: { object_id: target, incarnation: 0 },
+        modifications: [{ type: "AddKeyword", keyword: { Protection: { Color: "Red" } } }],
+      }],
+      next_continuous_effect_id: 2, next_timestamp: 3,
+    });
+  } });
+  await check("Black Knight", [{ color: "white" }, { color: "red", source: "Mother of Runes" }]);
 });

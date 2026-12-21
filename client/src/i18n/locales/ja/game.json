@@ -204,6 +204,8 @@
     "showMore": "{{count}}件をさらに表示",
     "showLess": "折りたたむ",
     "fromSource": "（{{source}}から）",
+    "fromCloak": "（偽装による）",
+    "fromDisguise": "（変装による）",
     "basePT": "（基本値{{power}}/{{toughness}}）",
     "damage": "ダメージ: {{amount}}",
     "activateCost": "起動 — {{cost}}",

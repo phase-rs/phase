@@ -298,6 +298,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             movesWithPile
             pileRingClass={aggregateRingClass}
             statusMemberIds={rowTotal?.memberIds ?? group.ids}
+            keywordMemberIds={group.ids}
             countBadge={rowTotal ?? { kind: "pile", value: countValue, action: expandAction }}
             pileAttack={pileAttacking ? "advancing" : "stationary"}
             onPrimaryClickOverride={canOpenPicker ? () => setPickerOpen(true) : undefined}
@@ -382,6 +383,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             objectId={id}
             countBadge={i === 0 ? "fan" : undefined}
             statusMemberIds={i === frontIndex ? group.ids : null}
+            keywordMemberIds={group.ids}
           />
         </div>
       ))}

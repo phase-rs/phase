@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, Keyword, WaitingFor } from "../../../adapter/types";
+import type { GameAction, Keyword, KeywordView, WaitingFor } from "../../../adapter/types";
 import { MARKER_LIST_ATTRIBUTE } from "../../../game/unTouch";
 import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts";
@@ -14,10 +14,15 @@ import {
   buildTargetSelectionSlot,
   buildTriggerTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory";
+import { keywordMarkerOrigins, wardTwo } from "../../../test/fixtures/keywordMarkerOrigins";
 import { KeywordStrip } from "../KeywordStrip";
 
 const cardName = "Serra Angel";
 const markerName = "Keywords of Serra Angel";
+const flying: KeywordView[] = [{ keyword: "Flying", origin: { kind: "printed" } }];
+const memorialRows: KeywordView[] = (["Flying", "FirstStrike", "Vigilance", "Trample"] satisfies Keyword[]).map(
+  (keyword) => ({ keyword, origin: { kind: "granted", source_name: "Akroma's Memorial" } }),
+);
 const escapeKey = { key: "Escape", code: "Escape" };
 const optionalTrigger = buildTriggerTargetSelectionWaitingFor({
   data: {
@@ -31,7 +36,7 @@ const declineTrigger: GameAction = { type: "ChooseTarget", data: { target: null 
 
 function KeyboardHarness({ showMarker }: { showMarker: boolean }) {
   useKeyboardShortcuts();
-  return showMarker ? <KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" /> : null;
+  return showMarker ? <KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" /> : null;
 }
 
 describe("KeywordStrip", () => {
@@ -84,7 +89,7 @@ describe("KeywordStrip", () => {
   });
 
   it("passes Escape after mouse unpin and hover, but owns a keyboard-focused press until keyup", () => {
-    render(<KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />);
+    render(<KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />);
     const trigger = screen.getByRole("button", { name: markerName });
     const gameKeyDown = vi.fn();
     const pointer = { pointerType: "mouse", isPrimary: true, button: 0, pointerId: 1 };
@@ -141,8 +146,11 @@ describe("KeywordStrip", () => {
         properties: [{ type: "HasSupertype", value: "Snow" }],
       } } },
     ];
-    const baseKeywords: Keyword[] = [];
-    const props = { cardName, keywords, baseKeywords, badgeSize: "24px" };
+    const props = {
+      cardName,
+      keywords: keywords.map((keyword): KeywordView => ({ keyword, origin: { kind: "unknown" } })),
+      badgeSize: "24px",
+    };
 
     const { rerender } = render(<KeywordStrip {...props} />);
     fireEvent.click(screen.getByRole("button", { name: markerName }));
@@ -163,7 +171,14 @@ describe("KeywordStrip", () => {
   });
 
   it("preserves engine order and exposes every overflow name on hover and tap", () => {
-    render(<KeywordStrip cardName={cardName} keywords={["Reach", "Flying", "Haste", "Lifelink", "Vigilance"]} baseKeywords={["Flying"]} badgeSize="11px" />);
+    const keywords: KeywordView[] = [
+      { keyword: "Reach", origin: { kind: "granted" } },
+      ...flying,
+      { keyword: "Haste", origin: { kind: "granted" } },
+      { keyword: "Lifelink", origin: { kind: "granted" } },
+      { keyword: "Vigilance", origin: { kind: "printed" } },
+    ];
+    render(<KeywordStrip cardName={cardName} keywords={keywords} badgeSize="11px" />);
     const trigger = screen.getByRole("button", { name: markerName });
     expect(trigger.querySelectorAll("[data-keyword-icon]")).toHaveLength(2);
     expect([...trigger.querySelectorAll("[data-keyword-icon]")].map((node) => node.getAttribute("data-keyword-icon"))).toEqual(["Reach", "Flying"]);
@@ -184,39 +199,55 @@ describe("KeywordStrip", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("uses circles for names in the base keywords and diamonds for other names", () => {
-    // Adrix and Nev, Twincasters have ward {2}; Storvald, Frost Giant Jarl adds ward {3}.
-    const printed = { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } };
-    const otherWard = { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 3 } } };
-    render(<KeywordStrip cardName={cardName} keywords={[printed, otherWard, "Flying"]} baseKeywords={[printed]} badgeSize="24px" />);
-    const trigger = screen.getByRole("button", { name: markerName });
-    expect([...trigger.querySelectorAll("[data-marker-shape]")].map((node) => node.getAttribute("data-marker-shape"))).toEqual(["circle", "circle", "diamond"]);
+  it.each(keywordMarkerOrigins)("draws $row.origin.kind provenance on $card", ({ card, row, label, detail, boardOnlyDetail, shape, cause }) => {
+    const name = cause ? "Face-down card" : card;
+    render(<KeywordStrip cardName={name} keywords={[row]} badgeSize="24px" />);
+    const trigger = screen.getByRole("button", { name: `Keywords of ${name}` });
+    expect(trigger.querySelector("[data-marker-shape]")).toHaveAttribute("data-marker-shape", shape);
     expect(within(trigger).queryByText(/^\+/)).not.toBeInTheDocument();
     fireEvent.click(trigger);
-    const rows = within(screen.getByRole("dialog")).getAllByRole("listitem");
-    expect(rows[0]).toHaveTextContent("Ward {2}Printed");
-    expect(rows[1]).toHaveTextContent(/Ward \{3\}$/);
+    const item = within(screen.getByRole("dialog")).getByRole("listitem");
+    expect(within(item).getByText(label)).toBeVisible();
+    expect(item.querySelector("[data-marker-shape]")).toHaveAttribute("data-marker-shape", shape);
+    const originText = boardOnlyDetail ?? detail;
+    if (originText) expect(within(item).getByText(originText)).toBeVisible();
+    else expect(item.textContent).toBe(label);
   });
 
-  it("labels only Black Knight's printed protection when Mother of Runes adds protection from red", () => {
-    const white: Keyword = { Protection: { Color: "White" } };
-    const red: Keyword = { Protection: { Color: "Red" } };
-    const sources = new Map([["Protection", "Mother of Runes"]]);
-    render(<KeywordStrip cardName={cardName} keywords={["FirstStrike", white, red]} baseKeywords={["FirstStrike", { ...white }]} sourceByKeyword={sources} badgeSize="24px" />);
-    const trigger = screen.getByRole("button", { name: markerName });
-    for (const color of ["white", "red"]) {
+  it("keeps different costs of a keyword on separate rows", () => {
+    const otherWard: Keyword = { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 3 } } };
+    const name = "Adrix and Nev, Twincasters";
+    render(<KeywordStrip cardName={name} keywords={[
+      { keyword: wardTwo, origin: { kind: "printed" } },
+      { keyword: otherWard, origin: { kind: "granted", source_name: "Storvald, Frost Giant Jarl" } },
+    ]} badgeSize="24px" />);
+    fireEvent.click(screen.getByRole("button", { name: `Keywords of ${name}` }));
+    const rows = within(screen.getByRole("dialog")).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("Ward {2}Printed");
+    expect(rows[1]).toHaveTextContent("Ward {3}Granted(from Storvald, Frost Giant Jarl)");
+  });
+
+  it("keeps Black Knight's printed and granted protection separate in the strip", () => {
+    const protections = keywordMarkerOrigins.slice(0, 2).map(({ row }) => row);
+    render(<KeywordStrip cardName="Black Knight" keywords={[
+      { keyword: "FirstStrike", origin: { kind: "printed" } },
+      ...protections,
+    ]} badgeSize="24px" />);
+    const trigger = screen.getByRole("button", { name: "Keywords of Black Knight" });
+    for (const [color, shape] of [["white", "circle"], ["red", "diamond"]]) {
       const marker = within(trigger).getByRole("img", { name: `Protection from ${color}` });
-      expect(marker.querySelector("[data-marker-shape]")).toHaveAttribute("data-marker-shape", "circle");
+      expect(marker.querySelector("[data-marker-shape]")).toHaveAttribute("data-marker-shape", shape);
     }
     fireEvent.click(trigger);
     const rows = within(screen.getByRole("dialog")).getAllByRole("listitem");
     expect(rows[1]).toHaveTextContent("Protection from whitePrinted");
-    expect(rows[2]).toHaveTextContent(/Protection from red$/);
+    expect(rows[2]).toHaveTextContent("Protection from redGranted(from Mother of Runes)");
   });
 
   it("names the granting source of a granted keyword, and only for granted ones", () => {
-    const sources = new Map([["Flying", "Akroma's Memorial"], ["Haste", "Akroma's Memorial"]]);
-    render(<KeywordStrip cardName={cardName} keywords={["Flying", "Haste"]} baseKeywords={["Flying"]} sourceByKeyword={sources} badgeSize="24px" />);
+    render(<KeywordStrip cardName={cardName} keywords={[...flying, {
+      keyword: "Haste", origin: { kind: "granted", source_name: "Akroma's Memorial" },
+    }]} badgeSize="24px" />);
     fireEvent.click(screen.getByRole("button", { name: markerName }));
     const rows = within(screen.getByRole("dialog")).getAllByRole("listitem");
     expect(rows[0]).toHaveTextContent("FlyingPrinted");
@@ -226,7 +257,7 @@ describe("KeywordStrip", () => {
 
   it("leaves game shortcuts working while the trigger is focused and its list is closed, and keeps activation keys to itself", () => {
     const onKey = vi.fn();
-    render(<div onKeyDown={onKey}><KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" /></div>);
+    render(<div onKeyDown={onKey}><KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" /></div>);
     const trigger = screen.getByRole("button", { name: markerName });
     const pointer = { pointerType: "mouse", isPrimary: true, button: 0, pointerId: 1 };
     fireEvent.pointerDown(trigger, pointer);
@@ -240,7 +271,7 @@ describe("KeywordStrip", () => {
   });
 
   it("describes the focus-visible tooltip and controls the pinned dialog", () => {
-    render(<KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />);
+    render(<KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />);
     const trigger = screen.getByRole("button", { name: markerName });
     act(() => trigger.focus());
     expect(trigger).toHaveAccessibleDescription(/Flying/);
@@ -252,7 +283,7 @@ describe("KeywordStrip", () => {
 
   it("keeps the focus-visible description after the pointer leaves the trigger and tooltip", () => {
     vi.useFakeTimers();
-    render(<KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />);
+    render(<KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />);
     const trigger = screen.getByRole("button", { name: markerName });
     act(() => trigger.focus());
     const tooltip = screen.getByRole("tooltip");
@@ -282,7 +313,7 @@ describe("KeywordStrip", () => {
         ? { fontSize: "16px" } as CSSStyleDeclaration
         : getStyle(element, pseudo),
     );
-    render(<KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />);
+    render(<KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />);
     const trigger = screen.getByRole("button", { name: markerName });
     const anchor = new DOMRect(40, triggerTop, 24, 24);
     vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(anchor);
@@ -328,7 +359,7 @@ describe("KeywordStrip", () => {
       disconnect() { this.targets.clear(); }
     }
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
-    render(<KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />);
+    render(<KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />);
     const trigger = screen.getByRole("button", { name: markerName });
     vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 114.2, 24, 24));
     const getRect = HTMLElement.prototype.getBoundingClientRect;
@@ -362,7 +393,7 @@ describe("KeywordStrip", () => {
     vi.useFakeTimers();
     const selectCard = vi.fn();
     const holdCard = vi.fn();
-    render(<div onClick={selectCard} onPointerDown={holdCard}><KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" /></div>);
+    render(<div onClick={selectCard} onPointerDown={holdCard}><KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" /></div>);
     const trigger = screen.getByRole("button", { name: markerName });
     fireEvent.pointerDown(trigger, { pointerType: "touch", isPrimary: true, button: 0, pointerId: 7, clientX: 5, clientY: 5 });
     act(() => { vi.advanceTimersByTime(LONG_PRESS_DELAY_MS); });
@@ -384,7 +415,7 @@ describe("KeywordStrip", () => {
 
   it("allows a click without a preceding press after dismissing a long-press list", () => {
     vi.useFakeTimers();
-    render(<KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />);
+    render(<KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />);
     const trigger = screen.getByRole("button", { name: markerName });
     fireEvent.pointerDown(trigger, { pointerType: "touch", isPrimary: true, button: 0, pointerId: 7, clientX: 5, clientY: 5 });
     act(() => { vi.advanceTimersByTime(LONG_PRESS_DELAY_MS); });
@@ -398,7 +429,7 @@ describe("KeywordStrip", () => {
 
   it("does not reopen the list on release after Escape dismisses an active hold", () => {
     vi.useFakeTimers();
-    render(<KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />);
+    render(<KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />);
     const trigger = screen.getByRole("button", { name: markerName });
     fireEvent.pointerDown(trigger, { pointerType: "touch", isPrimary: true, button: 0, pointerId: 7, clientX: 5, clientY: 5 });
     act(() => { vi.advanceTimersByTime(LONG_PRESS_DELAY_MS); });
@@ -412,7 +443,7 @@ describe("KeywordStrip", () => {
 
   it("cancels a hold when the finger scrolls, and a plain tap still opens the list", () => {
     vi.useFakeTimers();
-    render(<KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />);
+    render(<KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />);
     const trigger = screen.getByRole("button", { name: markerName });
     fireEvent.pointerDown(trigger, { pointerType: "touch", isPrimary: true, button: 0, pointerId: 7, clientX: 5, clientY: 5 });
     fireEvent.pointerMove(trigger, { pointerType: "touch", pointerId: 7, clientX: 30, clientY: 5 });
@@ -423,8 +454,8 @@ describe("KeywordStrip", () => {
   });
 
   it("focuses a keyboard-pinned board list in document.body and keeps it open when its text is touched", () => {
-    render(<KeywordStrip cardName={cardName} keywords={["Flying", "Reach", "Trample", "Haste"]} baseKeywords={[]} badgeSize="16px" />);
-    const trigger = screen.getByRole("button", { name: markerName });
+    render(<KeywordStrip cardName="Grizzly Bears" keywords={memorialRows} badgeSize="16px" />);
+    const trigger = screen.getByRole("button", { name: "Keywords of Grizzly Bears" });
     expect(within(trigger).getByText("+2")).toBeInTheDocument();
     fireEvent.keyDown(trigger, { key: "Enter" });
     fireEvent.click(trigger);
@@ -444,7 +475,7 @@ describe("KeywordStrip", () => {
     const escape = vi.fn();
     window.addEventListener("keydown", escape);
     try {
-      render(<KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />);
+      render(<KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />);
       fireEvent.pointerEnter(screen.getByRole("button", { name: markerName }), { pointerType: "mouse" });
       expect(screen.getByRole("tooltip")).toBeVisible();
       fireEvent.keyDown(document.body, { key: "Escape" });
@@ -459,7 +490,7 @@ describe("KeywordStrip", () => {
     const escape = vi.fn();
     window.addEventListener("keydown", escape);
     try {
-      render(<KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />);
+      render(<KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />);
       const trigger = screen.getByRole("button", { name: markerName });
       act(() => trigger.focus());
       expect(screen.getByRole("tooltip")).toBeVisible();
@@ -477,7 +508,7 @@ describe("KeywordStrip", () => {
 
   it("cancels a contextmenu after right-button release on both the trigger and its panel", () => {
     const boardMenu = vi.fn();
-    render(<div onContextMenu={boardMenu}><KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" /></div>);
+    render(<div onContextMenu={boardMenu}><KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" /></div>);
     const trigger = screen.getByRole("button", { name: markerName });
     fireEvent.click(trigger);
     const panel = screen.getByRole("dialog");
@@ -500,7 +531,7 @@ describe("KeywordStrip", () => {
     const gameKeyDown = vi.fn();
     render(
       <div onKeyDown={gameKeyDown}>
-        <KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />
+        <KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />
         <p>Elsewhere on the board</p>
       </div>,
     );
@@ -551,7 +582,7 @@ describe("KeywordStrip", () => {
   });
 
   it("marks both the hover and pinned panels as marker lists for touch tracking", () => {
-    render(<KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />);
+    render(<KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />);
     const trigger = screen.getByRole("button", { name: markerName });
     fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
     expect(screen.getByRole("tooltip", { name: markerName })).toHaveAttribute(MARKER_LIST_ATTRIBUTE);
@@ -563,7 +594,7 @@ describe("KeywordStrip", () => {
     const onCardPress = vi.fn();
     render(
       <div onPointerDown={onCardPress} onClick={onCardPress}>
-        <KeywordStrip cardName={cardName} keywords={["Flying"]} baseKeywords={[]} badgeSize="16px" />
+        <KeywordStrip cardName={cardName} keywords={flying} badgeSize="16px" />
       </div>,
     );
     const trigger = screen.getByRole("button", { name: markerName });

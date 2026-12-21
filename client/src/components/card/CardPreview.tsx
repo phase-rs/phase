@@ -47,16 +47,15 @@ import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { computePTDisplay, formatCounterType, formatTypeLine, toRoman } from "../../viewmodel/cardProps.ts";
 import {
+  compareKeywords,
   getKeywordDisplayText,
-  getGrantedKeywordFlags,
+  getKeywordOriginText,
   getKeywordReminderText,
-  sortKeywords,
 } from "../../viewmodel/keywordProps.ts";
+import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import {
-  buildGrantedKeywordSources,
   buildPTSources,
   formatPTDelta,
-  lookupKeywordSource,
 } from "../../viewmodel/attribution.ts";
 
 type CardPreviewArt =
@@ -383,6 +382,10 @@ function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: Ma
     attribution: useGameStore((s) => (key == null ? undefined : s.gameState?.attribution?.[key])),
     objects: useGameStore((s) => s.gameState?.objects),
     transientContinuousEffects: useGameStore((s) => s.gameState?.transient_continuous_effects),
+    keywordMarkers: useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId)),
+    previewOnlyKeywords: useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId, "preview_only_keywords")),
+    battlefieldClassLevel: useGameStore((s) => objectId == null ? undefined
+      : s.gameState?.derived?.battlefield_statuses?.[objectId]?.find((row) => row.kind === "class_level")?.level),
     counterDisplay: useCounterDisplay(objectId ?? -1),
     attacker: useGameStore((s) =>
       objectId == null ? undefined : s.gameState?.combat?.attackers.find((a) => a.object_id === objectId),
@@ -542,7 +545,8 @@ function CardPreviewInner({
       ownerPrintedRef: suppressArtLookup ? undefined : ownerPrintedRef,
     },
   );
-  const classLevel = obj?.class_level;
+  const classLevel = obj?.zone === "Battlefield" ? gameReads.battlefieldClassLevel
+    : shouldRenderCardBack(obj ?? undefined) ? undefined : obj?.class_level;
   const previewRef = useRef<HTMLDivElement | null>(null);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const frameRef = useRef<number | null>(null);
@@ -1904,17 +1908,14 @@ function CardInfoPanel({
 }) {
   const { t } = useTranslation("game");
   const ptDisplay = computePTDisplay(obj);
-  const keywords = sortKeywords(obj.keywords);
-  const grantedKeywordFlags = getGrantedKeywordFlags(keywords, obj.base_keywords);
+  const keywords = [...(gameReads.keywordMarkers ?? []), ...(gameReads.previewOnlyKeywords ?? [])]
+    .sort((a, b) => compareKeywords(a.keyword, b.keyword));
   const colorsChanged =
     obj.color.length !== obj.base_color.length ||
     obj.color.some((c, i) => c !== obj.base_color[i]);
   const rulings = useCardRulings(obj.name);
 
-  // Attribution: which permanent or transient effect granted each layered
-  // characteristic. The engine writes these refs into `state.attribution`
-  // during layer application; the FE only dereferences. See
-  // `viewmodel/attribution.ts` for the resolution logic.
+  // P/T source names still use the engine's attribution refs.
   const { attribution, objects, transientContinuousEffects, counterDisplay, attacker, attackTarget } = gameReads;
   // CR 122.1 + CR 306.5c: the engine's complete counter projection for this object. Same channel
   // PermanentCard's pill and ArtCropCard's badge read — every counter display mode must agree, or
@@ -1922,7 +1923,6 @@ function CardInfoPanel({
   // engine; this site renders no loyalty badge, so it takes the pills alone.
   const counters = pillsOf(counterDisplay);
   const deref = { objects, transientContinuousEffects };
-  const keywordSources = buildGrantedKeywordSources(attribution, obj.id, deref);
   const ptSources = buildPTSources(attribution, obj.id, deref);
   const chosenAttributes = obj.chosen_attributes ?? [];
   // CR 506.3 + CR 508.1b: this creature's attack declaration, if it is attacking.
@@ -2092,9 +2092,10 @@ function CardInfoPanel({
       {/* Keywords */}
       {keywords.length > 0 && (
         <div className="pointer-events-auto mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
-          {keywords.map((kw, i) => {
-            const granted = grantedKeywordFlags[i];
-            const source = granted ? lookupKeywordSource(keywordSources, kw, keywords) : undefined;
+          {keywords.map(({ keyword: kw, origin }, i) => {
+            const originText = origin.kind === "printed" || (origin.kind === "granted" && !origin.source_name)
+              ? undefined
+              : getKeywordOriginText(origin);
             const reminder = getKeywordReminderText(kw);
             const tooltipId = reminder ? `card-preview-keyword-${obj.id}-${i}` : undefined;
             return (
@@ -2102,12 +2103,12 @@ function CardInfoPanel({
                 key={i}
                 tabIndex={reminder ? 0 : undefined}
                 aria-describedby={tooltipId}
-                className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${granted ? "text-indigo-300" : "text-white"}`}
+                className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${origin.kind === "printed" ? "text-white" : "text-indigo-300"}`}
               >
                 <RichLabel text={getKeywordDisplayText(kw)} size="xs" />
-                {source && (
+                {originText && (
                   <span className="ml-1 text-[10px] text-indigo-400/80">
-                    {t("preview.fromSource", { source })}
+                    {originText}
                   </span>
                 )}
                 {reminder && (

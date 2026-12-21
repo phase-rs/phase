@@ -2,7 +2,7 @@
 //! `CantBeBlocked` grants, sourced only from current Layer 6 attribution.
 
 use engine::game::derived_views::{
-    derive_filtered_views, derive_views, ClientGameStateRef, DerivedViews,
+    derive_filtered_views, derive_views, ClientGameStateRef, DerivedViews, PermanentStatusView,
 };
 use engine::game::filter_state_for_viewer;
 use engine::game::functioning_abilities::active_static_definitions;
@@ -21,6 +21,8 @@ use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
+
+use PermanentStatusView::CantBeBlocked;
 
 fn grant_cant_be_blocked_until_end_of_turn(
     state: &mut GameState,
@@ -82,28 +84,21 @@ fn derives_only_the_live_until_end_of_turn_cant_be_blocked_attribution() {
 
     let views = derive_views(state, None);
     assert_eq!(
-        views.temporary_cant_be_blocked.get(&recipient),
-        Some(&Some(source)),
-        "the first matching live UET AddStaticMode attribution carries its battlefield source"
+        views.battlefield_statuses[&recipient],
+        [CantBeBlocked {
+            source_name: Some("Grant Source".to_owned()),
+        }],
+        "the live until-end-of-turn grant supplies the public source name"
     );
-    assert!(
-        views.cant_be_blocked.contains(&recipient),
-        "the semantic view must surface the applicable temporary CantBeBlocked grant"
-    );
-    assert!(
-        !views
-            .temporary_cant_be_blocked
-            .contains_key(&permanent_recipient),
-        "a permanent CantBeBlocked grant must not be presented as temporary"
-    );
-    assert!(
-        views.cant_be_blocked.contains(&permanent_recipient),
-        "a permanent CantBeBlocked grant remains semantically unblockable"
+    assert_eq!(
+        views.battlefield_statuses[&permanent_recipient],
+        [CantBeBlocked { source_name: None }],
+        "the permanent grant still displays a status, but no temporary source label"
     );
 }
 
 #[test]
-fn wrapper_round_trip_keeps_the_badge_but_hides_a_departed_source() {
+fn wrapper_round_trip_keeps_the_departed_public_source_name() {
     let mut scenario = GameScenario::new();
     let source = scenario.add_creature(P0, "Grant Source", 0, 1).id();
     let recipient = scenario.add_creature(P0, "Grant Recipient", 2, 2).id();
@@ -119,22 +114,18 @@ fn wrapper_round_trip_keeps_the_badge_but_hides_a_departed_source() {
         source_owner,
         "reach guard: moving the source preserves the tracked source object"
     );
+    assert_eq!(runner.state().objects[&source].zone, Zone::Graveyard);
     evaluate_layers(runner.state_mut());
 
+    let expected = [CantBeBlocked {
+        source_name: Some("Grant Source".to_owned()),
+    }];
     let direct = derive_views(runner.state(), Some(P1));
-    assert_eq!(
-        direct.temporary_cant_be_blocked.get(&recipient),
-        Some(&None),
-        "the live grant keeps its recipient badge but withholds a non-battlefield source"
-    );
+    assert_eq!(direct.battlefield_statuses[&recipient], expected);
 
     let filtered = filter_state_for_viewer(runner.state(), P1);
     let filtered_views = derive_filtered_views(runner.state(), &filtered, Some(P1));
-    assert_eq!(
-        filtered_views.temporary_cant_be_blocked.get(&recipient),
-        Some(&None),
-        "filtered derivation uses the public filtered state and preserves the source-less badge"
-    );
+    assert_eq!(filtered_views.battlefield_statuses[&recipient], expected);
 
     let json = serde_json::to_string(&ClientGameStateRef::wrap_filtered(
         runner.state(),
@@ -143,36 +134,31 @@ fn wrapper_round_trip_keeps_the_badge_but_hides_a_departed_source() {
     ))
     .expect("serialize filtered client state");
     let wire: serde_json::Value = serde_json::from_str(&json).expect("inspect client wire shape");
-    assert!(
-        wire["derived"]["temporary_cant_be_blocked"]
-            .get(recipient.0.to_string())
-            .is_some_and(serde_json::Value::is_null),
-        "the wire map represents a departed source as null rather than leaking its id"
+    assert_eq!(
+        wire["derived"]["battlefield_statuses"][recipient.0.to_string()],
+        serde_json::json!([{ "kind": "cant_be_blocked", "source_name": "Grant Source" }]),
+        "the wire keeps a departed public source's recorded name, not its object id"
     );
     // A `wrap_filtered` payload is a viewer projection, which
     // `reject_viewer_projection_as_authority` refuses at decode; this claim is about the
     // `derived` half, so decode exactly that.
     let round: DerivedViews =
         serde_json::from_value(wire["derived"].clone()).expect("deserialize derived views");
-    assert_eq!(
-        round.temporary_cant_be_blocked.get(&recipient),
-        Some(&None),
-        "the derived half of the client wire round-trips the source-less badge"
-    );
+    assert_eq!(round.battlefield_statuses[&recipient], expected);
 
-    let empty_json = serde_json::to_string(&ClientGameStateRef::wrap(
+    let empty_wire = serde_json::to_value(ClientGameStateRef::wrap(
         &GameState::new_two_player(42),
         None,
     ))
     .expect("serialize empty client state");
     assert!(
-        !empty_json.contains("temporary_cant_be_blocked"),
-        "the empty temporary map is omitted from the wire payload"
+        empty_wire["derived"].get("battlefield_statuses").is_none(),
+        "the empty status map is omitted from the wire payload"
     );
 }
 
 #[test]
-fn phased_out_source_keeps_the_badge_but_hides_its_attribution() {
+fn phased_out_source_keeps_its_recorded_public_name() {
     let mut scenario = GameScenario::new();
     let source = scenario.add_creature(P0, "Grant Source", 0, 1).id();
     let recipient = scenario.add_creature(P0, "Grant Recipient", 2, 2).id();
@@ -194,16 +180,16 @@ fn phased_out_source_keeps_the_badge_but_hides_its_attribution() {
         "reach guard: the source remains in the battlefield zone while phased out"
     );
     assert_eq!(
-        derive_views(runner.state(), None)
-            .temporary_cant_be_blocked
-            .get(&recipient),
-        Some(&None),
-        "a phased-out source is not public attribution for a still-live temporary grant"
+        derive_views(runner.state(), None).battlefield_statuses[&recipient],
+        [CantBeBlocked {
+            source_name: Some("Grant Source".to_owned()),
+        }],
+        "phasing out the source does not erase the name recorded when the grant began"
     );
 }
 
 #[test]
-fn first_departed_grant_withholds_later_public_source_attribution() {
+fn first_departed_grant_keeps_its_name_instead_of_using_a_later_source() {
     let mut scenario = GameScenario::new();
     let first_source = scenario.add_creature(P0, "First Grant Source", 0, 1).id();
     let later_source = scenario.add_creature(P0, "Later Grant Source", 0, 1).id();
@@ -221,17 +207,18 @@ fn first_departed_grant_withholds_later_public_source_attribution() {
         &mut events,
     );
     evaluate_layers(runner.state_mut());
+    assert_eq!(runner.state().objects[&first_source].zone, Zone::Graveyard);
 
     assert!(
         runner.state().objects[&later_source].is_phased_in(),
         "reach guard: the later matching source remains public"
     );
     assert_eq!(
-        derive_views(runner.state(), None)
-            .temporary_cant_be_blocked
-            .get(&recipient),
-        Some(&None),
-        "the first matching grant remains authoritative, so its departed source withholds attribution instead of falling through to a later source"
+        derive_views(runner.state(), None).battlefield_statuses[&recipient],
+        [CantBeBlocked {
+            source_name: Some("First Grant Source".to_owned()),
+        }],
+        "the first matching grant still supplies its public name after its source leaves"
     );
 }
 
@@ -294,12 +281,14 @@ fn rogues_passage_activation_projects_only_its_target_until_cleanup() {
 
     let views = derive_views(runner.state(), None);
     assert_eq!(
-        views.temporary_cant_be_blocked.get(&target),
-        Some(&Some(passage)),
-        "the targeted creature carries a temporary CantBeBlocked badge attributed to Rogues Passage"
+        views.battlefield_statuses[&target],
+        [CantBeBlocked {
+            source_name: Some("Rogues Passage".to_owned()),
+        }],
+        "the targeted creature's status names Rogues Passage"
     );
     assert!(
-        !views.temporary_cant_be_blocked.contains_key(&non_target),
+        !views.battlefield_statuses.contains_key(&non_target),
         "a creature not selected during activation must not receive the badge"
     );
 
@@ -349,7 +338,7 @@ fn rogues_passage_activation_projects_only_its_target_until_cleanup() {
     evaluate_layers(runner.state_mut());
     assert!(
         !derive_views(runner.state(), None)
-            .temporary_cant_be_blocked
+            .battlefield_statuses
             .contains_key(&target),
         "CR 514.2: the this-turn CantBeBlocked grant must disappear after cleanup"
     );

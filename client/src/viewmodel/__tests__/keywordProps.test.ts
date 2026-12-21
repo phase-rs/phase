@@ -6,13 +6,12 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import payloadWire from "../../test/fixtures/keyword-payload-wire.json";
 import { SHARD_ABBREVIATION } from "../costLabel";
 import {
+  compareKeywords,
   formatKeywordManaCost,
   getKeywordDetail,
   getKeywordDisplayText,
   getKeywordName,
   getKeywordReminderText,
-  getGrantedKeywordFlags,
-  sortKeywords,
 } from "../keywordProps";
 
 describe("getKeywordName", () => {
@@ -417,43 +416,16 @@ describe("getKeywordReminderText", () => {
   });
 });
 
-describe("getGrantedKeywordFlags", () => {
-  it("returns true when keyword is not in base", () => {
-    expect(getGrantedKeywordFlags(["Flying"], ["Deathtouch"])).toEqual([true]);
-  });
-
-  it("returns false when keyword is in base", () => {
-    expect(getGrantedKeywordFlags(["Flying"], ["Flying", "Deathtouch"])).toEqual([false]);
-  });
-
-  it("compares by name for parameterized keywords", () => {
-    const current: Keyword = { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } };
-    const base: Keyword[] = [{ Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 1 } } }];
-    expect(getGrantedKeywordFlags([current], base)).toEqual([false]);
-  });
-
-  it("does not mark additional instances of a base keyword as granted", () => {
-    const ward = { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } };
-    expect(getGrantedKeywordFlags([ward, ward, ward], [ward])).toEqual([false, false, false]);
-  });
-
-  it("marks neither Protection quality granted when Protection is in the base keywords", () => {
-    const blue: Keyword = { Protection: { Color: "Blue" } };
-    const red: Keyword = { Protection: { Color: "Red" } };
-    expect(getGrantedKeywordFlags([blue, red], [blue])).toEqual([false, false]);
-  });
-});
-
-describe("sortKeywords", () => {
+describe("compareKeywords", () => {
   it("sorts combat keywords first", () => {
     const keywords: Keyword[] = ["Haste", "Deathtouch", "Flying"];
-    const sorted = sortKeywords(keywords);
+    const sorted = keywords.sort(compareKeywords);
     expect(sorted.map((k) => getKeywordName(k))).toEqual(["Flying", "Deathtouch", "Haste"]);
   });
 
   it("sorts non-priority keywords alphabetically", () => {
     const keywords: Keyword[] = ["Prowess", "Changeling", "Ascend"];
-    const sorted = sortKeywords(keywords);
+    const sorted = keywords.sort(compareKeywords);
     expect(sorted.map((k) => getKeywordName(k))).toEqual(["Ascend", "Changeling", "Prowess"]);
   });
 });

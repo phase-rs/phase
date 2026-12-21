@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AttackerInfo, GameObject, GameState, TargetRef, WaitingFor } from "../../../adapter/types.ts";
+import type { AttackerInfo, GameObject, GameState, KeywordView, PermanentStatusView, TargetRef, WaitingFor } from "../../../adapter/types.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -19,7 +19,9 @@ import {
   buildTargetSelectionProgress,
   buildTargetSelectionSlot,
   buildTargetSelectionWaitingFor,
+  gameStateFactory,
 } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
 import { toCardProps } from "../../../viewmodel/cardProps.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../../viewmodel/battlefieldProps.ts";
 import { ActionButton } from "../ActionButton.tsx";
@@ -198,16 +200,43 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
   });
 
+  it("names a pile's flying source only when every member agrees", () => {
+    const ids = [1, 2, 3, 4, 5];
+    const bears = ids.map((id) => gameObjectFactory.creature(2, 2).onBattlefield().named("Grizzly Bears")
+      .withId(id).params({ keywords: ["Flying"] }).build());
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(...bears).priority(0).build();
+    // Exchange of Words gave Serra Angel the Archetype of Imagination's text box.
+    const fromSerra: KeywordView = { keyword: "Flying", origin: { kind: "granted", source_name: "Serra Angel" } };
+    const markers = Object.fromEntries(ids.map((id) => [id, [fromSerra]]));
+    const update = (rows: Record<number, KeywordView[]>) => useGameStore.setState({
+      gameState: { ...state, derived: buildKeywordViews(rows) },
+    });
+    update(markers);
+    usePreferencesStore.setState({ showKeywordStrip: true });
+    renderGroup({ group: { ...makeGroup(ids), name: bears[0].name, representative: toCardProps(bears[0]) } });
+    fireEvent.click(screen.getByRole("button", { name: "Keywords of Grizzly Bears" }));
+    const row = within(screen.getByRole("dialog")).getByRole("listitem");
+    expect(row).toHaveTextContent("FlyingGranted(from Serra Angel)");
+
+    act(() => update({ ...markers, 5: [fromSerra, { keyword: "Vigilance", origin: { kind: "printed" } }] }));
+    expect(row).toHaveTextContent("FlyingGranted(from Serra Angel)");
+    act(() => update({ ...markers, 5: [{ keyword: "Flying", origin: { kind: "granted", source_name: "Jump" } }] }));
+    expect(row).toHaveTextContent(/^FlyingGranted$/);
+    act(() => update(markers));
+    expect(row).toHaveTextContent("FlyingGranted(from Serra Angel)");
+  });
+
   it("shows the ordered union once on the front of the fan, also when mana preview changes the front", () => {
     const gameState = useGameStore.getState().gameState!;
     const ids = [1, 2, 3, 4];
-    const objects = {
-      ...gameState.objects,
-      1: { ...gameState.objects[1], is_suspected: true },
-      2: { ...gameState.objects[2], goaded_by: [0] },
-      3: { ...gameState.objects[3], goaded_by: [0] },
-    };
-    useGameStore.setState({ gameState: { ...gameState, objects, battlefield: ids } });
+    useGameStore.setState({ gameState: {
+      ...gameState, battlefield: ids,
+      derived: { battlefield_statuses: {
+        1: [{ kind: "suspected" }],
+        2: [{ kind: "goaded", players: [0] }],
+        3: [{ kind: "goaded", players: [0] }],
+      } },
+    } });
     renderGroup({ group: makeGroup(ids) });
     const expectUnionOn = (id: string) => {
       const trigger = screen.getByRole("button", { name: "Statuses of Saproling: Goaded, 2 of 4 and Suspected, 1 of 4" });
@@ -223,24 +252,20 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
 
   it("names affected copies and keeps their individual status details", () => {
     const gameState = useGameStore.getState().gameState!;
-    const objects = {
-      ...gameState.objects,
-      1: { ...gameState.objects[1], goaded_by: [0], paired_with: 4, class_level: 2 },
-      2: { ...gameState.objects[2], paired_with: 5, class_level: 3 },
-      4: { ...gameState.objects[4], name: "Grizzly Bears" },
-      5: { ...gameState.objects[5], name: "Serra Angel" },
+    const battlefield_statuses: Record<number, PermanentStatusView[]> = {
+      1: [{ kind: "goaded", players: [0] }, { kind: "paired", partner_name: "Grizzly Bears" }, { kind: "class_level", level: 2 }],
+      2: [{ kind: "cant_be_blocked", source_name: "Rogue's Passage" }, { kind: "paired", partner_name: "Serra Angel" }, { kind: "class_level", level: 3 }],
     };
     const ids = [1, 2, 3];
     useGameStore.setState({ gameState: {
-      ...gameState, objects, battlefield: ids,
-      derived: { temporary_cant_be_blocked: { 2: 5 } },
+      ...gameState, battlefield: ids, derived: { battlefield_statuses },
     } });
     renderGroup({ group: makeGroup(ids) });
     fireEvent.click(screen.getByRole("button", { name: /^Statuses of Saproling:/ }));
     const rows = within(screen.getByRole("dialog", { name: "Statuses of Saproling" })).getAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
       "Goaded1 of 3Saproling #1 — Goaded by You",
-      "Can't be blocked1 of 3Saproling #2 — (from Serra Angel)",
+      "Can't be blocked1 of 3Saproling #2 — (from Rogue's Passage)",
       "Paired2 of 3Saproling #1 — Grizzly BearsSaproling #2 — Serra Angel",
       "Class level2 of 3Saproling #1 — Class level 2Saproling #2 — Class level 3",
     ]);
@@ -249,8 +274,11 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
   it("shows a status shared by every fan member without repeating names or details", () => {
     const gameState = useGameStore.getState().gameState!;
     const ids = [1, 2, 3];
-    const objects = buildObjectMap(...ids.map((id) => ({ ...gameState.objects[id], goaded_by: [0] })));
-    useGameStore.setState({ gameState: { ...gameState, objects, battlefield: ids } });
+    const goaded: PermanentStatusView = { kind: "goaded", players: [0] };
+    useGameStore.setState({ gameState: {
+      ...gameState, battlefield: ids,
+      derived: { battlefield_statuses: Object.fromEntries(ids.map((id) => [id, [goaded]])) },
+    } });
     renderGroup({ group: makeGroup(ids) });
     fireEvent.click(screen.getByRole("button", { name: "Statuses of Saproling" }));
     const rows = within(screen.getByRole("dialog", { name: "Statuses of Saproling" })).getAllByRole("listitem");
@@ -269,10 +297,11 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
   ])("lists only the goaded copies $goaded on a counted group of $size", ({ size, goaded }) => {
     const gameState = useGameStore.getState().gameState!;
     const ids = Array.from({ length: size }, (_, i) => i + 1);
-    const objects = buildObjectMap(...ids.map((id) => ({
-      ...gameState.objects[id], goaded_by: goaded.includes(id) ? [0] : [],
-    })));
-    useGameStore.setState({ gameState: { ...gameState, objects, battlefield: ids } });
+    const row: PermanentStatusView = { kind: "goaded", players: [0] };
+    useGameStore.setState({ gameState: {
+      ...gameState, battlefield: ids,
+      derived: { battlefield_statuses: Object.fromEntries(goaded.map((id) => [id, [row]])) },
+    } });
     const { container } = renderGroup({ group: makeGroup(ids) });
     expect(container.querySelector("[data-permanent-count]")).toHaveTextContent(`×${size}`);
     const count = goaded.length;

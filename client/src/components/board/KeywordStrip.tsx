@@ -1,9 +1,11 @@
 import { memo, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 
-import type { Keyword } from "../../adapter/types";
-import { lookupKeywordSource } from "../../viewmodel/attribution";
-import { getKeywordDisplayText, getGrantedKeywordFlags, keywordIdentity } from "../../viewmodel/keywordProps";
+import type { DerivedViews, KeywordOriginView, KeywordView, ObjectId } from "../../adapter/types";
+import { useGameStore } from "../../stores/gameStore";
+import { getKeywordDisplayText, getKeywordOriginText, keywordIdentity } from "../../viewmodel/keywordProps";
+import { getKeywordRows } from "../../viewmodel/keywordRows";
 import { KeywordMarker } from "./KeywordMarker";
 import { MarkerDetails } from "./MarkerDetails";
 import { KEYWORD_STRIP_GEOMETRY } from "./tapGeometry.ts";
@@ -13,17 +15,9 @@ const MARKER_ZOOM = { "--marker-zoom": KEEP_TAP_SIZE.zoom } as const;
 
 interface KeywordStripProps {
   cardName: string;
-  /** Engine-ordered, viewer-safe battlefield badges. No client rules filter. */
-  keywords: Keyword[];
-  baseKeywords: Keyword[];
-  faceDown?: boolean;
-  /**
-   * Granting source's display name per keyword (see `lookupKeywordSource`), built
-   * by `buildGrantedKeywordSources` from
-   * `state.attribution`. Absent for legacy state or an empty side-table: the
-   * granted/printed distinction then stands without a source line.
-   */
-  sourceByKeyword?: Map<string, string>;
+  keywords: readonly KeywordView[];
+  objectId?: ObjectId;
+  memberIds?: readonly ObjectId[];
   /**
    * Marker edge length derived from the host card's width. The column uses
    * it as its `font-size`, so inner dimensions can use `em`.
@@ -33,20 +27,51 @@ interface KeywordStripProps {
   counted?: boolean;
 }
 
+const MIXED_ORIGIN: KeywordOriginView = { kind: "granted" };
+
+function getSharedOrigins(
+  rows: readonly KeywordView[],
+  objectId: ObjectId,
+  memberIds: readonly ObjectId[],
+  derived: DerivedViews | undefined,
+) {
+  const markers = derived?.keyword_markers;
+  const index = markers?.[objectId];
+  if (index === undefined) return undefined;
+
+  const otherRows: (readonly KeywordView[] | undefined)[] = [];
+  for (const id of memberIds) {
+    if (markers?.[id] !== index) otherRows.push(getKeywordRows(derived, id));
+  }
+  if (otherRows.length === 0) return undefined;
+
+  const occurrences = new Map<string, number>();
+  return rows.map(({ keyword, origin }) => {
+    const key = keywordIdentity(keyword);
+    const occurrence = occurrences.get(key) ?? 0;
+    occurrences.set(key, occurrence + 1);
+    const shared = otherRows.every((list) => {
+      let matches = 0;
+      const other = list?.find((row) => keywordIdentity(row.keyword) === key && matches++ === occurrence)?.origin;
+      return other !== undefined && other.kind === origin.kind
+        && (origin.kind !== "granted" || (other.kind === "granted" && other.source_name === origin.source_name));
+    });
+    return shared ? origin : MIXED_ORIGIN;
+  });
+}
+
 export const KeywordStrip = memo(function KeywordStrip({
-  cardName, keywords, baseKeywords, faceDown = false, sourceByKeyword, badgeSize, availableHeight, counted = false,
+  cardName, keywords, objectId, memberIds, badgeSize, availableHeight, counted = false,
 }: KeywordStripProps) {
   const { t } = useTranslation("game");
+  const sharedOrigins = useGameStore(useShallow((s) => objectId !== undefined && memberIds && memberIds.length > 1
+    ? getSharedOrigins(keywords, objectId, memberIds, s.gameState?.derived)
+    : undefined));
   if (keywords.length === 0) return null;
-  const granted = getGrantedKeywordFlags(keywords, baseKeywords);
-  const baseIdentities = faceDown ? null : new Set(baseKeywords.map(keywordIdentity));
-  const items = keywords.map((keyword, index) => ({
-    keyword,
-    text: getKeywordDisplayText(keyword),
-    granted: granted[index],
-    printed: !granted[index] && baseIdentities?.has(keywordIdentity(keyword)),
-    source: granted[index] ? lookupKeywordSource(sourceByKeyword, keyword, keywords) : undefined,
-  }));
+  const items = keywords.map(({ keyword, origin: singleOrigin }, index) => {
+    const origin = sharedOrigins?.[index] ?? singleOrigin;
+    return { keyword, origin, text: getKeywordDisplayText(keyword), diamond: origin.kind !== "printed" };
+  });
   // Design A's three-cell budget includes overflow: 2 glyphs + N, or 3 glyphs.
   const { top, leftOverlap, gapPx, maxCells, maxHeight } = KEYWORD_STRIP_GEOMETRY;
   const shown = items.length > maxCells ? items.slice(0, maxCells - 1) : items;
@@ -85,25 +110,28 @@ export const KeywordStrip = memo(function KeywordStrip({
       style={triggerStyle}
       details={
         <ul className="m-0 grid list-none gap-2 p-0">
-          {items.map((item, index) => (
-            <li key={index} className="flex min-w-0 items-center gap-3">
-              <span className="h-6 w-6 shrink-0 text-base"><KeywordMarker keyword={item.keyword} granted={item.granted} /></span>
-              <span className="min-w-0 break-words">
-                <span className="block">{item.text}</span>
-                {(item.granted || item.printed) && (
-                  <span className={item.granted ? "text-amber-300" : "text-slate-400"}>{t(item.granted ? "markers.granted" : "markers.printed")}</span>
-                )}
-                {item.source && <span className="block text-amber-200">{t("preview.fromSource", { source: item.source })}</span>}
-              </span>
-            </li>
-          ))}
+          {items.map(({ keyword, origin, text, diamond }, index) => {
+            const originText = getKeywordOriginText(origin);
+            const namedGrant = origin.kind === "granted" && !!origin.source_name;
+            return (
+              <li key={index} className="flex min-w-0 items-center gap-3">
+                <span className="h-6 w-6 shrink-0 text-base"><KeywordMarker keyword={keyword} diamond={diamond} /></span>
+                <span className="min-w-0 break-words">
+                  <span className="block">{text}</span>
+                  {namedGrant && <span className="text-amber-300">{t("markers.granted")}</span>}
+                  {originText && <span className={origin.kind === "printed" ? "text-slate-400"
+                    : origin.kind === "granted" && !namedGrant ? "text-amber-300" : "block text-amber-200"}>{originText}</span>}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       }
     >
       {shown.map((item, index) => (
         <span key={index} role="img" data-keyword-min-cells={counted ? index + 1 + Number(index + 1 < items.length) : undefined}
           className="block aspect-square h-full max-w-full" aria-label={item.text}>
-          <KeywordMarker keyword={item.keyword} granted={item.granted} />
+          <KeywordMarker keyword={item.keyword} diamond={item.diamond} />
         </span>
       ))}
       {hidden > 0 && overflow(hidden, 3)}

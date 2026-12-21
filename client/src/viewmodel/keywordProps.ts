@@ -1,4 +1,4 @@
-import type { Keyword, ManaCost } from "../adapter/types";
+import type { Keyword, KeywordOriginView, ManaCost } from "../adapter/types";
 import i18n from "../i18n";
 import { SHARD_ABBREVIATION, formatEnergyCost, formatKnownCost, formatTapOneCost } from "./costLabel";
 
@@ -742,22 +742,25 @@ export function keywordIdentity(keyword: Keyword): string {
   );
 }
 
-/** A keyword is shown as granted only when its name is absent from the base keywords. */
-export function getGrantedKeywordFlags(keywords: readonly Keyword[], baseKeywords: readonly Keyword[]): boolean[] {
-  const printedNames = new Set(baseKeywords.map(getKeywordName));
-  return keywords.map((keyword) => !printedNames.has(getKeywordName(keyword)));
+export function getKeywordOriginText(origin: KeywordOriginView): string | undefined {
+  switch (origin.kind) {
+    case "printed": return i18n.t("game:markers.printed");
+    case "granted": return origin.source_name
+      ? i18n.t("game:preview.fromSource", { source: origin.source_name })
+      : i18n.t("game:markers.granted");
+    case "cloaked": return i18n.t("game:preview.fromCloak");
+    case "disguised": return i18n.t("game:preview.fromDisguise");
+    case "unknown": return undefined;
+  }
 }
 
-/** Sort keywords by combat-relevance priority, then alphabetically. */
-export function sortKeywords(keywords: Keyword[]): Keyword[] {
-  return [...keywords].sort((a, b) => {
-    const nameA = getKeywordName(a);
-    const nameB = getKeywordName(b);
-    const idxA = KEYWORD_DISPLAY_ORDER.indexOf(nameA);
-    const idxB = KEYWORD_DISPLAY_ORDER.indexOf(nameB);
-    const prioA = idxA >= 0 ? idxA : KEYWORD_DISPLAY_ORDER.length;
-    const prioB = idxB >= 0 ? idxB : KEYWORD_DISPLAY_ORDER.length;
-    if (prioA !== prioB) return prioA - prioB;
-    return nameA.localeCompare(nameB);
-  });
+/** Compare keywords by combat relevance, then alphabetically. */
+export function compareKeywords(a: Keyword, b: Keyword): number {
+  const nameA = getKeywordName(a);
+  const nameB = getKeywordName(b);
+  const idxA = KEYWORD_DISPLAY_ORDER.indexOf(nameA);
+  const idxB = KEYWORD_DISPLAY_ORDER.indexOf(nameB);
+  const prioA = idxA >= 0 ? idxA : KEYWORD_DISPLAY_ORDER.length;
+  const prioB = idxB >= 0 ? idxB : KEYWORD_DISPLAY_ORDER.length;
+  return prioA - prioB || nameA.localeCompare(nameB);
 }

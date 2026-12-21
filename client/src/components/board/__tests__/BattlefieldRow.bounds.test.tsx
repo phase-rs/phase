@@ -431,12 +431,12 @@ describe("measured creature fitting", () => {
     size(2560, 1440);
     const creatures = [
       creature("Grizzly Bears", 101), creature("Grizzly Bears", 102),
-      creature("Savannah Lions", 103, 2, 1), creature("Savannah Lions", 104, 2, 1).params({ goaded_by: [0] }),
+      creature("Savannah Lions", 103, 2, 1), creature("Savannah Lions", 104, 2, 1),
       ...Array.from({ length: 6 }, (_, i) => creature(`Layout-only creature ${i}`, 105 + i)),
     ].map(builder => builder.ownedBy(1).build());
     const state = {
       ...gameStateFactory.withPlayers(0, 1).withObjects(...creatures).priority(0).build(),
-      derived: { unbounded_pile: unbounded },
+      derived: { unbounded_pile: unbounded, battlefield_statuses: { 104: [{ kind: "goaded" as const, players: [0] }] } },
     };
     useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
     usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "mtga", cardSize: "medium" });
@@ -469,13 +469,17 @@ describe("measured creature fitting", () => {
     size(2560, 1440);
     const creatures = [
       creature("Grizzly Bears", 101), creature("Grizzly Bears", 102),
-      creature("Savannah Lions", 103, 2, 1), creature("Savannah Lions", 104, 2, 1).params({ goaded_by: [0] }),
-      creature("Ring holder", 105), creature("Class creature", 106).params({ class_level: 2 }),
+      creature("Savannah Lions", 103, 2, 1), creature("Savannah Lions", 104, 2, 1),
+      creature("Isamaru, Hound of Konda", 105), creature("Barbarian Class", 106, 1, 1),
       ...Array.from({ length: 4 }, (_, i) => creature(`Layout-only creature ${i}`, 107 + i)),
     ].map(builder => builder.ownedBy(1).build());
     const state = {
       ...gameStateFactory.withPlayers(0, 1).withObjects(...creatures).priority(0).build(),
-      ring_bearer: { 1: 105 },
+      derived: { battlefield_statuses: {
+        104: [{ kind: "goaded" as const, players: [0] }],
+        105: [{ kind: "ring_bearer" as const }],
+        106: [{ kind: "class_level" as const, level: 2 }],
+      } },
     };
     useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
     usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "mtga", cardSize: "medium" });

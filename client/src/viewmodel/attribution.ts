@@ -3,12 +3,10 @@ import type {
   ContinuousModification,
   EffectRef,
   GameObject,
-  Keyword,
   ObjectAttribution,
   ObjectId,
   TransientContinuousEffect,
 } from "../adapter/types";
-import { getKeywordName, keywordIdentity } from "./keywordProps";
 
 /**
  * Resolves an `EffectRef` to the granted `ContinuousModification` plus the
@@ -92,9 +90,7 @@ export function resolveEffectRef(
  * the player). Returns dereferenced `ResolvedAttribution` records the
  * caller can filter/group by `modification.type`.
  *
- * All per-surface builders (`buildGrantedKeywordSources`, `buildPTSources`,
- * etc.) compose on top of this so layer/sublayer plumbing lives in exactly
- * one place.
+ * Both P/T display surfaces use the same layer and source lookup.
  */
 export function resolveLayerAttributions(
   attribution: ObjectAttribution | undefined,
@@ -112,80 +108,6 @@ export function resolveLayerAttributions(
     out.push(resolved);
   }
   return out;
-}
-
-/**
- * Builds an exact `keyword_identity → source_name` map for one object by
- * dereferencing every `EffectRef` in its `Layer::Ability` bucket that grants a
- * keyword. The identity includes the keyword's parameters, so a granted
- * "Protection from red" never takes the source of a printed "Protection from
- * blue".
- *
- * Self-grants (source === objectId) are filtered out via
- * `resolveLayerAttributions`.
- *
- * Returns an empty map when the object has no attribution entries. Pass
- * `attribution` as `undefined` for the legacy-state case.
- */
-export function buildGrantedKeywordSources(
-  attribution: ObjectAttribution | undefined,
-  objectId: ObjectId,
-  deref: AttributionDeref,
-): Map<string, string> {
-  const result = new Map<string, string>();
-  const grantsByName = new Map<string, { count: number; source: string | undefined }>();
-  for (const r of resolveLayerAttributions(
-    attribution,
-    "Ability",
-    objectId,
-    deref,
-  )) {
-    const mod = r.modification;
-    if (mod.type !== "AddKeyword") continue;
-    const keyword = (mod as { type: "AddKeyword"; keyword: Keyword }).keyword;
-    const identity = keywordIdentity(keyword);
-    if (!result.has(identity)) {
-      result.set(identity, r.sourceName);
-    }
-    const name = getKeywordName(keyword);
-    const previous = grantsByName.get(name);
-    if (previous) {
-      previous.count++;
-      if (previous.source !== r.sourceName) previous.source = undefined;
-    } else {
-      grantsByName.set(name, { count: 1, source: r.sourceName });
-    }
-  }
-  // The engine bakes a printed "chosen" parameter (a chosen color) into the keyword
-  // it puts on the object, so the object's keyword can differ from the grant's
-  // payload. A fallback is unambiguous only if all copies have the same source name.
-  for (const [name, { count, source }] of grantsByName) {
-    if (source !== undefined) result.set(nameFallbackKey(name, count), source);
-  }
-  return result;
-}
-
-const nameFallbackKey = (name: string, count: number) => `name:${name}:${count}`;
-
-/**
- * The granting source for one keyword on an object: the exact serialized keyword
- * first, then a name shared by all grants of that keyword name, provided those
- * grants account for every keyword of that name on the object.
- */
-export function lookupKeywordSource(
-  sources: ReadonlyMap<string, string> | undefined,
-  keyword: Keyword,
-  objectKeywords: readonly Keyword[],
-): string | undefined {
-  if (!sources) return undefined;
-  const exact = sources.get(keywordIdentity(keyword));
-  if (exact !== undefined) return exact;
-  const name = getKeywordName(keyword);
-  let sameName = 0;
-  for (const other of objectKeywords) {
-    if (getKeywordName(other) === name) sameName++;
-  }
-  return sources.get(nameFallbackKey(name, sameName));
 }
 
 /**

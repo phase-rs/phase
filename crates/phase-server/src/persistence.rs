@@ -1903,10 +1903,14 @@ mod tests {
             },
             "derived": {
                 "unique_authorized_submitter": player_id,
-                "battlefield_keyword_badges": {
-                    "3": ["Flying"],
-                    "18": ["Ward"],
-                },
+                "keyword_lists": [
+                    [{ "keyword": "Flying", "origin": { "kind": "printed" } }],
+                    [{
+                        "keyword": { "Ward": { "type": "Mana", "data": { "type": "Cost", "shards": [], "generic": 2 } } },
+                        "origin": { "kind": "cloaked" },
+                    }],
+                ],
+                "keyword_markers": { "3": 0, "18": 1 },
             },
         })
         .to_string()

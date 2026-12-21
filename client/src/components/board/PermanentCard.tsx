@@ -5,7 +5,7 @@ import type React from "react";
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
+import type { GameObject, ObjectId } from "../../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
@@ -47,8 +47,9 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
-import { buildGrantedKeywordSources, buildPTSources } from "../../viewmodel/attribution.ts";
+import { buildPTSources } from "../../viewmodel/attribution.ts";
 import { COUNTER_COLORS, computePTDisplay, counterIconClass, formatCounterType } from "../../viewmodel/cardProps.ts";
+import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import { getCardDisplayColors } from "../card/cardFrame.ts";
 import { ManaFontIcon } from "../icons/ManaFontIcon.tsx";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
@@ -79,6 +80,7 @@ interface PermanentCardProps {
   attachmentRenderPath?: readonly number[];
   /** Members counted by a fan, pile or folded row; null suppresses the marker, omitted shows this card alone. */
   statusMemberIds?: readonly ObjectId[] | null;
+  keywordMemberIds?: readonly ObjectId[];
   onPrimaryClickOverride?: () => void;
   /** When this card is the visible representative of a collapsed identical-permanent
    *  group (see GroupedPermanent collapsed mode), the full list of object ids it
@@ -122,7 +124,6 @@ function attachmentReachPx(card: Element): number {
 // via the recursive PermanentCard's existing handlers.
 const HOVERED_CARD_Z_INDEX = 60;
 const HOVERED_ATTACHMENT_HOST_Z_INDEX = 80;
-const EMPTY_KEYWORD_BADGES: Keyword[] = [];
 const EMPTY_LINKED_EXILE_IDS: ObjectId[] = [];
 
 interface SeenTap {
@@ -381,6 +382,7 @@ export const PermanentCard = memo(function PermanentCard({
   attachmentsLiftedByAncestor = false,
   attachmentRenderPath = [],
   statusMemberIds,
+  keywordMemberIds,
   onPrimaryClickOverride,
   coveredIds,
   movesWithPile = false,
@@ -400,11 +402,7 @@ export const PermanentCard = memo(function PermanentCard({
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
   const sleeve = useObjectBack(objectId);
-  const battlefieldKeywordBadges = useGameStore(
-    (s) =>
-      s.gameState?.derived?.battlefield_keyword_badges?.[String(objectId)]
-      ?? EMPTY_KEYWORD_BADGES,
-  );
+  const keywordMarkers = useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId));
   // CR 613.2a + CR 707.2: whether a live copy effect supplies this permanent's
   // copiable values. Engine-classified because a copy of a permanent lives in a
   // Layer 1a continuous effect, not on the object — and the copy overrides
@@ -430,28 +428,20 @@ export const PermanentCard = memo(function PermanentCard({
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
   const isCompactHeight = useIsCompactHeight();
   const showKeywordStrip = usePreferencesStore((s) => s.showKeywordStrip) ?? true;
-  // Narrow subscriptions so a non-attribution state change (mana pool, phase,
-  // animation tick) doesn't re-render every PermanentCard on the board.
+  // Only cards with P/T refs need to watch lasting effects.
   const objectAttribution = useGameStore(
-    (s) => s.gameState?.attribution?.[String(objectId)],
+    (s) => {
+      const attribution = s.gameState?.attribution?.[objectId];
+      return attribution?.by_layer?.ModifyPT?.length ? attribution : undefined;
+    },
   );
   const transientContinuousEffects = useGameStore(
-    (s) => s.gameState?.transient_continuous_effects,
+    (s) => objectAttribution ? s.gameState?.transient_continuous_effects : undefined,
   );
   const objId = obj?.id;
-  const keywordSourceMap = useMemo(
-    () =>
-      objId !== undefined
-        ? buildGrantedKeywordSources(objectAttribution, objId, {
-            objects: gameObjects,
-            transientContinuousEffects,
-          })
-        : undefined,
-    [objectAttribution, transientContinuousEffects, gameObjects, objId],
-  );
   const ptSources = useMemo(
     () =>
-      objId !== undefined
+      objId !== undefined && objectAttribution
         ? buildPTSources(objectAttribution, objId, {
             objects: gameObjects,
             transientContinuousEffects,
@@ -1295,7 +1285,7 @@ export const PermanentCard = memo(function PermanentCard({
   };
 
   const useArtCrop = battlefieldCardDisplay === "art_crop";
-  const keywordStrip = permanentKeywordStrip(battlefieldCardDisplay, showKeywordStrip, battlefieldKeywordBadges.length);
+  const keywordStrip = permanentKeywordStrip(battlefieldCardDisplay, showKeywordStrip, keywordMarkers?.length ?? 0);
   const countedCorner = countBadge !== undefined && !(isRotatedFull && tapAngle === 90);
   // The keyword button cancels seat/row zoom; the label uses screen zoom.
   // Convert the strip's painted inner edge (plus its ring and a pixel) to label units.
@@ -1571,32 +1561,13 @@ export const PermanentCard = memo(function PermanentCard({
         </>
       )}
 
-      {/* Both markers use card-local coordinates in both display modes and turn
-          with the card. The keyword column straddles the edge; status pills
-          and their touch slop stay in the lane inside the face.
-
-          Face-down permanents render the strip too. CR 708.2 + CR 708.2a: a
-          face-down permanent has "no characteristics other than those listed by
-          the ability or rules that allowed" it to be face down, and the plain
-          default carries "no text" — so none of the hidden card's own abilities.
-          The engine strips them into `back_face` and reseeds the face-down
-          profile every layer pass, so what is left in this list is public
-          either way: the face-down rules' OWN grant (cloak enters with ward {2},
-          CR 701.58a; disguise likewise, CR 702.168a) or an external effect (an Aura's menace, a
-          lord's flying). A cloaked or disguised permanent therefore shows a
-          ward badge — that is the mechanic, not the hidden card. Suppressing
-          the strip here hid a keyword the blocker prompt already announced
-          ("needs 2") and that the rules make public. The engine owns and
-          documents the contract on `battlefield_keyword_badges` itself and pins
-          both halves (`face_down_keyword_badges_carry_only_granted_keywords`,
-          `a_face_down_profile_ward_is_badged_like_any_public_keyword`). */}
-      {keywordStrip && (
+      {/* The engine's rows include public keywords on face-down permanents. */}
+      {keywordStrip && keywordMarkers && (
         <KeywordStrip
           cardName={obj.face_down ? t("card.faceDownName") : obj.name}
-          keywords={battlefieldKeywordBadges}
-          baseKeywords={obj.base_keywords}
-          faceDown={obj.face_down}
-          sourceByKeyword={keywordSourceMap}
+          keywords={keywordMarkers}
+          objectId={objectId}
+          memberIds={keywordMemberIds}
           badgeSize={keywordStrip.badgeSize}
           availableHeight={keywordStrip.availableHeight}
           counted={countBadge !== undefined}

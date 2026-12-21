@@ -11,6 +11,7 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction";
 import { gameStateFactory, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
 import type { Keyword, Phase } from "../../../adapter/types.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 
@@ -267,8 +268,13 @@ describe("useFitSeatZoom", () => {
     usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", showKeywordStrip: true });
     useGameStore.setState({ gameState: {
       ...gameStateFactory.withPlayers(0, 1).withObjects(creature).priority(0).build(),
-      ring_bearer: { 1: 1 },
-      derived: { battlefield_keyword_badges: { 1: keywords } },
+      derived: {
+        ...buildKeywordViews({ 1: keywords.map((keyword) => ({
+          keyword, origin: keyword === "Flying" || keyword === "Vigilance"
+            ? { kind: "printed" } : { kind: "granted", source_name: "Akroma's Memorial" },
+        })) }),
+        battlefield_statuses: { 1: [{ kind: "ring_bearer" }] },
+      },
     } });
     const { container, unmount } = render(<CountedCardSeat />);
     try {

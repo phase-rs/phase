@@ -204,6 +204,8 @@
     "showMore": "Mostra altri {{count}}",
     "showLess": "Mostra meno",
     "fromSource": "(da {{source}})",
+    "fromCloak": "(perché celata)",
+    "fromDisguise": "(dal camuffamento)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Danno: {{amount}}",
     "activateCost": "Attiva — {{cost}}",

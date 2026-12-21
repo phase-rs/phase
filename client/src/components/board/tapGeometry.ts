@@ -1,5 +1,6 @@
 import type { DerivedViews, GameObject, ObjectId } from "../../adapter/types.ts";
 import type { BattlefieldCardDisplay, TapRotation } from "../../stores/preferencesStore.ts";
+import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import { PERMANENT_SPRING, springPeakMultiplier } from "./permanentSpring.ts";
 
 // Keep the renderer and its scrollport's swept bounds on the same spring.
@@ -112,7 +113,7 @@ export function permanentPaintEnvelope(
     outsets.push(`calc(${Math.SQRT2 * exileCount * EXILE_GHOST_OFFSET_PX + PERMANENT_BADGE_OUTSET_PX}px * var(--deco-scale, var(--screen-scale)))`);
   }
   const strip = permanentKeywordStrip(
-    display, showKeywordStrip, derived?.battlefield_keyword_badges?.[objectId]?.length ?? 0, faceScale,
+    display, showKeywordStrip, getKeywordRows(derived, objectId)?.length ?? 0, faceScale,
   );
   if (strip) outsets.push(strip.outset);
   path.delete(objectId);

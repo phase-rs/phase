@@ -15,6 +15,7 @@ import type {
 } from "../../../adapter/generated/interaction";
 import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
+import { isValidFinalView } from "../../../services/fullTerminalResult.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -31,6 +32,7 @@ import {
   buildTargetSelectionWaitingFor,
   buildTriggerTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
 import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { AttachmentFan } from "../AttachmentFan.tsx";
 import { BoardInteractionContext, useBoardInteractionState } from "../BoardInteractionContext.tsx";
@@ -78,21 +80,6 @@ vi.mock("../../card/CardImage.tsx", () => ({
   ),
 }));
 
-
-vi.mock("../KeywordStrip.tsx", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../KeywordStrip.tsx")>();
-  return {
-    ...actual,
-    KeywordStrip: (props: React.ComponentProps<typeof actual.KeywordStrip>) => (
-      <>
-        <output data-testid="keyword-strip" className="sr-only">
-          {JSON.stringify(props.keywords)}
-        </output>
-        <actual.KeywordStrip {...props} />
-      </>
-    ),
-  };
-});
 
 function makeObject(overrides: Partial<GameObject> = {}): GameObject {
 
@@ -391,7 +378,7 @@ describe("PermanentCard", () => {
   ] as const)("puts the token copy in $row with count $countBadge", ({ countBadge, row }) => {
     const gameState = makeState();
     Object.assign(gameState.objects[1], { is_token: true, display_source: "Card" });
-    gameState.derived = { battlefield_keyword_badges: { 1: ["Flying"] } };
+    gameState.derived = buildKeywordViews({ 1: [{ keyword: "Flying", origin: { kind: "printed" } }] });
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     usePreferencesStore.setState({ showKeywordStrip: true });
 
@@ -454,7 +441,7 @@ describe("PermanentCard", () => {
 
   it("shows the engine-authored temporary can't-be-blocked state once, as a status pill naming its public source", () => {
     const gameState = makeState();
-    gameState.derived = { cant_be_blocked: [1], temporary_cant_be_blocked: { 1: 2 } };
+    gameState.derived = { battlefield_statuses: { 1: [{ kind: "cant_be_blocked", source_name: "Rogue's Passage" }] } };
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
 
     renderPermanent();
@@ -465,12 +452,12 @@ describe("PermanentCard", () => {
     expect(screen.queryAllByLabelText("Can't be blocked")).toHaveLength(0);
     fireEvent.click(pill);
     expect(screen.getByRole("dialog")).toHaveTextContent("Can't be blocked");
-    expect(screen.getByRole("dialog")).toHaveTextContent("(from Test Equipment)");
+    expect(screen.getByRole("dialog")).toHaveTextContent("(from Rogue's Passage)");
   });
 
   it("shows the engine-authored permanent can't-be-blocked state as a pill without temporary attribution", () => {
     const gameState = makeState();
-    gameState.derived = { cant_be_blocked: [1] };
+    gameState.derived = { battlefield_statuses: { 1: [{ kind: "cant_be_blocked" }] } };
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
 
     renderPermanent();
@@ -485,21 +472,24 @@ describe("PermanentCard", () => {
   it("shows the temporary can't-be-blocked pill on a face-down recipient without source attribution", () => {
     const gameState = makeState();
     gameState.objects[1].face_down = true;
-    gameState.derived = { cant_be_blocked: [1], temporary_cant_be_blocked: { 1: null } };
+    gameState.derived = { battlefield_statuses: { 1: [{ kind: "cant_be_blocked" }] } };
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
 
     renderPermanent();
 
-    expect(screen.getByRole("button", { name: "Statuses of Face-down card" })).toHaveTextContent("Can't be blocked");
+    const trigger = screen.getByRole("button", { name: "Statuses of Face-down card" });
+    expect(trigger).toHaveTextContent("Can't be blocked");
     expect(screen.queryAllByLabelText("Can't be blocked")).toHaveLength(0);
-    expect(screen.queryByText(/\(from/)).not.toBeInTheDocument();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog")).toHaveTextContent("Can't be blocked");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("(from");
   });
 
   for (const display of ["full_card", "art_crop"] as const) {
     it(`labels the Class level pill and keeps its fallback numeral aria-hidden, with no bookmark (${display})`, () => {
       usePreferencesStore.setState({ battlefieldCardDisplay: display });
       const gameState = makeState();
-      gameState.objects[1].class_level = 2;
+      gameState.derived = { battlefield_statuses: { 1: [{ kind: "class_level", level: 2 }] } };
       useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
 
       const { container } = renderPermanent();
@@ -516,8 +506,10 @@ describe("PermanentCard", () => {
 
   it("renders no Class level numeral for a fan with mixed levels", () => {
     const gameState = makeState();
-    gameState.objects[1].class_level = 2;
-    gameState.objects[4] = makeObject({ id: 4, class_level: 3 });
+    gameState.derived = { battlefield_statuses: {
+      1: [{ kind: "class_level", level: 2 }], 4: [{ kind: "class_level", level: 3 }],
+    } };
+    gameState.objects[4] = makeObject({ id: 4 });
     gameState.battlefield.push(4);
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
 
@@ -884,17 +876,41 @@ describe("PermanentCard", () => {
   it("renders only the engine-classified battlefield keyword badges", () => {
     const gameState = makeState();
     gameState.objects[1].keywords = ["Flying", "Ravenous", "Evoke"];
-    gameState.derived = {
-      battlefield_keyword_badges: { 1: ["Flying"] },
-    };
+    gameState.derived = buildKeywordViews({ 1: [{ keyword: "Flying", origin: { kind: "printed" } }] });
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     usePreferencesStore.setState({ showKeywordStrip: true });
 
     renderPermanent();
 
-    expect(screen.getByTestId("keyword-strip")).toHaveTextContent("Flying");
-    expect(screen.getByTestId("keyword-strip")).not.toHaveTextContent("Ravenous");
-    expect(screen.getByTestId("keyword-strip")).not.toHaveTextContent("Evoke");
+    const trigger = screen.getByRole("button", { name: "Keywords of Test Creature" });
+    fireEvent.click(trigger);
+    const panel = within(screen.getByRole("dialog"));
+    expect(panel.getByText("Flying")).toBeVisible();
+    expect(panel.queryByText("Ravenous")).not.toBeInTheDocument();
+    expect(panel.queryByText("Evoke")).not.toBeInTheDocument();
+  });
+
+  it("opens an old stored final view without rendering legacy markers or raw statuses", () => {
+    const serra = gameObjectFactory.creature(4, 4).onBattlefield().named("Serra Angel").withId(1)
+      .params({ keywords: ["Flying", "Vigilance"], base_keywords: ["Flying", "Vigilance"], goaded_by: [1] }).build();
+    const storedView: unknown = JSON.parse(JSON.stringify({
+      ...gameStateFactory.withPlayers(0, 1).withObjects(serra).gameOver(0).build(),
+      derived: { battlefield_keyword_badges: { 1: ["Flying", "Vigilance"] } },
+    }));
+    if (!isValidFinalView(storedView)) throw new Error("Old terminal view failed admission");
+    useGameStore.setState({ gameState: storedView, waitingFor: storedView.waiting_for });
+    usePreferencesStore.setState({ showKeywordStrip: true });
+    renderPermanent();
+    expect(screen.getByLabelText("Serra Angel")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Keywords of Serra Angel" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Statuses of Serra Angel" })).not.toBeInTheDocument();
+
+    act(() => useGameStore.setState({ gameState: { ...storedView, derived: {
+      ...buildKeywordViews({ 1: [{ keyword: "Flying", origin: { kind: "printed" } }] }),
+      battlefield_statuses: { 1: [{ kind: "goaded", players: [1] }] },
+    } } }));
+    expect(screen.getByRole("button", { name: "Keywords of Serra Angel" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Statuses of Serra Angel" })).toHaveTextContent("Goaded");
   });
 
   // CR 708.2 + CR 708.2a: a face-down permanent carries none of the hidden
@@ -905,15 +921,17 @@ describe("PermanentCard", () => {
     const gameState = makeState();
     gameState.objects[1].face_down = true;
     gameState.objects[1].keywords = [];
-    gameState.derived = {
-      battlefield_keyword_badges: { 1: ["Menace"] },
-    };
+    gameState.derived = buildKeywordViews({
+      1: [{ keyword: "Menace", origin: { kind: "granted", source_name: "Killer's Mask" } }],
+    });
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     usePreferencesStore.setState({ showKeywordStrip: true });
 
     renderPermanent();
 
-    expect(screen.getByTestId("keyword-strip")).toHaveTextContent("Menace");
+    fireEvent.click(screen.getByRole("button", { name: "Keywords of Face-down card" }));
+    const row = within(screen.getByRole("dialog")).getByRole("listitem");
+    expect(row).toHaveTextContent("MenaceGranted(from Killer's Mask)");
   });
 
   it("shows ward {2} without a printed origin on the creature cloaked by Cryptic Coat", () => {
@@ -922,7 +940,7 @@ describe("PermanentCard", () => {
     const gameState = buildGameState({
       objects: buildObjectMap(creature),
       battlefield: [creature.id],
-      derived: { battlefield_keyword_badges: { [creature.id]: [ward] } },
+      derived: buildKeywordViews({ [creature.id]: [{ keyword: ward, origin: { kind: "cloaked" } }] }),
     });
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     usePreferencesStore.setState({ showKeywordStrip: true });
@@ -932,23 +950,30 @@ describe("PermanentCard", () => {
     fireEvent.click(screen.getByRole("button", { name }));
     const row = within(screen.getByRole("dialog", { name })).getByRole("listitem");
     expect(within(row).getByText("Ward {2}", { exact: true })).toBeVisible();
+    expect(within(row).getByText("(from being cloaked)")).toBeVisible();
     expect(within(row).queryByText(/^(Printed|Granted)$/)).not.toBeInTheDocument();
   });
 
   it("names both marker controls and dialogs for each permanent without exposing a face-down name", () => {
-    const visible = makeObject({ id: 1, name: "Visible Creature", is_suspected: true });
-    const secret = makeObject({ id: 2, name: "Secret Creature", face_down: true, goaded_by: [0] });
+    const visible = makeObject({ id: 1, name: "Serra Angel" });
+    const secret = makeObject({ id: 2, name: "Grizzly Bears", face_down: true });
     const gameState = buildGameState({
       objects: buildObjectMap(visible, secret),
       battlefield: [1, 2],
-      derived: { battlefield_keyword_badges: { 1: ["Flying"], 2: ["Menace"] } },
+      derived: {
+        ...buildKeywordViews({
+          1: [{ keyword: "Flying", origin: { kind: "printed" } }],
+          2: [{ keyword: "Menace", origin: { kind: "granted" } }],
+        }),
+        battlefield_statuses: { 1: [{ kind: "suspected" }], 2: [{ kind: "goaded", players: [0] }] },
+      },
     });
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     usePreferencesStore.setState({ showKeywordStrip: true });
     render(<><PermanentCard objectId={1} /><PermanentCard objectId={2} /></>);
 
     for (const heading of ["Keywords", "Statuses"]) {
-      for (const cardName of ["Visible Creature", "Face-down card"]) {
+      for (const cardName of ["Serra Angel", "Face-down card"]) {
         const name = `${heading} of ${cardName}`;
         fireEvent.click(screen.getByRole("button", { name }));
         const panel = screen.getByRole("dialog", { name });
@@ -1325,7 +1350,7 @@ describe("PermanentCard", () => {
       gameState.un_actions = { enabled_players: [0], touchable: [{ object_id: 1, incarnation: 0 }] };
       gameState.derived = {
         ...gameState.derived,
-        battlefield_keyword_badges: { 1: ["Trample"] },
+        ...buildKeywordViews({ 1: [{ keyword: "Trample", origin: { kind: "granted", source_name: "Rancor" } }] }),
       };
       useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
       usePreferencesStore.setState({ showKeywordStrip: true, tapRotation: "mtga" });

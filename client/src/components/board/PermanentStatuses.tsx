@@ -2,7 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, type CSSProperties } from "reac
 import { useTranslation } from "react-i18next";
 import { shallow } from "zustand/shallow";
 
-import type { GameObject, GameState, ObjectId, PlayerId } from "../../adapter/types";
+import type { GameObject, GameState, ObjectId, PermanentStatusView } from "../../adapter/types";
 import { usePlayerId } from "../../hooks/usePlayerId";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode";
 import { useGameStore } from "../../stores/gameStore";
@@ -10,7 +10,6 @@ import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multipla
 import type { BattlefieldCardDisplay } from "../../stores/preferencesStore";
 import { MARKER_ART, type MarkerArt } from "../icons/markerArt";
 import { toRoman } from "../../viewmodel/cardProps";
-import { PERMANENT_STATUS_ORDER, permanentStatusKeys, type PermanentStatusKey } from "../../viewmodel/permanentStatuses";
 import { joinSeatNames } from "../../viewmodel/seatList";
 import { MarkerDetails } from "./MarkerDetails";
 import { KEYWORD_STRIP_GEOMETRY } from "./tapGeometry";
@@ -24,6 +23,24 @@ interface PermanentStatusesProps {
   ptInset?: string;
   keywordSize?: string;
 }
+
+// Grouped pills merge ordered subsets from several cards into one lane.
+const GROUP_STATUS_ORDER = [
+  "goaded", "suspected", "solved", "case", "phased", "ring", "unblockable", "paired", "level",
+] as const;
+type PermanentStatusKey = (typeof GROUP_STATUS_ORDER)[number];
+
+const STATUS_KEYS: Record<PermanentStatusView["kind"], PermanentStatusKey> = {
+  goaded: "goaded",
+  suspected: "suspected",
+  solved: "solved",
+  case: "case",
+  phased_out: "phased",
+  ring_bearer: "ring",
+  cant_be_blocked: "unblockable",
+  paired: "paired",
+  class_level: "level",
+};
 
 /** Statuses with an approved filled silhouette; the rest are line drawings. */
 const STATUS_ART = {
@@ -46,68 +63,60 @@ interface StatusMember {
   /** Null denotes a face-down card; don't retain its hidden name. */
   name: string | null;
   position: number;
-  keys: readonly PermanentStatusKey[];
-  goaders?: readonly PlayerId[];
-  level?: number;
-  sourceName?: string;
-  partnerName?: string;
+  rows: readonly PermanentStatusView[];
 }
 
-/** Cache only the status display projection. Adapter snapshots can recreate
- * every GameObject even when no member's status or attribution changed. */
-function selectStatusMembers(object: GameObject, memberIds?: readonly ObjectId[]) {
+function selectStatusMembers(objectId: ObjectId, name: string | null, memberIds?: readonly ObjectId[]) {
+  const ids = memberIds ?? [objectId];
   let lastState: GameState | null | undefined;
   let lastMembers: StatusMember[] = [];
   return ({ gameState }: { gameState: GameState | null }) => {
     if (gameState === lastState) return lastMembers;
     lastState = gameState;
+    const statuses = gameState?.derived?.battlefield_statuses;
+    if (!statuses && !lastMembers.length) return lastMembers;
     const next: StatusMember[] = [];
     const positions = new Map<string | null, number>();
-    for (const id of memberIds ?? [object.id]) {
-      const member = memberIds ? gameState?.objects[id] : object;
-      if (!member) continue;
-      const name = member.face_down ? null : member.name;
-      const position = (positions.get(name) ?? 0) + 1;
-      positions.set(name, position);
-      const sourceId = gameState?.derived?.temporary_cant_be_blocked?.[id];
-      const keys = permanentStatusKeys(member, {
-        ringBearer: gameState?.ring_bearer?.[member.controller] === id,
-        cantBeBlocked: sourceId !== undefined || gameState?.derived?.cant_be_blocked?.includes(id),
-      });
-      if (!keys.length) continue;
-      next.push({
-        id, name, position, keys,
-        goaders: member.goaded_by,
-        level: member.face_down ? undefined : member.class_level,
-        sourceName: sourceId == null ? undefined : gameState?.objects[sourceId]?.name,
-        partnerName: member.paired_with == null ? undefined : gameState?.objects[member.paired_with]?.name,
-      });
+    for (const id of ids) {
+      const member = gameState?.objects[id];
+      const memberName = !memberIds ? name : member && (member.face_down ? null : member.name);
+      if (memberName === undefined) continue;
+      const position = (positions.get(memberName) ?? 0) + 1;
+      positions.set(memberName, position);
+      const rows = statuses?.[id];
+      if (rows?.length) next.push({ id, name: memberName, position, rows });
     }
     if (next.length !== lastMembers.length || next.some((member, i) => {
       const before = lastMembers[i];
       return member.id !== before.id || member.name !== before.name || member.position !== before.position
-        || member.level !== before.level || member.sourceName !== before.sourceName || member.partnerName !== before.partnerName
-        || !shallow(member.keys, before.keys) || !shallow(member.goaders, before.goaders);
+        || member.rows.length !== before.rows.length
+        || member.rows.some((row, j) => {
+          const oldRow = before.rows[j];
+          return row.kind === "goaded" && oldRow.kind === "goaded"
+            ? !shallow(row.players, oldRow.players)
+            : !shallow(row, oldRow);
+        });
     })) lastMembers = next;
     return lastMembers;
   };
 }
 
-/** Engine fields only; see `permanentStatusKeys` for what is deliberately not marked. */
 export const PermanentStatuses = memo(function PermanentStatuses({ object, memberIds, display, ptInset, keywordSize }: PermanentStatusesProps) {
   const { t, i18n } = useTranslation("game");
   const viewerId = usePlayerId();
   const spectator = useSpectatorMode();
   // The store helper owns name fallback; subscribe for name-only updates.
   useMultiplayerStore((s) => s.playerNames);
-  const selectMembers = useMemo(() => selectStatusMembers(object, memberIds), [object, memberIds]);
+  const name = object.face_down ? null : object.name;
+  const selectMembers = useMemo(() => selectStatusMembers(object.id, name, memberIds), [object.id, name, memberIds]);
   const members = useGameStore(selectMembers);
-  const membersByStatus = new Map<PermanentStatusKey, StatusMember[]>();
-  for (const entry of members) {
-    for (const key of entry.keys) {
+  const membersByStatus = new Map<PermanentStatusKey, { member: StatusMember; row: PermanentStatusView }[]>();
+  for (const member of members) {
+    for (const row of member.rows) {
+      const key = STATUS_KEYS[row.kind];
       const matching = membersByStatus.get(key);
-      if (matching) matching.push(entry);
-      else membersByStatus.set(key, [entry]);
+      if (matching) matching.push({ member, row });
+      else membersByStatus.set(key, [{ member, row }]);
     }
   }
   const laneRef = useRef<HTMLDivElement>(null);
@@ -115,12 +124,14 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
   const hasStatuses = statusCount > 0;
   const ringName = membersByStatus.has("ring") ? t("markers.ringBearer") : null;
   const levels = membersByStatus.get("level");
-  const level = levels?.[0].level;
-  const mixedLevels = levels?.some((member) => member.level !== level);
+  const firstLevel = levels?.[0].row;
+  const level = firstLevel?.kind === "class_level" ? firstLevel.level : undefined;
+  const mixedLevels = levels?.some(({ row }) => row.kind === "class_level" && row.level !== level);
   const levelName = levels ? mixedLevels ? t("markers.classLevels") : t("markers.classLevel", { level }) : "";
   const levelNumeral = !mixedLevels && level !== undefined ? toRoman(level) : "";
   const total = memberIds?.length ?? 1;
-  const statusLayout = PERMANENT_STATUS_ORDER.flatMap((key) => {
+  const order = total > 1 ? GROUP_STATUS_ORDER : [...membersByStatus.keys()];
+  const statusLayout = order.flatMap((key) => {
     const members = membersByStatus.get(key);
     return members ? [`${key}:${members.length < total ? members.length : ""}`] : [];
   }).join(" ");
@@ -242,34 +253,38 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
     paired: t("markers.paired"),
     level: levelName,
   };
-  const memberDetail = (key: PermanentStatusKey, { goaders, level, sourceName, partnerName }: StatusMember) => {
-    switch (key) {
+  const memberDetail = (row: PermanentStatusView) => {
+    switch (row.kind) {
       case "goaded": {
-        const names = (goaders ?? []).map((seat) =>
+        const names = row.players.map((seat) =>
           getPlayerDisplayName(seat, spectator ? undefined : viewerId, spectator ? "seat" : "opponent"));
         return t("markers.goadedBy", { players: joinSeatNames(names, i18n.language) });
       }
-      case "unblockable":
-        return sourceName ? t("preview.fromSource", { source: sourceName }) : undefined;
+      case "cant_be_blocked":
+        return row.source_name ? t("preview.fromSource", { source: row.source_name }) : undefined;
       case "paired":
-        return partnerName;
-      case "level":
-        return mixedLevels ? t("markers.classLevel", { level }) : undefined;
-      default:
+        return row.partner_name ?? t("card.faceDownName");
+      case "class_level":
+        return mixedLevels ? t("markers.classLevel", { level: row.level }) : undefined;
+      case "suspected":
+      case "solved":
+      case "case":
+      case "phased_out":
+      case "ring_bearer":
         return undefined;
     }
   };
-  const statuses = PERMANENT_STATUS_ORDER.flatMap((key) => {
+  const statuses = order.flatMap((key) => {
     const members = membersByStatus.get(key);
     if (!members) return [];
-    const details = members.map((member) => memberDetail(key, member));
+    const details = members.map(({ row }) => memberDetail(row));
     const mixed = members.length < total;
     const affected = mixed ? t("markers.affectedMembers", { count: members.length, total }) : undefined;
     // If the same status and attribution apply to everyone, show it like a
     // single card. Otherwise identify affected copies in stable fan order.
     const shared = members.length === total && details.every((detail) => detail === details[0]);
     return [{ key, name: names[key], count: mixed ? members.length : undefined, affected,
-      details: shared ? details[0] : members.map(({ id, name, position }, index) => (
+      details: shared ? details[0] : members.map(({ member: { id, name, position } }, index) => (
         <span className="block" key={id}>
           {t("markers.fanMember", { name: name ?? t("card.faceDownName"), position })}
           {details[index] && ` — ${details[index]}`}
@@ -343,7 +358,5 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
   );
 }, (before, after) =>
   before.display === after.display && before.ptInset === after.ptInset && before.keywordSize === after.keywordSize
-  && (before.memberIds && after.memberIds
-    ? before.object.name === after.object.name && before.object.face_down === after.object.face_down
-      && shallow(before.memberIds, after.memberIds)
-    : before.memberIds === after.memberIds && before.object === after.object));
+  && before.object.id === after.object.id && before.object.name === after.object.name
+  && before.object.face_down === after.object.face_down && shallow(before.memberIds, after.memberIds));

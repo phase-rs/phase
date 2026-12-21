@@ -14,6 +14,7 @@ import {
   buildGameState, buildPlayers, buildPriorityWaitingFor, buildPendingCast,
   buildTargetSelectionProgress, buildTargetSelectionSlot, buildTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
 import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
 import { passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../../viewmodel/battlefieldProps.ts";
@@ -633,7 +634,9 @@ describe("BattlefieldZoneOverflow", () => {
       const objects = buildObjectMap(serra, ...groups.slice(1).map(group => makeCreature(group.ids[0])));
       renderOverflow({ groups, objects, zone: "creatures", opponentCards: true });
       act(() => useGameStore.setState(state => ({
-        gameState: { ...state.gameState!, derived: { battlefield_keyword_badges: { 1: ["Flying", "Vigilance"] } } },
+        gameState: { ...state.gameState!, derived: buildKeywordViews({
+          1: [{ keyword: "Flying", origin: { kind: "printed" } }, { keyword: "Vigilance", origin: { kind: "printed" } }],
+        }) },
       })));
       await user.click(screen.getByRole("button", { name: /open creatures drawer/i }));
       const drawer = screen.getByRole("dialog", { name: "Creatures (13)" });

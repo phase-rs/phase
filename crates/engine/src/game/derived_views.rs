@@ -1806,37 +1806,19 @@ pub struct DerivedViews {
     /// the client renders these numbers instead of decoding the cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unless_draw_cost: Option<UnlessDrawCostView>,
-    /// The live (post-layer) keyword badges each battlefield permanent should
-    /// display. The engine classifies the complete keyword list so the client
-    /// can render the compact strip without reinterpreting keyword timing.
-    /// Keyed by object ID; absent when a permanent has no display-relevant
-    /// keyword.
-    ///
-    /// CR 708.2 + CR 708.2a: face-down permanents are INCLUDED, unlike
-    /// `copied_permanents` below. A face-down permanent has "no characteristics
-    /// other than those listed by the ability or rules that allowed" it to be
-    /// face down, so every keyword it carries is public: the face-down rules'
-    /// own grant (cloak's ward {2}, CR 701.58a; disguise's, CR 702.168a) or an
-    /// external effect. The hidden card's own text is not here — the authority
-    /// for that is `morph::apply_face_down_creature_characteristics`, which
-    /// blanks `keywords`/`base_keywords` to the profile, plus layer 1's reseed
-    /// on every pass (pinned by `morph::tests::manifest_puts_top_card_face_down_as_2_2`).
-    ///
-    /// That invariant is deliberately NOT asserted in this loop: an externally
-    /// granted keyword legitimately lands in `base_keywords` too
-    /// (`PerpetualModification::GrantKeywords` puts it there on purpose so it
-    /// survives the layer reset, CR 613.1), so no local predicate here can tell
-    /// a leaked printed keyword from a granted one. Issue #7822 is what a real
-    /// leak looks like — a manifested planeswalker kept its loyalty and badged
-    /// it — and it was fixed at the stripping authority, which is where the
-    /// next one belongs too.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub battlefield_keyword_badges: HashMap<ObjectId, Vec<Keyword>>,
     /// Distinct, ordered keyword row lists, in first-use order (battlefield
     /// order, markers before preview-only). Both keyword maps index this table.
+    ///
+    /// Face-down permanents can have public keyword rows: their face-down
+    /// profile (such as ward {2} from cloak or disguise) and external grants
+    /// are public characteristics, not the hidden card's own text.
+    /// `morph::apply_face_down_creature_characteristics` strips that text, and
+    /// layer 1 reseeds the profile. Do not filter against `base_keywords` here:
+    /// perpetual grants can legitimately be stored there too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyword_lists: Vec<Vec<KeywordView>>,
     /// Battlefield object ID to its board-marker list index in `keyword_lists`.
+    /// Only keywords that matter to the object as a permanent get a marker.
     #[serde(
         default,
         skip_serializing_if = "HashMap::is_empty",
@@ -1844,6 +1826,7 @@ pub struct DerivedViews {
     )]
     pub keyword_markers: HashMap<ObjectId, usize>,
     /// Battlefield object ID to its non-marker list index in `keyword_lists`.
+    /// Includes casting and enters-only keywords; does not index cards off the battlefield.
     #[serde(
         default,
         skip_serializing_if = "HashMap::is_empty",
@@ -1851,25 +1834,18 @@ pub struct DerivedViews {
     )]
     pub preview_only_keywords: HashMap<ObjectId, usize>,
     /// Ordered board statuses, keyed only by permanents with at least one row.
+    ///
+    /// `CantBeBlocked` covers an applicable bare static restriction or a live
+    /// temporary grant: an until-end-of-turn modification that applied in
+    /// layer 6. Only the first such grant can supply a source label. Its
+    /// recorded public name can outlast the source leaving the battlefield;
+    /// a concealed name does not suppress the row.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub battlefield_statuses: HashMap<ObjectId, Vec<PermanentStatusView>>,
     /// CR 400.7 + CR 607.2a: the cards currently exiled with each battlefield permanent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub linked_exile_ids: BTreeMap<ObjectId, Vec<ObjectId>>,
 
-    /// CR 509.1b + CR 611.2c: creatures with a live, temporary
-    /// `CantBeBlocked` grant. The optional value is the granting source only
-    /// while that source remains a public, phased-in battlefield object; `None`
-    /// retains the badge without exposing an unavailable source.
-    ///
-    /// Keyed by recipient ObjectId; absent when no such grant is active.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub temporary_cant_be_blocked: HashMap<ObjectId, Option<ObjectId>>,
-    /// CR 509.1b: battlefield creatures with a currently applicable bare
-    /// `CantBeBlocked` static. This is the semantic display authority; the
-    /// temporary map above remains attribution for tooltip text only.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cant_be_blocked: Vec<ObjectId>,
     /// CR 509.1g: public blocker-to-attacker relationships, flattened as
     /// `(blocker, attacker)` pairs for combat-line rendering. This is sorted
     /// deterministically so equivalent combat states have stable wire output.
@@ -2199,8 +2175,7 @@ pub struct DerivedViews {
     /// CR 732.2a / CR 110.1: the battlefield objects forming an accepted
     /// object-growth loop's "∞ pile" — the winning controller's tapped fodder-class
     /// members (projected from `GameState::unbounded_loop_pile`, filtered to objects
-    /// still on the battlefield). A per-object membership channel mirroring
-    /// `battlefield_keyword_badges`: the frontend renders `∞` (not `×N`) on any
+    /// still on the battlefield). The frontend renders `∞` (not `×N`) on any
     /// battlefield group whose members are all in this set. Public board state — no
     /// viewer filtering. Empty (and omitted) when no object-growth loop is active.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3992,20 +3967,17 @@ fn derive_views_with_authority(
         if obj.zone != Zone::Battlefield {
             continue;
         }
-        let mut badges = Vec::new();
         markers.clear();
         preview.clear();
         for (index, keyword) in obj.keywords.iter().enumerate() {
             let row = keyword_row(state, &mut transient_by_id, obj, index, keyword);
             if keyword.is_battlefield_display_relevant() {
-                badges.push(keyword.clone());
                 markers.push(row);
             } else {
                 preview.push(row);
             }
         }
         if !markers.is_empty() {
-            views.battlefield_keyword_badges.insert(obj_id, badges);
             let index = keyword_lists.intern(&markers, &mut views.keyword_lists, &mut last_markers);
             views.keyword_markers.insert(obj_id, index);
         }
@@ -4020,14 +3992,6 @@ fn derive_views_with_authority(
             views.linked_exile_ids.insert(obj_id, linked);
         }
         let temporary = temporary_cant_be_blocked_effect(state, &mut transient_by_id, obj_id);
-        if let Some(effect) = temporary {
-            let source_id = state
-                .objects
-                .get(&effect.source_id)
-                .filter(|source| source.zone == Zone::Battlefield && source.is_phased_in())
-                .map(|_| effect.source_id);
-            views.temporary_cant_be_blocked.insert(obj_id, source_id);
-        }
         let text = activation_preview_text(state, obj, authority.card_db.as_ref());
         if !text.is_empty() {
             views.activation_preview_text.insert(obj_id, text);
@@ -4046,9 +4010,6 @@ fn derive_views_with_authority(
                 obj_id,
                 &block_restrictions,
             );
-        if cant_be_blocked {
-            views.cant_be_blocked.push(obj_id);
-        }
         let statuses =
             permanent_status_rows(state, obj, &mut goad_sources, cant_be_blocked, temporary);
         if !statuses.is_empty() {
@@ -4075,7 +4036,6 @@ fn derive_views_with_authority(
     // permanents are copies, not on battlefield churn that never changed the
     // answer.
     views.copied_permanents.sort_unstable();
-    views.cant_be_blocked.sort_unstable();
 
     if let crate::types::game_state::WaitingFor::ChooseLegend { candidates, .. } =
         &state.waiting_for
@@ -7873,36 +7833,8 @@ mod tests {
         assert!(derive_views(&state, None).copied_permanents.is_empty());
     }
 
-    /// CR 708.2 + CR 708.2a: a face-down permanent has "no characteristics
-    /// other than those listed by the ability or rules that allowed" it to be
-    /// face down, and the plain default carries "no text" — none of the hidden
-    /// card's own
-    /// abilities — `manifest` strips them into `back_face` and layer 1 reseeds
-    /// the face-down profile on every pass. What such a permanent still carries
-    /// is public either way: the face-down rules' OWN grant (cloak enters with ward {2}, CR 701.58a;
-    /// disguise likewise, CR 702.168a — both via
-    /// `apply_face_down_creature_characteristics`)
-    /// or an external effect (an Aura's menace, a lord's flying). Neither is the
-    /// hidden card's text, which is why the badge strip can be rendered.
-    /// `PermanentCard` relies on exactly this contract; pin it here so the
-    /// client never has to re-derive it.
-    ///
-    /// What this test does NOT prove: it stays green with and without the
-    /// client change it backs (the diff touches no engine runtime), and it
-    /// writes the granted keyword straight onto the object instead of resolving
-    /// an Aura — the layer pass that would grant it is not exercised. The
-    /// stripping half is covered by `morph::tests::manifest_puts_top_card_face_down_as_2_2`,
-    /// CR 701.58a (cloak) + CR 702.168a (disguise): the OTHER half of the same
-    /// contract — such a permanent's ward {2} is part of being face down, not
-    /// the hidden card's text, so it belongs on the strip. Measured because the
-    /// sibling test's vanilla manifest profile carries no keyword at all and
-    /// would let a "face-down permanents never badge anything" reading pass.
-    ///
-    /// The profile is built by the authority that writes it
-    /// (`apply_face_down_creature_characteristics` + `FaceDownProfile::cloaked_2_2`)
-    /// and the expectation is read back out of that same profile, so a change
-    /// to the face-down ward moves the test with it instead of silently
-    /// leaving it green.
+    /// A cloak's ward is a characteristic of the face-down profile, not of
+    /// the hidden card. It belongs on the strip with its own origin.
     #[test]
     fn a_face_down_profile_ward_is_badged_like_any_public_keyword() {
         let mut state = GameState::new(FormatConfig::standard(), 2, 42);
@@ -7914,10 +7846,10 @@ mod tests {
             Zone::Battlefield,
         );
         let profile = crate::types::ability::FaceDownProfile::cloaked_2_2();
-        crate::game::morph::apply_face_down_creature_characteristics(
-            state.objects.get_mut(&cloaked).unwrap(),
-            &profile,
-        );
+        let object = state.objects.get_mut(&cloaked).unwrap();
+        crate::game::morph::apply_face_down_creature_characteristics(object, &profile);
+        object.face_down_cause = Some(crate::types::ability::FaceDownCause::Cloak);
+        object.capture_characteristic_keywords();
 
         let expected = Keyword::Ward(
             profile
@@ -7927,16 +7859,17 @@ mod tests {
         );
         let views = derive_views(&state, None);
         assert_eq!(
-            views.battlefield_keyword_badges.get(&cloaked),
-            Some(&vec![expected]),
+            views.keyword_lists[views.keyword_markers[&cloaked]],
+            [KeywordView {
+                keyword: expected,
+                origin: KeywordOriginView::Cloaked,
+            }],
             "the face-down profile's own ward is public and belongs on the strip",
         );
     }
 
-    /// Like its ward sibling, this test stays green with and without the
-    /// client change it backs — it pins the engine-side contract, not the diff.
     #[test]
-    fn face_down_keyword_badges_carry_only_granted_keywords() {
+    fn face_down_keyword_rows_carry_only_public_keywords() {
         let mut state = GameState::new(FormatConfig::standard(), 2, 42);
         let player = PlayerId(0);
         let hidden = create_object(
@@ -7968,14 +7901,20 @@ mod tests {
         );
 
         // What layer 6 writes onto the permanent while an Aura grants menace.
-        state.objects.get_mut(&hidden).unwrap().keywords = vec![Keyword::Menace];
+        let object = state.objects.get_mut(&hidden).unwrap();
+        object.capture_characteristic_keywords();
+        object.push_granted_keyword(Keyword::Menace, KeywordGrantSource::Unnamed);
 
         let views = derive_views(&state, None);
         assert_eq!(
-            views.battlefield_keyword_badges.get(&hidden),
-            Some(&vec![Keyword::Menace]),
+            views.keyword_lists[views.keyword_markers[&hidden]],
+            [KeywordView {
+                keyword: Keyword::Menace,
+                origin: KeywordOriginView::Granted { source_name: None },
+            }],
             "the granted keyword is public and belongs on the strip",
         );
+        assert!(!views.preview_only_keywords.contains_key(&hidden));
         assert_eq!(
             state.objects[&hidden]
                 .back_face
@@ -7988,7 +7927,7 @@ mod tests {
     }
 
     #[test]
-    fn derive_views_projects_only_battlefield_relevant_keyword_badges() {
+    fn derive_views_splits_battlefield_markers_from_preview_keywords() {
         let mut state = GameState::new(FormatConfig::standard(), 2, 42);
         let permanent = create_object(
             &mut state,
@@ -7997,12 +7936,15 @@ mod tests {
             "Keyword Test Creature".into(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&permanent).unwrap().keywords = vec![
+        let evoke = Keyword::Evoke(crate::types::keywords::EvokeCost::Mana(ManaCost::NoCost));
+        let object = state.objects.get_mut(&permanent).unwrap();
+        object.keywords = vec![
             Keyword::Flying,
             Keyword::Ravenous,
-            Keyword::Evoke(crate::types::keywords::EvokeCost::Mana(ManaCost::NoCost)),
+            evoke.clone(),
             Keyword::Fading(3),
         ];
+        object.capture_characteristic_keywords();
 
         let hand_card = create_object(
             &mut state,
@@ -8015,15 +7957,22 @@ mod tests {
 
         let views = derive_views(&state, None);
 
+        let printed = |keyword| KeywordView {
+            keyword,
+            origin: KeywordOriginView::Printed,
+        };
         assert_eq!(
-            views.battlefield_keyword_badges.get(&permanent),
-            Some(&vec![Keyword::Flying, Keyword::Fading(3)]),
-            "the strip keeps live battlefield abilities but hides Ravenous and Evoke"
+            views.keyword_lists[views.keyword_markers[&permanent]],
+            [printed(Keyword::Flying), printed(Keyword::Fading(3))],
+            "the strip keeps live battlefield abilities"
         );
-        assert!(
-            !views.battlefield_keyword_badges.contains_key(&hand_card),
-            "only battlefield permanents receive keyword badge entries"
+        assert_eq!(
+            views.keyword_lists[views.preview_only_keywords[&permanent]],
+            [printed(Keyword::Ravenous), printed(evoke)],
+            "casting and enters-only keywords remain available in the preview"
         );
+        assert!(!views.keyword_markers.contains_key(&hand_card));
+        assert!(!views.preview_only_keywords.contains_key(&hand_card));
     }
 
     #[test]

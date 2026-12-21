@@ -35,6 +35,7 @@ async function openBoard(page: Page, display: Display, tapped: boolean, count: n
     battlefield: creatures.map(card => card.id),
     next_object_id: 200,
     ring_bearer: { 0: BEARER },
+    derived: { battlefield_statuses: { [BEARER]: [{ kind: "ring_bearer" }] } },
   }, { database, playerCount: 2, preferences: { battlefieldCardDisplay: display, tapRotation: "mtga", cardSize: "medium" } });
   return page.locator(`[data-permanent-card="${BEARER}"]`).locator(PILL);
 }

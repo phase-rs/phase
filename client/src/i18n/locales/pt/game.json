@@ -204,6 +204,8 @@
     "showMore": "Mostrar mais {{count}}",
     "showLess": "Mostrar menos",
     "fromSource": "(de {{source}})",
+    "fromCloak": "(por ocultação)",
+    "fromDisguise": "(por disfarce)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Dano: {{amount}}",
     "activateCost": "Ativar — {{cost}}",

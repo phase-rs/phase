@@ -47,8 +47,9 @@ describe("paint envelope for markers", () => {
 
   it.each([8, 90])("does not reserve space for rendered statuses at %i degrees", (angle) => {
     const plain = bears().build();
-    const goaded = bears().params({ goaded_by: [0] }).build();
-    const derived = { cant_be_blocked: [plain.id], temporary_cant_be_blocked: { [plain.id]: 3 } };
-    expect(envelope(goaded, derived, angle)).toEqual(envelope(plain, {}, angle));
+    const derived: Partial<DerivedViews> = { battlefield_statuses: {
+      [plain.id]: [{ kind: "goaded", players: [0] }, { kind: "cant_be_blocked", source_name: "Rogue's Passage" }],
+    } };
+    expect(envelope(plain, derived, angle)).toEqual(envelope(plain, {}, angle));
   });
 });

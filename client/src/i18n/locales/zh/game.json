@@ -2677,6 +2677,8 @@
     "engineParse": "引擎解析",
     "flip": "翻面",
     "fromSource": "（来自{{source}}）",
+    "fromCloak": "（来自匿伏）",
+    "fromDisguise": "（来自伪装）",
     "holdCtrlBack": "按住 Ctrl 以显示背面",
     "holdCtrlFlip": "按住 Ctrl 以翻面",
     "holdCtrlFront": "按住 Ctrl 以显示正面",

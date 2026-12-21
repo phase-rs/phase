@@ -8,7 +8,10 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
+import { keywordMarkerOrigins, wardTwo } from "../../../test/fixtures/keywordMarkerOrigins";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { PermanentStatuses } from "../../board/PermanentStatuses.tsx";
 import { CardPreview } from "../CardPreview.tsx";
 import { GameCardPreview } from "../GameCardPreview.tsx";
 
@@ -573,20 +576,74 @@ describe("CardPreview chosen attributes", () => {
   });
 
   it("renders keyword reminder tooltips for battlefield permanents", () => {
-    const object = battlefieldObject({
-      keywords: ["Flying", { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } }],
-      base_keywords: ["Flying", { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } }],
-    });
-    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const object = gameObjectFactory.creature(2, 2).onBattlefield().named("Adrix and Nev, Twincasters")
+      .params({ keywords: ["Flying", wardTwo], base_keywords: [wardTwo] }).build();
+    useGameStore.setState({ gameState: gameStateFactory.withObjects(object).build({
+      derived: buildKeywordViews({ [object.id]: [
+        { keyword: "Flying", origin: { kind: "granted", source_name: "Jump" } },
+        { keyword: wardTwo, origin: { kind: "printed" } },
+      ] }),
+    }), spellCosts: {} });
     useUiStore.setState({ inspectedObjectId: object.id, altHeld: false });
 
-    render(<CardPreview cardName="Pithing Needle" position={{ x: 20, y: 20 }} />);
+    render(<CardPreview cardName={object.name} position={{ x: 20, y: 20 }} />);
 
     expect(screen.getByText("Flying")).toBeInTheDocument();
     expect(screen.getByText("Ward").closest("[aria-describedby]")).not.toBeNull();
     expect(screen.getAllByAltText("2").length).toBeGreaterThan(0);
     expect(screen.getByText(/creatures with flying or reach/)).toBeInTheDocument();
     expect(screen.getByText(/ward cost/)).toBeInTheDocument();
+  });
+
+  it.each(keywordMarkerOrigins)("renders $row.origin.kind origin in the preview for $card", ({ card, row, detail, cause, label }) => {
+    const object = gameObjectFactory.creature().onBattlefield().named(cause ? "" : card)
+      .params({ keywords: [row.keyword], face_down: !!cause, face_down_cause: cause }).build();
+    setGameStoreForTest({ gameState: gameStateFactory.withObjects(object).build({
+      derived: buildKeywordViews({ [object.id]: [row] }),
+    }) });
+    const { container } = render(<CardPreview cardName={cause ? "Face-down card" : card}
+      objectId={object.id} position={{ x: 20, y: 20 }} />);
+
+    const keywordLabel = screen.getByText(row.keyword === wardTwo ? "Ward" : label);
+    expect(keywordLabel).toBeInTheDocument();
+    expect(keywordLabel.closest("[aria-describedby]")).toHaveClass(row.origin.kind === "printed" ? "text-white" : "text-indigo-300");
+    if (detail) expect(screen.getByText(detail)).toBeInTheDocument();
+    else expect(container).not.toHaveTextContent(/\(from|Printed|Granted/);
+  });
+
+  it("combines both battlefield keyword maps in combat-first display order", () => {
+    const object = gameObjectFactory.creature(1, 4).onBattlefield().named("Mizzium Meddler")
+      .params({ keywords: ["Flash", "Flying", "Lifelink"] }).build();
+    setGameStoreForTest({ gameState: gameStateFactory.withObjects(object).build({
+      derived: buildKeywordViews(
+        { [object.id]: [{ keyword: "Flying", origin: { kind: "granted", source_name: "Jump" } }] },
+        { [object.id]: [{ keyword: "Flash", origin: { kind: "printed" } }] },
+      ),
+    }) });
+    render(<CardPreview cardName={object.name} objectId={object.id} position={{ x: 20, y: 20 }} />);
+    const flying = screen.getByText("Flying");
+    const flash = screen.getByText("Flash");
+    expect(flying.compareDocumentPosition(flash) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("(from Jump)")).toBeInTheDocument();
+    expect(screen.queryByText("Lifelink")).not.toBeInTheDocument();
+  });
+
+  it("keeps the raw level of a cloaked Barbarian Class off the board and preview", () => {
+    const object = gameObjectFactory.creature(2, 2).onBattlefield().named("Barbarian Class")
+      .params({ class_level: 1, face_down: true, face_down_cause: "Cloak" }).build();
+    const state = gameStateFactory.withObjects(object).build({
+      derived: { battlefield_statuses: { [object.id]: [{ kind: "class_level", level: 2 }] } },
+    });
+    setGameStoreForTest({ gameState: state });
+    const { container } = render(<>
+      <PermanentStatuses object={object} />
+      <CardPreview cardName={object.name} objectId={object.id} position={{ x: 20, y: 20 }} />
+    </>);
+    expect(screen.getByRole("button", { name: "Statuses of Face-down card" })).toHaveTextContent("Class level 2");
+    expect(container.querySelector(".clip-bookmark")).toHaveTextContent("II");
+    act(() => useGameStore.setState({ gameState: { ...state, derived: {} } }));
+    expect(screen.queryByRole("button", { name: "Statuses of Face-down card" })).not.toBeInTheDocument();
+    expect(container.querySelector(".clip-bookmark")).toBeNull();
   });
 
   it("renders mana symbols in battlefield preview ability text", () => {
