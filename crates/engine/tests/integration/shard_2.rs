@@ -399,6 +399,7 @@ mod copy_announcement_walk;
 mod copy_except_has_this_ability;
 mod copy_except_keyword_rider;
 mod copy_gy_creature_mana_value_x;
+mod copy_printed_face_restore;
 mod copy_retarget_past_rider;
 mod copy_target_walk_restore;
 mod copy_that_ability_referent;
