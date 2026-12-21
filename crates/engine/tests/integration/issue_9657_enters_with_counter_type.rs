@@ -1,6 +1,7 @@
 //! #9657: an "enters with … counters" clause publishes a counter only for a
 //! real count and a whole counter name, and a created token's entry-counter
 //! amount reads "other" relative to the entering token.
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AggregateFunction, Effect, PlayerScope, QuantityExpr, QuantityRef, TargetFilter,
@@ -81,11 +82,11 @@ fn oozes_on_battlefield(runner: &GameRunner) -> Vec<(ObjectId, u32, Option<i32>)
         .map(|o| {
             (
                 o.id,
-                o.counters
+                o.counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
-                o.toughness,
+                o.toughness(Reader::Outside),
             )
         })
         .collect()
@@ -110,7 +111,7 @@ fn flip(runner: &mut GameRunner, id: ObjectId) {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: id,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
     assert!(
@@ -235,16 +236,18 @@ fn prose_counter_clause_places_no_counter() {
     assert_eq!(state.objects[&shoe_rack].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&shoe_rack]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("shoe".to_string()))
             .copied(),
         Some(2)
     );
 
     assert!(
-        state.objects[&shoe_tree].counters.is_empty(),
+        state.objects[&shoe_tree]
+            .counters(Reader::Outside)
+            .is_empty(),
         "no prose counter, got {:?}",
-        state.objects[&shoe_tree].counters
+        state.objects[&shoe_tree].counters(Reader::Outside)
     );
     assert!(has_unimplemented_ability(&runner, shoe_tree));
 }
@@ -284,7 +287,7 @@ fn unread_equal_to_count_places_no_counter() {
     assert_eq!(state.objects[&vinecrasher].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&vinecrasher]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(2)
@@ -292,7 +295,7 @@ fn unread_equal_to_count_places_no_counter() {
 
     assert_eq!(
         state.objects[&sponge]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         None,
@@ -364,7 +367,7 @@ fn assert_draw_extremum_entry(
     outcome.assert_zone(&[sponge], Zone::Battlefield);
     assert_eq!(
         outcome.state().objects[&sponge]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -520,7 +523,7 @@ fn issue_9887_extremum_near_misses_remain_pipeline_gaps() {
         positive.assert_zone(&[control], Zone::Battlefield);
         assert_eq!(
             positive.state().objects[&control]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&3),
             "positive reach guard for {quantity}"
@@ -529,7 +532,7 @@ fn issue_9887_extremum_near_misses_remain_pipeline_gaps() {
         negative.assert_zone(&[witness], Zone::Battlefield);
         assert_eq!(
             negative.state().objects[&witness]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             None,
             "{quantity}"
@@ -592,7 +595,7 @@ fn unread_second_counter_placement_places_no_counter() {
     assert_eq!(state.objects[&bare_witness].zone, Zone::Battlefield);
     assert_eq!(state.objects[&additional_witness].zone, Zone::Battlefield);
     assert_eq!(state.objects[&dust_animus].zone, Zone::Battlefield);
-    let animus_counters = &state.objects[&dust_animus].counters;
+    let animus_counters = state.objects[&dust_animus].counters(Reader::Outside);
     assert_eq!(
         animus_counters.get(&CounterType::Plus1Plus1).copied(),
         Some(2),
@@ -608,9 +611,9 @@ fn unread_second_counter_placement_places_no_counter() {
 
     for id in [witness, bare_witness, additional_witness] {
         assert!(
-            state.objects[&id].counters.is_empty(),
+            state.objects[&id].counters(Reader::Outside).is_empty(),
             "no partial counter list, got {:?}",
-            state.objects[&id].counters
+            state.objects[&id].counters(Reader::Outside)
         );
         assert!(has_unimplemented_ability(&runner, id));
     }

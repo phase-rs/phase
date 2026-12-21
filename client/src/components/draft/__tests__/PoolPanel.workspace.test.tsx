@@ -12,7 +12,7 @@ import { useDraftStore } from "../../../stores/draftStore";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import { PoolPanel } from "../PoolPanel";
 import type { DraftWorkspaceFilter, DraftWorkspaceState } from "../workspace/types";
-import type { DraftBoardSort } from "../workspace/workspacePreferences";
+import type { DraftBoardOrdering, DraftBoardSort } from "../workspace/workspacePreferences";
 
 afterEach(() => {
   cleanup();
@@ -84,8 +84,8 @@ const workspace: DraftWorkspaceState = {
 };
 
 const preferences = {
-  deck: { sort: "cmc", columnCount: 3, rows: "one", showHeaders: true },
-  sideboard: { sort: "color", columnCount: 2, rows: "one", showHeaders: true },
+  deck: { sort: "cmc", order: "none", columnCount: 3, rows: "one", showHeaders: true },
+  sideboard: { sort: "color", order: "none", columnCount: 2, rows: "one", showHeaders: true },
 } as const;
 
 function ControlledHarness({
@@ -96,6 +96,8 @@ function ControlledHarness({
   compactCount,
   compactTrailingControls,
   builderCompact = false,
+  builderTabs,
+  initialFilter = "combined",
 }: {
   onCardHover?: (info: CardHoverInfo | null) => void;
   raritySupported?: boolean;
@@ -104,10 +106,12 @@ function ControlledHarness({
   compactCount?: ReactNode;
   compactTrailingControls?: ReactNode;
   builderCompact?: boolean;
+  builderTabs?: { basicIds?: ReadonlySet<string>; deckSection?: ReactNode };
+  initialFilter?: DraftWorkspaceFilter;
 }) {
   const [state, setState] = useState(workspace);
-  const [filter, setFilter] = useState<DraftWorkspaceFilter>("combined");
-  const [sort, setSort] = useState<DraftBoardSort>(initialSort);
+  const [filter, setFilter] = useState<DraftWorkspaceFilter>(initialFilter);
+  const [ordering, setOrdering] = useState<DraftBoardOrdering>({ sort: initialSort, order: "none" });
   return (
     <PoolPanel
       onCardHover={onCardHover}
@@ -117,14 +121,15 @@ function ControlledHarness({
         workspace: state,
         preferences,
         filter,
-        sort,
+        ordering,
         onFilterChange: setFilter,
-        onSortChange: setSort,
+        onResort: setOrdering,
         onWorkspaceChange: setState,
         compactPrimaryControls,
         compactCount,
         compactTrailingControls,
         builderCompact,
+        builderTabs,
       }}
     />
   );
@@ -159,26 +164,29 @@ describe("controlled workspace pool panel", () => {
       .map((element) => element.getAttribute("data-instance-id"));
 
     expect(renderedIds()).toEqual(["other", "shared-a", "shared-b"]);
-    fireEvent.click(screen.getByRole("button", { name: "Color" }));
+    fireEvent.click(screen.getByRole("button", { name: "Group by" }));
+    fireEvent.click(within(within(screen.getByRole("dialog", { name: "Group by" })).getByRole("group", { name: "Group by" })).getByRole("button", { name: "Color" }));
     expect(renderedIds()).toEqual(["shared-b", "shared-a", "other"]);
 
     const first = container.querySelector<HTMLElement>('[data-instance-id="shared-a"]')!;
     fireEvent.click(within(first).getByRole("button", { name: "Shared Name" }));
     expect(screen.getByRole("button", { name: "Deck (1)" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Sideboard (2)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pool (2)" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Sideboard (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pool (2)" }));
     expect(renderedIds()).toEqual(["shared-b", "shared-a"]);
   });
 
-  it("omits_rarity_for_unsupported_pools_and_falls_back_to_cmc", () => {
+  it("omits_rarity_for_unsupported_pools_and_falls_back_to_color", () => {
     render(<ControlledHarness raritySupported={false} initialSort="rarity" />);
 
-    expect(screen.queryByRole("button", { name: "Rarity" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Mana value" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Group by" }));
+    const menu = screen.getByRole("dialog", { name: "Group by" });
+    expect(within(menu).queryByRole("button", { name: "Rarity" })).not.toBeInTheDocument();
+    expect(within(within(menu).getByRole("group", { name: "Group by" })).getByRole("button", { name: "Color" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("keeps_mana_value_compact_controls_together_before_wrappable_sorts", () => {
+  it("keeps_compact_controls_together_when_the_toolbar_wraps", () => {
     const { container } = render(
       <ControlledHarness
         compactPrimaryControls={<button type="button">Lands</button>}
@@ -189,11 +197,10 @@ describe("controlled workspace pool panel", () => {
     const primary = container.querySelector<HTMLElement>("[data-compact-pool-primary-controls]")!;
     expect(primary).toHaveClass("flex-wrap");
     expect(within(primary).getAllByRole("button").map((button) => button.textContent))
-      .toEqual(["Mana value", "Color", "Rarity", "Type", "Lands", "Visual builder"]);
-    expect(within(primary).getByRole("button", { name: "Color" })).toHaveClass("min-h-8");
+      .toEqual(["Group by", "Lands", "Visual builder"]);
   });
 
-  it("uses_a_capability_aware_group_menu_only_for_builder_phone_compact", () => {
+  it("uses_capability_aware_group_and_order_controls_for_builder_phone_compact", () => {
     const { container } = render(
       <ControlledHarness
         raritySupported={false}
@@ -218,14 +225,14 @@ describe("controlled workspace pool panel", () => {
     expect(screen.queryByRole("button", { name: "Mana value" })).not.toBeInTheDocument();
 
     fireEvent.click(within(primary).getByRole("button", { name: "Group by" }));
-    const menu = screen.getByRole("menu", { name: "Group by" });
-    for (const sort of ["Mana value", "Color", "Type"]) {
-      expect(within(menu).getByRole("menuitemradio", { name: sort })).toHaveClass("min-h-11");
-    }
-    expect(within(menu).getByRole("menuitemradio", { name: "Mana value" })).toHaveAttribute("aria-pressed", "true");
-    expect(within(menu).queryByRole("menuitemradio", { name: "Rarity" })).not.toBeInTheDocument();
-    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Color" }));
-    expect(screen.queryByRole("menu", { name: "Group by" })).not.toBeInTheDocument();
+    const menu = screen.getByRole("dialog", { name: "Group by" });
+    const grouping = within(within(menu).getByRole("group", { name: "Group by" }));
+    const ordering = within(within(menu).getByRole("group", { name: "Then order by" }));
+    expect(grouping.getByRole("button", { name: "Mana value" })).toHaveAttribute("aria-pressed", "true");
+    expect(ordering.getByRole("button", { name: "None" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(menu).queryByRole("button", { name: "Rarity" })).not.toBeInTheDocument();
+    fireEvent.click(grouping.getByRole("button", { name: "Color" }));
+    expect(screen.queryByRole("dialog", { name: "Group by" })).not.toBeInTheDocument();
   });
 
   it("preserves_legacy_pool_panel_when_controlled_workspace_props_are_absent", () => {
@@ -248,5 +255,59 @@ describe("controlled workspace pool panel", () => {
     expect(screen.getByText("Creature (3)")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /3 cards drafted/i }));
     expect(screen.queryByText("Creature (3)")).not.toBeInTheDocument();
+  });
+
+  // R7: the phone builder's Pool/Deck switch is an APG tablist.
+  it("exposes_the_phone_builder_zones_as_tabs_with_roving_focus_and_arrow_keys", () => {
+    const { container } = render(
+      <ControlledHarness builderTabs={{}} builderCompact initialFilter="sideboard" />,
+    );
+    const tablist = screen.getByRole("tablist", { name: "Pool zone filter" });
+    const poolTab = within(tablist).getByRole("tab", { name: "Pool (1)" });
+    const deckTab = within(tablist).getByRole("tab", { name: "Deck (2)" });
+    expect(poolTab).toHaveAttribute("aria-selected", "true");
+    expect(deckTab).toHaveAttribute("aria-selected", "false");
+    expect(poolTab).toHaveAttribute("tabindex", "0");
+    expect(deckTab).toHaveAttribute("tabindex", "-1");
+    const panel = screen.getByRole("tabpanel");
+    expect(poolTab).toHaveAttribute("aria-controls", panel.id);
+    expect(panel).toHaveAttribute("aria-labelledby", poolTab.id);
+    expect(within(panel).getByRole("button", { name: "Shared Name" })).toBeInTheDocument();
+    // The inactive tab controls a hidden panel that mounts no cards.
+    const hidden = container.querySelector<HTMLElement>(`#${CSS.escape(deckTab.getAttribute("aria-controls")!)}`)!;
+    expect(hidden).toHaveAttribute("hidden");
+    expect(hidden).toBeEmptyDOMElement();
+    expect(container.querySelectorAll('[data-instance-id="shared-b"]')).toHaveLength(1);
+
+    poolTab.focus();
+    fireEvent.keyDown(poolTab, { key: "ArrowRight" });
+    const selectedDeck = screen.getByRole("tab", { name: "Deck (2)" });
+    expect(selectedDeck).toHaveAttribute("aria-selected", "true");
+    expect(selectedDeck).toHaveFocus();
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", selectedDeck.id);
+    expect(within(screen.getByRole("tabpanel")).getAllByRole("button", { name: "Other Card" })).toHaveLength(1);
+    // Right wraps from the last tab to the first; Left wraps back.
+    fireEvent.keyDown(selectedDeck, { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: "Pool (1)" })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Pool (1)" }), { key: "ArrowLeft" });
+    expect(screen.getByRole("tab", { name: "Deck (2)" })).toHaveFocus();
+  });
+
+  it("restores_focus_to_the_selected_tab_after_a_card_transfer", () => {
+    render(<ControlledHarness builderTabs={{}} builderCompact initialFilter="sideboard" />);
+    fireEvent.click(screen.getByRole("button", { name: "Move Shared Name to Deck" }));
+    const poolTab = screen.getByRole("tab", { name: "Pool (0)" });
+    expect(poolTab).toHaveAttribute("aria-selected", "true");
+    expect(poolTab).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Deck (3)" })).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("keeps_the_draft_filter_buttons_as_pressed_controls", () => {
+    render(<ControlledHarness />);
+    expect(screen.queryByRole("tablist")).toBeNull();
+    const group = screen.getByRole("group", { name: "Pool zone filter" });
+    expect(within(group).getAllByRole("button")).toHaveLength(3);
+    fireEvent.click(within(group).getByRole("button", { name: "Pool (1)" }));
+    expect(within(group).getByRole("button", { name: "Pool (1)" })).toHaveAttribute("aria-pressed", "true");
   });
 });

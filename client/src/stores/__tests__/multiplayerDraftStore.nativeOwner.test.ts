@@ -4,6 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { autosaveDraftDeck } from "../../services/draftDeckAutosave";
 
 vi.mock("../../services/draftDeckAutosave", { spy: true });
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them.
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 /*
  * A server-hosted draft seat on the real lifecycle store. The native adapter
@@ -27,6 +33,7 @@ interface NativeDoubleShape {
   disposeCount: number;
   readonly joinCalls: string[];
   readonly reconnectCalls: NativeCredential[];
+  readonly ownerPredicates: ((() => boolean) | undefined)[];
   readonly submitDeck: ReturnType<typeof vi.fn>;
   emit: (event: unknown) => void;
 }
@@ -62,6 +69,8 @@ const native = vi.hoisted(() => {
     disposeCount = 0;
     readonly joinCalls: string[] = [];
     readonly reconnectCalls: NativeCredential[] = [];
+    /** The owner predicate each create, join or reconnect was handed, in call order. */
+    readonly ownerPredicates: ((() => boolean) | undefined)[] = [];
     readonly submitDeck = vi.fn();
     private listeners = new Set<NativeListener>();
     private pending = new Set<Settle>();
@@ -105,17 +114,20 @@ const native = vi.hoisted(() => {
       });
     }
 
-    createDraft(settings: unknown): Promise<unknown> {
+    createDraft(settings: unknown, isOwnerCurrent?: () => boolean): Promise<unknown> {
+      this.ownerPredicates.push(isOwnerCurrent);
       return this.run("create", state.nextCreate.shift() ?? NativeDouble.answerCreate, [settings]);
     }
 
-    joinDraft(code: string, displayName: string, password?: string): Promise<unknown> {
+    joinDraft(code: string, displayName: string, password?: string, isOwnerCurrent?: () => boolean): Promise<unknown> {
       this.joinCalls.push(code);
+      this.ownerPredicates.push(isOwnerCurrent);
       return this.run("join", state.nextJoin.shift() ?? NativeDouble.answerJoin, [code, displayName, password]);
     }
 
-    reconnectDraft(credential: NativeCredential): Promise<unknown> {
+    reconnectDraft(credential: NativeCredential, isOwnerCurrent?: () => boolean): Promise<unknown> {
       this.reconnectCalls.push(credential);
+      this.ownerPredicates.push(isOwnerCurrent);
       return this.run("reconnect", state.nextReconnect.shift() ?? NativeDouble.answerReconnect, [credential]);
     }
 
@@ -626,6 +638,7 @@ describe("the native draft owner", () => {
 
       const kept = role === "host" ? "foil" : "nonfoil";
       const moved = role === "host" ? "nonfoil" : "foil";
+      store().setWorkspacePlacement(kept, { zone: "deck", row: 0, column: 0, order: 0 });
       store().setWorkspacePlacement(moved, { zone: "sideboard", row: 0, column: 0, order: 0 });
       store().addBasicLand("Swamp");
       const reply = held<DraftPlayerView>();
@@ -712,11 +725,28 @@ describe("the native draft owner", () => {
       expect(store()).toMatchObject({ transport: "p2p", phase: "lobby", submittedDeck: [] });
 
       const peer = guests.instances[0]!;
-      peer.emit({ type: "viewUpdated", view: building });
+      const p2pBuilding = { ...building, seat_index: 1 };
+      peer.emit({ type: "joined", seatIndex: p2pBuilding.seat_index, draftCode: "DRAFT" });
+      peer.emit({ type: "viewUpdated", view: p2pBuilding });
+      store().setWorkspacePlacement(kept, { zone: "deck", row: 0, column: 0, order: 0 });
       store().setWorkspacePlacement(moved, { zone: "sideboard", row: 0, column: 0, order: 0 });
       await store().submitDeck();
-      expect(peer.submitDeck).toHaveBeenCalledExactlyOnceWith(["Walking Corpse"], []);
-      expect(store().submittedDeck).toEqual(["Walking Corpse"]);
+      expect(peer.submitDeck).toHaveBeenCalledExactlyOnceWith(
+        ["Walking Corpse"], [], undefined, { copySelection: [kept], printings: undefined },
+      );
+      expect(store().submittedDeck).toEqual([]);
+      peer.emit({
+        type: "viewUpdated",
+        view: p2pBuilding,
+        acceptedDeckOwner: {
+          seat: p2pBuilding.seat_index, revision: 1, mainDeck: ["Walking Corpse"],
+          commanders: [], companion: null, printings: [], copySelection: [kept], sideboardCopyIds: [moved],
+        },
+      });
+      expect(store()).toMatchObject({
+        submittedDeck: ["Walking Corpse"],
+        submittedWorkspaceState: { placements: { [kept]: { zone: "deck" }, [moved]: { zone: "sideboard" } } },
+      });
     },
   );
 
@@ -745,6 +775,85 @@ describe("the native draft owner", () => {
       submittedPartition: null,
       submittedCompanion: null,
       submittedWorkspaceState: null,
+    });
+  });
+
+  // The adapter fences its pre-attachment preparation with the store's owner:
+  // the predicate it is handed is the store's live ownership, so a reset or a
+  // successor during preparation means no socket is ever opened.
+  it("hands the native adapter the store's live owner predicate for create and join", async () => {
+    await expect(store().createNativeDraft({ endpoint: ENDPOINT, settings: createSettings }))
+      .resolves.toEqual({ status: "opened" });
+    const created = native.instances[0]!.ownerPredicates[0];
+    expect(created).toBeTypeOf("function");
+    expect(created!()).toBe(true);
+    await store().leave(true);
+    expect(created!()).toBe(false);
+
+    await joinNative();
+    const joined = native.instances.at(-1)!.ownerPredicates[0];
+    expect(joined!()).toBe(true);
+    store().reset();
+    expect(joined!()).toBe(false);
+  });
+
+  // Merge review F2: a resume's reconnect is handed the same live ownership,
+  // so a resume superseded while it waits opens nothing. Omitting the
+  // predicate, or handing one that is always current, fails here.
+  it.each(["leave", "native join"] as const)(
+    "hands a resume's reconnect the store's live owner predicate, which a %s supersedes",
+    async (by) => {
+      await storeNativePair();
+      const reconnect = holdNextReconnect();
+      const resuming = store().resumeNativeDraft();
+      await vi.waitFor(() => expect(reconnect.entered()).toBe(true));
+      const adapter = native.instances[0]!;
+      // Reach: the reconnect is the adapter's only attachment.
+      expect(adapter.reconnectCalls).toEqual([{ draftCode: "NAT001", playerToken: "tok-guest", seatIndex: 3 }]);
+      expect(adapter.ownerPredicates).toHaveLength(1);
+      const resumed = adapter.ownerPredicates[0];
+      expect(resumed).toBeTypeOf("function");
+      expect(resumed!()).toBe(true);
+
+      if (by === "leave") await store().leave();
+      else await store().joinNativeDraft({ endpoint: ENDPOINT, draftCode: "NAT002", displayName: "Bo" });
+      expect(resumed!()).toBe(false);
+
+      reconnect.release();
+      await expect(resuming).resolves.toEqual({ status: "superseded" });
+      expect(resumed!()).toBe(false);
+    },
+  );
+
+  it("submits a native Commander deck by name, with no chosen copies", async () => {
+    await joinNative();
+    const owner = native.instances[0]!;
+    const pool = [{
+      instance_id: "linden", name: "Linden, the Steadfast Queen", set_code: "eld", collector_number: "20",
+      printing: { set_code: "eld", collector_number: "20", finish: { foil: "standard" }, resolved_finish: { foil: "standard" as const } },
+      colors: ["W"], cmc: 3, type_line: "Legendary Creature — Human Noble", rarity: "rare",
+    }];
+    const building = view({
+      status: "Deckbuilding", kind: "CommanderDraft", commanders_required: 1, deck_submission_open: true,
+      pool, pool_groups: EMPTY_DRAFT_POOL_GROUPS, addable_cards: ["Plains"],
+    });
+    owner.emit({ type: "draftViewUpdated", view: building });
+    // Pool-first: the drafted commander starts in the Pool; the deck holds it once moved.
+    store().setWorkspacePlacement("linden", { zone: "deck", row: 0, column: 0, order: 0 });
+    store().addBasicLand("Plains");
+    const reply = held<DraftPlayerView>();
+    owner.submitDeck.mockReturnValueOnce(reply.promise);
+
+    const submission = store().submitDeck(["Linden, the Steadfast Queen"]);
+    // The names go out with no copy selection, the foil copy's ID included.
+    expect(owner.submitDeck).toHaveBeenCalledExactlyOnceWith(
+      ["Linden, the Steadfast Queen", "Plains"], ["Linden, the Steadfast Queen"], undefined, undefined,
+    );
+    const accepted = view({ ...building, status: "Complete", deck_submission_open: false });
+    reply.resolve(accepted);
+    await submission;
+    expect(store()).toMatchObject({
+      view: accepted, submittedDeck: ["Linden, the Steadfast Queen", "Plains"],
     });
   });
 
@@ -1744,41 +1853,73 @@ describe("a native seat's private record once no pointer leads to it", () => {
     return storedRecord("cap-other");
   }
 
-  it.each(["an expired pointer", "a mismatched record", "an expired record"] as const)(
+  it.each(["a lapsed pointer with a mismatched record", "a mismatched record", "a malformed record"] as const)(
     "a resume that clears an unusable pointer removes the record it named: %s",
     async (leg) => {
       const { capabilityId, pointerText } = await storeNativePair();
       const bystander = await storeBystanderRecord();
+      const record = await storedRecord(capabilityId) as Record<string, unknown>;
       switch (leg) {
-        case "an expired pointer": {
+        case "a lapsed pointer with a mismatched record": {
           const pointer = JSON.parse(pointerText) as Record<string, unknown>;
           localStorage.setItem(POINTER_KEY, JSON.stringify({ ...pointer, timestamp: Date.now() - 5 * 60 * 60 * 1000 }));
-          break;
-        }
-        case "a mismatched record": {
-          const record = await storedRecord(capabilityId) as Record<string, unknown>;
           await idbSet(nativeKey(capabilityId), { ...record, draftCode: "NAT999" }, getDraftStore());
           break;
         }
-        case "an expired record": {
-          const record = await storedRecord(capabilityId) as Record<string, unknown>;
-          await idbSet(nativeKey(capabilityId), { ...record, timestamp: Date.now() - 5 * 60 * 60 * 1000 }, getDraftStore());
+        case "a mismatched record": {
+          await idbSet(nativeKey(capabilityId), { ...record, draftCode: "NAT999" }, getDraftStore());
+          break;
+        }
+        case "a malformed record": {
+          await idbSet(nativeKey(capabilityId), { ...record, playerToken: "" }, getDraftStore());
           break;
         }
       }
       // Reach: the pointer still names the record, which is stored, before the resume.
       expect(storedPointer()).toMatchObject({ transport: "native", capabilityId });
-      await expect(storedRecord(capabilityId)).resolves.toMatchObject({ capabilityId, playerToken: "tok-guest" });
+      await expect(storedRecord(capabilityId)).resolves.toMatchObject({ capabilityId });
 
       await expect(store().resumeNativeDraft()).resolves.toEqual({ status: "invalid" });
-      // Reach: the expired pointer never reaches the record read; the other legs do.
-      expect(storage.log.includes("load:enter")).toBe(leg !== "an expired pointer");
+      // Reach: every leg reads the record its pointer names.
+      expect(storage.log.includes("load:enter")).toBe(true);
       expect(storedPointer()).toBeNull();
       await expect(storedRecord(capabilityId)).resolves.toBeUndefined();
       await expect(storedRecord("cap-other")).resolves.toEqual(bystander);
       expect(native.instances).toHaveLength(0);
     },
   );
+
+  it("a lapsed pointer resumes through its valid record", async () => {
+    const { capabilityId } = await storeNativePair();
+    await ageNativePair(capabilityId, 25 * 60 * 60 * 1000);
+    const agedAt = storedPointer()!.timestamp as number;
+    // Reach: the pointer read is lapsed, past the guest window.
+    expect(Date.now() - agedAt).toBeGreaterThan(4 * 60 * 60 * 1000);
+
+    await expect(store().resumeNativeDraft()).resolves.toEqual({ status: "resumed" });
+    expect(native.instances[0]!.reconnectCalls).toEqual([{ draftCode: "NAT001", playerToken: "tok-guest", seatIndex: 3 }]);
+    const pointer = storedPointer()!;
+    const record = await storedRecord(capabilityId) as Record<string, unknown>;
+    expect(pointer).toMatchObject({ capabilityId });
+    expect(pointer.timestamp as number).toBeGreaterThan(agedAt);
+    expect(record.timestamp as number).toBeGreaterThan(agedAt);
+  });
+
+  it("a lapsed pointer whose resume fails keeps its pair", async () => {
+    const { capabilityId } = await storeNativePair();
+    await ageNativePair(capabilityId, 25 * 60 * 60 * 1000);
+    const pointerText = localStorage.getItem(POINTER_KEY);
+    const recordBefore = await storedRecord(capabilityId);
+    native.nextReconnect.push((_double, settle) => {
+      settle.reject(new Error("Draft not found: NAT001"));
+    });
+
+    await expect(store().resumeNativeDraft()).resolves.toEqual({ status: "failed", error: "Draft not found: NAT001" });
+    // Reach: the lapsed pointer reached the reconnect.
+    expect(native.instances[0]!.reconnectCalls).toHaveLength(1);
+    expect(localStorage.getItem(POINTER_KEY)).toBe(pointerText);
+    await expect(storedRecord(capabilityId)).resolves.toEqual(recordBefore);
+  });
 
   it("a native successor's pointer removes the record its predecessor's pointer named", async () => {
     const predecessor = await joinNative();

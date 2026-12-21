@@ -30,6 +30,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def_with_targets;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::process_triggers;
 use engine::game::zones::{create_object, move_to_zone};
@@ -57,7 +58,7 @@ const SYNTHETIC_AUGMENTER: &str = "When this creature dies, create a 0/0 green a
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -65,7 +66,7 @@ fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
 
 fn deathtouch(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Keyword(KeywordKind::Deathtouch))
         .copied()
         .unwrap_or(0)
@@ -73,7 +74,7 @@ fn deathtouch(runner: &GameRunner, id: ObjectId) -> u32 {
 
 fn flying(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Keyword(KeywordKind::Flying))
         .copied()
         .unwrap_or(0)
@@ -110,8 +111,8 @@ fn add_creature_for(runner: &mut GameRunner, player: PlayerId) -> ObjectId {
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
     id
 }
 
@@ -151,9 +152,11 @@ fn dies_trigger_puts_departed_source_counters_on_created_token() {
             .objects
             .get_mut(&source)
             .expect("source exists");
-        source_obj.counters.insert(CounterType::Plus1Plus1, 2);
         source_obj
-            .counters
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        source_obj
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Keyword(KeywordKind::Flying), 1);
     }
 
@@ -179,7 +182,9 @@ fn dies_trigger_puts_departed_source_counters_on_created_token() {
         "source left the battlefield before the counter transfer resolves"
     );
     assert!(
-        runner.state().objects[&source].counters.is_empty(),
+        runner.state().objects[&source]
+            .counters(Reader::Outside)
+            .is_empty(),
         "CR 122.2: live counters cease on zone change; transfer must use LKI"
     );
     assert_eq!(

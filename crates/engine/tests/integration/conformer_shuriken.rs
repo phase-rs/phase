@@ -20,6 +20,7 @@
 use engine::game::ability_utils::validate_targets_in_chain;
 use engine::game::derived_views::derive_views;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef};
@@ -146,7 +147,7 @@ fn attack_and_target(b: &mut Board, target: ObjectId) {
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -278,7 +279,7 @@ fn giant_growth_on_the_attacker_in_response_removes_the_counters() {
         "reach guard: tap resolved"
     );
     assert_eq!(
-        b.runner.state().objects[&attacker].power,
+        b.runner.state().objects[&attacker].power(Reader::Outside),
         Some(5),
         "reach guard: Giant Growth resolved on the attacker"
     );
@@ -1096,7 +1097,7 @@ fn exile_gain_tap_with_slot_reader(response: Option<Response>) -> (Zone, bool, u
         state.objects[&a].zone,
         state.objects[&b].tapped,
         state.objects[&b]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

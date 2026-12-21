@@ -12,14 +12,14 @@ import type {
 } from "./workspacePlacement";
 import type {
   DraftWorkspaceDragController,
-  WorkspaceDragOrigin,
   WorkspaceDragSource,
   WorkspaceDragPreviewImage,
 } from "./useDraftWorkspaceDrag";
 import {
   WorkspaceCard,
-  WorkspaceDragProjectionSlot,
-  type WorkspaceDragProjection,
+  WorkspaceDropPlaceholder,
+  type WorkspaceDropPlaceholderTarget,
+  type WorkspaceLiftedSource,
 } from "./WorkspaceCard";
 import type { DraftBoardSort } from "./workspacePreferences";
 
@@ -40,8 +40,8 @@ interface CardPoolColumnProps {
   desktopCardAreaMinHeight?: boolean;
   compactPhoneDraft?: boolean;
   registerRoot?: RefCallback<HTMLElement>;
-  draggedSourceInstanceId?: string;
-  dragProjection?: WorkspaceDragProjection;
+  liftedSource?: WorkspaceLiftedSource;
+  dropPlaceholder?: WorkspaceDropPlaceholderTarget;
   showHeader: boolean;
   canRemove: boolean;
   registerCard(instanceId: string): RefCallback<HTMLButtonElement>;
@@ -51,7 +51,6 @@ interface CardPoolColumnProps {
     width: number,
     height: number,
     previewImage: WorkspaceDragPreviewImage,
-    origin: WorkspaceDragOrigin,
   ): WorkspaceDragSource;
   onRemoveColumn(column: number): void;
   onCardHover(card: WorkspaceCardEntryModel | null): void;
@@ -133,35 +132,37 @@ function HeaderPresentation({
   }
 }
 
-export function CardPoolColumn({
+/**
+ * A board column's header: its card count, the group it shows and the control
+ * that removes the column. Shared by stacked columns and the one-row strip.
+ */
+export function CardPoolColumnHeader({
   column,
   sort,
-  interactionLocked = false,
-  dragController,
-  touchDragEnabled = false,
-  touchScrollEnabled = false,
-  desktopCardAreaMinHeight = false,
-  compactPhoneDraft = false,
-  registerRoot,
-  draggedSourceInstanceId,
-  dragProjection,
-  showHeader,
+  compact = false,
+  strip = false,
   canRemove,
-  registerCard,
+  interactionLocked = false,
   registerHeader,
-  makeDragSource,
   onRemoveColumn,
-  onCardHover,
-  onCardActivate,
-  onCardKeyDown,
-}: CardPoolColumnProps) {
+}: {
+  column: WorkspaceBoardColumnModel;
+  sort: DraftBoardSort;
+  compact?: boolean;
+  /** A strip group can be far wider than the screen, so its header reads left to right. */
+  strip?: boolean;
+  canRemove: boolean;
+  interactionLocked?: boolean;
+  registerHeader(column: number): RefCallback<HTMLElement>;
+  onRemoveColumn(column: number): void;
+}) {
   const { t, i18n } = useTranslation("draft");
   const labels = column.header.descriptors.map((descriptor) => descriptorLabel(descriptor, t));
   const labelList = new (Intl as IntlWithListFormat).ListFormat(i18n.language, {
     style: "long",
     type: "conjunction",
   }).format(labels);
-  const headerName = t("workspace.headers.accessible", {
+  const headerName = column.header.count === undefined ? labelList : t("workspace.headers.accessible", {
     column: column.column + 1,
     labels: labelList,
     count: column.header.count,
@@ -177,7 +178,66 @@ export function CardPoolColumn({
   const visualDescriptor = !hasIncompatibleDescriptor && visualDescriptors.length === 1
     ? visualDescriptors[0]
     : null;
-  const projectionRow = dragProjection?.column === column.column ? dragProjection.row : null;
+  return (
+    <header
+      ref={registerHeader(column.column)}
+      tabIndex={-1}
+      className={`relative z-10 row-start-1 flex max-[1200px]:min-h-[45px] items-center gap-1 overflow-hidden whitespace-nowrap rounded-t-[7px] border-b border-hairline bg-white/[0.045] text-fg-muted ${compact ? "h-7 min-h-7 px-1 text-[10px]" : "h-8 min-h-8 px-2 text-xs"}`}
+      aria-label={headerName}
+    >
+      {column.header.count !== undefined && <span data-card-count aria-hidden="true" className={`shrink-0 font-mono tabular-nums text-fg ${compact ? "text-xs" : "text-sm"}`}>{column.header.count}</span>}
+      {visualDescriptor !== null && (
+        <span
+          data-sort-designation
+          className={strip
+            ? "inline-flex shrink-0 items-center"
+            : "max-[1200px]:pointer-events-none absolute left-1/2 inline-flex max-w-[calc(100%-4rem)] -translate-x-1/2 items-center justify-center overflow-hidden"}
+          title={descriptorLabel(visualDescriptor, t)}
+        >
+          <HeaderPresentation
+            descriptor={visualDescriptor}
+            label={descriptorLabel(visualDescriptor, t)}
+          />
+        </span>
+      )}
+      <button
+        type="button"
+        disabled={interactionLocked || !canRemove}
+        title={t("workspace.columns.removeHeader", { column: column.column + 1 })}
+        onClick={() => onRemoveColumn(column.column)}
+        aria-label={t("workspace.columns.removeHeader", { column: column.column + 1 })}
+        className={`${strip ? "" : "ml-auto "}h-6 w-6 max-[1200px]:min-h-11 max-[1200px]:min-w-11 shrink-0 rounded-[6px] text-base text-fg-meta transition-colors hover:bg-white/[0.07] hover:text-rose disabled:cursor-not-allowed disabled:opacity-35`}
+      >
+        −
+      </button>
+    </header>
+  );
+}
+
+export function CardPoolColumn({
+  column,
+  sort,
+  interactionLocked = false,
+  dragController,
+  touchDragEnabled = false,
+  touchScrollEnabled = false,
+  desktopCardAreaMinHeight = false,
+  compactPhoneDraft = false,
+  registerRoot,
+  liftedSource,
+  dropPlaceholder,
+  showHeader,
+  canRemove,
+  registerCard,
+  registerHeader,
+  makeDragSource,
+  onRemoveColumn,
+  onCardHover,
+  onCardActivate,
+  onCardKeyDown,
+}: CardPoolColumnProps) {
+  const { t } = useTranslation("draft");
+  const placeholderRow = dropPlaceholder?.column === column.column ? dropPlaceholder.row : null;
 
   return (
     <section
@@ -200,36 +260,15 @@ export function CardPoolColumn({
         </span>
       )}
       {showHeader && (
-        <header
-          ref={registerHeader(column.column)}
-          tabIndex={-1}
-          className={`relative z-10 row-start-1 flex items-center gap-1 overflow-hidden whitespace-nowrap rounded-t-[7px] border-b border-hairline bg-white/[0.045] text-fg-muted ${compactPhoneDraft ? "h-7 min-h-7 px-1 text-[10px]" : "h-8 min-h-8 px-2 text-xs"}`}
-          aria-label={headerName}
-        >
-          <span data-card-count aria-hidden="true" className={`shrink-0 font-mono tabular-nums text-fg ${compactPhoneDraft ? "text-xs" : "text-sm"}`}>{column.header.count}</span>
-          {visualDescriptor !== null && (
-            <span
-              data-sort-designation
-              className="absolute left-1/2 inline-flex max-w-[calc(100%-4rem)] -translate-x-1/2 items-center justify-center overflow-hidden"
-              title={descriptorLabel(visualDescriptor, t)}
-            >
-              <HeaderPresentation
-                descriptor={visualDescriptor}
-                label={descriptorLabel(visualDescriptor, t)}
-              />
-            </span>
-          )}
-          <button
-            type="button"
-            disabled={interactionLocked || !canRemove}
-            title={t("workspace.columns.removeHeader", { column: column.column + 1 })}
-            onClick={() => onRemoveColumn(column.column)}
-            aria-label={t("workspace.columns.removeHeader", { column: column.column + 1 })}
-            className="ml-auto h-6 w-6 shrink-0 rounded-[6px] text-base text-fg-meta transition-colors hover:bg-white/[0.07] hover:text-rose disabled:cursor-not-allowed disabled:opacity-35"
-          >
-            −
-          </button>
-        </header>
+        <CardPoolColumnHeader
+          column={column}
+          sort={sort}
+          compact={compactPhoneDraft}
+          canRemove={canRemove}
+          interactionLocked={interactionLocked}
+          registerHeader={registerHeader}
+          onRemoveColumn={onRemoveColumn}
+        />
       )}
       <div
         data-card-area
@@ -242,62 +281,55 @@ export function CardPoolColumn({
           : { gridTemplateRows: `repeat(${column.rows.length}, minmax(0, 1fr))` }
         }
       >
-        {column.rows.map((row) => {
-          const visibleCards = draggedSourceInstanceId === undefined
-            ? row.cards
-            : row.cards.filter((card) => card.instanceId !== draggedSourceInstanceId);
-          let visibleStackIndex = 0;
-          return (
-            <div
-              key={row.key}
-              className={`${column.rows.length === 2 ? `${row.row === 1 ? "mt-2 rounded-[7px]" : ""} border border-hairline ${desktopCardAreaMinHeight ? "min-h-[300px]" : ""} ${row.drop.active ? "draft-card-area-drop-active" : ""}` : ""} relative grid min-w-0`}
-              style={column.rows.length === 2 ? { gridRow: row.row + 1 } : undefined}
-              data-board-row={row.row}
-              data-drop-state={row.drop.state}
-              aria-describedby={row.drop.active ? `${row.key}:drop-description` : undefined}
-            >
-              <span aria-hidden="true" data-card-height-baseline className="block aspect-[488/680] w-full self-start [grid-area:1/1]" />
-              {row.drop.active && (
-                <span id={`${row.key}:drop-description`} className="sr-only">
-                  {t(row.drop.descriptionKey!)}
-                </span>
+        {column.rows.map((row) => (
+          <div
+            key={row.key}
+            className={`${column.rows.length === 2 ? `${row.row === 1 ? "mt-2 rounded-[7px]" : ""} border border-hairline ${desktopCardAreaMinHeight ? "min-h-[300px]" : ""} ${row.drop.active ? "draft-card-area-drop-active" : ""}` : ""} relative grid min-w-0`}
+            style={column.rows.length === 2 ? { gridRow: row.row + 1 } : undefined}
+            data-board-row={row.row}
+            data-drop-state={row.drop.state}
+            aria-describedby={row.drop.active ? `${row.key}:drop-description` : undefined}
+          >
+            <span aria-hidden="true" data-card-height-baseline className="block aspect-[488/680] w-full self-start [grid-area:1/1]" />
+            {row.drop.active && (
+              <span id={`${row.key}:drop-description`} className="sr-only">
+                {t(row.drop.descriptionKey!)}
+              </span>
+            )}
+            <div data-card-stack className="min-w-0 [grid-area:1/1]">
+              {row.cards.map((card, stackIndex) => (
+                <WorkspaceCard
+                  key={card.key}
+                  card={card}
+                  stackIndex={stackIndex}
+                  registerCard={registerCard(card.key)}
+                  onHover={onCardHover}
+                  onActivate={onCardActivate}
+                  onKeyDown={onCardKeyDown}
+                  interactionLocked={interactionLocked}
+                  liftedPresentation={liftedSource?.instanceId === card.instanceId
+                    ? liftedSource.presentation
+                    : undefined}
+                  drag={dragController === undefined
+                    ? undefined
+                    : {
+                      controller: dragController,
+                      makeSource: makeDragSource,
+                      touchDragEnabled,
+                      touchScrollEnabled,
+                    }}
+                />
+              ))}
+              {placeholderRow === row.row && dropPlaceholder !== undefined && (
+                <WorkspaceDropPlaceholder
+                  placeholder={dropPlaceholder}
+                  stackIndex={row.cards.length}
+                  registerElement={dragController?.registerDropPlaceholder}
+                />
               )}
-              <div data-card-stack className="min-w-0 [grid-area:1/1]">
-                {row.cards.map((card) => {
-                  const hidden = draggedSourceInstanceId === card.instanceId;
-                  const stackIndex = hidden ? 0 : visibleStackIndex++;
-                  return (
-                    <WorkspaceCard
-                      key={card.key}
-                      card={card}
-                      stackIndex={stackIndex}
-                      registerCard={registerCard(card.key)}
-                      onHover={onCardHover}
-                      onActivate={onCardActivate}
-                      onKeyDown={onCardKeyDown}
-                      interactionLocked={interactionLocked}
-                      dragHidden={hidden}
-                      drag={dragController === undefined
-                        ? undefined
-                        : {
-                          controller: dragController,
-                          makeSource: makeDragSource,
-                          touchDragEnabled,
-                          touchScrollEnabled,
-                        }}
-                    />
-                  );
-                })}
-                {projectionRow === row.row && dragProjection !== undefined && (
-                  <WorkspaceDragProjectionSlot
-                    sourceInstanceId={dragProjection.sourceInstanceId}
-                    stackIndex={visibleCards.length}
-                  />
-                )}
-              </div>
             </div>
-          );
-        })}
+          </div>
+        ))}
       </div>
     </section>
   );

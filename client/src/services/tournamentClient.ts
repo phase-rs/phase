@@ -4,6 +4,7 @@ import type {
   MatchArity,
   MatchType,
   PairingId,
+  PlayerId,
   PodOutcome,
   ScoringPolicy,
   TournamentActionAckReply,
@@ -21,6 +22,7 @@ import {
   MIN_LOBBY_PROTOCOL_FOR_DEFAULT_SCORING,
   MIN_LOBBY_PROTOCOL_FOR_TOURNAMENT_ACK,
 } from "../adapter/ws-adapter";
+import type { FullSessionKey } from "./multiplayerSession";
 import type { PhaseSocket } from "./openPhaseSocket";
 
 /**
@@ -203,8 +205,8 @@ interface InboundFrame {
 type ReplyMatcher<T> = (msg: InboundFrame) => T | null;
 
 /**
- * The correlated half of a gated request's settlement. Supplied by
- * {@link gatedRequestOver} and by nothing else — an uncorrelated request passes
+ * The correlated half of a request's settlement. Supplied by
+ * {@link gatedRequestOver} and {@link claimHostedSeatOver}; an uncorrelated request passes
  * `null` and keeps the pre-correlation behavior exactly.
  *
  * Exported only so {@link requestOver} can name it in its own signature; it is
@@ -719,6 +721,104 @@ export function getTournamentOver(
     { type: "GetTournament", data: { code } },
     matchReply<TournamentUpdateReply>("TournamentUpdate", code),
     opts,
+  );
+}
+
+/**
+ * `ServerMessage::HostedSeatGranted`'s payload: the claimant's own seat in their
+ * live server-hosted game. `player_token` is that game seat's secret. Attach
+ * with the ordinary `Reconnect { game_code, player_token, full_key }`; the
+ * server already started the seat with the entrant's submitted deck. Never
+ * broadcast.
+ */
+export interface HostedSeatGrant {
+  code: string;
+  pairing_id: PairingId;
+  game_code: string;
+  full_key: FullSessionKey;
+  player_token: string;
+  your_player: PlayerId;
+}
+
+/**
+ * The settled answer to a seat claim. A refusal is an expected answer, not a
+ * transport failure: it means the server has no live hosted game for this
+ * entrant, or did not accept the credential.
+ */
+export type HostedSeatClaimReply =
+  | { kind: "granted"; grant: HostedSeatGrant }
+  | { kind: "refused"; reason: string };
+
+/**
+ * `ClaimHostedSeat` → `HostedSeatGranted` / `HostedSeatRefused`, both point
+ * replies echoing the `request_id` this call minted. Player-gated: the broker
+ * resolves `playerToken` to its owner, so this can only ever claim the caller's
+ * own seat.
+ *
+ * Correlated, so two claims in flight on one socket, or a retry after an
+ * aborted claim, each settle only on their own answer. A claim whose fields
+ * fail the server's bounds is refused with this id's `TournamentActionRejected`,
+ * which settles as `rejected`. A bare `Error` is ignored, as for every
+ * correlated request; a server that predates the claim answers with one, so a
+ * claim against it times out.
+ */
+export function claimHostedSeatOver(
+  socket: PhaseSocket,
+  code: string,
+  playerToken: string,
+  opts: TournamentRequestOptions = {},
+): Promise<TournamentRpcResult<HostedSeatClaimReply>> {
+  const requestId = nextRequestId++;
+  return requestOver<HostedSeatClaimReply>(
+    socket,
+    {
+      type: "ClaimHostedSeat",
+      data: { code, player_token: playerToken, request_id: requestId },
+    },
+    (msg) => {
+      // Optional-everything at the trust boundary, as the other matchers here.
+      const data = msg.data as Record<string, unknown> | undefined | null;
+      if (data == null || data.request_id !== requestId || data.code !== code) {
+        return null;
+      }
+      if (msg.type === "HostedSeatRefused") {
+        return {
+          kind: "refused",
+          reason: typeof data.reason === "string" ? data.reason : "Seat claim refused",
+        };
+      }
+      if (msg.type !== "HostedSeatGranted") return null;
+      const pairingId = data.pairing_id;
+      const gameCode = data.game_code;
+      const playerToken = data.player_token;
+      const yourPlayer = data.your_player;
+      const fullKey = data.full_key as Partial<FullSessionKey> | undefined | null;
+      const keyCode = fullKey?.game_code;
+      const generation = fullKey?.generation;
+      if (
+        typeof pairingId !== "number"
+        || typeof gameCode !== "string"
+        || typeof playerToken !== "string"
+        || typeof yourPlayer !== "number"
+        || typeof keyCode !== "string"
+        || typeof generation !== "number"
+      ) {
+        return null;
+      }
+      return {
+        kind: "granted",
+        grant: {
+          code,
+          pairing_id: pairingId,
+          game_code: gameCode,
+          full_key: { game_code: keyCode, generation },
+          player_token: playerToken,
+          your_player: yourPlayer,
+        },
+      };
+    },
+    opts,
+    { matchRejection: matchRejection(requestId), unanswerable: false },
   );
 }
 

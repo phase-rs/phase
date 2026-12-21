@@ -1,0 +1,101 @@
+import type { ObjectId } from "../adapter/types.ts";
+import { BOARD_ARRIVAL_FLASH_MS, BOARD_LAND_PRESS_MS, BOARD_LAND_PRESS_SCALE_X, BOARD_LAND_PRESS_SCALE_Y } from "./boardMotion.ts";
+import { useGameStore } from "../stores/gameStore.ts";
+import { trackFlight } from "./presentationTail.ts";
+
+interface Landing {
+  incarnation: number;
+  generation: number;
+  seq: number;
+  arrived: boolean;
+  cancel: () => void;
+  arrive: (surface: HTMLElement) => void;
+  onDropped?: () => void;
+}
+const landings = new Map<ObjectId, Landing>();
+
+/** Only the event's engine-stamped entry authorizes a landing. The renderer
+ *  must not infer it from the final object or from a reused id. This is a
+ *  post-commit tail, never a dependency of the Director's StepLandings.
+ *  Returns whether the landing was registered; `onDropped` runs if it is
+ *  cancelled before any surface claims it. */
+export function rememberCardLanding(
+  id: ObjectId, incarnation: number | null | undefined, generation: number, seq: number,
+  arrive: (surface: HTMLElement) => void, onDropped?: () => void,
+): boolean {
+  const prior = landings.get(id);
+  if (prior && (prior.generation > generation || (prior.generation === generation && prior.seq > seq))) return false;
+  prior?.cancel();
+  if (incarnation == null || !Number.isSafeInteger(incarnation) || incarnation < 0 || seq <= 0) return false;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => {
+    if (landings.get(id) === landing) landings.delete(id);
+    clearTimeout(timeout);
+    unsubscribe();
+    finish();
+    if (!landing.arrived) landing.onDropped?.();
+  };
+  const finish = trackFlight(seq, cancel);
+  const landing: Landing = { incarnation, generation, seq, arrived: false, cancel, arrive, onDropped };
+  const unsubscribe = useGameStore.subscribe((game) => {
+    if (game.gameSessionGeneration !== generation || game.lastCommittedSeq > seq) cancel();
+    else if (game.lastCommittedSeq === seq && timeout === undefined) {
+      // A grouped or offscreen seat may never mount this object.
+      timeout = setTimeout(cancel, 160);
+    }
+  });
+  landings.set(id, landing);
+  return true;
+}
+
+export function takeCardLanding(
+  id: ObjectId, incarnation: number, generation: number, committedSeq: number, surface: HTMLElement,
+): void {
+  const landing = landings.get(id);
+  if (!landing || landing.generation !== generation || landing.seq !== committedSeq || landing.incarnation !== incarnation) return;
+  landing.arrived = true;
+  try { landing.arrive(surface); }
+  finally { landing.cancel(); }
+}
+
+export function clearCardLandings(): void {
+  for (const landing of landings.values()) landing.cancel();
+}
+
+export function playCardLanding(element: HTMLElement, pace: number, seq: number, signal?: AbortSignal): void {
+  if (signal?.aborted || !(pace > 0) || typeof element.animate !== "function") return;
+  const animation = element.animate([
+    { scale: "1 1" },
+    { scale: `${BOARD_LAND_PRESS_SCALE_X} ${BOARD_LAND_PRESS_SCALE_Y}` },
+    { scale: "1 1" },
+  ], { duration: BOARD_LAND_PRESS_MS * pace, easing: "linear" });
+  const cancel = () => animation.cancel();
+  const finish = trackFlight(seq, cancel);
+  const settle = () => {
+    signal?.removeEventListener("abort", cancel);
+    finish();
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  void animation.finished.then(settle, settle);
+}
+
+/** No movement and no fade: a ring on the card that arrived, then gone. */
+export function flashCardArrival(element: HTMLElement, pace: number, seq: number, signal?: AbortSignal): void {
+  if (signal?.aborted || !(pace > 0)) return;
+  const flash = document.createElement("div");
+  flash.dataset.arrivalFlash = "";
+  flash.setAttribute("aria-hidden", "true");
+  flash.style.cssText = "position:absolute;inset:0;z-index:40;pointer-events:none;border-radius:6px;"
+    + "box-shadow:0 0 0 3px rgba(253,230,138,0.95),0 0 16px 4px rgba(253,230,138,0.6)";
+  element.appendChild(flash);
+  let finish: () => void = () => {};
+  const remove = () => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", remove);
+    flash.remove();
+    finish();
+  };
+  const timer = setTimeout(remove, BOARD_ARRIVAL_FLASH_MS * pace);
+  finish = trackFlight(seq, remove);
+  signal?.addEventListener("abort", remove, { once: true });
+}

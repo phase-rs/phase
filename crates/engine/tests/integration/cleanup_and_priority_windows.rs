@@ -4,6 +4,7 @@
 use engine::game::engine::apply;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::match_flow::apply_trusted_match_forfeit;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChoiceType, ReplacementDefinition, ReplacementMode};
@@ -47,6 +48,7 @@ fn passing_mode(runner: &mut GameRunner, seat: PlayerId) {
         seat,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .unwrap();
@@ -91,6 +93,9 @@ fn checked(state: &GameState) -> GameState {
 
 fn order_prompt(actor: PlayerId, seats: &[PlayerId]) -> WaitingFor {
     WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         player: actor,
         choice_type: ChoiceType::player(),
         options: seats.iter().map(|seat| seat.0.to_string()).collect(),
@@ -831,7 +836,7 @@ fn cleanup_sba_without_a_trigger_opens_priority_with_or_without_discard() {
             }
             let turn = runner.state().turn_number;
             assert_eq!(
-                runner.state().objects[&elves].toughness,
+                runner.state().objects[&elves].toughness(Reader::Outside),
                 Some(if scarred { 3 } else { 4 })
             );
             pass_cycle(runner.state_mut(), &[P0, P1]);
@@ -908,7 +913,10 @@ fn wicked_role_sba_trigger_joins_the_cleanup_batch() {
             .attachments
             .first()
             .expect("Wicked Role attached");
-        assert_eq!(runner.state().objects[&elves].toughness, Some(3));
+        assert_eq!(
+            runner.state().objects[&elves].toughness(Reader::Outside),
+            Some(3)
+        );
         pass_cycle(runner.state_mut(), &[P0, P1]);
         assert_eq!(runner.state().phase, Phase::End);
         pass_cycle(runner.state_mut(), &[P0, P1]);
@@ -1561,14 +1569,23 @@ fn damage_removal_and_expiry_are_atomic_and_ordinary_cleanup_has_no_priority() {
         .objects
         .get_mut(&elves)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
     let turn = runner.state().turn_number;
-    assert_eq!(runner.state().objects[&elves].toughness, Some(4));
+    assert_eq!(
+        runner.state().objects[&elves].toughness(Reader::Outside),
+        Some(4)
+    );
     pass_cycle(runner.state_mut(), &[P0, P1]);
     assert_eq!(runner.state().turn_number, turn + 1);
     assert_eq!(runner.state().objects[&elves].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&elves].damage_marked, 0);
-    assert_eq!(runner.state().objects[&elves].toughness, Some(1));
+    assert_eq!(
+        runner.state().objects[&elves].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&elves].toughness(Reader::Outside),
+        Some(1)
+    );
 }
 
 #[test]
@@ -2097,7 +2114,7 @@ fn live_exact_shape_player_choice_remains_gluntchs_real_continuation() {
         }
         assert_eq!(
             state.objects[&gluntch]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&2)
         );
@@ -3074,7 +3091,7 @@ fn midnight_oil_equal_to_is_timestamp_ordered_and_remeasured_on_the_next_cleanup
                 .objects
                 .get_mut(&oil)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("hour".into()), 5);
             pass_cycle(runner.state_mut(), &[P0, P1]);
             assert!(matches!(

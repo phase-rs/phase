@@ -6,6 +6,7 @@
 //! CEO, phase-rs/phase#947). Each activation carries its own record, so a second
 //! activation with a different payment does not change the first.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::ActivationManaSpend;
 use engine::types::actions::GameAction;
@@ -49,7 +50,7 @@ fn pool(units: &[(ManaType, ObjectId)]) -> Vec<ManaUnit> {
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -117,7 +118,6 @@ fn activate_mr_house(treasure_mana: usize, seed: u64) -> (GameRunner, Vec<u8>) {
     {
         let state = runner.state_mut();
         state.rng_seed = seed;
-        state.rng_word_pos = 0;
         state.rng = GameRng::seed_from_u64(seed);
     }
     let outcome = runner.activate(house, 0).resolve();
@@ -186,10 +186,18 @@ fn jetmirs_fixer_counter_needs_treasure_mana() {
         let fixer_obj = &runner.state().objects[&fixer];
         if from_treasure {
             assert_eq!(p1p1(&runner, fixer), 1);
-            assert_eq!(fixer_obj.power, Some(3), "counter, no pump");
+            assert_eq!(
+                fixer_obj.power(Reader::Outside),
+                Some(3),
+                "counter, no pump"
+            );
         } else {
             assert_eq!(p1p1(&runner, fixer), 0);
-            assert_eq!(fixer_obj.power, Some(3), "pump, no counter");
+            assert_eq!(
+                fixer_obj.power(Reader::Outside),
+                Some(3),
+                "pump, no counter"
+            );
         }
     }
 }
@@ -219,7 +227,11 @@ fn forsworn_paladin_deathtouch_needs_treasure_mana() {
         let mut runner = scenario.build();
         runner.activate(paladin, 0).target_object(bear).resolve();
         let bear_obj = &runner.state().objects[&bear];
-        assert_eq!(bear_obj.power, Some(4), "the pump resolves either way");
+        assert_eq!(
+            bear_obj.power(Reader::Outside),
+            Some(4),
+            "the pump resolves either way"
+        );
         assert_eq!(
             bear_obj.has_keyword(&Keyword::Deathtouch),
             from_treasure,
@@ -251,7 +263,7 @@ fn paragon_of_modernity_counter_needs_exactly_three_colors() {
         let three = colors == [ManaType::White, ManaType::Blue, ManaType::Black];
         assert_eq!(p1p1(&runner, paragon), u32::from(three), "{colors:?}");
         assert_eq!(
-            runner.state().objects[&paragon].power,
+            runner.state().objects[&paragon].power(Reader::Outside),
             Some(3),
             "{colors:?}"
         );
@@ -294,7 +306,10 @@ fn each_activation_keeps_its_own_payment() {
     settle(&mut runner, &mut events);
     // One activation spent Treasure mana (counter), the other did not (pump).
     assert_eq!(p1p1(&runner, fixer), 1);
-    assert_eq!(runner.state().objects[&fixer].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&fixer].power(Reader::Outside),
+        Some(4)
+    );
 }
 
 /// CR 601.2h + CR 400.7: a Treasure sacrificed for mana is gone when the
@@ -350,7 +365,11 @@ fn a_treasure_sacrificed_for_the_mana_still_counts() {
         1,
         "the sacrificed Treasure's mana counts"
     );
-    assert_eq!(runner.state().objects[&fixer].power, Some(3), "no pump");
+    assert_eq!(
+        runner.state().objects[&fixer].power(Reader::Outside),
+        Some(3),
+        "no pump"
+    );
 }
 
 /// CR 707.10: a copy of an activated ability isn't activated, so nothing was
@@ -412,7 +431,7 @@ fn a_copied_activation_spent_no_mana() {
         "only the original counts Treasure mana"
     );
     assert_eq!(
-        runner.state().objects[&fixer].power,
+        runner.state().objects[&fixer].power(Reader::Outside),
         Some(4),
         "2 + the original's counter + the copy's pump"
     );

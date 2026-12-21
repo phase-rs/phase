@@ -51,10 +51,10 @@ mod prelude {
         AbilityCost, AbilityDefinition, AbilityKind, AbilityTag, ActivationRestriction,
         AttachmentKind, BasicLandType, CardPlayMode, ChosenSubtypeKind, ColorChangeMode,
         CombatRelation, CombatRelationSubject, Comparator, ContinuousModification, ControllerRef,
-        CostCategory, CountScope, FilterProp, ObjectScope, ParsedCondition, PlayerFilter,
-        PlayerRelation, PtStat, PtValueScope, QuantityExpr, QuantityRef, RoundingMode,
-        SharedQuality, SharedQualityRelation, StaticCondition, StaticDefinition, TargetFilter,
-        TypeFilter, TypedFilter,
+        CostCategory, CountScope, DamageAssignmentBasis, FilterProp, ObjectScope, ParsedCondition,
+        PlayerFilter, PlayerRelation, PtStat, PtValueScope, QuantityExpr, QuantityRef,
+        RoundingMode, SharedQuality, SharedQualityRelation, StaticCondition, StaticDefinition,
+        TargetFilter, TypeFilter, TypedFilter,
     };
     pub(super) use crate::types::card_type::{
         noncreature_subtype_set, CoreType, SubtypeSet, Supertype,
@@ -104,17 +104,23 @@ pub(crate) use shared::parse_commander_subject_filter_prefix;
 pub(crate) use shared::peel_color_quality_prefix;
 pub(crate) use shared::{add_property, properties_allow_only_battlefield};
 
-pub(crate) use dispatch::is_lethal_damage_determined_by_power_static;
 pub(crate) use dispatch::is_speed_unlock_sentence;
+pub(crate) use dispatch::parse_damage_prevention_disabled_static;
 pub(crate) use dispatch::parse_may_look_at_face_down_filter;
 pub(crate) use dispatch::try_parse_counts_as_named_static;
+pub(crate) use dispatch::{
+    is_global_damage_result_static, is_lethal_damage_determined_by_power_static,
+};
 use dispatch::{parse_static_line_inner, InvertedAsLongAs};
 pub(crate) use keyword_grant::is_nth_qualified_spell_flash_permission;
+pub(crate) use loyalty::parse_activate_as_instant_permission_body;
 use prelude::StaticIr;
+pub(crate) use restriction::is_activation_spend_static;
 pub(crate) use restriction::is_control_players_during_own_library_search;
 pub(crate) use restriction::is_graveyard_cast_permission_lead;
 pub(crate) use restriction::parse_legend_rule_exemption;
 pub(crate) use restriction::try_parse_exclusive_own_cast_permission;
+pub(crate) use restriction::try_parse_parenthesized_own_cast_zone_rule;
 
 mod support {
     pub(super) use super::anthem::{
@@ -171,6 +177,7 @@ pub(crate) use evasion::{
     parse_forced_block_blocker_slot,
 };
 pub(crate) use grammar::cant_block_object_mode;
+pub(crate) use grammar::is_all_creature_types_phrase;
 pub(crate) use grammar::map_keyword;
 pub(crate) use grammar::parse_pt_mod;
 pub(crate) use grammar::promote_nested_ability_quotes;

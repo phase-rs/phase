@@ -18,6 +18,7 @@
 //! declare an attacker, and assert two tapped+attacking Warrior tokens appear.
 //! There is no synthetic `process_triggers` call.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{DelayedTriggerCondition, Effect, TargetFilter, TargetRef};
@@ -479,7 +480,13 @@ fn dalkovan_encampment_installs_a_distinct_token_batch_per_declaration() {
         for id in &batch {
             let token = &runner.state().objects[id];
             assert!(token.is_token && token.tapped);
-            assert_eq!((token.power, token.toughness), (Some(1), Some(1)));
+            assert_eq!(
+                (
+                    token.power(Reader::Outside),
+                    token.toughness(Reader::Outside)
+                ),
+                (Some(1), Some(1))
+            );
             assert_eq!(token.color, [ManaColor::Red]);
             assert!(runner
                 .state()
@@ -595,6 +602,7 @@ fn dalkovan_encampment_installs_a_distinct_token_batch_per_declaration() {
                 if let GameEvent::PermanentSacrificed {
                     object_id,
                     player_id,
+                    ..
                 } = event
                 {
                     assert_eq!(player_id, P0);

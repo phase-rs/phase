@@ -19,6 +19,7 @@
 //! shows the CR 306.5b intrinsic loyalty counters arriving as usual.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::EngineError;
@@ -108,7 +109,7 @@ fn zone_of(runner: &GameRunner, id: ObjectId) -> Zone {
 
 fn loyalty(runner: &GameRunner, id: ObjectId) -> Option<u32> {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Loyalty)
         .copied()
 }

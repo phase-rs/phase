@@ -22,6 +22,7 @@
 //! Revert-fail: with the `Effect::Token` arm removed, T0 sees one target slot
 //! instead of two, and T1 sees zero Warriors and 2 damage instead of 3 and 5.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -347,7 +348,10 @@ fn choose_both_creates_warriors_for_target_players_creatures_then_counts_them() 
     for id in &warriors {
         let obj = &state.objects[id];
         assert_eq!(obj.owner, P0, "the caster creates and owns the tokens");
-        assert_eq!((obj.power, obj.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(1), Some(1))
+        );
         assert!(
             obj.color.contains(&ManaColor::Red),
             "Warriors are red: {:?}",
@@ -442,7 +446,8 @@ fn choose_one_without_commander_runs_either_mode() {
         "mode 1 alone makes one Warrior per creature P1 controls"
     );
     assert_eq!(
-        state.objects[&victim].damage_marked, 0,
+        state.objects[&victim].damage_marked(Reader::Outside),
+        0,
         "mode 2 was not chosen"
     );
     assert_eq!(state.objects[&will].zone, Zone::Graveyard);

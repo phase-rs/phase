@@ -28,6 +28,7 @@ use engine::database::card_db::CardDatabase;
 use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, CastingPermission, Effect, EffectKind, TargetRef};
@@ -90,8 +91,9 @@ fn four_player_game() -> GameScenario {
 fn set_mu_loyalty(runner: &mut GameRunner, mu: ObjectId, loyalty: u32) {
     // Stage a pre-existing Mu at the required loyalty without changing the printed face.
     let mu = runner.state_mut().objects.get_mut(&mu).unwrap();
-    mu.loyalty = Some(loyalty);
-    mu.counters.insert(CounterType::Loyalty, loyalty);
+    mu.set_loyalty(Some(loyalty));
+    mu.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
 }
 
 fn activate_mu_minus_three(runner: &mut GameRunner, mu: ObjectId) {
@@ -231,7 +233,7 @@ fn t1_a_conceding_sole_target_completion_settles_the_priority_boundary() {
     activate_mu_minus_three(&mut runner, mu);
     assert_sole_legal_target(&runner, victim, P0);
     assert_eq!(
-        runner.state().objects[&mu].loyalty,
+        runner.state().objects[&mu].loyalty(Reader::Outside),
         Some(3),
         "REACH: the −3 cost is paid at completion, not at announcement"
     );
@@ -2104,7 +2106,7 @@ fn f4_an_announced_target_survives_a_departure_that_contracts_the_slot_list() {
     );
     assert_eq!(runner.state().objects[&mu].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&mu].loyalty,
+        runner.state().objects[&mu].loyalty(Reader::Outside),
         Some(1),
         "the −3 cost was paid when the activation completed"
     );
@@ -2596,7 +2598,7 @@ fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .unwrap_or_else(|| {
@@ -2606,7 +2608,10 @@ fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
             )
         });
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("the engine-authored land tap is accepted");
 }
 
@@ -5090,7 +5095,10 @@ fn n1_nissa_departure_does_not_answer_the_land_declaration() {
     assert_eq!(selection.current_slot, 0);
     assert!(selection.selected_slots.is_empty());
     assert_live_choices(selection, &lands.map(TargetRef::Object));
-    assert_eq!(runner.state().objects[&nissa].loyalty, Some(5));
+    assert_eq!(
+        runner.state().objects[&nissa].loyalty(Reader::Outside),
+        Some(5)
+    );
 
     answer_target_slot(&mut runner, Some(TargetRef::Object(lands[1])));
     answer_target_slot(&mut runner, None);
@@ -5099,13 +5107,19 @@ fn n1_nissa_departure_does_not_answer_the_land_declaration() {
         entry.kind,
         StackEntryKind::ActivatedAbility { .. }
     ));
-    assert_eq!(runner.state().objects[&nissa].loyalty, Some(7));
+    assert_eq!(
+        runner.state().objects[&nissa].loyalty(Reader::Outside),
+        Some(7)
+    );
     assert_priority(&runner, P0);
 
     resolve_stack(&mut runner);
     assert!(runner.state().objects[&lands[0]].tapped);
     assert!(!runner.state().objects[&lands[1]].tapped);
-    assert_eq!(runner.state().objects[&nissa].loyalty, Some(7));
+    assert_eq!(
+        runner.state().objects[&nissa].loyalty(Reader::Outside),
+        Some(7)
+    );
     assert!(runner.state().stack.is_empty());
     assert_priority(&runner, P0);
 }
@@ -5629,7 +5643,7 @@ fn r31_cascade_replacement_loss() {
         .all(|land| !state.battlefield.contains(land)));
     for bear in cast.bears {
         assert!(state.battlefield.contains(&bear));
-        assert_eq!(state.objects[&bear].damage_marked, 0);
+        assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 0);
     }
     cast.resolve_wurm(&[P0, P3, P4]);
 }
@@ -6167,7 +6181,10 @@ fn r33_offering_drops_a_surviving_bear_that_returns_to_the_caster() {
     assert_live_choices(selection, &cast.bears.map(TargetRef::Object));
     cast.finish(2, [P1, P2], [land_p3, land_p4, bear_p3, bear_p4]);
     let bear = &cast.runner.state().objects[&returned];
-    assert_eq!((bear.zone, bear.damage_marked), (Zone::Battlefield, 0));
+    assert_eq!(
+        (bear.zone, bear.damage_marked(Reader::Outside)),
+        (Zone::Battlefield, 0)
+    );
 }
 
 #[test]

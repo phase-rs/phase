@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "lobby"
+  ],
+  "reason": "Hosted-matches 2c seat delivery: a new ClaimHostedSeat LobbyClientMessage (player-gated), a HostedSeatRefused LobbyServerMessage point reply, a HostedSeatGranted ServerMessage point reply carrying the claimant's game seat credential and Full session key, and an optional game_code on PairingView. The view field is additive and omitted when None, so older readers are unaffected. minimumLobby stays unchanged."
+}

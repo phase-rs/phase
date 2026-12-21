@@ -25,7 +25,7 @@ interface UseLongPressOptions {
  *   <div {...handlers} onClick={() => { if (!firedRef.current) handleClick(); }} />
  */
 export function useLongPress(
-  callback: () => void,
+  callback: (pointerType: string) => void,
   options?: UseLongPressOptions,
 ) {
   const { delay = LONG_PRESS_DELAY_MS } = options ?? {};
@@ -48,6 +48,8 @@ export function useLongPress(
     (e: React.PointerEvent) => {
       if (!e.isPrimary || e.button !== 0) return;
       firedRef.current = false;
+      // A second contact before the first ended takes over: the first press's timer must not fire.
+      if (timerRef.current) clearTimeout(timerRef.current);
       pointerIdRef.current = e.pointerId;
       startPos.current = { x: e.clientX, y: e.clientY };
       // Capture keeps the rest of the press on this element, but it also sends
@@ -67,9 +69,10 @@ export function useLongPress(
           // Pointer capture is best-effort; long-press still works without it.
         }
       }
+      const { pointerType = "" } = e;
       timerRef.current = setTimeout(() => {
         firedRef.current = true;
-        callback();
+        callback(pointerType);
       }, delay);
     },
     [callback, delay],

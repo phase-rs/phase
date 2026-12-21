@@ -1,6 +1,7 @@
 //! CR 603.2c, 614.6, 701.17a: a combat damage substitute mills physical cards;
 //! every qualifying card move triggers each printed observer once.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeMap;
 
 use engine::game::combat::AttackTarget;
@@ -233,7 +234,11 @@ impl Trace {
         for token in zombies {
             assert!(created.contains(&token.id));
             assert_eq!(
-                (token.controller, token.power, token.toughness),
+                (
+                    token.controller,
+                    token.power(Reader::Outside),
+                    token.toughness(Reader::Outside)
+                ),
                 (P0, Some(2), Some(2))
             );
             assert_eq!(token.card_types.core_types.as_slice(), [CoreType::Creature]);
@@ -559,7 +564,7 @@ fn szadek_mill_reaches_two_independent_printed_watchers() {
     assert!(r.state().resolution_stack.is_empty());
     assert_eq!(
         r.state().objects[&szadek]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&5)
     );
@@ -571,7 +576,7 @@ fn szadek_mill_reaches_two_independent_printed_watchers() {
     trace.assert_zombies(&r, source, 2);
     assert_eq!(
         r.state().objects[&watcher]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&5)
     );
@@ -673,7 +678,7 @@ fn early_mill_waits_for_later_defenders_replacement_choice() {
     trace.assert_zombies(&r, source, 1);
     assert_eq!((r.life(P1), r.life(p2)), (20, 20));
     assert!(!r.state().objects[&szadek]
-        .counters
+        .counters(Reader::Outside)
         .contains_key(&CounterType::Plus1Plus1));
 }
 
@@ -953,7 +958,7 @@ fn earlier_mill_reaches_an_observer_whose_departure_is_claimed() {
     assert_eq!(r.state().objects[&glowing].zone, Zone::Library);
     assert_eq!(
         r.state().objects[&ozolith]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
@@ -1067,4 +1072,83 @@ fn delayed_observer_reaches_claimed_combat_mill_moves() {
     trace.assert_triggers(guildmage, &cards[..4]);
     trace.assert_zombies(&r, alchemist, 1);
     assert_final_zones(&r, &cards[..4], &cards[..1]);
+}
+
+/// CR 615.5 + CR 615.12 + CR 615.12a: the shuffle follows the unpreventable
+/// damage and applies once.
+#[test]
+fn weeping_angel_shuffles_blocker_after_unpreventable_damage() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    printed(&mut s, P0, "Leyline of Punishment", Zone::Battlefield);
+    let angel = printed(&mut s, P0, "Weeping Angel", Zone::Battlefield);
+    let wall = printed(&mut s, P1, "Wall of Omens", Zone::Battlefield);
+    library(&mut s, P1, &["Island", "Plains"]);
+    let mut r = s.build();
+    r.advance_to_combat();
+    r.declare_attackers(&[(angel, AttackTarget::Player(P1))])
+        .expect("Weeping Angel attacks P1");
+
+    let mut trace = Trace::default();
+    let mut blocked = false;
+    for _ in 0..32 {
+        if r.state().phase == Phase::EndCombat {
+            break;
+        }
+        if let WaitingFor::DeclareBlockers { player, .. } = r.state().waiting_for {
+            assert_eq!(player, P1);
+            trace.step(
+                &mut r,
+                GameAction::DeclareBlockers {
+                    assignments: vec![(wall, angel)],
+                },
+            );
+            blocked = true;
+        } else {
+            trace.pass_or_order(&mut r);
+        }
+    }
+    assert!(blocked);
+    assert_eq!(r.state().phase, Phase::EndCombat);
+    assert!(r.state().stack.is_empty() && r.state().resolution_stack.is_empty());
+
+    let damage = trace
+        .events
+        .iter()
+        .position(|event| {
+            matches!(event, GameEvent::DamageDealt {
+            source_id, target: TargetRef::Object(target), amount: 2, ..
+        } if *source_id == angel && *target == wall)
+        })
+        .expect("Weeping Angel deals two damage to Wall of Omens");
+    let moves: Vec<_> = trace
+        .events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            matches!(event, GameEvent::ZoneChanged {
+            object_id, from: Some(Zone::Battlefield), to: Zone::Library, ..
+        } if *object_id == wall)
+            .then_some(index)
+        })
+        .collect();
+    assert_eq!(moves.len(), 1, "Weeping Angel shuffles Wall of Omens once");
+    assert!(damage < moves[0]);
+    assert_eq!(
+        trace
+            .events
+            .iter()
+            .filter(|event| matches!(event,
+                GameEvent::ReplacementApplied { source_id, .. } if *source_id == angel
+            ))
+            .count(),
+        1,
+        "the prevention effect applies once"
+    );
+    assert_eq!(r.state().objects[&wall].zone, Zone::Library);
+    assert!(r.state().players[1].library.contains(&wall));
+    assert!(!trace
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::DamagePrevented { .. })));
 }

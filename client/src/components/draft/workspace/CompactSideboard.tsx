@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next";
-import type { CSSProperties, RefCallback } from "react";
+import type { CSSProperties, KeyboardEvent, RefCallback } from "react";
 
 import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
+import type { BoardMoveProps } from "./CardPoolBoard";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import {
   activateWorkspaceInstance,
@@ -13,21 +14,25 @@ import {
 } from "./workspacePlacement";
 import {
   WorkspaceCard,
-  WorkspaceDragProjectionSlot,
-  type WorkspaceDragProjection,
+  WorkspaceDropPlaceholder,
+  type WorkspaceDropPlaceholderTarget,
+  type WorkspaceLiftedSource,
 } from "./WorkspaceCard";
 import type { DraftWorkspaceState, DraftZone } from "./types";
 import type { DraftBoardPreferences, ResponsiveDraftLayout } from "./workspacePreferences";
 import type {
   DraftWorkspaceDragController,
-  WorkspaceDragOrigin,
   WorkspaceDragSource,
   WorkspaceDragPreviewImage,
 } from "./useDraftWorkspaceDrag";
 
-interface CompactSideboardProps {
+interface CompactSideboardProps extends BoardMoveProps {
   pool: readonly DraftCardInstance[];
+  /** The engine's Deck-only virtual copies; a move never sends one to the Pool. */
+  deckOnlyIds: ReadonlySet<string>;
   poolGroups: DraftPoolGroups;
+  /** The physical copies a pool filter shows; virtual basics always show. Absent = no filter. */
+  visiblePoolIds?: ReadonlySet<string>;
   workspace: DraftWorkspaceState;
   preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>;
   interactionLocked?: boolean;
@@ -35,11 +40,11 @@ interface CompactSideboardProps {
   registerCardArea?: RefCallback<HTMLElement>;
   dragController?: DraftWorkspaceDragController;
   touchDragEnabled?: boolean;
-  draggedSourceInstanceId?: string;
-  dragProjection?: WorkspaceDragProjection;
+  liftedSource?: WorkspaceLiftedSource;
+  dropPlaceholder?: WorkspaceDropPlaceholderTarget;
   collapsed?: boolean;
   onToggle(): void;
-  onWorkspaceChange(next: DraftWorkspaceState): void;
+  onWorkspaceChange(next: DraftWorkspaceState): boolean | void;
   onCardHover?(info: CardHoverInfo | null): void;
   responsiveLayout?: ResponsiveDraftLayout;
   responsiveContext?: "draft" | "builder";
@@ -64,7 +69,9 @@ const RESPONSIVE_STACK_LAYOUTS: Readonly<Record<Exclude<ResponsiveDraftLayout, "
 
 export function CompactSideboard({
   pool,
+  deckOnlyIds,
   poolGroups,
+  visiblePoolIds,
   workspace,
   preferences,
   interactionLocked = false,
@@ -72,9 +79,12 @@ export function CompactSideboard({
   registerCardArea,
   dragController,
   touchDragEnabled = false,
-  draggedSourceInstanceId,
-  dragProjection,
+  liftedSource,
+  dropPlaceholder,
   collapsed = true,
+  pendingMove,
+  onCrossZoneMove,
+  onMoveHandled,
   onToggle,
   onWorkspaceChange,
   onCardHover,
@@ -91,12 +101,12 @@ export function CompactSideboard({
     workspace,
     preferences.sideboard,
   );
+  const matchesFilter = (card: WorkspaceCardEntryModel) => (
+    card.isVirtualBasic || visiblePoolIds === undefined || visiblePoolIds.has(card.instanceId)
+  );
   const cards = sideboard.columns.flatMap((column) => (
-    column.rows.flatMap((row) => row.cards)
+    column.rows.flatMap((row) => row.cards.filter(matchesFilter))
   ));
-  const visibleCards = draggedSourceInstanceId === undefined
-    ? cards
-    : cards.filter((card) => card.instanceId !== draggedSourceInstanceId);
   const builderPhoneLayout = responsiveContext === "builder"
     && (responsiveLayout === "phone-portrait" || responsiveLayout === "phone-landscape");
   const draftPhoneLayout = responsiveContext === "draft"
@@ -126,19 +136,17 @@ export function CompactSideboard({
       }
       : RESPONSIVE_STACK_LAYOUTS[responsiveLayout]
     : undefined;
+  // The placeholder takes the slot after the target row's last card.
   const projectionStackIndex = (() => {
-    if (dragProjection === undefined) return visibleCards.length;
+    if (dropPlaceholder === undefined) return cards.length;
     let index = 0;
     for (const column of sideboard.columns) {
       for (const row of column.rows) {
-        const visibleRowCount = row.cards.filter((card) => card.instanceId !== draggedSourceInstanceId).length;
-        if (column.column === dragProjection.column && row.row === dragProjection.row) {
-          return index + visibleRowCount;
-        }
-        index += visibleRowCount;
+        index += row.cards.filter(matchesFilter).length;
+        if (column.column === dropPlaceholder.column && row.row === dropPlaceholder.row) return index;
       }
     }
-    return visibleCards.length;
+    return cards.length;
   })();
   const responsiveProjectionIndex = projectionStackIndex;
   const responsiveProjectionColumn = responsiveStackLayout === undefined
@@ -147,7 +155,7 @@ export function CompactSideboard({
   const responsiveProjectionRow = responsiveStackLayout === undefined
     ? 0
     : Math.floor(responsiveProjectionIndex / responsiveStackLayout.columnCount);
-  const responsiveItemCount = visibleCards.length + (dragProjection === undefined ? 0 : 1);
+  const responsiveItemCount = cards.length + (dropPlaceholder === undefined ? 0 : 1);
   const maximumResponsiveStackRow = responsiveStackLayout === undefined || responsiveItemCount === 0
     ? 0
     : Math.floor((responsiveItemCount - 1) / responsiveStackLayout.columnCount);
@@ -225,8 +233,21 @@ export function CompactSideboard({
           preferences.deck,
         ),
         beforeInstanceId: null,
-      });
+      }, deckOnlyIds);
     if (next !== workspace) onWorkspaceChange(next);
+  };
+
+  const handleCardKeyDown = (event: KeyboardEvent<HTMLButtonElement>, card: WorkspaceCardEntryModel) => {
+    if (interactionLocked || !event.ctrlKey || !event.shiftKey || event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const next = moveWorkspaceInstance(workspace, pool, poolGroups, preferences, card.instanceId, {
+      zone: "deck",
+      column: Math.min(card.placement.column, preferences.deck.columnCount - 1),
+      beforeInstanceId: null,
+    }, deckOnlyIds);
+    if (next !== workspace && onWorkspaceChange(next) !== false) {
+      onCrossZoneMove?.({ zone: "deck", instanceId: card.instanceId, source: "keyboard" });
+    }
   };
 
   const makeDragSource = (
@@ -234,7 +255,6 @@ export function CompactSideboard({
     previewWidth: number,
     previewHeight: number,
     previewImage: WorkspaceDragPreviewImage,
-    origin: WorkspaceDragOrigin,
   ): WorkspaceDragSource => {
     const draftCard = pool.find((entry) => entry.instance_id === card.instanceId) ?? {
       instance_id: card.instanceId,
@@ -260,7 +280,6 @@ export function CompactSideboard({
       canonicalTarget,
       previewWidth,
       previewHeight,
-      origin,
       previewImage,
       onDrop: (target) => {
         if (interactionLocked) return false;
@@ -285,6 +304,7 @@ export function CompactSideboard({
           preferences,
           card.instanceId,
           { ...normalizedTarget, beforeInstanceId: null },
+          deckOnlyIds,
         );
         if (next === workspace) return false;
         onWorkspaceChange(next);
@@ -368,7 +388,7 @@ export function CompactSideboard({
           data-card-height-baseline
           className={`${responsiveLayout === "desktop" ? "block" : "hidden"} aspect-[488/680] w-full self-start [grid-area:1/1]`}
         />
-        {cards.length === 0 && dragProjection === undefined ? (
+        {cards.length === 0 && dropPlaceholder === undefined ? (
           <div
             data-card-stack={responsiveContext === "draft" && responsiveStack ? "" : undefined}
             data-sideboard-column-count={responsiveContext === "draft" ? responsiveStackLayout?.columnCount : undefined}
@@ -401,11 +421,9 @@ export function CompactSideboard({
                 }}
               />
             )}
-            {cards.map((card) => {
-              const hidden = draggedSourceInstanceId === card.instanceId;
-              const stackIndex = hidden ? 0 : visibleCards.findIndex((visibleCard) => visibleCard.instanceId === card.instanceId);
-              const column = responsiveStackLayout === undefined ? 0 : Math.max(0, stackIndex) % responsiveStackLayout.columnCount;
-              const row = responsiveStackLayout === undefined ? Math.max(0, stackIndex) : Math.floor(Math.max(0, stackIndex) / responsiveStackLayout.columnCount);
+            {cards.map((card, stackIndex) => {
+              const column = responsiveStackLayout === undefined ? 0 : stackIndex % responsiveStackLayout.columnCount;
+              const row = responsiveStackLayout === undefined ? stackIndex : Math.floor(stackIndex / responsiveStackLayout.columnCount);
               const responsiveStackStyle: CSSProperties | undefined = responsiveStackLayout === undefined || responsiveCardWidth === undefined
                 ? undefined
                 : {
@@ -421,8 +439,16 @@ export function CompactSideboard({
                 key={card.key}
                 card={card}
                 stackIndex={stackIndex}
-                dragHidden={hidden}
+                liftedPresentation={liftedSource?.instanceId === card.instanceId
+                  ? liftedSource.presentation
+                  : undefined}
                 interactionLocked={interactionLocked}
+                registerCard={card.instanceId === pendingMove?.instanceId ? (element) => {
+                  if (element === null) return;
+                  element.focus();
+                  onMoveHandled?.();
+                } : undefined}
+                onKeyDown={collapsed ? undefined : handleCardKeyDown}
                 onHover={(hoveredCard) => onCardHover?.(hoveredCard?.preview ?? null)}
                 onBlur={() => onCardHover?.(null)}
                 onActivate={(activatedCard) => activate(activatedCard.instanceId)}
@@ -452,11 +478,12 @@ export function CompactSideboard({
                 </div>
               );
             })}
-            {dragProjection !== undefined && (
-              <WorkspaceDragProjectionSlot
-                sourceInstanceId={dragProjection.sourceInstanceId}
+            {dropPlaceholder !== undefined && (
+              <WorkspaceDropPlaceholder
+                placeholder={dropPlaceholder}
                 stackIndex={projectionStackIndex}
                 placementStyle={responsiveProjectionStyle}
+                registerElement={dragController?.registerDropPlaceholder}
               />
             )}
           </div>
@@ -487,10 +514,11 @@ export function CompactSideboard({
           data-drop-state={dropActive ? "active" : "idle"}
           className={`${tabletLandscapeCollapsed || draftPhoneLandscapeSideRail ? "absolute inset-0" : "relative min-h-11 flex-1"} overflow-hidden ${dropActive ? "draft-card-area-drop-active" : ""}`}
         >
-          {dragProjection !== undefined && (
-            <WorkspaceDragProjectionSlot
-              sourceInstanceId={dragProjection.sourceInstanceId}
+          {dropPlaceholder !== undefined && (
+            <WorkspaceDropPlaceholder
+              placeholder={dropPlaceholder}
               stackIndex={0}
+              registerElement={dragController?.registerDropPlaceholder}
               placementStyle={responsiveLayout === "phone-portrait" || responsiveLayout === "tablet-portrait"
                 ? {
                   position: "absolute",

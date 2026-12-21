@@ -11,7 +11,8 @@ use super::legality::{normalize_legalities, CardLegalities, LegalityFormat, Lega
 use super::mtgjson::Ruling;
 use crate::game::bracket_estimate::BracketAxis;
 use crate::types::card::{CardFace, CardRules, LayoutKind, PrintedCardRef};
-use crate::types::card_type::{CardType, CoreType};
+use crate::types::card_type::{is_valid_subtype_spelling, CardType, CoreType};
+use crate::types::text_grammar::creature_subtypes;
 
 use std::io::{BufReader, Read};
 
@@ -74,6 +75,9 @@ pub(crate) struct RawFace {
     text: Arc<String>,
     record: std::ops::Range<usize>,
     header: FaceHeader,
+    // Validation sees the full grammar before discarding it. Deferred test
+    // loaders conservatively leave every record eligible for indexing.
+    may_read_damage: bool,
     face: OnceLock<Box<CardFace>>,
 }
 
@@ -231,14 +235,12 @@ pub struct CardDatabase {
     /// `bracket_signals` field. Keyed by lowercased card name. Read by
     /// `bracket_signals_for` at runtime.
     pub(crate) bracket_signals_by_name: HashMap<String, BracketSignals>,
-    /// CR 205.3m: creature subtype vocabulary — subtypes from every loaded
-    /// creature/kindred/tribal face, minus any subtype that also appears on a
-    /// non-creature face (land/artifact/enchantment/spell types that ride a
-    /// multi-type face's flat subtype array). Sorted and deduplicated. Seeds
+    /// CR 205.3m: creature subtype vocabulary, as built by
+    /// `collect_creature_type_vocabulary`. Sorted and deduplicated. Seeds
     /// `GameState::all_creature_types` at game start so consumers like
     /// `ChoiceType::CreatureType` (Morophon) and `SharesQuality::CreatureType`
-    /// (Coat of Arms, Changeling expansion) see every printed creature type,
-    /// not just the subset present in the loaded decks.
+    /// (Coat of Arms, Changeling expansion) see every creature type, not just
+    /// the subset present in the loaded decks.
     pub(crate) creature_type_vocabulary: Vec<String>,
     /// Lazily-built coverage subtype lexicon (see `valid_subtypes`). Built on
     /// first use so repeated deck-compatibility requests do not rescan every
@@ -248,6 +250,7 @@ pub struct CardDatabase {
     /// and deduplicated. Built on first use and shared by every game seeded from this
     /// database; the database is immutable once loaded.
     pub(crate) card_names: OnceLock<Arc<[String]>>,
+    pub(crate) damage_readers: crate::game::player_damage_history::ReaderIndex,
 }
 
 impl CardDatabase {
@@ -344,6 +347,10 @@ impl CardDatabase {
                         face: FaceSlot::Raw(Box::new(RawFace {
                             text: Arc::clone(&text),
                             record: range,
+                            may_read_damage:
+                                crate::game::player_damage_history::has_reader_or_producer(
+                                    &entry.face,
+                                ),
                             header: FaceHeader::from_face(entry.face),
                             face: OnceLock::new(),
                         })),
@@ -369,6 +376,7 @@ impl CardDatabase {
                             text: Arc::clone(&text),
                             record: range,
                             header,
+                            may_read_damage: true,
                             face: OnceLock::new(),
                         })),
                         legalities: aux.legalities,
@@ -471,6 +479,7 @@ impl CardDatabase {
             creature_type_vocabulary,
             valid_subtypes: OnceLock::new(),
             card_names: OnceLock::new(),
+            damage_readers: Default::default(),
         }
     }
 
@@ -776,11 +785,11 @@ impl CardDatabase {
             .get_or_init(|| crate::game::coverage::collect_valid_subtypes(self))
     }
 
-    /// CR 205.3m: Returns the full creature subtype vocabulary derived from
-    /// every loaded creature face. Sorted and deduplicated. Consumers seed
-    /// `GameState::all_creature_types` from this so token-only types
-    /// (Saproling, Golem, etc.) that no creature card in the loaded decks
-    /// shares are still recognized by `SharesQuality::CreatureType`,
+    /// CR 205.3m: Returns the full creature subtype vocabulary: the committed
+    /// creature types plus those on loaded creature faces. Sorted and
+    /// deduplicated. Consumers seed `GameState::all_creature_types` from this so
+    /// types that no creature card in the loaded decks shares, token-only ones
+    /// included, are still recognized by `SharesQuality::CreatureType`,
     /// `ChoiceType::CreatureType`, and the Changeling expansion.
     pub fn creature_type_vocabulary(&self) -> &[String] {
         &self.creature_type_vocabulary
@@ -806,6 +815,27 @@ impl CardDatabase {
                 .0
                 .get(key)
                 .map(|slot| (key.as_str(), slot.header()))
+        })
+    }
+
+    /// Preserve draw order. A prepare sibling can contribute even when the
+    /// front's own validated grammar contains no readers or producers.
+    pub(crate) fn potential_damage_readers(&self) -> impl Iterator<Item = (&str, &CardFace)> {
+        self.search_face_keys.iter().filter_map(|key| {
+            let slot = self.face_index.0.get(key)?;
+            if let FaceSlot::Raw(raw) = slot {
+                if !raw.may_read_damage
+                    && raw
+                        .header
+                        .scryfall_oracle_id
+                        .as_deref()
+                        .and_then(|id| self.get_layout_kind(id))
+                        != Some(LayoutKind::Prepare)
+                {
+                    return None;
+                }
+            }
+            Some((key.as_str(), slot.face()))
         })
     }
 
@@ -1031,6 +1061,21 @@ impl CardDatabase {
         (self.lookup_key(&printed) == resolved.key).then_some(printed)
     }
 
+    /// Other printed faces for display, in face order. CR 709.4c: both halves
+    /// of a split card contribute types and abilities. Keep each face separate
+    /// for reference: alternate characteristics don't apply in the pool for
+    /// flip (CR 710.2), double-faced (CR 712.8a) or adventurer (CR 715.4) cards.
+    ///
+    /// The export can hold one printed face under two keys (Marang River Regent
+    /// is also `marang river regent [<oracle id>]`), so faces are compared by
+    /// value and each is listed once.
+    pub fn other_faces_of_card<'a>(&'a self, face: &'a CardFace) -> Vec<&'a CardFace> {
+        let mut others = self.faces_of_card(face);
+        others.retain(|other| *other != face);
+        others.dedup();
+        others
+    }
+
     /// The faces stored under `face`'s oracle id, in `oracle_id_index` order;
     /// just `face` when it has no oracle id or none of that id's keys is
     /// indexed.
@@ -1072,41 +1117,59 @@ pub(crate) fn build_search_face_keys(
     keyed.into_iter().map(|(_, _, key)| key.clone()).collect()
 }
 
-/// CR 205.2b + CR 205.3m + CR 308.1: subtype categories are disjoint — a
+/// CR 205.2b + CR 205.3g + CR 205.3h + CR 205.3i + CR 205.3j + CR 205.3k +
+/// CR 205.3m + CR 205.3q + CR 308.1: subtype categories are disjoint — a
 /// creature type (shared by Creature and Kindred, legacy Tribal, faces) never
-/// appears on a non-creature face, while land/artifact/enchantment subtypes
-/// always have pure non-creature representatives in the corpus. MTGJSON
+/// appears on a non-creature face, while land/artifact/enchantment/spell/
+/// planeswalker/battle subtypes belong to their own fixed CR lists. MTGJSON
 /// flattens every face's subtypes into a single array, so a multi-type creature
-/// face ("Land Creature — Forest Dryad", "Artifact Creature — Equipment
-/// Construct", "Enchantment Creature — Shrine") carries non-creature subtypes
-/// (Forest, Equipment, Shrine) alongside the genuine creature type. Collect
-/// candidate subtypes from creature/kindred/tribal faces, then subtract every
-/// subtype that also appears on any non-creature face — those are
-/// land/artifact/enchantment/spell types, never creature types. Returns the
-/// sorted, deduped creature-type vocabulary.
+/// or kindred face ("Land Creature — Forest Dryad", "Artifact Creature —
+/// Equipment Construct", "Kindred Artifact — Wizard Vehicle") carries
+/// non-creature subtypes alongside the genuine creature type. Collect candidate
+/// subtypes from creature/kindred/tribal faces, then subtract both the
+/// canonical non-creature subtype tables and every subtype observed on a
+/// non-creature face (case-insensitively), preserving canonical casing.
+///
+/// CR 205.3e + CR 205.3m: a player may choose any existing creature type,
+/// including one printed on no card face (Army, Servo) and one a playtest card
+/// carries without a card type (Old Fogey's Dinosaur). The committed subtype
+/// vocabulary names those, so its creature types are always included. Returns the
+/// sorted, deduped vocabulary.
 pub(crate) fn collect_creature_type_vocabulary<'a>(
     card_types: impl Iterator<Item = &'a CardType>,
 ) -> Vec<String> {
     let mut creature_candidates: HashSet<&str> = HashSet::new();
-    let mut non_creature_subtypes: HashSet<&str> = HashSet::new();
+    let mut non_creature_subtypes_lower: HashSet<String> =
+        crate::types::card_type::fixed_noncreature_subtypes()
+            .map(str::to_ascii_lowercase)
+            .collect();
     for card_type in card_types {
         let core_types = &card_type.core_types;
         let is_creature_face = core_types.contains(&CoreType::Creature)
             || core_types.contains(&CoreType::Kindred)
             || core_types.contains(&CoreType::Tribal);
-        let bucket = if is_creature_face {
-            &mut creature_candidates
+        if is_creature_face {
+            creature_candidates.extend(card_type.subtypes.iter().map(String::as_str));
         } else {
-            &mut non_creature_subtypes
-        };
-        bucket.extend(card_type.subtypes.iter().map(String::as_str));
+            non_creature_subtypes_lower.extend(
+                card_type
+                    .subtypes
+                    .iter()
+                    .map(|subtype| subtype.to_ascii_lowercase()),
+            );
+        }
     }
-    let mut sorted: Vec<String> = creature_candidates
-        .difference(&non_creature_subtypes)
-        .map(|s| s.to_string())
-        .collect();
-    sorted.sort();
-    sorted
+    creature_candidates
+        .into_iter()
+        .filter(|subtype| {
+            is_valid_subtype_spelling(subtype)
+                && !non_creature_subtypes_lower.contains(&subtype.to_ascii_lowercase())
+        })
+        .map(str::to_string)
+        .chain(creature_subtypes().map(str::to_string))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 pub(crate) fn build_name_alias_index<'a>(
@@ -2622,28 +2685,23 @@ mod tests {
     #[test]
     fn creature_type_vocabulary_unions_subtypes_across_creature_faces() {
         // CR 205.3m: vocabulary must include subtypes from every creature
-        // face — including "token-only" types like Saproling (#1471) and
-        // types whose cards may not be in any loaded deck like Golem (#1472).
+        // face. The subtypes are made up, so only the faces can supply them
+        // and not the committed vocabulary.
         // Non-creature faces (Lightning Bolt) must not contribute.
         let mut map = serde_json::Map::new();
         for (key, name, types, subs) in [
+            ("testling", "Testling", &["Creature"][..], &["Testling"][..]),
             (
-                "saproling token",
-                "Saproling Token",
-                &["Creature"][..],
-                &["Saproling"][..],
-            ),
-            (
-                "walking golem",
-                "Walking Golem",
+                "walking testgolem",
+                "Walking Testgolem",
                 &["Artifact", "Creature"][..],
-                &["Golem"][..],
+                &["Testgolem"][..],
             ),
             (
                 "grizzly bears",
                 "Grizzly Bears",
                 &["Creature"][..],
-                &["Bear"][..],
+                &["Testbear"][..],
             ),
             (
                 "lightning bolt",
@@ -2656,7 +2714,7 @@ mod tests {
                 "polar bears",
                 "Polar Bears",
                 &["Creature"][..],
-                &["Bear"][..],
+                &["Testbear"][..],
             ),
         ] {
             map.insert(
@@ -2680,20 +2738,20 @@ mod tests {
         let vocab = db.creature_type_vocabulary();
 
         assert!(
-            vocab.iter().any(|i| i == "Saproling"),
-            "Saproling must appear (token-only creature type)"
+            vocab.iter().any(|i| i == "Testling"),
+            "Testling must appear (creature face)"
         );
         assert!(
-            vocab.iter().any(|i| i == "Golem"),
-            "Golem must appear (multi-core-type creature)"
+            vocab.iter().any(|i| i == "Testgolem"),
+            "Testgolem must appear (multi-core-type creature)"
         );
-        assert!(vocab.iter().any(|i| i == "Bear"));
+        assert!(vocab.iter().any(|i| i == "Testbear"));
         // Sorted.
         let mut sorted = vocab.to_vec();
         sorted.sort();
         assert_eq!(vocab.to_vec(), sorted, "vocabulary must be sorted");
-        // Deduped: "Bear" appears on two faces but only once in the vocab.
-        let bear_count = vocab.iter().filter(|s| *s == "Bear").count();
+        // Deduped: "Testbear" appears on two faces but only once in the vocab.
+        let bear_count = vocab.iter().filter(|s| *s == "Testbear").count();
         assert_eq!(bear_count, 1, "duplicate subtypes must dedupe");
     }
 
@@ -2703,7 +2761,8 @@ mod tests {
         // creature subtype list. A face whose only qualifying core type is
         // Kindred or Tribal (e.g. "Tribal Enchantment — Faerie", "Kindred
         // Sorcery — Elf") must still contribute its subtype to the vocabulary,
-        // even though no Creature core type is present.
+        // even though no Creature core type is present. The subtypes are made up,
+        // so the committed vocabulary cannot supply them.
         let mut map = serde_json::Map::new();
         // Legacy Tribal-only face (Bitterblossom-shaped: Tribal Enchantment — Faerie).
         map.insert(
@@ -2714,7 +2773,7 @@ mod tests {
                 "card_type": {
                     "supertypes": [],
                     "core_types": ["Tribal", "Enchantment"],
-                    "subtypes": ["Faerie"],
+                    "subtypes": ["Testfaerie"],
                 },
                 "power": null, "toughness": null, "loyalty": null, "defense": null,
                 "oracle_text": null, "abilities": [], "triggers": [],
@@ -2730,7 +2789,7 @@ mod tests {
                 "card_type": {
                     "supertypes": [],
                     "core_types": ["Kindred", "Sorcery"],
-                    "subtypes": ["Elf"],
+                    "subtypes": ["Testelf"],
                 },
                 "power": null, "toughness": null, "loyalty": null, "defense": null,
                 "oracle_text": null, "abilities": [], "triggers": [],
@@ -2741,12 +2800,12 @@ mod tests {
         let db = CardDatabase::from_json_str(&json).unwrap();
         let vocab = db.creature_type_vocabulary();
         assert!(
-            vocab.iter().any(|i| i == "Faerie"),
-            "Faerie must appear from a Tribal-only face (no Creature core type)"
+            vocab.iter().any(|i| i == "Testfaerie"),
+            "Testfaerie must appear from a Tribal-only face (no Creature core type)"
         );
         assert!(
-            vocab.iter().any(|i| i == "Elf"),
-            "Elf must appear from a Kindred-only face (no Creature core type)"
+            vocab.iter().any(|i| i == "Testelf"),
+            "Testelf must appear from a Kindred-only face (no Creature core type)"
         );
     }
 
@@ -2759,7 +2818,8 @@ mod tests {
         // (Equipment is an artifact type). Because those non-creature types also
         // appear on pure non-creature faces (basic Forest, an Equipment
         // artifact), the corpus subtraction must drop them and keep only the
-        // genuine creature types (Dryad, Construct). Gating on the *face*'s core
+        // genuine creature types, here made up (Testdryad, Testconstruct) so the
+        // committed vocabulary cannot supply them. Gating on the *face*'s core
         // type alone (the pre-fix behavior) leaks Forest/Equipment into the
         // creature vocabulary and corrupts Changeling / Coat of Arms / Morophon.
         let mut map = serde_json::Map::new();
@@ -2768,14 +2828,14 @@ mod tests {
                 "dryad arbor",
                 "Dryad Arbor",
                 &["Land", "Creature"][..],
-                &["Forest", "Dryad"][..],
+                &["Forest", "Testdryad"][..],
             ),
             ("forest", "Forest", &["Land"][..], &["Forest"][..]),
             (
                 "equip construct",
                 "Walking Toolbox",
                 &["Artifact", "Creature"][..],
-                &["Equipment", "Construct"][..],
+                &["Equipment", "Testconstruct"][..],
             ),
             (
                 "swiftfoot boots",
@@ -2804,12 +2864,12 @@ mod tests {
         let db = CardDatabase::from_json_str(&json).unwrap();
         let vocab = db.creature_type_vocabulary();
         assert!(
-            vocab.iter().any(|i| i == "Dryad"),
-            "Dryad is a creature type and must survive, got {vocab:?}"
+            vocab.iter().any(|i| i == "Testdryad"),
+            "Testdryad is a creature type and must survive, got {vocab:?}"
         );
         assert!(
-            vocab.iter().any(|i| i == "Construct"),
-            "Construct is a creature type and must survive, got {vocab:?}"
+            vocab.iter().any(|i| i == "Testconstruct"),
+            "Testconstruct is a creature type and must survive, got {vocab:?}"
         );
         assert!(
             !vocab.iter().any(|i| i == "Forest"),
@@ -2819,6 +2879,75 @@ mod tests {
             !vocab.iter().any(|i| i == "Equipment"),
             "Equipment is an artifact type (appears on a pure Artifact face) — must not leak, got {vocab:?}"
         );
+    }
+
+    /// CR 205.3m: the vocabulary holds every creature type, whatever the corpus
+    /// prints. These are the types no creature or kindred face in the full export
+    /// contributed: the token-only ones, plus Dinosaur and Specter, which playtest
+    /// cards with no card type (Old Fogey, Xyru Specter) used to subtract.
+    #[test]
+    fn creature_type_vocabulary_includes_types_no_creature_face_contributes() {
+        let face = |name: &str, types: &[&str], subtypes: &[&str]| {
+            serde_json::json!({
+                "name": name,
+                "mana_cost": { "type": "NoCost" },
+                "card_type": {
+                    "supertypes": [],
+                    "core_types": types,
+                    "subtypes": subtypes,
+                },
+                "power": null, "toughness": null, "loyalty": null, "defense": null,
+                "oracle_text": null, "abilities": [], "triggers": [],
+                "static_abilities": [], "replacements": [], "keywords": [],
+            })
+        };
+        let json = serde_json::json!({
+            "grizzly bears": face("Grizzly Bears", &["Creature"], &["Bear"]),
+            "old fogey": face("Old Fogey", &[], &["Dinosaur"]),
+            "xyru specter": face("Xyru Specter", &[], &["Specter"]),
+            "miss demeanor": face(
+                "Miss Demeanor",
+                &["Creature"],
+                &["Lady", "of", "Proper", "Etiquette"],
+            ),
+            "the good time sleuth": face("The Good Time Sleuth", &["Creature"], &["Human?"]),
+        })
+        .to_string();
+        let db = CardDatabase::from_json_str(&json).unwrap();
+        let vocab = db.creature_type_vocabulary();
+        let offers = |subtype: &str| vocab.iter().any(|entry| entry == subtype);
+
+        for subtype in [
+            "Army",
+            "Balloon",
+            "Blinkmoth",
+            "Camarid",
+            "Caribou",
+            "Deserter",
+            "Dinosaur",
+            "Germ",
+            "Graveborn",
+            "Llama",
+            "Orb",
+            "Pentavite",
+            "Pincher",
+            "Prism",
+            "Scion",
+            "Sculpture",
+            "Serf",
+            "Servo",
+            "Specter",
+            "Tentacle",
+            "Tetravite",
+            "Triskelavite",
+        ] {
+            assert!(offers(subtype), "{subtype} must be a creature type");
+        }
+        // Noncreature subtypes in the committed vocabulary, and type-line
+        // fragments that are no subtype at all.
+        for other in ["Aura", "Clue", "Forest", "Vehicle", "of", "Human?"] {
+            assert!(!offers(other), "{other} must not be a creature type");
+        }
     }
 
     #[test]
@@ -3154,6 +3283,36 @@ mod tests {
         let faces = db.faces_of_card(&orphan);
         assert_eq!(faces.len(), 1);
         assert!(std::ptr::eq(faces[0], &orphan));
+    }
+
+    /// The shipped export holds Marang River Regent, an omen card, under its
+    /// name and again under a key with its oracle id.
+    #[test]
+    fn other_faces_of_card_lists_each_printed_face_once() {
+        let db = CardDatabase::from_json_str(&export_json(&[
+            (
+                "marang river regent",
+                "Marang River Regent",
+                Some("o-mr"),
+                Some(0),
+            ),
+            (
+                "marang river regent [o-mr]",
+                "Marang River Regent",
+                Some("o-mr"),
+                Some(0),
+            ),
+            ("coil and catch", "Coil and Catch", Some("o-mr"), Some(1)),
+        ]))
+        .unwrap();
+        let others = |name: &str| -> Vec<&str> {
+            db.other_faces_of_card(db.get_face_by_name(name).unwrap())
+                .into_iter()
+                .map(|face| face.name.as_str())
+                .collect()
+        };
+        assert_eq!(others("Marang River Regent"), ["Coil and Catch"]);
+        assert_eq!(others("Coil and Catch"), ["Marang River Regent"]);
     }
 
     #[test]

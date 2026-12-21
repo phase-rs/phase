@@ -13,6 +13,7 @@
 
 use engine::game::effects::resolve_ability_chain;
 use engine::game::engine::{apply, EngineError};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_effect::parse_effect_chain;
@@ -121,12 +122,12 @@ fn life(runner: &GameRunner, player: PlayerId) -> i32 {
 }
 
 fn marked_damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 fn loyalty_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Loyalty)
         .copied()
         .unwrap_or(0)
@@ -369,7 +370,7 @@ fn the_face_four_five_body_parses_with_its_removal_clause() {
                 counter_type: Some(CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value: 2 },
                 target: TargetFilter::SelfRef,
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             }
         ),
         "{sub:#?}"
@@ -1773,20 +1774,23 @@ fn published_answers_stay_select_targets_and_each_has_a_click_twin() {
         }
         for id in creatures {
             assert_eq!(
-                select.objects[&id].damage_marked, click.objects[&id].damage_marked,
+                select.objects[&id].damage_marked(Reader::Outside),
+                click.objects[&id].damage_marked(Reader::Outside),
                 "{target:?}: damage on {id:?}"
             );
         }
         assert_eq!(
             select.objects[&b.walker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
-            click.objects[&b.walker].counters.get(&CounterType::Loyalty),
+            click.objects[&b.walker]
+                .counters(Reader::Outside)
+                .get(&CounterType::Loyalty),
             "{target:?}: walker loyalty"
         );
         assert_eq!(
             select.objects[&b.walker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
             Some(&3),
             "{target:?}: reach-guard: the chain ran past the damage"

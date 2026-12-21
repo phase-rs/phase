@@ -13,6 +13,7 @@
 //!
 //! Oracle text below is from Scryfall.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -1163,8 +1164,14 @@ fn escaped_divided_spell_keeps_its_division() {
     assert_eq!(pool(&runner), 0, "X=3 plus {{R}}{{R}}");
     runner.act(GameAction::PassPriority).expect("P0 passes");
     runner.act(GameAction::PassPriority).expect("P1 passes");
-    assert_eq!(runner.state().objects[&ogre].damage_marked, 2);
-    assert_eq!(runner.state().objects[&bear].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&ogre].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        1
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -3044,6 +3051,20 @@ fn verdict(runner: &GameRunner, spell: ObjectId) -> engine::game::ReservationVer
         .expect("reach: the spell has an Oracle alternative")
 }
 
+fn verdict_with_budget(
+    runner: &GameRunner,
+    spell: ObjectId,
+    budget: usize,
+) -> engine::game::ReservationVerdict {
+    engine::game::oracle_alternative_reservation_verdict_with_budget(
+        runner.state(),
+        P0,
+        spell,
+        budget,
+    )
+    .expect("reach: the spell has an Oracle alternative")
+}
+
 /// Demon of Death's Gate in hand, `corpses` Walking Corpses, Ashnod's Altar,
 /// `floating` {C} and an opposing Trinisphere.
 fn demon_with_altar(
@@ -3669,7 +3690,7 @@ fn chalices_then_zahid(kicks: [u32; 2]) -> (GameRunner, ObjectId, Vec<ObjectId>)
         runner.pass_both_players();
         assert_eq!(
             runner.state().objects[&chalice]
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Generic(
                     "charge".into()
                 ))
@@ -3767,17 +3788,80 @@ fn summoning_sick_flyers_are_held_without_a_search() {
 /// Twenty active Birds and nineteen Spheres: {19}{W} is payable with nothing
 /// held, but every hold of four leaves sixteen mana. C(20, 4) = 4,845
 /// assignments exceed the budget, so the alternative stays offered.
+///
+/// This act path is what pins the production budget: no assignment pays here
+/// (every hold leaves 16 of the 20 mana, so a Witness is impossible), so the
+/// offer reaches OptionalCostChoice only if the search at
+/// `RESERVATION_PROBE_BUDGET` ends Exhausted. A Rejected verdict would withdraw
+/// the alternative and the cast would not reach the choice. The compile-time
+/// guard holds the budget under C(20, 4). The act path alone does not tell
+/// Exhausted from a Witness, but no hold pays on this board. The same search is
+/// asserted Exhausted at a small budget on small boards
+/// (`a_small_reservation_budget_is_exhausted_by_seventy_holds`,
+/// `the_production_reservation_budget_settles_a_search_a_small_one_exhausts`).
+/// This test no longer calls the verdict directly, so it runs the 4,096-probe
+/// search only inside the cast.
 #[test]
 fn reservation_search_past_its_budget_keeps_the_offer() {
     let (mut runner, sephara, _) = sephara_with_birds(20, false, 19, &[]);
     const { assert!(engine::game::RESERVATION_PROBE_BUDGET < 4_845) };
-    assert_eq!(
-        verdict(&runner, sephara),
-        engine::game::ReservationVerdict::Exhausted
-    );
     let first = cast_action(&runner, sephara);
     runner.act(first).expect("the cast starts");
     assert_eq!(runner.waiting_for_kind(), "OptionalCostChoice");
+}
+
+/// Eight active Birds and seven Spheres: {7}{W} is payable with nothing held (a
+/// Bird makes the {W}), but every hold of four leaves four Birds, making four of
+/// the eight mana.
+/// The search tries C(8, 4) = 70 holds, each refused, and runs out of budget when
+/// the count passes it: 64 and 69 are Exhausted, 70 finishes with every hold
+/// refused. The same `assign_reserved_legs` search runs as at the production
+/// budget; only the budget differs, and the verdict depends only on whether the
+/// hold count exceeds it, so this board is the 20-Bird one in miniature.
+#[test]
+fn a_small_reservation_budget_is_exhausted_by_seventy_holds() {
+    let (runner, sephara, birds) = sephara_with_birds(8, false, 7, &[]);
+    assert_eq!(birds.len(), 8, "reach: all eight Birds are in play");
+    for (budget, expected) in [
+        (64, engine::game::ReservationVerdict::Exhausted),
+        (69, engine::game::ReservationVerdict::Exhausted),
+        // Reach: the search is not cut short and refuses all 70 holds, so the
+        // Exhausted verdicts above come from the budget, not from the fixture.
+        (70, engine::game::ReservationVerdict::Rejected),
+    ] {
+        assert_eq!(
+            verdict_with_budget(&runner, sephara, budget),
+            expected,
+            "budget {budget}"
+        );
+    }
+}
+
+/// Ten active Birds and nine Spheres: C(10, 4) = 210 holds, all refused. A budget
+/// of 64 runs out, while the production entry, which passes
+/// `RESERVATION_PROBE_BUDGET`, finishes the 210 and rejects. Together with the
+/// compile-time guard on the 20-Bird test this pins the production budget between
+/// 210 and 4,844; equality with the constant holds because the wrapper
+/// `reserved_alternative_verdict` is one line forwarding it.
+#[test]
+fn the_production_reservation_budget_settles_a_search_a_small_one_exhausts() {
+    const { assert!(engine::game::RESERVATION_PROBE_BUDGET >= 210) };
+    let (runner, sephara, _) = sephara_with_birds(10, false, 9, &[]);
+    for (budget, expected) in [
+        (64, engine::game::ReservationVerdict::Exhausted),
+        (209, engine::game::ReservationVerdict::Exhausted),
+        (210, engine::game::ReservationVerdict::Rejected),
+    ] {
+        assert_eq!(
+            verdict_with_budget(&runner, sephara, budget),
+            expected,
+            "budget {budget}"
+        );
+    }
+    assert_eq!(
+        verdict(&runner, sephara),
+        engine::game::ReservationVerdict::Rejected
+    );
 }
 
 /// CR 118.9a: Bringer's own {W}{U}{B}{R}{G} and Fist of Suns' grant are one

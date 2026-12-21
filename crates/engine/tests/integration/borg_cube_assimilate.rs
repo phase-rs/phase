@@ -23,6 +23,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -190,7 +191,7 @@ fn borg_cube_exiles_on_entry_then_assimilates_on_attack() {
     {
         let state = runner.state_mut();
         let obj = state.objects.get_mut(&cube).unwrap();
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 12);
         obj.summoning_sick = false;
     }
@@ -226,7 +227,9 @@ fn borg_cube_exiles_on_entry_then_assimilates_on_attack() {
     );
     assert_eq!(obj.owner, P1, "CR 108.3: ownership is unchanged");
     assert_eq!(
-        obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "CR 122.1: enters with one +1/+1 counter"
     );
@@ -308,7 +311,7 @@ fn borg_cube_assimilate_replaced_by_containment_priest_does_not_run_the_fallback
     {
         let state = runner.state_mut();
         let obj = state.objects.get_mut(&cube).unwrap();
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 12);
         obj.summoning_sick = false;
     }
@@ -333,7 +336,7 @@ fn borg_cube_assimilate_replaced_by_containment_priest_does_not_run_the_fallback
     );
     assert_eq!(
         runner.state().objects[&linked_bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         None,
@@ -506,13 +509,20 @@ fn assimilation_assessor_assimilates_a_creature_card_from_its_linked_pile() {
     );
     assert_eq!(obj.controller, P0);
     assert_eq!(obj.owner, P1);
-    assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(1));
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(1)
+    );
 
     // The unchosen linked card stays exiled with the Assessor; the noncreature
     // and the unrelated exile are untouched.
     assert_eq!(runner.state().objects[&dead_soldier].zone, Zone::Exile);
     assert!(is_linked_to(&runner, dead_soldier, assessor));
-    assert!(runner.state().objects[&dead_soldier].counters.is_empty());
+    assert!(runner.state().objects[&dead_soldier]
+        .counters(Reader::Outside)
+        .is_empty());
     assert_eq!(runner.state().objects[&dead_sorcery].zone, Zone::Exile);
     assert_eq!(runner.state().objects[&unrelated].zone, Zone::Exile);
 
@@ -602,7 +612,12 @@ fn borg_cube_doubled_entry_assimilates_the_card_the_first_trigger_exiled() {
         "the card the first trigger exiled is assimilated by the second"
     );
     assert_eq!(obj.controller, P0);
-    assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(1));
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(1)
+    );
     let other = &runner.state().objects[&untouched];
     assert_eq!(
         other.zone,
@@ -610,7 +625,7 @@ fn borg_cube_doubled_entry_assimilates_the_card_the_first_trigger_exiled() {
         "a card could be assimilated, so the fallback exile does not run"
     );
     assert_eq!(other.controller, P1);
-    assert!(other.counters.is_empty());
+    assert!(other.counters(Reader::Outside).is_empty());
 }
 
 const SMASH_TO_SMITHEREENS: &str =
@@ -660,7 +675,7 @@ fn borg_cube_destroyed_with_its_trigger_on_the_stack_still_assimilates() {
     {
         let state = runner.state_mut();
         let obj = state.objects.get_mut(&cube).unwrap();
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 12);
         obj.summoning_sick = false;
     }
@@ -699,7 +714,12 @@ fn borg_cube_destroyed_with_its_trigger_on_the_stack_still_assimilates() {
         "the departed Cube's trigger assimilates the card it exiled"
     );
     assert_eq!(obj.controller, P0, "under the trigger's controller");
-    assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(1));
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(1)
+    );
     assert_eq!(
         runner.state().objects[&bystander].zone,
         Zone::Battlefield,

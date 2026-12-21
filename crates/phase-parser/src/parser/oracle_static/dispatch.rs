@@ -9,9 +9,9 @@ use super::{
     mana_transform::*, restriction::*, same_is_true::*, type_change::*,
 };
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
-use crate::types::ability::Designation;
-use crate::types::statics::ProhibitionScope;
-use nom::combinator::peek;
+use crate::types::ability::{CombatDamageScope, Designation};
+use crate::types::statics::{DamageResultKeyword, ProhibitionScope};
+use nom::combinator::{all_consuming, peek};
 
 /// CR 201.5: Consume a self-reference subject — `~` (produced by
 /// `normalize_card_name_refs` for "text that refers to the object it's on by
@@ -842,6 +842,19 @@ pub(crate) fn try_parse_lethal_damage_determined_by_power_static(
     })
 }
 
+/// CR 609.4 + CR 120.3d: A damage result rule for all recipients.
+fn parse_global_damage_result_keyword(input: &str) -> OracleResult<'_, DamageResultKeyword> {
+    let (input, _) = tag("all damage is dealt as though its source had ").parse(input)?;
+    let (input, keyword) = value(DamageResultKeyword::Wither, tag("wither")).parse(input)?;
+    let (input, _) = opt(tag(".")).parse(input)?;
+    eof(input)?;
+    Ok((input, keyword))
+}
+
+pub(crate) fn is_global_damage_result_static(lower: &str) -> bool {
+    parse_global_damage_result_keyword(lower).is_ok()
+}
+
 /// CR 509.1b: "Creatures with power <comparison> <quantity> can't
 /// block this creature." — a can't-be-blocked-by restriction whose blocker
 /// filter gates on a power threshold that may be DYNAMIC (Kraken of the Straits:
@@ -1044,6 +1057,32 @@ fn cant_be_targeted_gap(subject: Option<TargetFilter>, original: &str) -> Static
     }
 }
 
+/// CR 615.12: An ongoing prohibition can qualify damage by kind and source.
+pub(crate) fn parse_damage_prevention_disabled_static(
+    input: &str,
+) -> OracleResult<'_, (Option<CombatDamageScope>, Option<TargetFilter>)> {
+    use crate::parser::oracle_nom::target::{parse_self_reference, parse_type_phrase};
+
+    all_consuming(terminated(
+        (
+            opt(value(CombatDamageScope::CombatOnly, tag("combat "))),
+            preceded(
+                tag("damage"),
+                opt(preceded(
+                    tag(" that would be dealt by "),
+                    alt((parse_self_reference, parse_type_phrase)),
+                )),
+            ),
+        ),
+        (
+            alt((tag(" can't"), tag(" cannot"))),
+            tag(" be prevented"),
+            opt(tag(".")),
+        ),
+    ))
+    .parse(input)
+}
+
 pub(crate) fn parse_static_line_inner(
     text: &str,
     inverted: InvertedAsLongAs,
@@ -1067,6 +1106,18 @@ pub(crate) fn parse_static_line_inner(
     }
     let lower = text.to_lowercase();
     let tp = TextPair::new(&text, &lower);
+
+    if let Ok((_, (combat_scope, source_filter))) =
+        parse_damage_prevention_disabled_static(lower.trim())
+    {
+        let mut definition =
+            StaticDefinition::new(StaticMode::DamagePreventionDisabled { combat_scope })
+                .description(text);
+        if let Some(filter) = source_filter {
+            definition = definition.affected(filter);
+        }
+        return Some(definition);
+    }
 
     if let Some(def) = parse_same_is_true_type_static(&text, &lower) {
         return Some(def);
@@ -1101,6 +1152,21 @@ pub(crate) fn parse_static_line_inner(
     // CR 514.2: "Damage isn't removed from [subject] during cleanup steps."
     if let Some(def) = parse_damage_not_removed_during_cleanup(&tp, &text) {
         return Some(def);
+    }
+    // CR 510.1a + CR 101.1: "If ~'s power is negative, <pronoun> assigns
+    // combat damage as though <poss> power were positive" / "~ assigns combat
+    // damage as though <poss> power were positive" (Loot, the Anomaly; Zimone
+    // the Calculating). Runs before the generic leading-if continuous parser so
+    // the self-scoped rule modification is not reduced to an unknown gate.
+    if let Some(def) = super::evasion::parse_assigns_damage_as_though_power_positive(&tp, &text) {
+        return Some(def);
+    }
+    if let Some((keyword, _)) = nom_on_lower(&text, &lower, parse_global_damage_result_keyword) {
+        return Some(
+            StaticDefinition::new(StaticMode::DamageAsThoughSourceHad { keyword })
+                .affected(TargetFilter::Any)
+                .description(text.to_string()),
+        );
     }
     // CR 120.6 + CR 704.5g: "Lethal damage dealt to [subject] is determined by their power
     // rather than their toughness." (Zilortha, Strength Incarnate).
@@ -1190,7 +1256,7 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
-    // CR 510.1c: Attached-object conditional variants must precede the generic
+    // CR 510.1a + CR 101.1: Attached-object conditional variants must precede the generic
     // inverted "As long as ..." rewrite so the condition binds to the
     // enchanted/equipped creature rather than becoming an unrecognized SelfRef
     // condition.
@@ -1593,6 +1659,7 @@ pub(crate) fn parse_static_line_inner(
             StaticDefinition::new(StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: None,
+                input_type: None,
                 concession: crate::types::ability::ManaSpendPermission::AnyColor,
             })
             .affected(TargetFilter::Player)
@@ -2068,7 +2135,7 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- "Each creature you control [with condition] assigns combat damage equal to its toughness" ---
-    // CR 510.1c: Doran-class effects that cause creatures to use toughness for combat damage.
+    // CR 510.1a + CR 101.1: Doran-class effects that cause creatures to use toughness for combat damage.
     if let Some(rest_tp) = nom_tag_tp(&tp, "during your turn, ") {
         if let Some(def) = parse_assigns_damage_from_toughness(rest_tp.lower, rest_tp.original) {
             return Some(
@@ -2526,14 +2593,21 @@ pub(crate) fn parse_static_line_inner(
         // does nothing, with no `Effect::Unimplemented` to mark the gap. Decline
         // instead, so the line reaches an authority that can model it or is
         // surfaced honestly as unimplemented.
-        if let Some(keyword) = map_keyword(keyword_text) {
+        // CR 205.3 + CR 613.1d: "all creature types" is a layer-4 type grant,
+        // not a keyword.
+        let granted = if is_all_creature_types_phrase(keyword_text) {
+            Some(ContinuousModification::AddAllCreatureTypes)
+        } else {
+            map_keyword(keyword_text).map(|keyword| ContinuousModification::AddKeyword { keyword })
+        };
+        if let Some(modification) = granted {
             let condition = parse_static_condition(condition_text).unwrap_or_else(|| {
                 unparsed_gate_condition(condition_text, ConditionGatePolarity::Positive)
             });
             return Some(
                 StaticDefinition::continuous()
                     .affected(TargetFilter::SelfRef)
-                    .modifications(vec![ContinuousModification::AddKeyword { keyword }])
+                    .modifications(vec![modification])
                     .condition(condition)
                     .description(text.to_string()),
             );
@@ -4152,6 +4226,14 @@ pub(crate) fn parse_static_line_inner(
     // Mirror Gallery (global), Sakashima of a Thousand Faces / Mirror Box
     // ("permanents you control"), Sliver Gravemother / Spider-Verse (subtype).
     if let Some(def) = parse_legend_rule_exemption(&tp, &text) {
+        return Some(def);
+    }
+
+    // --- "Planeswalkers you control aren't put into their owners' graveyards
+    // for having 0 loyalty." (CR 704.5i) ---
+    // Sanctum Lurker: the controller-scoped affected filter is checked
+    // per-permanent by the zero-loyalty SBA.
+    if let Some(def) = parse_zero_loyalty_exemption(&tp, &text) {
         return Some(def);
     }
 

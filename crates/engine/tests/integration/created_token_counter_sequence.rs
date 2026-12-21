@@ -17,6 +17,7 @@
 
 use engine::game::coverage::card_face_gaps;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
@@ -726,8 +727,8 @@ fn wild_hypothesis_counters_land_before_surveil_and_surveil_resolves() {
     let state = runner.state();
     assert_eq!(battlefield_named(state, "Fractal"), vec![fractal]);
     assert_eq!(plus_one_counters(state, fractal), 2);
-    assert_eq!(state.objects[&fractal].power, Some(2));
-    assert_eq!(state.objects[&fractal].toughness, Some(2));
+    assert_eq!(state.objects[&fractal].power(Reader::Outside), Some(2));
+    assert_eq!(state.objects[&fractal].toughness(Reader::Outside), Some(2));
     assert_eq!(
         state.players[0].graveyard.len(),
         3,
@@ -755,7 +756,7 @@ fn wild_hypothesis_surveil_resolves_when_x_is_zero() {
 
 fn plus_one_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1012,7 +1013,7 @@ fn a_later_endure_token_branch_is_the_placement_referent() {
     let state = runner.state();
     let spirit = the_spirit(state, &before);
     assert_eq!(
-        state.objects[&spirit].power,
+        state.objects[&spirit].power(Reader::Outside),
         Some(3),
         "a 2/2 Spirit plus one"
     );

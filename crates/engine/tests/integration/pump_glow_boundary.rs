@@ -8,6 +8,7 @@ use engine::game::engine::{
     apply, apply_for_simulation, resolve_all_ready_prefix_with, resume_restored_stack_automation,
     ResolveAllContinuation,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::{GameAction, ResolveAllConsentDecision, ResolveAllScope};
@@ -46,7 +47,10 @@ fn mana(s: &mut GameScenario, kinds: &[(ManaType, usize)]) {
     );
 }
 fn pt(state: &GameState, id: ObjectId) -> (Option<i32>, Option<i32>) {
-    (state.objects[&id].power, state.objects[&id].toughness)
+    (
+        state.objects[&id].power(Reader::Outside),
+        state.objects[&id].toughness(Reader::Outside),
+    )
 }
 // Decode the serialized observation, so these discriminators compile against base production.
 fn glows(events: &[GameEvent]) -> Vec<Value> {
@@ -223,7 +227,7 @@ fn shrink_swap_damage_and_equal_swap_are_distinct() {
             }
             "Lightning Bolt" => {
                 assert_eq!(pt(out.state(), carp), (Some(2), Some(5)));
-                assert_eq!(out.state().objects[&carp].damage_marked, 3);
+                assert_eq!(out.state().objects[&carp].damage_marked(Reader::Outside), 3);
                 assert!(glows(out.events()).is_empty());
             }
             _ => unreachable!(),
@@ -458,6 +462,7 @@ fn current_writer_save_resumes_in_the_explicit_runner() {
             actor,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::FullControl,
+                boundary: None,
             },
         )
         .unwrap();
@@ -497,6 +502,7 @@ fn current_writer_save_resumes_in_the_explicit_runner() {
             actor,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::Standard,
+                boundary: None,
             },
         )
         .unwrap();
@@ -716,7 +722,7 @@ fn brave_kin_activation_and_simultaneous_cleanup_publish_final_readings() {
             only(out.events(), out.state(), bear, (5, 5, 3, 3));
             let out = r.cast(bolt).target_object(bear).resolve();
             assert!(glows(out.events()).is_empty());
-            assert_eq!(out.state().objects[&bear].damage_marked, 3);
+            assert_eq!(out.state().objects[&bear].damage_marked(Reader::Outside), 3);
         } else {
             let out = r.activate(duo, 0).target_object(bear).resolve();
             only(out.events(), out.state(), bear, (3, 3, 1, 1));
@@ -763,7 +769,7 @@ fn brave_kin_activation_and_simultaneous_cleanup_publish_final_readings() {
         );
         // CR 514.2: damage removal and end-of-turn expiry happen simultaneously.
         assert_eq!(r.state().objects[&bear].zone, Zone::Battlefield);
-        assert_eq!(r.state().objects[&bear].damage_marked, 0);
+        assert_eq!(r.state().objects[&bear].damage_marked(Reader::Outside), 0);
         only(
             &events,
             r.state(),
@@ -916,7 +922,7 @@ fn horde_late_counter_cost_is_settled_in_the_remainder_and_on_the_wire() {
     // CR 122.1a + CR 613.4c: Feeder's two entered counters make its printed 0/0 a 2/2.
     assert_eq!(
         r.state().objects[&feeder]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&2),
     );
@@ -982,7 +988,7 @@ fn horde_late_counter_cost_is_settled_in_the_remainder_and_on_the_wire() {
     );
     assert_eq!(
         state.objects[&feeder]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1),
     );
@@ -1049,7 +1055,7 @@ fn packleader_observes_entered_counters_not_the_later_presentation() {
         assert_eq!(pt(entered.state(), trisk), (Some(4), Some(4)));
         assert_eq!(
             entered.state().objects[&trisk]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&3)
         );
@@ -1289,6 +1295,7 @@ fn restored_stack_automation_resume_advances_the_identity_when_it_progresses() {
             actor,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::FullControl,
+                boundary: None,
             },
         )
         .unwrap();
@@ -1328,6 +1335,7 @@ fn restored_stack_automation_resume_advances_the_identity_when_it_progresses() {
             actor,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::Standard,
+                boundary: None,
             },
         )
         .unwrap();

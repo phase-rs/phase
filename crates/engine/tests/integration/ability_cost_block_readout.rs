@@ -394,8 +394,11 @@ fn carve_out_does_not_swallow_a_mixed_tap_plus_life_cost() {
 ///     a constant-false on `EffectCost`.
 #[test]
 fn structurally_refused_effect_cost_is_not_read_out() {
-    // Crackleburr's untap-two-red-creatures cost is an `EffectCost{SetTapState}`,
-    // a shape `supports_effect_cost_payment` refuses on every board.
+    // A synthetic `EffectCost{SetTapState}` shape is one
+    // `supports_effect_cost_payment` refuses on every board. No printed card
+    // in the untap-cost class exhibits it now (Crackleburr's and Halo
+    // Fountain's untap costs parse as typed `TapCreatures` costs), so this
+    // fixture exists only to pin the structural-refusal classification.
     let refused_effect_cost = || {
         AbilityDefinition::new(AbilityKind::Activated, draw_effect()).cost(
             AbilityCost::EffectCost {
@@ -414,7 +417,7 @@ fn structurally_refused_effect_cost_is_not_read_out() {
             scenario.at_phase(Phase::PreCombatMain);
             scenario.with_life(P0, life);
             let obj = scenario
-                .add_creature(P0, "Crackleburr", 2, 2)
+                .add_creature(P0, "Structurally Refused Cost Fixture", 2, 2)
                 // index 0: the structurally-refused EffectCost
                 .with_ability_definition(refused_effect_cost())
                 // index 1: the MANDATORY paired positive on the same object
@@ -425,7 +428,7 @@ fn structurally_refused_effect_cost_is_not_read_out() {
                 .state_mut()
                 .objects
                 .get_mut(&obj)
-                .expect("Crackleburr exists")
+                .expect("fixture exists")
                 .tapped = tapped;
 
             let read_out: Vec<usize> = blocked(&runner, obj)

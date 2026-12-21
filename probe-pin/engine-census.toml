@@ -113,8 +113,8 @@ claim = "the production half fails DOWNWARD, and the pinned tuple + adjudication
   count = 0
   [probe.expect]
   outcome = "fail"
-  anchor  = ["left: (28, 24)",
-             "right: (29, 24)",
+  anchor  = ["left: (34, 25)",
+             "right: (35, 25)",
              "THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES"]
 
 [[probe]]
@@ -131,7 +131,7 @@ claim = "the cfg(test) half is pinned INDEPENDENTLY of the production half"
   count = 1
   [probe.expect]
   outcome = "fail"
-  anchor  = ["left: (29, 23)", "right: (29, 24)"]
+  anchor  = ["left: (35, 24)", "right: (35, 25)"]
 
 [[probe]]
 id    = "P3_walk_reaches_phase_ai_and_skips_comments"
@@ -148,7 +148,7 @@ claim = "the phase-ai root is walked, zero-hit files are visited, and COMMENT li
   count = 4
   [probe.expect]
   outcome = "fail"
-  anchor  = ["left: (30, 24)", "right: (29, 24)"]
+  anchor  = ["left: (36, 25)", "right: (35, 25)"]
 
 [[probe]]
 id    = "P4_counting_is_per_line"
@@ -164,7 +164,7 @@ claim = "the count sums LINES, not files -- two planted lines in one file move i
   count = 2
   [probe.expect]
   outcome = "fail"
-  anchor  = ["left: (31, 24)", "right: (29, 24)"]
+  anchor  = ["left: (37, 25)", "right: (35, 25)"]
 
 [[probe]]
 id    = "P5_relocation_preserves_the_count"
@@ -186,13 +186,13 @@ claim = "the per-file multiset is pinned INDEPENDENTLY of the total -- the reloc
   [[probe.assert_count]]
   file  = "crates/engine/src/game/interaction.rs"
   text  = "WaitingFor::LoopShortcut {"
-  count = 7
+  count = 8
   [probe.expect]
   outcome = "fail"
   # The integer in the second anchor is a COUNT, not a line number -- see the DISCLOSURE in the
   # census file's own prose. No lint distinguishes the two in that slot.
   anchor  = ["the COUNT can be preserved by a move that relocates a writer",
-             "(\"engine/src/game/interaction.rs\", 6)"]
+             "(\"engine/src/game/interaction.rs\", 7)"]
 
 [[probe]]
 id    = "P6_second_validate_pins_consumer"

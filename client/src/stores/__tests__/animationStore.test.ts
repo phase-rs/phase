@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { useAnimationStore } from "../animationStore";
+import { flightVeilCovers, useAnimationStore } from "../animationStore";
 import type { AnimationStep } from "../../animation/types";
 import type { GameEvent } from "../../adapter/types";
 
@@ -113,6 +113,49 @@ describe("animationStore", () => {
       useAnimationStore.getState().veilFlight(7);
 
       expect(useAnimationStore.getState().veiledObjectIds.size).toBe(0);
+    });
+
+    it("keeps the except-stack scope independent of the full flight veil", () => {
+      useAnimationStore.getState().veilFlight(7, "except-Stack");
+      expect(flightVeilCovers(useAnimationStore.getState(), 7, "Hand")).toBe(true);
+      expect(flightVeilCovers(useAnimationStore.getState(), 7, "Stack")).toBe(false);
+
+      useAnimationStore.getState().veilFlight(7, "all");
+      useAnimationStore.getState().veilFlight(9, "except-Stack");
+      expect([...useAnimationStore.getState().flightVeilScopes.get(7)!].sort()).toEqual(["all", "except-Stack"]);
+      expect(flightVeilCovers(useAnimationStore.getState(), 7, "Stack")).toBe(true);
+      expect(flightVeilCovers(useAnimationStore.getState(), 9, "Stack")).toBe(false);
+
+      useAnimationStore.getState().unveilFlight(7, "all");
+      expect(flightVeilCovers(useAnimationStore.getState(), 7, "Stack")).toBe(false);
+      expect(flightVeilCovers(useAnimationStore.getState(), 7, "Hand")).toBe(true);
+      useAnimationStore.getState().unveilFlight(7, "except-Stack");
+      expect(useAnimationStore.getState().flightVeilScopes.has(7)).toBe(false);
+      expect(useAnimationStore.getState().flightVeilScopes.get(9)?.has("except-Stack")).toBe(true);
+    });
+
+    it("keeps the except-stack scope through step advances and clears it with clearQueue", () => {
+      useAnimationStore.getState().enqueueSteps([makeStep(), makeStep()], 1);
+      useAnimationStore.getState().veilFlight(7, "except-Stack");
+
+      useAnimationStore.getState().advanceStep();
+      expect(flightVeilCovers(useAnimationStore.getState(), 7, "Hand")).toBe(true);
+      expect(flightVeilCovers(useAnimationStore.getState(), 7, "Stack")).toBe(false);
+      useAnimationStore.getState().advanceStep();
+      expect(flightVeilCovers(useAnimationStore.getState(), 7, "Hand")).toBe(true);
+      expect(flightVeilCovers(useAnimationStore.getState(), 7, "Stack")).toBe(false);
+
+      useAnimationStore.getState().clearQueue();
+      expect(useAnimationStore.getState().flightVeilScopes.has(7)).toBe(false);
+    });
+
+    it("keeps the except-stack scope on clearQueue only when flights are kept", () => {
+      useAnimationStore.getState().veilFlight(7, "except-Stack");
+      useAnimationStore.getState().clearQueue({ keepFlightVeils: true });
+      expect(useAnimationStore.getState().flightVeilScopes.get(7)?.has("except-Stack")).toBe(true);
+
+      useAnimationStore.getState().clearQueue();
+      expect(useAnimationStore.getState().flightVeilScopes.has(7)).toBe(false);
     });
   });
 

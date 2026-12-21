@@ -27,6 +27,12 @@ const persistence = vi.hoisted(() => ({
   ),
 }));
 
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../services/draftPersistence", () => persistence);
 
 import { EMPTY_DRAFT_POOL_GROUPS, type DraftPlayerView } from "../draft-adapter";
@@ -104,7 +110,7 @@ function view(pickNumber: number): DraftPlayerView {
   };
 }
 
-function welcome(initialView: DraftPlayerView): DraftP2PMessage {
+function welcome(initialView: DraftPlayerView): Extract<DraftP2PMessage, { type: "draft_welcome" }> {
   return {
     type: "draft_welcome",
     draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
@@ -335,6 +341,47 @@ describe("P2P draft guest receive ordering", () => {
     for (const guest of guests.splice(0)) guest.dispose();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("accepts a reserved launch for the pod named in the lobby welcome and refuses another pod", async () => {
+    const { guest, conn, events } = createGuest({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
+    const podId = "5G9CD0";
+    const initialized = guest.initialize();
+    await conn.receiveRaw(rawMessage({ ...welcome({ ...view(1), status: "Lobby" }), draftCode: podId }));
+    await initialized;
+
+    function reservedLaunch(podId: string): Extract<DraftP2PMessage, { type: "draft_match_start" }> {
+      const matchId = "r1-t0";
+      const roomCode = `${podId}-${matchId}`;
+      const binding = {
+        podId, matchId, round: 1, revision: 0, matchAuthoritySeat: 1,
+        sessionKey: crypto.randomUUID(), lease: crypto.randomUUID(), nonce: crypto.randomUUID(),
+      };
+      return {
+        type: "draft_match_start",
+        launch: {
+          type: "HumanGuest", matchId, round: 1, localSeat: 2, opponentSeat: 1, opponentName: "Opponent",
+          matchRoomCode: roomCode, matchHostPeerId: roomCode, binding, matchConfig: { match_type: "Bo1" },
+          localDeck: { main_deck: ["Typhoid Rats"], sideboard: [], commander: [] },
+          roomAdmission: {
+            credential: crypto.randomUUID(),
+            binding: {
+              route: "OrdinaryLimited", roomCode, match: binding, lifetime: crypto.randomUUID(),
+              minimumDeckSize: 40, gameToPod: [1, 2], podToGame: { 1: 0, 2: 1 },
+              hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
+            },
+          },
+        },
+      };
+    }
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await conn.receiveRaw(rawMessage(reservedLaunch("0YR0Z6")));
+    expect(warn).toHaveBeenCalledExactlyOnceWith("[P2PDraftGuest] Reserved launch refused for the current pod or seat");
+    const expected = reservedLaunch(podId);
+    await conn.receiveRaw(rawMessage(expected));
+    expect(events.filter((event) => event.type === "matchStart"))
+      .toEqual([{ type: "matchStart", launch: expected.launch }]);
   });
 
   it.each(["new", "reconnect"] as const)(
@@ -1448,6 +1495,31 @@ describe("P2P draft guest receive ordering", () => {
       expect(persistence.clearDraftGuestRecovery).not.toHaveBeenCalled();
     },
   );
+
+  // Review F1: every engine view publishes `addable_cards`, and the deck
+  // builder reads it as it renders. A frame without it never reaches the
+  // guest's view; the same frame with an empty list installs.
+  it("never installs a view without its addable names, and installs an empty list", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { guest, conn, events } = createGuest({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
+    const initialized = guest.initialize();
+    await conn.receiveRaw(rawMessage(welcome(view(1))));
+    await initialized;
+    events.length = 0;
+
+    const { addable_cards: _omitted, ...withoutAddables } = view(2);
+    await conn.receiveRaw(rawMessage({ type: "draft_state_update", view: withoutAddables as DraftPlayerView }));
+    expect(warn.mock.calls
+      .filter(([label]) => label === "[DraftPeerSession] decode error:")
+      .map(([, error]) => String(error)))
+      .toEqual(["Error: Invalid draft message: addable_cards must be an array of at most 1011 entries"]);
+    expect(events.some((event) => event.type === "viewUpdated")).toBe(false);
+    expect(guest.view).toEqual(view(1));
+
+    const empty = { ...view(2), addable_cards: [] };
+    await conn.receiveRaw(rawMessage({ type: "draft_state_update", view: empty }));
+    await vi.waitFor(() => expect(guest.view).toEqual(empty));
+  });
 
   it("still reports an active handshake persistence failure", async () => {
     persistence.saveDraftGuestSession.mockRejectedValueOnce(new Error("IDB unavailable"));

@@ -134,20 +134,20 @@ const DERIVED_NOT_DESERIALIZED: &[&str] = &[
     "unimplemented_mechanics",
 ];
 
-fn gunzip(bytes: &[u8]) -> String {
+fn gunzip(bytes: &[u8]) -> serde_json::Value {
     let mut json = String::new();
     flate2::read::GzDecoder::new(bytes)
         .read_to_string(&mut json)
         .expect("fixture .json.gz inflates to UTF-8 JSON");
+    let mut document = serde_json::from_str(&json).expect("fixture parses as JSON");
     // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
-    engine::types::game_state::record_captured_onsets_json(&json)
+    engine::types::game_state::record_captured_onsets(&mut document);
+    document
 }
 
 fn seat_zero_projection() -> GameState {
-    let json = gunzip(include_bytes!("../fixtures/dina_conqueror_4p.json.gz"));
-    let envelope: serde_json::Value =
-        serde_json::from_str(&json).expect("dump envelope parses as JSON");
-    let state = serde_json::from_value::<PersistedGameState>(envelope["gameState"].clone())
+    let mut envelope = gunzip(include_bytes!("../fixtures/dina_conqueror_4p.json.gz"));
+    let state = serde_json::from_value::<PersistedGameState>(envelope["gameState"].take())
         .expect("gameState deserializes through the production decoder")
         .into_game_state()
         .expect("persisted snapshot satisfies the checked restore contract");
@@ -281,8 +281,8 @@ fn collect_gz(dir: &Path, out: &mut Vec<PathBuf>) {
         if path.is_dir() {
             // The `legacy_deferred_spell_delivery` fixtures are real BASE-era snapshots that
             // carry the retired `deferred_spell_delivery` key; the production decoder refuses
-            // them by design (pinned by `legacy_deferred_spell_delivery_restore`), so this
-            // walk, which must decode every dump it visits, cannot include them.
+            // them by design (pinned by `legacy_deferred_spell_delivery_restore`). This
+            // walk excludes that directory.
             if path
                 .file_name()
                 .is_some_and(|name| name == "legacy_deferred_spell_delivery")
@@ -336,23 +336,37 @@ fn fixpoint_delta(object: &GameObject) -> Option<String> {
 
 #[test]
 fn wire_round_trip_is_a_fixpoint() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dellian = root.join("tests/fixtures/dellian_emblem_conqueror_4p.json.gz");
+    let mut checked_dellian = false;
     let mut files = Vec::new();
-    collect_gz(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"),
-        &mut files,
-    );
+    collect_gz(&root.join("tests/fixtures"), &mut files);
     files.sort();
     let (mut wrapped, mut bare, mut objects) = (0, 0, 0);
     for path in &files {
-        let json = gunzip(&std::fs::read(path).expect("fixture reads"));
-        let envelope: serde_json::Value =
-            serde_json::from_str(&json).expect("fixture parses as JSON");
-        let persisted = if let Some(state) = envelope.get("gameState") {
+        let mut envelope = gunzip(&std::fs::read(path).expect("fixture reads"));
+        let persisted = if let Some(state) = envelope
+            .as_object_mut()
+            .and_then(|fields| fields.remove("gameState"))
+        {
             wrapped += 1;
-            state.clone()
+            if path == &dellian {
+                // Even without the legacy cast total, the capture still has obsolete
+                // graveyard triggers. Use the separate loop board for the object walk.
+                let error = serde_json::from_value::<PersistedGameState>(state)
+                    .expect_err("the captured Dellian triggers must be refused");
+                assert_eq!(
+                    error.to_string(),
+                    "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+                );
+                checked_dellian = true;
+                engine::types::game_state::dellian_loop_test_scenario()["gameState"].take()
+            } else {
+                state
+            }
         } else if envelope.get("objects").is_some() && envelope.get("turn_number").is_some() {
             bare += 1;
-            envelope.clone()
+            envelope
         } else {
             // A dump whose shape drifted must panic with its path rather than be
             // silently skipped into an absence-shaped pass.
@@ -382,6 +396,11 @@ fn wire_round_trip_is_a_fixpoint() {
                     path.display()
                 )
             });
+        assert!(
+            !state.objects.is_empty(),
+            "{} has no objects",
+            path.display()
+        );
         for object in state.objects.values() {
             if let Some(delta) = fixpoint_delta(object) {
                 panic!(
@@ -393,6 +412,7 @@ fn wire_round_trip_is_a_fixpoint() {
             objects += 1;
         }
     }
+    assert!(checked_dellian, "the walk reached the Dellian capture");
     // Both shape classes must be walked: dropping the bare-`GameState` arm goes red here,
     // where a numeric floor would still pass on the wrapped majority.
     assert!(wrapped > 0 && bare > 0, "both dump shapes are walked");

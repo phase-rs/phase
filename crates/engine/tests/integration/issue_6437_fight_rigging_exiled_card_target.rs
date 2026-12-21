@@ -30,6 +30,7 @@
 //!
 //! Oracle text is quoted verbatim from Scryfall (`client/public/card-data.json`).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -92,7 +93,7 @@ fn p1p1_counters(runner: &GameRunner, id: engine::types::identifiers::ObjectId) 
         .objects
         .get(&id)
         .expect("object still present")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

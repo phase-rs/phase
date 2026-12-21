@@ -15,6 +15,7 @@
 //! existing `up_to` submit gate accepts the empty selection.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::actions::GameAction;
@@ -197,8 +198,12 @@ fn choco_decline_hand_keep_puts_forest_tapped() {
     // Choco's landfall resolved: 3/5 becomes 4/5 until end of turn.
     engine::game::layers::evaluate_layers(runner.state_mut());
     let choco_obj = &runner.state().objects[&choco];
-    assert_eq!(choco_obj.power, Some(4), "landfall +1/+0 resolved");
-    assert_eq!(choco_obj.toughness, Some(5));
+    assert_eq!(
+        choco_obj.power(Reader::Outside),
+        Some(4),
+        "landfall +1/+0 resolved"
+    );
+    assert_eq!(choco_obj.toughness(Reader::Outside), Some(5));
 }
 
 /// Hostile: two Birds attack, so look at two. Decline the hand keep, take the
@@ -480,6 +485,6 @@ fn choco_hand_takes_only_land_leaves_empty_land_prompt() {
     // No land entered, so no landfall fired: Choco stays 3/5.
     engine::game::layers::evaluate_layers(runner.state_mut());
     let choco_obj = &runner.state().objects[&choco];
-    assert_eq!(choco_obj.power, Some(3));
-    assert_eq!(choco_obj.toughness, Some(5));
+    assert_eq!(choco_obj.power(Reader::Outside), Some(3));
+    assert_eq!(choco_obj.toughness(Reader::Outside), Some(5));
 }

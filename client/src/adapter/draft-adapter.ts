@@ -1,5 +1,5 @@
 import type * as DraftWasm from "@wasm/draft";
-import type { CardPrinting, DeckPrinting, MatchConfig } from "./types";
+import type { CardPrinting, CardType, DeckPrinting, MatchConfig } from "./types";
 import type {
   LlmDraftOutcome,
   LlmDraftPickRequest,
@@ -21,6 +21,30 @@ export interface LlmDraftResponsePayload {
 
 /** One slot per main-deck name, with null for a virtual addable copy. */
 export type DraftDeckCopySelection = ReadonlyArray<string | null>;
+
+export interface AcceptedDraftPhysicalCopy {
+  instance_id: string;
+  name: string;
+  printing?: CardPrinting;
+}
+
+export interface AcceptedDraftCopyPartition {
+  main_slots: Array<AcceptedDraftPhysicalCopy | null>;
+  sideboard: AcceptedDraftPhysicalCopy[];
+  companion_index?: number;
+}
+
+/** Private result of the P2P coordinator's seat submission. Remove before publishing the view. */
+export type DraftSeatDeckSubmission = DraftPlayerView & {
+  accepted_deck?: {
+    mainDeck: string[];
+    commanders: string[];
+    companion: string | null;
+    printings: DeckPrinting[];
+    copySelection?: DraftDeckCopySelection;
+    sideboardCopyIds?: string[];
+  } | null;
+};
 
 export interface DraftCardInstance {
   instance_id: string;
@@ -103,6 +127,19 @@ export interface DraftWorkspaceRowClassification {
   noncreature_instance_ids: string[];
 }
 
+/** Secondary order key mirroring `draft_core::view::PoolOrderKey`. */
+export type PoolOrderKey = "mana_value" | "color" | "type" | "rarity" | "name";
+
+/** Primary grouping mirroring `draft_core::view::PoolGroupingKey`. */
+export type PoolGroupingKey = "mana_value" | "color" | "type" | "rarity";
+
+/** Inclusive mana-value bounds mirroring `draft_core::view::ManaValueRange`;
+ * `max: null` has no upper bound. */
+export interface ManaValueRange {
+  min: number;
+  max: number | null;
+}
+
 /** Typed filter contract mirroring `draft_core::view::PoolFilter` (#7546):
  * the display sends WHAT it asks for; the engine decides WHICH instances
  * match. Empty axis = unconstrained. */
@@ -111,6 +148,30 @@ export interface PoolFilter {
   types: DraftPoolGroupKind[];
   colors: DraftPoolGroupKind[];
   rarities: DraftPoolGroupKind[];
+  mana_value?: ManaValueRange | null;
+}
+
+/** One display request for a listing (`draft_core::view::PoolListingRequest`). */
+export interface PoolListingRequest {
+  distribution?: PackDistribution;
+  grouping: PoolGroupingKey;
+  order: PoolOrderKey | null;
+  filter: PoolFilter;
+}
+
+/** One primary group of a projected listing (`draft_core::view::PoolListingGroup`). */
+export interface PoolListingGroup {
+  kind: DraftPoolGroupKind;
+  instance_ids: string[];
+}
+
+/** The engine's final projection of a listing (`draft_core::view::PoolListingProjection`):
+ * the matching copies by primary group, each group in its final order, and the
+ * matching and total counts of the listing. */
+export interface PoolListingProjection {
+  groups: PoolListingGroup[];
+  matching: number;
+  total: number;
 }
 
 /** Engine-computed filter option lists (`draft_core::view::PoolFilterOptions`):
@@ -1113,6 +1174,8 @@ export interface DraftPlayerViewFields {
   submitted_companion?: string;
   submitted_main_deck?: string[];
   submitted_main_printings?: DeckPrinting[];
+  /** Compatibility route for a restored Cube with unsupported exact additions. */
+  p2p_deck_submission?: "NamesOnly";
   draft_effects: DraftCardInstance[];
   /** Engine-owned grouping, ordering, and duplicate counts for the pool. */
   pool_groups: DraftPoolGroups;
@@ -1299,6 +1362,7 @@ export function setPackSequence(
 
 export interface SuggestedDeck {
   main_deck: string[];
+  main_copy_ids?: string[];
   main_printings?: DeckPrinting[];
   lands: Record<string, number>;
   /**
@@ -1335,6 +1399,177 @@ export type RestorableDraftSessionVerdict =
   | { type: "Incompatible" }
   | { type: "Unreadable" };
 
+// ── Deck workspace policy and analysis ──────────────────────────────────
+
+// @sync-with: crates/draft-core/src/workspace.rs
+/** Where a virtual addition sits: the Deck, the Pool (sideboard), or a saved
+ *  copy whose placement is missing. */
+export type DraftWorkspaceZone = "deck" | "pool" | "unplaced";
+
+export interface DraftWorkspaceVirtualCopy {
+  instance_id: string;
+  name: string;
+  zone: DraftWorkspaceZone;
+}
+
+export interface DraftWorkspacePolicyRequest {
+  addable_cards: string[];
+  grantable_commander_fillers: GrantableCommanderFiller[];
+  virtual_copies: DraftWorkspaceVirtualCopy[];
+}
+
+export interface DraftWorkspaceAdditionCapacity {
+  name: string;
+  /** Already bounded by `remaining_materialization`. */
+  remaining: number;
+}
+
+/**
+ * The engine's addition capabilities for one workspace, measured after the
+ * repair it names. The display reads these and applies `remove_virtual_ids`;
+ * it never counts copies against a cap itself.
+ */
+export interface DraftWorkspacePolicy {
+  addable: DraftWorkspaceAdditionCapacity[];
+  remaining_materialization: number;
+  virtual_deck_only_ids: string[];
+  remove_virtual_ids: string[];
+}
+
+export type DraftWorkspaceSuggestionMode = "FullDeck" | "AutoLands";
+
+export interface DraftWorkspaceSuggestionRequest {
+  policy: DraftWorkspacePolicyRequest;
+  mode: DraftWorkspaceSuggestionMode;
+  requested: Record<string, number>;
+}
+
+export interface DraftWorkspaceAdditionQuantity {
+  name: string;
+  count: number;
+}
+
+export interface DraftWorkspaceSuggestionPlan {
+  remove_virtual_ids: string[];
+  additions: DraftWorkspaceAdditionQuantity[];
+}
+
+/** How a deck submission registers its main deck: by exact drafted copy, or by name. */
+export type DeckRegistrationRoute = "exact-copies" | "names";
+
+export interface DraftRegistrationCopy {
+  instance_id: string;
+  name: string;
+}
+
+export type DraftRegistrationSlot =
+  | { kind: "drafted"; instance_id: string }
+  | { kind: "added"; instance_id: string; name: string }
+  | { kind: "named"; name: string };
+
+export interface DraftRegistrationRequest {
+  route: DeckRegistrationRoute;
+  pool: DraftRegistrationCopy[];
+  main_deck: DraftRegistrationSlot[];
+}
+
+export interface DraftRegistrationStandIn {
+  added_instance_id: string;
+  drafted_instance_id: string;
+}
+
+/** The deck a submission registers (CR 100.4b: its sideboard is the drafted copies outside it). */
+export interface DraftRegistration {
+  main_deck: string[];
+  sideboard: string[];
+  sideboard_instance_ids: string[];
+  /** Names route only: the drafted copy each added main-deck copy registers as. */
+  stand_ins: DraftRegistrationStandIn[];
+}
+
+export interface DraftWorkspaceDeckRequest {
+  physical_deck: DraftCardInstance[];
+  deck_columns?: Record<string, number>;
+  virtual_deck: DraftWorkspaceVirtualCopy[];
+  authorized_addition_names: string[];
+}
+
+/** An authorized addition's engine classification; `null` throughout when the
+ *  card database does not know the name. */
+export interface DraftWorkspaceAddition {
+  name: string;
+  card_type: CardType | null;
+  basic_land: boolean | null;
+  land: boolean | null;
+  snow: boolean | null;
+  spell_stack: { row: number; column: number } | null;
+}
+
+export type DraftWorkspaceTypeRowKind =
+  | "Land"
+  | "Sorcery"
+  | "Creature"
+  | "Planeswalker"
+  | "Artifact"
+  | "Enchantment"
+  | "Instant";
+
+export interface DraftWorkspaceTypeRow {
+  core_type: DraftWorkspaceTypeRowKind;
+  count: number;
+}
+
+export interface DraftWorkspaceDeckStatistics {
+  lands: number;
+  spells: number;
+  basic_lands: number;
+  /** Nonland cards by mana value 0, 1, 2, 3, 4, 5 and 6+. */
+  curve: number[];
+  mean_mana_value: number;
+  type_rows: DraftWorkspaceTypeRow[];
+  /** Mana symbols per color, WUBRG. */
+  color_pips: number[];
+}
+
+export interface DraftWorkspaceDeckAnalysis {
+  additions: DraftWorkspaceAddition[];
+  total: number;
+  basic_land_ids: string[];
+  basic_land_count: number;
+  stack_counts: [number, number][];
+  virtual_spells: DraftCardInstance[];
+  nonbasic_physical_deck_ids: string[];
+  removable_virtual_ids: string[];
+  unresolved_ids: string[];
+  /** Absent whenever a Deck card is unresolved. */
+  statistics: DraftWorkspaceDeckStatistics | null;
+  /** The Deck's sections in display order (`draft_core::workspace::DraftWorkspaceDeckSection`). */
+  sections: DraftWorkspaceDeckSection[];
+  /** Every Deck copy that is a land, whatever its other card types (CR 205.2b). */
+  land_ids: string[];
+}
+
+/** Mirrors `draft_core::workspace::DraftWorkspaceDeckSectionKind`. */
+export type DraftWorkspaceDeckSectionKind = "creatures" | "noncreature_spells" | "lands" | "unresolved";
+
+/** Every copy of one name in one Deck section (`draft_core::workspace::DraftWorkspaceDeckRow`). */
+export interface DraftWorkspaceDeckRow {
+  name: string;
+  /** Physical copies in request order, then virtual ones. */
+  instance_ids: string[];
+  count: number;
+  mana_value: number | null;
+  colors: string[];
+  land_kind: "basic" | "nonbasic" | "nonland" | null;
+}
+
+/** One Deck section, its rows in order (`draft_core::workspace::DraftWorkspaceDeckSection`). */
+export interface DraftWorkspaceDeckSection {
+  kind: DraftWorkspaceDeckSectionKind;
+  rows: DraftWorkspaceDeckRow[];
+  count: number;
+}
+
 // ── Lazy WASM singleton ─────────────────────────────────────────────────
 
 let wasmModule: typeof DraftWasm | null = null;
@@ -1348,8 +1583,105 @@ async function ensureDraftWasm(): Promise<typeof DraftWasm> {
   return wasmModule;
 }
 
+/**
+ * Load the draft engine before any workspace is delivered, so the workspace
+ * policy (`resolveWorkspacePolicy`, `planWorkspaceSuggestion`) can answer
+ * synchronously wherever a workspace is reconciled.
+ */
+export async function prepareWorkspacePolicy(): Promise<void> {
+  await ensureDraftWasm();
+}
+
+/** Whether `prepareWorkspacePolicy` has completed, so a caller can skip awaiting it. */
+export function workspacePolicyPrepared(): boolean {
+  return wasmModule !== null;
+}
+
+/**
+ * The engine's workspace policy for `request`, or `null` while the draft engine
+ * is not prepared. Stateless: it reads no session and no card database, so it
+ * runs outside the operation queue.
+ */
+export function resolveWorkspacePolicy(
+  request: DraftWorkspacePolicyRequest,
+): DraftWorkspacePolicy | null {
+  const wasm = wasmModule;
+  if (wasm === null || typeof wasm.resolve_workspace_policy !== "function") return null;
+  return wasm.resolve_workspace_policy(JSON.stringify(request)) as DraftWorkspacePolicy;
+}
+
+/**
+ * The deck a submission registers (`draft_core::workspace::resolve_deck_registration`),
+ * or `null` while the draft engine is not prepared. Stateless: the P2P host
+ * launches with it, and every export, saved deck and Bo3 sideboarding seed
+ * reads it.
+ */
+export function resolveDeckRegistration(request: DraftRegistrationRequest): DraftRegistration | null {
+  const wasm = wasmModule;
+  if (wasm === null || typeof wasm.resolve_deck_registration !== "function") return null;
+  return wasm.resolve_deck_registration(JSON.stringify(request)) as DraftRegistration;
+}
+
+/** The engine's edit applying a suggestion, or `null` while it is not prepared. */
+export function planWorkspaceSuggestion(
+  request: DraftWorkspaceSuggestionRequest,
+): DraftWorkspaceSuggestionPlan | null {
+  const wasm = wasmModule;
+  if (wasm === null || typeof wasm.plan_workspace_suggestion !== "function") return null;
+  return wasm.plan_workspace_suggestion(JSON.stringify(request)) as DraftWorkspaceSuggestionPlan;
+}
+
+let cardDatabaseFetch: Promise<Uint8Array> | null = null;
+
+/**
+ * The card export's bytes for the draft engine. Concurrent callers share one
+ * fetch; nothing is retained once it settles, so a failure is retried by the
+ * next caller and the bytes are not held after they are loaded.
+ */
+export function fetchDraftCardDatabase(): Promise<Uint8Array> {
+  if (cardDatabaseFetch === null) {
+    const fetching = (async () => {
+      const response = await fetch(__CARD_DATA_URL__);
+      return new Uint8Array(await response.arrayBuffer());
+    })();
+    cardDatabaseFetch = fetching;
+    const release = () => {
+      if (cardDatabaseFetch === fetching) cardDatabaseFetch = null;
+    };
+    fetching.then(release, release);
+  }
+  return cardDatabaseFetch;
+}
+
+/**
+ * The engine's classification and statistics for a workspace's Deck. Loads the
+ * card export into the draft engine first when no database is installed; the
+ * fetch happens outside the operation queue and readiness is re-checked inside it.
+ */
+export async function analyzeWorkspaceDeck(
+  request: DraftWorkspaceDeckRequest,
+): Promise<DraftWorkspaceDeckAnalysis> {
+  const loaded = await withDraftEngineOperation((lease) => lease.cardDatabaseLoaded());
+  const database = loaded ? null : await fetchDraftCardDatabase();
+  return withDraftEngineOperation((lease) => {
+    if (!lease.cardDatabaseLoaded()) {
+      if (database === null) throw new Error("Card database is not loaded");
+      lease.loadCardDatabase(database);
+    }
+    return lease.analyzeWorkspaceDeck(request);
+  });
+}
+
 export class DraftEngineOperationLease {
   constructor(private readonly wasm: typeof DraftWasm) {}
+
+  cardDatabaseLoaded(): boolean {
+    return this.wasm.card_database_loaded();
+  }
+
+  analyzeWorkspaceDeck(request: DraftWorkspaceDeckRequest): DraftWorkspaceDeckAnalysis {
+    return this.wasm.analyze_workspace_deck(JSON.stringify(request)) as DraftWorkspaceDeckAnalysis;
+  }
 
   /** Opt the draft bots in or out of the built-in draft-guide pick enhancements. */
   setPickEnhancements(enabled: boolean): void {
@@ -1373,14 +1705,14 @@ export class DraftEngineOperationLease {
     ) as LocalFifoSession;
   }
 
-  filterPoolListing(listing: DraftCardInstance[], filter: PoolFilter): string[] {
-    return this.wasm.filter_pool_listing(
+  projectPoolListing(listing: readonly DraftCardInstance[], request: PoolListingRequest): PoolListingProjection {
+    return this.wasm.project_pool_listing(
       JSON.stringify(listing),
-      JSON.stringify(filter),
-    ) as string[];
+      JSON.stringify(request),
+    ) as PoolListingProjection;
   }
 
-  poolFilterOptions(pool: DraftCardInstance[]): PoolFilterOptions {
+  poolFilterOptions(pool: readonly DraftCardInstance[]): PoolFilterOptions {
     return this.wasm.pool_filter_options(JSON.stringify(pool)) as PoolFilterOptions;
   }
 
@@ -1527,6 +1859,12 @@ export class DraftEngineOperationLease {
     return this.wasm.get_bot_deck(botSeat) as SuggestedDeck;
   }
 
+  prepareBotDeck(seat: number, mainDeck: string[], selection: DraftDeckCopySelection): AcceptedDraftCopyPartition {
+    return this.wasm.prepare_bot_deck(
+      seat, JSON.stringify(mainDeck), JSON.stringify(selection),
+    ) as AcceptedDraftCopyPartition;
+  }
+
   loadCardDatabase(cardData: Uint8Array): number {
     return this.wasm.load_card_database(cardData);
   }
@@ -1647,20 +1985,29 @@ export class DraftEngineOperationLease {
     mainDeck: string[],
     commanders: string[] = [],
     companion?: string | null,
-  ): DraftPlayerView {
+    copySelection?: DraftDeckCopySelection,
+    printings?: readonly DeckPrinting[],
+  ): DraftSeatDeckSubmission {
+    if (copySelection !== undefined || printings !== undefined) {
+      return this.wasm.submit_deck_for_seat(
+        seat, JSON.stringify(mainDeck), JSON.stringify(commanders), companion,
+        copySelection === undefined ? undefined : JSON.stringify(copySelection),
+        printings === undefined ? undefined : JSON.stringify(printings),
+      ) as DraftSeatDeckSubmission;
+    }
     if (companion !== undefined && companion !== null) {
       return this.wasm.submit_deck_for_seat(
         seat,
         JSON.stringify(mainDeck),
         JSON.stringify(commanders),
         companion,
-      ) as DraftPlayerView;
+      ) as DraftSeatDeckSubmission;
     }
     return this.wasm.submit_deck_for_seat(
       seat,
       JSON.stringify(mainDeck),
       JSON.stringify(commanders),
-    ) as DraftPlayerView;
+    ) as DraftSeatDeckSubmission;
   }
 
   getViewForSeat(seat: number): DraftPlayerView {
@@ -1892,17 +2239,17 @@ export class DraftAdapter {
   }
 
   /**
-   * Narrow a limited-pool listing through the ENGINE's filtering authority
-   * (#7546 review). Each instance is classified inside draft-core — the
-   * wire-delivered groups are not an input, so a legacy (pre-v11) view
-   * filters every collapsed copy correctly. Stateless — works for P2P
-   * guests; no draft session is required.
+   * The engine's final projection of physical copies for one display request
+   * (`draft_core::view::project_pool_listing`): the copies the filter keeps by
+   * primary group, each group in its final order, with the listing's matching
+   * and total counts. Stateless — usable by P2P guests; no draft session is
+   * required.
    */
-  async filterPoolListing(
-    listing: DraftCardInstance[],
-    filter: PoolFilter,
-  ): Promise<string[]> {
-    return withDraftEngineOperation((lease) => lease.filterPoolListing(listing, filter));
+  async projectPoolListing(
+    listing: readonly DraftCardInstance[],
+    request: PoolListingRequest,
+  ): Promise<PoolListingProjection> {
+    return withDraftEngineOperation((lease) => lease.projectPoolListing(listing, request));
   }
 
   /**
@@ -1910,7 +2257,7 @@ export class DraftAdapter {
    * alone — for views whose delivered groups predate the option fields
    * (review round 5). Never reconstructed in the display layer.
    */
-  async poolFilterOptions(pool: DraftCardInstance[]): Promise<PoolFilterOptions> {
+  async poolFilterOptions(pool: readonly DraftCardInstance[]): Promise<PoolFilterOptions> {
     return withDraftEngineOperation((lease) => lease.poolFilterOptions(pool));
   }
 
@@ -2008,6 +2355,10 @@ export class DraftAdapter {
     return withDraftEngineOperation((lease) => lease.getBotDeck(botSeat));
   }
 
+  async prepareBotDeck(seat: number, mainDeck: string[], selection: DraftDeckCopySelection): Promise<AcceptedDraftCopyPartition> {
+    return withDraftEngineOperation((lease) => lease.prepareBotDeck(seat, mainDeck, selection));
+  }
+
   async boosterPackPoolForGame(): Promise<string[] | null> {
     return withDraftEngineOperation((lease) => lease.boosterPackPoolForGame());
   }
@@ -2099,8 +2450,10 @@ export class DraftAdapter {
     mainDeck: string[],
     commanders: string[],
     companion?: string | null,
-  ): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.submitDeckForSeat(seat, mainDeck, commanders, companion));
+    copySelection?: DraftDeckCopySelection,
+    printings?: readonly DeckPrinting[],
+  ): Promise<DraftSeatDeckSubmission> {
+    return withDraftEngineOperation((lease) => lease.submitDeckForSeat(seat, mainDeck, commanders, companion, copySelection, printings));
   }
 
   async getViewForSeat(seat: number): Promise<DraftPlayerView> {

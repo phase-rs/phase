@@ -91,7 +91,11 @@ fn offer_line(state: &GameState) -> Option<String> {
     };
     Some(format!(
         "bounded={} bound={:?} unbounded={:?} winner={predicted_winner:?}",
-        certificate.per_cycle.is_some(),
+        certificate
+            .per_cycle
+            .as_ref()
+            .and_then(engine::analysis::resource::PeriodSignature::bounding)
+            .is_some(),
         schema.repetition_bound,
         certificate.unbounded
     ))
@@ -184,8 +188,9 @@ fn legacy_could_produce_tags_restore_as_any_produceable_by() {
 /// snapshot carries one table-wide total of the previous turn; for a nonzero total the split between
 /// players is unrecoverable, so production restore refuses it. The dumps stay byte-for-byte as
 /// recorded (evidence). Unlike the ignored whole-population walk below, this runs in every build and
-/// pins each nonzero dump: refused with the legacy message, and restorable once the total is
-/// declared absent (paired, so the refusal is the total's and nothing else's).
+/// retries each dump refused for the total with that field absent. Dellian also carries obsolete
+/// graveyard triggers on Sand Scout and Crawling Sensation. Its separate loop scenario omits both
+/// for the positive control.
 #[test]
 fn every_committed_dump_with_a_nonzero_legacy_spells_cast_total_is_refused() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -219,10 +224,21 @@ fn every_committed_dump_with_a_nonzero_legacy_spells_cast_total_is_refused() {
     }
     // Reach: the refusal population is the one the ticket measured, not an empty walk.
     assert!(refused.len() >= 14, "refused dumps: {refused:#?}");
+    let dellian = PathBuf::from("engine/tests/fixtures/dellian_emblem_conqueror_4p.json.gz");
+    assert!(refused.contains(&dellian), "refused dumps: {refused:#?}");
     for relative in &refused {
-        // The positive control: with the total declared absent the dump restores. Any restore
-        // error, the legacy one or an unrelated one, means the total alone is not the refusal.
-        if let Err(error) = restore_committed(&root.join(relative)) {
+        let path = root.join(relative);
+        let paired = restore_committed(&path);
+        if relative == &dellian {
+            assert_eq!(
+                paired.err().as_deref(),
+                Some("incompatible graveyard trigger limit: legacy once-per-turn firing ledger")
+            );
+            let scenario = engine::types::game_state::dellian_loop_test_scenario();
+            assert!(scenario["gameState"].get("spells_cast_last_turn").is_none());
+            restore_document(&path, scenario, false)
+                .expect("the Dellian loop scenario restores without either legacy ledger");
+        } else if let Err(error) = paired {
             panic!(
                 "{}: the paired restore without the total must succeed, but failed: {error}",
                 relative.display()
@@ -332,8 +348,10 @@ const EXPECTED: &[(&str, &str)] = &[
     ("engine/tests/fixtures/lethal_lifegain_loss_4p.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
     ("engine/tests/fixtures/magda_treasure_turn21_4p.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
     ("engine/tests/fixtures/mass_library_order_turn15.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
+    ("engine/tests/fixtures/mill_loop_sprout_altar_4p.json.gz", "BUDGET Priority"),
     ("engine/tests/fixtures/niv_parun_curiosity_turn44_4p.json.gz", "BUDGET CommanderZoneChoice"),
     ("engine/tests/fixtures/smaug_devil_bats_4p.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
+    ("engine/tests/fixtures/sprout_swarm_upkeep_turn20_4p.json.gz", "BUDGET Priority"),
     ("engine/tests/fixtures/sprout_witherbloom_realistic_lands_4p.json.gz", "BUDGET Priority"),
     ("engine/tests/fixtures/tenacity_exquisite_blood_4p.json.gz", "OFFER@restore bounded=true bound=Measured unbounded=[Life(PlayerId(0)), Life(PlayerId(3))] winner=Some(PlayerId(0))"),
     ("engine/tests/fixtures/vanquish_the_horde_manapayment_4p.json.gz", "BUDGET Priority"),

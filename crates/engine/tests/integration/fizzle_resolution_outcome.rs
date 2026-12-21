@@ -3,6 +3,7 @@
 //! CR 608.2n + CR 608.2p put publication after completion, not at a prompt.
 
 use engine::game::merge::MergeSide;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastCommit, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -770,11 +771,12 @@ fn station_reports_only_after_the_counter_replacement() {
     for (index, total) in totals.iter_mut().enumerate() {
         *r.state_mut() = checked_state(&saved);
         let done = r.act(GameAction::ChooseReplacement { index }).unwrap();
-        *total = r.state().objects[&ship].counters[&CounterType::Generic("charge".into())];
+        *total = r.state().objects[&ship].counters(Reader::Outside)
+            [&CounterType::Generic("charge".into())];
         let stationed = done.events.iter().position(|event| matches!(event, GameEvent::Stationed { spacecraft_id, creature_id, .. } if *spacecraft_id == ship && *creature_id == bear)).unwrap();
         assert!(reports(&done.events[..stationed], entry).is_empty());
         assert_eq!(reports(&done.events[stationed + 1..], entry), [Resolved]);
-        assert_eq!(r.state().objects[&bear].power, Some(2));
+        assert_eq!(r.state().objects[&bear].power(Reader::Outside), Some(2));
     }
     totals.sort_unstable();
     assert_eq!(totals, [5, 6]);
@@ -801,7 +803,7 @@ fn wrangle_checks_power_at_resolution_start_not_after_its_own_control_change() {
             .abilities
             .iter()
             .all(engine::game::ability_utils::ability_definition_supported));
-        assert_eq!(r.state().objects[&angel].power, Some(4));
+        assert_eq!(r.state().objects[&angel].power(Reader::Outside), Some(4));
         let mut cast = r.cast(wrangle).target_object(angel).commit();
         if grow_first {
             respond(&mut cast, growth, angel);
@@ -809,11 +811,17 @@ fn wrangle_checks_power_at_resolution_start_not_after_its_own_control_change() {
         let before = &cast.state().objects[&angel];
         assert_eq!(before.controller, P1);
         assert!(before.tapped);
-        assert_eq!(before.power, Some(if grow_first { 7 } else { 4 }));
+        assert_eq!(
+            before.power(Reader::Outside),
+            Some(if grow_first { 7 } else { 4 })
+        );
         let done = cast.resolve();
         let after = &done.state().objects[&angel];
         assert_eq!(after.controller, if grow_first { P1 } else { P0 });
-        assert_eq!(after.power, Some(if grow_first { 7 } else { 5 }));
+        assert_eq!(
+            after.power(Reader::Outside),
+            Some(if grow_first { 7 } else { 5 })
+        );
         assert_eq!(after.tapped, grow_first);
         assert_eq!(has_keyword(after, &Keyword::Haste), !grow_first);
         exit_then_report(
@@ -1266,7 +1274,10 @@ fn partial_and_zero_target_resolutions_remain_successful() {
     respond(&mut cast, bounce, first);
     let done = cast.resolve();
     assert_eq!(done.zone_of(first), Zone::Hand);
-    assert_eq!(done.state().objects[&second].damage_marked, 1);
+    assert_eq!(
+        done.state().objects[&second].damage_marked(Reader::Outside),
+        1
+    );
     exit_then_report(done.events(), forked, Zone::Graveyard, Resolved);
     for choose_target in [false, true] {
         let mut s = GameScenario::new();
@@ -1348,7 +1359,7 @@ fn activated_target_failure_and_flashback_departure_keep_their_own_identity() {
         if remove_target {
             assert_eq!(r.state().objects[&bear].zone, Zone::Hand);
         } else {
-            assert_eq!(r.state().objects[&bear].damage_marked, 1);
+            assert_eq!(r.state().objects[&bear].damage_marked(Reader::Outside), 1);
         }
     }
     let mut s = GameScenario::new();
@@ -1625,7 +1636,7 @@ fn resolution_free_cast_rider_reports_the_child_only_after_replaced_delivery() {
         parked.waiting_for,
         WaitingFor::ReplacementChoice { .. }
     ));
-    assert_eq!(r.state().objects[&target].damage_marked, 3);
+    assert_eq!(r.state().objects[&target].damage_marked(Reader::Outside), 3);
     assert!(reports(&parked.events, child).is_empty());
     assert!(reports(&parked.events, lower).is_empty());
     let mut replay = GameRunner::from_state(checked_state(r.state()));
@@ -1737,7 +1748,7 @@ fn public_resolve_all_cannot_count_or_publish_a_parked_terminal_delivery() {
         offered.waiting_for,
         WaitingFor::ReplacementChoice { .. }
     ));
-    assert_eq!(r.state().objects[&target].damage_marked, 3);
+    assert_eq!(r.state().objects[&target].damage_marked(Reader::Outside), 3);
     assert_eq!(r.state().objects[&bolt].zone, Zone::Stack);
     assert_eq!(r.state().stack.back().unwrap().id, lower);
     assert!(
@@ -3118,6 +3129,110 @@ fn declining_replaced_chosen_discard_sacrifices_solitary_confinement() {
     solitary_confinement_upkeep_with_two_replacements(false);
 }
 
+/// CR 104.3a + CR 800.4a: a concession at Gemrazer's mutate side choice, by its owner or by the
+/// player who took control of it, reapplies from the journal to the live prompt and chooser.
+#[test]
+fn a_concession_at_the_mutate_choice_reapplies_from_its_journal() {
+    use engine::analysis::repetition_delta::slice_between;
+    use engine::game::period_batch::apply_slice;
+    let concede_and_reapply = |r: &mut GameRunner, seat: PlayerId| {
+        let from = r.state().clone();
+        engine::game::engine::apply(r.state_mut(), seat, GameAction::Concede { player_id: seat })
+            .unwrap();
+        let slice = slice_between(&from, r.state()).expect("the concession extends the journal");
+        let mut applied = from;
+        assert_eq!(apply_slice(&mut applied, &slice), Ok(()));
+        assert_eq!(applied.waiting_for, r.state().waiting_for);
+        assert_eq!(
+            applied
+                .active_mutate_merge_frame()
+                .map(|frame| frame.controller),
+            r.state()
+                .active_mutate_merge_frame()
+                .map(|frame| frame.controller)
+        );
+    };
+
+    let (mut r, _, _) = gemrazer_merge_offer();
+    concede_and_reapply(&mut r, P0);
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let elves = s.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db());
+    let spell = s.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let snatch = s.add_real_card(P1, "Aethersnatch", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(3, ManaType::Green));
+    s.with_mana_pool(P1, mana(6, ManaType::Blue));
+    let mut r = s.build();
+    r.cast(spell)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(elves)
+        .commit();
+    pass_to_caster(&mut r, P1);
+    r.cast(snatch)
+        .target_object(spell)
+        .commit()
+        .stop_at_optional()
+        .try_resolve()
+        .unwrap();
+    r.act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    pass_to_mutate_choice(&mut r, P1, spell, elves);
+    concede_and_reapply(&mut r, P1);
+    assert_mutate_choice(r.state(), P0, spell, elves);
+    assert_eq!(
+        r.state()
+            .active_mutate_merge_frame()
+            .map(|frame| frame.controller),
+        Some(P0)
+    );
+}
+
+/// CR 118.12a: Solitary Confinement's upkeep payment, paid or declined, and the Rest in Peace
+/// answer after it reapply from the journal: the payment's held report travels with its prompt.
+#[test]
+fn solitary_confinement_payment_reapplies_from_its_journal() {
+    use engine::analysis::repetition_delta::slice_between;
+    use engine::game::period_batch::apply_slice;
+    let reapplies = |from: &GameState, to: &GameState, pay: bool| {
+        let slice = slice_between(from, to).expect("one turn's journal extends the other");
+        let mut applied = from.clone();
+        assert_eq!(apply_slice(&mut applied, &slice), Ok(()), "pay = {pay}");
+        assert_eq!(applied.waiting_for, to.waiting_for, "pay = {pay}");
+    };
+    for pay in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::Untap);
+        s.add_real_card(P0, "Solitary Confinement", Zone::Battlefield, db());
+        for _ in 0..2 {
+            s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+        }
+        let card = s.add_real_card(P0, "Forest", Zone::Hand, db());
+        s.add_real_card(P0, "Island", Zone::Hand, db());
+        let mut r = s.build();
+        r.advance_to_phase_collecting_events(Phase::Upkeep);
+        let from = r.state().clone();
+        for _ in 0..2 {
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::UnlessPayment { player: P0, .. }
+        ));
+        reapplies(&from, r.state(), pay);
+        r.act(GameAction::PayUnlessCost { pay }).unwrap();
+        if pay {
+            r.act(GameAction::SelectCards { cards: vec![card] })
+                .unwrap();
+        }
+        r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        reapplies(&from, r.state(), pay);
+    }
+}
+
 /// CR 702.24a: paying cumulative upkeep chooses one discard per age counter.
 #[test]
 fn vexing_sphinx_finishes_after_both_chosen_discards_are_replaced() {
@@ -3140,7 +3255,10 @@ fn vexing_sphinx_finishes_after_both_chosen_discards_are_replaced() {
     for _ in 0..2 {
         events.extend(r.act(GameAction::PassPriority).unwrap().events);
     }
-    assert_eq!(r.state().objects[&sphinx].counters[&CounterType::Age], 2);
+    assert_eq!(
+        r.state().objects[&sphinx].counters(Reader::Outside)[&CounterType::Age],
+        2
+    );
     assert!(
         matches!(&r.state().waiting_for, WaitingFor::UnlessPayment {player:P0, pending_effect,..} if pending_effect.source_id == sphinx)
     );
@@ -3904,7 +4022,7 @@ fn rotating_fireplace_reports_after_both_time_travel_choices() {
         matches!(&r.state().waiting_for,WaitingFor::TimeTravelChoice{player:P0,eligible,phase:TimeTravelPhase::Add} if eligible.contains(&target))
     );
     assert_eq!(
-        r.state().objects[&fireplace].counters[&CounterType::Time],
+        r.state().objects[&fireplace].counters(Reader::Outside)[&CounterType::Time],
         1
     );
     assert!(reports(&intermediate, id).is_empty());
@@ -3915,7 +4033,7 @@ fn rotating_fireplace_reports_after_both_time_travel_choices() {
         },
     );
     assert_eq!(
-        r.state().objects[&fireplace].counters[&CounterType::Time],
+        r.state().objects[&fireplace].counters(Reader::Outside)[&CounterType::Time],
         2
     );
     assert_eq!(reports(&answer, id), [Resolved]);
@@ -3985,7 +4103,7 @@ fn lulu_reports_after_proliferation_and_its_counter_replacement() {
         .position(|c| c.source_name == "Doubling Season")
         .unwrap();
     assert_eq!(
-        r.state().objects[&bear].counters[&CounterType::Plus1Plus1],
+        r.state().objects[&bear].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         1
     );
     assert!(reports(&selected, id).is_empty());
@@ -3996,7 +4114,7 @@ fn lulu_reports_after_proliferation_and_its_counter_replacement() {
         },
     );
     assert_eq!(
-        r.state().objects[&bear].counters[&CounterType::Plus1Plus1],
+        r.state().objects[&bear].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         4
     );
     let placed=answer.iter().position(|event| matches!(event,GameEvent::CounterAdded {object_id,counter_type:CounterType::Plus1Plus1,count:3,..} if *object_id==bear)).unwrap();

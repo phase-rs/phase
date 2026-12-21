@@ -16,6 +16,7 @@ use engine::ai_support::legal_actions;
 use engine::game::casting::can_activate_ability_now;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::restrictions::ability_usage_key;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -373,7 +374,10 @@ fn grizzled_wolverine_pumps_when_blocked_in_declare_blockers_step() {
         outcome.final_waiting_for()
     );
     assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().objects[&wolverine].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&wolverine].power(Reader::Outside),
+        Some(4)
+    );
     assert_eq!(runner.state().phase, Phase::DeclareBlockers);
     // CR 602.5b: only once each turn.
     assert!(
@@ -406,7 +410,10 @@ fn grizzled_wolverine_refused_when_unblocked() {
             "an unblocked Wolverine must refuse the activation"
         );
         refuse_activation(&mut runner, wolverine, idx);
-        assert_eq!(runner.state().objects[&wolverine].power, Some(2));
+        assert_eq!(
+            runner.state().objects[&wolverine].power(Reader::Outside),
+            Some(2)
+        );
     }
 }
 
@@ -485,7 +492,7 @@ fn rampaging_cyclops_weakened_by_two_blockers() {
             .collect();
         let mut runner = scenario.build();
         assert_eq!(
-            runner.state().objects[&cyclops].power,
+            runner.state().objects[&cyclops].power(Reader::Outside),
             Some(4),
             "unblocked outside combat"
         );
@@ -496,7 +503,7 @@ fn rampaging_cyclops_weakened_by_two_blockers() {
         let blocks: Vec<(ObjectId, ObjectId)> = walls.iter().map(|&w| (w, cyclops)).collect();
         advance_to_declare_blockers_priority(&mut runner, &blocks);
         assert_eq!(
-            runner.state().objects[&cyclops].power,
+            runner.state().objects[&cyclops].power(Reader::Outside),
             Some(expected_power),
             "{blockers} blocker(s)"
         );
@@ -531,7 +538,10 @@ fn assert_printed_creature(
     assert_eq!(card.card_types.core_types, [CoreType::Creature]);
     assert_eq!(card.card_types.subtypes, [subtype]);
     assert!(card.card_types.supertypes.is_empty());
-    assert_eq!((card.power, card.toughness), (Some(stats.0), Some(stats.1)));
+    assert_eq!(
+        (card.power(Reader::Outside), card.toughness(Reader::Outside)),
+        (Some(stats.0), Some(stats.1))
+    );
     assert_eq!(card.mana_cost, parse_mtgjson_mana_cost(cost));
 }
 
@@ -583,7 +593,10 @@ fn tap_blue_sources(runner: &mut GameRunner, lands: &[ObjectId]) {
         assert!(card.card_types.core_types.contains(&CoreType::Artifact));
         assert!(card.card_types.core_types.contains(&CoreType::Land));
         assert!(card.card_types.supertypes.is_empty() && card.card_types.subtypes.is_empty());
-        assert_eq!((card.power, card.toughness), (None, None));
+        assert_eq!(
+            (card.power(Reader::Outside), card.toughness(Reader::Outside)),
+            (None, None)
+        );
         runner
             .act(activation_action(land, 0))
             .expect("tap printed mana source");
@@ -710,8 +723,14 @@ fn activate_manticore_damage(
         WaitingFor::Priority { player: _ }
     ));
     assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().objects[&target].damage_marked, 2);
-    assert_eq!(runner.state().objects[&other_target].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&other_target].damage_marked(Reader::Outside),
+        0
+    );
     let after = activation_snapshot(runner, player, source, index);
     assert_eq!(after, (before.0 - 1, 1, 1, before.3 + 1, 0, false));
     println!(
@@ -813,7 +832,10 @@ fn manticore_removed_from_combat_loses_permission_immediately() {
     let card = &runner.state().objects[&enchantment];
     assert_eq!(card.card_types.core_types, [CoreType::Enchantment]);
     assert!(card.card_types.supertypes.is_empty() && card.card_types.subtypes.is_empty());
-    assert_eq!((card.power, card.toughness), (None, None));
+    assert_eq!(
+        (card.power(Reader::Outside), card.toughness(Reader::Outside)),
+        (None, None)
+    );
     assert_eq!(card.mana_cost, parse_mtgjson_mana_cost("{W}"));
     attack(&mut runner, &[source, targets[0], targets[1]]);
     tap_blue_sources(&mut runner, &lands);
@@ -920,7 +942,13 @@ fn manticore_gained_damage_checks_quicksilver_not_opposing_donor() {
         let spell = &runner.state().objects[&unsummon];
         assert_eq!(spell.card_types.core_types, [CoreType::Instant]);
         assert!(spell.card_types.supertypes.is_empty() && spell.card_types.subtypes.is_empty());
-        assert_eq!((spell.power, spell.toughness), (None, None));
+        assert_eq!(
+            (
+                spell.power(Reader::Outside),
+                spell.toughness(Reader::Outside)
+            ),
+            (None, None)
+        );
         assert_eq!(spell.mana_cost, parse_mtgjson_mana_cost("{U}"));
         let mut attackers = vec![blocked, target];
         if !source_blocks {
@@ -934,15 +962,7 @@ fn manticore_gained_damage_checks_quicksilver_not_opposing_donor() {
         runner.act(GameAction::PassPriority).unwrap();
         tap_blue_sources(&mut runner, &lands);
         let gain = ability_index(runner.state(), source, |effect| {
-            matches!(
-                effect,
-                Effect::GainActivatedAbilitiesOfTarget {
-                    target: _,
-                    recipient: _,
-                    scope: _,
-                    duration: _,
-                }
-            )
+            matches!(effect, Effect::GainActivatedAbilitiesOfTarget { .. })
         });
         runner.activate(source, gain).target_object(donor).resolve();
         if matches!(

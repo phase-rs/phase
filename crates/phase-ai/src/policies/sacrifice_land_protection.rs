@@ -57,6 +57,17 @@ impl TacticalPolicy for SacrificeLandProtectionPolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        self.verdict_in_sweep(
+            ctx,
+            &mut super::context::PolicySweep::new(ctx.state, ctx.decision),
+        )
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut super::context::PolicySweep<'_>,
+    ) -> PolicyVerdict {
         let (source_id, ability) = match activation_ability(ctx) {
             Some(activation) => activation,
             None => {
@@ -69,10 +80,10 @@ impl TacticalPolicy for SacrificeLandProtectionPolicy {
         }
 
         let exact_payoff =
-            self_protection_activation_payoff(ctx.state, ctx.ai_player, source_id, &ability);
+            self_protection_activation_payoff(&mut sweep.stack, ctx.ai_player, source_id, &ability);
         if exact_payoff == Some(true)
             || (exact_payoff.is_none()
-                && any_land_sacrifice_protection_payoff(ctx.state, ctx.ai_player, &ability))
+                && any_land_sacrifice_protection_payoff(&mut sweep.stack, ctx.ai_player, &ability))
         {
             return PolicyVerdict::neutral(PolicyReason::new(
                 "sacrifice_land_protection_answerable_threat",
@@ -345,8 +356,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&threat).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(14);
-        obj.toughness = Some(14);
+        obj.set_power(Some(14));
+        obj.set_toughness(Some(14));
         assert!(threat_level(&state, AI, opp) >= THREAT_FLOOR);
 
         let id = safekeeper_on_battlefield(&mut state);
@@ -752,7 +763,12 @@ mod tests {
             );
             let ability = &state.objects[&safekeeper].abilities[0];
             assert_eq!(
-                self_protection_activation_payoff(state, AI, safekeeper, ability),
+                self_protection_activation_payoff(
+                    &mut crate::policies::stack_awareness::StackForecast::new(state),
+                    AI,
+                    safekeeper,
+                    ability
+                ),
                 exact_payoff,
                 "reach guard: {exiler}"
             );
@@ -760,7 +776,11 @@ mod tests {
             // control" is a creature permanent, and the card is a new object,
             // so shroud cannot stop the exile.
             assert!(
-                !any_land_sacrifice_protection_payoff(state, AI, ability),
+                !any_land_sacrifice_protection_payoff(
+                    &mut crate::policies::stack_awareness::StackForecast::new(state),
+                    AI,
+                    ability
+                ),
                 "{exiler}"
             );
             assert_eq!(

@@ -12,11 +12,13 @@
 
 use engine::game::effects::{become_copy, resolve_effect, token_copy};
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::{create_object, move_to_zone};
 use engine::types::ability::{
-    CopyRecipient, Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
+    AbilityCondition, CopyRecipient, Effect, ObjectScope, QuantityExpr, ResolvedAbility,
+    TargetFilter, TargetRef, TypeFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
@@ -47,8 +49,8 @@ fn creature(state: &mut GameState, card_id: u64, name: &str, power: i32) -> Obje
     );
     let object = state.objects.get_mut(&id).unwrap();
     object.base_name = name.to_string();
-    object.base_power = Some(power);
-    object.base_toughness = Some(power);
+    object.set_copiable_base_power(Some(power));
+    object.set_copiable_base_toughness(Some(power));
     object.base_card_types = CardType {
         supertypes: vec![],
         core_types: vec![CoreType::Creature],
@@ -345,8 +347,14 @@ fn polyraptor_dealt_lethal_damage_still_creates_its_copy() {
         .filter(|object| object.is_token && object.name == "Polyraptor")
         .collect();
     assert_eq!(copies.len(), 1);
-    assert_eq!((copies[0].power, copies[0].toughness), (Some(5), Some(5)));
-    assert_eq!(copies[0].damage_marked, 0);
+    assert_eq!(
+        (
+            copies[0].power(Reader::Outside),
+            copies[0].toughness(Reader::Outside)
+        ),
+        (Some(5), Some(5))
+    );
+    assert_eq!(copies[0].damage_marked(Reader::Outside), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -453,7 +461,13 @@ fn assert_embalmed_sacred_cat(state: &GameState) {
     };
     let token = &state.objects[&token];
     assert_eq!(token.name, "Sacred Cat");
-    assert_eq!((token.power, token.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
     assert!(token.card_types.subtypes.iter().any(|s| s == "Zombie"));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Cat"));
     assert_eq!(token.color, vec![ManaColor::White]);
@@ -584,7 +598,13 @@ fn encore_card_that_left_exile_still_copies_its_printed_values() {
         .collect();
     assert_eq!(adepts.len(), 1, "tokens: {:?}", token_names(runner.state()));
     let token = &runner.state().objects[&adepts[0]];
-    assert_eq!((token.power, token.toughness), (Some(3), Some(4)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(4))
+    );
     assert!(token.has_keyword(&Keyword::Haste));
 }
 
@@ -680,38 +700,35 @@ fn flood_attacks(token: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
         1,
         "reach guard: the trigger waits"
     );
-    // Labelled fixture: the card's "If it's a creature" parses as a reveal
-    // condition (`RevealedHasCardType`), a pre-existing parse defect, so the
-    // copy instruction never runs. Restore the condition the parser gives the
-    // sibling "If it's a land" clause, so the row reaches `BecomeCopy`'s
-    // source step through the production stack.
     let copy_step = runner
-        .state_mut()
+        .state()
         .stack
-        .get_mut(0)
-        .and_then(|entry| entry.ability_mut())
-        .and_then(|ability| ability.sub_ability.as_deref_mut())
+        .get(0)
+        .and_then(|entry| entry.ability())
+        .and_then(|ability| ability.sub_ability.as_deref())
         .expect("reach guard: the copy instruction follows the counter");
     assert!(matches!(&copy_step.effect, Effect::BecomeCopy { .. }));
+    // CR 608.2c: "If it's a creature" checks the declared target that becomes
+    // the copy, as the live parse produces it.
     assert!(
         matches!(
-            copy_step.condition,
-            Some(engine::types::ability::AbilityCondition::RevealedHasCardType { .. })
+            &copy_step.condition,
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(typed),
+                use_lki: true,
+                subject: ObjectScope::Target,
+                subject_slot: None,
+            }) if typed.type_filters == [TypeFilter::Creature]
         ),
-        "reach guard: the PHASE_BASE parse of \"If it's a creature\""
-    );
-    copy_step.condition = Some(
-        serde_json::from_str(
-            r#"{"type":"TargetMatchesFilter","filter":{"type":"Typed","type_filters":["Creature"],"controller":null,"properties":[]},"use_lki":true}"#,
-        )
-        .expect("the land clause's condition shape"),
+        "the copy step checks its target's type: {:?}",
+        copy_step.condition
     );
     (runner, flood, bear, giant)
 }
 
 fn flood_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .iter()
         .filter(|(kind, _)| format!("{kind:?}").contains("lood"))
         .map(|(_, n)| *n)

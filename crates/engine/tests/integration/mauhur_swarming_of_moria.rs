@@ -6,6 +6,7 @@
 use engine::game::effects::counters::add_counter_with_replacement;
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ControllerRef, Effect, ObjectScope, QuantityExpr, QuantityModification, QuantityRef,
@@ -48,7 +49,11 @@ fn plus_one_counters(runner: &GameRunner, object_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -65,7 +70,7 @@ fn damage_marked(runner: &GameRunner, object_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object_id)
-        .map(|obj| obj.damage_marked)
+        .map(|obj| obj.damage_marked(Reader::Outside))
         .unwrap_or(0)
 }
 

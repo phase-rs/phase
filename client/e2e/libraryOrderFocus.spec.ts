@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import type { LocalGamePosition, LocalSnapshotPair } from "../src/adapter/types.ts";
+import type { GameObject, LocalGamePosition, LocalSnapshotPair } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 
@@ -42,8 +42,17 @@ const database = Object.fromEntries(scryCards.map((card) => [card.name.toLowerCa
 async function loadChoice(
   page: Page, promptState = state, title = "Scry", cardSize: "medium" | "large" = "medium",
 ) {
+  await loadSave(page, state, database, cardSize);
+  await expect(page.getByRole("heading", { name: "Scry", exact: true })).toBeVisible();
+  await restoreChoice(page, promptState, title);
+}
+
+// Open the shipped app on a saved game, served the given card database.
+async function loadSave(
+  page: Page, save: object, cardDatabase: object, cardSize: "medium" | "large" = "medium",
+) {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.addInitScript((size) => {
@@ -58,15 +67,13 @@ async function loadChoice(
   }, cardSize);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  // Bootstrap a saved game first; the requested prompt is imported below
+  // Bootstrap a saved game first; loadChoice imports its requested prompt
   // through DebugPanel's production restore-and-save path.
-  await page.getByRole("textbox").fill(JSON.stringify(state));
+  await page.getByRole("textbox").fill(JSON.stringify(save));
   await page.getByRole("button", { name: "Load", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Scry", exact: true })).toBeVisible();
-  await restoreChoice(page, promptState, title);
 }
 
-async function restoreChoice(page: Page, promptState = state, title = "Scry") {
+async function restoreChoice(page: Page, promptState = state, title = "Scry", expectedRows = cards) {
   await page.keyboard.press("Backquote");
   await page.getByPlaceholder("Paste GameState JSON...").fill(JSON.stringify(promptState));
   await page.getByRole("button", { name: "Restore", exact: true }).click();
@@ -74,7 +81,7 @@ async function restoreChoice(page: Page, promptState = state, title = "Scry") {
   await expect(page.getByText("State restored from import", { exact: true })).toBeVisible();
   await page.keyboard.press("Backquote");
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
-  for (const card of cards) {
+  for (const card of expectedRows) {
     await expect(page.getByRole("group", { name: card.name, exact: true })).toBeVisible();
   }
 }
@@ -149,8 +156,9 @@ test("library rest toggle keeps document focus on its card after canonicalizing 
 
 type SavedView = {
   game_number?: number;
+  stack: { source_id: number }[];
   players: { id: number; library: number[]; graveyard: number[] }[];
-  objects: Record<string, { zone: string }>;
+  objects: Record<string, { zone: string; tapped?: boolean }>;
   waiting_for: { type: string };
 };
 type SavedRecord = SavedView | { state: SavedView };
@@ -549,6 +557,241 @@ test.describe("immovable library cards on touch screens", () => {
     await expect(page.getByRole("heading", { name: "Scry", exact: true })).toBeHidden();
     await expect.poll(() => readSavedState(page)).toMatchObject({
       players: [{ id: 0, library: [12, 10, 11, 13], graveyard: [] }, { id: 1 }],
+      waiting_for: { type: "Priority" },
+    });
+  });
+});
+
+async function dragGrip(page: Page, from: Locator, to: Locator, axis: "x" | "y") {
+  await from.scrollIntoViewIfNeeded();
+  const [start, destination] = await Promise.all([from.boundingBox(), to.boundingBox()]);
+  if (!start || !destination) throw new Error("Reorder grips have no drag geometry");
+  const x = start.x + start.width / 2;
+  const y = start.y + start.height / 2;
+  const target = axis === "x" ? destination.x + destination.width / 2 : destination.y + destination.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(axis === "x" ? target : x, axis === "y" ? target : y, { steps: 14 });
+  } finally {
+    await page.mouse.up();
+  }
+}
+
+// Cards as the generated card database exports them, from the committed
+// engine test fixture (scripts/gen-test-fixture.py extracts card-data.json).
+type CardExport = { name: string; card_type: object; mana_cost: object; scryfall_oracle_id: string };
+const cardExport = (key: string) => JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!).card as CardExport;
+
+test("two printed enter triggers: a grip drag reorders their stack placement and an endpoint move retains keyboard focus", async ({ page }) => {
+  // Soul Warden: "Whenever another creature enters, you gain 1 life."
+  // Elvish Visionary ({1}{G}): "When this creature enters, draw a card."
+  // Player 0 controls Soul Warden and two Forests and casts Elvish Visionary.
+  // When it resolves, both abilities trigger at once, and their controller
+  // puts them on the stack in any order they choose (CR 603.3b).
+  const exports = ["soul warden", "elvish visionary", "forest", "plains"].map(cardExport);
+  const [warden, visionary, forest, plains] = exports;
+  // Only each card's identity is saved. On restore the engine applies every
+  // printed characteristic and ability from the database served below, so
+  // neither trigger is written into this test.
+  const printed = (card: CardExport, id: number, zone: "Battlefield" | "Hand" | "Library") =>
+    gameObjectFactory.ownedBy(0).withId(id).params({
+      name: card.name, zone, timestamp: id, entered_battlefield_turn: zone === "Battlefield" ? 0 : null,
+      card_types: card.card_type as GameObject["card_types"], mana_cost: card.mana_cost as GameObject["mana_cost"],
+      printed_ref: { oracle_id: card.scryfall_oracle_id, face_name: card.name },
+    }).build();
+  const objects = [
+    printed(warden, 20, "Battlefield"), printed(forest, 21, "Battlefield"), printed(forest, 22, "Battlefield"),
+    printed(visionary, 30, "Hand"), printed(plains, 40, "Library"), printed(plains, 41, "Library"),
+  ];
+  const board = {
+    ...state,
+    ...gameStateFactory.withPlayers({ id: 0, hand: [30], library: [40, 41] }, 1)
+      .withObjects(...objects).priority(0).build(),
+  };
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadSave(page, board, Object.fromEntries(exports.map((card) => [card.name.toLowerCase(), card])));
+  const hand = page.locator('[data-hand-card][data-object-id="30"]');
+  await expect(hand).toBeVisible();
+  // Hold priority after the cast (CR 117.3c) and again once the creature has
+  // resolved and its triggers are on the stack (CR 117.3b + CR 117.5), so the
+  // autosave can be read before anything resolves.
+  await page.keyboard.press("f");
+  await expect(page.getByTestId("bar-mode-chip").filter({ visible: true }))
+    .toHaveAccessibleName("Priority control: Full control");
+  // A desktop double click casts the hand card. {1}{G} has one payment from
+  // two Forests, so the engine taps both.
+  await hand.dblclick();
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
+  await expect.poll(async () => {
+    const { objects: saved, stack } = await readSavedState(page);
+    return { stack: stack.map((entry) => entry.source_id), forests: [saved["21"].tapped, saved["22"].tapped] };
+  }).toEqual({ stack: [30], forests: [true, true] });
+  // Pass priority; the AI opponent passes and Elvish Visionary resolves.
+  await page.getByRole("button", { name: "Resolve", exact: true }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Order Your Triggered Abilities" });
+  await expect(dialog).toBeVisible();
+  const first = dialog.getByRole("listitem").filter({ hasText: "Soul Warden" });
+  const second = dialog.getByRole("listitem").filter({ hasText: "Elvish Visionary" });
+  await expect(dialog.getByRole("listitem")).toHaveCount(2);
+  await expect(first).toContainText("you gain 1 life");
+  await expect(second).toContainText("draw a card");
+  // The engine's order: confirming it unchanged would put Soul Warden's
+  // trigger on the stack first, under Elvish Visionary's.
+  const down = first.getByRole("button", { name: "Move Soul Warden at position 1 later", exact: true });
+  await expect(second.getByRole("button", {
+    name: "Move Elvish Visionary at position 2 earlier", exact: true,
+  })).toBeEnabled();
+  await tabTo(page, down);
+  await page.keyboard.press("ArrowDown");
+  await expect(first.getByRole("button", { name: "Move Soul Warden at position 2 later", exact: true })).toBeDisabled();
+  await expect(first).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(down).toBeEnabled();
+  await expect(first).toBeFocused();
+
+  await dragGrip(
+    page,
+    second.getByRole("img", { name: "Drag Elvish Visionary at position 2 to reorder", exact: true }),
+    first.getByRole("img", { name: "Drag Soul Warden at position 1 to reorder", exact: true }),
+    "y",
+  );
+  await expect(second.getByRole("button", {
+    name: "Move Elvish Visionary at position 1 earlier", exact: true,
+  })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Confirm Order", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  // The stack lists its bottom first: Elvish Visionary's draw now goes on
+  // first and resolves last, under Soul Warden's life gain.
+  await expect.poll(async () => (await readSavedState(page)).stack.map((entry) => entry.source_id))
+    .toEqual([30, 20]);
+});
+
+test("a mulligan grip moves the selected cards in the order saved at the library bottom", async ({ page }) => {
+  const hand = cards.slice(0, 2).map((card) => ({ ...card, zone: "Hand" as const }));
+  const bottomState = {
+    ...state,
+    ...gameStateFactory.withPlayers({ id: 0, hand: [10, 11], library: [12] }, 1)
+      .withObjects(...hand, cards[2])
+      .waitingFor({
+        type: "MulliganDecision",
+        // CR 103.5: the opponent has already kept, so only this player's
+        // owed bottom remains. An AI seat still declaring here would act on
+        // its own (empty) fixture hand while the prompt is being exercised.
+        data: {
+          free_first_mulligan: false,
+          pending: [
+            { player: 0, mulligan_count: 2, phase: { type: "BottomCards", count: 2, then: { type: "Keep" } } },
+          ],
+        },
+      }).build(),
+    turn_number: 0,
+  };
+  await loadChoice(page);
+  await restoreChoice(page, bottomState, "Put 2 cards on the bottom", []);
+  const prompt = page.getByRole("dialog", { name: "Put 2 cards on the bottom" });
+  for (const name of ["Island", "Mountain"]) {
+    await prompt.getByRole("button", { name, exact: true }).click();
+  }
+  const strip = prompt.getByRole("region", { name: "Placement order" });
+  await dragGrip(
+    page,
+    strip.getByRole("img", { name: "Drag Mountain at position 2 to reorder" }),
+    strip.getByRole("img", { name: "Drag Island at position 1 to reorder" }),
+    "x",
+  );
+  await expect(strip.getByRole("button", { name: "Move Mountain at position 1 earlier" })).toBeDisabled();
+  // Hold the first priority window after the game begins, so auto-pass cannot
+  // reach the opponent's draw from its empty fixture library and end the game
+  // before the autosave is read.
+  await page.keyboard.press("f");
+  await expect(page.getByTestId("bar-mode-chip").filter({ visible: true }))
+    .toHaveAccessibleName("Priority control: Full control");
+  await prompt.getByRole("button", { name: "Confirm Selection" }).click();
+  // Both cards go under the existing library in the displayed order.
+  await expect.poll(async () => (await readSavedState(page)).players[0].library)
+    .toEqual([12, 11, 10]);
+});
+
+test.describe("grip-only placement on touch screens", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test("a native card-face swipe pans movable cards and a grip drag reorders them", async ({ page }) => {
+    const digIds = scryCards.map((card) => card.id);
+    const digState = {
+      ...state,
+      ...gameStateFactory.withPlayers({ id: 0, library: digIds }, 1)
+        .withObjects(...scryCards)
+        .waitingFor({
+          type: "DigChoice",
+          // An unfiltered dig lists every looked-at card as selectable (the
+          // engine writes `selectable_cards` on every DigChoice it parks).
+          // Omitting it restores an empty list: a filter that matched nothing.
+          data: {
+            mode: "ReorderAllToLibraryTop", player: 0, cards: digIds, keep_count: digIds.length, selectable_cards: digIds,
+            kept_destination: "Library", rest_destination: "Library",
+          },
+        }).build(),
+    };
+    await loadChoice(page, state, "Scry", "large");
+    await restoreChoice(page, digState, "Reorder Cards", scryCards);
+    const region = page.getByRole("region", { name: "Placement order" });
+    const first = region.getByRole("group", { name: "Island", exact: true });
+    const scroller = first.locator("../..");
+    const arrangement = () => region.getByRole("group").evaluateAll((rows) =>
+      rows.map((row) => row.getAttribute("aria-label")));
+    await expect(first.getByRole("button", { name: "Move Island at position 1 later" })).toBeEnabled();
+    // Card art is not served here, so the face is the art-fallback tile. Its
+    // `img` role sits on the name line alone, which is too short to swipe from.
+    const face = first.getByTestId("card-art-fallback");
+    await expect(face.getByRole("img", { name: "Island", exact: true })).toBeVisible();
+    const [card, strip] = await Promise.all([face.boundingBox(), scroller.boundingBox()]);
+    if (!card || !strip) throw new Error("Placement strip has no touch geometry");
+    const x = Math.min(card.x + card.width - 10, strip.x + strip.width - 10);
+    const y = card.y + 24;
+    const offset = () => scroller.evaluate((element) => element.scrollLeft);
+    const start = await offset();
+    const touch = await page.context().newCDPSession(page);
+    async function swipe(x: number, y: number, endX: number) {
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      try {
+        for (let step = 1; step <= 12; step++) {
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchMove", touchPoints: [{ x: x + (endX - x) * step / 12, y }],
+          });
+          await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+        }
+      } finally {
+        await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      }
+    }
+    try {
+      expect(await face.evaluate((image, point) => image.contains(document.elementFromPoint(point.x, point.y)), { x, y })).toBe(true);
+      await swipe(x, y, strip.x + 8);
+      await expect.poll(offset).toBeGreaterThan(start + 20);
+      expect(await arrangement()).toEqual(["Island", "Mountain", "Forest", "Plains"]);
+
+      const forest = region.getByRole("img", { name: "Drag Forest at position 3 to reorder" });
+      const plains = region.getByRole("img", { name: "Drag Plains at position 4 to reorder" });
+      await forest.scrollIntoViewIfNeeded();
+      await plains.scrollIntoViewIfNeeded();
+      const [from, to] = await Promise.all([plains.boundingBox(), forest.boundingBox()]);
+      if (!from || !to) throw new Error("Placement grips have no touch geometry");
+      await swipe(from.x + from.width / 2, from.y + from.height / 2, to.x + to.width / 2);
+      await expect.poll(arrangement).toEqual(["Island", "Mountain", "Plains", "Forest"]);
+    } finally {
+      await touch.detach();
+    }
+    await page.keyboard.press("f");
+    await expect(page.getByTestId("bar-mode-chip").filter({ visible: true }))
+      .toHaveAccessibleName("Priority control: Full control");
+    await page.getByRole("button", { name: "Confirm Order (4/4)", exact: true }).tap();
+    await expect(page.getByRole("heading", { name: "Reorder Cards", exact: true })).toBeHidden();
+    // The kept cards go back on top in the displayed order, first card topmost.
+    await expect.poll(() => readSavedState(page)).toMatchObject({
+      players: [{ id: 0, library: [10, 11, 13, 12] }, { id: 1 }],
       waiting_for: { type: "Priority" },
     });
   });

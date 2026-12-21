@@ -26,7 +26,7 @@ use crate::deck_knowledge::{pool_holder, pool_seats};
 use crate::deck_profile::DeckProfile;
 use crate::features::DeckFeatures;
 use crate::plan::{derive_snapshot, PlanSnapshot};
-use crate::planner::quick_state_hash;
+use crate::planner::cached_position_hash;
 use crate::policies::registry::PolicyId;
 #[cfg(test)]
 use crate::policies::PolicyRegistry;
@@ -44,7 +44,7 @@ const COMMANDER_ANALYSIS_WEIGHT: u32 = 4;
 pub const REACHABLE_LINES_CACHE_MAX: usize = 512;
 
 /// `ProjectionKey` minus the projection-specific axes. The turn/active-player
-/// fields are both a cheap collision guard on the 64-bit `quick_state_hash`
+/// fields are both a cheap collision guard on the 64-bit `cached_position_hash`
 /// digest and what makes staleness unreachable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReachableLinesKey {
@@ -294,7 +294,7 @@ impl AiSession {
         }
 
         let key = ProjectionKey {
-            state_hash: quick_state_hash(base),
+            state_hash: cached_position_hash(base),
             turn_number: base.turn_number,
             active_player: base.active_player,
             ai_player,
@@ -332,7 +332,7 @@ impl AiSession {
         compute: impl FnOnce() -> Vec<(ComboLineId, ComboReachability)>,
     ) -> ReachableLines {
         let key = ReachableLinesKey {
-            state_hash: quick_state_hash(state),
+            state_hash: cached_position_hash(state),
             turn_number: state.turn_number,
             active_player: state.active_player,
             ai_player,
@@ -376,7 +376,7 @@ impl AiSession {
         horizon: ProjectionHorizon,
     ) -> Option<Arc<Projection>> {
         let key = ProjectionKey {
-            state_hash: quick_state_hash(base),
+            state_hash: cached_position_hash(base),
             turn_number: base.turn_number,
             active_player: base.active_player,
             ai_player,

@@ -409,6 +409,7 @@ fn priority_land_play_omits_an_exile_land_blocked_by_a_play_restriction() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     state.restrictions.push(GameRestriction::ProhibitActivity {
@@ -718,6 +719,7 @@ fn castability_follows_two_swamps_through_a_filter_land_payment() {
         &mut state,
         GameAction::TapLandForMana {
             selection: first_swamp_selection,
+            payment_mode: CastPaymentMode::Auto,
         },
     )
     .expect("the first Swamp activation must resolve");
@@ -750,6 +752,7 @@ fn castability_follows_two_swamps_through_a_filter_land_payment() {
         &mut state,
         GameAction::TapLandForMana {
             selection: second_swamp_selection,
+            payment_mode: CastPaymentMode::Auto,
         },
     )
     .expect("the untouched second Swamp must be usable during payment");
@@ -996,6 +999,7 @@ fn tapped_relic_can_use_a_new_legend_to_pay_a_second_creature_spell() {
                         value: Supertype::Legendary,
                     }])
                     .into(),
+                direction: crate::types::ability::TapStateChange::Tap,
             }),
         );
     }
@@ -1613,8 +1617,8 @@ fn worldsouls_rage_object_target_and_x_one_allow_a_land_subset() {
     {
         let obj = state.objects.get_mut(&damage_target).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(4);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(4));
     }
 
     let spell = create_object(
@@ -1695,7 +1699,10 @@ fn worldsouls_rage_object_target_and_x_one_allow_a_land_subset() {
     assert!(saw_choice);
     assert!(state.stack.is_empty());
     assert_eq!(state.objects[&damage_target].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&damage_target].damage_marked, 1);
+    assert_eq!(
+        state.objects[&damage_target].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(state.objects[&graveyard_land].zone, Zone::Battlefield);
     assert!(state.objects[&graveyard_land].tapped);
     assert_eq!(state.objects[&hand_land].zone, Zone::Hand);
@@ -1935,8 +1942,8 @@ fn ability_condition_currently_met_gates_on_board_relative_quantity() {
     {
         let c = state.objects.get_mut(&big).unwrap();
         c.card_types.core_types.push(CoreType::Creature);
-        c.base_power = Some(12);
-        c.power = Some(12);
+        c.set_copiable_base_power(Some(12));
+        c.set_power(Some(12));
     }
     assert_eq!(
         ability_condition_currently_met(&state, source, 0),
@@ -2075,6 +2082,7 @@ fn spell_auto_tap_honors_exile_any_color_permission() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     let cost = state.objects[&spell].mana_cost.clone();
@@ -2141,6 +2149,7 @@ fn add_play_from_exile_test_spell(
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
     spell
 }
@@ -2410,8 +2419,8 @@ fn cast_permanent_from_granted_permission_enters_under_caster_control() {
     {
         let obj = state.objects.get_mut(&permanent).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         obj.mana_cost = ManaCost::Cost {
             shards: vec![],
             generic: 0,
@@ -2436,6 +2445,7 @@ fn cast_permanent_from_granted_permission_enters_under_caster_control() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -2492,6 +2502,7 @@ fn play_land_from_granted_permission_enters_under_player_control() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     let card_id = state.objects[&land].card_id;
@@ -3645,7 +3656,7 @@ fn pending_next_spell_chosen_creature_type_flash_uses_grant_source() {
             player: PlayerId(0),
             modifier: NextSpellModifier::CastAsThoughFlash,
             spell_filter: Some(TargetFilter::Typed(
-                TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+                TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
             )),
             source_id: Some(icon_id),
         });
@@ -3666,7 +3677,7 @@ fn pending_next_spell_chosen_creature_type_flash_uses_grant_source() {
             player: PlayerId(0),
             modifier: NextSpellModifier::CastAsThoughFlash,
             spell_filter: Some(TargetFilter::Typed(
-                TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+                TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
             )),
             source_id: None,
         });
@@ -6180,8 +6191,8 @@ fn legal_target_slots_for_castable_spell_empty_before_casualty_choice() {
     );
     let obj = state.objects.get_mut(&creature).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(1);
-    obj.toughness = Some(1);
+    obj.set_power(Some(1));
+    obj.set_toughness(Some(1));
 
     let slots = legal_target_slots_for_castable_spell(&state, spell);
 
@@ -6934,8 +6945,8 @@ fn legacy_equip_effect_cost_one_of_is_legal_without_mana_when_discard_available(
     {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
     let equip_cost = AbilityCost::EffectCost {
         effect: Box::new(Effect::ChooseOneOf {
@@ -6962,6 +6973,7 @@ fn legacy_equip_effect_cost_one_of_is_legal_without_mana_when_discard_available(
                         selection: CardSelectionMode::Chosen,
                         unless_filter: None,
                         filter: None,
+                        min_count: 0,
                     },
                 ),
             ],
@@ -7146,7 +7158,7 @@ fn activated_sacrifice_cost_selects_effect_target_before_payment() {
     {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 2);
     }
     let other_creature = create_object(
@@ -7219,7 +7231,7 @@ fn activated_sacrifice_cost_selects_effect_target_before_payment() {
 
     assert_eq!(
         state.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Plus1Plus1),
         Some(&4)
     );
@@ -7832,7 +7844,7 @@ fn x_cost_spell_prompts_for_x_then_pays_concretized_cost() {
     {
         let obj = state.objects.get_mut(&obj_id).unwrap();
         obj.card_types.core_types.push(CoreType::Sorcery);
-        obj.counters.insert(
+        obj.counters_mut(Reader::Outside).insert(
             crate::types::counter::CounterType::Generic("collection".to_string()),
             1,
         );
@@ -8003,8 +8015,8 @@ fn x_cost_deal_x_damage_lands_for_chosen_x() {
     {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
     }
 
     let obj_id = create_object(
@@ -8086,9 +8098,10 @@ fn x_cost_deal_x_damage_lands_for_chosen_x() {
         .get(&creature)
         .expect("creature still on battlefield");
     assert_eq!(
-        target.damage_marked, 4,
+        target.damage_marked(Reader::Outside),
+        4,
         "X=4 should mark 4 damage on the target (actual={})",
-        target.damage_marked
+        target.damage_marked(Reader::Outside)
     );
 }
 
@@ -8671,10 +8684,10 @@ fn build_jabari_influence_board(
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         obj.color.push(ManaColor::Red);
     }
 
@@ -8835,7 +8848,7 @@ fn jabari_influence_casts_scopes_defender_target_and_lands_chained_counter() {
     // chaining would leave A with control changed but zero counters.
     assert_eq!(
         state.objects[&attacked_you]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::PowerToughness {
                 power: -1,
                 toughness: 0,
@@ -8846,7 +8859,9 @@ fn jabari_influence_casts_scopes_defender_target_and_lands_chained_counter() {
     );
     // Sharpen the parent-target binding: the counter is NOT on B.
     assert!(
-        state.objects[&attacked_other].counters.is_empty(),
+        state.objects[&attacked_other]
+            .counters(Reader::Outside)
+            .is_empty(),
         "the counter must not land on the non-targeted creature"
     );
 
@@ -9829,8 +9844,8 @@ fn kessig_wolf_run_x_pump_grants_dynamic_power_and_trample() {
     {
         let obj = state.objects.get_mut(&target).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.base_card_types = obj.card_types.clone();
     }
 
@@ -9920,12 +9935,12 @@ fn kessig_wolf_run_x_pump_grants_dynamic_power_and_trample() {
     evaluate_layers(&mut state);
     let resolved = &state.objects[&target];
     assert_eq!(
-        resolved.power,
+        resolved.power(Reader::Outside),
         Some(5),
         "target must be 5 power (2 base + 3 from CostXPaid)"
     );
     assert_eq!(
-        resolved.toughness,
+        resolved.toughness(Reader::Outside),
         Some(2),
         "target's toughness must be unchanged (the +0 leg emits no modification)"
     );
@@ -10322,7 +10337,7 @@ fn jhoira_exile_cost_activation_suspends_the_exiled_card() {
     // CR 122.1 + CR 608.2k: four time counters land on the exiled card.
     assert_eq!(
         state.objects[&nonland]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(4),
@@ -10436,7 +10451,7 @@ fn jhoira_does_not_regrant_suspend_to_a_natively_suspended_card() {
     // Reach-guard: the chain really ran — CR 122.1, four time counters landed.
     assert_eq!(
         state.objects[&nonland]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(4),
@@ -10587,7 +10602,7 @@ fn jhoira_reads_a_suspend_granted_in_exile_after_the_cost_was_paid() {
     // Reach-guard: the chain really ran — CR 122.1, four time counters landed.
     assert_eq!(
         state.objects[&nonland]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(4),
@@ -11044,7 +11059,7 @@ fn self_ref_exile_cost_exiles_card_from_hand() {
             // CR 122.1 + CR 702.62a: N time counters land on the exiled card.
             assert_eq!(
                 state.objects[&card]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Time)
                     .copied(),
                 Some(n),
@@ -11206,7 +11221,7 @@ fn jhoira_granted_suspend_installs_upkeep_and_cast_triggers() {
     // Four time counters + Suspend keyword on the exiled card.
     assert_eq!(
         state.objects[&nonland]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(4),
@@ -11303,7 +11318,8 @@ fn granted_suspend_upkeep_trigger_ticks_counter_in_exile() {
         let obj = state.objects.get_mut(&suspended).unwrap();
         obj.card_types.core_types.push(CoreType::Sorcery);
         obj.base_card_types = obj.card_types.clone();
-        obj.counters.insert(CounterType::Time, 4);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Time, 4);
     }
     // A battlefield source hosting the permanent-duration granted-Suspend
     // continuous effect (mirrors what a correctly-durationed "it gains
@@ -11398,7 +11414,7 @@ fn granted_suspend_upkeep_trigger_ticks_counter_in_exile() {
 
     assert_eq!(
         state.objects[&suspended]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(3),
@@ -11511,7 +11527,7 @@ fn jhoira_granted_suspend_persists_and_ticks_across_upkeep() {
 
     assert_eq!(
         state.objects[&nonland]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(4),
@@ -11587,7 +11603,7 @@ fn jhoira_granted_suspend_persists_and_ticks_across_upkeep() {
 
     assert_eq!(
         state.objects[&nonland]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(3),
@@ -11780,10 +11796,10 @@ fn jhoira_granted_suspend_creature_cast_gains_haste() {
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
         obj.mana_cost = ManaCost::generic(4);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
-        obj.base_power = obj.power;
-        obj.base_toughness = obj.toughness;
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
+        obj.set_copiable_base_power(obj.power(Reader::Outside));
+        obj.set_copiable_base_toughness(obj.toughness(Reader::Outside));
     }
     let grant_source = create_object(
         &mut state,
@@ -11932,7 +11948,7 @@ fn cost_paid_object_resolves_as_put_counter_effect_target() {
 
     assert_eq!(
         state.objects[&recipient]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(4),
@@ -12718,6 +12734,7 @@ fn play_from_exile_raise(
         alt_ability_cost: None,
         without_paying_mana_cost: false,
         land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+        play_window: None,
     }
 }
 
@@ -13099,8 +13116,8 @@ fn self_cost_reduction_applies_from_command_zone() {
     {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(5);
-        obj.power = Some(5);
+        obj.set_copiable_base_power(Some(5));
+        obj.set_power(Some(5));
     }
 
     let mut mana_cost = state.objects.get(&ghalta).unwrap().mana_cost.clone();
@@ -13263,7 +13280,7 @@ fn morophon_reduces_colored_mana_for_chosen_creature_type() {
                     ],
                 },
                 spell_filter: Some(TargetFilter::Typed(
-                    TypedFilter::card().properties(vec![FilterProp::IsChosenCreatureType]),
+                    TypedFilter::card().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                 )),
                 dynamic_count: None,
                 // CR 118.7b/c/d: the printed card carries "This effect reduces
@@ -14129,7 +14146,7 @@ fn untapped_land_can_activate_composite_mana_tap_counter_ability_with_pooled_man
     stack::resolve_top(&mut state, &mut events);
     assert_eq!(
         state.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(1)
@@ -14385,10 +14402,10 @@ fn nested_stack_target_self_cost_reduction_matches_stack_entry_targets() {
     {
         let obj = state.objects.get_mut(&large_creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(7);
-        obj.toughness = Some(7);
-        obj.base_power = Some(7);
-        obj.base_toughness = Some(7);
+        obj.set_power(Some(7));
+        obj.set_toughness(Some(7));
+        obj.set_copiable_base_power(Some(7));
+        obj.set_copiable_base_toughness(Some(7));
     }
     let smaller_creature = create_object(
         &mut state,
@@ -14400,10 +14417,10 @@ fn nested_stack_target_self_cost_reduction_matches_stack_entry_targets() {
     {
         let obj = state.objects.get_mut(&smaller_creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(6);
-        obj.toughness = Some(6);
-        obj.base_power = Some(6);
-        obj.base_toughness = Some(6);
+        obj.set_power(Some(6));
+        obj.set_toughness(Some(6));
+        obj.set_copiable_base_power(Some(6));
+        obj.set_copiable_base_toughness(Some(6));
     }
     let opposing_bolt = create_object(
         &mut state,
@@ -15426,10 +15443,10 @@ fn required_pay_x_life_additional_cost_sets_chosen_x_for_resolution() {
     for creature in [own_creature, opposing_creature] {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(5);
-        obj.base_toughness = Some(5);
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_copiable_base_power(Some(5));
+        obj.set_copiable_base_toughness(Some(5));
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
     }
 
     let spell = create_object(
@@ -15489,10 +15506,19 @@ fn required_pay_x_life_additional_cost_sets_chosen_x_for_resolution() {
     }
     crate::game::layers::evaluate_layers(&mut state);
 
-    assert_eq!(state.objects[&own_creature].power, Some(2));
-    assert_eq!(state.objects[&own_creature].toughness, Some(2));
-    assert_eq!(state.objects[&opposing_creature].power, Some(2));
-    assert_eq!(state.objects[&opposing_creature].toughness, Some(2));
+    assert_eq!(state.objects[&own_creature].power(Reader::Outside), Some(2));
+    assert_eq!(
+        state.objects[&own_creature].toughness(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(
+        state.objects[&opposing_creature].power(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(
+        state.objects[&opposing_creature].toughness(Reader::Outside),
+        Some(2)
+    );
 }
 
 /// Vicious Rivalry {2}{B}{G}: "As an additional cost to cast this spell, pay
@@ -15539,10 +15565,10 @@ fn vicious_rivalry_additional_life_x_drives_destroyall_mv_filter() {
             shards: vec![ManaCostShard::Red],
             generic: 2,
         };
-        obj.base_power = Some(4);
-        obj.base_toughness = Some(4);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_copiable_base_power(Some(4));
+        obj.set_copiable_base_toughness(Some(4));
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
     }
 
     // Creature, mana value 4 ({3}{R}) -> survives at X=3.
@@ -15560,10 +15586,10 @@ fn vicious_rivalry_additional_life_x_drives_destroyall_mv_filter() {
             shards: vec![ManaCostShard::Red],
             generic: 3,
         };
-        obj.base_power = Some(5);
-        obj.base_toughness = Some(5);
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_copiable_base_power(Some(5));
+        obj.set_copiable_base_toughness(Some(5));
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
     }
 
     // Land (mana value 0, neither artifact nor creature) -> survives: proves
@@ -16507,10 +16533,10 @@ fn snuff_out_from_card_database_alt_cost_destroys_target() {
     {
         let target = state.objects.get_mut(&target_id).unwrap();
         target.card_types.core_types.push(CoreType::Creature);
-        target.power = Some(2);
-        target.toughness = Some(2);
-        target.base_power = Some(2);
-        target.base_toughness = Some(2);
+        target.set_power(Some(2));
+        target.set_toughness(Some(2));
+        target.set_copiable_base_power(Some(2));
+        target.set_copiable_base_toughness(Some(2));
     }
 
     // Route through the production action boundary (as the hand-built sibling
@@ -16597,7 +16623,10 @@ fn snuff_out_from_card_database_alt_cost_destroys_target() {
     // CR 117.5 + CR 704.5f: the target survives priority's state-based actions;
     // its eventual graveyard movement must come from resolving the destroy effect.
     assert_eq!(state.objects[&target_id].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&target_id].toughness, Some(2));
+    assert_eq!(
+        state.objects[&target_id].toughness(Reader::Outside),
+        Some(2)
+    );
 
     let mut events = Vec::new();
     // CR 117.4: resolve only by passing priority through the public action path.
@@ -16625,7 +16654,7 @@ fn snuff_out_from_card_database_alt_cost_destroys_target() {
     assert!(
         events.iter().any(|event| matches!(
             event,
-            GameEvent::CreatureDestroyed { object_id, source_id }
+            GameEvent::CreatureDestroyed { object_id, source_id, .. }
                 if *object_id == target_id && *source_id == Some(spell_id)
         )),
         "Snuff Out must emit destruction of the exact target with itself as source"
@@ -18249,8 +18278,8 @@ fn granted_encore_surfaces_graveyard_activated_ability() {
         let obj = state.objects.get_mut(&card).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
 
     // Sanity: before the grant, no Encore ability is surfaced.
@@ -18407,8 +18436,8 @@ fn granted_self_cost_embalm_surfaces_graveyard_ability_at_card_mana_cost() {
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
         obj.mana_cost = card_cost.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
 
     // Sanity: no embalm ability before the grant.
@@ -18488,8 +18517,8 @@ fn granted_self_mana_value_encore_surfaces_graveyard_ability_at_mana_value() {
         obj.card_types.subtypes.push("Sliver".into());
         obj.base_card_types = obj.card_types.clone();
         obj.mana_cost = card_cost.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
 
     state.add_transient_continuous_effect(
@@ -18555,8 +18584,8 @@ fn granted_self_cost_encore_surfaces_graveyard_ability_at_card_mana_cost() {
         obj.card_types.subtypes.push("Sliver".into());
         obj.base_card_types = obj.card_types.clone();
         obj.mana_cost = card_cost.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
 
     state.add_transient_continuous_effect(
@@ -20417,6 +20446,7 @@ fn cast_with_keyword_convoke_honors_from_exile_filter() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -20524,6 +20554,7 @@ fn convoke_from_exile_stacks_with_red_spell_cost_reduction_on_hybrid_cost() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -20702,6 +20733,7 @@ fn play_from_exile_grant_binds_to_grantee_and_carries_any_mana_permission() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);
@@ -21087,6 +21119,7 @@ fn graveyard_timed_alt_cost_grant_omits_an_artifact_land_but_keeps_its_land_play
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
+                play_window: None,
             });
     }
 
@@ -21303,10 +21336,10 @@ fn graveyard_cast_this_way_enters_with_finality_counter() {
     {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         // Free to cast so the test isolates the rider, not cost payment.
         obj.mana_cost = ManaCost::zero();
     }
@@ -21390,7 +21423,7 @@ fn graveyard_cast_this_way_enters_with_finality_counter() {
     // counter (CR 122.1h keyword counter). Reverting the rider drops it.
     assert_eq!(
         state.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality),
         Some(&1),
         "the creature cast this way must enter with a finality counter"
@@ -21416,10 +21449,10 @@ fn graveyard_cast_without_rider_has_no_finality_counter() {
     {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::zero();
     }
 
@@ -21463,7 +21496,7 @@ fn graveyard_cast_without_rider_has_no_finality_counter() {
     assert_eq!(state.objects[&creature].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality),
         None,
         "a graveyard cast without the rider must not gain a finality counter"
@@ -21500,10 +21533,10 @@ fn graveyard_cast_this_way_enters_with_type_grant_rider() {
         // Printed subtype the additive grant must PRESERVE (CR 205.1b).
         obj.card_types.subtypes.push("Zombie".to_string());
         obj.base_card_types = obj.card_types.clone();
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::zero();
     }
 
@@ -21600,7 +21633,7 @@ fn graveyard_cast_this_way_enters_with_type_grant_rider() {
     // Assertion 2: finality counter present (existing half, regression guard).
     assert_eq!(
         state.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality),
         Some(&1),
         "the creature must enter with a finality counter"
@@ -21644,10 +21677,10 @@ fn graveyard_cast_without_type_rider_is_not_a_vampire() {
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Zombie".to_string());
         obj.base_card_types = obj.card_types.clone();
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::zero();
     }
 
@@ -21732,10 +21765,10 @@ fn enters_with_counter_does_not_leak_from_non_consumed_permission() {
         {
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = ManaCost::zero();
             // P1: the permission the caster (PlayerId(0)) actually consumes.
             obj.casting_permissions
@@ -21801,7 +21834,7 @@ fn enters_with_counter_does_not_leak_from_non_consumed_permission() {
             "the creature cast via the consumed permission should resolve onto the battlefield"
         );
         state.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality)
             .copied()
     }
@@ -21898,13 +21931,15 @@ fn exact_permission_does_not_inherit_sibling_etb_counter() {
     assert_eq!(state.objects[&creature].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality),
         Some(&1),
         "the exact accepted grant's finality rider must survive cleanup"
     );
     assert_eq!(
-        state.objects[&creature].counters.get(&CounterType::Stun),
+        state.objects[&creature]
+            .counters(Reader::Outside)
+            .get(&CounterType::Stun),
         None,
         "the first sibling's stun rider must not apply"
     );
@@ -22040,10 +22075,10 @@ fn resolution_cast_request_mods_apply_exactly_once() {
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
             obj.mana_cost = ManaCost::zero();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = obj.power;
-            obj.base_toughness = obj.toughness;
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(obj.power(Reader::Outside));
+            obj.set_copiable_base_toughness(obj.toughness(Reader::Outside));
         }
         let face_policy = crate::types::ability::ResolutionCastFacePolicy::new(
             TargetFilter::Any,
@@ -22173,8 +22208,8 @@ fn resolution_request_mods_do_not_leak_from_sibling_permission() {
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
         obj.mana_cost = ManaCost::zero();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         for (index, keyword) in [Keyword::Flying, Keyword::Haste].into_iter().enumerate() {
             obj.casting_permissions
                 .push(CastingPermission::ExileWithAltCost {
@@ -22433,7 +22468,7 @@ fn once_per_turn_collection_counter_play_permission_requires_live_source_static(
     {
         let obj = state.objects.get_mut(&obj_id).unwrap();
         obj.card_types.core_types.push(CoreType::Sorcery);
-        obj.counters.insert(
+        obj.counters_mut(Reader::Outside).insert(
             crate::types::counter::CounterType::Generic("collection".to_string()),
             1,
         );
@@ -22464,6 +22499,7 @@ fn once_per_turn_collection_counter_play_permission_requires_live_source_static(
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -22512,7 +22548,7 @@ fn collection_counter_play_permission_is_once_per_turn() {
     {
         let obj = state.objects.get_mut(&exiled).unwrap();
         obj.card_types.core_types.push(CoreType::Sorcery);
-        obj.counters.insert(
+        obj.counters_mut(Reader::Outside).insert(
             crate::types::counter::CounterType::Generic("collection".to_string()),
             1,
         );
@@ -22543,6 +22579,7 @@ fn collection_counter_play_permission_is_once_per_turn() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -23787,6 +23824,315 @@ fn cancel_targeted_activated_ability_does_not_untap_source() {
 
     assert!(state.objects[&source].tapped);
     assert!(events.is_empty());
+}
+
+/// CR 601.2 + CR 733.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
+/// target.") cancelled at target choice emits exactly one
+/// `SpellCastCancelled` naming the bolt and the hand it returned to.
+#[test]
+fn cancel_lightning_bolt_at_target_choice_emits_spell_cast_cancelled() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bolt].card_id;
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Red, 1);
+
+    let announced = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Lightning Bolt should announce and pause for target selection");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "expected target selection, got {:?}",
+        announced.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling at target choice is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, bolt, Some(Zone::Hand))]);
+    assert_eq!(scenario.state.objects[&bolt].zone, Zone::Hand);
+    assert!(scenario.state.players[0].hand.contains(&bolt));
+}
+
+/// CR 601.2 + CR 733.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
+/// target.") cancelled at mana payment emits exactly one `SpellCastCancelled`
+/// naming the bolt and the hand it returned to.
+#[test]
+fn cancel_lightning_bolt_at_mana_payment_emits_spell_cast_cancelled() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bolt].card_id;
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Red, 1);
+
+    let announced = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Manual,
+        },
+    )
+    .expect("Lightning Bolt should announce and pause for target selection");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "expected target selection, got {:?}",
+        announced.waiting_for
+    );
+    let payment = apply_as_current(
+        &mut scenario.state,
+        GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        },
+    )
+    .expect("selecting the target should advance the cast to payment");
+    assert!(
+        matches!(payment.waiting_for, WaitingFor::ManaPayment { .. }),
+        "expected mana payment, got {:?}",
+        payment.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling at mana payment is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, bolt, Some(Zone::Hand))]);
+    assert_eq!(scenario.state.objects[&bolt].zone, Zone::Hand);
+    assert!(scenario.state.players[0].hand.contains(&bolt));
+}
+
+/// CR 702.34 + CR 733.1: Think Twice ("Draw a card." / "Flashback {2}{U}") cast
+/// from the graveyard and cancelled returns to the graveyard and emits one
+/// `SpellCastCancelled`.
+#[test]
+fn cancel_flashback_think_twice_returns_to_graveyard() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let think_twice = scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db);
+    let card_id = scenario.state.objects[&think_twice].card_id;
+    add_mana(&mut scenario.state, P0, ManaType::Blue, 1);
+    add_mana(&mut scenario.state, P0, ManaType::Colorless, 2);
+
+    let start = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: think_twice,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Manual,
+        },
+    )
+    .expect("Think Twice should cast from the graveyard via flashback");
+    assert!(
+        matches!(start.waiting_for, WaitingFor::ManaPayment { .. }),
+        "expected mana payment for the flashback cost, got {:?}",
+        start.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling the flashback cast is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, think_twice, Some(Zone::Graveyard))]);
+    assert_eq!(scenario.state.objects[&think_twice].zone, Zone::Graveyard);
+}
+
+/// CR 903.8 + CR 733.1: Krenko, Mob Boss ("{T}: Create X 1/1 red Goblin
+/// creature tokens, where X is the number of Goblins you control.") cast as a
+/// commander from the command zone and cancelled returns to the command zone.
+#[test]
+fn cancel_commander_cast_returns_to_command_zone() {
+    use crate::types::format::FormatConfig;
+
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let commander = scenario.add_real_card(P0, "Krenko, Mob Boss", Zone::Hand, db);
+    scenario.with_commander(commander);
+    let card_id = scenario.state.objects[&commander].card_id;
+    add_mana(&mut scenario.state, P0, ManaType::Red, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Colorless, 2);
+
+    let start = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: commander,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Manual,
+        },
+    )
+    .expect("the commander should cast from the command zone");
+    assert!(
+        matches!(start.waiting_for, WaitingFor::ManaPayment { .. }),
+        "expected mana payment for the commander cast, got {:?}",
+        start.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling the commander cast is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, commander, Some(Zone::Command))]);
+    assert_eq!(scenario.state.objects[&commander].zone, Zone::Command);
+}
+
+/// CR 601.2i + CR 733.1: a completed cast (Grizzly Bears) emits no
+/// `SpellCastCancelled`.
+#[test]
+fn completed_cast_emits_no_spell_cast_cancelled() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bears].card_id;
+    add_mana(&mut scenario.state, P0, ManaType::Green, 1);
+    add_mana(&mut scenario.state, P0, ManaType::Colorless, 1);
+
+    let completed = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bears,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Grizzly Bears should complete casting");
+    assert!(
+        matches!(completed.waiting_for, WaitingFor::Priority { .. }),
+        "expected the completed cast at priority, got {:?}",
+        completed.waiting_for
+    );
+    assert_eq!(scenario.state.objects[&bears].zone, Zone::Stack);
+    assert!(!completed
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::SpellCastCancelled { .. })));
+}
+
+/// CR 733.1: Young Pyromancer ("Whenever you cast an instant or sorcery spell,
+/// create a 1/1 red Elemental creature token.") must not trigger when the cast
+/// of Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") is
+/// cancelled; the undone announcement creates no token and puts no trigger on
+/// the stack.
+#[test]
+fn cancelled_cast_does_not_trigger_young_pyromancer() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Young Pyromancer", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bolt].card_id;
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Red, 1);
+
+    let announced = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Lightning Bolt should announce and pause for target selection");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "expected target selection, got {:?}",
+        announced.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling at target choice is legal");
+    // Reach guard: the cancellation really was reported, so "no trigger" below
+    // is the absence of a reaction to an event that fired, not to a cancel the
+    // engine never announced. (Young Pyromancer keys on `SpellCast`, so this
+    // pins that the cancel event is not treated as one.)
+    assert_eq!(
+        cancel
+            .events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::SpellCastCancelled { .. }))
+            .count(),
+        1,
+        "the cancelled cast must report exactly one SpellCastCancelled"
+    );
+    assert!(
+        !cancel
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::TokenCreated { .. })),
+        "a cancelled cast must not create an Elemental token"
+    );
+    assert!(
+        scenario.state.stack.is_empty(),
+        "a cancelled cast must leave no trigger on the stack"
+    );
+    assert!(
+        matches!(scenario.state.waiting_for, WaitingFor::Priority { .. }),
+        "a cancelled cast must return directly to priority, got {:?}",
+        scenario.state.waiting_for
+    );
+    assert_eq!(
+        scenario.state.battlefield.len(),
+        2,
+        "only Young Pyromancer and Grizzly Bears should be on the battlefield"
+    );
 }
 
 #[test]
@@ -26384,6 +26730,7 @@ fn modal_escalate_pays_tap_creature_cost_for_extra_mode() {
             .push(Keyword::Escalate(AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(1),
                 filter: TargetFilter::Typed(TypedFilter::creature()),
+                direction: crate::types::ability::TapStateChange::Tap,
             }));
     }
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);
@@ -26833,8 +27180,8 @@ fn select_mode_with_target_enters_targeting() {
     {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
     state.battlefield.push_back(creature);
 
@@ -26955,8 +27302,8 @@ fn add_commander_creature(state: &mut GameState, player: PlayerId) -> ObjectId {
     let obj = state.objects.get_mut(&commander).unwrap();
     obj.is_commander = true;
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(2);
-    obj.toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
     commander
 }
 
@@ -27067,8 +27414,8 @@ fn target_dependent_battlefield_tax_ignores_nonmatching_targets() {
     {
         let obj = state.objects.get_mut(&other_creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
     }
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);
 
@@ -27297,8 +27644,8 @@ fn modal_x_target_legality_chooses_x_before_targets() {
     {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::generic(2);
     }
     let other_creature = create_object(
@@ -27311,8 +27658,8 @@ fn modal_x_target_legality_chooses_x_before_targets() {
     {
         let obj = state.objects.get_mut(&other_creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::generic(2);
     }
     add_mana(&mut state, PlayerId(0), ManaType::Colorless, 4);
@@ -27502,8 +27849,8 @@ fn modal_x_target_selection_carries_per_mode_labels() {
     {
         let obj = state.objects.get_mut(&creature_a).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::generic(2);
     }
     let creature_b = create_object(
@@ -27516,8 +27863,8 @@ fn modal_x_target_selection_carries_per_mode_labels() {
     {
         let obj = state.objects.get_mut(&creature_b).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::generic(2);
     }
     add_mana(&mut state, PlayerId(0), ManaType::Colorless, 3);
@@ -27633,8 +27980,8 @@ fn add_creature_with_mv(
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(2);
-    obj.toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
     obj.mana_cost = ManaCost::generic(mana_value);
     id
 }
@@ -27705,8 +28052,8 @@ fn kozileks_command_modes_tokens_and_exile_creature_end_to_end() {
             PlayerId(0),
             "tokens belong to the targeted player"
         );
-        assert_eq!(obj.power, Some(0));
-        assert_eq!(obj.toughness, Some(1));
+        assert_eq!(obj.power(Reader::Outside), Some(0));
+        assert_eq!(obj.toughness(Reader::Outside), Some(1));
         assert!(
             obj.abilities.iter().any(|ability| {
                 matches!(*ability.effect, Effect::Mana { .. }) && {
@@ -27919,7 +28266,7 @@ fn voltage_surge_deals_two_without_a_sacrificeable_artifact() {
     let (outcome, target, artifact) = resolve_voltage_surge(false);
     assert!(artifact.is_none());
     assert_eq!(
-        outcome.state().objects[&target].damage_marked,
+        outcome.state().objects[&target].damage_marked(Reader::Outside),
         2,
         "Voltage Surge must remain castable and deal 2 when its optional sacrifice cost is unavailable"
     );
@@ -27930,7 +28277,7 @@ fn voltage_surge_deals_four_when_its_artifact_cost_is_paid() {
     let (outcome, target, artifact) = resolve_voltage_surge(true);
     let artifact = artifact.expect("artifact fixture must exist");
     assert_eq!(
-        outcome.state().objects[&target].damage_marked,
+        outcome.state().objects[&target].damage_marked(Reader::Outside),
         4,
         "paying Voltage Surge's optional sacrifice cost must replace 2 damage with 4"
     );
@@ -28055,7 +28402,7 @@ fn cost_type_auto_cast_remains_offered_and_reaches_cost_type_choice() {
             filter: TargetFilter::Typed(
                 TypedFilter::default()
                     .controller(ControllerRef::You)
-                    .properties(vec![FilterProp::IsChosenCreatureType]),
+                    .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
             ),
             action: crate::types::ability::BeholdCostAction::ChooseOrReveal,
             type_choice: Some(crate::types::ability::ChoiceType::CreatureType {
@@ -28137,7 +28484,10 @@ fn resolve_torch_the_tower(
 #[test]
 fn torch_the_tower_deals_two_without_bargaining() {
     let (outcome, target, artifact) = resolve_torch_the_tower(false);
-    assert_eq!(outcome.state().objects[&target].damage_marked, 2);
+    assert_eq!(
+        outcome.state().objects[&target].damage_marked(Reader::Outside),
+        2
+    );
     outcome.assert_zone(&[artifact], Zone::Battlefield);
     assert!(!outcome.events().iter().any(|event| {
         matches!(
@@ -28153,7 +28503,10 @@ fn torch_the_tower_deals_two_without_bargaining() {
 #[test]
 fn torch_the_tower_deals_three_and_scries_when_bargained() {
     let (outcome, target, artifact) = resolve_torch_the_tower(true);
-    assert_eq!(outcome.state().objects[&target].damage_marked, 3);
+    assert_eq!(
+        outcome.state().objects[&target].damage_marked(Reader::Outside),
+        3
+    );
     outcome.assert_zone(&[artifact], Zone::Graveyard);
     assert!(outcome.events().iter().any(|event| {
         matches!(
@@ -28788,8 +29141,8 @@ fn activated_modal_x_target_selection_carries_labels_and_pays_mana() {
     {
         let obj = state.objects.get_mut(&creature_a).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::generic(2);
     }
     let creature_b = create_object(
@@ -28802,8 +29155,8 @@ fn activated_modal_x_target_selection_carries_labels_and_pays_mana() {
     {
         let obj = state.objects.get_mut(&creature_b).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::generic(2);
     }
     let creature_too_large = create_object(
@@ -28816,8 +29169,8 @@ fn activated_modal_x_target_selection_carries_labels_and_pays_mana() {
     {
         let obj = state.objects.get_mut(&creature_too_large).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
         obj.mana_cost = ManaCost::generic(4);
     }
     add_mana(&mut state, PlayerId(0), ManaType::Colorless, 3);
@@ -29238,8 +29591,8 @@ fn create_adventure_in_hand(state: &mut GameState, player: PlayerId) -> ObjectId
     );
     let obj = state.objects.get_mut(&obj_id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(4);
-    obj.toughness = Some(3);
+    obj.set_power(Some(4));
+    obj.set_toughness(Some(3));
     obj.mana_cost = ManaCost::Cost {
         shards: vec![ManaCostShard::Red],
         generic: 2,
@@ -29426,8 +29779,8 @@ fn create_omen_in_hand(state: &mut GameState, player: PlayerId) -> ObjectId {
     let obj = state.objects.get_mut(&obj_id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.card_types.subtypes.push("Beast".to_string());
-    obj.power = Some(4);
-    obj.toughness = Some(4);
+    obj.set_power(Some(4));
+    obj.set_toughness(Some(4));
     obj.mana_cost = ManaCost::generic(5);
 
     obj.back_face = Some(crate::game::game_object::BackFaceData {
@@ -29540,10 +29893,10 @@ fn prototype_from_exile_uses_play_permission_any_color_not_alt_cost_sibling() {
     obj.base_card_types = obj.card_types.clone();
     obj.mana_cost = ManaCost::generic(7);
     obj.base_mana_cost = obj.mana_cost.clone();
-    obj.power = Some(3);
-    obj.toughness = Some(3);
-    obj.base_power = obj.power;
-    obj.base_toughness = obj.toughness;
+    obj.set_power(Some(3));
+    obj.set_toughness(Some(3));
+    obj.set_copiable_base_power(obj.power(Reader::Outside));
+    obj.set_copiable_base_toughness(obj.toughness(Reader::Outside));
     obj.keywords.push(Keyword::Prototype {
         cost: ManaCost::Cost {
             shards: vec![ManaCostShard::White],
@@ -29590,6 +29943,7 @@ fn prototype_from_exile_uses_play_permission_any_color_not_alt_cost_sibling() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         },
     ];
     add_mana(&mut state, PlayerId(0), ManaType::Blue, 2);
@@ -32150,7 +32504,8 @@ fn first_x_spell_reducer_uses_x_filter_dynamic_counter_count_and_first_gate() {
     );
     {
         let obj = state.objects.get_mut(&reducer).unwrap();
-        obj.counters.insert(CounterType::Plus1Plus1, 2);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
         obj.static_definitions.push(
                 parse_static_line(
                     "The first spell you cast with {X} in its mana cost each turn costs {1} less to cast for each +1/+1 counter on ~.",
@@ -33310,8 +33665,8 @@ fn harmonize_card_castable_when_creature_tap_covers_generic() {
     {
         let c = state.objects.get_mut(&creature).unwrap();
         c.card_types.core_types.push(CoreType::Creature);
-        c.power = Some(4);
-        c.toughness = Some(4);
+        c.set_power(Some(4));
+        c.set_toughness(Some(4));
     }
 
     // Only 4 mana available — short of the full {4}{U} = 5.
@@ -33343,8 +33698,8 @@ fn harmonize_only_affordability_remains_offered_and_reaches_harmonize_tap_choice
         let object = state.objects.get_mut(&creature).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
         object.base_card_types = object.card_types.clone();
-        object.power = Some(4);
-        object.toughness = Some(4);
+        object.set_power(Some(4));
+        object.set_toughness(Some(4));
     }
     add_mana(&mut state, PlayerId(0), ManaType::Blue, 1);
     let action = GameAction::CastSpell {
@@ -33394,8 +33749,8 @@ fn harmonize_card_not_castable_when_only_reduction_creature_cant_tap() {
     {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
     }
     grant_cant_tap(&mut state, creature);
 
@@ -33428,8 +33783,8 @@ fn harmonize_tap_choice_excludes_cant_tap_creature() {
     {
         let obj = state.objects.get_mut(&restricted).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
     }
     grant_cant_tap(&mut state, restricted);
 
@@ -33443,8 +33798,8 @@ fn harmonize_tap_choice_excludes_cant_tap_creature() {
     {
         let obj = state.objects.get_mut(&eligible).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
     }
     add_mana(&mut state, PlayerId(0), ManaType::Blue, 5);
 
@@ -33497,8 +33852,8 @@ fn harmonize_castability_does_not_reuse_tapped_reduction_creature_for_mana() {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.summoning_sick = false;
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
         Arc::make_mut(&mut obj.abilities).push(
             AbilityDefinition::new(
                 AbilityKind::Activated,
@@ -33663,8 +34018,8 @@ fn add_disturb_creature_to_graveyard(
     );
     let obj = state.objects.get_mut(&obj_id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(1);
-    obj.toughness = Some(1);
+    obj.set_power(Some(1));
+    obj.set_toughness(Some(1));
     obj.base_card_types = obj.card_types.clone();
     obj.mana_cost = mana_cost.clone();
     obj.base_mana_cost = mana_cost;
@@ -36294,7 +36649,7 @@ fn create_compleated_planeswalker_in_hand(
     let obj = state.objects.get_mut(&obj_id).unwrap();
     obj.card_types.core_types.push(CoreType::Planeswalker);
     obj.base_card_types = obj.card_types.clone();
-    obj.loyalty = Some(loyalty);
+    obj.set_loyalty(Some(loyalty));
     obj.base_loyalty = Some(loyalty);
     obj.mana_cost = ManaCost::Cost { shards, generic: 0 };
     obj.base_mana_cost = obj.mana_cost.clone();
@@ -36316,7 +36671,7 @@ fn resolved_compleated_walker_loyalty(state: &GameState) -> u32 {
         })
         .expect("a compleated walker must be on the battlefield after resolution");
     state.objects[&pw_id]
-        .counters
+        .counters(Reader::Outside)
         .get(&crate::types::counter::CounterType::Loyalty)
         .copied()
         .unwrap_or(0)
@@ -36856,7 +37211,8 @@ fn phyrexian_submit_rejects_stale_paylife_under_insufficient_life() {
     // Here we assert the shape is correct by re-computing shards.
     let spell_meta = build_spell_meta(&state, PlayerId(0), spell);
     let mana_spend_permission =
-        crate::game::static_abilities::player_board_wide_mana_spend_permission(&state, PlayerId(0));
+        crate::game::static_abilities::player_board_wide_mana_spend_permission(&state, PlayerId(0))
+            .map(Into::into);
     let permissions = crate::game::static_abilities::build_cost_permission_context(
         &state,
         PlayerId(0),
@@ -36908,8 +37264,8 @@ fn setup_sneak_scenario() -> (GameState, ObjectId, ObjectId) {
     {
         let obj = state.objects.get_mut(&attacker_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.tapped = true;
         obj.entered_battlefield_turn = Some(1);
     }
@@ -36934,8 +37290,8 @@ fn setup_sneak_scenario() -> (GameState, ObjectId, ObjectId) {
     {
         let obj = state.objects.get_mut(&sneak_card_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
         obj.mana_cost = ManaCost::Cost {
             generic: 4,
             shards: vec![ManaCostShard::Black, ManaCostShard::Black],
@@ -37035,8 +37391,8 @@ fn sneak_cast_rejected_when_creature_not_an_attacker() {
     {
         let obj = state.objects.get_mut(&non_attacker).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
     }
     let card_id = state.objects.get(&sneak_card_id).unwrap().card_id;
     let mut events = Vec::new();
@@ -38167,7 +38523,7 @@ mod remove_counter_cost {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(counter_type, count);
         }
         id
@@ -38198,7 +38554,7 @@ mod remove_counter_cost {
             .objects
             .get(&source)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
@@ -38306,7 +38662,7 @@ mod remove_counter_cost {
                 .objects
                 .get(&source)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -38364,7 +38720,8 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&saga).unwrap();
             obj.card_types.core_types.push(CoreType::Enchantment);
-            obj.counters.insert(CounterType::Lore, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Lore, 1);
         }
         let empty_permanent = create_object(
             &mut state,
@@ -38412,7 +38769,7 @@ mod remove_counter_cost {
         assert!(state.objects[&source].tapped);
         assert_eq!(
             state.objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),
@@ -38472,7 +38829,7 @@ mod remove_counter_cost {
 
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -38538,7 +38895,7 @@ mod remove_counter_cost {
 
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter)
                 .copied()
                 .unwrap_or(0),
@@ -38568,8 +38925,8 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&target).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
         Arc::make_mut(&mut state.objects.get_mut(&source).unwrap().abilities).push(
             AbilityDefinition::new(
@@ -38603,7 +38960,7 @@ mod remove_counter_cost {
 
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter)
                 .copied()
                 .unwrap_or(0),
@@ -38653,7 +39010,7 @@ mod remove_counter_cost {
 
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -38765,7 +39122,8 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&counter_source).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
-            obj.counters.insert(charge_counter.clone(), 3);
+            obj.counters_mut(Reader::Outside)
+                .insert(charge_counter.clone(), 3);
         }
         Arc::make_mut(&mut state.objects.get_mut(&source).unwrap().abilities).push(
             AbilityDefinition::new(
@@ -38839,7 +39197,8 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&counter_source).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
-            obj.counters.insert(charge_counter.clone(), 3);
+            obj.counters_mut(Reader::Outside)
+                .insert(charge_counter.clone(), 3);
         }
         let other_counter_source = create_object(
             &mut state,
@@ -38851,7 +39210,8 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&other_counter_source).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
-            obj.counters.insert(charge_counter.clone(), 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(charge_counter.clone(), 2);
         }
         Arc::make_mut(&mut state.objects.get_mut(&source).unwrap().abilities).push(
             AbilityDefinition::new(
@@ -38924,7 +39284,7 @@ mod remove_counter_cost {
 
         assert_eq!(
             state.objects[&counter_source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter)
                 .copied()
                 .unwrap_or(0),
@@ -38959,7 +39319,8 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&counter_source).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
-            obj.counters.insert(charge_counter.clone(), 3);
+            obj.counters_mut(Reader::Outside)
+                .insert(charge_counter.clone(), 3);
         }
         Arc::make_mut(&mut state.objects.get_mut(&source).unwrap().abilities).push(
             AbilityDefinition::new(
@@ -39010,7 +39371,7 @@ mod remove_counter_cost {
         );
         assert_eq!(
             state.objects[&counter_source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter)
                 .copied()
                 .unwrap_or(0),
@@ -39040,7 +39401,8 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&counter_source).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
-            obj.counters.insert(charge_counter.clone(), 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(charge_counter.clone(), 2);
         }
         Arc::make_mut(&mut state.objects.get_mut(&source).unwrap().abilities).push(
             AbilityDefinition::new(
@@ -39081,7 +39443,7 @@ mod remove_counter_cost {
         );
         assert_eq!(
             state.objects[&counter_source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter)
                 .copied()
                 .unwrap_or(0),
@@ -39108,8 +39470,10 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&counter_source).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
-            obj.counters.insert(charge_counter.clone(), 2);
-            obj.counters.insert(quest_counter.clone(), 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(charge_counter.clone(), 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(quest_counter.clone(), 1);
         }
         Arc::make_mut(&mut state.objects.get_mut(&source).unwrap().abilities).push(
             AbilityDefinition::new(
@@ -39171,7 +39535,7 @@ mod remove_counter_cost {
 
         assert_eq!(
             state.objects[&counter_source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter)
                 .copied()
                 .unwrap_or(0),
@@ -39180,7 +39544,7 @@ mod remove_counter_cost {
         );
         assert_eq!(
             state.objects[&counter_source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&quest_counter)
                 .copied()
                 .unwrap_or(0),
@@ -39210,7 +39574,8 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&first_counter_source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(charge_counter.clone(), 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(charge_counter.clone(), 1);
         }
         let second_counter_source = create_object(
             &mut state,
@@ -39222,7 +39587,8 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&second_counter_source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(charge_counter.clone(), 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(charge_counter.clone(), 2);
         }
         Arc::make_mut(&mut state.objects.get_mut(&source).unwrap().abilities).push(
             AbilityDefinition::new(
@@ -39300,7 +39666,7 @@ mod remove_counter_cost {
 
         assert_eq!(
             state.objects[&first_counter_source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter)
                 .copied()
                 .unwrap_or(0),
@@ -39308,7 +39674,7 @@ mod remove_counter_cost {
         );
         assert_eq!(
             state.objects[&second_counter_source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter)
                 .copied()
                 .unwrap_or(0),
@@ -39338,8 +39704,10 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&counter_source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(charge_counter.clone(), 1);
-            obj.counters.insert(quest_counter.clone(), 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(charge_counter.clone(), 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(quest_counter.clone(), 1);
         }
         Arc::make_mut(&mut state.objects.get_mut(&source).unwrap().abilities).push(
             AbilityDefinition::new(
@@ -39390,7 +39758,7 @@ mod remove_counter_cost {
 
         assert_eq!(
             state.objects[&counter_source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter)
                 .copied()
                 .unwrap_or(0),
@@ -39398,7 +39766,7 @@ mod remove_counter_cost {
         );
         assert_eq!(
             state.objects[&counter_source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&quest_counter)
                 .copied()
                 .unwrap_or(0),
@@ -39483,7 +39851,7 @@ mod remove_counter_cost {
 
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter)
                 .copied()
                 .unwrap_or(0),
@@ -39565,7 +39933,7 @@ mod remove_counter_cost {
 
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter)
                 .copied()
                 .unwrap_or(0),
@@ -39595,7 +39963,8 @@ mod remove_counter_cost {
         {
             let obj = state.objects.get_mut(&counter_source).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
-            obj.counters.insert(charge_counter.clone(), 3);
+            obj.counters_mut(Reader::Outside)
+                .insert(charge_counter.clone(), 3);
         }
         for card_id in [907, 908] {
             let target = create_object(
@@ -39607,8 +39976,8 @@ mod remove_counter_cost {
             );
             let obj = state.objects.get_mut(&target).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         Arc::make_mut(&mut state.objects.get_mut(&source).unwrap().abilities).push(
             AbilityDefinition::new(
@@ -39956,10 +40325,10 @@ mod prototype_cast_flow {
             generic: 7,
         };
         obj.base_mana_cost = obj.mana_cost.clone();
-        obj.power = Some(3);
-        obj.toughness = Some(3);
-        obj.base_power = obj.power;
-        obj.base_toughness = obj.toughness;
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(obj.power(Reader::Outside));
+        obj.set_copiable_base_toughness(obj.toughness(Reader::Outside));
         obj.keywords.push(Keyword::Prototype {
             cost: ManaCost::Cost {
                 shards: vec![ManaCostShard::White],
@@ -40056,12 +40425,12 @@ mod prototype_cast_flow {
         let prototyped = state.objects.get(&obj).unwrap();
         assert!(prototyped.prototype_form.is_some());
         assert_eq!(prototyped.mana_cost.mana_value(), 3);
-        assert_eq!(prototyped.power, Some(1));
-        assert_eq!(prototyped.toughness, Some(1));
+        assert_eq!(prototyped.power(Reader::Outside), Some(1));
+        assert_eq!(prototyped.toughness(Reader::Outside), Some(1));
         assert_eq!(prototyped.color, vec![ManaColor::White]);
         assert_eq!(prototyped.base_mana_cost.mana_value(), 7);
-        assert_eq!(prototyped.base_power, Some(3));
-        assert_eq!(prototyped.base_toughness, Some(3));
+        assert_eq!(prototyped.copiable_base_power(Reader::Outside), Some(3));
+        assert_eq!(prototyped.copiable_base_toughness(Reader::Outside), Some(3));
     }
 }
 
@@ -40125,8 +40494,8 @@ mod mtmte_cast_flow {
         );
         let obj = state.objects.get_mut(&obj_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         // Printed cost: {2}{R}. MTMTE cost: {B}{R}.
         obj.mana_cost = ManaCost::Cost {
             shards: vec![ManaCostShard::Red],
@@ -40217,8 +40586,8 @@ mod mtmte_cast_flow {
             resolved.name, "Streetwise Operative",
             "the back-face characteristics must be applied"
         );
-        assert_eq!(resolved.power, Some(7));
-        assert_eq!(resolved.toughness, Some(7));
+        assert_eq!(resolved.power(Reader::Outside), Some(7));
+        assert_eq!(resolved.toughness(Reader::Outside), Some(7));
     }
 
     #[test]
@@ -40248,8 +40617,8 @@ mod mtmte_cast_flow {
             "a normal cast must enter with the front face up"
         );
         assert_eq!(resolved.name, "Flamewar");
-        assert_eq!(resolved.power, Some(3));
-        assert_eq!(resolved.toughness, Some(3));
+        assert_eq!(resolved.power(Reader::Outside), Some(3));
+        assert_eq!(resolved.toughness(Reader::Outside), Some(3));
     }
 }
 
@@ -40330,10 +40699,10 @@ mod alt_cost_reduction_509 {
         obj.base_card_types.core_types.push(CoreType::Creature);
         obj.mana_cost = printed.clone();
         obj.base_mana_cost = printed;
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         obj.base_characteristics_initialized = true;
         obj.keywords
             .push(Keyword::Evoke(crate::types::keywords::EvokeCost::Mana(
@@ -40363,10 +40732,10 @@ mod alt_cost_reduction_509 {
         obj.base_card_types.core_types.push(CoreType::Creature);
         obj.mana_cost = printed.clone();
         obj.base_mana_cost = printed;
-        obj.power = Some(5);
-        obj.toughness = Some(5);
-        obj.base_power = Some(5);
-        obj.base_toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
+        obj.set_copiable_base_power(Some(5));
+        obj.set_copiable_base_toughness(Some(5));
         obj.base_characteristics_initialized = true;
         obj.keywords
             .push(Keyword::Emerge(EmergeCost::creature(emerge)));
@@ -40428,10 +40797,10 @@ mod alt_cost_reduction_509 {
         obj.base_card_types.core_types.push(CoreType::Creature);
         obj.mana_cost = mana_cost.clone();
         obj.base_mana_cost = mana_cost;
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.base_characteristics_initialized = true;
         obj_id
     }
@@ -40459,10 +40828,10 @@ mod alt_cost_reduction_509 {
         obj.base_card_types.core_types.push(CoreType::Creature);
         obj.mana_cost = printed.clone();
         obj.base_mana_cost = printed;
-        obj.power = Some(3);
-        obj.toughness = Some(3);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
         obj.base_characteristics_initialized = true;
         obj.keywords
             .push(Keyword::Evoke(crate::types::keywords::EvokeCost::NonMana(
@@ -41916,12 +42285,12 @@ mod ovika_noncreature_spell_token_trigger {
             .filter(|o| o.zone == Zone::Battlefield && o.is_token && o.controller == P0)
         {
             assert_eq!(
-                (obj.power, obj.toughness),
+                (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
                 (Some(1), Some(1)),
                 "each token must be exactly 1/1 — the mana value drives the token \
                  COUNT, never the P/T, got {:?}/{:?}",
-                obj.power,
-                obj.toughness
+                obj.power(Reader::Outside),
+                obj.toughness(Reader::Outside)
             );
             assert!(
                 obj.color.contains(&ManaColor::Red),
@@ -42022,12 +42391,15 @@ mod pure_reflection_mana_value_token_pt {
         );
         let token = tokens[0];
         assert_eq!(
-            (token.power, token.toughness),
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
             (Some(expected_pt), Some(expected_pt)),
             "Reflection must be {expected_pt}/{expected_pt} — X binds the \
              triggering spell's mana value — got {:?}/{:?}",
-            token.power,
-            token.toughness
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
         );
         assert!(
             token.color.contains(&ManaColor::White),
@@ -42341,8 +42713,8 @@ mod loyalty_gate {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // CR 306.5b: loyalty IS the count of loyalty counters on the PW.
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         obj.abilities = Arc::new(abilities);
         // Entered prior turn — irrelevant for loyalty (no summoning sickness),
@@ -42589,7 +42961,7 @@ mod loyalty_gate {
         // composite paid the loyalty counters, then failed on the unaffordable
         // mana). The unchanged loyalty is the load-bearing assertion.
         let (mut s1, pw1) = build(true);
-        let loyalty_before = s1.objects.get(&pw1).unwrap().loyalty;
+        let loyalty_before = s1.objects.get(&pw1).unwrap().loyalty(Reader::Outside);
         let mut ev1 = Vec::new();
         let r1 = crate::game::planeswalker::handle_activate_loyalty(
             &mut s1,
@@ -42610,7 +42982,7 @@ mod loyalty_gate {
             other => panic!("unexpected activation result {other:?}"),
         }
         assert_eq!(
-            s1.objects.get(&pw1).unwrap().loyalty,
+            s1.objects.get(&pw1).unwrap().loyalty(Reader::Outside),
             loyalty_before,
             "the loyalty counter must not change until the taxed {{1}} is paid"
         );
@@ -42710,7 +43082,7 @@ mod loyalty_gate {
         // refused for unpayable mana.
         add_mana(&mut state, PlayerId(0), ManaType::Colorless, 1);
 
-        let loyalty_before = state.objects.get(&pw).unwrap().loyalty;
+        let loyalty_before = state.objects.get(&pw).unwrap().loyalty(Reader::Outside);
         let waiting = crate::game::planeswalker::handle_activate_loyalty(
             &mut state,
             PlayerId(0),
@@ -42724,7 +43096,7 @@ mod loyalty_gate {
             "a taxed targeted loyalty ability must ask for targets first, got {waiting:?}"
         );
         assert_eq!(
-            state.objects.get(&pw).unwrap().loyalty,
+            state.objects.get(&pw).unwrap().loyalty(Reader::Outside),
             loyalty_before,
             "loyalty must be unchanged while waiting for target selection"
         );
@@ -42973,6 +43345,433 @@ mod loyalty_gate {
         assert!(
             crate::game::perf_counters::snapshot().restriction_static_exact_scans > 0,
             "matching mode presence must fall through to the exact permission scan"
+        );
+    }
+
+    fn add_transient_activate_as_instant(
+        state: &mut GameState,
+        source_id: ObjectId,
+        controller: PlayerId,
+        duration: Duration,
+        tce_affected: TargetFilter,
+        def: StaticDefinition,
+    ) {
+        state
+            .add_transient_continuous_effect(
+                source_id,
+                controller,
+                duration,
+                tce_affected,
+                vec![ContinuousModification::GrantStaticAbility {
+                    definition: Box::new(def.resolution_installed()),
+                }],
+                None,
+            )
+            .expect("transient ActivateAsInstant effect must be installed");
+    }
+
+    /// CR 606.3 + CR 304.5 + CR 611.2c: A transient player-scoped
+    /// `ActivateAsInstant` permission allows loyalty activation outside sorcery
+    /// timing WITHOUT triggering the battlefield/command-zone static exact scan.
+    #[test]
+    fn transient_activate_as_instant_skips_static_scan_and_grants_loyalty_timing() {
+        let mut state = setup_game_at_main_phase();
+        let pw = add_planeswalker(
+            &mut state,
+            PlayerId(0),
+            "Jace",
+            4,
+            vec![make_loyalty_ability(1)],
+        );
+        {
+            let obj = state.objects.get_mut(&pw).unwrap();
+            obj.card_types.subtypes.push("Jace".to_string());
+            obj.base_card_types = obj.card_types.clone();
+            obj.base_abilities = obj.abilities.clone();
+        }
+        let spell_card_id = CardId(state.next_object_id);
+        let spell_source = create_object(
+            &mut state,
+            spell_card_id,
+            PlayerId(0),
+            "Jace's Machinations".to_string(),
+            Zone::Graveyard,
+        );
+        set_opponent_combat_priority(&mut state);
+        crate::game::layers::evaluate_layers(&mut state);
+
+        // Positive control: absent both static and transient grants -> denied with 0 exact scans.
+        crate::game::perf_counters::reset();
+        assert!(
+            !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+            "without a transient or static grant, loyalty timing must be denied"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().restriction_static_exact_scans,
+            0,
+            "absent both grants must avoid exact static scan"
+        );
+
+        // Install player-scoped transient grant (no printed static on board).
+        add_transient_activate_as_instant(
+            &mut state,
+            spell_source,
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            TargetFilter::SpecificPlayer { id: PlayerId(0) },
+            StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLoyalty,
+                keyword: None,
+            })
+            .affected(TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Planeswalker)
+                    .subtype("Jace".to_string())
+                    .controller(ControllerRef::You),
+            )),
+        );
+        crate::game::layers::evaluate_layers(&mut state);
+        crate::game::perf_counters::reset();
+
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), pw, 0),
+            "transient player-scoped ActivateAsInstant must grant loyalty timing on opponent combat"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().restriction_static_exact_scans,
+            0,
+            "transient-only grant must skip the battlefield/command-zone static exact scan"
+        );
+
+        // Multi-authority: adding a non-matching printed static alongside the live
+        // transient grant must still allow activation via the transient fallback.
+        {
+            let obj = state.objects.get_mut(&pw).unwrap();
+            let non_matching = StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLife,
+                keyword: None,
+            })
+            .affected(TargetFilter::SelfRef);
+            Arc::make_mut(&mut obj.base_static_definitions).push(non_matching.clone());
+            obj.static_definitions.push(non_matching);
+        }
+        state.layers_dirty.mark_full();
+        crate::game::layers::evaluate_layers(&mut state);
+        crate::game::perf_counters::reset();
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), pw, 0),
+            "live transient grant must still succeed when a non-matching printed static is also present"
+        );
+        assert!(
+            crate::game::perf_counters::snapshot().restriction_static_exact_scans > 0,
+            "printed static presence must run the static scan before falling through to transient"
+        );
+    }
+
+    /// CR 611.2b + CR 611.2c + CR 109.5: Hostile transient `ActivateAsInstant`
+    /// TCEs (wrong cost category, false `StaticCondition`, dead
+    /// `UntilHostLeavesPlay` duration, lapsed `ForAsLongAs` duration,
+    /// mismatched `affected` filter, wrong `SpecificPlayer`, and
+    /// object-scoped `SpecificObject`) must all fail closed.
+    #[test]
+    fn transient_activate_as_instant_hostile_tces_denied() {
+        let make_board = || {
+            let mut state = setup_game_at_main_phase();
+            let pw = add_planeswalker(
+                &mut state,
+                PlayerId(0),
+                "Jace",
+                4,
+                vec![make_loyalty_ability(1)],
+            );
+            {
+                let obj = state.objects.get_mut(&pw).unwrap();
+                obj.card_types.subtypes.push("Jace".to_string());
+                obj.base_card_types = obj.card_types.clone();
+                obj.base_abilities = obj.abilities.clone();
+            }
+            let source_card_id = CardId(state.next_object_id);
+            let source = create_object(
+                &mut state,
+                source_card_id,
+                PlayerId(0),
+                "Source Permanent".to_string(),
+                Zone::Graveyard,
+            );
+            state
+                .objects
+                .get_mut(&source)
+                .unwrap()
+                .entered_battlefield_turn = Some(state.turn_number.saturating_sub(1));
+            set_opponent_combat_priority(&mut state);
+            (state, pw, source)
+        };
+
+        let jace_filter = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Planeswalker)
+                .subtype("Jace".to_string())
+                .controller(ControllerRef::You),
+        );
+        let jace_loyalty_def = || {
+            StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLoyalty,
+                keyword: None,
+            })
+            .affected(jace_filter.clone())
+        };
+
+        // Positive reach-guard: valid matching transient grant returns true.
+        {
+            let (mut state, pw, source) = make_board();
+            add_transient_activate_as_instant(
+                &mut state,
+                source,
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                jace_loyalty_def(),
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "reach-guard: positive control TCE must be installed"
+            );
+            assert!(
+                can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "reach-guard: matching positive control TCE must allow loyalty activation"
+            );
+        }
+
+        let hostile_cases: Vec<(&str, Duration, TargetFilter, StaticDefinition)> = vec![
+            (
+                "wrong cost category (PaysLife)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                StaticDefinition::new(StaticMode::ActivateAsInstant {
+                    cost_category: CostCategory::PaysLife,
+                    keyword: None,
+                })
+                .affected(jace_filter.clone()),
+            ),
+            (
+                "false StaticCondition (SourceEnteredThisTurn on non-entered source)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                jace_loyalty_def().condition(StaticCondition::SourceEnteredThisTurn),
+            ),
+            (
+                "dead UntilHostLeavesPlay duration (host not on battlefield)",
+                Duration::UntilHostLeavesPlay,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                jace_loyalty_def(),
+            ),
+            (
+                "mismatched affected filter (creature you control)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                StaticDefinition::new(StaticMode::ActivateAsInstant {
+                    cost_category: CostCategory::PaysLoyalty,
+                    keyword: None,
+                })
+                .affected(TargetFilter::Typed(
+                    TypedFilter::creature().controller(ControllerRef::You),
+                )),
+            ),
+            (
+                "wrong SpecificPlayer (P1 instead of P0)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(1) },
+                jace_loyalty_def(),
+            ),
+        ];
+
+        for (label, duration, tce_affected, def) in hostile_cases {
+            let (mut state, pw, source) = make_board();
+            add_transient_activate_as_instant(
+                &mut state,
+                source,
+                PlayerId(0),
+                duration,
+                tce_affected,
+                def,
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "{label}: hostile TCE must remain stored so the negative check is non-vacuous"
+            );
+            assert!(
+                !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "{label}: hostile transient ActivateAsInstant must be denied"
+            );
+        }
+
+        // CR 611.2b: Lapsed `Duration::ForAsLongAs { condition }` must be rejected
+        // by `layers::transient_effect_is_live` -> `transient_duration_holds` even
+        // while the TCE is still stored in `state.transient_continuous_effects`.
+        {
+            let (mut state, pw, _) = make_board();
+            let host_card_id = CardId(state.next_object_id);
+            let host = create_object(
+                &mut state,
+                host_card_id,
+                PlayerId(0),
+                "ForAsLongAs Host".to_string(),
+                Zone::Battlefield,
+            );
+            state.objects.get_mut(&host).unwrap().tapped = true;
+            add_transient_activate_as_instant(
+                &mut state,
+                host,
+                PlayerId(0),
+                Duration::ForAsLongAs {
+                    condition: StaticCondition::SourceIsTapped,
+                },
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                jace_loyalty_def(),
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "reach-guard: ForAsLongAs TCE must be installed while its condition holds"
+            );
+            assert!(
+                can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "reach-guard: live ForAsLongAs TCE must allow loyalty activation while condition holds"
+            );
+
+            // Flip condition to false WITHOUT pruning `transient_continuous_effects`.
+            state.objects.get_mut(&host).unwrap().tapped = false;
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "lapsed ForAsLongAs TCE must remain stored prior to pruning"
+            );
+            assert!(
+                !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "lapsed ForAsLongAs duration must be denied by transient_effect_is_live -> transient_duration_holds"
+            );
+        }
+
+        // Object-bound SpecificObject TCE is ignored by the SpecificPlayer transient branch
+        // (and when source is not the planeswalker, layers won't graft onto pw either).
+        {
+            let (mut state, pw, source) = make_board();
+            add_transient_activate_as_instant(
+                &mut state,
+                source,
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificObject { id: source },
+                jace_loyalty_def(),
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "SpecificObject TCE must remain stored so the negative check is non-vacuous"
+            );
+            assert!(
+                !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "SpecificObject TCE on a graveyard source must not be read by SpecificPlayer transient branch"
+            );
+        }
+    }
+
+    /// CR 602.5e + CR 304.5 + CR 702.6a + CR 611.2c: A transient player-scoped
+    /// `ActivateAsInstant { ManaOnly, Some(Equip) }` allows Equip-tagged
+    /// abilities at instant timing while refusing untagged sorcery-speed
+    /// abilities on the same board. Synthetic transient grant: no printed card
+    /// currently grants transient Equip `ActivateAsInstant` (nearest printed cards:
+    /// Leonin Shikari, Forge Anew, Jace's Machinations); pinned because the shared
+    /// `activate_as_instant_def_matches` authority covers both loyalty and tagged
+    /// abilities on the transient path.
+    #[test]
+    fn transient_activate_as_instant_tagged_equip_allows_equip_and_rejects_untagged() {
+        let mut state = setup_game_at_main_phase();
+        let equipment_card_id = CardId(state.next_object_id);
+        let equipment = create_object(
+            &mut state,
+            equipment_card_id,
+            PlayerId(0),
+            "Test Equipment".to_string(),
+            Zone::Battlefield,
+        );
+        let mut untagged_sorcery = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        )
+        .cost(AbilityCost::Mana {
+            cost: ManaCost::Cost {
+                shards: vec![],
+                generic: 2,
+            },
+        });
+        untagged_sorcery
+            .activation_restrictions
+            .push(ActivationRestriction::AsSorcery);
+        {
+            let obj = state.objects.get_mut(&equipment).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.abilities = Arc::new(vec![
+                make_equip_ability(AbilityCost::Mana {
+                    cost: ManaCost::Cost {
+                        shards: vec![],
+                        generic: 2,
+                    },
+                }),
+                untagged_sorcery,
+            ]);
+        }
+        let spell_card_id = CardId(state.next_object_id);
+        let spell_source = create_object(
+            &mut state,
+            spell_card_id,
+            PlayerId(0),
+            "Transient Equip Grant".to_string(),
+            Zone::Graveyard,
+        );
+        add_transient_activate_as_instant(
+            &mut state,
+            spell_source,
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            TargetFilter::SpecificPlayer { id: PlayerId(0) },
+            StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::ManaOnly,
+                keyword: Some(AbilityTag::Equip),
+            })
+            .affected(TargetFilter::Typed(TypedFilter::permanent())),
+        );
+        add_mana(&mut state, PlayerId(0), ManaType::Colorless, 2);
+        crate::game::layers::evaluate_layers(&mut state);
+
+        // Reach-guard: in the ordinary main-phase sorcery window both the tagged
+        // Equip ability and the untagged sorcery-speed ability are legal, so the
+        // denial below (not an unrelated illegality) carries the assertion.
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), equipment, 0),
+            "reach-guard: tagged Equip ability must be legal in a main-phase sorcery window"
+        );
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), equipment, 1),
+            "reach-guard: untagged sorcery-speed ability must be legal in a main-phase sorcery window"
+        );
+
+        set_opponent_combat_priority(&mut state);
+
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), equipment, 0),
+            "CR 702.6a: transient Equip ActivateAsInstant must allow Equip-tagged ability on opponent combat"
+        );
+        assert!(
+            !can_activate_ability_now(&state, PlayerId(0), equipment, 1),
+            "CR 702.6a: transient Equip ActivateAsInstant must reject untagged sorcery-speed ability"
         );
     }
 
@@ -44446,10 +45245,10 @@ fn create_bestow_creature_in_hand(
     obj.base_card_types.core_types.push(CoreType::Creature);
     obj.mana_cost = creature_cost.clone();
     obj.base_mana_cost = creature_cost;
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
     obj.keywords
         .push(Keyword::Bestow(crate::types::keywords::BestowCost::Mana(
             bestow_cost.clone(),
@@ -44479,10 +45278,10 @@ fn create_target_creature_on_battlefield(
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(3);
-    obj.toughness = Some(3);
-    obj.base_power = Some(3);
-    obj.base_toughness = Some(3);
+    obj.set_power(Some(3));
+    obj.set_toughness(Some(3));
+    obj.set_copiable_base_power(Some(3));
+    obj.set_copiable_base_toughness(Some(3));
     obj.base_characteristics_initialized = true;
     id
 }
@@ -45130,10 +45929,10 @@ fn reanimate_grizzly_via_animate_dead() -> (GameState, ObjectId, ObjectId) {
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
 
     let mut events = Vec::new();
@@ -45239,12 +46038,12 @@ fn animate_dead_full_pipeline_reanimates_and_reattaches() {
 
     // (e) The -1/-0 static is applied (base 2/2 -> 1/2).
     assert_eq!(
-        state.objects[&creature_id].power,
+        state.objects[&creature_id].power(Reader::Outside),
         Some(1),
         "reanimated creature must have -1/-0 applied (2 -> 1 power)"
     );
     assert_eq!(
-        state.objects[&creature_id].toughness,
+        state.objects[&creature_id].toughness(Reader::Outside),
         Some(2),
         "reanimated creature toughness unchanged by -1/-0"
     );
@@ -45467,10 +46266,10 @@ fn cast_reanimator_aura_grant_and_fire_etb() -> (GameState, ObjectId, ObjectId) 
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
 
     let mut events = Vec::new();
@@ -46013,10 +46812,10 @@ fn worldgorger_dragon_animate_dead_self_loop_single_cycle() {
         let obj = state.objects.get_mut(&wgd_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(7);
-        obj.toughness = Some(7);
-        obj.base_power = Some(7);
-        obj.base_toughness = Some(7);
+        obj.set_power(Some(7));
+        obj.set_toughness(Some(7));
+        obj.set_copiable_base_power(Some(7));
+        obj.set_copiable_base_toughness(Some(7));
         obj.base_trigger_definitions = Arc::new(parsed_wgd.triggers.clone());
         obj.trigger_definitions = parsed_wgd.triggers.clone().into();
     }
@@ -46671,8 +47470,14 @@ fn bestow_aura_static_buff_applies_to_enchanted_creature() {
     let mut state = setup_game_at_main_phase();
 
     let host = create_target_creature_on_battlefield(&mut state, PlayerId(0), "Knight", 800);
-    assert_eq!(state.objects.get(&host).unwrap().power, Some(3));
-    assert_eq!(state.objects.get(&host).unwrap().toughness, Some(3));
+    assert_eq!(
+        state.objects.get(&host).unwrap().power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        state.objects.get(&host).unwrap().toughness(Reader::Outside),
+        Some(3)
+    );
 
     let bestow_id = create_bestow_creature_in_hand(
         &mut state,
@@ -46713,12 +47518,12 @@ fn bestow_aura_static_buff_applies_to_enchanted_creature() {
 
     let host_obj = state.objects.get(&host).unwrap();
     assert_eq!(
-        host_obj.power,
+        host_obj.power(Reader::Outside),
         Some(5),
         "CR 702.103b: enchanted creature's power should be buffed by bestow Aura static"
     );
     assert_eq!(
-        host_obj.toughness,
+        host_obj.toughness(Reader::Outside),
         Some(5),
         "CR 702.103b: enchanted creature's toughness should be buffed by bestow Aura static"
     );
@@ -46790,7 +47595,10 @@ fn unattached_bestow_creature_does_not_buff_creatures_enchanted_by_other_auras()
     );
     for id in [enchanted, bystander] {
         let o = state.objects.get(&id).unwrap();
-        assert_eq!((o.power, o.toughness), (Some(3), Some(3)));
+        assert_eq!(
+            (o.power(Reader::Outside), o.toughness(Reader::Outside)),
+            (Some(3), Some(3))
+        );
     }
 
     // Aura form attached to the Squire: only the Squire is buffed.
@@ -46798,9 +47606,15 @@ fn unattached_bestow_creature_does_not_buff_creatures_enchanted_by_other_auras()
     super::super::effects::attach::attach_to(&mut state, rollicker, bystander);
     evaluate_layers(&mut state);
     let o = state.objects.get(&bystander).unwrap();
-    assert_eq!((o.power, o.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (o.power(Reader::Outside), o.toughness(Reader::Outside)),
+        (Some(4), Some(4))
+    );
     let o = state.objects.get(&enchanted).unwrap();
-    assert_eq!((o.power, o.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (o.power(Reader::Outside), o.toughness(Reader::Outside)),
+        (Some(3), Some(3))
+    );
 }
 
 /// Issue #310 (Maddening Cacophony / Fractured Sanity): the spell-cast
@@ -47839,10 +48653,10 @@ fn add_exiled_printed_creature(
     let obj = state.objects.get_mut(&object_id).unwrap();
     obj.card_types.subtypes = subtypes;
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(power);
-    obj.toughness = Some(toughness);
-    obj.base_power = Some(power);
-    obj.base_toughness = Some(toughness);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(toughness));
+    obj.set_copiable_base_power(Some(power));
+    obj.set_copiable_base_toughness(Some(toughness));
     obj.mana_cost = cost;
     obj.base_mana_cost = obj.mana_cost.clone();
     object_id
@@ -47894,7 +48708,7 @@ fn exile_permission_pools_empty_short_circuits_counter_linked_scope() {
         .objects
         .get_mut(&exiled)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("stash".to_string()), 1);
     assert!(!exile_permission_pools_empty(&state));
     assert!(
@@ -47913,7 +48727,7 @@ fn exile_permission_pools_empty_short_circuits_counter_linked_scope() {
         .objects
         .get_mut(&exiled)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .remove(&CounterType::Generic("stash".to_string()));
     assert!(exile_permission_pools_empty(&state));
     assert!(exile_objects_castable_by_permission(&state, player).is_empty());
@@ -47957,7 +48771,7 @@ fn exile_permission_pools_cannot_offer_card_scoped_exit() {
         .objects
         .get_mut(&elsewhere)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("stash".to_string()), 1);
     let snapshot = exiled_card_snapshot(&state, candidate, None).expect("candidate live in exile");
     state
@@ -47980,14 +48794,14 @@ fn exile_permission_pools_cannot_offer_card_scoped_exit() {
         .objects
         .get_mut(&candidate)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("stash".to_string()), 1);
     assert!(!exile_permission_pools_cannot_offer(&state, candidate));
     state
         .objects
         .get_mut(&candidate)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .remove(&CounterType::Generic("stash".to_string()));
     assert!(exile_permission_pools_cannot_offer(&state, candidate));
 
@@ -48057,7 +48871,7 @@ fn persistent_permission_c1_elsewhere_admission_refuses_while_discovery_offers()
         .objects
         .get_mut(&elsewhere)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("stash".to_string()), 1);
     // Successor-LKI pile, mirroring `record_linked_exile_departure`'s
     // successor entry: admits the live incarnation; snapshot live in exile.
@@ -48641,6 +49455,7 @@ fn play_from_exile_grant(
         } else {
             crate::types::ability::PlayFromExileProvenance::Impulse
         },
+        play_window: None,
     }
 }
 
@@ -48668,6 +49483,7 @@ fn free_play_from_exile_grant(player: PlayerId) -> crate::types::ability::Castin
         without_paying_mana_cost: true,
         land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+        play_window: None,
     }
 }
 
@@ -49610,8 +50426,8 @@ fn single_candidate_exile_permission_elects_permission_and_zeros_mana() {
             shards: vec![],
             generic: 2,
         };
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.base_card_types = obj.card_types.clone();
     }
     state
@@ -49654,8 +50470,8 @@ fn single_candidate_normal_hand_cast_unchanged_by_exile_election() {
     {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::Cost {
             shards: vec![],
             generic: 0,
@@ -49918,6 +50734,7 @@ fn add_impulse_exiled_card(
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
     exiled
 }
@@ -50204,6 +51021,7 @@ fn grant_object_exile_land_play_permission(
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
 }
 
@@ -50462,6 +51280,7 @@ fn impulse_play_from_exile_land_uses_play_path_not_cast_path() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
 
     assert!(
@@ -51286,6 +52105,7 @@ fn add_vizier_filtered_any_type_source(state: &mut GameState, player: PlayerId) 
     let def = StaticDefinition::new(StaticMode::SpendManaAsAnyColor {
         spell_filter: Some(TargetFilter::Typed(TypedFilter::creature())),
         activation_source_filter: None,
+        input_type: None,
         concession: crate::types::ability::ManaSpendPermission::AnyTypeOrColor,
     })
     .affected(TargetFilter::Controller);
@@ -53089,8 +53909,8 @@ fn agatha_dynamic_power_reduces_controlled_creature_ability_cost() {
         obj.card_types
             .core_types
             .push(crate::types::card_type::CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(1);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(1));
         obj.static_definitions = vec![StaticDefinition::new(StaticMode::ReduceAbilityCost {
             mode: CostModifyMode::Reduce,
             keyword: "activated".to_string(),
@@ -53161,7 +53981,7 @@ fn agatha_dynamic_power_reduces_controlled_creature_ability_cost() {
     );
 
     // Power 0: no reduction.
-    state.objects.get_mut(&agatha).unwrap().power = Some(0);
+    state.objects.get_mut(&agatha).unwrap().set_power(Some(0));
     let mut def0 = make_def(7);
     apply_cost_reduction(&state, &mut def0, PlayerId(0), creature);
     assert_eq!(
@@ -53171,7 +53991,7 @@ fn agatha_dynamic_power_reduces_controlled_creature_ability_cost() {
     );
 
     // Power 5 on a {4} ability: the one-mana floor caps the reduction at {3}.
-    state.objects.get_mut(&agatha).unwrap().power = Some(5);
+    state.objects.get_mut(&agatha).unwrap().set_power(Some(5));
     let mut def_floor = make_def(4);
     apply_cost_reduction(&state, &mut def_floor, PlayerId(0), creature);
     assert_eq!(
@@ -53391,10 +54211,10 @@ fn agatha_reduced_creature_ability_activates_via_production_path() {
             // base_static_definitions`. Without bases set, the flush would
             // zero Agatha's power (collapsing the dynamic multiplier to 0)
             // and erase her static.
-            obj.power = Some(3);
-            obj.base_power = Some(3);
-            obj.toughness = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(3));
+            obj.set_copiable_base_power(Some(3));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
             obj.base_static_definitions = Arc::new(statics.clone());
             obj.static_definitions = statics.into();
         }
@@ -54748,6 +55568,13 @@ fn stale_pin_pruned_on_untap() {
         .entry(PlayerId(0))
         .or_default()
         .push(mountain);
+    // CR 701.26a: a real mana tap is in the mountain's tap history, which the
+    // undo withdraws.
+    let incarnation = state.objects[&mountain].incarnation;
+    state.object_tap_count_this_turn.insert(
+        crate::types::identifiers::ObjectIncarnationRef::of(mountain, incarnation),
+        1,
+    );
 
     begin_manual_cast(&mut state, PlayerId(0), obj);
     apply_as_current(&mut state, GameAction::SpendPoolMana { pip_id: red_pip })
@@ -55087,8 +55914,8 @@ fn cosmic_cube_dynamic_mv_ceiling_enforced_at_finalize() {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(power);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(power));
         id
     }
 
@@ -56300,10 +57127,10 @@ fn make_graveyard_blue_creature(state: &mut GameState, owner: PlayerId) -> Objec
         shards: vec![ManaCostShard::Blue],
         generic: 0,
     };
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = obj.power;
-    obj.base_toughness = obj.toughness;
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(obj.power(Reader::Outside));
+    obj.set_copiable_base_toughness(obj.toughness(Reader::Outside));
     creature
 }
 
@@ -58350,6 +59177,7 @@ fn warped_space_free_exile_pending(
             alt_ability_cost: None,
             without_paying_mana_cost,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
     let pending = pending_cast_at_target_selection(&mut runner, firebolt);
     assert_eq!(
@@ -58494,8 +59322,8 @@ fn resolution_cast_transformed_keeps_front_on_stack_and_enters_back() {
     {
         let object = state.objects.get_mut(&spell).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(2);
-        object.toughness = Some(2);
+        object.set_power(Some(2));
+        object.set_toughness(Some(2));
         object.mana_cost = ManaCost::zero();
         let mut back_types = crate::types::card_type::CardType::default();
         back_types.core_types.push(CoreType::Creature);
@@ -58537,7 +59365,7 @@ fn resolution_cast_transformed_keeps_front_on_stack_and_enters_back() {
     assert_eq!(state.objects[&spell].zone, Zone::Battlefield);
     assert!(state.objects[&spell].transformed);
     assert_eq!(state.objects[&spell].name, "Resolution Transform Back");
-    assert_eq!(state.objects[&spell].power, Some(5));
+    assert_eq!(state.objects[&spell].power(Reader::Outside), Some(5));
 }
 
 /// When both spell faces pass the same serialized policy, the legacy
@@ -59501,6 +60329,7 @@ fn exact_resolution_offer_does_not_consume_sibling_once_per_turn_permission() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     let face_policy = crate::types::ability::ResolutionCastFacePolicy::new(
@@ -60258,6 +61087,7 @@ fn push_cards_to_graveyard_this_turn(state: &mut GameState, owner: PlayerId, cou
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: format!("Milled Card {i}"),
                 core_types: vec![CoreType::Creature],
                 mana_value: 1,
@@ -61148,8 +61978,8 @@ mod x_sentinel_tap_creatures_activation_cost {
             .extend(extra_core_types.iter().copied());
         obj.card_types.supertypes.push(Supertype::Legendary);
         obj.card_types.subtypes = vec!["Human".to_string(), "Artificer".to_string()];
-        obj.power = Some(3);
-        obj.toughness = Some(6);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(6));
         obj.summoning_sick = false;
         // The returned index must be the ability's position on the OBJECT, not
         // its position within the freshly-parsed list. These coincide only while
@@ -61227,6 +62057,7 @@ mod x_sentinel_tap_creatures_activation_cost {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed,
+                        ..
                     },
                 choices,
                 count,
@@ -61526,6 +62357,7 @@ mod x_sentinel_tap_creatures_activation_cost {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed,
+                        ..
                     },
                 choices,
                 count,
@@ -61586,6 +62418,7 @@ mod x_sentinel_tap_creatures_activation_cost {
                                 controller: Some(ControllerRef::You),
                                 properties: vec![],
                             }),
+                            direction: crate::types::ability::TapStateChange::Tap,
                         },
                     ],
                 }),
@@ -61633,6 +62466,7 @@ mod x_sentinel_tap_creatures_activation_cost {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed,
+                        ..
                     },
                 count,
                 min_count,
@@ -61826,6 +62660,7 @@ mod aggregate_tap_cost_does_not_clobber_chosen_x {
                     kind:
                         PayCostKind::TapCreatures {
                             mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                            ..
                         },
                     choices,
                     min_count,
@@ -61974,7 +62809,7 @@ mod hazel_x_sentinel_mana_ability {
                 a.cost
                     .as_ref()
                     .and_then(crate::game::casting::find_tap_creatures_cost)
-                    .is_some_and(|(requirement, _)| {
+                    .is_some_and(|(requirement, _, _)| {
                         matches!(requirement, TapCreaturesRequirement::AnnouncedX)
                     })
             })
@@ -62056,7 +62891,7 @@ mod hazel_x_sentinel_mana_ability {
         // Reach guard: the prompt really is the X-sentinel tap window with a
         // zero floor and the two eligible tokens on offer.
         let WaitingFor::PayCost {
-            kind: PayCostKind::TapCreatures { mode },
+            kind: PayCostKind::TapCreatures { mode, .. },
             count,
             min_count,
             ..
@@ -62178,7 +63013,7 @@ mod hazel_x_sentinel_mana_ability {
                 a.cost
                     .as_ref()
                     .and_then(crate::game::casting::find_tap_creatures_cost)
-                    .is_some_and(|(requirement, _)| {
+                    .is_some_and(|(requirement, _, _)| {
                         requirement.selection_mode() == Some(TapCreaturesSelectionMode::Fixed)
                             && requirement.fixed_count() == Some(2)
                     })
@@ -62370,6 +63205,7 @@ mod battle_screech_flashback_partial_payment {
                 AbilityCost::TapCreatures {
                     requirement: TapCreaturesRequirement::count(3),
                     filter: TargetFilter::Typed(TypedFilter::creature()),
+                    direction: crate::types::ability::TapStateChange::Tap,
                 },
             )));
         obj.keywords = obj.base_keywords.clone();
@@ -62386,8 +63222,8 @@ mod battle_screech_flashback_partial_payment {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         obj.tapped = false;
         obj.summoning_sick = false;
         id
@@ -62409,6 +63245,7 @@ mod battle_screech_flashback_partial_payment {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed,
+                        ..
                     },
                 choices,
                 count,
@@ -62612,7 +63449,7 @@ mod fixed_mana_ability_tap_cost_rejects_partial_payment {
                 a.cost
                     .as_ref()
                     .and_then(crate::game::casting::find_tap_creatures_cost)
-                    .is_some_and(|(requirement, _)| {
+                    .is_some_and(|(requirement, _, _)| {
                         requirement.selection_mode() == Some(TapCreaturesSelectionMode::Fixed)
                     })
             })
@@ -62641,6 +63478,7 @@ mod fixed_mana_ability_tap_cost_rejects_partial_payment {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed,
+                        ..
                     },
                 min_count,
                 count,
@@ -64010,8 +64848,8 @@ fn quantity_vs_each_opponent_skips_a_player_who_left_the_game() {
     {
         let bear = state.objects.get_mut(&bear).unwrap();
         bear.card_types.core_types.push(CoreType::Creature);
-        bear.power = Some(3);
-        bear.toughness = Some(3);
+        bear.set_power(Some(3));
+        bear.set_toughness(Some(3));
     }
     let your_hand = QuantityRef::HandSize {
         player: PlayerScope::Controller,
@@ -64328,7 +65166,7 @@ fn echo_upper_bound_defers_to_spend_any_color_permission() {
         Vec::new(),
     ));
     let any_color = crate::types::mana::CostPermissionContext {
-        mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+        mana_spend_permission: Some(ManaSpendPermission::AnyColor.into()),
         ..Default::default()
     };
     assert!(
@@ -64916,5 +65754,281 @@ fn rider_zone_authority_index_reads_only_budgeted_normal_cost_grants() {
         read(&state, Some(CastingVariant::FaceDown)),
         None,
         "a spent budget no longer authorizes a cast"
+    );
+}
+
+/// CR 601.2g + CR 701.26b + CR 118.3: the manual Untap-cost route witness must
+/// prove BOTH matching tap-state production AND that the simulated mana
+/// abilities produce mana able to pay the cost's mana component.
+#[test]
+fn manual_activation_untap_route_witness_proves_tap_and_mana_payment() {
+    const HALO_ORACLE: &str = "{W}, {T}, Untap a tapped creature you control: Create a 1/1 green and white Citizen creature token.\n{W}{W}, {T}, Untap two tapped creatures you control: Draw a card.\n{W}{W}{W}{W}{W}, {T}, Untap fifteen tapped creatures you control: You win the game.";
+    const PILGRIM_ORACLE: &str = "{T}: Add {W}.";
+    const LLANOWAR_ORACLE: &str = "{T}: Add {G}.";
+    const DRUM_ORACLE: &str =
+        "{T}, Tap an untapped creature you control: Add one mana of any color.";
+
+    let mut white_scenario = GameScenario::new();
+    white_scenario.at_phase(Phase::PreCombatMain);
+    let halo = white_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    let pilgrim = white_scenario
+        .add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, PILGRIM_ORACLE)
+        .id();
+    let white_runner = white_scenario.build();
+    let cost = activation_ability_definition(white_runner.state(), halo, 0)
+        .and_then(|def| def.cost)
+        .expect("Halo's first ability has a cost");
+    assert!(
+        manual_activation_untap_window_retry_possible(white_runner.state(), P0, halo, 0),
+        "white-producing {{T}} dork is a legal manual window route"
+    );
+    let witness =
+        manual_activation_untap_window_witness(white_runner.state(), P0, halo, Some(0), &cost)
+            .expect("white dork route yields a witness board");
+    assert!(
+        witness.objects[&pilgrim].tapped,
+        "the witness actually activated the mana dork's tap ability"
+    );
+    assert_eq!(
+        witness.players[P0.0 as usize]
+            .mana_pool
+            .count_color(ManaType::White),
+        1,
+        "the witness credits the simulated mana ability's produced white mana"
+    );
+
+    // Wrong-color dork: tapping Llanowar Elves makes a tapped creature to
+    // untap, but it only produces {G}, so the {W} component cannot be paid.
+    let mut green_scenario = GameScenario::new();
+    green_scenario.at_phase(Phase::PreCombatMain);
+    let halo_green = green_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    green_scenario.add_creature_from_oracle(P0, "Llanowar Elves", 1, 1, LLANOWAR_ORACLE);
+    let green_runner = green_scenario.build();
+    let green_cost = activation_ability_definition(green_runner.state(), halo_green, 0)
+        .and_then(|def| def.cost)
+        .expect("Halo's first ability has a cost");
+    assert!(
+        !manual_activation_untap_window_retry_possible(green_runner.state(), P0, halo_green, 0),
+        "a green-only mana dork cannot pay Halo's white mana cost"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            green_runner.state(),
+            P0,
+            halo_green,
+            Some(0),
+            &green_cost,
+        )
+        .is_none(),
+        "the witness must reject the wrong-color mana route"
+    );
+
+    // Composite TapCreatures Tap-direction mana ability (Springleaf Drum) route:
+    // the witness drives the real selection/color prompts and credits white mana.
+    let mut drum_scenario = GameScenario::new();
+    drum_scenario.at_phase(Phase::PreCombatMain);
+    let halo_drum = drum_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    let drum = drum_scenario
+        .add_artifact_from_oracle(P0, "Springleaf Drum", DRUM_ORACLE)
+        .id();
+    let creature = drum_scenario
+        .add_creature_from_oracle(P0, "Savannah Lions", 2, 1, "")
+        .id();
+    let drum_runner = drum_scenario.build();
+    let drum_cost = activation_ability_definition(drum_runner.state(), halo_drum, 0)
+        .and_then(|def| def.cost)
+        .expect("Halo's first ability has a cost");
+    assert!(
+        manual_activation_untap_window_retry_possible(drum_runner.state(), P0, halo_drum, 0),
+        "Springleaf Drum's composite tap cost is a legal manual window route"
+    );
+    let drum_witness = manual_activation_untap_window_witness(
+        drum_runner.state(),
+        P0,
+        halo_drum,
+        Some(0),
+        &drum_cost,
+    )
+    .expect("composite TapCreatures route yields a witness board");
+    assert!(
+        drum_witness.objects[&drum].tapped && drum_witness.objects[&creature].tapped,
+        "the witness activated Springleaf Drum, tapping its source and the matching creature"
+    );
+    assert_eq!(
+        drum_witness.players[P0.0 as usize]
+            .mana_pool
+            .count_color(ManaType::White),
+        1,
+        "the witness chose the white color needed by Halo's cost"
+    );
+}
+
+/// CR 107.5 + CR 107.6 + CR 118.3: the manual Untap-cost route witness must
+/// enforce the cost's own `{T}`/`{Q}` source rotation state, not just the
+/// selected-set Untap leg and mana payment.
+#[test]
+fn manual_activation_untap_route_witness_enforces_source_rotation_state() {
+    const HALO_ORACLE: &str = "{W}, {T}, Untap a tapped creature you control: Create a 1/1 green and white Citizen creature token.\n{W}{W}, {T}, Untap two tapped creatures you control: Draw a card.\n{W}{W}{W}{W}{W}, {T}, Untap fifteen tapped creatures you control: You win the game.";
+    const PILGRIM_ORACLE: &str = "{T}: Add {W}.";
+    const CRACKLEBURR_ORACLE: &str = "{U/R}{U/R}, {T}, Tap two untapped red creatures you control: This creature deals 3 damage to any target.\n{U/R}{U/R}, {Q}, Untap two tapped blue creatures you control: Return target creature to its owner's hand. ({Q} is the untap symbol.)";
+    const BLUE_DORK_ORACLE: &str = "{T}: Add {U}.";
+
+    let mut tapped_halo_scenario = GameScenario::new();
+    tapped_halo_scenario.at_phase(Phase::PreCombatMain);
+    let tapped_halo = tapped_halo_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    tapped_halo_scenario.add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, PILGRIM_ORACLE);
+    let mut tapped_halo_runner = tapped_halo_scenario.build();
+    tapped_halo_runner
+        .state_mut()
+        .objects
+        .get_mut(&tapped_halo)
+        .unwrap()
+        .tapped = true;
+    let tapped_halo_cost =
+        activation_ability_definition(tapped_halo_runner.state(), tapped_halo, 0)
+            .and_then(|def| def.cost)
+            .expect("Halo's first ability has a cost");
+    assert!(
+        !manual_activation_untap_window_retry_possible(
+            tapped_halo_runner.state(),
+            P0,
+            tapped_halo,
+            0
+        ),
+        "CR 107.5: a tapped {{T}} source cannot use the white-dork mana window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            tapped_halo_runner.state(),
+            P0,
+            tapped_halo,
+            Some(0),
+            &tapped_halo_cost,
+        )
+        .is_none(),
+        "the witness must reject a tapped {{T}} source"
+    );
+
+    // Paired positive: same board with Halo untapped.
+    let mut untapped_halo_scenario = GameScenario::new();
+    untapped_halo_scenario.at_phase(Phase::PreCombatMain);
+    let untapped_halo = untapped_halo_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    untapped_halo_scenario.add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, PILGRIM_ORACLE);
+    let untapped_halo_runner = untapped_halo_scenario.build();
+    let untapped_halo_cost =
+        activation_ability_definition(untapped_halo_runner.state(), untapped_halo, 0)
+            .and_then(|def| def.cost)
+            .expect("Halo's first ability has a cost");
+    assert!(
+        manual_activation_untap_window_retry_possible(
+            untapped_halo_runner.state(),
+            P0,
+            untapped_halo,
+            0,
+        ),
+        "an untapped {{T}} source with a white dork is a legal window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            untapped_halo_runner.state(),
+            P0,
+            untapped_halo,
+            Some(0),
+            &untapped_halo_cost,
+        )
+        .is_some(),
+        "the witness accepts an untapped {{T}} source"
+    );
+
+    let mut untapped_crackleburr_scenario = GameScenario::new();
+    untapped_crackleburr_scenario.at_phase(Phase::PreCombatMain);
+    let untapped_crackleburr = untapped_crackleburr_scenario
+        .add_creature_from_oracle(P0, "Crackleburr", 2, 2, CRACKLEBURR_ORACLE)
+        .with_subtypes(vec!["Elemental"])
+        .with_color(vec![ManaColor::Blue, ManaColor::Red])
+        .id();
+    let crackleburr_blue = untapped_crackleburr_scenario
+        .add_creature(P0, "Tapped Blue", 2, 2)
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    untapped_crackleburr_scenario
+        .add_creature_from_oracle(P0, "Princess Lucrezia", 1, 1, BLUE_DORK_ORACLE)
+        .with_color(vec![ManaColor::Blue]);
+    untapped_crackleburr_scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut untapped_crackleburr_runner = untapped_crackleburr_scenario.build();
+    untapped_crackleburr_runner
+        .state_mut()
+        .objects
+        .get_mut(&crackleburr_blue)
+        .unwrap()
+        .tapped = true;
+    let untapped_crackleburr_cost =
+        activation_ability_definition(untapped_crackleburr_runner.state(), untapped_crackleburr, 1)
+            .and_then(|def| def.cost)
+            .expect("Crackleburr's {{Q}} ability has a cost");
+    assert!(
+        !manual_activation_untap_window_retry_possible(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            1,
+        ),
+        "CR 107.6: an untapped {{Q}} source cannot use the blue-dork mana window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            Some(1),
+            &untapped_crackleburr_cost,
+        )
+        .is_none(),
+        "the witness must reject an untapped {{Q}} source"
+    );
+
+    // Paired positive: tapping Crackleburr satisfies `{Q}` so the same blue
+    // dork + pool route can reach two tapped blue creatures and pay the mana.
+    untapped_crackleburr_runner
+        .state_mut()
+        .objects
+        .get_mut(&untapped_crackleburr)
+        .unwrap()
+        .tapped = true;
+    assert!(
+        manual_activation_untap_window_retry_possible(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            1,
+        ),
+        "a tapped {{Q}} source with a legal blue mana route is a window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            Some(1),
+            &untapped_crackleburr_cost,
+        )
+        .is_some(),
+        "the witness accepts a tapped {{Q}} source"
     );
 }

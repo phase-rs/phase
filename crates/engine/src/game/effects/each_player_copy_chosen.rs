@@ -187,7 +187,7 @@ pub(crate) fn advance_to_next_player(
             continue;
         }
 
-        state.waiting_for = WaitingFor::EachPlayerCopyChosenSelection {
+        state.set_waiting_for(WaitingFor::EachPlayerCopyChosenSelection {
             player,
             eligible: eligible.into_iter().map(TargetRef::Object).collect(),
             min: params.min,
@@ -202,7 +202,7 @@ pub(crate) fn advance_to_next_player(
             all_choices,
             scoped_players: params.scoped_players.clone(),
             trigger_event: params.trigger_event.clone(),
-        };
+        });
         return Ok(());
     }
 }
@@ -519,6 +519,7 @@ fn make_pending(
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use super::*;
@@ -555,10 +556,10 @@ mod tests {
     ) -> ObjectId {
         let id = create_object(state, card_id, player, name.to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(power);
-        obj.power = Some(power);
-        obj.toughness = Some(power);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(power));
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(power));
         obj.base_card_types = CardType {
             supertypes: if legendary {
                 vec![Supertype::Legendary]
@@ -692,7 +693,7 @@ mod tests {
         // Only one creature chosen → no scaling counters even though scale is set.
         assert_eq!(
             token
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -766,7 +767,7 @@ mod tests {
         );
         assert_eq!(
             token
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -883,7 +884,7 @@ mod tests {
             .expect("token exists");
         assert_eq!(
             token
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1075,7 +1076,7 @@ mod tests {
             let tok = state.objects.get(&token_for(&state, owner)).unwrap();
             assert_eq!(tok.name, want_name, "{owner:?} copies left neighbor");
             assert_eq!(
-                tok.base_power,
+                tok.copiable_base_power(Reader::Outside),
                 Some(want_power),
                 "{owner:?} copies left neighbor's power"
             );
@@ -1197,7 +1198,7 @@ mod tests {
             tok.name, "NeighborA",
             "P0's token copies the chosen neighbor creature"
         );
-        assert_eq!(tok.base_power, Some(4));
+        assert_eq!(tok.copiable_base_power(Reader::Outside), Some(4));
         assert!(tok.has_keyword(&Keyword::Menace));
         assert!(
             !matches!(

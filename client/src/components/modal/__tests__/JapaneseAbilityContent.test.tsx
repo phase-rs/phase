@@ -12,6 +12,7 @@ import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import {
   buildGameState,
+  optionalEffectChoiceWaitingForFactory,
   buildStackEntry,
   buildPriorityWaitingFor,
   buildTargetSelectionProgress,
@@ -20,6 +21,7 @@ import {
 import { passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes.ts";
 import japanese from "../../../i18n/locales/ja/game.json";
 import { StackEntry } from "../../stack/StackEntry.tsx";
+import { OptionalEffectModalContent } from "../OptionalEffectModal.tsx";
 import { TriggerOrderModal } from "../TriggerOrderModal.tsx";
 
 vi.mock("../../../services/engineRuntime.ts", async (original) => ({
@@ -108,7 +110,7 @@ it("shows the full Japanese reference beside the original ability and preserves 
   expect(within(rows[0]).getByText(/あなたが攻撃するたび/)).toBeInTheDocument();
   expect(within(rows[1]).getByText(companionText)).toBeInTheDocument();
   expect(screen.getAllByRole("region", { name: "日本語カード本文（参考）" })).toHaveLength(2);
-  fireEvent.click(screen.getAllByRole("button", { name: "下へ移動" })[0]);
+  fireEvent.click(within(rows[0]).getByRole("button", { name: "1番目の魂の導き手を後ろに移動" }));
   fireEvent.click(screen.getByRole("button", { name: "順序を確認" }));
   expect(dispatch).toHaveBeenCalledWith({ type: "OrderTriggers", data: { order: [1, 0] } });
   modal.unmount();
@@ -349,4 +351,38 @@ describe("global activation boundary", () => {
     ]);
     expect(legacyDispatch).not.toHaveBeenCalled();
   });
+});
+
+it("keeps the English clause and safe focus while the source translation loads", async () => {
+  let finish!: (map: Map<string, LocalizedFace>) => void;
+  vi.mocked(ensureCardLocale).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  const text = "あなたのライブラリーの一番上から３枚のカードを見る。その後、それらを望む順番で戻す。 あなたはあなたのライブラリーを切り直してもよい。\nカードを１枚引く。";
+  render(<OptionalEffectModalContent
+    waitingFor={optionalEffectChoiceWaitingForFactory.withData({ source_id: 1, decision_subject_id: 2 }).build()}
+    presentation={{
+      source: { object_id: 1, name: "Ponder" },
+      trigger_events: [],
+      question: { type: "ShuffleLibrary", library: { type: "You" } },
+      rules_text: { before: "Look. ", highlighted: "You may shuffle.", after: "\nDraw a card." },
+      default_answer: { type: "Decline" },
+      outcomes: [
+        { answer: { type: "Decline" }, label: { type: "KeepLibraryOrder" }, tone: "safe", remembered_label: null },
+        { answer: { type: "Accept" }, label: { type: "ShuffleLibrary", library: { type: "You" } }, tone: "discards", remembered_label: null },
+      ],
+    }}
+    dispatch={vi.fn()}
+  />);
+  const dialog = screen.getByRole("dialog");
+  const keep = within(dialog).getByRole("button", { name: japanese.choicePrompt.keepOrder });
+  expect(keep).toHaveFocus();
+  expect(dialog.querySelector("details")).toBeNull();
+  await act(async () => { finish(new Map([["ponder", { name: "思案", oracle_text: text }]])); });
+  expect(keep).toHaveFocus();
+  const summary = within(dialog).getByText(japanese.cardTextReference.disclosure);
+  expect(summary.closest("details")).not.toHaveAttribute("open");
+  await userEvent.click(summary);
+  expect(summary.closest("details")).toHaveAttribute("open");
+  expect(dialog.querySelector("section span")?.textContent).toBe(text);
+  expect(dialog.querySelectorAll("mark")).toHaveLength(1);
+  expect(dialog.querySelector('p[lang="en"] mark')?.textContent).toBe("You may shuffle.");
 });

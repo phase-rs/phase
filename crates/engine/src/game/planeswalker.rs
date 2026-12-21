@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -176,6 +177,17 @@ fn can_activate_loyalty_ability_impl(
         return false;
     }
 
+    // CR 702.61a: While a spell with split second is on the stack, players can't
+    // cast spells or activate abilities that aren't mana abilities. The untaxed
+    // loyalty fast path in `handle_activate_loyalty` does NOT route through
+    // `casting::activation_verdict`, the single activation-legality authority
+    // that owns this guard for ordinary activated abilities, so it must be
+    // consulted here — this function is the single legality authority for both
+    // the available-actions enumeration and `handle_activate_loyalty` (CR 606.3).
+    if super::casting::split_second_prevents_activation(state, ability) {
+        return false;
+    }
+
     // CR 602.5 + CR 603.2a: A `CantBeActivated` prohibition scoped to loyalty
     // abilities (The Immortal Sun — `kind = Some(Loyalty)`) blocks activation on
     // the loyalty path too. The untaxed loyalty fast path in
@@ -268,7 +280,7 @@ pub fn handle_activate_loyalty_with_payment_mode(
         let ability_def = &obj.abilities[ability_index];
         (
             parse_loyalty_cost(ability_def),
-            obj.loyalty.unwrap_or(0) as i32,
+            obj.loyalty(Reader::Rule).unwrap_or(0) as i32,
             ability_def.clone(),
         )
     };
@@ -496,8 +508,7 @@ fn finalize_loyalty_activation(
         pw_id,
         &cost,
         Some(ability_index),
-        &mut resolved.context.cost_removed_counter_amount,
-        &mut resolved.context.loyalty_counters_removed,
+        &mut resolved.context,
         events,
     )? {
         super::casting::PaymentOutcome::Paid => {
@@ -691,8 +702,8 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // CR 306.5b: A planeswalker's loyalty IS the count of loyalty counters
         // on it. Seed both so the field and counter map start in sync.
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         obj.abilities = Arc::new(abilities);
         obj.entered_battlefield_turn = Some(state.turn_number);
@@ -720,7 +731,7 @@ mod tests {
         let result = handle_activate_loyalty(&mut state, PlayerId(0), pw, 0, &mut events);
 
         assert!(result.is_ok());
-        assert_eq!(state.objects[&pw].loyalty, Some(4)); // 3 + 1
+        assert_eq!(state.objects[&pw].loyalty(Reader::Outside), Some(4)); // 3 + 1
         assert!(state.objects[&pw].loyalty_activations_this_turn > 0);
         assert!(!state.stack.is_empty()); // ability on stack
     }
@@ -747,7 +758,7 @@ mod tests {
         let result = handle_activate_loyalty(&mut state, PlayerId(0), pw, 0, &mut events);
 
         assert!(result.is_ok());
-        assert_eq!(state.objects[&pw].loyalty, Some(2)); // 5 - 3
+        assert_eq!(state.objects[&pw].loyalty(Reader::Outside), Some(2)); // 5 - 3
     }
 
     /// CR 606.5 + CR 107.3: a `[−X]` loyalty ability (modeled as removing X
@@ -799,13 +810,13 @@ mod tests {
         apply_as_current(&mut state, GameAction::ChooseX { value: 4 })
             .expect("choosing X=4 must be accepted");
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(2),
             "loyalty must drop by the chosen X (6 - 4)"
         );
         assert_eq!(
             state.objects[&pw]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied()
                 .unwrap_or(0),
@@ -866,7 +877,7 @@ mod tests {
         )
         .expect("first loyalty activation must be accepted");
         state.stack.clear();
-        let loyalty_after_first_activation = state.objects[&pw].loyalty;
+        let loyalty_after_first_activation = state.objects[&pw].loyalty(Reader::Outside);
 
         let result = apply_as_current(
             &mut state,
@@ -886,7 +897,8 @@ mod tests {
             "the rejected `[−X]` activation must not prompt for X"
         );
         assert_eq!(
-            state.objects[&pw].loyalty, loyalty_after_first_activation,
+            state.objects[&pw].loyalty(Reader::Outside),
+            loyalty_after_first_activation,
             "the rejected `[−X]` activation must not remove loyalty counters"
         );
         assert!(
@@ -1167,7 +1179,7 @@ mod tests {
             let obj = state.objects.get_mut(&bolas).unwrap();
             obj.base_abilities = Arc::clone(&obj.abilities);
             obj.base_card_types = obj.card_types.clone();
-            obj.base_loyalty = obj.loyalty;
+            obj.base_loyalty = obj.loyalty(Reader::Outside);
             // Hand-built equivalent of the refused verbatim grant line (same
             // source filter the parser used to lower): the runtime authority
             // is tested in isolation from the parser refusal.
@@ -1231,7 +1243,7 @@ mod tests {
             let obj = state.objects.get_mut(&donor).unwrap();
             obj.base_abilities = Arc::clone(&obj.abilities);
             obj.base_card_types = obj.card_types.clone();
-            obj.base_loyalty = obj.loyalty;
+            obj.base_loyalty = obj.loyalty(Reader::Outside);
         }
 
         // CR 113.2c + CR 201.5a: the donated copies carry the provider's
@@ -1295,12 +1307,12 @@ mod tests {
             "untargeted activation must return to priority, got {waiting:?}"
         );
         assert_eq!(
-            state.objects[&bolas].loyalty,
+            state.objects[&bolas].loyalty(Reader::Outside),
             Some(5),
             "Bolas pays the donated +1 (4→5)"
         );
         assert_eq!(
-            state.objects[&donor].loyalty,
+            state.objects[&donor].loyalty(Reader::Outside),
             Some(3),
             "donor loyalty unchanged by Bolas's activation"
         );
@@ -1361,7 +1373,7 @@ mod tests {
         )
         .expect("donated -3 must reach target selection");
         assert_eq!(
-            state.objects[&bolas].loyalty,
+            state.objects[&bolas].loyalty(Reader::Outside),
             Some(4),
             "loyalty unchanged before target selection"
         );
@@ -1393,12 +1405,12 @@ mod tests {
         )
         .expect("target selection must complete");
         assert_eq!(
-            state.objects[&bolas].loyalty,
+            state.objects[&bolas].loyalty(Reader::Outside),
             Some(1),
             "Bolas pays the donated -3 after targets are announced (4→1)"
         );
         assert_eq!(
-            state.objects[&donor].loyalty,
+            state.objects[&donor].loyalty(Reader::Outside),
             Some(3),
             "donor loyalty unchanged by Bolas's activation"
         );
@@ -1516,7 +1528,7 @@ mod tests {
             "carriage dropped → off-turn activation must allow (green-when-should-be-red), got {result:?}"
         );
         assert_eq!(
-            state.objects[&bolas].loyalty,
+            state.objects[&bolas].loyalty(Reader::Outside),
             Some(5),
             "the uncarriaged activation still pays on Bolas (4→5)"
         );
@@ -1826,7 +1838,7 @@ mod tests {
 
         // Loyalty is NOT deducted yet — cost is paid after target selection.
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(4),
             "loyalty unchanged before target selection"
         );

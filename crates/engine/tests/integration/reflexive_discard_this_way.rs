@@ -32,11 +32,12 @@
 //!     `TargetFilter::LastZoneChanged` during assembly, before that later lift
 //!     can run.
 //!
-//! Two more cards (added for PR #8250 review) pin the NEGATIVE space of that
-//! same rebind — cards in the identical `Discard`/`Sacrifice` +
-//! `ZoneChangedThisWay { destination: None }` shape whose reflexive rider is
-//! a `DealDamage` with its OWN independently-chosen target, not a bare
-//! pronoun referring to the discarded card:
+//! Cragganwick Cremator pins the NEGATIVE space of that same rebind — its
+//! `If` rider is still part of the entering trigger, so its damage recipient
+//! is the trigger's `ParentTarget`, not the discarded card. Narset of the
+//! Ancient Way's `When` rider is a separate reflexive triggered ability under
+//! CR 603.12, so its `target creature or planeswalker` is announced when that
+//! reflexive trigger is put on the stack:
 //!
 //!   * **Cragganwick Cremator** — ETB trigger body "discard a card at random.
 //!     If you discard a creature card this way, this creature deals damage
@@ -52,26 +53,26 @@
 //!   * **Narset of the Ancient Way** (-2) — "Draw a card, then you may discard
 //!     a card. When you discard a nonland card this way, Narset deals damage
 //!     equal to that card's mana value to target creature or planeswalker."
-//!     Same shape: the amount reads the discarded card's mana value, but the
-//!     recipient is an independent "target creature or planeswalker".
+//!     The amount reads the discarded card's mana value; the recipient is an
+//!     independent "target creature or planeswalker" announced with the
+//!     reflexive trigger itself.
 //!
 //!   A prior version of `rebind_zone_changed_this_way_pronoun_to_moved_object`
 //!   walked EVERY `TargetFilter::ParentTarget` in the gated rider via
 //!   `each_target_filter_mut` (which also visits `DealDamage.target`), so it
-//!   rewrote both cards' damage recipients from "target player or
-//!   planeswalker" / "target creature or planeswalker" to
+//!   rewrote the damage recipient from "target player or planeswalker" to
 //!   `TargetFilter::LastZoneChanged` — hijacking the damage onto the
 //!   discarded card instead of the chosen recipient. The fix narrows the
 //!   rebind to `Effect::ChangeZone`'s own `target` field only (the shape that
 //!   actually moves the referenced object per Silvan Reveler's "put it …
 //!   onto the battlefield"), leaving `DealDamage` and every other sibling
 //!   effect in the rider untouched. `cragganwick_cremator_damages_targeted_player_not_discarded_card`
-//!   and `narset_deals_damage_to_targeted_permanent_not_discarded_card` below
-//!   pin the parsed `DealDamage.target` field directly (`ParentTarget`, not
-//!   `LastZoneChanged`) — the precise AST-level regression the review
-//!   flagged — then drive a full resolution as an end-to-end sanity check that
-//!   a supplied target actually receives the damage. (Verified locally:
-//!   reinstating the blanket walk flips the AST assertion in both tests.)
+//!   below pins the parsed `DealDamage.target` field directly (`ParentTarget`,
+//!   not `LastZoneChanged`) — the precise AST-level regression the review
+//!   flagged — then drives a full resolution as an end-to-end sanity check that
+//!   a supplied target actually receives the damage. Narset's separate
+//!   reflexive keeps its declared target, and `queen_parser_near_misses`
+//!   drives that target choice through the production pipeline.
 //!
 //! These tests drive the REAL pipeline: the authoritative Oracle body is parsed
 //! with `parse_effect_chain` (Talion's Messenger / The Ancient One) or the
@@ -100,9 +101,13 @@
 //!     effect on the zone-change instruction (Silvan Reveler's "... onto the
 //!     battlefield tapped").
 
+use std::collections::HashSet;
+
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
@@ -111,9 +116,9 @@ use engine::types::ability::{
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -139,7 +144,7 @@ fn set_mv(runner: &mut GameRunner, id: ObjectId, generic: u32) {
 
 fn p1p1_on(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -212,7 +217,7 @@ fn cragganwick_cremator_damages_selected_player_not_discarded_card() {
         .objects
         .get_mut(&discarded)
         .unwrap()
-        .power = Some(6);
+        .set_power(Some(6));
 
     let def = parse_effect_chain(CRAGGANWICK_BODY, AbilityKind::Spell);
     let ability = ResolvedAbility {
@@ -228,14 +233,11 @@ fn cragganwick_cremator_damages_selected_player_not_discarded_card() {
     assert_eq!(runner.state().objects[&discarded].zone, Zone::Graveyard);
 }
 
-/// CR 603.12 + CR 603.3d (fail closed): Narset's −2 reflexive ("When you discard
-/// a nonland card this way, Narset deals damage equal to that card's mana value
-/// to target creature or planeswalker") has its explicit recipient misbound to
-/// the parent's target by the gated-anaphor rewrite. A reflexive created by a
-/// discard has no parent target to inherit, so the clause is honestly
-/// unsupported rather than a damage effect that can never choose its target.
+/// CR 603.12 + CR 603.3d: Narset's reflexive ability announces its own target
+/// when the trigger is put on the stack; its demonstrative mana-value amount
+/// refers to the card discarded this way.
 #[test]
-fn narset_reflexive_with_a_misbound_recipient_fails_closed() {
+fn narset_reflexive_keeps_its_declared_target() {
     let def = parse_effect_chain(NARSET_BODY, AbilityKind::Spell);
     let reflexive = def
         .sub_ability
@@ -252,7 +254,10 @@ fn narset_reflexive_with_a_misbound_recipient_fails_closed() {
     assert!(
         matches!(
             reflexive.effect.as_ref(),
-            Effect::Unimplemented { name, .. } if name == "zone_change_reflexive_unbound_referent"
+            Effect::DealDamage {
+                target: TargetFilter::Or { filters },
+                ..
+            } if filters.len() == 2
         ),
         "got {:?}",
         reflexive.effect
@@ -964,12 +969,12 @@ fn narset_minus_two_ability() -> engine::types::ability::AbilityDefinition {
     minus_two
 }
 
-/// CR 603.12 + CR 701.9a (fail closed): the full printed Narset −2 through the
-/// production parser fails closed on its reflexive clause. The #8250
-/// recipient-rebind regression stays pinned on its supported "If" sibling,
+/// CR 603.12 + CR 701.9a: the full printed Narset −2 keeps its independently
+/// announced target on the reflexive trigger. The #8250 recipient-rebind
+/// regression stays pinned on its supported "If" sibling,
 /// `cragganwick_cremator_damages_targeted_player_not_discarded_card`.
 #[test]
-fn narset_printed_minus_two_reflexive_fails_closed() {
+fn narset_printed_minus_two_reflexive_keeps_its_declared_target() {
     let def = narset_minus_two_ability();
     let reflexive = def
         .sub_ability
@@ -979,9 +984,814 @@ fn narset_printed_minus_two_reflexive_fails_closed() {
     assert!(
         matches!(
             reflexive.effect.as_ref(),
-            Effect::Unimplemented { name, .. } if name == "zone_change_reflexive_unbound_referent"
+            Effect::DealDamage {
+                target: TargetFilter::Or { filters },
+                damage_source: None,
+                ..
+            } if filters.len() == 2
         ),
         "got {:?}",
         reflexive.effect
+    );
+}
+
+/// Murder, verbatim from Scryfall.
+const MURDER_ORACLE: &str = "Destroy target creature.";
+
+/// Library of Leng, verbatim from Scryfall.
+const LIBRARY_OF_LENG_ORACLE: &str = "You have no maximum hand size.\n\
+If an effect causes you to discard a card, discard it, but you may put it on top of your library instead of into your graveyard.";
+
+/// Courser of Kruphix, verbatim from Scryfall.
+const COURSER_OF_KRUPHIX_ORACLE: &str = "Play with the top card of your library revealed.\n\
+You may play lands from the top of your library.\n\
+Landfall — Whenever a land you control enters, you gain 1 life.";
+
+/// Chandra, Torch of Defiance, verbatim from Scryfall.
+const CHANDRA_TORCH_OF_DEFIANCE_ORACLE: &str = "+1: Exile the top card of your library. You may cast that card. If you don't, Chandra deals 2 damage to each opponent.\n\
++1: Add {R}{R}.\n\
+\u{2212}3: Chandra deals 4 damage to target creature.\n\
+\u{2212}7: You get an emblem with \"Whenever you cast a spell, this emblem deals 5 damage to any target.\"";
+
+struct NarsetFixture {
+    runner: GameRunner,
+    narset: ObjectId,
+    murder: ObjectId,
+    forest: ObjectId,
+    baloth: ObjectId,
+    chandra: ObjectId,
+}
+
+#[derive(Debug, Default)]
+struct NarsetDrive {
+    discard_choices: usize,
+    replacement_prompts: usize,
+    target_prompts: usize,
+    reflexive_on_stack: usize,
+    offered_targets: Vec<TargetRef>,
+    damage_events: Vec<(ObjectId, TargetRef, u32)>,
+}
+
+fn build_narset_fixture(with_library_of_leng: bool) -> NarsetFixture {
+    build_narset_fixture_with_options(with_library_of_leng, false, false)
+}
+
+fn build_narset_fixture_with_courser(
+    with_library_of_leng: bool,
+    with_courser: bool,
+) -> NarsetFixture {
+    build_narset_fixture_with_options(with_library_of_leng, with_courser, false)
+}
+
+fn build_narset_forced_discard_fixture() -> NarsetFixture {
+    build_narset_fixture_with_options(true, true, true)
+}
+
+fn build_narset_fixture_with_options(
+    with_library_of_leng: bool,
+    with_courser: bool,
+    forced_single_discard: bool,
+) -> NarsetFixture {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    // P0 controls printed Narset of the Ancient Way (MV 4 != Murder's MV 3, loyalty 4).
+    let narset = scenario
+        .add_planeswalker_from_oracle(P0, "Narset of the Ancient Way", "Narset", 4, NARSET_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![
+                ManaCostShard::Blue,
+                ManaCostShard::Red,
+                ManaCostShard::White,
+            ],
+            generic: 1,
+        })
+        .id();
+
+    if with_library_of_leng {
+        scenario.add_artifact_from_oracle(P0, "Library of Leng", LIBRARY_OF_LENG_ORACLE);
+    }
+    if with_courser {
+        scenario.add_creature_from_oracle(
+            P0,
+            "Courser of Kruphix",
+            2,
+            4,
+            COURSER_OF_KRUPHIX_ORACLE,
+        );
+    }
+
+    // Standard fixture: P0 holds Murder (MV 3) + Forest, with Plains on top of
+    // library so after drawing P0 holds 3 cards (>= 2) and routes through
+    // interactive DiscardChoice. Forced-discard fixture: P0 starts empty-handed
+    // and draws Murder, so accepting the optional discard takes the forced
+    // Standard batch path at the replacement prompt.
+    let (murder, forest) = if forced_single_discard {
+        let forest = scenario.add_land_to_library_top(P0, "Forest").id();
+        let murder = scenario
+            .add_spell_to_library_top(P0, "Murder", true)
+            .from_oracle_text(MURDER_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 1,
+            })
+            .id();
+        (murder, forest)
+    } else {
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 1,
+            })
+            .id();
+        let forest = scenario.add_land_to_hand(P0, "Forest").id();
+        scenario.add_land_to_library_top(P0, "Plains");
+        (murder, forest)
+    };
+
+    // P1 controls printed Rumbling Baloth (4/4) and Chandra, Torch of Defiance (loyalty 4).
+    let baloth = scenario
+        .add_creature(P1, "Rumbling Baloth", 4, 4)
+        .with_subtypes(vec!["Beast"])
+        .id();
+    let chandra = scenario
+        .add_planeswalker_from_oracle(
+            P1,
+            "Chandra, Torch of Defiance",
+            "Chandra",
+            4,
+            CHANDRA_TORCH_OF_DEFIANCE_ORACLE,
+        )
+        .id();
+
+    NarsetFixture {
+        runner: scenario.build(),
+        narset,
+        murder,
+        forest,
+        baloth,
+        chandra,
+    }
+}
+
+fn drive_narset_minus_two(
+    fx: &mut NarsetFixture,
+    discard_card: Option<ObjectId>,
+    apply_leng_replacement: Option<bool>,
+    chosen_target: Option<TargetRef>,
+) -> NarsetDrive {
+    let mut out = NarsetDrive::default();
+    let mut seen_reflexives = HashSet::new();
+
+    let record_events = |out: &mut NarsetDrive, events: &[GameEvent]| {
+        for event in events {
+            if let GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                ..
+            } = event
+            {
+                out.damage_events
+                    .push((*source_id, target.clone(), *amount));
+            }
+        }
+    };
+
+    let res = fx
+        .runner
+        .act(GameAction::ActivateAbility {
+            source_id: fx.narset,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Narset -2");
+    record_events(&mut out, &res.events);
+
+    for _ in 0..40 {
+        for entry in &fx.runner.state().stack {
+            if matches!(
+                entry.kind,
+                StackEntryKind::TriggeredAbility { source_id, .. } if source_id == fx.narset
+            ) && seen_reflexives.insert(entry.id)
+            {
+                out.reflexive_on_stack += 1;
+            }
+        }
+
+        match fx.runner.state().waiting_for.clone() {
+            WaitingFor::OptionalEffectChoice { .. } => {
+                let res = fx
+                    .runner
+                    .act(GameAction::DecideOptionalEffect {
+                        accept: discard_card.is_some(),
+                    })
+                    .expect("decide optional discard");
+                record_events(&mut out, &res.events);
+            }
+            WaitingFor::DiscardChoice { cards, .. } => {
+                let card = discard_card.expect("DiscardChoice should open only when discarding");
+                assert!(
+                    cards.contains(&card),
+                    "expected discard card {card:?} in offered hand {cards:?}"
+                );
+                out.discard_choices += 1;
+                let res = fx
+                    .runner
+                    .act(GameAction::SelectCards { cards: vec![card] })
+                    .expect("discard chosen card");
+                record_events(&mut out, &res.events);
+            }
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                let apply = apply_leng_replacement
+                    .expect("unexpected ReplacementChoice without Library of Leng policy");
+                out.replacement_prompts += 1;
+                let index = candidates
+                    .iter()
+                    .position(|candidate| (candidate.description == "Decline") != apply)
+                    .expect("matching replacement candidate");
+                let res = fx
+                    .runner
+                    .act(GameAction::ChooseReplacement { index })
+                    .expect("choose Library of Leng replacement");
+                record_events(&mut out, &res.events);
+            }
+            WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                assert_eq!(target_slots.len(), 1);
+                out.target_prompts += 1;
+                out.offered_targets = target_slots[0].legal_targets.clone();
+                let target = chosen_target
+                    .clone()
+                    .expect("unexpected reflexive TriggerTargetSelection");
+                assert!(
+                    out.offered_targets.contains(&target),
+                    "chosen target {target:?} must be legal in {:?}",
+                    out.offered_targets
+                );
+                let res = fx
+                    .runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(target),
+                    })
+                    .expect("choose Narset reflexive target");
+                record_events(&mut out, &res.events);
+            }
+            WaitingFor::Priority { .. } if fx.runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                let res = fx
+                    .runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority");
+                record_events(&mut out, &res.events);
+            }
+            other => panic!("unexpected waiting state while resolving Narset -2: {other:?}"),
+        }
+    }
+
+    assert!(fx.runner.state().stack.is_empty());
+    assert!(matches!(
+        fx.runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    out
+}
+
+/// CR 115.1d + CR 603.12 + CR 603.3d: Printed Narset of the Ancient Way −2
+/// activated through the real pipeline prompts for "target creature or
+/// planeswalker" after discarding Murder (MV 3 != Narset MV 4), offers both
+/// opponent's Rumbling Baloth (4/4) and Chandra, Torch of Defiance (loyalty 4),
+/// and deals 3 damage from Narset to whichever recipient is chosen.
+#[test]
+fn narset_minus_two_public_nonland_discard_prompts_creature_or_planeswalker_and_deals_mv_damage() {
+    // Run 1: choose opponent's Rumbling Baloth (4/4 creature).
+    let mut fx_creature = build_narset_fixture(false);
+    let murder_c = fx_creature.murder;
+    let baloth_c = fx_creature.baloth;
+    let chandra_c = fx_creature.chandra;
+    let out_c = drive_narset_minus_two(
+        &mut fx_creature,
+        Some(murder_c),
+        None,
+        Some(TargetRef::Object(baloth_c)),
+    );
+    assert_eq!(out_c.discard_choices, 1);
+    assert_eq!(out_c.reflexive_on_stack, 1);
+    assert_eq!(out_c.target_prompts, 1);
+    assert!(
+        out_c.offered_targets.contains(&TargetRef::Object(baloth_c))
+            && out_c
+                .offered_targets
+                .contains(&TargetRef::Object(chandra_c)),
+        "CR 115.1d: Narset -2 reflexive must offer both creature and planeswalker targets: {:?}",
+        out_c.offered_targets
+    );
+    assert!(
+        out_c.damage_events.iter().any(|(src, tgt, amt)| {
+            *src == fx_creature.narset && *tgt == TargetRef::Object(baloth_c) && *amt == 3
+        }),
+        "Narset must deal 3 damage (Murder's MV) to Rumbling Baloth; got {:?}",
+        out_c.damage_events
+    );
+    assert_eq!(
+        fx_creature.runner.state().objects[&baloth_c].zone,
+        Zone::Battlefield
+    );
+    assert_eq!(
+        fx_creature.runner.state().objects[&baloth_c].damage_marked(Reader::Outside),
+        3
+    );
+    assert_eq!(
+        fx_creature.runner.state().objects[&chandra_c].loyalty(Reader::Outside),
+        Some(4)
+    );
+    assert_eq!(
+        fx_creature.runner.state().objects[&fx_creature.narset].loyalty(Reader::Outside),
+        Some(2)
+    );
+
+    // Run 2: choose opponent's Chandra, Torch of Defiance (loyalty 4 planeswalker).
+    let mut fx_pw = build_narset_fixture(false);
+    let murder_p = fx_pw.murder;
+    let baloth_p = fx_pw.baloth;
+    let chandra_p = fx_pw.chandra;
+    let out_p = drive_narset_minus_two(
+        &mut fx_pw,
+        Some(murder_p),
+        None,
+        Some(TargetRef::Object(chandra_p)),
+    );
+    assert_eq!(out_p.discard_choices, 1);
+    assert_eq!(out_p.reflexive_on_stack, 1);
+    assert_eq!(out_p.target_prompts, 1);
+    assert!(
+        out_p.offered_targets.contains(&TargetRef::Object(baloth_p))
+            && out_p
+                .offered_targets
+                .contains(&TargetRef::Object(chandra_p)),
+        "CR 115.1d: Narset -2 reflexive must offer both creature and planeswalker targets: {:?}",
+        out_p.offered_targets
+    );
+    assert!(
+        out_p.damage_events.iter().any(|(src, tgt, amt)| {
+            *src == fx_pw.narset && *tgt == TargetRef::Object(chandra_p) && *amt == 3
+        }),
+        "Narset must deal 3 damage (Murder's MV) to Chandra; got {:?}",
+        out_p.damage_events
+    );
+    assert_eq!(
+        fx_pw.runner.state().objects[&chandra_p].zone,
+        Zone::Battlefield
+    );
+    assert_eq!(
+        fx_pw.runner.state().objects[&chandra_p].loyalty(Reader::Outside),
+        Some(1)
+    );
+    assert_eq!(
+        fx_pw.runner.state().objects[&baloth_p].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        fx_pw.runner.state().objects[&fx_pw.narset].loyalty(Reader::Outside),
+        Some(2)
+    );
+}
+
+/// CR 701.9c + CR 603.12: Discarding Murder to the top of the hidden library
+/// via Library of Leng leaves its characteristics undefined, so Narset −2's
+/// "When you discard a nonland card this way" reflexive does NOT trigger.
+#[test]
+fn narset_minus_two_hidden_library_of_leng_murder_creates_no_reflexive_trigger() {
+    let mut fx = build_narset_fixture(true);
+    let murder = fx.murder;
+    let baloth = fx.baloth;
+    let chandra = fx.chandra;
+
+    let out = drive_narset_minus_two(&mut fx, Some(murder), Some(true), None);
+    assert_eq!(out.discard_choices, 1, "reach guard: DiscardChoice opened");
+    assert_eq!(
+        out.replacement_prompts, 1,
+        "reach guard: Library of Leng replacement opened"
+    );
+    assert_eq!(
+        fx.runner.state().objects[&murder].zone,
+        Zone::Library,
+        "reach guard: Murder moved to hidden library"
+    );
+    assert_eq!(out.reflexive_on_stack, 0);
+    assert_eq!(out.target_prompts, 0);
+    assert!(out.damage_events.is_empty());
+    assert_eq!(
+        fx.runner.state().objects[&baloth].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        fx.runner.state().objects[&chandra].loyalty(Reader::Outside),
+        Some(4)
+    );
+}
+
+/// CR 701.9c + CR 401.5 + CR 603.12: Library of Leng puts Murder on top of P0's
+/// library while Courser of Kruphix keeps that top card revealed, so Murder's
+/// characteristics are defined. The gate recognizes the nonland discard and the
+/// reflexive damage amount reads Murder's mana value (3) from the same settled
+/// discard record, dealing 3 damage from Narset to Rumbling Baloth.
+#[test]
+fn narset_minus_two_revealed_library_of_leng_murder_deals_mv_damage() {
+    let mut fx = build_narset_fixture_with_courser(true, true);
+    let murder = fx.murder;
+    let baloth = fx.baloth;
+
+    let out = drive_narset_minus_two(
+        &mut fx,
+        Some(murder),
+        Some(true),
+        Some(TargetRef::Object(baloth)),
+    );
+    assert_eq!(out.discard_choices, 1, "reach guard: DiscardChoice opened");
+    assert_eq!(
+        out.replacement_prompts, 1,
+        "reach guard: Library of Leng replacement opened"
+    );
+    assert_eq!(
+        fx.runner.state().objects[&murder].zone,
+        Zone::Library,
+        "reach guard: Murder moved to the library"
+    );
+    assert_eq!(
+        fx.runner.state().players[0].library.front().copied(),
+        Some(murder),
+        "reach guard: Murder is the revealed top card"
+    );
+    assert_eq!(out.reflexive_on_stack, 1);
+    assert_eq!(out.target_prompts, 1);
+    assert!(
+        out.damage_events.iter().any(|(src, tgt, amt)| {
+            *src == fx.narset && *tgt == TargetRef::Object(baloth) && *amt == 3
+        }),
+        "Narset must deal 3 damage (revealed Murder's MV) to Rumbling Baloth; got {:?}",
+        out.damage_events
+    );
+    assert_eq!(
+        fx.runner.state().objects[&baloth].damage_marked(Reader::Outside),
+        3
+    );
+}
+
+/// CR 701.9c + CR 401.5 + CR 603.12: starting empty-handed, Narset −2 draws
+/// Murder and accepting the optional discard makes it the sole card in hand, so
+/// the forced Standard discard batch reaches Library of Leng's replacement.
+/// Courser of Kruphix reveals Murder on top of the library; the shared settled
+/// receipt binds it for the reflexive's mana-value read, dealing 3 damage.
+#[test]
+fn narset_minus_two_forced_revealed_library_of_leng_murder_deals_mv_damage() {
+    let mut fx = build_narset_forced_discard_fixture();
+    let murder = fx.murder;
+    let baloth = fx.baloth;
+
+    let out = drive_narset_minus_two(
+        &mut fx,
+        Some(murder),
+        Some(true),
+        Some(TargetRef::Object(baloth)),
+    );
+    assert_eq!(
+        out.discard_choices, 0,
+        "reach guard: sole card in hand takes the forced discard path, not DiscardChoice"
+    );
+    assert_eq!(
+        out.replacement_prompts, 1,
+        "reach guard: Library of Leng replacement opened"
+    );
+    assert_eq!(
+        fx.runner.state().objects[&murder].zone,
+        Zone::Library,
+        "reach guard: Murder moved to the library"
+    );
+    assert_eq!(
+        fx.runner.state().players[0].library.front().copied(),
+        Some(murder),
+        "reach guard: Murder is the revealed top card"
+    );
+    assert_eq!(out.reflexive_on_stack, 1);
+    assert_eq!(out.target_prompts, 1);
+    assert!(
+        out.damage_events.iter().any(|(src, tgt, amt)| {
+            *src == fx.narset && *tgt == TargetRef::Object(baloth) && *amt == 3
+        }),
+        "Narset must deal 3 damage (revealed Murder's MV) to Rumbling Baloth; got {:?}",
+        out.damage_events
+    );
+    assert_eq!(
+        fx.runner.state().objects[&baloth].damage_marked(Reader::Outside),
+        3
+    );
+}
+
+/// Paired positive control for Library of Leng on Narset −2: declining Library
+/// of Leng sends Murder publicly to the graveyard, triggering the reflexive and
+/// dealing 3 damage.
+#[test]
+fn narset_minus_two_declined_library_of_leng_murder_still_triggers_reflexive() {
+    let mut fx = build_narset_fixture(true);
+    let murder = fx.murder;
+    let baloth = fx.baloth;
+
+    let out = drive_narset_minus_two(
+        &mut fx,
+        Some(murder),
+        Some(false),
+        Some(TargetRef::Object(baloth)),
+    );
+    assert_eq!(out.discard_choices, 1);
+    assert_eq!(out.replacement_prompts, 1);
+    assert_eq!(fx.runner.state().objects[&murder].zone, Zone::Graveyard);
+    assert_eq!(out.reflexive_on_stack, 1);
+    assert_eq!(out.target_prompts, 1);
+    assert!(out.damage_events.iter().any(|(src, tgt, amt)| {
+        *src == fx.narset && *tgt == TargetRef::Object(baloth) && *amt == 3
+    }));
+    assert_eq!(
+        fx.runner.state().objects[&baloth].damage_marked(Reader::Outside),
+        3
+    );
+}
+
+/// CR 603.12 + CR 608.2c: Discarding a public land (Forest) or declining the
+/// optional discard creates no reflexive trigger and prompts no targets.
+#[test]
+fn narset_minus_two_land_discard_and_declined_discard_create_no_reflexive_trigger() {
+    // Public land discard.
+    let mut fx_land = build_narset_fixture(false);
+    let forest = fx_land.forest;
+    let baloth_l = fx_land.baloth;
+    let chandra_l = fx_land.chandra;
+    let out_land = drive_narset_minus_two(&mut fx_land, Some(forest), None, None);
+    assert_eq!(out_land.discard_choices, 1);
+    assert_eq!(
+        fx_land.runner.state().objects[&forest].zone,
+        Zone::Graveyard
+    );
+    assert_eq!(out_land.reflexive_on_stack, 0);
+    assert_eq!(out_land.target_prompts, 0);
+    assert!(out_land.damage_events.is_empty());
+    assert_eq!(
+        fx_land.runner.state().objects[&baloth_l].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        fx_land.runner.state().objects[&chandra_l].loyalty(Reader::Outside),
+        Some(4)
+    );
+
+    // Declined optional discard.
+    let mut fx_decline = build_narset_fixture(false);
+    let baloth_d = fx_decline.baloth;
+    let chandra_d = fx_decline.chandra;
+    let out_decline = drive_narset_minus_two(&mut fx_decline, None, None, None);
+    assert_eq!(out_decline.discard_choices, 0);
+    assert_eq!(out_decline.reflexive_on_stack, 0);
+    assert_eq!(out_decline.target_prompts, 0);
+    assert!(out_decline.damage_events.is_empty());
+    assert_eq!(
+        fx_decline.runner.state().objects[&baloth_d].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        fx_decline.runner.state().objects[&chandra_d].loyalty(Reader::Outside),
+        Some(4)
+    );
+}
+
+/// CR 701.9c + CR 608.2c: Public Strongarm Tactics + Library of Leng fixture.
+/// P0 casts Strongarm Tactics with a two-card hand (Grizzly Bears + Forest), so
+/// the one-card discard is an interactive choice and accepting Library of Leng
+/// moves Grizzly Bears to the unrevealed library top. P1 is empty-handed.
+fn cast_strongarm_with_library_of_leng(apply_leng: bool) -> (GameRunner, ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Library of Leng", Zone::Battlefield, db);
+    let strongarm = scenario.add_real_card(P0, "Strongarm Tactics", Zone::Hand, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ]
+        .into_iter()
+        .collect(),
+    );
+
+    let mut runner = scenario.build();
+    drop(runner.cast(strongarm).commit());
+
+    let mut saw_discard_choice = false;
+    let mut saw_library_replacement = false;
+    for _ in 0..80 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DiscardChoice { player, cards, .. } => {
+                assert_eq!(player, P0, "P0 is the only player with cards to discard");
+                assert!(
+                    cards.contains(&bears),
+                    "reach guard: Grizzly Bears must be in P0's two-card discard pool: {cards:?}"
+                );
+                runner
+                    .act(GameAction::SelectCards { cards: vec![bears] })
+                    .expect("P0 discards Grizzly Bears");
+                saw_discard_choice = true;
+            }
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                let index = candidates
+                    .iter()
+                    .position(|candidate| (candidate.description == "Decline") != apply_leng)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "Library of Leng must offer both polarities, got {:?}",
+                            candidates
+                                .iter()
+                                .map(|candidate| candidate.description.clone())
+                                .collect::<Vec<_>>()
+                        )
+                    });
+                runner
+                    .act(GameAction::ChooseReplacement { index })
+                    .expect("answer Library of Leng");
+                saw_library_replacement = true;
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => {
+                panic!("unexpected waiting state while resolving Strongarm Tactics: {other:?}")
+            }
+        }
+    }
+    assert!(
+        saw_discard_choice,
+        "reach guard: interactive discard opened"
+    );
+    assert!(
+        saw_library_replacement,
+        "reach guard: Library of Leng replacement opened"
+    );
+    (runner, bears, strongarm)
+}
+
+/// CR 701.9c + CR 608.2c: Strongarm Tactics's "didn't discard a creature card
+/// this way" gate cannot read the creature type of a Grizzly Bears that
+/// Library of Leng puts onto the unrevealed library top - its characteristics
+/// are undefined - so P0 loses 4 life.
+#[test]
+fn strongarm_tactics_hidden_library_of_leng_discard_loses_four_life() {
+    let (runner, bears, strongarm) = cast_strongarm_with_library_of_leng(true);
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Library,
+        "reach guard: Grizzly Bears moved from hand to the hidden library"
+    );
+    assert_eq!(
+        runner.state().players[0].library.front().copied(),
+        Some(bears),
+        "reach guard: Library of Leng put Grizzly Bears on top"
+    );
+    assert_eq!(
+        runner.state().objects[&strongarm].zone,
+        Zone::Graveyard,
+        "reach guard: Strongarm Tactics finished resolving"
+    );
+    assert_eq!(
+        life_total(&runner, P0),
+        16,
+        "an unrevealed hidden discard is not a creature card for \"this way\""
+    );
+    assert_eq!(
+        life_total(&runner, P1),
+        16,
+        "empty-handed P1 also failed to discard a creature card"
+    );
+}
+
+/// Paired positive control: declining Library of Leng puts Grizzly Bears
+/// publicly into the graveyard, so P0 did discard a creature card this way and
+/// avoids Strongarm Tactics's 4-life loss while empty-handed P1 still loses 4.
+#[test]
+fn strongarm_tactics_public_creature_discard_avoids_four_life_loss() {
+    let (runner, bears, _strongarm) = cast_strongarm_with_library_of_leng(false);
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "reach guard: Grizzly Bears was publicly discarded to the graveyard"
+    );
+    assert_eq!(
+        life_total(&runner, P0),
+        20,
+        "a publicly discarded creature card satisfies the gate"
+    );
+    assert_eq!(
+        life_total(&runner, P1),
+        16,
+        "empty-handed P1 still failed to discard a creature card"
+    );
+}
+
+/// CR 608.2c + CR 608.2f + CR 101.4: both players answer Strongarm Tactics's
+/// discard across the interactive pause and each reader sees only its own
+/// public discard. P0 discards a Grizzly Bears (creature) and P1 discards a
+/// Forest (noncreature), so P1 loses 4 life while P0 does not. P0 answers
+/// first, so a settlement that kept only the latest seat's result would leave
+/// P0 with no creature discard and cost P0 4 life.
+#[test]
+fn strongarm_tactics_two_player_pause_keeps_both_seats_discards_for_their_own_readers() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let strongarm = scenario.add_real_card(P0, "Strongarm Tactics", Zone::Hand, db);
+    let p0_bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let p0_forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    let p1_bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Hand, db);
+    let p1_forest = scenario.add_real_card(P1, "Forest", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ]
+        .into_iter()
+        .collect(),
+    );
+
+    let mut runner = scenario.build();
+    drop(runner.cast(strongarm).commit());
+
+    let mut p0_discard_prompts = 0;
+    let mut p1_discard_prompts = 0;
+    for _ in 0..80 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DiscardChoice { player, cards, .. } => {
+                let choose = if player == P0 {
+                    assert!(
+                        cards.contains(&p0_bears) && cards.contains(&p0_forest),
+                        "reach guard: P0's discard pool holds both cards: {cards:?}"
+                    );
+                    p0_discard_prompts += 1;
+                    p0_bears
+                } else {
+                    assert_eq!(player, P1, "only P0 and P1 take part: {player:?}");
+                    assert!(
+                        cards.contains(&p1_bears) && cards.contains(&p1_forest),
+                        "reach guard: P1's discard pool holds both cards: {cards:?}"
+                    );
+                    p1_discard_prompts += 1;
+                    p1_forest
+                };
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![choose],
+                    })
+                    .expect("answer the player's discard choice");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => {
+                panic!("unexpected waiting state while resolving Strongarm Tactics: {other:?}")
+            }
+        }
+    }
+
+    assert_eq!(
+        p0_discard_prompts, 1,
+        "reach guard: P0 answered a discard pause"
+    );
+    assert_eq!(
+        p1_discard_prompts, 1,
+        "reach guard: P1 answered a discard pause"
+    );
+    assert_eq!(
+        runner.state().objects[&p0_bears].zone,
+        Zone::Graveyard,
+        "P0 publicly discarded the Grizzly Bears"
+    );
+    assert_eq!(runner.state().objects[&p0_forest].zone, Zone::Hand);
+    assert_eq!(
+        runner.state().objects[&p1_forest].zone,
+        Zone::Graveyard,
+        "P1 publicly discarded the Forest, not the creature"
+    );
+    assert_eq!(runner.state().objects[&p1_bears].zone, Zone::Hand);
+    assert_eq!(
+        life_total(&runner, P0),
+        20,
+        "P0's earlier creature discard survives the pause, so P0 avoids the 4-life loss"
+    );
+    assert_eq!(
+        life_total(&runner, P1),
+        16,
+        "P1's own discard was a noncreature card, so P1 loses 4 life"
     );
 }

@@ -3,6 +3,7 @@ use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::casting::legal_target_slots_for_castable_spell;
 use engine::game::keywords::has_keyword;
 use engine::game::layers::{flush_layers, mark_layers_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::EngineError;
@@ -32,7 +33,7 @@ fn cut_down_targets_crawler_using_hand_size_after_announcement() {
 
         let power_toughness = |state: &engine::types::game_state::GameState| {
             let obj = &state.objects[&crawler];
-            (obj.power, obj.toughness)
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
         };
         let original = (Some(land_count + 1), Some(land_count + 1));
         assert_eq!(power_toughness(runner.state()), original);

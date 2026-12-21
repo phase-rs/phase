@@ -6,9 +6,10 @@
 use super::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_nom::target::{ControllerPhrase, ControllerSubject, PlayerAnaphor};
 use crate::types::ability::{
-    ChosenGroupId, ControllerRef, CostCategory, Duration, MultiTargetSpec, ObjectScope,
-    OpponentMayScope, PlayerFilter, PtValue, QuantityExpr, QuantityRef, TargetChoiceTiming,
-    TargetFilter, TargetSelectionMode, TypeFilter, ZoneChoiceCandidateSource,
+    AbilityCost, ChosenGroupId, ControllerRef, CostCategory, Duration, MultiTargetSpec,
+    ObjectScope, OpponentMayScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
+    TapCreaturesRequirement, TapStateChange, TargetChoiceTiming, TargetFilter, TargetSelectionMode,
+    TypeFilter, ZoneChoiceCandidateSource,
 };
 use crate::types::card_type::CoreType;
 use crate::types::identifiers::TrackedSetId;
@@ -115,6 +116,8 @@ impl RelativeOpponent {
 /// means no antecedent is in scope.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PlayerAntecedents {
+    /// CR 119.9 + CR 608.2c: the player whose gain the enclosing condition names.
+    pub life_gain_player: Option<PlayerScope>,
     /// CR 608.2c + CR 115.1a: the player the effect chain itself declared, the
     /// nearer antecedent of "that player" than `third_person`.
     pub declared_that_player: Option<ControllerRef>,
@@ -142,6 +145,7 @@ impl PlayerAntecedents {
     /// here.
     pub(crate) fn for_each_iteration(ctx: &ParseContext) -> Self {
         PlayerAntecedents {
+            life_gain_player: ctx.life_gain_player.clone(),
             third_person: ctx
                 .relative_player_scope
                 .clone()
@@ -357,7 +361,7 @@ pub struct PriorZoneChoicePartition {
 /// SAFE BY CONTRACT, NOT BY `Clone`. Ordinary `Clone` PRESERVES this value,
 /// because `ParseContext` has an established clone-and-commit idiom: a
 /// speculative parse clones the context, and on success writes it back with
-/// `*ctx = <derived>` (`try_parse_radiance_color_fanout_damage`'s
+/// `*ctx = <derived>` (`try_parse_targeted_damage_fanout`'s
 /// `tentative_ctx`, the `body_ctx`/`candidate_ctx` token paths). A `Clone` that
 /// silently dropped state would make every one of those commits erase the
 /// enclosing trigger's authority — the same defect
@@ -608,6 +612,96 @@ pub enum TrackedSetProducer {
     Revealed,
 }
 
+/// CR 608.2k: whether paying a cost of this category can bind (write) the
+/// ability's cost-paid object. `TargetFilter::CostPaidObject` resolves from a
+/// single cost-paid slot that each object-referencing cost payment overwrites,
+/// so a cost participle has one referent only when no other such payment can
+/// write that slot. Only the categories that move or reference no object are
+/// not slot-binding; every other category, including self-referential costs
+/// (exile-self within `ExilesCards`) and costs whose payment shape is unknown
+/// here (`KeywordCost`), is treated as binding on purpose, so an ambiguous
+/// reference stays an honest unsupported clause rather than resolving wrong.
+/// Exhaustive match with no wildcard arm, so a new category must be classified.
+pub(crate) fn cost_category_binds_cost_paid_object(category: CostCategory) -> bool {
+    match category {
+        CostCategory::ManaOnly
+        | CostCategory::TapsSelf
+        | CostCategory::UntapsSelf
+        | CostCategory::PaysLife
+        | CostCategory::PaysLoyalty
+        | CostCategory::PaysEnergy
+        | CostCategory::PaysSpeed => false,
+        CostCategory::SacrificesPermanent
+        | CostCategory::Discards
+        | CostCategory::ExilesCards
+        | CostCategory::TapsOtherCreatures
+        | CostCategory::UntapsOtherPermanents
+        | CostCategory::RemovesCounters
+        | CostCategory::ReturnsToHand
+        | CostCategory::Unattaches
+        | CostCategory::Mills
+        | CostCategory::PutsCounters
+        | CostCategory::Reveals
+        | CostCategory::Exerts
+        | CostCategory::KeywordCost => true,
+    }
+}
+
+/// CR 608.2k: The index and category of the sole slot-binding payment
+/// component in `components`, or `None` when no component binds an object or
+/// the cost is ambiguous. Each component that can write the cost-paid object
+/// counts: "Sacrifice a creature, Sacrifice an enchantment" is two sacrifice
+/// payments and "the sacrificed creature" is ambiguous. A `OneOf` contributes
+/// every branch's components, so a "discard or sacrifice" choice is two
+/// slot-binding components. A component that combines two slot-binding
+/// categories (behold-and-exile) is mixed-kind and also ambiguous. Any shape
+/// other than one slot-binding component whose binding categories agree fails
+/// closed (`None`).
+fn sole_slot_binding_component<'a>(
+    components: impl IntoIterator<Item = &'a [CostCategory]>,
+) -> Option<(usize, CostCategory)> {
+    let mut slot_binding_components =
+        components
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, component)| {
+                let mut binding = component
+                    .iter()
+                    .copied()
+                    .filter(|category| cost_category_binds_cost_paid_object(*category));
+                let kind = binding.next()?;
+                Some((index, kind, binding.all(|category| category == kind)))
+            });
+    let (index, kind, component_agrees) = slot_binding_components.next()?;
+    if !component_agrees || slot_binding_components.next().is_some() {
+        return None;
+    }
+    Some((index, kind))
+}
+
+/// CR 608.2k + CR 701.26b: The sole slot-binding cost category when that
+/// payment selects exactly one untargeted object. Only an Untap-direction
+/// `TapCreatures` with a fixed `Count { count: 1 }` requirement (Benthic
+/// Explorers: "Untap a tapped land an opponent controls") qualifies;
+/// multi-object (`Count 2`, announced/resolution X, aggregate), Tap-direction,
+/// and ambiguous costs return `None`. Runtime capture
+/// (`capture_single_untap_cost_paid_object`) binds a singular snapshot only, so
+/// a demonstrative "that <noun>" must stay unbound otherwise.
+pub(crate) fn sole_single_object_cost_binding(cost: &AbilityCost) -> Option<CostCategory> {
+    let components = cost.component_categories();
+    let (index, kind) = sole_slot_binding_component(components.iter().map(Vec::as_slice))?;
+    let component = cost.payment_components().into_iter().nth(index)?;
+    let single_object_untap = matches!(
+        component,
+        AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::Count { count: 1 },
+            direction: TapStateChange::Untap,
+            ..
+        }
+    );
+    (single_object_untap && kind == CostCategory::UntapsOtherPermanents).then_some(kind)
+}
+
 impl ParseContext {
     /// CR 608.2c: whether the preceding instruction chose cards that a bare
     /// "it" / "they" can refer back to.
@@ -620,6 +714,29 @@ impl ParseContext {
             })
         )
     }
+
+    /// CR 608.2k: the single cost category that binds a cost-paid object for
+    /// this ability's cost, or `None` when the cost is ambiguous. Delegates the
+    /// payment-component ambiguity check to [`sole_slot_binding_component`].
+    pub(crate) fn sole_slot_binding_cost_kind(&self) -> Option<CostCategory> {
+        sole_slot_binding_component(
+            self.current_ability_cost_components
+                .iter()
+                .map(Vec::as_slice),
+        )
+        .map(|(_, kind)| kind)
+    }
+
+    /// CR 608.2k + CR 701.26b: Whether this ability's sole slot-binding cost
+    /// component is an Untap-direction `TapCreatures` selecting exactly one
+    /// object. The category classifier and the cardinality signal must agree so
+    /// a multi-object untap cost never lowers a demonstrative "that <noun>" to
+    /// a singular runtime snapshot it cannot bind.
+    pub(crate) fn sole_single_object_untap_cost_binding(&self) -> bool {
+        self.sole_slot_binding_cost_kind() == Some(CostCategory::UntapsOtherPermanents)
+            && self.current_ability_single_object_cost_binding
+                == Some(CostCategory::UntapsOtherPermanents)
+    }
 }
 
 /// CR 700.2: the body a [`ParseContext`] parses — a whole ability, or one mode
@@ -629,6 +746,20 @@ pub enum BodyScope {
     #[default]
     WholeAbility,
     ModalMode,
+}
+
+/// CR 608.2c + CR 120.1: how a damage predicate being lowered binds its object
+/// demonstrative recipient. Ordinary contextual binding follows the surrounding
+/// event/trigger/parent-target rules; a subject clause that declares its own
+/// target (or each-source class) instead prefers an earlier declared target slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DamageRecipientBinding {
+    /// Preserve the existing event/trigger/parent-target binding.
+    #[default]
+    Contextual,
+    /// A subject-clause damage predicate whose recipient demonstrative names the
+    /// chain's uniquely matching numbered declared target slot.
+    PreferDeclaredSlot,
 }
 
 /// CR 608.2c + CR 608.2k: Provenance for the next chain of a printed
@@ -655,12 +786,14 @@ pub enum ResolvedChainRoot {
     Unproven,
     /// Set by a top-level entry point whose chain is its ability's resolved
     /// root with its printed targets (a triggered ability's body, an activated
-    /// ability's effect on a card without a gift keyword, the spell line of a
-    /// card whose only non-keyword line it is and whose spell is not rewritten
-    /// at cast). A gift card is excluded for activated abilities too: the
-    /// engine wraps its first spell or activated ability under a `GiftDelivery`
-    /// root (`synthesize_gift`; Starforged Sword's synthesized Equip sits under
-    /// it).
+    /// ability's effect on any card other than an instant or sorcery card with a
+    /// gift keyword, the spell line of a card whose only non-keyword line it is
+    /// and whose spell is not rewritten at cast). A card with a permanent card
+    /// type and a gift keyword gives its gift through a separate entry trigger
+    /// (CR 702.174b), so its activated abilities stay proven. An instant or
+    /// sorcery card with a gift keyword has its first ability wrapped under a
+    /// `GiftDelivery` root (`synthesize_gift`, an engine implementation choice),
+    /// so its activated abilities are not proven.
     Proven,
 }
 
@@ -733,6 +866,8 @@ pub struct ParseContext {
     /// A declared "target creature" subject inside a trigger body fails closed
     /// to `Unimplemented` (Ria Ivor's shield is not yet supported).
     pub in_trigger: bool,
+    /// CR 119.9 + CR 608.2c: the player whose gain the enclosing condition names.
+    pub life_gain_player: Option<PlayerScope>,
     /// What a bare "that spell" anaphor in this effect body names when the body
     /// is not itself an `in_trigger` body (CR 608.2c + CR 608.2k).
     ///
@@ -990,7 +1125,7 @@ pub struct ParseContext {
     /// both directions:
     /// - The speculative recognizers that can abandon a parse mid-way
     ///   (`try_parse_multi_target_damage_chain`,
-    ///   `try_parse_radiance_color_fanout_damage`) run against a cloned
+    ///   `try_parse_targeted_damage_fanout`) run against a cloned
     ///   `ParseContext` and commit with `*ctx = tentative_ctx` only on success,
     ///   so an abandoned attempt cannot leak a count forward.
     /// - `try_split_damage_compound` re-enters `lower_imperative_clause` for the
@@ -1016,6 +1151,8 @@ pub struct ParseContext {
     /// printed abilities (CR 607.2d). Mirrors `chosen_player_count` as a
     /// parse-time accumulator (not serialized).
     pub pending_choice_type: Option<crate::types::ability::ChoiceType>,
+    /// CR 101.4b + CR 608.2c: domain of the immediately preceding table-wide choice.
+    pub preceding_table_choice: Option<crate::types::ability::ChoiceType>,
     /// CR 201.4a + CR 608.2c: the characteristic printed on the most recent
     /// "choose a <characteristic> card name" instruction of this effect chain
     /// ("nonland" → `TypeFilter::Non(Land)`), which `ChoiceType::CardName`
@@ -1168,6 +1305,15 @@ pub struct ParseContext {
     /// cost-paid object and that component has the participle's category;
     /// otherwise the participle describes an effect's action or is ambiguous.
     pub current_ability_cost_components: Vec<Vec<CostCategory>>,
+    /// CR 608.2k + CR 701.26b: Set by `parse_activated_ability_ir` beside
+    /// `current_ability_cost_components` and restored after the ability;
+    /// `Some(CostCategory::UntapsOtherPermanents)` only when the ability's sole
+    /// slot-binding cost component is an Untap-direction `TapCreatures` with a
+    /// fixed single-object requirement (`Count { count: 1 }`). Multi-object,
+    /// variable, Tap-direction, and ambiguous costs leave it `None`. Read by
+    /// [`Self::sole_single_object_untap_cost_binding`] so a demonstrative
+    /// "that <noun>" only lowers when runtime capture binds a singular snapshot.
+    pub current_ability_single_object_cost_binding: Option<CostCategory>,
     /// CR 608.2c: The current effect-chain chunk has an earlier typed object
     /// referent that `ParentTarget` can legally bind to. Standalone clause
     /// parsing leaves this false so bare "it" defaults to SelfRef instead of
@@ -1321,6 +1467,26 @@ pub struct ParseContext {
     /// function of the pushed clauses, restored after. Empty on every standalone
     /// parse. Never serialized.
     pub chain_declared_slots: DeclaredSlotRegistry,
+    /// CR 608.2c + CR 120.1: the declared-slot registry read only by a
+    /// subject-clause damage recipient's singular object demonstrative. Mirrors
+    /// [`Self::chain_declared_slots`] but also numbers single-target
+    /// `GenericEffect` clauses, without widening the registry consumed by
+    /// delayed-trigger conditions or attachment anaphors. Same per-chunk
+    /// lifecycle; empty on every standalone parse. Never serialized.
+    pub chain_damage_declared_slots: DeclaredSlotRegistry,
+    /// CR 608.2c + CR 120.1: how the damage predicate being parsed binds an
+    /// object demonstrative recipient. `PreferDeclaredSlot` is scoped to a
+    /// predicate whose subject is itself a declared target ("Target creature
+    /// you control deals damage equal to its power to that permanent") or an
+    /// each-source class ("Each creature you control deals damage equal to
+    /// their power to that permanent"): only then does a singular object
+    /// demonstrative recipient bind a numbered earlier target slot instead of
+    /// collapsing to `ParentTarget`/`TriggeringSource`. Self-named damage
+    /// continuations ("Tap target creature. This creature deals damage … to
+    /// that creature") keep their established `ParentTarget` binding. Set and
+    /// restored around the one predicate parse; `Contextual` everywhere else.
+    /// Never serialized.
+    pub damage_recipient_binding: DamageRecipientBinding,
     /// CR 700.2: whether the text being parsed is one mode of a modal spell or
     /// ability. Declared-slot numbering is mode-local at runtime
     /// (`targeting::parent_slot_base`), so declared-slot referents are not
@@ -1558,6 +1724,7 @@ impl ParseContext {
     /// accepting player only in that player's own frame.
     pub(crate) fn player_antecedents(&self) -> PlayerAntecedents {
         PlayerAntecedents {
+            life_gain_player: self.life_gain_player.clone(),
             declared_that_player: self.declared_player_scope.clone(),
             declared_they: self
                 .declared_player_scope
@@ -1624,6 +1791,7 @@ impl ParseContext {
     /// caller's general object anaphors or other mutable clause state.
     pub(crate) fn clone_player_antecedents(&self) -> Self {
         Self {
+            life_gain_player: self.life_gain_player.clone(),
             relative_player_scope: self.relative_player_scope.clone(),
             relative_opponent_scope: self.relative_opponent_scope,
             declared_player_scope: self.declared_player_scope.clone(),
@@ -1664,6 +1832,7 @@ impl ParseContext {
     /// spellings are the two intents, and `clone_throwaway` is greppable.
     pub fn clone_throwaway(&self) -> Self {
         Self {
+            life_gain_player: None,
             chosen_color_qualifier: ChosenColorQualifierScope::Unbound,
             // CR 603.7 + CR 603.12: a discarded sub-parse still KEEPS its parsed
             // value, so a probe or branch alternative must not be able to emit a
@@ -1685,6 +1854,7 @@ impl ParseContext {
     /// and therefore keeps that authority (see [`TriggerZoneChangeProvenance`]).
     pub fn clone_for_independent_body(&self) -> Self {
         Self {
+            life_gain_player: None,
             trigger_zone_change: TriggerZoneChangeProvenance::none(),
             // CR 603.12: the independent body's trigger event is not the
             // enclosing condition, so that condition's object classification
@@ -1715,6 +1885,7 @@ impl ParseContext {
     /// in the body. In place rather than a clone: the delayed body is parsed on
     /// the chunk's own context, whose other state that chunk keeps.
     pub fn enter_delayed_trigger_body(&mut self) {
+        self.life_gain_player = None;
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
         self.relative_opponent_scope = None;
         self.departure_subject_noun = None;

@@ -17,6 +17,7 @@
 use crate::analysis::resource::ResourceAxis;
 use crate::analysis::{detect_loop, LoopCertificate, LoopProbe, WinKind};
 use crate::database::CardDatabase;
+use crate::game::object_reads::Reader;
 use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
 use crate::game::scenario_db::GameScenarioDbExt;
 use crate::types::ability::TargetRef;
@@ -1540,10 +1541,10 @@ pub(crate) fn seed_subtype_creatures(state: &mut GameState, subtype: &str, count
             o.card_types.core_types.push(CoreType::Creature);
             o.card_types.subtypes.push(subtype.to_string());
             o.base_card_types = o.card_types.clone();
-            o.power = Some(1);
-            o.toughness = Some(1);
-            o.base_power = Some(1);
-            o.base_toughness = Some(1);
+            o.set_power(Some(1));
+            o.set_toughness(Some(1));
+            o.set_copiable_base_power(Some(1));
+            o.set_copiable_base_toughness(Some(1));
             // CR 302.6: a pre-existing battlefield creature is not summoning-sick.
             o.summoning_sick = false;
         }
@@ -1587,7 +1588,7 @@ pub(crate) fn drive_offline_heliod_ballista(db: &CardDatabase) -> Option<LoopCer
             // Start with 2 counters: removing one to ping leaves Ballista a live
             // 1/1 (not a 0/0 that dies to CR 704.5f before the Heliod trigger can
             // return the counter), and Heliod's trigger refills it to 2.
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Plus1Plus1, 2);
             // Grant lifelink on the BASE keywords so `evaluate_layers` (which
             // rebuilds `keywords` from `base_keywords` + layer effects) preserves
@@ -1827,7 +1828,7 @@ pub(crate) fn drive_offline_spike_archangel(db: &CardDatabase) -> Option<LoopCer
         // as-enters replacement does not run for a directly-installed permanent).
         let state = board.runner.state_mut();
         if let Some(o) = state.objects.get_mut(&spike) {
-            o.counters
+            o.counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Plus1Plus1, 2);
         }
         settle_layers(state);
@@ -2000,7 +2001,7 @@ pub(crate) fn drive_offline_pentad_prism_seeded(
         let state = board.runner.state_mut();
         if seed_charge > 0 {
             if let Some(o) = state.objects.get_mut(&pentad) {
-                o.counters.insert(
+                o.counters_mut(Reader::Outside).insert(
                     crate::types::counter::CounterType::Generic("charge".to_string()),
                     seed_charge,
                 );
@@ -2074,7 +2075,7 @@ pub(crate) fn drive_offline_kilo_freed_relic_ballista(
                 // CR 122.1a: +1/+1 counters (the X counters a cast Ballista enters with)
                 // set its P/T; seeded directly since a directly-installed permanent runs
                 // no enters replacement.
-                o.counters.insert(
+                o.counters_mut(Reader::Outside).insert(
                     crate::types::counter::CounterType::Plus1Plus1,
                     seed_counters,
                 );
@@ -2159,7 +2160,7 @@ pub(crate) fn drive_offline_kilo_freed_relic_one_ring(
                 // CR 122.1: burden is a Generic counter; seeded directly (a
                 // directly-installed permanent runs no enters replacement) — the
                 // established Pentad/Ballista driver idiom.
-                o.counters.insert(
+                o.counters_mut(Reader::Outside).insert(
                     crate::types::counter::CounterType::Generic("burden".to_string()),
                     seed_burden,
                 );
@@ -2224,7 +2225,7 @@ pub(crate) fn drive_offline_marwyn_sword(db: &CardDatabase) -> Option<LoopCertif
     {
         let state = board.runner.state_mut();
         if let Some(o) = state.objects.get_mut(&marwyn) {
-            o.counters
+            o.counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Plus1Plus1, 6);
         }
         settle_layers(state);
@@ -2323,9 +2324,9 @@ pub(crate) fn seed_lifegain_cascade(board: &mut ComboBoard) -> usize {
     crate::game::triggers::process_triggers(state, &events);
     // Reset to a clean active-player priority window (the seed is pre-loop setup).
     state.priority_player = state.active_player;
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     state.stack.len()
 }
 

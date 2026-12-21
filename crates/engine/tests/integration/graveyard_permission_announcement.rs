@@ -16,6 +16,7 @@ use super::blitz_em_dash_graveyard_cast::{
     fill_mana, mycosynth_muldrotha_board, offered_cast, pay_offered_costs, sabin_permission_board,
     BOON_SATYR, BROODSHIP_STATIONED, LEONARDO, LURRUS, MULDROTHA, RIVETEERS_DECOY,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::actions::GameAction;
@@ -313,10 +314,13 @@ fn decoy_blitz_announces_leonardo_or_muldrotha() {
         let entered = &runner.state().objects[&decoy];
         assert_eq!(entered.zone, Zone::Battlefield);
         assert_eq!(
-            entered.counters.get(&CounterType::Finality).copied(),
+            entered
+                .counters(Reader::Outside)
+                .get(&CounterType::Finality)
+                .copied(),
             choose_leonardo.then_some(1),
             "only Leonardo's announcement adds its finality counter, counters: {:?}",
-            entered.counters
+            entered.counters(Reader::Outside)
         );
     }
 }
@@ -380,10 +384,13 @@ fn leonardos_counter_applies_after_it_is_sacrificed_mid_payment() {
     let entered = &runner.state().objects[&decoy];
     assert_eq!(entered.zone, Zone::Battlefield);
     assert_eq!(
-        entered.counters.get(&CounterType::Finality).copied(),
+        entered
+            .counters(Reader::Outside)
+            .get(&CounterType::Finality)
+            .copied(),
         Some(1),
         "Leonardo's rider was latched at announcement, counters: {:?}",
-        entered.counters
+        entered.counters(Reader::Outside)
     );
     // CR 110.5b: Leonardo prints no tapped rider, so the Decoy enters untapped.
     assert!(!entered.tapped);
@@ -1376,10 +1383,13 @@ fn a_granted_counter_rider_is_latched_when_the_grant_ends_mid_payment() {
     let entered = &runner.state().objects[&bears];
     assert_eq!(entered.zone, Zone::Battlefield);
     assert_eq!(
-        entered.counters.get(&CounterType::Finality).copied(),
+        entered
+            .counters(Reader::Outside)
+            .get(&CounterType::Finality)
+            .copied(),
         Some(1),
         "the rider latched at announcement applies, counters: {:?}",
-        entered.counters
+        entered.counters(Reader::Outside)
     );
 }
 

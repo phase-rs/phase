@@ -45,6 +45,7 @@ fn exile_return_source_leaves_battlefield_returns_exiled_card() {
         from: Some(Zone::Battlefield),
         to: Zone::Graveyard,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Banishing Light".to_string(),
             ..ZoneChangeRecord::test_minimal(source_id, Some(Zone::Battlefield), Zone::Graveyard)
         }),
@@ -196,6 +197,7 @@ fn exile_return_to_hand_when_exiled_from_hand() {
         from: Some(Zone::Battlefield),
         to: Zone::Graveyard,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Deep-Cavern Bat".to_string(),
             ..ZoneChangeRecord::test_minimal(source_id, Some(Zone::Battlefield), Zone::Graveyard)
         }),
@@ -254,6 +256,7 @@ fn exile_return_card_already_gone_no_error() {
         from: Some(Zone::Battlefield),
         to: Zone::Graveyard,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Source".to_string(),
             ..ZoneChangeRecord::test_minimal(source_id, Some(Zone::Battlefield), Zone::Graveyard)
         }),
@@ -326,6 +329,7 @@ fn exile_return_link_removed_after_return() {
         from: Some(Zone::Battlefield),
         to: Zone::Graveyard,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Source".to_string(),
             ..ZoneChangeRecord::test_minimal(source_id, Some(Zone::Battlefield), Zone::Graveyard)
         }),
@@ -1296,8 +1300,9 @@ fn exile_return_fires_returned_creatures_etb_trigger() {
 #[test]
 fn exile_return_combines_normal_and_delayed_triggers_in_one_ordering_prompt() {
     use crate::types::ability::{
-        AbilityDefinition, AbilityKind, DelayedTriggerCondition, DelayedTriggerKind, Effect,
-        QuantityExpr, ResolvedAbility, TargetFilter, TriggerDefinition,
+        AbilityDefinition, AbilityKind, DelayedTriggerCondition, DelayedTriggerKind,
+        DelayedTriggerLifetime, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
+        TriggerDefinition,
     };
     use crate::types::game_state::DelayedTrigger;
 
@@ -1381,6 +1386,7 @@ fn exile_return_combines_normal_and_delayed_triggers_in_one_ordering_prompt() {
     state.delayed_triggers.push(DelayedTrigger {
         condition: DelayedTriggerCondition::WhenEntersBattlefield {
             filter: TargetFilter::Any,
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         ability: Box::new(ResolvedAbility::new(
             *gain_life_definition("Delayed watcher gains 1 life").effect,
@@ -1542,10 +1548,10 @@ fn build_creature_card(
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
     id
 }
 
@@ -1555,6 +1561,7 @@ fn source_leaves_battlefield_event(source_id: ObjectId) -> GameEvent {
         from: Some(Zone::Battlefield),
         to: Zone::Graveyard,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             name: "Aura Source".to_string(),
             ..ZoneChangeRecord::test_minimal(source_id, Some(Zone::Battlefield), Zone::Graveyard)
         }),

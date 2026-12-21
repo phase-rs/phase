@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::validation::{LimitedDeckError, STANDARD_BASIC_LANDS};
+use crate::validation::{LimitedDeckError, BASIC_LAND_TYPE_SOURCES, STANDARD_BASIC_LANDS};
 use engine::types::card::DraftEffect;
 use engine::types::card_printing::{CardPrinting, DeckPrinting};
 use engine::types::match_config::{MatchConfig, MatchType};
@@ -1204,6 +1204,30 @@ impl Default for DraftSource {
     }
 }
 
+/// The most custom names a cube's deck addables may list. Cube import refuses
+/// a longer list (`CubeImportError::TooManyAddableCards`), so no view's
+/// `addable_cards` holds more than [`MAX_VIEW_ADDABLE_CARDS`] names; a P2P guest
+/// refuses a view that does (`draftProtocol.ts`), so a peer cannot hand the
+/// deck workspace an unbounded list. An independent resource limit on how
+/// many names a cube may OFFER: it bounds the work every view, policy and
+/// analysis does per name. It is numerically aligned with, but not implied by,
+/// `workspace::MAX_MATERIALIZED_VIRTUAL_ADDITIONS`, which bounds how many
+/// COPIES a workspace materializes -- a player choosing one card from a longer
+/// list would still add only one copy.
+pub const MAX_CUSTOM_ADDABLE_CARDS: usize = 1000;
+
+/// The most names a view's `addable_cards` holds: the standard basic lands
+/// plus a cube's custom list.
+pub const MAX_VIEW_ADDABLE_CARDS: usize = STANDARD_BASIC_LANDS.len() + MAX_CUSTOM_ADDABLE_CARDS;
+
+/// A deck-addables list offering more custom names than every view may carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize)]
+#[error("too many custom addable cards: {count} (at most {max})")]
+pub struct TooManyAddableCards {
+    pub count: usize,
+    pub max: usize,
+}
+
 /// Which non-drafted cards are available in unlimited quantity while building
 /// a Limited deck.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1227,6 +1251,39 @@ impl DeckAddableCards {
             policy: DeckAddableCardPolicy::StandardBasics,
             custom: Vec::new(),
         }
+    }
+
+    /// The bound every view's `addable_cards` relies on: at most
+    /// [`MAX_CUSTOM_ADDABLE_CARDS`] distinct custom names. The single
+    /// authority, asked at cube import (`cube::resolve_addable_cards`) and
+    /// again when a saved session is admitted for restore, so no host --
+    /// however its session was built -- serves a list a guest refuses.
+    pub fn admit_custom_limit(&self) -> Result<(), TooManyAddableCards> {
+        let count = self.custom.iter().collect::<HashSet<_>>().len();
+        if count > MAX_CUSTOM_ADDABLE_CARDS {
+            return Err(TooManyAddableCards {
+                count,
+                max: MAX_CUSTOM_ADDABLE_CARDS,
+            });
+        }
+        Ok(())
+    }
+
+    /// CR 305.6: the authorized standard basic land that produces what the
+    /// basic land `basic` produces -- `basic` itself when the event authorizes
+    /// it, else the other basic of the same basic land type (its snow-covered
+    /// or plain form, CR 205.4g), else `None`: the event offers no basic
+    /// source of that mana.
+    pub fn authorized_basic_source(&self, basic: &str) -> Option<&'static str> {
+        if let Some(standard) = STANDARD_BASIC_LANDS.iter().find(|name| **name == basic) {
+            if self.is_addable(standard) {
+                return Some(standard);
+            }
+        }
+        BASIC_LAND_TYPE_SOURCES
+            .iter()
+            .find(|forms| forms.contains(&basic))
+            .and_then(|forms| forms.iter().copied().find(|form| self.is_addable(form)))
     }
 
     pub fn is_addable(&self, name: &str) -> bool {
@@ -1333,7 +1390,7 @@ pub struct DraftCardInstance {
     /// Exact printing of an opened copy, when the source supplies one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printing: Option<CardPrinting>,
-    /// Color identity letters, e.g. ["W", "U"]. Populated at pack generation from set pool data.
+    /// Card color letters, e.g. ["W", "U"]. Populated at pack generation from set pool data.
     #[serde(default)]
     pub colors: Vec<String>,
     /// Converted mana cost. Populated at pack generation from set pool data.
@@ -2227,8 +2284,7 @@ pub const MAX_DECK_COPY_SELECTION: usize = 500;
 
 /// The workspace allows 1,000 virtual basics in addition to the opened pool.
 /// A four-seat shared-stack cube can put the whole pod's cards in one pool.
-pub const MAX_LOCAL_DECK_COPY_SELECTION: usize =
-    1_000 + 4 * MAX_PACK_COUNT as usize * u8::MAX as usize;
+pub use engine::game::deck_loading::MAX_ACCEPTED_LIMITED_SLOTS as MAX_LOCAL_DECK_COPY_SELECTION;
 
 pub fn validate_copy_selection_bounds(
     selection: &[Option<String>],
@@ -3456,6 +3512,41 @@ mod tests {
     #[test]
     fn spectator_visibility_default_is_public() {
         assert_eq!(SpectatorVisibility::default(), SpectatorVisibility::Public);
+    }
+
+    // CR 305.6: a color's basic source is the plain basic when the event
+    // authorizes it, else the snow-covered basic of the same basic land type
+    // (CR 205.4g), else none.
+    #[test]
+    fn a_basic_resolves_to_the_authorized_basic_of_its_type() {
+        let addable = |policy, custom: &[&str]| DeckAddableCards {
+            policy,
+            custom: custom.iter().map(|name| (*name).to_string()).collect(),
+        };
+        let snow_only = addable(DeckAddableCardPolicy::CustomOnly, &["Snow-Covered Swamp"]);
+        assert_eq!(
+            snow_only.authorized_basic_source("Swamp"),
+            Some("Snow-Covered Swamp")
+        );
+        assert_eq!(
+            snow_only.authorized_basic_source("Snow-Covered Swamp"),
+            Some("Snow-Covered Swamp")
+        );
+        assert_eq!(snow_only.authorized_basic_source("Island"), None);
+        assert_eq!(snow_only.authorized_basic_source("Wastes"), None);
+
+        let plain_only = addable(DeckAddableCardPolicy::CustomOnly, &["Island"]);
+        assert_eq!(
+            plain_only.authorized_basic_source("Snow-Covered Island"),
+            Some("Island")
+        );
+
+        let standard = DeckAddableCards::standard_basics();
+        for basic in STANDARD_BASIC_LANDS {
+            assert_eq!(standard.authorized_basic_source(basic), Some(*basic));
+        }
+        // Not a basic land: no source.
+        assert_eq!(standard.authorized_basic_source("Academy Ruins"), None);
     }
 
     #[test]

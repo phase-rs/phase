@@ -14,8 +14,9 @@ import { gameStateFactory } from "../../test/factories/gameStateFactory.ts";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory.ts";
 import { GamePage } from "../GamePage.tsx";
 
-const { dispatchMock, dealAnimations } = vi.hoisted(() => ({
+const { dispatchMock, dealAnimations, reorderGroup } = vi.hoisted(() => ({
   dispatchMock: vi.fn(),
+  reorderGroup: { onReorder: undefined as ((order: number[]) => void) | undefined },
   dealAnimations: new Set<() => void>(),
 }));
 
@@ -54,6 +55,16 @@ vi.mock("framer-motion", async (importOriginal) => {
   });
   return {
     ...actual,
+    Reorder: {
+      ...actual.Reorder,
+      Group: (props: Omit<ReactModule.ComponentProps<typeof actual.Reorder.Group>, "values" | "onReorder"> & {
+        values: number[];
+        onReorder: (order: number[]) => void;
+      }) => {
+        reorderGroup.onReorder = props.onReorder;
+        return <actual.Reorder.Group {...props} />;
+      },
+    },
     motion: new Proxy(actual.motion, {
       get(target, key, receiver) {
         if (key === "div") return Div;
@@ -169,6 +180,21 @@ const BOTTOM_ONE: WaitingFor = {
   },
 };
 
+// Two mulligans: two cards go on the bottom.
+const BOTTOM_TWO: WaitingFor = {
+  type: "MulliganDecision",
+  data: {
+    pending: [
+      {
+        player: 0,
+        mulligan_count: 2,
+        phase: { type: "BottomCards", count: 2, then: { type: "Keep" } },
+      },
+    ],
+    free_first_mulligan: false,
+  },
+};
+
 function showOpeningHand(waitingFor: WaitingFor, derived?: DerivedViews) {
   const state = gameStateFactory
     .withPlayers(0, 1)
@@ -212,11 +238,7 @@ function openingCards() {
   expect(dialog).not.toBeNull();
   const images = within(dialog!).queryAllByAltText("Forest");
   expect(images.length).toBeGreaterThan(0);
-  return images.map((image) => {
-    const card = image.closest<HTMLElement>(".flex-shrink-0");
-    expect(card).not.toBeNull();
-    return card!;
-  });
+  return images.flatMap((image) => image.closest<HTMLElement>(".flex-shrink-0") ?? []);
 }
 
 function renderGamePage() {
@@ -380,6 +402,75 @@ describe("GamePage opening turn position", () => {
       expect(dispatchMock).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      { label: "London mulligan", waitingFor: BOTTOM_TWO },
+      {
+        label: "forced opening-hand bottom",
+        waitingFor: {
+          type: "OpeningHandBottomCards",
+          data: { pending: [{ player: 0, count: 2 }], reason: { type: "TinyLeadersMultiCommander" } },
+        } satisfies WaitingFor,
+      },
+    ])("submits the dragged $label order without changing capped selection age", ({ waitingFor }) => {
+      dealOpeningHand(waitingFor, 100, 3);
+      renderGamePage();
+      finishDeal();
+      const [first, second, third] = openingCards();
+      fireEvent.click(first);
+      fireEvent.click(second);
+      const staleDrag = reorderGroup.onReorder;
+      expect(staleDrag).toBeTypeOf("function");
+      act(() => staleDrag!([101, 100]));
+      expect(first).toHaveTextContent("2");
+      expect(second).toHaveTextContent("1");
+      expect(useUiStore.getState().selectedCardIds).toEqual([100, 101]);
+
+      const confirm = screen.getByRole("button", { name: "Confirm Selection" });
+      fireEvent.click(confirm);
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [101, 100] } });
+
+      fireEvent.click(third);
+      expect(useUiStore.getState().selectedCardIds).toEqual([101, 102]);
+      act(() => staleDrag!([101, 100]));
+      fireEvent.click(confirm);
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [101, 102] } });
+
+      const moveEarlier = screen.getByRole("button", { name: "Move Forest at position 2 earlier" });
+      moveEarlier.focus();
+      fireEvent.keyDown(moveEarlier, { key: "ArrowLeft" });
+      expect(moveEarlier).toBeDisabled();
+      fireEvent.click(confirm);
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [102, 101] } });
+
+      fireEvent.click(screen.getByRole("button", { name: "Move Forest at position 1 later" }));
+      fireEvent.click(confirm);
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [101, 102] } });
+    });
+
+    it("excludes the card committed to Serum Powder from the placement order", () => {
+      dealOpeningHand({
+        type: "MulliganDecision",
+        data: {
+          free_first_mulligan: false,
+          pending: [{
+            player: 0, mulligan_count: 2,
+            phase: { type: "BottomCards", count: 2, then: { type: "UseSerumPowder", object_id: 101 } },
+          }],
+        },
+      }, 100, 3);
+      renderGamePage();
+      finishDeal();
+      const hand = openingCards();
+      expect(hand).toHaveLength(2);
+      hand.forEach((card) => fireEvent.click(card));
+      expect(useUiStore.getState().selectedCardIds).toEqual([100, 102]);
+      const drag = reorderGroup.onReorder;
+      expect(drag).toBeTypeOf("function");
+      act(() => drag!([102, 100]));
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Selection" }));
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [102, 100] } });
+    });
+
     it("keeps bottom-card choices unlocked after the dealt hand is reordered", () => {
       dealOpeningHand(BOTTOM_ONE);
       renderGamePage();
@@ -438,6 +529,215 @@ describe("GamePage opening turn position", () => {
       expect(confirm!.disabled).toBe(false);
       fireEvent.click(confirm!);
       expect(dispatchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("locks the bottom-card prompt for a card a sandbox draw adds, until that card lands", () => {
+      dealOpeningHand(BOTTOM_ONE);
+      renderGamePage();
+      finishDeal();
+      expect((openingCards()[0] as HTMLButtonElement).disabled).toBe(false);
+
+      // Sandbox Tools → Draw Cards appends a card; the bottom-cards prompt stays pending.
+      const state = useGameStore.getState().gameState!;
+      const drawn = { ...state.objects[106], id: 107 };
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        objects: { ...state.objects, 107: drawn },
+        players: state.players.map((player) => player.id === 0
+          ? { ...player, hand: [...player.hand, 107] }
+          : player),
+      } }));
+      expect(openingCards()).toHaveLength(8);
+      expect(openingCards().every((card) => (card as HTMLButtonElement).disabled)).toBe(true);
+
+      // Only the drawn card deals; the seven kept cards do not play again.
+      finishDeal(7, 8);
+      const cards = openingCards();
+      expect(cards.every((card) => !(card as HTMLButtonElement).disabled)).toBe(true);
+      fireEvent.click(cards[0]);
+      const confirm = screen.queryByRole("button", { name: "Confirm Selection" }) as HTMLButtonElement | null;
+      expect(confirm).not.toBeNull();
+      expect(confirm!.disabled).toBe(false);
+      fireEvent.click(confirm!);
+      expect(dispatchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("relocks the bottom-card prompt when a card leaves and returns under the same id", () => {
+      dealOpeningHand(BOTTOM_ONE);
+      renderGamePage();
+      finishDeal();
+      expect(openingCards().every((card) => !(card as HTMLButtonElement).disabled)).toBe(true);
+      const unchanged = openingCards().slice(0, 6);
+
+      // The last card left the hand and came back (CR 400.7: a new object under
+      // the same id). Both moves arrive in one snapshot: same ids, same order.
+      const state = useGameStore.getState().gameState!;
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        objects: { ...state.objects, 106: { ...state.objects[106], incarnation: 1 } },
+      } }));
+      expect(openingCards()).toHaveLength(7);
+      expect(openingCards().every((card) => (card as HTMLButtonElement).disabled)).toBe(true);
+      // The six unchanged cards keep their elements; only the returned card remounts.
+      expect(openingCards().slice(0, 6).every((card, i) => card === unchanged[i])).toBe(true);
+
+      // Only the returned card deals again: its old element unmounted, so its
+      // new deal is the last of seven pending completions.
+      expect(dealAnimations.size).toBe(7);
+      finishDeal(6, 7);
+      expect(openingCards().every((card) => !(card as HTMLButtonElement).disabled)).toBe(true);
+    });
+
+    it("drops a selected card that leaves the hand, so Confirm cannot submit it", () => {
+      dealOpeningHand(BOTTOM_ONE);
+      renderGamePage();
+      finishDeal();
+      fireEvent.click(openingCards()[6]);
+      const confirm = () => screen.queryByRole("button", { name: "Confirm Selection" }) as HTMLButtonElement;
+      expect(confirm().disabled).toBe(false);
+
+      // Sandbox Tools → Remove Object takes the selected card out of the hand.
+      const state = useGameStore.getState().gameState!;
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        players: state.players.map((player) => player.id === 0
+          ? { ...player, hand: player.hand.filter((id) => id !== 106) }
+          : player),
+      } }));
+      expect(openingCards()).toHaveLength(6);
+      expect(screen.queryByText("Selected 0 of 1")).not.toBeNull();
+      expect(confirm().disabled).toBe(true);
+      fireEvent.click(confirm());
+      expect(dispatchMock).not.toHaveBeenCalled();
+
+      fireEvent.click(openingCards()[0]);
+      expect(confirm().disabled).toBe(false);
+      fireEvent.click(confirm());
+      expect(dispatchMock).toHaveBeenCalledTimes(1);
+      expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [100] } });
+    });
+
+    it("drops a selected card that leaves and returns under the same id, until it is chosen again", () => {
+      dealOpeningHand(BOTTOM_ONE);
+      renderGamePage();
+      finishDeal();
+      fireEvent.click(openingCards()[6]);
+      const confirm = () => screen.queryByRole("button", { name: "Confirm Selection" }) as HTMLButtonElement;
+      expect(confirm().disabled).toBe(false);
+
+      // The selected card left the hand and came back in one snapshot (CR 400.7:
+      // a new object under the same id). The choice was for the old object.
+      const state = useGameStore.getState().gameState!;
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        objects: { ...state.objects, 106: { ...state.objects[106], incarnation: 1 } },
+      } }));
+      finishDeal(6, 7);
+      expect(openingCards().every((card) => !(card as HTMLButtonElement).disabled)).toBe(true);
+      expect(screen.queryByText("Selected 0 of 1")).not.toBeNull();
+      expect(confirm().disabled).toBe(true);
+      fireEvent.click(confirm());
+      expect(dispatchMock).not.toHaveBeenCalled();
+
+      fireEvent.click(openingCards()[6]);
+      expect(confirm().disabled).toBe(false);
+      fireEvent.click(confirm());
+      expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [106] } });
+    });
+
+    it("keeps a stale selection from before the prompt cleared, without republishing it", () => {
+      // A prior overlay left a card selected that is not in this hand.
+      act(() => useUiStore.setState({ selectedCardIds: [999] }));
+      const published: number[][] = [];
+      const unsubscribe = useUiStore.subscribe((state, prev) => {
+        if (state.selectedCardIds !== prev.selectedCardIds) published.push([...state.selectedCardIds]);
+      });
+      try {
+        dealOpeningHand(BOTTOM_ONE);
+        renderGamePage();
+        finishDeal();
+      } finally {
+        unsubscribe();
+      }
+      expect(published.length > 0).toBe(true);
+      expect(published.some((ids) => ids.includes(999))).toBe(false);
+      expect(useUiStore.getState().selectedCardIds).toEqual([]);
+    });
+
+    it("keeps an unaffected choice when another selected card returns under the same id", () => {
+      dealOpeningHand(BOTTOM_TWO);
+      renderGamePage();
+      finishDeal();
+      fireEvent.click(openingCards()[5]);
+      fireEvent.click(openingCards()[6]);
+      expect(screen.queryByText("Selected 2 of 2")).not.toBeNull();
+
+      const staleDrag = reorderGroup.onReorder;
+      expect(staleDrag).toBeTypeOf("function");
+      const state = useGameStore.getState().gameState!;
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        objects: { ...state.objects, 106: { ...state.objects[106], incarnation: 1 } },
+      } }));
+      finishDeal(6, 7);
+      expect(screen.queryByText("Selected 1 of 2")).not.toBeNull();
+      expect(useUiStore.getState().selectedCardIds).toEqual([105]);
+
+      fireEvent.click(openingCards()[6]);
+      expect(useUiStore.getState().selectedCardIds).toEqual([105, 106]);
+      // The same id is now selected again, but the old drag was for a different occurrence.
+      act(() => staleDrag!([106, 105]));
+      const callsBeforeConfirm = dispatchMock.mock.calls.length;
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Selection" }));
+      expect(dispatchMock).toHaveBeenCalledTimes(callsBeforeConfirm + 1);
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [105, 106] } });
+      fireEvent.click(openingCards()[6]);
+      fireEvent.click(openingCards()[0]);
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Selection" }));
+      expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [105, 100] } });
+    });
+
+    it("re-deals a review hand whose card returns under the same id in the same order", () => {
+      dealOpeningHand(OPEN_ROUND);
+      renderGamePage();
+      finishDeal();
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).not.toBeNull();
+
+      const state = useGameStore.getState().gameState!;
+      act(() => useGameStore.setState({ gameState: {
+        ...state,
+        objects: { ...state.objects, 106: { ...state.objects[106], incarnation: 1 } },
+      } }));
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
+      finishDeal(0, 6);
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
+      finishDeal();
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).not.toBeNull();
+    });
+
+    it("keeps review actions hidden when the hand returns to an earlier order mid-deal", () => {
+      dealOpeningHand(OPEN_ROUND);
+      renderGamePage();
+      finishDeal();
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).not.toBeNull();
+
+      const reorder = (hand: (ids: number[]) => number[]) => {
+        const state = useGameStore.getState().gameState!;
+        act(() => useGameStore.setState({ gameState: {
+          ...state,
+          players: state.players.map((player) => player.id === 0 ? { ...player, hand: hand(player.hand) } : player),
+        } }));
+      };
+      // A → B (a fresh deal), then back to A before B's last card lands.
+      reorder((ids) => [ids[1], ids[0], ...ids.slice(2)]);
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
+      finishDeal(0, 6);
+      reorder((ids) => [ids[1], ids[0], ...ids.slice(2)]);
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
+      expect(openingCards()[0].closest("[inert]")).not.toBeNull();
+
+      finishDeal();
+      expect(screen.queryByRole("button", { name: "Keep Hand" })).not.toBeNull();
     });
 
     it("locks a replacement hand immediately even when its mulligan count is unchanged", () => {

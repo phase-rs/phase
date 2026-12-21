@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 use draft_core::cube::{
-    cube_cards_from_entries, parse_cube_list, resolve_addable_cards, CubePackSource,
+    cube_cards_from_entries, describe_cube_import_errors, parse_cube_list, resolve_addable_cards,
+    CubePackSource,
 };
 use draft_core::pack_generator::PackGenerator;
 use draft_core::pack_source::PackSource;
@@ -204,6 +205,20 @@ fn set_cards_per_pack(set_pool: &LimitedSetPool) -> Result<u8, String> {
     })
 }
 
+/// Admission-time catalog exclusion for client-supplied pools, which may
+/// come from a stale or cached `draft-pools.json`. Refuses the selection,
+/// naming the set, when a pool cannot collate once its removed cards are gone.
+fn exclude_removed_cards_from_pools(pools: &mut [LimitedSetPool]) -> Result<(), String> {
+    pools.iter_mut().try_for_each(|pool| {
+        pool.exclude_removed_cards().map_err(|reason| {
+            format!(
+                "Set {} cannot be drafted after removing excluded cards: {reason}",
+                pool.code
+            )
+        })
+    })
+}
+
 /// The sets backing a draft and the order their boosters are opened in.
 ///
 /// `pools` carries each distinct set once; `sequence` names which of them fills
@@ -244,7 +259,7 @@ impl ResolvedSetSelection {
     /// Validate an already-deserialized selection. The pod boundary reaches
     /// this directly, since its sequence arrives inside a `PoolInput` frame
     /// rather than as a JSON string of its own.
-    fn resolve(selection: SetPackSequence, expected_packs: Option<u8>) -> Result<Self, String> {
+    fn resolve(mut selection: SetPackSequence, expected_packs: Option<u8>) -> Result<Self, String> {
         let named = u8::try_from(selection.sequence.len())
             .ok()
             .filter(|count| (1..=MAX_PACK_COUNT).contains(count))
@@ -262,6 +277,8 @@ impl ResolvedSetSelection {
                 "This event opens {pack_count} packs, but {named} sets were named"
             ));
         }
+
+        exclude_removed_cards_from_pools(&mut selection.pools)?;
 
         // Resolve every named set against the supplied pools up front, so a set
         // with no pool data names itself here instead of surfacing as a short
@@ -357,11 +374,12 @@ struct ResolvedChaosSelection {
 
 impl ResolvedChaosSelection {
     fn resolve(
-        selection: ChaosPackSelection,
+        mut selection: ChaosPackSelection,
         seat_count: u8,
         pack_count: u8,
         seed: u64,
     ) -> Result<Self, String> {
+        exclude_removed_cards_from_pools(&mut selection.pools)?;
         let (candidate_codes, cards_per_pack) =
             preflight_chaos_pools(&selection.pools, &selection.candidate_codes)?;
         let assignments =
@@ -700,7 +718,7 @@ fn start_quick_cube_draft_inner(
     let entries = parse_cube_list(cube_list_text).map_err(|errors| {
         format!(
             "Failed to parse cube list: {}",
-            serde_json::to_string(&errors).unwrap_or_else(|_| "invalid lines".to_string())
+            describe_cube_import_errors(&errors)
         )
     })?;
     let (cards, addable_cards) = CARD_DB.with(|cell| {
@@ -711,14 +729,14 @@ fn start_quick_cube_draft_inner(
         let cards = cube_cards_from_entries(&entries, db).map_err(|errors| {
             format!(
                 "Failed to resolve cube cards: {}",
-                serde_json::to_string(&errors).unwrap_or_else(|_| "unknown cards".to_string())
+                describe_cube_import_errors(&errors)
             )
         })?;
         let addable_cards =
             resolve_addable_cards(&settings.addable_cards, db).map_err(|errors| {
                 format!(
                     "Failed to resolve addable cards: {}",
-                    serde_json::to_string(&errors).unwrap_or_else(|_| "unknown cards".to_string())
+                    describe_cube_import_errors(&errors)
                 )
             })?;
         Ok::<_, String>((cards, addable_cards))
@@ -1211,19 +1229,22 @@ pub fn get_view() -> Result<JsValue, JsValue> {
     with_draft(|session| to_js(&filter_for_player(session, 0)))
 }
 
-/// Narrow a limited-pool listing through the ENGINE's filtering authority
-/// (#7546 review): the display sends the listing and a typed `PoolFilter`;
-/// it renders exactly the returned instance ids. Each instance is classified
-/// inside draft-core, so wire-delivered groups (of any protocol vintage) are
-/// not an input. Stateless — usable by P2P guests.
+/// Project a limited-pool listing for one display request through the
+/// ENGINE's ordering and filtering authority
+/// (`draft_core::view::project_pool_listing`): the display sends the physical
+/// copies it lists and what it asks for (primary grouping, secondary order,
+/// typed filter); it renders exactly the returned groups, order and counts.
+/// Each instance is classified inside draft-core, so wire-delivered groups (of
+/// any protocol vintage) are not an input. Stateless — usable by P2P guests
+/// without a draft session.
 #[wasm_bindgen]
-pub fn filter_pool_listing(listing_json: &str, filter_json: &str) -> Result<JsValue, JsValue> {
+pub fn project_pool_listing(listing_json: &str, request_json: &str) -> Result<JsValue, JsValue> {
     let listing: Vec<draft_core::types::DraftCardInstance> = serde_json::from_str(listing_json)
         .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing: {}", e)))?;
-    let filter: draft_core::view::PoolFilter = serde_json::from_str(filter_json)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool filter: {}", e)))?;
-    Ok(to_js(&draft_core::view::filter_pool_listing(
-        &listing, &filter,
+    let request: draft_core::view::PoolListingRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing request: {}", e)))?;
+    Ok(to_js(&draft_core::view::project_pool_listing(
+        &listing, &request,
     )))
 }
 
@@ -1257,6 +1278,101 @@ fn companion_backed_inner(
             &pool, &main_deck, companion,
         ),
     )
+}
+
+/// The deck workspace's addition capabilities and the repair a saved workspace
+/// needs (`draft_core::workspace::resolve_workspace_policy`). Stateless and
+/// database-free, so every route -- local, P2P host and guest, native server --
+/// asks it synchronously on its own view and workspace.
+#[wasm_bindgen]
+pub fn resolve_workspace_policy(request_json: &str) -> Result<JsValue, JsValue> {
+    workspace_policy_inner(request_json)
+        .map(|policy| to_js(&policy))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for `resolve_workspace_policy`.
+fn workspace_policy_inner(
+    request_json: &str,
+) -> Result<draft_core::workspace::DraftWorkspacePolicy, String> {
+    let request: draft_core::workspace::DraftWorkspacePolicyRequest =
+        serde_json::from_str(request_json)
+            .map_err(|error| format!("Failed to parse workspace policy request: {error}"))?;
+    Ok(draft_core::workspace::resolve_workspace_policy(&request))
+}
+
+/// The exact virtual-addition edit that applies a suggestion through the
+/// workspace policy (`draft_core::workspace::plan_workspace_suggestion`).
+/// Stateless and database-free.
+#[wasm_bindgen]
+pub fn plan_workspace_suggestion(request_json: &str) -> Result<JsValue, JsValue> {
+    workspace_suggestion_inner(request_json)
+        .map(|plan| to_js(&plan))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for `plan_workspace_suggestion`.
+fn workspace_suggestion_inner(
+    request_json: &str,
+) -> Result<draft_core::workspace::DraftWorkspaceSuggestionPlan, String> {
+    let request: draft_core::workspace::DraftWorkspaceSuggestionRequest =
+        serde_json::from_str(request_json)
+            .map_err(|error| format!("Failed to parse workspace suggestion request: {error}"))?;
+    Ok(draft_core::workspace::plan_workspace_suggestion(&request))
+}
+
+/// The deck a submission registers -- its main deck, the drafted copies
+/// outside it (CR 100.4b) and, on the names route, which drafted copy each
+/// added copy registers as (`draft_core::workspace::resolve_deck_registration`).
+/// Stateless and database-free: the P2P host launches with it, and every
+/// export, saved deck and Bo3 sideboarding seed reads it.
+#[wasm_bindgen]
+pub fn resolve_deck_registration(request_json: &str) -> Result<JsValue, JsValue> {
+    deck_registration_inner(request_json)
+        .map(|registration| to_js(&registration))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for `resolve_deck_registration`.
+fn deck_registration_inner(
+    request_json: &str,
+) -> Result<draft_core::workspace::DraftRegistration, String> {
+    let request: draft_core::workspace::DraftRegistrationRequest =
+        serde_json::from_str(request_json)
+            .map_err(|error| format!("Failed to parse deck registration request: {error}"))?;
+    Ok(draft_core::workspace::resolve_deck_registration(&request))
+}
+
+/// Whether a card database is installed. The workspace analysis needs one; a
+/// caller loads `card-data.json` first when this is false.
+#[wasm_bindgen]
+pub fn card_database_loaded() -> bool {
+    CARD_DB.with(|cell| cell.borrow().is_some())
+}
+
+/// The engine's classification and statistics for a workspace's Deck
+/// (`draft_core::workspace::analyze_workspace_deck`), read against the
+/// installed card database. Stateless with respect to any draft session.
+#[wasm_bindgen]
+pub fn analyze_workspace_deck(request_json: &str) -> Result<JsValue, JsValue> {
+    workspace_analysis_inner(request_json)
+        .map(|analysis| to_js(&analysis))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for `analyze_workspace_deck`.
+fn workspace_analysis_inner(
+    request_json: &str,
+) -> Result<draft_core::workspace::DraftWorkspaceDeckAnalysis, String> {
+    let request: draft_core::workspace::DraftWorkspaceDeckRequest =
+        serde_json::from_str(request_json)
+            .map_err(|error| format!("Failed to parse workspace deck request: {error}"))?;
+    CARD_DB.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|db| draft_core::workspace::analyze_workspace_deck(db, &request))
+            .ok_or_else(|| "Card database is not loaded".to_string())
+    })
 }
 
 /// The complete engine-owned filter option lists for a pool, computed from
@@ -1446,7 +1562,12 @@ fn human_land_suggestion(
     spell_names: &[String],
 ) -> std::collections::HashMap<String, u8> {
     let pool = &session.pools[0];
-    suggest::suggest_lands(spell_names, pool, session.config.min_deck_size)
+    suggest::suggest_lands(
+        spell_names,
+        pool,
+        session.config.min_deck_size,
+        &session.config.addable_cards,
+    )
 }
 
 /// Suggest land counts for spells in a specific multiplayer seat's pool.
@@ -1477,6 +1598,7 @@ fn suggest_lands_for_seat_inner(
             &spell_names,
             pool,
             session.config.min_deck_size,
+            &session.config.addable_cards,
         ))
     })
 }
@@ -1595,33 +1717,83 @@ pub fn set_seat_connected(seat: u8, connected: bool) -> Result<JsValue, JsValue>
 /// commander(s) (CR 903.3 / CR 702.124h). CR 903.1 puts the designation inside
 /// the Commander variant, so `[]` is the correct and meaningful value for every
 /// non-Commander kind.
-/// Returns the DraftPlayerView for the specified seat.
+/// Returns the seat view and its private accepted deck projection.
 #[wasm_bindgen]
 pub fn submit_deck_for_seat(
     seat: u8,
     main_deck_json: &str,
     commanders_json: &str,
     companion: Option<String>,
+    copy_selection_json: Option<String>,
+    printings_json: Option<String>,
 ) -> Result<JsValue, JsValue> {
-    let view =
-        submit_deck_for_seat_inner(seat, main_deck_json, commanders_json, companion.as_deref())
-            .map_err(|e| JsValue::from_str(&e))?;
-    Ok(to_js(&view))
+    let submission = submit_deck_for_seat_inner(
+        seat,
+        main_deck_json,
+        commanders_json,
+        companion.as_deref(),
+        copy_selection_json.as_deref(),
+        printings_json.as_deref(),
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+    Ok(to_js(&submission))
+}
+
+#[derive(Debug, Serialize)]
+struct P2pSeatDeckSubmission {
+    #[serde(flatten)]
+    view: DraftPlayerView,
+    accepted_deck: Option<P2pAcceptedDeck>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct P2pAcceptedDeck {
+    main_deck: Vec<String>,
+    commanders: Vec<String>,
+    companion: Option<String>,
+    printings: Vec<engine::types::card_printing::DeckPrinting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copy_selection: Option<Vec<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sideboard_copy_ids: Option<Vec<String>>,
 }
 
 /// Pure-Rust core for `submit_deck_for_seat`, mirroring `submit_deck_inner`:
-/// both parses precede `with_draft_mut_inner`, so a malformed payload fails
+/// parsing precedes `with_draft_mut_inner`, so a malformed payload fails
 /// before any session is mutated.
 fn submit_deck_for_seat_inner(
     seat: u8,
     main_deck_json: &str,
     commanders_json: &str,
     companion: Option<&str>,
-) -> Result<draft_core::view::DraftPlayerView, String> {
+    copy_selection_json: Option<&str>,
+    printings_json: Option<&str>,
+) -> Result<P2pSeatDeckSubmission, String> {
     let (main_deck, commanders) = parse_deck_payload(main_deck_json, commanders_json)?;
     let companion = companion_designation(companion);
 
+    let copy_selection = parse_copy_selection(copy_selection_json)?;
+    let printings = if let Some(json) = printings_json {
+        let mut decoder = serde_json::Deserializer::from_str(json);
+        let rows = engine::types::card_printing::deserialize_deck_printings(&mut decoder)
+            .map_err(|error| format!("Failed to parse owner printings: {error}"))?;
+        decoder.end().map_err(|error| error.to_string())?;
+        engine::types::card_printing::validate_deck_printings_bounds("printings", &rows)?;
+        rows
+    } else {
+        Vec::new()
+    };
+
     with_draft_mut_inner(|session| {
+        if (copy_selection.is_some() || !printings.is_empty())
+            && !matches!(session.kind, DraftKind::Premier | DraftKind::Sealed)
+        {
+            return Err("Exact submission is unavailable for this P2P draft kind".into());
+        }
+        if copy_selection.is_some() {
+            check_exact_cube_session(session)?;
+        }
         check_companion_before_submit(session, &main_deck, &commanders, companion.as_deref())?;
         session::apply(
             session,
@@ -1630,14 +1802,41 @@ fn submit_deck_for_seat_inner(
                 main_deck,
                 commanders,
                 companion,
-                copy_selection: None,
-                printings: Vec::new(),
+                copy_selection,
+                printings,
             },
             None,
         )
         .map_err(deck_submission_message)?;
 
-        Ok(filter_for_player(session, seat))
+        let accepted_deck = session
+            .submitted_decks
+            .values()
+            .find(|deck| deck.seat == seat)
+            .map(|deck| P2pAcceptedDeck {
+                main_deck: deck.main_deck.clone(),
+                commanders: deck.commanders.clone(),
+                companion: deck.companion.clone(),
+                printings: deck.printings.clone(),
+                sideboard_copy_ids: deck.accepted_copy_partition.as_ref().map(|partition| {
+                    partition
+                        .sideboard
+                        .iter()
+                        .map(|copy| copy.instance_id.clone())
+                        .collect()
+                }),
+                copy_selection: deck.accepted_copy_partition.as_ref().map(|partition| {
+                    partition
+                        .main_slots
+                        .iter()
+                        .map(|slot| slot.as_ref().map(|copy| copy.instance_id.clone()))
+                        .collect()
+                }),
+            });
+        Ok(P2pSeatDeckSubmission {
+            view: filter_for_player(session, seat),
+            accepted_deck,
+        })
     })
 }
 
@@ -1676,6 +1875,16 @@ enum RestoreRefusal {
 fn admitted_session_from_json(json: &str) -> Result<DraftSession, RestoreRefusal> {
     let session: DraftSession = serde_json::from_str(json).map_err(RestoreRefusal::Unreadable)?;
     admit_legacy_runtime(&session).map_err(RestoreRefusal::Incompatible)?;
+    // A session saved before cube import bounded its custom addables could
+    // offer more than any guest admits. It is refused as incompatible -- by the
+    // check a recovery asks before it allocates or hands over anything, and by
+    // the import itself -- so it never serves a view a guest refuses; the saved
+    // draft is left as it is.
+    session
+        .config
+        .addable_cards
+        .admit_custom_limit()
+        .map_err(|limit| RestoreRefusal::Incompatible(limit.to_string()))?;
     Ok(session)
 }
 
@@ -1695,6 +1904,8 @@ fn restorable_draft_session_from_json(json: &str) -> Result<DraftSession, String
     session
         .validate_persisted_snapshot()
         .map_err(|error| format!("Invalid draft snapshot: {error}"))?;
+    CARD_DB
+        .with(|cell| draft_core::cube::refresh_cube_copies(&mut session, cell.borrow().as_ref()))?;
     Ok(session)
 }
 
@@ -1746,9 +1957,24 @@ pub fn check_restorable_draft_session(json: &str) -> JsValue {
 /// original session's RNG stream, which is fine.
 #[wasm_bindgen]
 pub fn import_draft_session(json: &str, difficulty: u8) -> Result<JsValue, JsValue> {
-    import_draft_session_inner(json, difficulty)
-        .map(|view| to_js(&view))
-        .map_err(|error| JsValue::from_str(&error))
+    #[derive(Serialize)]
+    struct RestoredView {
+        #[serde(flatten)]
+        view: DraftPlayerView,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        p2p_deck_submission: Option<&'static str>,
+    }
+
+    let view =
+        import_draft_session_inner(json, difficulty).map_err(|error| JsValue::from_str(&error))?;
+    with_draft(|session| {
+        to_js(&RestoredView {
+            view,
+            p2p_deck_submission: check_exact_cube_session(session)
+                .is_err()
+                .then_some("NamesOnly"),
+        })
+    })
 }
 
 fn import_draft_session_inner(
@@ -1805,12 +2031,83 @@ pub fn get_bot_deck(bot_seat: u8) -> Result<JsValue, JsValue> {
         .map_err(|e| JsValue::from_str(&e))
 }
 
+/// Bind the bot's ordered suggestion against its pool without submitting a deck.
+#[wasm_bindgen]
+pub fn prepare_bot_deck(
+    bot_seat: u8,
+    main_deck_json: &str,
+    copy_selection_json: &str,
+) -> Result<JsValue, JsValue> {
+    let prepare = || {
+        let main_deck = serde_json::from_str(main_deck_json).map_err(|e| e.to_string())?;
+        let selection = serde_json::from_str(copy_selection_json).map_err(|e| e.to_string())?;
+        with_draft_inner(|session| {
+            if !matches!(
+                session.seats.get(usize::from(bot_seat)),
+                Some(DraftSeat::Bot { .. })
+            ) {
+                return Err("Expected a draft bot seat".into());
+            }
+            check_exact_cube_session(session)?;
+            let prepared = session::prepare_deck_submission(
+                session,
+                bot_seat,
+                main_deck,
+                Vec::new(),
+                None,
+                Vec::new(),
+                Some(selection),
+            )
+            .map_err(|e| e.to_string())?;
+            prepared
+                .accepted_copy_partition
+                .ok_or_else(|| "Missing bot copy partition".into())
+        })
+    };
+    prepare()
+        .map(|partition| to_js(&partition))
+        .map_err(|err| JsValue::from_str(&err))
+}
+
 /// Pure-Rust core for `get_bot_deck`, so the CR 903.3 designation argument is
 /// reachable from `cargo test` without `js_sys` — the same reason
 /// `create_multiplayer_draft_inner`, `submit_pick_for_seat_inner` and
 /// `draft_procedure_dto` exist.
 fn get_bot_deck_inner(bot_seat: u8) -> Result<suggest::SuggestedDeck, String> {
     with_draft_inner(|session| bot_deck_for_seat(session, bot_seat))
+}
+
+fn check_exact_cube_session(session: &DraftSession) -> Result<(), String> {
+    if session.kind != DraftKind::Premier
+        || !matches!(session.config.source, DraftSource::Cube { .. })
+    {
+        return Ok(());
+    }
+    CARD_DB.with(|cell| {
+        check_exact_cube_additions(&session.config.addable_cards, cell.borrow().as_ref())
+    })
+}
+
+fn check_exact_cube_additions(
+    addable: &DeckAddableCards,
+    db: Option<&CardDatabase>,
+) -> Result<(), String> {
+    use engine::types::card_type::{CoreType, Supertype};
+    // CR 100.2b: exact Limited decks may add only basic lands to the opened pool.
+    for name in addable
+        .custom
+        .iter()
+        .filter(|name| addable.is_addable(name))
+    {
+        let face = db.and_then(|db| db.get_face_by_name(name));
+        if !face.is_some_and(|face| {
+            face.card_type.supertypes.contains(&Supertype::Basic)
+                && face.card_type.core_types.contains(&CoreType::Land)
+        }) {
+            return Err("Premier Cube may only add basic lands".into());
+        }
+    }
+    Ok(())
 }
 
 /// A bot seat's auto-built deck from its drafted pool, shared by
@@ -2316,7 +2613,7 @@ fn create_multiplayer_draft_inner(
             let entries = parse_cube_list(&cube_list_text).map_err(|errors| {
                 format!(
                     "Failed to parse cube list: {}",
-                    serde_json::to_string(&errors).unwrap_or_else(|_| "invalid lines".to_string())
+                    describe_cube_import_errors(&errors)
                 )
             })?;
             let (cards, addable_cards) = CARD_DB.with(|cell| {
@@ -2327,18 +2624,19 @@ fn create_multiplayer_draft_inner(
                 let cards = cube_cards_from_entries(&entries, db).map_err(|errors| {
                     format!(
                         "Failed to resolve cube cards: {}",
-                        serde_json::to_string(&errors)
-                            .unwrap_or_else(|_| "unknown cards".to_string())
+                        describe_cube_import_errors(&errors)
                     )
                 })?;
                 let addable_cards =
                     resolve_addable_cards(&settings.addable_cards, db).map_err(|errors| {
                         format!(
                             "Failed to resolve addable cards: {}",
-                            serde_json::to_string(&errors)
-                                .unwrap_or_else(|_| "unknown cards".to_string())
+                            describe_cube_import_errors(&errors)
                         )
                     })?;
+                if draft_kind == DraftKind::Premier {
+                    check_exact_cube_additions(&addable_cards, Some(db))?;
+                }
                 Ok::<_, String>((cards, addable_cards))
             })?;
 
@@ -2439,42 +2737,6 @@ fn apply_draft_action_inner(action_json: &str) -> Result<Vec<DraftDelta>, String
     })
 }
 
-/// The termination bound for one shared-stack bot run, DERIVED from the state
-/// rather than chosen, so it tracks the real board instead of a magic constant.
-///
-/// With `U` undrafted cards (main stack plus every pile) and `n` piles, the
-/// bound is `U * (n + 1) + 1`. The proof it comes from, read off
-/// `shared_stack::apply_shared_stack_decision`:
-///
-/// * `Phi = U * (n + 1) + (n - c)` is a non-negative integer (`c <= n - 1`, so
-///   `n - c >= 1`) and STRICTLY DECREASES on every applied decision. A `Take` or
-///   a final-pile `Decline` drops `U` by at least 1, costing at least `n + 1`,
-///   while `(n - c)` can rise by at most `n - 1`; a non-final `Decline` leaves
-///   `U` alone and drops `(n - c)` by exactly 1. So the loop terminates.
-/// * The `Err` branch is unreachable, by a tighter per-turn count: a turn's
-///   cursor starts at 0 and advances by exactly 1 per non-final `Decline`, which
-///   requires `cursor + 1 < n`, so a turn holds at most `n - 1` non-final
-///   declines plus exactly one turn-ender -- **at most `n` decisions per turn**.
-///   Every turn-ender drops `U` by at least 1 and the session leaves `Drafting`
-///   the instant `U` reaches 0, so there are at most `U` turns. Therefore
-///   `applied <= U * n < U * (n + 1) + 1`, with slack `U + 1`.
-///
-/// MEASURED, for scale: a 2-seat 90-card pod gives `U = 90`, `n = 3`, a bound of
-/// 361, a theoretical ceiling of 270 and 74-77 actual decisions; a 4-seat pod's
-/// longest consecutive bot run was 9 decisions against a bound of 720.
-///
-/// Returns 0 for a session with no shared stack -- there is nothing to drive,
-/// and the loop's own `break` handles that case before the bound is consulted.
-fn shared_stack_bot_turn_bound(session: &DraftSession) -> usize {
-    let Some(state) = session.shared_stack.as_ref() else {
-        return 0;
-    };
-    let undrafted = state.main_stack.len() + state.piles.iter().map(Vec::len).sum::<usize>();
-    undrafted
-        .saturating_mul(state.piles.len() + 1)
-        .saturating_add(1)
-}
-
 /// Drive every consecutive shared-stack turn that belongs to a bot seat, from
 /// whatever state the session is in, and stop at the first turn that does not.
 ///
@@ -2487,13 +2749,14 @@ fn shared_stack_bot_turn_bound(session: &DraftSession) -> usize {
 /// `bound` is a parameter rather than an inline expression ONLY so
 /// `the_loop_fails_loudly_rather_than_spinning` can drive the failure branch
 /// without mutating the production arithmetic; the production caller passes
-/// [`shared_stack_bot_turn_bound`], computed once at entry from the state.
+/// [`DraftSession::bot_run_bound`], computed once at entry from the state.
 ///
 /// **Loud on violation, never silent.** Three distinct failures get three
 /// distinct `Err`s and none of them is a `break`:
 ///
 /// * the bound trips -- an engine invariant broke, and the termination proof
-///   above says this is unreachable from any legal state;
+///   on [`DraftSession::bot_run_bound`] says this is unreachable from any legal
+///   state;
 /// * `winston_decision` returns `None` for the active seat while drafting,
 ///   which `some_decision_is_always_legal_for_the_active_seat_while_drafting`
 ///   proves cannot happen, so it is a defect rather than a state;
@@ -2563,7 +2826,7 @@ fn drive_shared_stack_bot_turns(
 fn resolve_shared_stack_bot_turns_inner() -> Result<Vec<DraftDelta>, String> {
     let difficulty = DIFFICULTY.with(|cell| cell.get());
     with_draft_mut_inner(|session| {
-        let bound = shared_stack_bot_turn_bound(session);
+        let bound = session.bot_run_bound();
         CARD_DB.with(|cell| {
             let db_borrow = cell.borrow();
             drive_shared_stack_bot_turns(session, difficulty, db_borrow.as_ref(), bound)
@@ -2824,7 +3087,7 @@ fn start_local_fifo_draft(
 
     let mut rng = ChaCha20Rng::seed_from_u64(session.config.rng_seed);
     let enhancement = PICK_ENHANCEMENT.with(|cell| cell.get());
-    let bound = local_fifo_bot_batch_bound(&session);
+    let bound = session.bot_run_bound();
     CARD_DB.with(|cell| {
         let db_borrow = cell.borrow();
         drive_local_fifo_bot_batch(
@@ -2946,32 +3209,6 @@ fn fifo_burns(pack: &[DraftCardInstance], picked: &[String], burns: usize) -> Ve
         .collect()
 }
 
-/// The termination bound for one local bot batch, DERIVED from the state: the
-/// undrafted cards (every queued pack plus every unopened pack), plus one.
-///
-/// Every bot application removes at least one card from that total: the
-/// engine's requirements take at least one pick from a non-empty head, and a
-/// bot returns no draft-effect card to the pack. Opening a round moves cards
-/// from unopened packs into queues without changing the total. So a batch makes
-/// at most as many applications as there are undrafted cards, and the bound
-/// cannot trip from a legal state.
-fn local_fifo_bot_batch_bound(session: &DraftSession) -> usize {
-    let queued: usize = session.fifo.as_ref().map_or(0, |fifo| {
-        fifo.seats
-            .iter()
-            .flat_map(|seat| &seat.queue)
-            .map(|queued| queued.pack.0.len())
-            .sum()
-    });
-    let unopened: usize = session
-        .packs_by_seat
-        .iter()
-        .flatten()
-        .map(|pack| pack.0.len())
-        .sum();
-    queued.saturating_add(unopened).saturating_add(1)
-}
-
 /// The engine bot's settings for one local bot batch, and who decides the bot
 /// seats' heads.
 struct LocalBotSettings<'a> {
@@ -3028,7 +3265,7 @@ fn llm_holds_head(
 ///
 /// `bound` is a parameter so `the_bot_batch_fails_loudly_rather_than_spinning`
 /// can drive the failure branch; production passes
-/// [`local_fifo_bot_batch_bound`]. Loud on violation, never silent: the bound
+/// [`DraftSession::bot_run_bound`]. Loud on violation, never silent: the bound
 /// tripping, a bot seat with no selection, and a refused selection are each an
 /// `Err`. The legitimate exits are the session leaving `Drafting` and no bot
 /// seat holding a head the engine drafts.
@@ -3102,7 +3339,7 @@ fn run_local_fifo_bot_batch(session: &mut DraftSession, now_ms: u64) -> Result<(
     let mut rng = RNG
         .with(|cell| cell.take())
         .ok_or_else(|| "RNG not initialized".to_string())?;
-    let bound = local_fifo_bot_batch_bound(session);
+    let bound = session.bot_run_bound();
     let result = CARD_DB.with(|cell| {
         let db_borrow = cell.borrow();
         drive_local_fifo_bot_batch(
@@ -3411,12 +3648,14 @@ pub fn import_local_fifo_session(json: &str, difficulty: u8) -> Result<JsValue, 
 
 /// Pure-Rust core for [`import_local_fifo_session`].
 fn import_local_fifo_session_inner(json: &str, difficulty: u8) -> Result<LocalFifoSession, String> {
-    let session: DraftSession = serde_json::from_str(json)
+    let mut session: DraftSession = serde_json::from_str(json)
         .map_err(|e| format!("Failed to deserialize draft session: {e}"))?;
     admit_local_fifo_runtime(&session)?;
     session
         .validate_persisted_snapshot()
         .map_err(|e| format!("Invalid draft snapshot: {e}"))?;
+    CARD_DB
+        .with(|cell| draft_core::cube::refresh_cube_copies(&mut session, cell.borrow().as_ref()))?;
     // The revision moves on every committed application, so the seed offset
     // differs between save points of one draft.
     let revision = session
@@ -3967,10 +4206,7 @@ mod shared_stack_bot_loop_tests {
         let state = session.shared_stack.as_ref().expect("a live pile turn");
         let undrafted = state.main_stack.len() + state.piles.iter().map(Vec::len).sum::<usize>();
         let piles = state.piles.len();
-        assert_eq!(
-            shared_stack_bot_turn_bound(&session),
-            undrafted * (piles + 1) + 1
-        );
+        assert_eq!(session.bot_run_bound(), undrafted * (piles + 1) + 1);
 
         let mut starved = session.clone();
         let error = drive_shared_stack_bot_turns(&mut starved, AiDifficulty::Medium, None, 1)
@@ -3983,7 +4219,7 @@ mod shared_stack_bot_loop_tests {
         // Paired positive: the SAME state runs clean under the derived bound,
         // so the `Err` above is the bound tripping and not a broken fixture.
         let mut healthy = session;
-        let bound = shared_stack_bot_turn_bound(&healthy);
+        let bound = healthy.bot_run_bound();
         let deltas = drive_shared_stack_bot_turns(&mut healthy, AiDifficulty::Medium, None, bound)
             .expect("the derived bound is not reachable from a legal state");
         assert!(decisions_in(&deltas).len() > 1);
@@ -4609,6 +4845,8 @@ mod pool_input_tests {
 mod set_selection_tests {
     use std::collections::BTreeMap;
 
+    use draft_core::set_pool::{PackSlot, SheetCard, SheetDefinition, WeightedSheetChoice};
+
     use super::*;
 
     fn declared_pool(code: &str, variant_sizes: &[u8]) -> LimitedSetPool {
@@ -4684,6 +4922,54 @@ mod set_selection_tests {
             pools.join(","),
             sequence.join(",")
         )
+    }
+
+    fn sheet_card(code: &str, name: &str, weight: u64) -> SheetCard {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "set_code": code,
+            "collector_number": "41",
+            "rarity": "common",
+            "weight": weight,
+        }))
+        .expect("sheet card fixture")
+    }
+
+    /// A 15-card `pool_json` pool whose duplicate-drawing `common` sheet also
+    /// holds `removed` at weight 1000, so a deal that skips the catalog
+    /// exclusion is near-certain to include it. Without it the sheet still fills.
+    pub(super) fn pool_dominated_by(code: &str, removed: &str) -> LimitedSetPool {
+        let mut pool: LimitedSetPool =
+            serde_json::from_str(&pool_json(code, 15)).expect("pool fixture");
+        let common = pool.sheets.get_mut("common").expect("common sheet");
+        common.allow_duplicates = true;
+        common.cards.push(sheet_card(code, removed, 1000));
+        common.total_weight += 1000;
+        pool
+    }
+
+    /// A 15-card pool: 14 of `pool_json`'s commons and a `rare` slot whose
+    /// sheet holds only `rare`.
+    pub(super) fn pool_with_sole_rare(code: &str, rare: &str) -> LimitedSetPool {
+        let mut pool: LimitedSetPool =
+            serde_json::from_str(&pool_json(code, 14)).expect("pool fixture");
+        pool.pack_variants[0].contents.push(PackSlot {
+            slot: "rare".to_string(),
+            count: 1,
+            choices: vec![WeightedSheetChoice {
+                sheet: "rare".to_string(),
+                weight: 1,
+            }],
+        });
+        pool.sheets.insert(
+            "rare".to_string(),
+            SheetDefinition {
+                cards: vec![sheet_card(code, rare, 1)],
+                total_weight: 1,
+                ..Default::default()
+            },
+        );
+        pool
     }
 
     #[test]
@@ -4972,6 +5258,55 @@ mod create_multiplayer_draft_tests {
             "unexpected error: {error}"
         );
 
+        clear_state();
+    }
+
+    /// A session saved before cube import bounded its custom addables: the
+    /// restore admits exactly `MAX_CUSTOM_ADDABLE_CARDS`, whose views every
+    /// guest admits, and refuses one more as incompatible -- at the check a
+    /// recovery asks first and at the import -- installing nothing, so an
+    /// oversized save can never serve a view a guest refuses.
+    #[test]
+    fn restore_admits_saved_custom_addables_only_up_to_what_guests_admit() {
+        use draft_core::types::{DeckAddableCardPolicy, DeckAddableCards};
+        use draft_core::types::{MAX_CUSTOM_ADDABLE_CARDS, MAX_VIEW_ADDABLE_CARDS};
+        clear_state();
+        let saved = |count: usize| {
+            let mut session = persisted_premier_session(SetLayout::UniformByRound {
+                codes: vec!["TST".to_string()],
+            });
+            session.config.addable_cards = DeckAddableCards {
+                policy: DeckAddableCardPolicy::StandardBasicsPlusCustom,
+                custom: (0..count).map(|index| format!("Card {index:04}")).collect(),
+            };
+            serde_json::to_string(&session).expect("serialize the saved session")
+        };
+
+        let at_limit = saved(MAX_CUSTOM_ADDABLE_CARDS);
+        assert_eq!(
+            restorable_draft_session_verdict(&at_limit),
+            RestorableDraftSessionVerdict::Admitted
+        );
+        let view = import_draft_session_inner(&at_limit, 2).expect("an at-limit save restores");
+        assert_eq!(view.addable_cards.len(), MAX_VIEW_ADDABLE_CARDS);
+        assert!(session_cell::is_installed());
+        clear_state();
+
+        let oversized = saved(MAX_CUSTOM_ADDABLE_CARDS + 1);
+        assert_eq!(
+            restorable_draft_session_verdict(&oversized),
+            RestorableDraftSessionVerdict::Incompatible
+        );
+        let error =
+            import_draft_session_inner(&oversized, 2).expect_err("an oversized save is refused");
+        assert_eq!(
+            error,
+            format!(
+                "too many custom addable cards: {} (at most {MAX_CUSTOM_ADDABLE_CARDS})",
+                MAX_CUSTOM_ADDABLE_CARDS + 1
+            )
+        );
+        assert!(!session_cell::is_installed());
         clear_state();
     }
 
@@ -5887,6 +6222,294 @@ mod create_multiplayer_draft_tests {
         clear_state();
     }
 
+    /// A cube offering more custom addable names than any guest admits
+    /// (`MAX_CUSTOM_ADDABLE_CARDS`) is refused by both cube constructors -- the
+    /// solo Quick cube start and the P2P pod's create -- in words a player
+    /// reads: the engine's own message with the count and the limit, never the
+    /// error enum serialized.
+    #[test]
+    fn both_cube_constructors_refuse_too_many_custom_addables_in_words() {
+        use draft_core::types::MAX_CUSTOM_ADDABLE_CARDS;
+        clear_state();
+        let count = MAX_CUSTOM_ADDABLE_CARDS + 1;
+        let names: Vec<String> = (0..count).map(|index| format!("Card {index:04}")).collect();
+        let face = |name: &str| {
+            serde_json::json!({
+                "name": name,
+                "mana_cost": { "type": "NoCost" },
+                "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": [] },
+                "power": "1", "toughness": "1", "loyalty": null, "defense": null,
+                "oracle_text": null, "non_ability_text": null, "flavor_name": null,
+                "keywords": [], "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+                "color_override": null, "legalities": {}
+            })
+        };
+        let cards: serde_json::Map<String, serde_json::Value> = names
+            .iter()
+            .map(|name| (name.to_lowercase(), face(name)))
+            .collect();
+        CARD_DB.with(|cell| {
+            *cell.borrow_mut() = Some(
+                CardDatabase::from_json_str(&serde_json::Value::Object(cards).to_string()).unwrap(),
+            )
+        });
+        let settings = serde_json::json!({
+            "pod_size": 2, "pack_count": 1, "cards_per_pack": 2, "min_deck_size": 1,
+            "addable_cards": { "policy": "CustomOnly", "custom": names }
+        });
+        let expected =
+            format!("too many custom addable cards: {count} (at most {MAX_CUSTOM_ADDABLE_CARDS})");
+
+        let Err(solo) = start_quick_cube_draft_inner(
+            "4 Card 0000",
+            "Oversized",
+            &settings.to_string(),
+            2,
+            11,
+            "\"EngineBots\"",
+            0,
+        ) else {
+            panic!("the solo cube start is refused");
+        };
+        assert_eq!(solo, format!("Failed to resolve addable cards: {expected}"));
+
+        let pool_input = serde_json::json!({
+            "type": "Cube",
+            "data": {
+                "cube_list_text": "4 Card 0000",
+                "cube_name": "Oversized",
+                "cube_draft_settings": settings,
+            }
+        });
+        let seats = r#"[
+            { "type": "Human", "player_id": 0, "display_name": "Host" },
+            { "type": "Human", "player_id": 1, "display_name": "Guest" }
+        ]"#;
+        let Err(pod) = create_multiplayer_draft_inner(
+            &pool_input.to_string(),
+            seats,
+            1,
+            42,
+            "test-room",
+            "Swiss",
+            "Competitive",
+            2,
+        ) else {
+            panic!("the P2P cube pod is refused");
+        };
+        assert_eq!(pod, format!("Failed to resolve addable cards: {expected}"));
+        clear_state();
+    }
+
+    /// Review F2, through the production chain the stores run: the seat's
+    /// land suggestion (P2P `suggest_lands_for_seat`, local
+    /// `human_land_suggestion`) and the workspace planner the client applies
+    /// it with. A Custom Only cube offering only Snow-Covered Swamp keeps a
+    /// black deck's black sources: the suggestion names the authorized
+    /// Snow-Covered Swamp (CR 305.6: it has the Swamp type, so it taps for
+    /// {B}), and the plan leaves the Deck's Snow-Covered Swamps in place.
+    #[test]
+    fn auto_lands_in_a_snow_only_cube_keeps_the_decks_black_sources() {
+        use draft_core::workspace::{
+            plan_workspace_suggestion, DraftWorkspacePolicyRequest, DraftWorkspaceSuggestionMode,
+            DraftWorkspaceSuggestionRequest, DraftWorkspaceVirtualCopy, DraftWorkspaceZone,
+        };
+        use engine::types::card::CardFace;
+        use engine::types::card_type::{CardType, CoreType, Supertype};
+        use engine::types::mana::parse_mtgjson_mana_cost;
+        clear_state();
+        const SNOW_SWAMP: &str = "Snow-Covered Swamp";
+        let cards = serde_json::json!({
+            "snow-covered swamp": CardFace {
+                name: SNOW_SWAMP.into(),
+                card_type: CardType {
+                    supertypes: vec![Supertype::Basic, Supertype::Snow],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec!["Swamp".into()]
+                },
+                ..Default::default()
+            },
+            "walking corpse": CardFace {
+                name: "Walking Corpse".into(),
+                mana_cost: parse_mtgjson_mana_cost("{1}{B}"),
+                card_type: CardType {
+                    core_types: vec![CoreType::Creature],
+                    subtypes: vec!["Zombie".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        });
+        CARD_DB.with(|cell| {
+            *cell.borrow_mut() = Some(CardDatabase::from_json_str(&cards.to_string()).unwrap())
+        });
+        let cube = serde_json::json!({
+            "type": "Cube",
+            "data": {
+                "cube_list_text": "4 Walking Corpse",
+                "cube_name": "Snow pool",
+                "cube_draft_settings": {
+                    "pod_size": 2, "pack_count": 1, "cards_per_pack": 2, "min_deck_size": 40,
+                    "addable_cards": { "policy": "CustomOnly", "custom": [SNOW_SWAMP] }
+                }
+            }
+        });
+        let seats = r#"[
+            { "type": "Human", "player_id": 0, "display_name": "Host" },
+            { "type": "Human", "player_id": 1, "display_name": "Guest" }
+        ]"#;
+        let view = create_multiplayer_draft_inner(
+            &cube.to_string(),
+            seats,
+            1,
+            42,
+            "test-room",
+            "Swiss",
+            "Competitive",
+            2,
+        )
+        .expect("the snow cube opens");
+        assert_eq!(view.addable_cards, vec![SNOW_SWAMP.to_string()]);
+        // The seat drafted its Walking Corpses ({1}{B}).
+        let corpses: Vec<DraftCardInstance> = (0..2)
+            .map(|index| {
+                serde_json::from_value(serde_json::json!({
+                    "instance_id": format!("corpse-{index}"), "name": "Walking Corpse",
+                    "set_code": "CUBE", "collector_number": "1", "rarity": "common",
+                    "colors": ["B"], "cmc": 2, "type_line": "Creature — Zombie"
+                }))
+                .unwrap()
+            })
+            .collect();
+        session_cell::with_installed_mut(|session| session.pools[0] = corpses);
+        let spells = vec!["Walking Corpse".to_string(); 2];
+
+        let p2p = suggest_lands_for_seat_inner(0, &serde_json::to_string(&spells).unwrap())
+            .expect("the seat's land suggestion");
+        let local = session_cell::with_installed(|session| human_land_suggestion(session, &spells));
+        assert_eq!(p2p, local, "both stores ask the same suggester");
+        let suggested = p2p.get(SNOW_SWAMP).copied().unwrap_or(0);
+        assert!(
+            suggested >= 16,
+            "the suggestion names the authorized source: {p2p:?}"
+        );
+        assert_eq!(p2p.len(), 1, "{p2p:?}");
+
+        // The Deck already holds 17 added Snow-Covered Swamps.
+        let swamps: Vec<DraftWorkspaceVirtualCopy> = (0..17)
+            .map(|index| DraftWorkspaceVirtualCopy {
+                instance_id: format!("swamp-{index}"),
+                name: SNOW_SWAMP.to_string(),
+                zone: DraftWorkspaceZone::Deck,
+            })
+            .collect();
+        let plan = plan_workspace_suggestion(&DraftWorkspaceSuggestionRequest {
+            policy: DraftWorkspacePolicyRequest {
+                addable_cards: view.addable_cards.clone(),
+                grantable_commander_fillers: view.grantable_commander_fillers.clone(),
+                virtual_copies: swamps.clone(),
+            },
+            mode: DraftWorkspaceSuggestionMode::AutoLands,
+            requested: p2p
+                .iter()
+                .map(|(name, count)| (name.clone(), u32::from(*count)))
+                .collect(),
+        });
+        let kept = swamps
+            .iter()
+            .filter(|copy| !plan.remove_virtual_ids.contains(&copy.instance_id))
+            .count() as u32;
+        let added: u32 = plan
+            .additions
+            .iter()
+            .filter(|addition| addition.name == SNOW_SWAMP)
+            .map(|addition| addition.count)
+            .sum();
+        assert_eq!(kept + added, u32::from(suggested), "{plan:?}");
+        clear_state();
+    }
+
+    #[test]
+    fn premier_cube_rejects_configured_nonbasic_additions_before_drafting() {
+        clear_state();
+        use engine::types::card::CardFace;
+        use engine::types::card_type::{CardType, CoreType, Supertype};
+        use engine::types::mana::parse_mtgjson_mana_cost;
+        let cards = serde_json::json!({
+            "forest": CardFace {
+                name: "Forest".into(),
+                card_type: CardType {
+                    supertypes: vec![Supertype::Basic],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec!["Forest".into()]
+                },
+                ..Default::default()
+            },
+            "walking corpse": CardFace {
+                name: "Walking Corpse".into(),
+                mana_cost: parse_mtgjson_mana_cost("{1}{B}"),
+                card_type: CardType {
+                    core_types: vec![CoreType::Creature],
+                    subtypes: vec!["Zombie".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        });
+        CARD_DB.with(|cell| {
+            *cell.borrow_mut() = Some(CardDatabase::from_json_str(&cards.to_string()).unwrap())
+        });
+        let cube = |addable: &str| {
+            serde_json::json!({
+                "type": "Cube",
+                "data": {
+                    "cube_list_text": "4 Walking Corpse",
+                    "cube_name": "Limited pool",
+                    "cube_draft_settings": {
+                        "pod_size": 2, "pack_count": 1, "cards_per_pack": 2, "min_deck_size": 4,
+                        "addable_cards": { "policy": "CustomOnly", "custom": [addable] }
+                    }
+                }
+            })
+            .to_string()
+        };
+        let seats = r#"[
+            { "type": "Human", "player_id": 0, "display_name": "Host" },
+            { "type": "Human", "player_id": 1, "display_name": "Guest" }
+        ]"#;
+        let open = |name| {
+            create_multiplayer_draft_inner(
+                &cube(name),
+                seats,
+                1,
+                42,
+                "test-room",
+                "Swiss",
+                "Competitive",
+                2,
+            )
+        };
+        assert!(open("Walking Corpse")
+            .unwrap_err()
+            .contains("only add basic lands"));
+        assert_eq!(open("Forest").unwrap().status, DraftStatus::Drafting);
+        session_cell::with_installed_mut(|session| {
+            session.status = DraftStatus::Deckbuilding;
+            session.config.addable_cards.custom = vec!["Walking Corpse".into()];
+        });
+        let refused = submit_deck_for_seat_inner(
+            0,
+            r#"["Walking Corpse","Walking Corpse","Walking Corpse","Walking Corpse"]"#,
+            "[]",
+            None,
+            Some("[null,null,null,null]"),
+            None,
+        )
+        .unwrap_err();
+        assert!(refused.contains("only add basic lands"));
+        session_cell::with_installed(|session| assert!(session.submitted_decks.is_empty()));
+    }
+
     #[test]
     fn cube_pool_input_drives_drafting_status_and_pack_size() {
         clear_state();
@@ -6388,6 +7011,51 @@ mod create_multiplayer_draft_tests {
             .expect("assignment rows")
             .iter()
             .all(|row| row.as_array().map(Vec::len) == Some(3)));
+        clear_state();
+    }
+
+    /// A browser Chaos pod never deals a removed card, even from stale pools
+    /// whose duplicate-drawing sheets are dominated by one.
+    #[test]
+    fn a_chaos_pod_deals_no_removed_card() {
+        const REMOVED: &str = "Pradesh Gypsies";
+        clear_state();
+        let codes = ["AAA".to_string(), "BBB".to_string()];
+        let pools: Vec<LimitedSetPool> = codes
+            .iter()
+            .map(|code| super::set_selection_tests::pool_dominated_by(code, REMOVED))
+            .collect();
+        let assignments = PackGenerator::chaos_assignments(&codes, 2, 3, 42).unwrap();
+        let unpruned = PackGenerator::for_chaos(pools.clone(), &codes, &assignments, 2, 3).unwrap();
+        let mut rng = ChaCha20Rng::seed_from_u64(42);
+        assert!(
+            unpruned
+                .generate_pack(&mut rng, 0, 0)
+                .0
+                .iter()
+                .any(|card| card.name == REMOVED),
+            "control: the unpruned pools deal the removed card"
+        );
+
+        let input = serde_json::json!({
+            "type": "Chaos",
+            "data": { "pools": pools, "candidate_codes": codes }
+        })
+        .to_string();
+        create_multiplayer_draft_inner(
+            &input,
+            two_human_seats_json(),
+            1,
+            42,
+            "test-room",
+            "Swiss",
+            "Competitive",
+            2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+        )
+        .expect("the pruned pools still collate");
+        let session = export_draft_session().expect("host session exports");
+        assert!(session.contains(" Card "), "reach: the pod dealt commons");
+        assert!(!session.contains(REMOVED));
         clear_state();
     }
 
@@ -7290,13 +7958,27 @@ mod create_multiplayer_draft_tests {
 
         let seat0_deck = seat_deck(0, 60);
         let seat0_commanders = vec!["Seat 0 Card 0".to_string()];
-        submit_deck_for_seat_inner(0, &json(&seat0_deck), &json(&seat0_commanders), None)
-            .expect("seat 0 submits from its own pool");
+        submit_deck_for_seat_inner(
+            0,
+            &json(&seat0_deck),
+            &json(&seat0_commanders),
+            None,
+            None,
+            None,
+        )
+        .expect("seat 0 submits from its own pool");
 
         let seat2_deck = seat_deck(2, 60);
         let seat2_commanders = vec!["Seat 2 Card 1".to_string()];
-        submit_deck_for_seat_inner(2, &json(&seat2_deck), &json(&seat2_commanders), None)
-            .expect("seat 2 submits from its own pool");
+        submit_deck_for_seat_inner(
+            2,
+            &json(&seat2_deck),
+            &json(&seat2_commanders),
+            None,
+            None,
+            None,
+        )
+        .expect("seat 2 submits from its own pool");
 
         session_cell::with_installed(|session| {
             // Paired positive reach-guard: BOTH submissions inserted. A refused
@@ -7408,6 +8090,99 @@ mod create_multiplayer_draft_tests {
         let mut deck = seat_deck(0, 39);
         deck.push("Plains".to_string());
         (deck, "Seat 0 Card 39".to_string())
+    }
+
+    #[test]
+    fn p2p_wasm_exact_submission_admits_only_owned_matching_slots() {
+        use engine::types::card_printing::CardPrinting;
+        use serde_json::json;
+
+        clear_state();
+        premier_pod(2, 3);
+        session_cell::with_installed_mut(|session| {
+            for (index, card) in session.pools[2].iter_mut().enumerate() {
+                card.name = "Typhoid Rats".into();
+                card.set_code = "ISD".into();
+                card.collector_number = "120".into();
+                let mut printing = CardPrinting::owner("ISD", "120");
+                if index == 1 {
+                    printing.finish = Some(json!({"foil": "standard"}));
+                }
+                card.printing = Some(printing);
+            }
+        });
+        let mut deck = vec!["Typhoid Rats"; 2];
+        deck.extend(std::iter::repeat_n("Forest", 38));
+        let deck = serde_json::to_string(&deck).unwrap();
+        let mut ordered = vec![Some("seat-2-card-1"), Some("seat-2-card-0")];
+        ordered.resize(40, None);
+        let art = json!([{
+            "section": "main_deck", "name": "Forest", "count": 38,
+            "printing": {"set_code": "M21", "collector_number": "272", "finish": "nonfoil"}
+        }])
+        .to_string();
+        let submit = |slots: &[Option<&str>]| {
+            submit_deck_for_seat_inner(
+                2,
+                &deck,
+                "[]",
+                None,
+                Some(&serde_json::to_string(slots).unwrap()),
+                Some(&art),
+            )
+        };
+
+        session_cell::with_installed_mut(|session| session.kind = DraftKind::Traditional);
+        assert!(submit(&ordered).unwrap_err().contains("unavailable"));
+        session_cell::with_installed_mut(|session| session.kind = DraftKind::Premier);
+        assert!(submit(&ordered[..39])
+            .unwrap_err()
+            .contains("every main-deck slot"));
+        for (slot, message) in [
+            (Some("seat-0-card-0"), "missing from the seat"),
+            (Some("seat-2-card-0"), "already used"),
+            (None, "not an addable card"),
+        ] {
+            let mut slots = ordered.clone();
+            slots[0] = slot;
+            let error = submit(&slots).unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
+        let mismatch_deck = deck.replacen("Typhoid Rats", "Forest", 1);
+        let error = submit_deck_for_seat_inner(
+            2,
+            &mismatch_deck,
+            "[]",
+            None,
+            Some(&serde_json::to_string(&ordered).unwrap()),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("does not match"), "{error}");
+        session_cell::with_installed(|session| assert!(session.submitted_decks.is_empty()));
+        session_cell::with_installed_mut(|session| session.status = DraftStatus::RoundComplete);
+        assert!(submit(&ordered).unwrap_err().contains("RoundComplete"));
+        session_cell::with_installed_mut(|session| session.config.pod_policy = PodPolicy::Casual);
+        let accepted = submit(&ordered)
+            .expect("the authenticated seat owns both ordered physical slots")
+            .accepted_deck
+            .unwrap();
+        assert_eq!(
+            accepted.copy_selection.as_ref().unwrap()[0].as_deref(),
+            Some("seat-2-card-1")
+        );
+        assert_eq!(
+            serde_json::to_value(&accepted).unwrap()["sideboardCopyIds"],
+            json!(["seat-2-card-2"])
+        );
+        session_cell::with_installed(|session| {
+            let deck = &session.submitted_decks[&engine::types::player::PlayerId(2)];
+            let slots = &deck.accepted_copy_partition.as_ref().unwrap().main_slots;
+            assert_eq!(slots[0].as_ref().unwrap().instance_id, "seat-2-card-1");
+            assert_eq!(slots[1].as_ref().unwrap().instance_id, "seat-2-card-0");
+            assert_eq!(deck.printings[0].name, "Forest");
+            assert!(deck.printings[0].printing.finish.is_none());
+        });
     }
 
     #[test]
@@ -7642,7 +8417,8 @@ mod create_multiplayer_draft_tests {
 
         for result in [
             submit_deck_inner(&json(&deck), "[]", Some(&companion), None),
-            submit_deck_for_seat_inner(0, &json(&deck), "[]", Some(&companion)),
+            submit_deck_for_seat_inner(0, &json(&deck), "[]", Some(&companion), None, None)
+                .map(|submission| submission.view),
         ] {
             let error = result.expect_err("an odd mana value breaks the Gyruda condition");
             assert!(error.contains("not a legal companion"), "{error}");
@@ -7653,7 +8429,8 @@ mod create_multiplayer_draft_tests {
             "a refused deck is not recorded"
         );
         // The same deck without the designation is an ordinary legal submission.
-        submit_deck_for_seat_inner(0, &json(&deck), "[]", None).expect("the deck itself is legal");
+        submit_deck_for_seat_inner(0, &json(&deck), "[]", None, None, None)
+            .expect("the deck itself is legal");
         clear_state();
     }
 
@@ -7825,7 +8602,7 @@ mod create_multiplayer_draft_tests {
         let (deck, companion) = companion_test_deck();
         CARD_DB.with(|cell| *cell.borrow_mut() = None);
 
-        let error = submit_deck_for_seat_inner(0, &json(&deck), "[]", Some(&companion))
+        let error = submit_deck_for_seat_inner(0, &json(&deck), "[]", Some(&companion), None, None)
             .expect_err("no card database, no verified designation");
         assert!(error.contains("cannot be verified"), "{error}");
         assert_eq!(submitted_companion(0), None);
@@ -8194,7 +8971,7 @@ mod create_multiplayer_draft_tests {
                     "min_deck_size": 40,
                     "addable_cards": {
                         "policy": "CustomOnly",
-                        "custom": ["Contract from Below", "Forest"]
+                        "custom": ["Forest"]
                     }
                 }
             }
@@ -8214,6 +8991,12 @@ mod create_multiplayer_draft_tests {
             2,
         )
         .expect("Cube with typed addable faces must start");
+        // Simulate a legacy Cube configuration to exercise the bot's ante
+        // exclusion independently of exact registration admission.
+        set_addable_cards(DeckAddableCards {
+            policy: DeckAddableCardPolicy::CustomOnly,
+            custom: vec!["Contract from Below".into(), "Forest".into()],
+        });
         let mut pool = mono_white_bot_pool();
         pool.insert(
             0,
@@ -8858,7 +9641,7 @@ mod local_fifo_runtime_tests {
         );
         assert_refused(
             "submit_deck_for_seat",
-            submit_deck_for_seat_inner(0, "[]", "[]", None).map(|_| ()),
+            submit_deck_for_seat_inner(0, "[]", "[]", None, None, None).map(|_| ()),
         );
         assert_refused(
             "suggest_lands_for_seat",
@@ -9313,7 +10096,7 @@ mod local_fifo_runtime_tests {
         );
         assert!(!bots_quiescent(&session), "reach: the bots hold heads");
         // 8 seats x 3 boosters x 3 cards undrafted, plus one.
-        assert_eq!(local_fifo_bot_batch_bound(&session), 73);
+        assert_eq!(session.bot_run_bound(), 73);
 
         let settings = LocalBotSettings {
             difficulty: AiDifficulty::Medium,
@@ -9334,7 +10117,7 @@ mod local_fifo_runtime_tests {
 
         // Paired positive: the same state runs clean under the derived bound.
         let mut healthy = session;
-        let bound = local_fifo_bot_batch_bound(&healthy);
+        let bound = healthy.bot_run_bound();
         drive_local_fifo_bot_batch(
             &mut healthy,
             &settings,
@@ -10014,7 +10797,7 @@ mod local_fifo_runtime_tests {
         ));
         assert_eq!(steps(&session, 2), 1);
 
-        let bound = local_fifo_bot_batch_bound(&session);
+        let bound = session.bot_run_bound();
         drive_local_fifo_bot_batch(
             &mut session,
             &LocalBotSettings {
@@ -10724,6 +11507,63 @@ mod local_fifo_runtime_tests {
         reset();
     }
 
+    /// A browser Quick Draft never deals a removed card, even from a stale pool
+    /// whose duplicate-drawing sheet is dominated by one.
+    #[test]
+    fn the_quick_set_constructor_deals_no_removed_card() {
+        const REMOVED: &str = "Stone-Throwing Devils";
+        reset();
+        let pool = super::set_selection_tests::pool_dominated_by("AAA", REMOVED);
+        let unpruned =
+            PackGenerator::for_sequence(vec![pool.clone()], &["AAA".to_string()]).unwrap();
+        let mut rng = ChaCha20Rng::seed_from_u64(7);
+        assert!(
+            unpruned
+                .generate_pack(&mut rng, 0, 0)
+                .0
+                .iter()
+                .any(|card| card.name == REMOVED),
+            "control: the unpruned pool deals the removed card"
+        );
+
+        let selection = serde_json::json!({ "pools": [pool], "sequence": ["AAA"] }).to_string();
+        start_quick_draft_inner(&selection, 2, 7, "\"EngineBots\"", QUICK_START_MS)
+            .expect("the pruned pool still collates");
+        let session = serde_json::to_string(&installed()).unwrap();
+        assert!(
+            session.contains("AAA Card "),
+            "reach: the draft dealt commons"
+        );
+        assert!(!session.contains(REMOVED));
+        reset();
+    }
+
+    /// A browser Quick Draft refuses, naming the set, a pool that cannot
+    /// collate once its removed cards are gone.
+    #[test]
+    fn the_quick_set_constructor_refuses_a_pool_emptied_by_exclusion() {
+        reset();
+        let selection = |rare| {
+            let pool = super::set_selection_tests::pool_with_sole_rare("AAA", rare);
+            serde_json::json!({ "pools": [pool], "sequence": ["AAA"] }).to_string()
+        };
+        let start = |rare| {
+            start_quick_draft_inner(&selection(rare), 2, 7, "\"EngineBots\"", QUICK_START_MS)
+        };
+        assert!(
+            start("Cathars' Crusade").is_ok(),
+            "reach: the same pool with a legit rare starts"
+        );
+        let Err(error) = start("Crusade") else {
+            panic!("a pool emptied by the exclusion started");
+        };
+        assert!(
+            error.contains("Set AAA") && error.contains("Sheet rare is empty"),
+            "{error}"
+        );
+        reset();
+    }
+
     /// Not card-derived: the Quick cube constructor starts a local FIFO draft
     /// with the cube's own pod size, raises a zero minimum deck to the
     /// procedure floor, and keeps the cube's original multiset for the game.
@@ -10887,5 +11727,181 @@ mod local_fifo_runtime_tests {
         );
         assert_eq!(local_fifo_view_inner(a).unwrap_err(), STALE_LOCAL_OWNER);
         reset();
+    }
+}
+
+#[cfg(test)]
+mod workspace_bridge_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The mixed-grant seat view's inputs as the client sends them: a drafted
+    /// physical Piper never reaches the policy, only the virtual copies do.
+    #[test]
+    fn the_policy_bridge_round_trips_the_mixed_grant_repair() {
+        let request = json!({
+            "addable_cards": ["Plains", "Island", "Swamp", "Mountain", "Forest"],
+            "grantable_commander_fillers": [
+                { "card_name": "The Prismatic Piper", "max_copies": 2 },
+                { "card_name": "Faceless One", "max_copies": 2 }
+            ],
+            "virtual_copies": [
+                { "instance_id": "kept", "name": "The Prismatic Piper", "zone": "deck" },
+                { "instance_id": "displaced", "name": "The Prismatic Piper", "zone": "pool" },
+                { "instance_id": "faceless-kept", "name": "Faceless One", "zone": "deck" }
+            ]
+        });
+        let policy = workspace_policy_inner(&request.to_string()).expect("a well-formed request");
+        let response = serde_json::to_value(policy).unwrap();
+        assert_eq!(response["remove_virtual_ids"], json!(["displaced"]));
+        assert_eq!(
+            response["virtual_deck_only_ids"],
+            json!(["kept", "faceless-kept"])
+        );
+        assert_eq!(response["remaining_materialization"], json!(998));
+        assert_eq!(
+            response["addable"][5],
+            json!({ "name": "The Prismatic Piper", "remaining": 1 })
+        );
+        assert_eq!(
+            response["addable"][6],
+            json!({ "name": "Faceless One", "remaining": 1 })
+        );
+    }
+
+    #[test]
+    fn the_registration_bridge_reads_both_routes() {
+        let request = |route: &str| {
+            json!({
+                "route": route,
+                "pool": [
+                    { "instance_id": "forest-d", "name": "Forest" },
+                    { "instance_id": "twin", "name": "Twin" }
+                ],
+                "main_deck": [
+                    { "kind": "drafted", "instance_id": "twin" },
+                    { "kind": "added", "instance_id": "added-forest", "name": "Forest" }
+                ]
+            })
+            .to_string()
+        };
+        assert_eq!(
+            serde_json::to_value(deck_registration_inner(&request("names")).unwrap()).unwrap(),
+            json!({
+                "main_deck": ["Twin", "Forest"], "sideboard": [], "sideboard_instance_ids": [],
+                "stand_ins": [{ "added_instance_id": "added-forest", "drafted_instance_id": "forest-d" }]
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(deck_registration_inner(&request("exact-copies")).unwrap())
+                .unwrap(),
+            json!({
+                "main_deck": ["Twin", "Forest"], "sideboard": ["Forest"],
+                "sideboard_instance_ids": ["forest-d"], "stand_ins": []
+            })
+        );
+        assert!(deck_registration_inner("{\"route\": \"by-name\"}").is_err());
+    }
+
+    #[test]
+    fn the_bridges_refuse_malformed_requests() {
+        assert!(workspace_policy_inner("{\"virtual_copies\": 3}").is_err());
+        assert!(
+            workspace_suggestion_inner("{}").is_err(),
+            "mode is required"
+        );
+        assert!(workspace_analysis_inner("[]").is_err());
+    }
+
+    #[test]
+    fn the_suggestion_bridge_plans_only_what_the_event_authorizes() {
+        let request = |requested: serde_json::Value| {
+            json!({
+                "policy": {
+                    "addable_cards": ["Island", "Academy Ruins"],
+                    "virtual_copies": [
+                        { "instance_id": "ruins", "name": "Academy Ruins", "zone": "deck" },
+                        { "instance_id": "island", "name": "Island", "zone": "deck" }
+                    ]
+                },
+                "mode": "AutoLands",
+                "requested": requested
+            })
+            .to_string()
+        };
+        let plan =
+            workspace_suggestion_inner(&request(json!({ "Island": 9 }))).expect("well-formed");
+        assert_eq!(
+            serde_json::to_value(plan).unwrap(),
+            json!({ "remove_virtual_ids": [], "additions": [{ "name": "Island", "count": 8 }] })
+        );
+        // Review F2: Plains is not authorized, so the white lands could not be
+        // replaced: the Deck keeps its lands.
+        let refused = workspace_suggestion_inner(&request(json!({ "Plains": 7, "Island": 9 })))
+            .expect("well-formed");
+        assert_eq!(
+            serde_json::to_value(refused).unwrap(),
+            json!({ "remove_virtual_ids": [], "additions": [] })
+        );
+    }
+
+    #[test]
+    fn the_analysis_bridge_needs_and_reads_the_installed_database() {
+        CARD_DB.with(|cell| *cell.borrow_mut() = None);
+        assert!(!card_database_loaded());
+        let request = json!({
+            "physical_deck": [{
+                "instance_id": "wastes", "name": "Wastes", "set_code": "OGW",
+                "collector_number": "183", "rarity": "common"
+            }],
+            "virtual_deck": [{ "instance_id": "ruins", "name": "Academy Ruins", "zone": "deck" }],
+            "deck_columns": { "wastes": 0, "ruins": 3 },
+            "authorized_addition_names": ["Academy Ruins"]
+        })
+        .to_string();
+        assert_eq!(
+            workspace_analysis_inner(&request).unwrap_err(),
+            "Card database is not loaded"
+        );
+
+        let card = |name: &str, supertypes: &[&str]| {
+            json!({
+                "name": name, "mana_cost": { "type": "NoCost" },
+                "card_type": { "supertypes": supertypes, "core_types": ["Land"], "subtypes": [] },
+                "power": null, "toughness": null, "loyalty": null, "defense": null,
+                "oracle_text": null, "non_ability_text": null, "flavor_name": null,
+                "keywords": [], "abilities": [], "triggers": [], "static_abilities": [],
+                "replacements": [], "color_override": null, "color_identity": [],
+                "scryfall_oracle_id": format!("o-{name}")
+            })
+        };
+        let export = json!({
+            "wastes": card("Wastes", &["Basic"]),
+            "academy ruins": card("Academy Ruins", &["Legendary"]),
+        });
+        install_card_database(export.to_string().into_bytes()).expect("a well-formed export");
+        assert!(card_database_loaded());
+        let analysis =
+            serde_json::to_value(workspace_analysis_inner(&request).expect("loaded")).unwrap();
+        assert_eq!(analysis["total"], json!(2));
+        assert_eq!(analysis["basic_land_ids"], json!(["wastes"]));
+        assert_eq!(analysis["basic_land_count"], json!(1));
+        assert_eq!(analysis["stack_counts"], json!([]));
+        assert_eq!(analysis["virtual_spells"], json!([]));
+        assert_eq!(analysis["removable_virtual_ids"], json!(["ruins"]));
+        assert_eq!(analysis["statistics"]["lands"], json!(2));
+        assert_eq!(analysis["statistics"]["basic_lands"], json!(1));
+        assert_eq!(
+            analysis["statistics"]["curve"],
+            json!([0, 0, 0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            analysis["additions"],
+            json!([{
+                "name": "Academy Ruins",
+                "card_type": { "supertypes": ["Legendary"], "core_types": ["Land"], "subtypes": [] },
+                "basic_land": false, "land": true, "snow": false, "spell_stack": null
+            }])
+        );
     }
 }

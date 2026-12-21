@@ -31,6 +31,7 @@
 //! the dynamic-count any-color mana production.
 
 use engine::game::effects;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -96,7 +97,7 @@ fn build_coalition_relic_drain(controller: PlayerId, source: ObjectId) -> Resolv
             counter_type: Some(CounterType::Generic("charge".to_string())),
             count: QuantityExpr::Fixed { value: -1 }, // CR 122.1: sentinel for "remove all"
             target: TargetFilter::SelfRef,
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
         vec![TargetRef::Object(source)],
         source,
@@ -128,7 +129,7 @@ fn create_relic_with_charge_counters(
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Artifact);
         if charges > 0 {
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("charge".to_string()), charges);
         }
     }
@@ -153,7 +154,7 @@ fn coalition_relic_drains_three_charge_counters_and_offers_three_color_choices()
         state
             .objects
             .get(&relic)
-            .and_then(|o| o.counters.get(&charge_key))
+            .and_then(|o| o.counters(Reader::Outside).get(&charge_key))
             .copied()
             .unwrap_or(0),
         3,
@@ -170,7 +171,7 @@ fn coalition_relic_drains_three_charge_counters_and_offers_three_color_choices()
     let remaining_charges = state
         .objects
         .get(&relic)
-        .and_then(|o| o.counters.get(&charge_key))
+        .and_then(|o| o.counters(Reader::Outside).get(&charge_key))
         .copied()
         .unwrap_or(0);
     assert_eq!(
@@ -275,7 +276,7 @@ fn coalition_relic_full_action_path_reaches_positive_mana_prompt() {
         .objects
         .get_mut(&relic)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("charge".to_string()), 3);
 
     runner.advance_to_phase(Phase::PreCombatMain);
@@ -327,7 +328,7 @@ fn coalition_relic_full_action_path_reaches_positive_mana_prompt() {
             .objects
             .get(&relic)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("charge".to_string()))
             .copied()
             .unwrap_or(0),

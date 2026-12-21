@@ -1,5 +1,6 @@
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::quantity::try_resolve_quantity_in_source_context;
 use engine::game::restrictions::{
     ability_confined_to_sorcery_timing, spell_confined_to_sorcery_timing,
@@ -785,7 +786,7 @@ pub(crate) fn extract_target_filter(effect: &Effect) -> Option<&TargetFilter> {
         // all permanents") is a non-targeting population effect (mirrors
         // `SetTapState`'s `Single`/`All` split).
         Effect::RemoveCounter {
-            scope: EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
             target,
             ..
         } => Some(target),
@@ -825,7 +826,7 @@ pub(crate) fn lethal_to_creature(
     effects: &[&Effect],
 ) -> Option<bool> {
     let object = state.objects.get(&object_id)?;
-    let base_toughness = object.toughness?;
+    let base_toughness = object.toughness(Reader::Outside)?;
 
     let mut toughness_reduction = 0i32; // from negative pumps and -1/-1 counters
     let mut total_damage = 0i32;
@@ -887,7 +888,7 @@ pub(crate) fn lethal_to_creature(
     // an indestructible permanent ignores that state-based action, so damage
     // alone can never kill it.
     if total_damage > 0 && !object.has_keyword(&Keyword::Indestructible) {
-        let marked = object.damage_marked as i32;
+        let marked = object.damage_marked(Reader::Outside) as i32;
         if marked + total_damage >= new_toughness {
             return Some(true);
         }
@@ -1613,6 +1614,7 @@ fn exact_pending_node_impact(
             filter,
             selection,
             unless_filter,
+            min_count: _,
         } => (
             count,
             -1.5,
@@ -2322,10 +2324,10 @@ pub(crate) fn effect_is_temporary_combat_modifier(effect: &Effect) -> bool {
 fn static_definition_is_temporary_combat_modifier(static_def: &StaticDefinition) -> bool {
     matches!(static_def.mode, StaticMode::Continuous)
         && !static_def.modifications.is_empty()
-        && static_def
-            .modifications
-            .iter()
-            .all(continuous_modification_is_temporary_combat_modifier)
+        && static_def.modifications.iter().all(|modification| {
+            continuous_modification_is_temporary_combat_modifier(modification)
+                || modification_is_creature_type_rider(modification)
+        })
 }
 
 fn continuous_modification_is_temporary_combat_modifier(
@@ -2415,15 +2417,17 @@ fn modification_is_bound_to_combat(modification: &ContinuousModification) -> boo
     }
 }
 
-/// CR 702.73a: a creature-type grant pays off neither in combat nor anywhere else in
-/// particular. Beside a P/T change it leaves a trick a trick (Blades of Velis Vel), and alone
-/// it is none (Amoeboid Changeling).
+/// A creature-type grant pays off neither in combat nor anywhere else in particular, whether
+/// it is the layer-4 type change "gain all creature types" (CR 205.3m + CR 613.1d) or a granted
+/// Changeling ability (CR 702.73a). Beside a P/T change it leaves a trick a trick (Blades of
+/// Velis Vel), and alone it is none (Amoeboid Changeling).
 fn modification_is_creature_type_rider(modification: &ContinuousModification) -> bool {
     matches!(
         modification,
-        ContinuousModification::AddKeyword {
-            keyword: Keyword::Changeling
-        }
+        ContinuousModification::AddAllCreatureTypes
+            | ContinuousModification::AddKeyword {
+                keyword: Keyword::Changeling
+            }
     )
 }
 
@@ -2603,7 +2607,7 @@ fn modification_rides_a_trick(modification: &ContinuousModification) -> bool {
             | ContinuousModification::SetColor { .. }
             | ContinuousModification::AddColor { .. }
             | ContinuousModification::SwitchPowerToughness
-            | ContinuousModification::AssignDamageFromToughness
+            | ContinuousModification::AssignDamageFrom { .. }
             | ContinuousModification::AssignDamageAsThoughUnblocked
             | ContinuousModification::AssignNoCombatDamage
             | ContinuousModification::ChangeController
@@ -2641,8 +2645,10 @@ fn quoted_static_rides_a_trick(definition: &StaticDefinition) -> bool {
         // Exhaustive: classify each new StaticMode explicitly here to decide
         // whether it rides a trick.
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttackOrBlock
         | StaticMode::AttackOnlyNeighbor
         | StaticMode::CantBecomeSuspected
@@ -2743,7 +2749,7 @@ fn quoted_static_rides_a_trick(definition: &StaticDefinition) -> bool {
         | StaticMode::CantHaveKeyword { .. }
         | StaticMode::CantWinTheGame
         | StaticMode::CantLoseTheGame
-        | StaticMode::LegendRuleDoesntApply
+        | StaticMode::RuleModExemption { .. }
         | StaticMode::SpeedCanIncreaseBeyondFour
         | StaticMode::DefilerCostReduction { .. }
         | StaticMode::SkipStep { .. }
@@ -2957,7 +2963,7 @@ mod lethality_tests {
             .objects
             .get_mut(&wall)
             .unwrap()
-            .damage_marked = 2;
+            .set_damage_marked(2);
         let state = runner.state();
         assert_eq!(
             lethal_to_creature(state, wall, &[&deal_damage(2)]),
@@ -3129,11 +3135,13 @@ mod suspect_scope_tests {
             scope,
         };
         assert!(
-            extract_target_filter(&remove(EffectScope::Single)).is_some(),
+            extract_target_filter(&remove(engine::types::ability::CounterRemovalScope::Single))
+                .is_some(),
             "single-scope RemoveCounter must expose a selectable target"
         );
         assert!(
-            extract_target_filter(&remove(EffectScope::All)).is_none(),
+            extract_target_filter(&remove(engine::types::ability::CounterRemovalScope::All))
+                .is_none(),
             "mass RemoveCounter{{All}} (Aether Snap) is a population effect, not target-filtered"
         );
     }
@@ -3283,6 +3291,14 @@ mod temporary_combat_modifier_tests {
         assert!(trick_payload(vec![
             grant(Keyword::Flying),
             grant(Keyword::Changeling)
+        ]));
+        // CR 613.1d: the layer-4 "gain all creature types" grant is the same rider.
+        assert!(trick_payload(vec![
+            plus_one(),
+            ContinuousModification::AddAllCreatureTypes
+        ]));
+        assert!(!trick_payload(vec![
+            ContinuousModification::AddAllCreatureTypes
         ]));
         assert!(!trick_payload(vec![plus_one(), grant(Keyword::Undying)]));
         assert!(!trick_payload(vec![
@@ -5110,6 +5126,7 @@ mod live_quantity_targeting_tests {
                 filter: None,
                 selection: CardSelectionMode::Chosen,
                 unless_filter: None,
+                min_count: 0,
             },
             Vec::new(),
             source,
@@ -5234,6 +5251,7 @@ mod live_quantity_targeting_tests {
                 filter: None,
                 selection: CardSelectionMode::Chosen,
                 unless_filter: None,
+                min_count: 0,
             },
             Vec::new(),
             source,
@@ -5275,6 +5293,7 @@ mod live_quantity_targeting_tests {
                     filter: None,
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
+                    min_count: 0,
                 },
                 Vec::new(),
                 source,
@@ -5439,6 +5458,7 @@ mod live_quantity_targeting_tests {
                 filter: None,
                 selection: CardSelectionMode::Chosen,
                 unless_filter: None,
+                min_count: 0,
             },
             Vec::new(),
             source,
@@ -5486,6 +5506,7 @@ mod live_quantity_targeting_tests {
                     filter: None,
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
+                    min_count: 0,
                 },
                 Vec::new(),
                 source,
@@ -5721,6 +5742,7 @@ mod live_quantity_targeting_tests {
                     filter,
                     selection,
                     unless_filter,
+                    min_count: 0,
                 },
                 Vec::new(),
                 source,
@@ -5938,6 +5960,7 @@ mod live_quantity_targeting_tests {
             filter: None,
             selection: engine::types::ability::CardSelectionMode::Chosen,
             unless_filter: None,
+            min_count: 0,
         };
         assert_eq!(
             targeted_player_impact_in(
@@ -6311,7 +6334,7 @@ mod counter_polarity_tests {
                 counter_type: Some(CounterType::Shield),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::Any,
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             }),
             EffectPolarity::Harmful
         );

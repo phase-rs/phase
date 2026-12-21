@@ -35,6 +35,7 @@ use crate::analysis::resource::{CounterClass, ObjectClass, ResourceAxis};
 use crate::analysis::{detect_loop, BoardDelta, LoopCertificate, LoopProbe, WinKind};
 use crate::database::CardDatabase;
 use crate::game::derived_views::derive_views;
+use crate::game::object_reads::Reader;
 use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, Effect, QuantityExpr, TargetFilter, TargetRef,
@@ -369,6 +370,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -387,6 +389,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -415,6 +418,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -434,6 +438,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(matches!(
         corpus::classify_status(row, Some(ends_nothing(ResourceAxis::Mana(ManaType::Green)))),
@@ -979,7 +984,7 @@ fn drive_combo_14_marwyn_sword_requires_untap() {
     {
         let state = board.runner.state_mut();
         if let Some(o) = state.objects.get_mut(&marwyn) {
-            o.counters
+            o.counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Plus1Plus1, 6);
         }
         corpus::settle_layers(state);
@@ -1856,11 +1861,10 @@ fn mp_unbreakable_net_zero_mandatory_loop_whole_game_draw() {
 }
 
 /// CR 500.7 + CR 514.1 + CR 732.2a: the Time Sieve row's carried extra-turn span is first offered
-/// at the first extra turn's precombat main, which holds two Islands and Thopter Assembly; each
-/// repetition casts the Assembly and draws one card from the 23-card library, so the seventh would
-/// reach cleanup holding eight and discard from cards now hidden there (CR 401.2): 6.
+/// at the first extra turn's precombat main, over a 23-card library; each repetition draws one
+/// card and its cleanup discard is answered, so the library bounds the count: 23.
 #[test]
-fn the_time_sieve_rows_carried_span_is_offered_to_its_first_cleanup_discard() {
+fn the_time_sieve_rows_carried_span_is_offered_its_library_term() {
     use crate::analysis::decision_template::IterationCount;
     use crate::game::play_trace::{play_trace_view, SpanSource};
     use crate::game::scenario_db::GameScenarioDbExt;
@@ -1954,8 +1958,9 @@ fn the_time_sieve_rows_carried_span_is_offered_to_its_first_cleanup_discard() {
     };
     assert_eq!(
         (state.turn_number, state.phase, &schema.iteration_count),
-        (start + 3, Phase::PreCombatMain, &IterationCount::Fixed(6))
+        (start + 3, Phase::PreCombatMain, &IterationCount::Fixed(23))
     );
+    assert_eq!(state.players[0].library.len(), 23);
     assert!(
         play_trace_view(state)
             .and_then(|view| view.offered)

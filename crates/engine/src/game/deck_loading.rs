@@ -15,7 +15,7 @@ use crate::types::card_printing::{
     deck_face_identity, CardPrinting, DeckFaceLookupName, DeckPrinting, DeckPrintingRecord,
     DeckSection, PositionedDeckFacePrintings, ReleasedCompanionPrinting, SharedPrinting,
 };
-use crate::types::card_type::{CoreType, Supertype};
+use crate::types::card_type::{CardType, CoreType, Supertype};
 use crate::types::display_only::DisplayOnly;
 use crate::types::format::CompanionSlot;
 use crate::types::game_state::{GameState, OutsideGameCardUse, PlayerDeckPool};
@@ -49,22 +49,75 @@ impl DeckEntry {
     /// resolver (`server_core::deck_resolve::resolve_entries`) construct entries
     /// through here, so the split-card override can never be silently skipped by
     /// a call site that clones a face directly.
+    ///
+    /// CR 712.8a + CR 710.2 + CR 715.4 + CR 709.4: the entry keeps the face its
+    /// name resolved to as its identity and physical card, and caches the WHOLE
+    /// card's off-stack characteristics (mana value, mana costs, type line) from
+    /// the database's one off-stack authority (`off_stack_headers`): a
+    /// double-faced, flip or adventurer card's front face, a split card's two
+    /// halves combined. A deck listing Bala Ged Sanctuary is a mana-value-3
+    /// sorcery to every deck-level check; a deck listing Desist has an instant
+    /// and a sorcery.
     pub fn from_resolved_face(db: &CardDatabase, face: &CardFace, count: u32) -> Self {
         let mut card = face.clone();
         let combined = db.off_stack_mana_value_for_face(face);
         if combined != face.mana_cost.mana_value() {
             card.metadata.off_stack_mana_value_override = Some(combined);
         }
-        // CR 709.4b: a split card keeps each half's cost for symbol-reading checks.
-        let halves = db.off_stack_mana_costs_for_face(face);
-        if halves.len() > 1 {
-            card.metadata.off_stack_mana_costs = halves;
+        // CR 709.4b: a split card keeps each half's cost for symbol-reading checks;
+        // CR 712.8a: a card named by a back face reads its front face's cost.
+        let costs = db.off_stack_mana_costs_for_face(face);
+        if costs.as_slice() != std::slice::from_ref(&face.mana_cost) {
+            card.metadata.off_stack_mana_costs = costs;
+        }
+        // CR 712.8a + CR 710.2 + CR 715.4: a card named by another face has its
+        // front face's characteristics -- types, abilities, keywords, statics.
+        if let Some(front) = db.off_stack_front_face_of(face) {
+            card.metadata.off_stack_face = Some(Box::new(front.clone()));
+        } else {
+            // CR 709.4c: a split card has the card types of both halves.
+            let card_type = db.off_stack_card_type_for_face(face);
+            if card_type != face.card_type {
+                card.metadata.off_stack_card_type = Some(card_type);
+            }
         }
         Self { card, count }
     }
 
-    /// CR 709.4b: the mana costs whose symbols this entry exposes — one per half
-    /// for a split card (cached by `from_resolved_face`), else the face's own.
+    /// CR 712.8a + CR 710.2 + CR 715.4: the face whose characteristics this
+    /// entry's whole card has off the battlefield and stack — the recorded front
+    /// face of a double-faced, flip or adventurer card named by another face
+    /// (cached on `card.metadata.off_stack_face` by `from_resolved_face`), else
+    /// the named face. Deck-level checks read abilities, keywords and statics
+    /// here; `card` stays the entry's identity and physical face. A split card's
+    /// combined types, mana value and costs are `off_stack_card_type`,
+    /// `off_stack_mana_value` and `off_stack_mana_costs`.
+    pub fn off_stack_face(&self) -> &CardFace {
+        self.card
+            .metadata
+            .off_stack_face
+            .as_deref()
+            .unwrap_or(&self.card)
+    }
+
+    /// CR 709.4c + CR 712.8a: This entry's OFF-STACK type line — both halves'
+    /// card types, supertypes and subtypes for a split card (the combined override
+    /// cached on `card.metadata.off_stack_card_type` by `from_resolved_face`),
+    /// else `off_stack_face().card_type`: the front face's for a card named by
+    /// another face, or the face's own. The single accessor
+    /// deck-level checks (companion conditions, the draft workspace analysis)
+    /// read for a card's types, as `off_stack_mana_value` is for mana value.
+    pub fn off_stack_card_type(&self) -> &CardType {
+        self.card
+            .metadata
+            .off_stack_card_type
+            .as_ref()
+            .unwrap_or(&self.off_stack_face().card_type)
+    }
+
+    /// CR 709.4b + CR 712.8a: the mana costs whose symbols this entry exposes —
+    /// one per half for a split card, the front face's for a card named by
+    /// another face (cached by `from_resolved_face`), else the face's own.
     /// The single accessor for effects that refer specifically to the symbols in
     /// a mana cost (Jegantha), as `off_stack_mana_value` is for mana value.
     pub fn off_stack_mana_costs(&self) -> &[ManaCost] {
@@ -75,10 +128,11 @@ impl DeckEntry {
         }
     }
 
-    /// CR 202.3d + CR 709.4b: This entry's OFF-STACK mana value — the load-time
-    /// combined value of both halves for a split card (cached on
-    /// `card.metadata.off_stack_mana_value_override` by `from_resolved_face`), else
-    /// the face's own mana value. The single accessor deck-legality / companion
+    /// CR 202.3d + CR 709.4b + CR 712.8a: This entry's OFF-STACK mana value — the
+    /// load-time combined value of both halves for a split card, the front face's
+    /// for a card named by another face (cached on
+    /// `card.metadata.off_stack_mana_value_override` by `from_resolved_face`),
+    /// else the face's own mana value. The single accessor deck-legality / companion
     /// checks read so they never depend on which half `card` is.
     pub fn off_stack_mana_value(&self) -> u32 {
         self.card
@@ -603,6 +657,231 @@ pub fn normalize_deck_printings(db: &CardDatabase, payload: &mut PlayerDeckPaylo
     bind_printing_rows(payload, submitted, LookupNames::Database(db));
 }
 
+/// A physical occurrence in an accepted Limited pool, including legacy
+/// occurrences whose printing was never recorded.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedLimitedCopy {
+    pub name: String,
+    pub printing: Option<CardPrinting>,
+}
+
+/// An ordered main-deck slot uses a physical occurrence or an added basic.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AcceptedLimitedSlot {
+    Physical(AcceptedLimitedCopy),
+    Virtual,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedLimitedRegistration {
+    pub main_slots: Vec<AcceptedLimitedSlot>,
+    pub sideboard: Vec<AcceptedLimitedCopy>,
+    pub companion_index: Option<usize>,
+}
+
+/// Technical slot budget for exact Limited registrations. The local builder
+/// supports 1,000 virtual basics plus an entire four-seat shared-stack pool
+/// (eight packs per seat of up to 255 cards each).
+pub const MAX_ACCEPTED_LIMITED_SLOTS: usize = 1_000 + 4 * 8 * u8::MAX as usize;
+
+/// Resolve an accepted Limited registration with its original copy ordinals.
+/// Update the name-list projection to the playable inclusive sideboard for
+/// callers that also run name-based deck legality checks.
+pub fn resolve_accepted_limited_registration(
+    db: &CardDatabase,
+    combos: &ComboTable,
+    list: &mut PlayerDeckList,
+    format: &crate::types::format::FormatConfig,
+    registration: &AcceptedLimitedRegistration,
+) -> Result<PlayerDeckPayload, String> {
+    let AcceptedLimitedRegistration {
+        main_slots,
+        sideboard,
+        companion_index,
+    } = registration;
+    // CR 100.2b + CR 100.5: Ordinary Limited decks have a minimum size and no rules maximum.
+    if main_slots.len() != list.main_deck.len()
+        || main_slots.len() > MAX_ACCEPTED_LIMITED_SLOTS
+        || sideboard.len() > MAX_ACCEPTED_LIMITED_SLOTS
+    {
+        return Err("Invalid accepted Limited registration size".into());
+    }
+    if companion_index.is_some_and(|index| index >= sideboard.len()) {
+        return Err("Accepted companion index is outside the sideboard".into());
+    }
+
+    let mut playable = Vec::new();
+    let mut designated = None;
+    for (index, copy) in sideboard.iter().enumerate() {
+        // CR 100.4b + CR 407.3: only the playable Limited complement
+        // enters the sideboard, which includes the designated companion.
+        let excluded = crate::database::removed_cards::is_removed_offensive_card(&copy.name)
+            || db
+                .get_face_by_name(&copy.name)
+                .is_some_and(|face| !crate::game::ante_policy_admits_face(format, face));
+        if excluded {
+            if *companion_index == Some(index) {
+                return Err(format!(
+                    "Excluded card designated as companion: {}",
+                    copy.name
+                ));
+            }
+            continue;
+        }
+        if *companion_index == Some(index) {
+            designated = Some(playable.len());
+        }
+        playable.push(copy);
+    }
+
+    let mut positions = Vec::new();
+    let mut virtual_positions = HashSet::new();
+    let main = resolve_accepted_section(
+        db,
+        AcceptedSection::MainDeck,
+        list.main_deck
+            .iter()
+            .map(String::as_str)
+            .zip(main_slots.iter().map(|slot| match slot {
+                AcceptedLimitedSlot::Physical(copy) => Some(copy),
+                AcceptedLimitedSlot::Virtual => None,
+            })),
+        None,
+        &mut positions,
+        &mut virtual_positions,
+    )?;
+    let companion_copy = designated.map(|index| playable[index]);
+    if list.companion.len() != usize::from(companion_copy.is_some()) {
+        return Err("Accepted designation does not match submitted companion".into());
+    }
+    let companion = resolve_accepted_section(
+        db,
+        AcceptedSection::Companion,
+        list.companion
+            .iter()
+            .map(String::as_str)
+            .zip(companion_copy.map(Some)),
+        None,
+        &mut positions,
+        &mut virtual_positions,
+    )?;
+    let side = resolve_accepted_section(
+        db,
+        AcceptedSection::Sideboard,
+        playable
+            .iter()
+            .map(|copy| (copy.name.as_str(), Some(*copy))),
+        designated,
+        &mut positions,
+        &mut virtual_positions,
+    )?;
+    list.sideboard = playable.iter().map(|copy| copy.name.clone()).collect();
+    let mut payload = resolve_seat_deck_list_entries(
+        db,
+        combos,
+        list,
+        "accepted_limited",
+        [main, side, companion],
+    );
+    let trusted_rows: Vec<_> = positions
+        .iter()
+        .map(|position| position.row.clone())
+        .collect();
+    crate::types::card_printing::validate_deck_printings_bounds(
+        "accepted printings",
+        &trusted_rows,
+    )?;
+    bind_trusted_deck_printings_with_art_slots(
+        db,
+        &mut payload,
+        CompanionSlot::LimitedPool,
+        positions,
+        Some(&virtual_positions),
+    )?;
+    Ok(payload)
+}
+
+enum AcceptedSection {
+    MainDeck,
+    Sideboard,
+    Companion,
+}
+
+fn resolve_accepted_section<'a>(
+    db: &CardDatabase,
+    section: AcceptedSection,
+    slots: impl Iterator<Item = (&'a str, Option<&'a AcceptedLimitedCopy>)>,
+    designated: Option<usize>,
+    positions: &mut Vec<TrustedPrintingPosition>,
+    virtual_positions: &mut HashSet<(usize, usize)>,
+) -> Result<Vec<DeckEntry>, String> {
+    let (section, label) = match section {
+        AcceptedSection::MainDeck => (DeckSection::MainDeck, "main"),
+        AcceptedSection::Sideboard => (DeckSection::Sideboard, "sideboard"),
+        AcceptedSection::Companion => (DeckSection::Companion, "companion"),
+    };
+    let mut indices = HashMap::new();
+    let mut entries: Vec<DeckEntry> = Vec::new();
+    let mut designated_entry = None;
+    for (index, (name, copy)) in slots.enumerate() {
+        let face = db
+            .get_face_by_name(name)
+            .ok_or_else(|| format!("Unresolvable card names: {label}:{name}"))?;
+        let identity = deck_face_identity(face);
+        if let Some(copy) = copy {
+            let copy_face = db
+                .get_face_by_name(&copy.name)
+                .ok_or_else(|| format!("Unresolvable card names: {label}:{}", copy.name))?;
+            if deck_face_identity(copy_face) != identity {
+                return Err("Trusted copy does not match submitted card".into());
+            }
+        // CR 100.2b: basic lands may be added to the opened Limited pool.
+        } else if !face.card_type.supertypes.contains(&Supertype::Basic)
+            || !face.card_type.core_types.contains(&CoreType::Land)
+        {
+            return Err(format!(
+                "Virtual Limited occurrence is not a basic land: {name}"
+            ));
+        }
+        let entry_index = *indices.entry(identity).or_insert_with(|| {
+            let entry_index = entries.len();
+            entries.push(DeckEntry::from_resolved_face(db, face, 0));
+            entry_index
+        });
+        let entry = &mut entries[entry_index];
+        let ordinal = entry.count as usize;
+        entry.count += 1;
+        if designated == Some(index) {
+            // Keep inclusive capacity, but skip this copy in the residual stream.
+            designated_entry = Some(entry_index);
+            continue;
+        }
+        match copy {
+            Some(copy) => {
+                if let Some(printing) = &copy.printing {
+                    positions.push(TrustedPrintingPosition {
+                        entry_index,
+                        ordinal: ordinal - usize::from(designated_entry == Some(entry_index)),
+                        row: DeckPrinting {
+                            section,
+                            name: copy.name.clone(),
+                            count: 1,
+                            printing: printing.clone(),
+                        },
+                    });
+                }
+            }
+            None => {
+                virtual_positions.insert((entry_index, ordinal));
+            }
+        }
+    }
+    Ok(entries)
+}
+
 /// A trusted single-copy annotation at a resolved entry's original ordinal.
 pub struct TrustedPrintingPosition {
     pub entry_index: usize,
@@ -618,6 +897,16 @@ pub fn bind_trusted_deck_printings(
     payload: &mut PlayerDeckPayload,
     companion_slot: CompanionSlot,
     positions: impl IntoIterator<Item = TrustedPrintingPosition>,
+) -> Result<(), String> {
+    bind_trusted_deck_printings_with_art_slots(db, payload, companion_slot, positions, None)
+}
+
+fn bind_trusted_deck_printings_with_art_slots(
+    db: &CardDatabase,
+    payload: &mut PlayerDeckPayload,
+    companion_slot: CompanionSlot,
+    positions: impl IntoIterator<Item = TrustedPrintingPosition>,
+    virtual_positions: Option<&HashSet<(usize, usize)>>,
 ) -> Result<(), String> {
     const EXACT_SECTIONS: [DeckSection; 3] = [
         DeckSection::MainDeck,
@@ -658,6 +947,16 @@ pub fn bind_trusted_deck_printings(
         }
     }
 
+    let mut art_positions = HashSet::new();
+    if let Some(virtual_positions) = virtual_positions {
+        for &(entry, ordinal) in virtual_positions {
+            art_positions.insert((
+                entry_bindings[&(section_index(DeckSection::MainDeck), entry)],
+                ordinal,
+            ));
+        }
+    }
+    let art_positions = &art_positions;
     let mut rows = Vec::new();
     for TrustedPrintingPosition {
         entry_index,
@@ -701,7 +1000,12 @@ pub fn bind_trusted_deck_printings(
                         .iter()
                         .flatten()
                         .enumerate()
-                        .filter_map(move |(ordinal, row)| row.is_none().then_some((index, ordinal)))
+                        .filter_map(move |(ordinal, row)| {
+                            (row.is_none()
+                                && (virtual_positions.is_none()
+                                    || art_positions.contains(&(index, ordinal))))
+                            .then_some((index, ordinal))
+                        })
                 })
                 .collect::<Vec<_>>();
             (name, slots.into_iter())
@@ -1032,12 +1336,34 @@ fn resolve_seat_deck_list(
     list: &PlayerDeckList,
     seat: &str,
 ) -> PlayerDeckPayload {
+    let mut payload = resolve_seat_deck_list_entries(
+        db,
+        combos,
+        list,
+        seat,
+        [
+            resolve_names(db, &list.main_deck),
+            resolve_names(db, &list.sideboard),
+            resolve_names(db, &list.companion),
+        ],
+    );
+    normalize_deck_printings(db, &mut payload);
+    payload
+}
+
+fn resolve_seat_deck_list_entries(
+    db: &CardDatabase,
+    combos: &ComboTable,
+    list: &PlayerDeckList,
+    seat: &str,
+    [main_deck, sideboard, companion]: [Vec<DeckEntry>; 3],
+) -> PlayerDeckPayload {
     let estimated_bracket_tier = estimate_tier_for_seat(db, combos, list, seat);
-    let mut payload = PlayerDeckPayload {
-        main_deck: resolve_names(db, &list.main_deck),
-        sideboard: resolve_names(db, &list.sideboard),
+    PlayerDeckPayload {
+        main_deck,
+        sideboard,
         commander: resolve_names(db, &list.commander),
-        companion: resolve_names(db, &list.companion),
+        companion,
         attraction_deck: resolve_names(db, &list.attraction_deck),
         planar_deck: resolve_names(db, &list.planar_deck),
         scheme_deck: resolve_names(db, &list.scheme_deck),
@@ -1049,9 +1375,7 @@ fn resolve_seat_deck_list(
         printings: list.printings.clone(),
         sleeve: list.sleeve,
         printing_entry_names: Vec::new(),
-    };
-    normalize_deck_printings(db, &mut payload);
-    payload
+    }
 }
 
 fn estimate_tier_for_seat(
@@ -1080,17 +1404,58 @@ fn estimate_tier_for_seat(
 /// against that seat's resolved entries. Old payloads that omit either bracket
 /// field deserialize with `None`.
 pub fn resolve_deck_list(db: &CardDatabase, combos: &ComboTable, list: &DeckList) -> DeckPayload {
-    DeckPayload {
-        player: resolve_seat_deck_list(db, combos, &list.player, "player"),
-        opponent: resolve_seat_deck_list(db, combos, &list.opponent, "opponent"),
-        ai_decks: list
-            .ai_decks
+    assemble_deck_payload(
+        list,
+        resolve_seat_deck_list(db, combos, &list.player, "player"),
+        resolve_seat_deck_list(db, combos, &list.opponent, "opponent"),
+        list.ai_decks
             .iter()
             .enumerate()
             .map(|(index, deck)| resolve_seat_deck_list(db, combos, deck, &format!("ai_{index}")))
             .collect(),
-        // ai_difficulties is carried through from the DeckList so the caller's
-        // per-seat difficulty annotations survive resolution.
+    )
+}
+
+/// Resolve the exact seats and update their playable name projections for validation.
+pub fn resolve_deck_list_with_accepted_registrations(
+    db: &CardDatabase,
+    combos: &ComboTable,
+    list: &mut DeckList,
+    format: &crate::types::format::FormatConfig,
+    registrations: &[Option<AcceptedLimitedRegistration>],
+) -> Result<DeckPayload, String> {
+    if registrations.len() != 2 + list.ai_decks.len() {
+        return Err("Accepted registrations do not match the deck seats".into());
+    }
+    let resolve = |index: usize, deck: &mut PlayerDeckList, seat: &str| match &registrations[index]
+    {
+        Some(registration) => {
+            resolve_accepted_limited_registration(db, combos, deck, format, registration)
+                .map_err(|reason| format!("{seat} deck: {reason}"))
+        }
+        None => Ok(resolve_seat_deck_list(db, combos, deck, seat)),
+    };
+    let player = resolve(0, &mut list.player, "player")?;
+    let opponent = resolve(1, &mut list.opponent, "opponent")?;
+    let ai_decks = list
+        .ai_decks
+        .iter_mut()
+        .enumerate()
+        .map(|(index, deck)| resolve(index + 2, deck, &format!("ai_{index}")))
+        .collect::<Result<_, _>>()?;
+    Ok(assemble_deck_payload(list, player, opponent, ai_decks))
+}
+
+fn assemble_deck_payload(
+    list: &DeckList,
+    player: PlayerDeckPayload,
+    opponent: PlayerDeckPayload,
+    ai_decks: Vec<PlayerDeckPayload>,
+) -> DeckPayload {
+    DeckPayload {
+        player,
+        opponent,
+        ai_decks,
         ai_difficulties: list.ai_difficulties.clone(),
         booster_pack_pool: list.booster_pack_pool.clone(),
     }
@@ -1647,6 +2012,7 @@ pub fn create_horde_library_card(
     // always empty), so without a pin the wave would never find an uncommon-or-
     // better card and would reveal the whole library. Fall back to the card
     // face's lowest printing rarity if a deck ever relies on DB-supplied rarity.
+    #[expect(clippy::disallowed_methods, reason = "printing rarity order")]
     if let Some(obj) = state.objects.get_mut(&obj_id) {
         obj.horde_library_rarity =
             rarity_override.or_else(|| card_face.rarities.iter().min().copied());
@@ -1726,10 +2092,10 @@ pub fn create_horde_library_token(
     obj.source_related_token_ids = token_image_ref
         .map(|image_ref| vec![image_ref.preset_id])
         .unwrap_or_default();
-    obj.power = body.power;
-    obj.toughness = body.toughness;
-    obj.base_power = body.power;
-    obj.base_toughness = body.toughness;
+    obj.set_power(body.power);
+    obj.set_toughness(body.toughness);
+    obj.set_copiable_base_power(body.power);
+    obj.set_copiable_base_toughness(body.toughness);
     obj.card_types = crate::types::card_type::CardType {
         supertypes: body.supertypes.clone(),
         core_types: body.core_types.clone(),
@@ -2739,15 +3105,11 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: Regist
     }
 
     // Collect all creature subtypes for Changeling CDA expansion.
-    // CR 205.2b + CR 205.3m + CR 308.1: creature subtypes are shared by Creature
-    // and Kindred (legacy Tribal) faces. Subtype categories are disjoint, so a
-    // multi-type entry ("Land Creature — Forest Dryad") carries non-creature
-    // subtypes alongside the creature type; subtract any subtype that also
-    // appears on a non-creature entry so land/artifact/enchantment types don't
-    // leak in. This must stay in lockstep with `collect_creature_type_vocabulary`
-    // in `database/card_db.rs` (the db==Some path's corpus seed).
-    let mut creature_candidates: HashSet<String> = HashSet::new();
-    let mut non_creature_subtypes: HashSet<String> = HashSet::new();
+    // CR 205.2b + CR 205.3g + CR 205.3m + CR 205.3q + CR 308.1: delegate to the
+    // single shared vocabulary authority in `database/card_db.rs` so deck-only
+    // loads exclude canonical non-creature subtypes (e.g. Vehicle on a Kindred
+    // Artifact — Wizard Vehicle, Forest on a Land Creature — Forest Dryad) even
+    // when no pure non-creature card carrying that subtype is in the decks.
     let all_entries = payload
         .player
         .main_deck
@@ -2761,24 +3123,9 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: Regist
                 .iter()
                 .flat_map(|d| d.main_deck.iter().chain(d.commander.iter())),
         );
-    for entry in all_entries {
-        let core_types = &entry.card.card_type.core_types;
-        let is_creature = core_types.contains(&crate::types::card_type::CoreType::Creature)
-            || core_types.contains(&crate::types::card_type::CoreType::Kindred)
-            || core_types.contains(&crate::types::card_type::CoreType::Tribal);
-        let bucket = if is_creature {
-            &mut creature_candidates
-        } else {
-            &mut non_creature_subtypes
-        };
-        bucket.extend(entry.card.card_type.subtypes.iter().cloned());
-    }
-    let mut sorted: Vec<String> = creature_candidates
-        .difference(&non_creature_subtypes)
-        .cloned()
-        .collect();
-    sorted.sort();
-    state.all_creature_types = sorted;
+    state.all_creature_types = crate::database::card_db::collect_creature_type_vocabulary(
+        all_entries.map(|entry| &entry.card.card_type),
+    );
 
     if !state.planar_deck.is_empty() {
         crate::util::im_ext::shuffle_vector(
@@ -3527,8 +3874,8 @@ pub fn load_and_hydrate_decks(
 pub(crate) fn hydrate_loaded_game_from_card_db(state: &mut GameState, db: &CardDatabase) {
     super::printed_cards::rehydrate_game_from_card_db(state, db);
     // CR 205.3m: Seed the creature subtype vocabulary from the full
-    // card corpus (not just loaded decks) so token-only types like
-    // Saproling and not-in-this-deck types like Golem are recognized
+    // card corpus (not just loaded decks) so types printed only on cards
+    // outside this deck, like Saproling and Golem, are recognized
     // by `SharesQuality::CreatureType` (Coat of Arms #1471), the
     // Changeling expansion, and `ChoiceType::CreatureType` (Morophon
     // #1472). The deck-only union performed by `load_deck_into_state`
@@ -3543,6 +3890,7 @@ pub(crate) fn hydrate_loaded_game_from_card_db(state: &mut GameState, db: &CardD
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, ContinuousModification, Effect, PtValue, QuantityExpr,
         StaticDefinition, TargetFilter,
@@ -3946,10 +4294,10 @@ mod tests {
 
         let obj = &state.objects[&obj_id];
         assert_eq!(obj.name, "Grizzly Bears");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
-        assert_eq!(obj.base_power, Some(2));
-        assert_eq!(obj.base_toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(2));
         assert_eq!(obj.keywords, vec![Keyword::Trample]);
         assert_eq!(obj.base_keywords, vec![Keyword::Trample]);
         assert_eq!(obj.color, vec![ManaColor::Green]);
@@ -3986,10 +4334,10 @@ mod tests {
 
         let obj_id = create_object_from_card_face(&mut state, &face, PlayerId(0));
         let obj = &state.objects[&obj_id];
-        assert_eq!(obj.power, Some(0));
-        assert_eq!(obj.toughness, Some(0));
-        assert_eq!(obj.base_power, Some(0));
-        assert_eq!(obj.base_toughness, Some(0));
+        assert_eq!(obj.power(Reader::Outside), Some(0));
+        assert_eq!(obj.toughness(Reader::Outside), Some(0));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(0));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(0));
     }
 
     #[test]
@@ -3999,8 +4347,8 @@ mod tests {
 
         let obj_id = create_object_from_card_face(&mut state, &face, PlayerId(0));
         let obj = &state.objects[&obj_id];
-        assert!(obj.power.is_none());
-        assert!(obj.toughness.is_none());
+        assert!(obj.power(Reader::Outside).is_none());
+        assert!(obj.toughness(Reader::Outside).is_none());
     }
 
     #[test]
@@ -5115,45 +5463,45 @@ mod tests {
     fn load_and_hydrate_seeds_creature_types_from_card_database() {
         // CR 205.3m + #1471/#1472: the creature type vocabulary must come from
         // the full CardDatabase corpus, not just from the loaded decks. A deck
-        // that lists only Grizzly Bears must still recognize "Saproling" and
-        // "Golem" as creature types because they appear on cards in the DB
-        // (Saproling token producers, Golem artifact creatures, etc.).
+        // that lists only Grizzly Bears must still recognize "Testling" and
+        // "Testgolem" as creature types because they appear on cards in the DB.
+        // They are made up, so the committed vocabulary cannot supply them.
         //
         // This is the building-block test for SharesQuality::CreatureType
         // (Coat of Arms) and ChoiceType::CreatureType (Morophon) — once the
         // vocabulary is populated from the corpus, both effects see the
         // complete creature-type universe regardless of deck composition.
         let bears = make_creature_face();
-        let saproling_token = CardFace {
-            name: "Saproling Token".to_string(),
+        let testling = CardFace {
+            name: "Testling".to_string(),
             card_type: CardType {
                 supertypes: vec![],
                 core_types: vec![crate::types::card_type::CoreType::Creature],
-                subtypes: vec!["Saproling".to_string()],
+                subtypes: vec!["Testling".to_string()],
             },
             ..make_creature_face()
         };
-        let golem_creature = CardFace {
-            name: "Walking Golem".to_string(),
+        let testgolem = CardFace {
+            name: "Walking Testgolem".to_string(),
             card_type: CardType {
                 supertypes: vec![],
                 core_types: vec![
                     crate::types::card_type::CoreType::Artifact,
                     crate::types::card_type::CoreType::Creature,
                 ],
-                subtypes: vec!["Golem".to_string()],
+                subtypes: vec!["Testgolem".to_string()],
             },
             ..make_creature_face()
         };
         let db_json = serde_json::json!({
             "grizzly bears": bears.clone(),
-            "saproling token": saproling_token,
-            "walking golem": golem_creature,
+            "testling": testling,
+            "walking testgolem": testgolem,
         })
         .to_string();
         let db = CardDatabase::from_json_str(&db_json).unwrap();
 
-        // Deck lists ONLY Grizzly Bears — Saproling and Golem must still be
+        // Deck lists ONLY Grizzly Bears — Testling and Testgolem must still be
         // recognized after hydration because the DB knows about them.
         let payload = DeckPayload {
             player: PlayerDeckPayload {
@@ -5171,16 +5519,31 @@ mod tests {
         load_and_hydrate_decks(&mut state, &payload, Some(&db));
 
         assert!(
-            state.all_creature_types.iter().any(|i| i == "Saproling"),
-            "Saproling must be recognized via corpus seeding (#1471 Coat of Arms)"
+            state.all_creature_types.iter().any(|i| i == "Testling"),
+            "Testling must be recognized via corpus seeding (#1471 Coat of Arms)"
         );
         assert!(
-            state.all_creature_types.iter().any(|i| i == "Golem"),
-            "Golem must be recognized via corpus seeding (#1472 Morophon)"
+            state.all_creature_types.iter().any(|i| i == "Testgolem"),
+            "Testgolem must be recognized via corpus seeding (#1472 Morophon)"
         );
         assert!(
             state.all_creature_types.iter().any(|i| i == "Bear"),
             "deck-listed subtype must still appear"
+        );
+        // CR 205.3m: the dialog offers a type neither the deck nor the corpus prints.
+        assert!(
+            crate::game::effects::choose::compute_options(
+                &state,
+                &crate::types::ability::ChoiceType::creature_type(),
+                PlayerId(0),
+                crate::types::identifiers::ObjectId(0),
+                None,
+                None,
+                &[],
+            )
+            .iter()
+            .any(|option| option == "Army"),
+            "Army must be offered although no card face prints it"
         );
         // Sorted and deduped.
         let mut sorted = state.all_creature_types.clone();
@@ -5194,11 +5557,14 @@ mod tests {
         // The db == None path must still seed creature types from the loaded
         // deck (the existing fallback behavior in `load_deck_into_state`).
         // This guards against regressing the safety net when callers do not
-        // thread a CardDatabase through.
+        // thread a CardDatabase through. The subtype is made up, so only the
+        // deck can supply it.
+        let mut testbear = make_creature_face();
+        testbear.card_type.subtypes = vec!["Testbear".to_string()];
         let payload = DeckPayload {
             player: PlayerDeckPayload {
                 main_deck: vec![DeckEntry {
-                    card: make_creature_face(),
+                    card: testbear,
                     count: 1,
                 }],
                 ..Default::default()
@@ -5209,7 +5575,7 @@ mod tests {
 
         let mut state = GameState::new_two_player(42);
         load_and_hydrate_decks(&mut state, &payload, None);
-        assert!(state.all_creature_types.iter().any(|i| i == "Bear"));
+        assert!(state.all_creature_types.iter().any(|i| i == "Testbear"));
     }
 
     #[test]
@@ -5220,7 +5586,7 @@ mod tests {
             card_type: CardType {
                 supertypes: vec![],
                 core_types: vec![crate::types::card_type::CoreType::Creature],
-                subtypes: vec!["Angel".to_string(), "Cleric".to_string()],
+                subtypes: vec!["Testangel".to_string(), "Testcleric".to_string()],
             },
             ..make_creature_face()
         };
@@ -5239,9 +5605,10 @@ mod tests {
 
         load_deck_into_state(&mut state, &payload);
 
-        // Commander creature subtypes are collected for Changeling CDA
-        assert!(state.all_creature_types.iter().any(|i| i == "Angel"));
-        assert!(state.all_creature_types.iter().any(|i| i == "Cleric"));
+        // Commander creature subtypes are collected for Changeling CDA. They are
+        // made up, so the committed vocabulary cannot supply them.
+        assert!(state.all_creature_types.iter().any(|i| i == "Testangel"));
+        assert!(state.all_creature_types.iter().any(|i| i == "Testcleric"));
     }
 
     fn twin_face_json(oracle_id: &str) -> serde_json::Value {

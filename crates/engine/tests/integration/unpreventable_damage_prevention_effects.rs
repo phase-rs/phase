@@ -35,6 +35,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -167,7 +168,10 @@ fn outfitted_jouster_sacrifices_the_attached_equipment_its_controller_picks() {
         Zone::Battlefield
     );
     assert_eq!(runner.state().objects[&jouster].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&jouster].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&jouster].damage_marked(Reader::Outside),
+        0
+    );
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
@@ -414,7 +418,7 @@ fn answer(
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -455,7 +459,7 @@ fn assert_settled(runner: &GameRunner) {
 fn assert_shielded_once(runner: &GameRunner, champion: ObjectId) {
     let object = &runner.state().objects[&champion];
     assert_eq!(object.zone, Zone::Battlefield);
-    assert_eq!(object.damage_marked, 0);
+    assert_eq!(object.damage_marked(Reader::Outside), 0);
     assert_eq!(plus_counters(runner, champion), 0);
 }
 
@@ -478,11 +482,19 @@ fn jared_carthalion_is_shielded_only_while_its_controller_is_the_monarch() {
         assert_settled(&runner);
         let object = &runner.state().objects[&jared];
         if shielded {
-            assert_eq!(object.damage_marked, 0, "monarch {monarch:?}");
+            assert_eq!(
+                object.damage_marked(Reader::Outside),
+                0,
+                "monarch {monarch:?}"
+            );
             assert_eq!(plus_counters(&runner, jared), 2, "monarch {monarch:?}");
             assert_eq!(prevented(&events), 1, "monarch {monarch:?}");
         } else {
-            assert_eq!(object.damage_marked, 2, "monarch {monarch:?}");
+            assert_eq!(
+                object.damage_marked(Reader::Outside),
+                2,
+                "monarch {monarch:?}"
+            );
             assert_eq!(plus_counters(&runner, jared), 0, "monarch {monarch:?}");
             assert_eq!(prevented(&events), 0, "monarch {monarch:?}");
         }
@@ -510,7 +522,10 @@ fn jared_carthalion_reads_the_monarchy_before_combat_damage_moves_it() {
     );
 
     assert_eq!(plus_counters(&runner, jared), 2);
-    assert_eq!(runner.state().objects[&jared].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&jared].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.state().players[1].life, 18);
     // Reach guard: the monarchy changes only after the batch, through the trigger.
     assert_eq!(runner.state().monarch, Some(P1));
@@ -542,7 +557,11 @@ fn counter_guards_shield_only_while_a_counter_is_on_the_host() {
         let events = cast(&mut runner, bolt, vec![TargetRef::Object(host)]);
 
         assert_settled(&runner);
-        assert_eq!(runner.state().objects[&host].damage_marked, 0, "{name}");
+        assert_eq!(
+            runner.state().objects[&host].damage_marked(Reader::Outside),
+            0,
+            "{name}"
+        );
         assert_eq!(plus_counters(&runner, host), remaining, "{name}");
         assert_eq!(prevented(&events), 1, "{name}");
     }
@@ -570,8 +589,522 @@ fn counter_guards_shield_only_while_a_counter_is_on_the_host() {
     assert_settled(&runner);
     assert_eq!(runner.state().objects[&champion].zone, Zone::Graveyard);
     assert_eq!(damage_dealt_to(&events, champion), vec![3]);
-    assert_eq!(runner.state().objects[&conjurant].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&conjurant].damage_marked(Reader::Outside),
+        3
+    );
     assert_eq!(prevented(&events), 0);
+}
+
+/// CR 615.5 + CR 615.12 + CR 704.5g: Shock deals two damage through
+/// Leyline. Removing the landfall counter then makes that damage lethal.
+#[test]
+fn undergrowth_champion_removes_its_landfall_counter_for_unpreventable_damage() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Leyline of Punishment", Zone::Battlefield, db);
+    let champion = scenario.add_real_card(P0, "Undergrowth Champion", Zone::Battlefield, db);
+    let mountain = scenario.add_real_card(P0, "Mountain", Zone::Hand, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&mountain].card_id;
+    let mut events = runner
+        .act(GameAction::PlayLand {
+            object_id: mountain,
+            card_id,
+        })
+        .expect("play the Mountain and trigger landfall")
+        .events;
+    drive(&mut runner, &mut vec![], &mut events);
+    assert_settled(&runner);
+    assert_eq!(plus_counters(&runner, champion), 1);
+
+    let events = cast(&mut runner, shock, vec![TargetRef::Object(champion)]);
+    assert_settled(&runner);
+    assert_eq!(prevented(&events), 0);
+    let damage = dealt(&events, shock, champion);
+    let removed = removed_plus_counters(&events, champion);
+    assert!(
+        matches!((damage.as_slice(), removed.as_slice()), ([(hit, 2)], [(remove, 1)]) if hit < remove),
+        "damage: {damage:?}, counter removal: {removed:?}"
+    );
+    assert_eq!(runner.state().objects[&champion].zone, Zone::Graveyard);
+}
+
+fn warden_with_two_shield_counters() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Leyline of Punishment", Zone::Battlefield, db);
+    let warden = scenario
+        .add_creature_to_hand(P0, "Sanctuary Warden", 5, 5)
+        .from_oracle_text_with_keywords(
+            &["Flying"],
+            "Flying\nThis creature enters with two shield counters on it.\nWhenever this creature enters or attacks, you may remove a counter from a creature or planeswalker you control. If you do, draw a card and create a 1/1 green and white Citizen creature token.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            generic: 4,
+            shards: vec![ManaCostShard::White; 2],
+        })
+        .id();
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    let steam_blast = scenario.add_real_card(P0, "Steam Blast", Zone::Hand, db);
+    for _ in 0..8 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let mut runner = scenario.build();
+    cast(&mut runner, warden, vec![]);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let mut events = runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("decline the Warden's counter removal")
+        .events;
+    drive(&mut runner, &mut vec![], &mut events);
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&warden].counters(Reader::Outside)[&CounterType::Shield],
+        2
+    );
+    (runner, warden, shock, steam_blast)
+}
+
+fn assert_warden_shield_removed_after_damage(
+    runner: &GameRunner,
+    warden: ObjectId,
+    spell: ObjectId,
+    expected_recipients: usize,
+    events: &[GameEvent],
+) {
+    assert_settled(runner);
+    assert_eq!(prevented(events), 0);
+    let removals = removed_counters(events, warden, &CounterType::Shield);
+    let [(removal, 1)] = removals.as_slice() else {
+        panic!("expected one shield counter removal, got {removals:?}");
+    };
+    let hits = dealt(events, spell, warden);
+    let [(hit, 2)] = hits.as_slice() else {
+        panic!("expected one 2-damage hit on the Warden, got {hits:?}");
+    };
+    assert!(
+        hit < removal,
+        "damage at {hit}, shield removal at {removal}"
+    );
+    let damage_positions: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            matches!(event, GameEvent::DamageDealt { source_id, amount: 2, .. } if *source_id == spell)
+                .then_some(index)
+        })
+        .collect();
+    assert_eq!(damage_positions.len(), expected_recipients);
+    assert!(damage_positions.iter().all(|position| position < removal));
+    let warden = &runner.state().objects[&warden];
+    assert_eq!(warden.zone, Zone::Battlefield);
+    assert_eq!(warden.damage_marked(Reader::Outside), 2);
+    assert_eq!(warden.counters(Reader::Outside)[&CounterType::Shield], 1);
+}
+
+/// CR 122.1c + CR 615.5 + CR 615.12: the two damage is dealt before the shield counter comes off.
+#[test]
+fn unpreventable_shock_deals_damage_before_removing_wardens_shield_counter() {
+    let (mut runner, warden, shock, _) = warden_with_two_shield_counters();
+    let events = cast(&mut runner, shock, vec![TargetRef::Object(warden)]);
+    assert_warden_shield_removed_after_damage(&runner, warden, shock, 1, &events);
+}
+
+/// CR 615.5: the shield's additional effect follows the entire damage event.
+#[test]
+fn unpreventable_steam_blast_hits_all_recipients_before_removing_wardens_shield_counter() {
+    let (mut runner, warden, _, steam_blast) = warden_with_two_shield_counters();
+    let events = cast(&mut runner, steam_blast, vec![]);
+    assert_warden_shield_removed_after_damage(&runner, warden, steam_blast, 3, &events);
+}
+
+/// CR 615.5 + CR 615.12: Gloom Surgeon exiles cards equal to the damage offered.
+#[test]
+fn gloom_surgeon_exiles_for_unpreventable_malignus_damage() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = rider_board();
+    for _ in 0..4 {
+        scenario.add_real_card(P1, "Mountain", Zone::Library, db);
+    }
+    let malignus = scenario.add_real_card(P0, "Malignus", Zone::Battlefield, db);
+    let surgeon = scenario.add_creature_from_oracle(
+        P1,
+        "Gloom Surgeon",
+        2,
+        1,
+        "If combat damage would be dealt to this creature, prevent that damage and exile that many cards from the top of your library.",
+    )
+    .id();
+    let mut runner = scenario.build();
+    assert_eq!(runner.state().players[1].life, 20);
+    let original_library_size = runner.state().library_of(P1).len();
+    assert!(original_library_size >= 10);
+
+    let combat = fight(&mut runner, &[malignus], &[(surgeon, malignus)], None);
+    assert_batch_settled(&runner);
+    assert_eq!(prevented(&combat.events), 0);
+    let hits = dealt(&combat.events, malignus, surgeon);
+    let [(hit, 10)] = hits.as_slice() else {
+        panic!("expected one 10-damage hit from Malignus, got {hits:?}");
+    };
+    let exiles: Vec<_> = combat
+        .events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    from: Some(Zone::Library),
+                    to: Zone::Exile,
+                    ..
+                }
+            )
+            .then_some(index)
+        })
+        .collect();
+    assert_eq!(exiles.len(), 10);
+    assert!(exiles.iter().all(|index| index > hit));
+    assert_eq!(
+        runner.state().library_of(P1).len(),
+        original_library_size - 10
+    );
+}
+
+/// CR 510.2 + CR 700.1: Nine Lives applies separately to each attacking source.
+#[test]
+fn nine_lives_adds_one_counter_per_simultaneous_damage_source() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = rider_board();
+    let enchantment = scenario.add_real_card(P1, "Nine Lives", Zone::Battlefield, db);
+    let first = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    let second = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    let incarnation = CounterType::Generic("incarnation".to_owned());
+
+    assert_eq!(
+        runner.state().objects[&enchantment]
+            .counters(Reader::Outside)
+            .get(&incarnation),
+        None
+    );
+    let combat = fight(&mut runner, &[first, second], &[], None);
+    assert_batch_settled(&runner);
+    let prevented_to_player = combat
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented {
+                target: TargetRef::Player(P1),
+                amount,
+                ..
+            } => Some(amount),
+            _ => None,
+        })
+        .sum::<u32>();
+    assert_eq!(prevented_to_player, 2);
+    assert_eq!(life(&runner, P1), 20);
+    assert_eq!(
+        runner.state().objects[&enchantment].counters(Reader::Outside)[&incarnation],
+        2
+    );
+}
+
+/// CR 608.2f + CR 700.1: redirection preserves the source of simultaneous damage.
+#[test]
+fn nine_lives_prevents_direct_and_redirected_earthquake_once() {
+    assert_nine_lives_prevents_split_earthquake(false);
+}
+
+#[test]
+fn nine_lives_prevention_scope_survives_replacement_order_resumes() {
+    assert_nine_lives_prevents_split_earthquake(true);
+}
+
+fn assert_nine_lives_prevents_split_earthquake(order_replacements: bool) {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = main_phase();
+    let nine_lives = scenario.add_real_card(P1, "Nine Lives", Zone::Battlefield, db);
+    let other_shield =
+        order_replacements.then(|| scenario.add_real_card(P1, "Nine Lives", Zone::Battlefield, db));
+    let earthquake = scenario.add_real_card(P0, "Earthquake", Zone::Hand, db);
+    let harms_way = scenario.add_real_card(P0, "Harm's Way", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+    let mut committed = runner.cast(earthquake).x(2).commit();
+    let response = committed.cast(harms_way).target_player(P1).resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = response.final_waiting_for()
+    else {
+        panic!("Harm's Way must offer the stacked Earthquake");
+    };
+    assert_eq!(*player, P0);
+    assert!(options.contains(&earthquake));
+    let mut events = committed
+        .act(GameAction::ChooseDamageSource { source: earthquake })
+        .expect("choose Earthquake for Harm's Way")
+        .events;
+    assert_eq!(runner.state().objects[&harms_way].zone, Zone::Graveyard);
+    drive(&mut runner, &mut Vec::new(), &mut events);
+
+    let incarnation = CounterType::Generic("incarnation".to_owned());
+    if let Some(other_shield) = other_shield {
+        for _ in 0..2 {
+            assert_order_prompt(
+                &runner,
+                P1,
+                &[nine_lives, other_shield],
+                "Earthquake damage to P1",
+            );
+            assert_eq!(
+                runner.state().objects[&nine_lives]
+                    .counters(Reader::Outside)
+                    .get(&incarnation),
+                None
+            );
+            answer_one(&mut runner, Pick::From(nine_lives), nine_lives, &mut events);
+        }
+        assert_eq!(
+            runner.state().objects[&other_shield]
+                .counters(Reader::Outside)
+                .get(&incarnation),
+            None
+        );
+    }
+
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+    assert!(state.resolution_stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    let prevented = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented {
+                target: TargetRef::Player(P1),
+                amount,
+                ..
+            } => Some(amount),
+            _ => None,
+        })
+        .sum::<u32>();
+    assert_eq!(prevented, 4);
+    assert_eq!(life(&runner, P0), 20);
+    assert_eq!(life(&runner, P1), 20);
+    assert_eq!(
+        state.objects[&nine_lives].counters(Reader::Outside)[&incarnation],
+        1
+    );
+}
+
+/// CR 510.2 + CR 615.5: one shield covers both preventable hits.
+#[test]
+fn undergrowth_champion_loses_one_counter_for_simultaneous_preventable_damage() {
+    assert_champion_spends_one_counter(false, false, 2, 0);
+}
+
+/// CR 510.2 + CR 615.12: the same shield covers the Elf and Malignus together.
+#[test]
+fn undergrowth_champion_loses_one_counter_for_simultaneous_mixed_damage() {
+    assert_champion_spends_one_counter(false, true, 1, 2);
+}
+
+/// CR 510.2 + CR 615.12a: both blockers deal damage, and the rider applies once.
+#[test]
+fn undergrowth_champion_loses_one_counter_for_simultaneous_unpreventable_damage() {
+    assert_champion_spends_one_counter(true, false, 0, 2);
+}
+
+fn assert_champion_spends_one_counter(
+    leyline: bool,
+    malignus: bool,
+    expected_prevented: u32,
+    expected_marked: u32,
+) {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = rider_board();
+    scenario.with_life(P0, 4);
+    if leyline {
+        scenario.add_real_card(P0, "Leyline of Punishment", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Exploration", Zone::Battlefield, db);
+    let champion = scenario.add_real_card(P0, "Undergrowth Champion", Zone::Battlefield, db);
+    let lands = [
+        scenario.add_real_card(P0, "Mountain", Zone::Hand, db),
+        scenario.add_real_card(P0, "Forest", Zone::Hand, db),
+    ];
+    let first = scenario.add_real_card(
+        P1,
+        if malignus {
+            "Malignus"
+        } else {
+            "Llanowar Elves"
+        },
+        Zone::Battlefield,
+        db,
+    );
+    let second = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    for land in lands {
+        let card_id = runner.state().objects[&land].card_id;
+        let mut events = runner
+            .act(GameAction::PlayLand {
+                object_id: land,
+                card_id,
+            })
+            .expect("play a land and trigger landfall")
+            .events;
+        drive(&mut runner, &mut vec![], &mut events);
+        assert_settled(&runner);
+    }
+    assert_eq!(plus_counters(&runner, champion), 2);
+
+    let combat = fight(
+        &mut runner,
+        &[champion],
+        &[(first, champion), (second, champion)],
+        None,
+    );
+    assert_batch_settled(&runner);
+    let hits = damage_dealt_to(&combat.events, champion);
+    let malignus_hit = if leyline {
+        assert_eq!(hits, vec![1, 1]);
+        None
+    } else if malignus {
+        assert_eq!(hits, vec![2]);
+        let from_malignus = dealt(&combat.events, first, champion);
+        let [(index, 2)] = from_malignus.as_slice() else {
+            panic!("expected one 2-damage hit from Malignus, got {from_malignus:?}");
+        };
+        Some(*index)
+    } else {
+        assert!(hits.is_empty());
+        None
+    };
+    let prevented_amounts: Vec<_> = combat
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented {
+                target: TargetRef::Object(target),
+                amount,
+                ..
+            } if *target == champion => Some(*amount),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prevented_amounts.iter().sum::<u32>(), expected_prevented);
+    assert_eq!(
+        prevented(&combat.events),
+        usize::from(expected_prevented > 0)
+    );
+    let removals = removed_plus_counters(&combat.events, champion);
+    let [(removed_at, 1)] = removals.as_slice() else {
+        panic!("expected one counter removal, got {removals:?}");
+    };
+    if let Some(hit_at) = malignus_hit {
+        assert!(hit_at < *removed_at, "the rider follows the combat hit");
+    }
+    let object = &runner.state().objects[&champion];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert_eq!(object.damage_marked(Reader::Outside), expected_marked);
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
+    assert_eq!(plus_counters(&runner, champion), 1);
+}
+
+/// CR 122.1c + CR 510.2 + CR 615.12: one shield effect covers both hits.
+/// Its counter comes off once, including when neither hit can be prevented.
+#[test]
+fn one_shield_counter_is_removed_for_simultaneous_damage_to_palace_guard() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    for unpreventable in [false, true] {
+        let mut scenario = rider_board();
+        if unpreventable {
+            scenario.add_real_card(P0, "Leyline of Punishment", Zone::Battlefield, db);
+        }
+        let guard = scenario.add_real_card(P1, "Palace Guard", Zone::Battlefield, db);
+        let first = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+        let second = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+        let boons = [
+            scenario.add_real_card(P0, "Boon of Safety", Zone::Hand, db),
+            scenario.add_real_card(P0, "Boon of Safety", Zone::Hand, db),
+        ];
+        for _ in 0..2 {
+            scenario.add_basic_land(P0, ManaColor::White);
+        }
+        let mut runner = scenario.build();
+        for boon in boons {
+            runner.cast(boon).target_object(guard).resolve();
+            assert_settled(&runner);
+        }
+        assert_eq!(
+            runner.state().objects[&guard].counters(Reader::Outside)[&CounterType::Shield],
+            2
+        );
+
+        let combat = fight(
+            &mut runner,
+            &[first, second],
+            &[(guard, first), (guard, second)],
+            None,
+        );
+        assert_batch_settled(&runner);
+        let hits = damage_dealt_to(&combat.events, guard);
+        if unpreventable {
+            assert_eq!(hits, vec![1, 1]);
+            assert_eq!(prevented(&combat.events), 0);
+        } else {
+            assert!(hits.is_empty());
+            assert!(combat.events.iter().any(|event| matches!(
+                event,
+                GameEvent::DamagePrevented { target: TargetRef::Object(id), amount: 2, .. }
+                    if *id == guard
+            )));
+            assert_eq!(prevented(&combat.events), 1);
+        }
+        let removals = removed_counters(&combat.events, guard, &CounterType::Shield);
+        let [(removal, 1)] = removals.as_slice() else {
+            panic!("unpreventable: {unpreventable}, removals: {removals:?}");
+        };
+        if unpreventable {
+            for attacker in [first, second] {
+                let hits = dealt(&combat.events, attacker, guard);
+                assert!(
+                    matches!(hits.as_slice(), [(hit, 1)] if hit < removal),
+                    "{hits:?}"
+                );
+            }
+        }
+        let guard = &runner.state().objects[&guard];
+        assert_eq!(
+            guard.counters(Reader::Outside).get(&CounterType::Shield),
+            Some(&1)
+        );
+        assert_eq!(guard.zone, Zone::Battlefield);
+    }
 }
 
 /// CR 510.2 + Undergrowth Champion's ruling ("its prevention effect will apply once to all that
@@ -654,7 +1187,7 @@ fn undergrowth_champion_keeps_its_reading_across_both_orders_of_a_double_block()
             assert_batch_settled(&runner);
             let object = &runner.state().objects[&champion];
             assert_eq!(object.zone, Zone::Battlefield, "{label}");
-            assert_eq!(object.damage_marked, 0, "{label}");
+            assert_eq!(object.damage_marked(Reader::Outside), 0, "{label}");
             assert!(
                 damage_dealt_to(&combat.events, champion).is_empty(),
                 "{label}"
@@ -739,7 +1272,7 @@ fn undergrowth_champion_keeps_its_batch_reading_across_a_combat_park() {
             let label = format!("round trip {round_trip}, second Scales {second_scales}");
             assert_batch_settled(&runner);
             assert_eq!(
-                runner.state().objects[&champion].damage_marked,
+                runner.state().objects[&champion].damage_marked(Reader::Outside),
                 3,
                 "{label}"
             );
@@ -791,7 +1324,10 @@ fn a_later_combat_damage_step_reads_the_guard_afresh() {
 
     assert_batch_settled(&runner);
     assert_eq!(damage_dealt_to(&combat.events, champion), vec![1]);
-    assert_eq!(runner.state().objects[&champion].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&champion].damage_marked(Reader::Outside),
+        1
+    );
     // Reach guards: the first-strike portion was prevented and took the counter, and the
     // Champion's regular damage killed the Ace.
     assert_eq!(prevented(&combat.events), 1);
@@ -886,7 +1422,10 @@ fn outfitted_jouster_is_shielded_only_while_equipped() {
         assert_settled(&runner);
         if equipped {
             assert_eq!(runner.state().objects[&jouster].zone, Zone::Battlefield);
-            assert_eq!(runner.state().objects[&jouster].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&jouster].damage_marked(Reader::Outside),
+                0
+            );
             assert_eq!(runner.state().objects[&bonesplitter].zone, Zone::Graveyard);
             assert_eq!(prevented(&events), 1);
         } else {
@@ -928,7 +1467,10 @@ fn a_false_guard_stays_false_when_a_rider_adds_a_counter() {
     );
     assert_settled(&runner);
     assert_eq!(plus_counters(&runner, champion), 4, "Vigor");
-    assert_eq!(runner.state().objects[&champion].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&champion].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(prevented(&events), 1);
 
     // Panther Habit under Band Together.
@@ -951,7 +1493,10 @@ fn a_false_guard_stays_false_when_a_rider_adds_a_counter() {
     );
     assert_settled(&runner);
     assert_eq!(plus_counters(&runner, champion), 4, "Panther Habit");
-    assert_eq!(runner.state().objects[&champion].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&champion].damage_marked(Reader::Outside),
+        0
+    );
 
     // Panther Habit, double-blocked (CR 510.2).
     let mut scenario = main_phase();
@@ -972,7 +1517,10 @@ fn a_false_guard_stays_false_when_a_rider_adds_a_counter() {
         4,
         "Panther Habit in combat"
     );
-    assert_eq!(runner.state().objects[&champion].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&champion].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 struct FurnaceBand {
@@ -1116,9 +1664,9 @@ fn every_stashed_portion_carries_the_batch_reading() {
 
 /// The Champion's printed shield and Acolyte's Reward's resolved shield, as the prompt names them.
 const CHAMPION_SHIELD: &str = "If damage would be dealt to ~ while it has a +1/+1 counter on it, prevent that damage and remove a +1/+1 counter from ~.";
-const ACOLYTES_REWARD_SHIELD: &str = "Prevent damage";
+const ACOLYTES_REWARD_SHIELD: &str = "Prevent damage with Acolyte's Reward";
 /// The summary Test of Faith's shield shows under the creature it protects.
-const TEST_OF_FAITH_SHIELD: &str = "Prevent damage";
+const TEST_OF_FAITH_SHIELD: &str = "Prevent damage with Test of Faith";
 /// Phytohydra's substitution as its prompt shows it.
 const PHYTOHYDRA_SUBSTITUTION: &str =
     "If damage would be dealt to ~, put that many +1/+1 counters on it instead.";
@@ -1240,7 +1788,7 @@ fn fight_damage_redirected_to_the_host_meets_one_reading() {
     for nomad in nomads {
         let object = &runner.state().objects[&nomad];
         assert_eq!(object.zone, Zone::Battlefield);
-        assert_eq!(object.damage_marked, 0);
+        assert_eq!(object.damage_marked(Reader::Outside), 0);
         assert!(damage_dealt_to(&events, nomad).is_empty());
     }
     assert_eq!(prevented(&events), 1);
@@ -1287,11 +1835,17 @@ fn a_fights_capped_redirects_ask_the_recipients_shield_choice() {
         "the redirected hit offers both shields: {prompts:?}"
     );
     for nomad in nomads {
-        assert_eq!(runner.state().objects[&nomad].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&nomad].damage_marked(Reader::Outside),
+            0
+        );
         assert!(damage_dealt_to(&events, nomad).is_empty());
     }
     assert!(damage_dealt_to(&events, wall).is_empty());
-    assert_eq!(runner.state().objects[&wall].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(prevented(&events), 1);
     let completions = events[fight_cast..]
         .iter()
@@ -1382,7 +1936,10 @@ fn polukranos_still_removes_counters_after_unpreventable_damage() {
             assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
         } else {
             assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
-            assert_eq!(runner.state().objects[&host].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&host].damage_marked(Reader::Outside),
+                0
+            );
             assert_eq!(plus_counters(&runner, host), 3);
         }
     }
@@ -1437,11 +1994,17 @@ fn a_capped_redirects_part_meets_its_new_recipients_protection() {
             .collect();
         if stomped {
             assert_eq!(damage_dealt_to(&events, knight), vec![1], "stomped");
-            assert_eq!(runner.state().objects[&knight].damage_marked, 1);
+            assert_eq!(
+                runner.state().objects[&knight].damage_marked(Reader::Outside),
+                1
+            );
             assert!(knight_prevented.is_empty(), "stomped: nothing is prevented");
         } else {
             assert!(damage_dealt_to(&events, knight).is_empty());
-            assert_eq!(runner.state().objects[&knight].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&knight].damage_marked(Reader::Outside),
+                0
+            );
             // CR 615.13: the batch's aggregate `DamagePrevented` names the shield's host, and
             // protection's prevention has none, so it carries the sourceless `ObjectId(0)`, not
             // the Giant.
@@ -1489,7 +2052,7 @@ fn a_capped_redirects_part_offers_protection_beside_a_competing_shield() {
         let pick = if protection_first {
             Pick::Described("Prevent damage with protection from Red")
         } else {
-            Pick::Described("Prevent damage")
+            Pick::Described(TEST_OF_FAITH_SHIELD)
         };
         let prompts = answer(&mut runner, &[pick], knight, &mut events);
 
@@ -1583,8 +2146,14 @@ fn an_answered_capped_redirect_asks_its_recipients_choice_in_apnap_order() {
         vec![P1, P0, P1],
         "P0's choice for the Wall before P1's next"
     );
-    assert_eq!(runner.state().objects[&wall].damage_marked, 0);
-    assert_eq!(runner.state().objects[&nomads].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&nomads].damage_marked(Reader::Outside),
+        0
+    );
     // The Wall's redirected 1 and the Nomads' remaining 2, each prevented.
     assert_eq!(prevented(&events), 2);
 }
@@ -1757,8 +2326,8 @@ fn a_fight_waits_behind_dralnus_sacrifice() {
             for other in permanents.iter().filter(|&&id| id != sacrificed) {
                 assert_eq!(state.objects[other].zone, Zone::Battlefield);
             }
-            assert_eq!(state.objects[&dralnu].damage_marked, 0);
-            assert_eq!(state.objects[&hydra].damage_marked, 0);
+            assert_eq!(state.objects[&dralnu].damage_marked(Reader::Outside), 0);
+            assert_eq!(state.objects[&hydra].damage_marked(Reader::Outside), 0);
             assert_eq!(
                 plus_counters(&runner, hydra),
                 3,
@@ -1987,7 +2556,10 @@ fn one_dealers_clauses_keep_a_false_reading() {
 
     assert_settled(&runner);
     assert_eq!(plus_counters(&runner, champion), 6);
-    assert_eq!(runner.state().objects[&champion].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&champion].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(prevented(&events), 2);
 }
 
@@ -2021,8 +2593,14 @@ fn a_joined_clause_after_stashed_portions_keeps_the_reading() {
             runner.state().waiting_for,
             WaitingFor::ReplacementChoice { .. }
         ));
-        assert_eq!(runner.state().objects[&first_ox].damage_marked, 0);
-        assert_eq!(runner.state().objects[&second_ox].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&first_ox].damage_marked(Reader::Outside),
+            0
+        );
+        assert_eq!(
+            runner.state().objects[&second_ox].damage_marked(Reader::Outside),
+            0
+        );
         let pick = [Pick::From(champion), Pick::From(furnace)][first_pick];
         let prompts = answer(&mut runner, &[pick], champion, &mut events);
 
@@ -2030,8 +2608,14 @@ fn a_joined_clause_after_stashed_portions_keeps_the_reading() {
         assert_eq!(prompts.len(), 2, "{pick:?}");
         assert_shielded_once(&runner, champion);
         assert_eq!(prevented(&events), 2, "{pick:?}");
-        assert_eq!(runner.state().objects[&first_ox].damage_marked, 6);
-        assert_eq!(runner.state().objects[&second_ox].damage_marked, 6);
+        assert_eq!(
+            runner.state().objects[&first_ox].damage_marked(Reader::Outside),
+            6
+        );
+        assert_eq!(
+            runner.state().objects[&second_ox].damage_marked(Reader::Outside),
+            6
+        );
         assert_eq!(runner.state().players[0].life, 18);
     }
 }
@@ -2364,7 +2948,10 @@ fn a_pause_in_the_first_clause_keeps_the_runs_reading() {
             .count();
         assert_eq!(at_champion, 2, "furnace first: {furnace_first}");
         assert!(damage_dealt_to(&events, walker).is_empty());
-        assert_eq!(runner.state().objects[&walker].loyalty, Some(5));
+        assert_eq!(
+            runner.state().objects[&walker].loyalty(Reader::Outside),
+            Some(5)
+        );
     }
 }
 
@@ -2551,7 +3138,10 @@ fn a_cast_outfitted_jouster_is_shielded_by_its_conjured_equipment() {
     drive(&mut runner, &mut Vec::new(), &mut events);
 
     assert_settled(&runner);
-    assert_eq!(runner.state().objects[&jouster].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&jouster].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.state().objects[&plate].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&jouster].attachments, vec![lance]);
 }
@@ -2649,7 +3239,7 @@ fn lifelink_aura(scenario: &mut GameScenario, owner: PlayerId) -> ObjectId {
 
 fn minus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Minus1Minus1)
         .copied()
         .unwrap_or(0)
@@ -3364,7 +3954,7 @@ fn a_wither_leg_pauses_on_its_counters_inside_a_resumed_combat_batch() {
             );
             let object = &runner.state().objects[&champion];
             assert_eq!(object.zone, Zone::Battlefield, "{label}");
-            assert_eq!(object.damage_marked, 0, "{label}");
+            assert_eq!(object.damage_marked(Reader::Outside), 0, "{label}");
             assert!(
                 damage_dealt_to(&combat.events, champion).is_empty(),
                 "{label}"
@@ -3753,8 +4343,14 @@ fn phytohydras_counter_order_is_asked_inside_the_batch() {
             None => assert!(combat.prompts.is_empty()),
         }
         assert_eq!(plus_counters(&runner, hydra), expected);
-        assert_eq!(runner.state().objects[&hydra].damage_marked, 0);
-        assert_eq!(runner.state().objects[&bears].damage_marked, 1);
+        assert_eq!(
+            runner.state().objects[&hydra].damage_marked(Reader::Outside),
+            0
+        );
+        assert_eq!(
+            runner.state().objects[&bears].damage_marked(Reader::Outside),
+            1
+        );
 
         bolt_at(&mut runner, bolt, courser);
         assert_eq!(runner.state().objects[&courser].zone, Zone::Graveyard);
@@ -3764,7 +4360,7 @@ fn phytohydras_counter_order_is_asked_inside_the_batch() {
 /// The +1/+1 counters on `id`, read from a state at a prompt.
 fn plus_counters_in(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -3966,9 +4562,15 @@ fn dralnus_sacrifice_precedes_test_of_faiths_counters_in_combat() {
         .iter()
         .all(|&(_, actor)| actor == P0));
     assert_eq!(plus_counters(&runner, dralnu), 3);
-    assert_eq!(runner.state().objects[&dralnu].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&dralnu].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.state().objects[&dralnu].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&baloth].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&baloth].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 /// L1's sibling and negative. With a Grizzly Bears sacrificed instead, Hardened Scales stays and
@@ -4000,8 +4602,14 @@ fn dralnus_sacrifice_with_hardened_scales_kept_or_dralnu_first() {
         "got {}",
         plus_counters(&runner, dralnu)
     );
-    assert_eq!(runner.state().objects[&dralnu].damage_marked, 0);
-    assert_eq!(runner.state().objects[&baloth].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&dralnu].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&baloth].damage_marked(Reader::Outside),
+        3
+    );
 
     let DralnuFight {
         runner,
@@ -4021,8 +4629,14 @@ fn dralnus_sacrifice_with_hardened_scales_kept_or_dralnu_first() {
     assert_eq!(runner.state().objects[&dralnu].zone, Zone::Battlefield);
     assert_eq!(plus_counters(&runner, dralnu), 0);
     assert!(counters_added_to(&combat.events, dralnu).is_empty());
-    assert_eq!(runner.state().objects[&dralnu].damage_marked, 0);
-    assert_eq!(runner.state().objects[&baloth].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&dralnu].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&baloth].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 /// L3, CR 616.1 + CR 616.1g: an earlier rider's own order prompt inside a combat leg is asked,
@@ -4096,7 +4710,11 @@ fn test_of_faiths_counter_order_is_asked_behind_phytohydras() {
             actors.starts_with(&[P1, P0]) && actors[1..].iter().all(|&actor| actor == P0),
             "{label}: Phytohydra's counter event must precede Test of Faith: {additions:?}"
         );
-        assert_eq!(runner.state().objects[&hydra].damage_marked, 0, "{label}");
+        assert_eq!(
+            runner.state().objects[&hydra].damage_marked(Reader::Outside),
+            0,
+            "{label}"
+        );
         totals.push(plus_counters(&runner, hydra));
     }
     // strict-failure: the card reads one event of 3 for Test of Faith's counters: Hardened Scales
@@ -4141,7 +4759,11 @@ fn gatta_and_luzzus_counter_order_is_asked_after_the_batch() {
 
         assert_batch_settled(&runner);
         assert_eq!(prevented(&combat.events), 1, "{label}");
-        assert_eq!(runner.state().objects[&bears].damage_marked, 0, "{label}");
+        assert_eq!(
+            runner.state().objects[&bears].damage_marked(Reader::Outside),
+            0,
+            "{label}"
+        );
         assert_eq!(
             runner.state().objects[&blocker].zone,
             Zone::Graveyard,
@@ -4239,7 +4861,10 @@ fn a_lifelink_answer_then_gatta_and_luzzus_rider() {
         );
         assert_eq!(life(&runner, P0) - life_before, 5);
         assert_eq!(prevented(&combat.events), 1);
-        assert_eq!(runner.state().objects[&child].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&child].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(runner.state().objects[&blocker].zone, Zone::Graveyard);
         let counters = plus_counters(&runner, child);
         match counter_sources {
@@ -4297,7 +4922,11 @@ fn channel_harms_may_is_asked_after_the_batch() {
             assert_batch_settled(&runner);
             assert!(combat.prompts.is_empty(), "{label}");
             assert_eq!(prevented(&combat.events), 0, "{label}");
-            assert_eq!(runner.state().objects[&giant].damage_marked, 0, "{label}");
+            assert_eq!(
+                runner.state().objects[&giant].damage_marked(Reader::Outside),
+                0,
+                "{label}"
+            );
             assert_eq!(life(&runner, P1), 18, "{label}");
             continue;
         }
@@ -4315,7 +4944,10 @@ fn channel_harms_may_is_asked_after_the_batch() {
         assert_eq!(prevented(&events), 1, "{label}");
         assert_eq!(
             offered_in(&runner),
-            Some(ReplacementActionScope { amount: Some(3) }),
+            Some(ReplacementActionScope {
+                amount: Some(3),
+                damage_offered: Some(3)
+            }),
             "{label}"
         );
         // Seam guard (A3): the prompt is Phase D's park, not a leg's, and it was raised outside
@@ -4336,7 +4968,10 @@ fn channel_harms_may_is_asked_after_the_batch() {
             save_and_load(&mut runner);
             assert_eq!(
                 offered_in(&runner),
-                Some(ReplacementActionScope { amount: Some(3) }),
+                Some(ReplacementActionScope {
+                    amount: Some(3),
+                    damage_offered: Some(3)
+                }),
                 "{label}"
             );
         }
@@ -4346,7 +4981,11 @@ fn channel_harms_may_is_asked_after_the_batch() {
         let state = runner.state();
         assert!(state.pending_combat_lifelink.is_none(), "{label}");
         assert_eq!(state.objects[&bears].zone, Zone::Battlefield, "{label}");
-        assert_eq!(state.objects[&bears].damage_marked, 0, "{label}");
+        assert_eq!(
+            state.objects[&bears].damage_marked(Reader::Outside),
+            0,
+            "{label}"
+        );
         let harm = channel_harm_damage(&result.events, channel_harm);
         if accept {
             assert_eq!(harm, vec![(TargetRef::Object(giant), 3, false)], "{label}");
@@ -4354,7 +4993,11 @@ fn channel_harms_may_is_asked_after_the_batch() {
         } else {
             assert!(harm.is_empty(), "{label}: {harm:?}");
             assert_eq!(state.objects[&giant].zone, Zone::Battlefield, "{label}");
-            assert_eq!(state.objects[&giant].damage_marked, 2, "{label}");
+            assert_eq!(
+                state.objects[&giant].damage_marked(Reader::Outside),
+                2,
+                "{label}"
+            );
         }
 
         finish_the_combat(&mut runner);
@@ -4367,6 +5010,34 @@ fn channel_harms_may_is_asked_after_the_batch() {
             "{label}"
         );
     }
+}
+
+#[test]
+fn channel_harm_does_not_offer_its_rider_for_unpreventable_combat_damage() {
+    let mut scenario = rider_board();
+    scenario.add_enchantment_from_oracle(
+        P0,
+        "Leyline of Punishment",
+        "Players can't gain life. Damage can't be prevented.",
+    );
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let channel_harm = spell(&mut scenario, "Channel Harm", CHANNEL_HARM, true);
+    let mut runner = scenario.build();
+    cast(&mut runner, channel_harm, vec![TargetRef::Object(giant)]);
+
+    let combat = fight(&mut runner, &[bears], &[(giant, bears)], None);
+    assert_batch_settled(&runner);
+    assert_eq!(prevented(&combat.events), 0);
+    assert!(matches!(
+        dealt(&combat.events, giant, bears).as_slice(),
+        [(_, 3)]
+    ));
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&giant].damage_marked(Reader::Outside),
+        2
+    );
 }
 
 /// Answers Abundance ("If you would draw a card, you may instead choose land or nonland and
@@ -4452,12 +5123,21 @@ fn a_may_park_and_a_riders_own_prompt_ask_abundance_and_channel_harm() {
             if abundance && accept { 0 } else { 2 }
         );
         // CR 608.2d: P0 declined Channel Harm's "may", so the Giant takes only the Bears' 2.
-        assert_eq!(runner.state().objects[&giant].damage_marked, 2);
+        assert_eq!(
+            runner.state().objects[&giant].damage_marked(Reader::Outside),
+            2
+        );
         for bears in [first, second] {
             assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
-            assert_eq!(runner.state().objects[&bears].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&bears].damage_marked(Reader::Outside),
+                0
+            );
         }
-        assert_eq!(runner.state().objects[&swans].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&swans].damage_marked(Reader::Outside),
+            0
+        );
 
         bolt_at(&mut runner, bolt, p1_bears);
         assert_eq!(runner.state().objects[&p1_bears].zone, Zone::Graveyard);
@@ -4497,7 +5177,10 @@ fn swans_of_bryn_argolls_draws_ask_abundance() {
             cards_drawn(&combat.events, P0),
             if abundance && accept { 0 } else { 2 }
         );
-        assert_eq!(runner.state().objects[&swans].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&swans].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
 
         bolt_at(&mut runner, bolt, courser);
@@ -4546,7 +5229,10 @@ fn double_strike_asks_abundance_for_the_swans_draw_in_each_damage_step() {
             cards_drawn(&combat.events, P0),
             if abundance && accept { 0 } else { 2 }
         );
-        assert_eq!(runner.state().objects[&swans].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&swans].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(runner.state().objects[&blade].zone, Zone::Graveyard);
 
         bolt_at(&mut runner, bolt, courser);
@@ -4781,7 +5467,10 @@ fn nothing_happens_in_the_batch_after_the_game_ends() {
     for equipment in [lance, plate] {
         assert_ne!(runner.state().objects[&equipment].zone, Zone::Graveyard);
     }
-    assert_eq!(runner.state().objects[&bears].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&bears].damage_marked(Reader::Outside),
+        0
+    );
 
     // The Hydra's board.
     let mut scenario = rider_board();
@@ -4801,7 +5490,10 @@ fn nothing_happens_in_the_batch_after_the_game_ends() {
     assert!(combat.prompts.is_empty());
     assert_eq!(prevented(&combat.events), 0);
     assert_eq!(plus_counters(&runner, hydra), 0);
-    assert_eq!(runner.state().objects[&courser].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&courser].damage_marked(Reader::Outside),
+        0
+    );
 
     // The Hydra declared first: its 5 to the Courser is replaced before the Giant's portion
     // ends the game, and still isn't dealt.
@@ -4818,7 +5510,10 @@ fn nothing_happens_in_the_batch_after_the_game_ends() {
 
     assert_p1_lost_inside_the_batch(&runner, &combat.events);
     assert_nothing_after_the_game_ended(&runner, &combat.events);
-    assert_eq!(runner.state().objects[&courser].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&courser].damage_marked(Reader::Outside),
+        0
+    );
 
     // A combat damage trigger: P0's Grizzly Bears, declared first, is blocked by P1's Swans of
     // Bryn Argoll, and P0 controls Sheoldred, the Apocalypse ("Whenever you draw a card, you gain
@@ -5097,7 +5792,10 @@ fn channel_harms_may_deals_the_prevented_amount_after_a_spell() {
             runner.state().waiting_for
         );
         assert_eq!(prevented(&events), 1, "{label}");
-        let action = Some(ReplacementActionScope { amount: Some(3) });
+        let action = Some(ReplacementActionScope {
+            amount: Some(3),
+            damage_offered: Some(3),
+        });
         assert_eq!(offered_in(&runner), action, "{label}");
         if reload {
             let json = serde_json::to_string(runner.state()).expect("serialize at the prompt");
@@ -5123,14 +5821,22 @@ fn channel_harms_may_deals_the_prevented_amount_after_a_spell() {
                 Zone::Battlefield,
                 "{label}"
             );
-            assert_eq!(runner.state().objects[&giant].damage_marked, 0, "{label}");
+            assert_eq!(
+                runner.state().objects[&giant].damage_marked(Reader::Outside),
+                0,
+                "{label}"
+            );
         }
         assert_eq!(
             runner.state().objects[&bears].zone,
             Zone::Battlefield,
             "{label}"
         );
-        assert_eq!(runner.state().objects[&bears].damage_marked, 0, "{label}");
+        assert_eq!(
+            runner.state().objects[&bears].damage_marked(Reader::Outside),
+            0,
+            "{label}"
+        );
         assert_eq!(life(&runner, P0), 20, "{label}");
     }
 }
@@ -5218,7 +5924,10 @@ fn channel_harms_may_reads_the_prevented_amount_inside_a_resolving_trigger() {
                     assert_eq!(prevented(&events), 1);
                     assert_eq!(
                         offered_in(&runner),
-                        Some(ReplacementActionScope { amount: Some(1) })
+                        Some(ReplacementActionScope {
+                            amount: Some(1),
+                            damage_offered: Some(1)
+                        })
                     );
                     asked = true;
                     GameAction::DecideOptionalEffect { accept }
@@ -5238,14 +5947,17 @@ fn channel_harms_may_reads_the_prevented_amount_inside_a_resolving_trigger() {
         if accept {
             assert_eq!(harm, vec![(TargetRef::Object(dragon), 1, false)]);
             assert_eq!(dragon_state.zone, Zone::Battlefield);
-            assert_eq!(dragon_state.damage_marked, 1);
+            assert_eq!(dragon_state.damage_marked(Reader::Outside), 1);
         } else {
             assert!(harm.is_empty(), "{harm:?}");
             assert_eq!(dragon_state.zone, Zone::Battlefield);
-            assert_eq!(dragon_state.damage_marked, 0);
+            assert_eq!(dragon_state.damage_marked(Reader::Outside), 0);
         }
         assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
-        assert_eq!(runner.state().objects[&bears].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&bears].damage_marked(Reader::Outside),
+            0
+        );
     }
 }
 
@@ -5290,10 +6002,16 @@ fn simultaneous_channel_harm_riders_ask_in_apnap_order() {
     assert_eq!(prevented(&combat.events), 2);
     for id in [attacker, blocker] {
         assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
-        assert_eq!(runner.state().objects[&id].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&id].damage_marked(Reader::Outside),
+            0
+        );
     }
     for id in [p0_courser, p1_courser] {
-        assert_eq!(runner.state().objects[&id].damage_marked, 2);
+        assert_eq!(
+            runner.state().objects[&id].damage_marked(Reader::Outside),
+            2
+        );
     }
 }
 
@@ -5321,7 +6039,11 @@ fn transferred_gatta_and_luzzu_rider_uses_counter_chooser_for_apnap() {
         .find(|object| object.name == "Gatta and Luzzu" && object.zone == Zone::Battlefield)
         .expect("Gatta and Luzzu resolved")
         .id;
-    cast(&mut runner, offering, vec![TargetRef::Object(gatta)]);
+    cast(
+        &mut runner,
+        offering,
+        vec![TargetRef::Player(P1), TargetRef::Object(gatta)],
+    );
     assert_eq!(runner.state().objects[&gatta].controller, P1);
     cast(&mut runner, harm, vec![TargetRef::Object(bears)]);
 
@@ -5373,7 +6095,10 @@ fn transferred_gatta_and_luzzu_rider_uses_counter_chooser_for_apnap() {
     assert!(matches!(plus_counters(&runner, gatta), 6 | 8));
     for creature in [bears, gatta] {
         assert_eq!(runner.state().objects[&creature].zone, Zone::Battlefield);
-        assert_eq!(runner.state().objects[&creature].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&creature].damage_marked(Reader::Outside),
+            0
+        );
     }
 }
 
@@ -5426,7 +6151,10 @@ fn two_channel_harms_loop_until_a_player_declines() {
             choosers.push(player);
             assert_eq!(
                 offered_in(&runner),
-                Some(ReplacementActionScope { amount: Some(3) }),
+                Some(ReplacementActionScope {
+                    amount: Some(3),
+                    damage_offered: Some(3)
+                }),
                 "{label}"
             );
             decide(&mut runner, accept, &mut events);
@@ -5447,7 +6175,11 @@ fn two_channel_harms_loop_until_a_player_declines() {
                 Zone::Battlefield,
                 "{label}"
             );
-            assert_eq!(runner.state().objects[&id].damage_marked, 0, "{label}");
+            assert_eq!(
+                runner.state().objects[&id].damage_marked(Reader::Outside),
+                0,
+                "{label}"
+            );
         }
     }
 }
@@ -5507,7 +6239,8 @@ fn a_riders_may_amount_does_not_reach_the_spells_tail() {
         assert_eq!(
             offered_in(&runner),
             Some(ReplacementActionScope {
-                amount: Some(i32::try_from(rider).expect("a small amount"))
+                amount: Some(i32::try_from(rider).expect("a small amount")),
+                damage_offered: Some(i32::try_from(rider).expect("a small amount")),
             }),
             "{label}"
         );
@@ -5546,7 +6279,11 @@ fn a_riders_may_amount_does_not_reach_the_spells_tail() {
                 Zone::Battlefield,
                 "{label}"
             );
-            assert_eq!(runner.state().objects[&giant].damage_marked, 0, "{label}");
+            assert_eq!(
+                runner.state().objects[&giant].damage_marked(Reader::Outside),
+                0,
+                "{label}"
+            );
         }
         assert_eq!(hand_size(&runner, P1), 5, "{label}");
         let p1_graveyard = &runner.state().players[1].graveyard;
@@ -5980,7 +6717,10 @@ fn dralnus_sacrifice_choice_is_asked_inside_the_batch() {
     assert!(combat.prompts.is_empty());
     assert_eq!(asked, vec![(P1, 2, true)]);
     // Reach guard: the substitution applied and Dralnu dealt its damage.
-    assert_eq!(runner.state().objects[&dralnu].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&dralnu].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.state().objects[&dralnu].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
     for &other in &picked {
@@ -6063,7 +6803,11 @@ fn outfitted_jousters_sacrifice_in_combat() {
             assert_batch_settled(&runner);
             assert!(combat.prompts.is_empty(), "{row}");
             assert_eq!(prevented(&combat.events), 1, "{row}");
-            assert_eq!(runner.state().objects[&jouster].damage_marked, 0, "{row}");
+            assert_eq!(
+                runner.state().objects[&jouster].damage_marked(Reader::Outside),
+                0,
+                "{row}"
+            );
             for &b in &blocking {
                 assert_eq!(runner.state().objects[&b].zone, Zone::Graveyard, "{row}");
             }
@@ -6214,7 +6958,7 @@ fn outfitted_jouster_double_blocked_sacrifices_one_equipment() {
             );
         }
         // 4. Reach-guard: the prevention applied.
-        assert_eq!(state.objects[&jouster].damage_marked, 0);
+        assert_eq!(state.objects[&jouster].damage_marked(Reader::Outside), 0);
         for &b in &blocking {
             assert_eq!(state.objects[&b].zone, Zone::Graveyard);
         }
@@ -6645,7 +7389,10 @@ fn dralnus_sacrificed_land_joins_combat_trigger_placement_via_guildmage() {
         .act(GameAction::SelectCards { cards: vec![land] })
         .expect("P1 sacrifices the Island");
     assert_eq!(runner.state().objects[&land].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&dralnu].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&dralnu].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(
         ordered_by(&result.waiting_for, P0),
         [guildmage, pup].into_iter().collect()
@@ -6755,7 +7502,11 @@ fn dralnus_sacrifice_dies_trigger_joins_the_combat_damage_triggers() {
                 )
             });
         assert!(!queued_at_move_time, "{label}");
-        assert_eq!(state.objects[&dralnu].damage_marked, 0, "{label}");
+        assert_eq!(
+            state.objects[&dralnu].damage_marked(Reader::Outside),
+            0,
+            "{label}"
+        );
         assert_eq!(state.objects[&bears_a].zone, Zone::Graveyard, "{label}");
         assert_eq!(tokens_named(&runner, "Spirit"), 0, "{label}");
         if sacrifice_traveler {
@@ -7577,8 +8328,16 @@ fn a_paused_phase_d_rider_holds_the_next_rider_and_the_state_based_actions() {
         assert!(runner.state().pending_combat_lifelink.is_none(), "{label}");
         assert_eq!(life(&runner, P1), 2, "{label}");
         assert!(!runner.state().players[1].is_eliminated, "{label}");
-        assert_eq!(runner.state().objects[&giant].damage_marked, 0, "{label}");
-        assert_eq!(runner.state().objects[&bears_b].damage_marked, 0, "{label}");
+        assert_eq!(
+            runner.state().objects[&giant].damage_marked(Reader::Outside),
+            0,
+            "{label}"
+        );
+        assert_eq!(
+            runner.state().objects[&bears_b].damage_marked(Reader::Outside),
+            0,
+            "{label}"
+        );
 
         finish_the_combat(&mut runner);
         assert_batch_settled(&runner);
@@ -7631,12 +8390,15 @@ fn channel_harms_may_is_asked_in_each_combat_damage_step() {
             player,
             first_strike_done,
             offered_in(runner),
-            state.objects[&blade].damage_marked,
+            state.objects[&blade].damage_marked(Reader::Outside),
         ));
         GameAction::DecideOptionalEffect { accept: true }
     });
 
-    let one = Some(ReplacementActionScope { amount: Some(1) });
+    let one = Some(ReplacementActionScope {
+        amount: Some(1),
+        damage_offered: Some(1),
+    });
     // At the second step's prompt the Swiftblade holds the first step's 1 and the Bears' 2
     // regular damage (Phase C precedes the riders, CR 615.5); no state-based action has been
     // checked inside the batch (CR 704.3 + CR 510.2).
@@ -7644,7 +8406,10 @@ fn channel_harms_may_is_asked_in_each_combat_damage_step() {
     assert_batch_settled(&runner);
     assert_eq!(runner.state().objects[&blade].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&bears].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&bears].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(
         channel_harm_damage(&combat.events, channel_harm),
         vec![
@@ -8511,16 +9276,24 @@ fn resolve_polukranos_witness_stomp(runner: &mut GameRunner, giant: ObjectId, am
 }
 
 fn removed_plus_counters(events: &[GameEvent], host: ObjectId) -> Vec<(usize, u32)> {
+    removed_counters(events, host, &CounterType::Plus1Plus1)
+}
+
+fn removed_counters(
+    events: &[GameEvent],
+    host: ObjectId,
+    counter_type: &CounterType,
+) -> Vec<(usize, u32)> {
     events
         .iter()
         .enumerate()
         .filter_map(|(index, event)| match event {
             GameEvent::CounterRemoved {
                 object_id,
-                counter_type: CounterType::Plus1Plus1,
+                counter_type: removed_type,
                 count,
                 ..
-            } if *object_id == host => Some((index, *count)),
+            } if *object_id == host && removed_type == counter_type => Some((index, *count)),
             _ => None,
         })
         .collect()
@@ -8731,7 +9504,13 @@ fn polukranos_without_counters_takes_preventable_damage() {
     assert_eq!(plus_counters(&runner, host), 0);
     let recipient = &runner.state().objects[&host];
     assert_eq!(recipient.zone, Zone::Battlefield);
-    assert_eq!((recipient.power, recipient.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            recipient.power(Reader::Outside),
+            recipient.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
 
     let card_id = runner.state().objects[&bolt].card_id;
     let events = resolve_targeting_host(
@@ -8833,7 +9612,7 @@ fn unpreventable_pyroclasm_delivers_before_either_host_removes_counters() {
         last_removal = last_removal.max(*remove);
         let object = &runner.state().objects[&host];
         assert_eq!(object.zone, Zone::Battlefield);
-        assert_eq!(object.damage_marked, 2);
+        assert_eq!(object.damage_marked(Reader::Outside), 2);
         assert_eq!(plus_counters(&runner, host), 4);
     }
     assert!(last_hit < first_removal);
@@ -8989,7 +9768,7 @@ fn unpreventable_polukranos_damage_observer_survives_lifelink_choice() {
     let object = &runner.state().objects[&host];
     assert_eq!(object.incarnation, incarnation);
     assert_eq!(object.zone, Zone::Battlefield);
-    assert_eq!(object.damage_marked, 2);
+    assert_eq!(object.damage_marked(Reader::Outside), 2);
     assert_eq!(plus_counters(&runner, host), 6);
 }
 
@@ -9923,7 +10702,10 @@ fn unpreventable_polukranos_damage_observer_survives_a_printed_tail_choice() {
     assert_settled(&runner);
     assert_eq!(life(&runner, P0), life_before + 9);
     assert_eq!(plus_counters(&runner, host), 10);
-    assert_eq!(runner.state().objects[&host].damage_marked, 8);
+    assert_eq!(
+        runner.state().objects[&host].damage_marked(Reader::Outside),
+        8
+    );
     assert_eq!(counters_added_to(&events, host), [(1, P1)]);
     assert_eq!(removed_plus_counters(&events, host).len(), 1);
     assert_eq!(resolutions_of(&events, EffectKind::DealDamage).len(), 1);
@@ -9955,7 +10737,7 @@ fn unpreventable_polukranos_flame_spill_reports_actual_excess_to_rith() {
             .objects
             .get_mut(&host)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         resolve_polukranos_witness_stomp(&mut runner, stomp, if with_furnace { 4 } else { 2 });
         let life_before = life(&runner, P1);
@@ -10091,7 +10873,13 @@ fn unpreventable_polukranos_flame_spill_reports_actual_excess_to_rith() {
             };
             assert!(dragon.is_token && dragon.has_keyword(&Keyword::Flying));
             assert!(dragon.color.contains(&ManaColor::Red));
-            assert_eq!((dragon.power, dragon.toughness), (Some(4), Some(4)));
+            assert_eq!(
+                (
+                    dragon.power(Reader::Outside),
+                    dragon.toughness(Reader::Outside)
+                ),
+                (Some(4), Some(4))
+            );
         } else {
             assert!(dragons.is_empty());
         }
@@ -10122,7 +10910,7 @@ fn unpreventable_polukranos_flame_spill_sends_the_full_overflow_through_pariah()
     state.active_player = P1;
     state.priority_player = P1;
     state.waiting_for = WaitingFor::Priority { player: P1 };
-    state.objects.get_mut(&host).unwrap().damage_marked = 5;
+    state.objects.get_mut(&host).unwrap().set_damage_marked(5);
 
     runner.cast(pariah).target_object(ugin).resolve();
     assert_settled(&runner);
@@ -10321,7 +11109,7 @@ fn unpreventable_polukranos_keeps_only_the_riders_selected_around_harms_way() {
         assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
         assert_eq!(plus_counters(&runner, host), if host_first { 4 } else { 6 });
         assert_eq!(
-            runner.state().objects[&host].damage_marked,
+            runner.state().objects[&host].damage_marked(Reader::Outside),
             if with_furnace { 2 } else { 0 }
         );
         assert_eq!(prevented(&events), 0);
@@ -10430,7 +11218,10 @@ fn unpreventable_polukranos_combat_removal_survives_the_lifelink_result_choice()
         };
         assert!(damage < gain && gain < removal);
         assert_eq!(life(&runner, P0), life_before + 5);
-        assert_eq!(runner.state().objects[&host].damage_marked, 2);
+        assert_eq!(
+            runner.state().objects[&host].damage_marked(Reader::Outside),
+            2
+        );
         assert_eq!(plus_counters(&runner, host), 5);
         assert_eq!(prevented(&combat.events), 0);
     }
@@ -10475,7 +11266,10 @@ fn unpreventable_polukranos_divided_arc_lightning_delivers_both_allocations_firs
         let (remove, removed) = removals[0];
         assert_eq!(removed, amount);
         assert!(*host_hit < remove && *ugin_hit < remove);
-        assert_eq!(runner.state().objects[&target].damage_marked, amount);
+        assert_eq!(
+            runner.state().objects[&target].damage_marked(Reader::Outside),
+            amount
+        );
         assert_eq!(plus_counters(&runner, target), 6 - amount);
     }
     assert_eq!(prevented(&events), 0);
@@ -10616,7 +11410,10 @@ fn unpreventable_polukranos_class_keeps_the_other_rider_shapes_separate() {
             } else {
                 assert!(removals.is_empty());
                 assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
-                assert_eq!(runner.state().objects[&host].damage_marked, 3);
+                assert_eq!(
+                    runner.state().objects[&host].damage_marked(Reader::Outside),
+                    3
+                );
             }
         } else {
             assert_eq!(name, "Phyrexian Hydra");
@@ -10625,7 +11422,10 @@ fn unpreventable_polukranos_class_keeps_the_other_rider_shapes_separate() {
             assert_eq!(prevented(&events), 1);
             assert_eq!(placement, [3]);
             assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
-            assert_eq!(runner.state().objects[&host].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&host].damage_marked(Reader::Outside),
+                0
+            );
         }
     }
 }

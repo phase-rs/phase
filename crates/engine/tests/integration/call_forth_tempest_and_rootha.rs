@@ -1,5 +1,6 @@
 //! Issue #6865 — runtime coverage for spell-history mana-value aggregates.
 
+use engine::game::object_reads::Reader;
 use engine::game::restrictions::record_spell_cast_from_zone;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -91,9 +92,15 @@ fn call_forth_damages_each_opponent_creature_for_prior_cast_mana_value_sum() {
         3,
         "reach guard: both prior spells and Call Forth must be journaled"
     );
-    assert_eq!(state.objects[&own].damage_marked, 0);
-    assert_eq!(state.objects[&opponent_one].damage_marked, 8);
-    assert_eq!(state.objects[&opponent_two].damage_marked, 8);
+    assert_eq!(state.objects[&own].damage_marked(Reader::Outside), 0);
+    assert_eq!(
+        state.objects[&opponent_one].damage_marked(Reader::Outside),
+        8
+    );
+    assert_eq!(
+        state.objects[&opponent_two].damage_marked(Reader::Outside),
+        8
+    );
 }
 
 #[test]
@@ -114,7 +121,7 @@ fn call_forth_zero_prior_spells_resolves_with_zero_damage() {
         1,
         "Call Forth itself must be present so zero proves current-cast exclusion"
     );
-    assert_eq!(state.objects[&opponent].damage_marked, 0);
+    assert_eq!(state.objects[&opponent].damage_marked(Reader::Outside), 0);
     assert_eq!(state.objects[&call_forth].zone, Zone::Graveyard);
 }
 
@@ -188,7 +195,7 @@ fn call_forth_same_object_id_recast_counts_prior_occurrence_only() {
 
     let outcome = runner.cast(call_forth).resolve();
     assert_eq!(
-        outcome.state().objects[&opponent].damage_marked,
+        outcome.state().objects[&opponent].damage_marked(Reader::Outside),
         8,
         "3 + 2 + 3 proves distinct same-ObjectId cast occurrences all contribute"
     );
@@ -273,7 +280,7 @@ fn call_forth_counts_cascade_casts_but_not_uncast_spell_copies() {
 
     let outcome = runner.cast(call_forth).resolve();
     assert_eq!(
-        outcome.state().objects[&opponent].damage_marked,
+        outcome.state().objects[&opponent].damage_marked(Reader::Outside),
         10,
         "3 + 2 + 4 + 1 counts the cascade hit but not the uncast MV3 stack copy"
     );
@@ -316,8 +323,14 @@ fn call_forth_each_opponent_fanout_uses_original_controller_journal() {
 
     assert_eq!(state.spells_cast_this_turn_by_player[&P1].len(), 1);
     assert_eq!(state.spells_cast_this_turn_by_player[&P2].len(), 1);
-    assert_eq!(state.objects[&opponent_one].damage_marked, 3);
-    assert_eq!(state.objects[&opponent_two].damage_marked, 3);
+    assert_eq!(
+        state.objects[&opponent_one].damage_marked(Reader::Outside),
+        3
+    );
+    assert_eq!(
+        state.objects[&opponent_two].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 #[test]
@@ -349,7 +362,13 @@ fn rootha_token_uses_greatest_instant_or_sorcery_cast_mana_value() {
         .filter_map(|id| runner.state().objects.get(id))
         .find(|object| object.is_token && object.name == "Elemental")
         .expect("Rootha's beginning-of-combat trigger must create an Elemental");
-    assert_eq!((token.power, token.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     assert!(token.keywords.contains(&Keyword::Flying));
     assert!(token.keywords.contains(&Keyword::Haste));
 }

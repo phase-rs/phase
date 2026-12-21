@@ -20,17 +20,27 @@ use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::database::card_db::CardDatabase;
 use engine::database::integration_fixture;
-use engine::game::scenario::{GameRunner, P0, P1};
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::trigger_source_context_for_latch;
+use engine::types::ability::{
+    AbilityTag, ControllerRef, QuantityModification, ReplacementCondition, ReplacementDefinition,
+    TargetFilter, TypedFilter,
+};
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
+use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastPaymentMode, GameState, NamedChoiceSource, NamedChoiceSourceBinding, PendingTriggerSummary,
-    WaitingFor,
+    PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::TargetRef;
+use engine::types::mana::{ManaCost, ManaCostShard};
+use engine::types::replacements::ReplacementEvent;
+use engine::types::resolved_commands::ResolvedRulesCommand;
+use engine::types::zones::Zone;
+use engine::types::{PlayerId, TargetRef};
 use serde_json::{Map, Value};
 
 /// Builds the exact object-and-resolution authority used by persisted named
@@ -194,6 +204,118 @@ pub fn advance_until_stack_empty_and_collect_events(runner: &mut GameRunner) -> 
         events.extend(result.events);
     }
     events
+}
+
+/// Applies one recorded command through its owning authority's applier, the
+/// replay a journal slice is checked by. The error is the applier's, rendered.
+pub fn try_apply_resolved_command(
+    state: &mut GameState,
+    command: &ResolvedRulesCommand,
+) -> Result<(), String> {
+    engine::game::period_batch::apply_command(state, command).map_err(|error| format!("{error:?}"))
+}
+
+/// The serialized state without the prompt-transition journal entries, the node markers left
+/// alone by their removal, and the ordinal gaps both leave: command and settlement-node ordinals
+/// are renumbered to the count of kept ones below them, wherever the state holds one.
+pub fn state_modulo_journal_ordinals(state: &GameState) -> Value {
+    let mut value = serde_json::to_value(state).expect("state serializes");
+    let journal = &mut value["resolved_rules_journal"];
+    let ordinal = |entry: &Value, key: &str| entry[key].as_u64().expect("ordinals are integers");
+    let entries = journal["entries"].as_array_mut().expect("journal entries");
+    let mut removed: std::collections::BTreeSet<u64> = entries
+        .iter()
+        .filter(|entry| entry["command"].get("PromptTransition").is_some())
+        .map(|entry| ordinal(entry, "ordinal"))
+        .collect();
+    let markers: Vec<(u64, Value)> = entries
+        .iter()
+        .filter(|entry| entry.get("command").is_none_or(Value::is_null))
+        .map(|entry| (ordinal(entry, "ordinal"), entry["node"].clone()))
+        .collect();
+    let mut removed_nodes = Vec::new();
+    for node in journal["nodes"].as_array_mut().expect("journal nodes") {
+        let identity = node["identity"].clone();
+        let Some(ordinals) = node
+            .get_mut("journal_ordinals")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        let before = ordinals.len();
+        ordinals.retain(|o| !removed.contains(&o.as_u64().expect("ordinals are integers")));
+        let marker_only = ordinals.len() == 1
+            && markers.iter().any(|(marker, marked)| {
+                Some(*marker) == ordinals[0].as_u64() && *marked == identity
+            });
+        if ordinals.len() < before && marker_only {
+            removed.insert(ordinals[0].as_u64().expect("ordinals are integers"));
+            removed_nodes.push(ordinal(node, "ordinal"));
+        }
+    }
+    let entries = journal["entries"].as_array_mut().expect("journal entries");
+    entries.retain(|entry| !removed.contains(&ordinal(entry, "ordinal")));
+    let kept_commands: Vec<u64> = entries.iter().map(|e| ordinal(e, "ordinal")).collect();
+    let nodes = journal["nodes"].as_array_mut().expect("journal nodes");
+    nodes.retain(|node| !removed_nodes.contains(&ordinal(node, "ordinal")));
+    let kept_nodes: Vec<u64> = nodes.iter().map(|n| ordinal(n, "ordinal")).collect();
+    let rank = |kept: &[u64], o: u64| Value::from(kept.iter().filter(|k| **k < o).count());
+
+    fn renumber(value: &mut Value, command: &dyn Fn(u64) -> Value, node: &dyn Fn(u64) -> Value) {
+        match value {
+            Value::Object(map) => {
+                if map.len() == 1 {
+                    let (key, inner) = map.iter_mut().next().expect("one key");
+                    if let Some(o) = inner.as_u64() {
+                        match key.as_str() {
+                            "Proposal" | "PlayerLeave" => return *inner = command(o),
+                            "ActivatedMana" | "TriggeredMana" | "Payment" => {
+                                return *inner = node(o)
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                map.values_mut()
+                    .for_each(|inner| renumber(inner, command, node));
+            }
+            Value::Array(items) => items
+                .iter_mut()
+                .for_each(|inner| renumber(inner, command, node)),
+            _ => {}
+        }
+    }
+    let command = |o: u64| rank(&kept_commands, o);
+    let node = |o: u64| rank(&kept_nodes, o);
+    renumber(&mut value, &command, &node);
+    let journal = &mut value["resolved_rules_journal"];
+    journal["next_command_ordinal"] =
+        command(journal["next_command_ordinal"].as_u64().expect("allocator"));
+    journal["next_settlement_node_ordinal"] = node(
+        journal["next_settlement_node_ordinal"]
+            .as_u64()
+            .expect("allocator"),
+    );
+    for entry in journal["entries"].as_array_mut().expect("journal entries") {
+        entry["ordinal"] = command(ordinal(entry, "ordinal"));
+    }
+    for node_value in journal["nodes"].as_array_mut().expect("journal nodes") {
+        node_value["ordinal"] = node(ordinal(node_value, "ordinal"));
+        if let Some(ordinals) = node_value
+            .get_mut("journal_ordinals")
+            .and_then(Value::as_array_mut)
+        {
+            for o in ordinals.iter_mut() {
+                *o = command(o.as_u64().expect("ordinals are integers"));
+            }
+        }
+    }
+    if let Some(settles) = journal.get_mut("settles").and_then(Value::as_array_mut) {
+        for o in settles.iter_mut() {
+            *o = command(o.as_u64().expect("ordinals are integers"));
+        }
+    }
+    value
 }
 
 /// CR 615.13: what one parked two-phase damage batch has prevented so far — its
@@ -423,4 +545,229 @@ pub fn strip_resolving_stack_metadata_as_v0137(
     strip_key(&mut value);
     serde_json::from_value(value)
         .expect("v0.137.0 payload without resolving_stack_metadata decodes")
+}
+
+/// Assert fallback only after the real producer has offered its candidates.
+pub fn assert_legacy_replacement(
+    state: &GameState,
+    expected: engine::types::game_state::ReplacementChoiceKind,
+) {
+    let WaitingFor::ReplacementChoice {
+        player,
+        kind,
+        candidates,
+        candidate_count,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("missing replacement at {:?}", state.waiting_for);
+    };
+    assert_eq!(*kind, expected);
+    assert!(!candidates.is_empty());
+    assert_eq!(candidates.len(), *candidate_count);
+    let viewer = engine::game::turn_control::authorized_submitter_for_player(state, *player);
+    let envelope = serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
+        state,
+        Some(viewer),
+    ))
+    .unwrap();
+    assert_eq!(
+        envelope["derived"]["unique_authorized_submitter"],
+        serde_json::json!(viewer)
+    );
+    assert!(envelope["derived"].get("choice_presentation").is_none());
+}
+
+// --- Zabaz, the Glimmerwasp / Modular fixtures -----------------------------
+//
+// Shared by `zabaz_modular_trigger_counter_replacement` and
+// `modular_counter_placement_origin`. Every card is built from its verbatim
+// Oracle text; nothing is hand-attached.
+
+pub const ZABAZ: &str = "Modular 1\nIf a modular triggered ability would put one or more +1/+1 counters on a creature you control, that many plus one +1/+1 counters are put on it instead.\n{R}: Destroy target artifact you control.\n{W}: Zabaz gains flying until end of turn.";
+pub const ZABAZ_LINE_2: &str = "If a modular triggered ability would put one or more +1/+1 counters on a creature you control, that many plus one +1/+1 counters are put on it instead.";
+pub const ARCBOUND_HYBRID: &str = "Haste\nModular 2 (This creature enters with two +1/+1 counters on it. When it dies, you may put its +1/+1 counters on target artifact creature.)";
+pub const ARCBOUND_WORKER: &str = "Modular 1 (This creature enters with a +1/+1 counter on it. When it dies, you may put its +1/+1 counters on target artifact creature.)";
+pub const ORNITHOPTER: &str = "Flying";
+pub const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+
+/// CR 614.1a + CR 702.43a: the replacement Zabaz's second line denotes, derived
+/// from the card text clause by clause — "If a modular triggered ability"
+/// (origin gate), "would put one or more +1/+1 counters" (`AddCounter`,
+/// +1/+1 only), "on a creature you control" (recipient scope), "that many plus
+/// one … instead" (`Plus { value: 1 }`). Same shape as the parsed Hardened
+/// Scales line plus the origin condition; carries no description.
+pub fn zabaz_line2_replacement() -> ReplacementDefinition {
+    ReplacementDefinition::new(ReplacementEvent::AddCounter)
+        .quantity_modification(QuantityModification::Plus { value: 1 })
+        .counter_match(CounterMatch::OfType(CounterType::Plus1Plus1))
+        .valid_card(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You),
+        ))
+        .condition(ReplacementCondition::PlacementByTaggedAbility {
+            tag: AbilityTag::Modular,
+        })
+}
+
+/// Structural reach-guard: Zabaz built from Oracle text carries exactly the
+/// parsed line-2 replacement and the synthesized Modular 1 entry replacement
+/// (CR 702.43a static half) — nothing hand-attached.
+pub fn assert_parsed_zabaz_line2(state: &GameState, zabaz: ObjectId) {
+    let defs: Vec<&ReplacementDefinition> = state.objects[&zabaz]
+        .replacement_definitions
+        .iter_all()
+        .collect();
+    assert_eq!(defs.len(), 2, "line 2 + Modular entry: {defs:?}");
+    let add_counter: Vec<&&ReplacementDefinition> = defs
+        .iter()
+        .filter(|def| def.event == ReplacementEvent::AddCounter)
+        .collect();
+    assert_eq!(
+        add_counter.len(),
+        1,
+        "exactly one parsed AddCounter replacement on Zabaz"
+    );
+    let mut parsed = (**add_counter[0]).clone();
+    assert_eq!(parsed.description.as_deref(), Some(ZABAZ_LINE_2));
+    parsed.description = None;
+    assert_eq!(parsed, zabaz_line2_replacement());
+    assert!(
+        defs.iter().any(|def| def.event == ReplacementEvent::Moved
+            && def.destination_zone == Some(Zone::Battlefield)),
+        "the synthesized Modular entry replacement is present: {defs:?}"
+    );
+}
+
+/// Zabaz, the Glimmerwasp from verbatim Oracle text, with one +1/+1 counter
+/// (pregame board state for a 0/0 Modular 1 creature).
+pub fn zabaz(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    let zabaz = scenario
+        .add_creature(player, "Zabaz, the Glimmerwasp", 0, 0)
+        .as_artifact_creature()
+        .as_legendary()
+        .with_subtypes(vec!["Insect"])
+        .with_mana_cost(ManaCost::generic(1))
+        .from_oracle_text_with_keywords(&["Modular"], ZABAZ)
+        .id();
+    scenario.with_counter(zabaz, CounterType::Plus1Plus1, 1);
+    zabaz
+}
+
+/// Arcbound Hybrid from verbatim Oracle text on the battlefield with its two
+/// Modular 2 +1/+1 counters.
+pub fn arcbound_hybrid(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    let hybrid = scenario
+        .add_creature(player, "Arcbound Hybrid", 0, 0)
+        .as_artifact_creature()
+        .with_subtypes(vec!["Beast"])
+        .with_mana_cost(ManaCost::generic(4))
+        .from_oracle_text_with_keywords(&["Haste", "Modular"], ARCBOUND_HYBRID)
+        .id();
+    scenario.with_counter(hybrid, CounterType::Plus1Plus1, 2);
+    hybrid
+}
+
+/// Arcbound Worker from verbatim Oracle text with `counters` pregame +1/+1
+/// counters.
+pub fn arcbound_worker(scenario: &mut GameScenario, player: PlayerId, counters: u32) -> ObjectId {
+    let worker = scenario
+        .add_creature(player, "Arcbound Worker", 0, 0)
+        .as_artifact_creature()
+        .with_subtypes(vec!["Construct"])
+        .with_mana_cost(ManaCost::generic(1))
+        .from_oracle_text_with_keywords(&["Modular"], ARCBOUND_WORKER)
+        .id();
+    if counters > 0 {
+        scenario.with_counter(worker, CounterType::Plus1Plus1, counters);
+    }
+    worker
+}
+
+pub fn ornithopter(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature(player, "Ornithopter", 0, 2)
+        .as_artifact_creature()
+        .with_subtypes(vec!["Thopter"])
+        .with_mana_cost(ManaCost::generic(0))
+        .from_oracle_text_with_keywords(&["Flying"], ORNITHOPTER)
+        .id()
+}
+
+pub fn bolt(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(player, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id()
+}
+
+pub fn p1p1(state: &GameState, object: ObjectId) -> u32 {
+    state.objects[&object]
+        .counters(Reader::Outside)
+        .get(&CounterType::Plus1Plus1)
+        .copied()
+        .unwrap_or(0)
+}
+
+pub fn assert_complete(state: &GameState) {
+    assert!(
+        state.stack.is_empty(),
+        "unresolved stack: {:?}",
+        state.stack
+    );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected Priority, got {:?}",
+        state.waiting_for
+    );
+}
+
+/// Pass priority while the stack is non-empty and a priority window is open,
+/// stopping at the first non-priority prompt (target choice, optional choice,
+/// replacement choice) or once the stack is empty.
+pub fn pass_until_prompt(runner: &mut GameRunner) {
+    for _ in 0..16 {
+        if runner.state().stack.is_empty()
+            || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    panic!(
+        "priority passing did not reach a prompt: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// The `ReplacementApplied` events `zabaz` emitted.
+pub fn zabaz_applications(events: &[GameEvent], zabaz: ObjectId) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(event, GameEvent::ReplacementApplied { source_id, .. } if *source_id == zabaz)
+        })
+        .count()
+}
+
+/// The game as the current writer saves it.
+pub fn save(runner: &GameRunner) -> Value {
+    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the game serializes");
+    assert!(
+        save.get("state").is_some(),
+        "reach: the save is the trusted envelope"
+    );
+    save
+}
+
+/// Load a saved game through the production restore authority, before any
+/// card-data rehydration.
+pub fn restore(json: &Value) -> Result<GameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(json.clone())
+        .expect("the saved game decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
+        .finalize_after_rehydration(|_| Ok(()))
 }

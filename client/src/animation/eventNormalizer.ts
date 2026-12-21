@@ -1,5 +1,13 @@
 import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
-import type { AnimationEvent, AnimationStep, PacingCategory, StepEffect } from "./types";
+import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
+import {
+  cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots, withCountedDrawMoves,
+  type UncountedDraw,
+} from "./cardDrawFlights.ts";
+import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
+import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, stackSlideCue } from "./boardMotion.ts";
+import { pendingCastObjectId } from "../viewmodel/pendingCast.ts";
+import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
 import {
   type CombatStrikeBand,
   combatStrikeBandForEvent,
@@ -15,6 +23,7 @@ import {
   GROUPED_TOKEN_CREATION_THRESHOLD,
   defaultPacingMultipliers,
   eventCategory,
+  isGainOfSource,
   isLossOfHit,
 } from "./types";
 
@@ -36,7 +45,9 @@ const NON_VISUAL_EVENTS = new Set([
   "ManaAdded",
   "DamageCleared",
   "CardsDrawn",
-  "CardDrawn",
+  // CR 733.1: a cancelled cast is reported for a later cancel-return flight; until
+  // that consumer lands it animates nothing and must not queue an empty step.
+  "SpellCastCancelled",
   "PermanentTapped",
   "PermanentUntapped",
   "StackPushed",
@@ -123,9 +134,13 @@ interface NormalizeEventsOptions {
    *  here, and carried on each effect. Omitted by callers that have none
    *  (tests, previews): every combat hit then keeps today's fixed slam. */
   preEventState?: GameState | null;
+  skipBoardMotion?: boolean;
+  postEventState?: GameState | null;
+  skipDrawMotion?: boolean;
+  quietRemovalPresentation?: CardAnimationStyle | "instant";
 }
 
-type AnnouncementState = Pick<GameState, "stack" | "has_pending_cast">;
+type AnnouncementState = Pick<GameState, "stack" | "has_pending_cast"> & Partial<Pick<GameState, "derived">>;
 
 /** A permanent's move off the battlefield. */
 function leavesBattlefield(event: AnimationEvent): event is Extract<AnimationEvent, { type: "ZoneChanged" }> {
@@ -148,44 +163,34 @@ function sameEventTypeGrouping(effect: StepEffect, lastStep: AnimationStep): boo
   return lastStep.effects.every(({ event }) => event.type === effect.event.type);
 }
 
-type DestructionType = "CreatureDestroyed" | "PermanentSacrificed";
-
 /** CR 701.24a: a library redirect may report its shuffle before the destruction completes. */
 function libraryShuffle(event: AnimationEvent): boolean {
   return event.type === "PlayerPerformedAction" && event.data.action === "ShuffledLibrary";
 }
 
-/** The destruction or sacrifice whose move off the battlefield `events[index]`
- *  is (CR 701.8a / CR 701.21a): the engine reports the move just before it,
- *  with non-visual events and a library redirect's shuffle tail between.
- *  The move and its tail belong in the destruction's step, which
- *  shows where it went: a replacement (CR 614.1a) may have sent it elsewhere. */
-function destructionOfMove(events: GameEvent[], index: number): { type: DestructionType; index: number } | null {
+/** Adjacent reports keep their move and a library redirect's shuffle in one
+ * step. A separately presented event keeps its own beat; the pair still
+ * determines which presentation owns the departure. */
+function canGroupDeparture(events: GameEvent[], index: number, reportIndex: number): boolean {
   const move = events[index];
-  if (!leavesBattlefield(move)) return null;
-  for (let nextIndex = index + 1; nextIndex < events.length; nextIndex++) {
+  const toLibrary = leavesBattlefield(move) && move.data.to === "Library";
+  for (let nextIndex = index + 1; nextIndex < reportIndex; nextIndex++) {
     const next = events[nextIndex];
-    if (isNonVisualEvent(next) || (move.data.to === "Library" && libraryShuffle(next))) continue;
-    if ((next.type === "CreatureDestroyed" || next.type === "PermanentSacrificed")
-      && next.data.object_id === move.data.object_id) return { type: next.type, index: nextIndex };
-    return null;
+    if (isNonVisualEvent(next) || (toLibrary && libraryShuffle(next))) continue;
+    return false;
   }
-  return null;
+  return true;
 }
 
 /**
  * Finds an existing step that this DamageDealt event is the bidirectional pair of
  * (i.e., source and Object target are swapped), indicating a single attacker↔blocker
- * engagement. Scans all steps because the engine emits all attacker assignments
- * before any blocker assignments, so pairs are never adjacent in the event stream.
- *
- * Returns the already-present effect that slams, so a merged return can copy its
- * band and duration and never move the shared impact frame.
+ * engagement. The two hits can arrive in either order with other events between.
  */
 function findCombatPairMatch(
   effect: StepEffect,
   steps: AnimationStep[],
-): { step: AnimationStep; slamming: StepEffect } | null {
+): { step: AnimationStep; previous: StepEffect } | null {
   if (effect.event.type !== "DamageDealt") return null;
   const { source_id, target } = effect.event.data;
   if (!("Object" in target)) return null;
@@ -199,7 +204,7 @@ function findCombatPairMatch(
         "Object" in prevTarget &&
         prevTarget.Object === source_id
       ) {
-        return { step, slamming: e };
+        return { step, previous: e };
       }
     }
   }
@@ -308,6 +313,8 @@ function playerDamageTarget(
 
 interface GroupedReplacement {
   aggregateIndex: number;
+  /** The sources whose hits this flurry presents (the aggregate's source amounts). */
+  sourceIds: ReadonlySet<number>;
   maxMatchedDamageIndex: number;
   skipIndices: Set<number>;
   steps: AnimationStep[];
@@ -449,8 +456,8 @@ interface AggregatedLifeChange {
   damageSource: number | undefined;
 }
 
-/** Keyed by seat and kind, so a hit's loss, a gain and any other loss never net
- *  against each other. */
+/** Keyed by seat and kind (a named gain's kind carries its source), so a hit's
+ *  loss, a gain and any other loss never net against each other. */
 type LifeChangeBuckets = Map<string, AggregatedLifeChange>;
 
 function addLifeChange(
@@ -460,7 +467,11 @@ function addLifeChange(
 ): void {
   if (event.type !== "LifeChanged") return;
   const { player_id, amount, new_total, damage_source } = event.data;
-  const kind = damage_source !== undefined ? "hit" : amount > 0 ? "gain" : "otherLoss";
+  // A named gain is its source's own bucket, so two lifelink sources of one seat
+  // stay two gains (CR 702.15e); a named change that is no gain is its hit's loss.
+  const kind = damage_source !== undefined
+    ? (amount > 0 ? `gain:${damage_source}` : "hit")
+    : amount > 0 ? "gain" : "otherLoss";
   const key = `${player_id}:${kind}`;
   const previous = changes.get(key);
   const latest = !previous || previous.sourceEventOrder <= sourceEventOrder;
@@ -511,21 +522,33 @@ function contiguousAggregateRunStart(aggregateIndices: number[], aggregatePositi
   return runStart;
 }
 
+/** Whether a collapsed run takes a life change into its step: called with the
+ *  change's `damage_source`, which is `undefined` for a change the engine names
+ *  no source for. */
+type LifeChangeClaim = (damageSource: number | undefined) => boolean;
+
 /** The life changes in the window that are no hit's result: gains, and losses the
  *  engine names no damage source for (a gain turned into a loss). They stay with
- *  the collapsed run rather than playing ahead of it. */
+ *  the collapsed run rather than playing ahead of it. A named loss is its hit's
+ *  and pairs through `findLossOfHit`; a named gain (CR 120.3f) is the run's only
+ *  if `claims` says its source is one the run presents, because the engine
+ *  reports a gain after the hits of its source on the paths measured. */
 function findUnlinkedLifeChanges(
   events: GameEvent[],
   segmentStart: number,
   segmentEnd: number,
   consumed: Set<number>,
+  claims: LifeChangeClaim,
 ): { indices: Set<number>; changes: LifeChangeBuckets } {
   const indices = new Set<number>();
   const changes: LifeChangeBuckets = new Map();
   for (let index = segmentStart; index <= segmentEnd; index++) {
     const event = events[index];
     if (consumed.has(index) || event.type !== "LifeChanged") continue;
-    if (event.data.amount === 0 || event.data.damage_source !== undefined) continue;
+    const { amount, damage_source } = event.data;
+    if (amount === 0) continue;
+    if (damage_source !== undefined && amount < 0) continue;
+    if (!claims(damage_source)) continue;
     indices.add(index);
     addLifeChange(changes, event, index);
   }
@@ -599,6 +622,7 @@ function findAggregateReplacements(
     const skipIndices = new Set<number>([aggregateIndex, ...matchedDamageIndices, ...matchedLifeIndices]);
     replacements.push({
       aggregateIndex,
+      sourceIds: new Set(expectedAmounts.keys()),
       maxMatchedDamageIndex: Math.max(...matchedDamageIndices),
       skipIndices,
       steps: [
@@ -642,20 +666,53 @@ function findAggregateReplacements(
       for (const replacement of runReplacements) {
         for (const index of replacement.skipIndices) consumed.add(index);
       }
-      const unlinkedLife = findUnlinkedLifeChanges(events, lifeWindowStart, segmentEnd, consumed);
-      if (unlinkedLife.indices.size > 0) {
-        const targetReplacement = runReplacements.length === 1
-          ? runReplacements[0]
-          : runReplacements[runReplacements.length - 1];
-        for (const index of unlinkedLife.indices) targetReplacement.skipIndices.add(index);
+      // An unnamed change goes with the run's last flurry. A named gain goes with
+      // the LAST flurry that presents its source (one gain per source, after all
+      // of its hits); a source no flurry presents is left to the main loop.
+      const lastPosition = runReplacements.length - 1;
+      const claimantOf = (source: number) =>
+        runReplacements.map((replacement) => replacement.sourceIds.has(source)).lastIndexOf(true);
+      const joinFlurryStep = (replacement: GroupedReplacement, changes: LifeChangeBuckets) => {
+        const groupedStep = replacement.steps[0];
+        groupedStep.effects.push(...lifeChangeEffects(changes));
+        groupedStep.duration = stepDuration(groupedStep.effects);
+      };
+      runReplacements.forEach((targetReplacement, position) => {
         if (runReplacements.length === 1) {
-          const groupedStep = targetReplacement.steps[0];
-          groupedStep.effects.push(...lifeChangeEffects(unlinkedLife.changes));
-          groupedStep.duration = stepDuration(groupedStep.effects);
-        } else {
-          targetReplacement.steps.push(buildLifeChangeStep(unlinkedLife.changes));
+          const unlinkedLife = findUnlinkedLifeChanges(
+            events,
+            lifeWindowStart,
+            segmentEnd,
+            consumed,
+            (source) => source === undefined || claimantOf(source) === position,
+          );
+          if (unlinkedLife.indices.size === 0) return;
+          for (const index of unlinkedLife.indices) targetReplacement.skipIndices.add(index);
+          joinFlurryStep(targetReplacement, unlinkedLife.changes);
+          return;
         }
-      }
+        // A named gain joins its claiming flurry's own step, so its impact holds it
+        // to that flurry's hits instead of the end of the flurry's whole beat; an
+        // unnamed change keeps following the last flurry as a step of its own.
+        const named = findUnlinkedLifeChanges(
+          events,
+          lifeWindowStart,
+          segmentEnd,
+          consumed,
+          (source) => source !== undefined && claimantOf(source) === position,
+        );
+        const unnamed = findUnlinkedLifeChanges(
+          events,
+          lifeWindowStart,
+          segmentEnd,
+          consumed,
+          (source) => source === undefined && position === lastPosition,
+        );
+        for (const index of named.indices) targetReplacement.skipIndices.add(index);
+        for (const index of unnamed.indices) targetReplacement.skipIndices.add(index);
+        if (named.indices.size > 0) joinFlurryStep(targetReplacement, named.changes);
+        if (unnamed.indices.size > 0) targetReplacement.steps.push(buildLifeChangeStep(unnamed.changes));
+      });
     }
 
     aggregatePosition = runEndPosition + 1;
@@ -861,7 +918,14 @@ function findFallbackRun(
     (event, eventIndex) => eventIndex >= index && event.type === "CombatDamageDealtToPlayer",
   );
   const segmentEnd = aggregateIndex === -1 ? index - 1 : aggregateIndex - 1;
-  const unlinkedLife = findUnlinkedLifeChanges(events, index, segmentEnd, consumed);
+  const presented = new Set(sourceIds);
+  const unlinkedLife = findUnlinkedLifeChanges(
+    events,
+    index,
+    segmentEnd,
+    consumed,
+    (source) => source === undefined || presented.has(source),
+  );
   for (const [key, change] of unlinkedLife.changes) lifeChanges.set(key, change);
 
   return {
@@ -880,16 +944,91 @@ function findFallbackRun(
 
 /** The spells announced in `events` whose cast is still pending after them. */
 function pausedSpellAnnouncements(events: GameEvent[], state: AnnouncementState | null | undefined): Set<number> {
-  if (!state?.has_pending_cast) return new Set();
-  const spells = new Set(state.stack.filter((entry) => entry.kind.type === "Spell").map((entry) => entry.id));
+  // The engine's is_pending mark is the whole test: an Assist prompt pauses a spell the has_pending_cast flag does not cover.
+  const pending = pendingCastObjectId(state);
+  if (pending === null) return new Set();
   const cast = new Set(events.flatMap((event) => (event.type === "SpellCast" ? [event.data.object_id] : [])));
   return new Set(
     events.flatMap((event) =>
-      event.type === "StackPushed" && spells.has(event.data.object_id) && !cast.has(event.data.object_id)
+      event.type === "StackPushed" && event.data.object_id === pending && !cast.has(event.data.object_id)
         ? [event.data.object_id]
         : [],
     ),
   );
+}
+
+/** A named lifelink gain (CR 120.3f): the change a lifelink source's damage causes. */
+function isNamedGain({ event }: StepEffect): boolean {
+  return event.type === "LifeChanged" && event.data.damage_source !== undefined && event.data.amount > 0;
+}
+
+/** The one ordering rule for every placement path: a named gain is never presented
+ *  before an earlier-reported life change that can share its displayed total, whether
+ *  that change was placed at once or held for a later flurry, fallback flurry or merge.
+ *  If a later-reported gain lands first, the HUD discards the earlier reading
+ *  when it eventually lands (`recordDisplayedLife` in animationStore).
+ *
+ *  Changes that can share a total: the same seat, and seats the engine's `shared_life`
+ *  puts on one side (CR 810.9, Two-Headed Giant). With a pre-action snapshot
+ *  (`preEventState`) that is the whole rule: a seat on no shared side has its own total, so
+ *  a change on it, a gain included, is no ordering dependency. With no snapshot the pools are
+ *  unknown, so the rule stays conservative: any other seat's gain (it may share a total the
+ *  data does not show) is held back too, while another seat's loss is not. A gain found
+ *  ahead of such a change moves to just after that change in its step, before any
+ *  later-reported effect there. It only ever moves later, so it still follows its source's
+ *  hits, and nothing is dropped. Only named gains move, so every other effect keeps its place. */
+function holdNamedGainsInReportOrder(
+  steps: AnimationStep[],
+  preEventState: GameState | null | undefined,
+): AnimationStep[] {
+  const gains = steps
+    .flatMap((step) => step.effects.filter(isNamedGain))
+    .sort((a, b) => (a.sourceEventOrder ?? 0) - (b.sourceEventOrder ?? 0));
+  if (gains.length === 0) return steps;
+
+  const sides = preEventState?.derived?.shared_life ?? [];
+  const sameSide = (a: number, b: number) => sides.some((side) => side.members.includes(a) && side.members.includes(b));
+
+  let moved = false;
+  for (const gain of gains) {
+    const gainOrder = gain.sourceEventOrder;
+    if (gain.event.type !== "LifeChanged" || gainOrder === undefined) continue;
+    const gainSeat = gain.event.data.player_id;
+    let ownStep = -1;
+    let ownIndex = -1;
+    let floorStep = -1;
+    let floorIndex = -1;
+    steps.forEach((step, stepIndex) => step.effects.forEach((other, effectIndex) => {
+      if (other === gain) {
+        ownStep = stepIndex;
+        ownIndex = effectIndex;
+        return;
+      }
+      if (other.event.type !== "LifeChanged" || other.sourceEventOrder === undefined) return;
+      if (other.sourceEventOrder >= gainOrder) return;
+      const { player_id, amount } = other.event.data;
+      // The snapshot shows the pools: another seat on no shared side is independent. Without
+      // it, only another seat's loss is known to be independent.
+      const independent = player_id !== gainSeat && !sameSide(player_id, gainSeat);
+      if (independent && (preEventState || amount <= 0)) return;
+      floorStep = stepIndex;
+      floorIndex = effectIndex;
+    }));
+    if (floorStep === -1 || ownStep > floorStep || (ownStep === floorStep && ownIndex > floorIndex)) continue;
+
+    steps[ownStep].effects.splice(ownIndex, 1);
+    // Just after the floor, ahead of any effect there that was reported after the gain, so a
+    // later reading is never shown first (the HUD would drop the gain as stale).
+    const destination = steps[floorStep].effects;
+    const afterFloor = ownStep === floorStep ? floorIndex : floorIndex + 1;
+    let at = destination.findIndex((effect, effectIndex) =>
+      effectIndex >= afterFloor && effect.sourceEventOrder !== undefined && effect.sourceEventOrder > gainOrder);
+    if (at === -1) at = destination.length;
+    destination.splice(at, 0, gain);
+    for (const step of [steps[ownStep], steps[floorStep]]) step.duration = stepDuration(step.effects);
+    moved = true;
+  }
+  return moved ? steps.filter((step) => step.effects.length > 0) : steps;
 }
 
 // ---------------------------------------------------------------------------
@@ -897,10 +1036,87 @@ function pausedSpellAnnouncements(events: GameEvent[], state: AnnouncementState 
 // ---------------------------------------------------------------------------
 
 export function normalizeEvents(
-  events: GameEvent[],
+  reported: GameEvent[],
   options?: NormalizeEventsOptions,
 ): AnimationStep[] {
+  let events = reported;
+  // Pair a marker to the move it reports, not to an earlier tutor of the same
+  // object. Gallery/replayed batches can also report the marker first.
+  let pendingMoves = new Map<number, GameEvent>();
+  let earlyMarkers = new Map<number, GameEvent>();
+  let pairedMarkers = new Set<GameEvent>();
+  let drawCueMoves = new Set<AnimationEvent>();
+  let dealMoves = new Map<number, GameEvent[]>();
+  let drawPlayers = new Map<number, number>();
+  let uncounted: UncountedDraw[] = [];
+  const pairDraws = () => {
+    pendingMoves = new Map();
+    earlyMarkers = new Map();
+    pairedMarkers = new Set();
+    drawCueMoves = new Set();
+    dealMoves = new Map();
+    drawPlayers = new Map();
+    uncounted = [];
+    for (const [index, event] of events.entries()) {
+      if (isCardDrawMove(event)) {
+        const id = event.data.object_id;
+        const marker = earlyMarkers.get(id);
+        if (marker) {
+          earlyMarkers.delete(id);
+          pairedMarkers.add(marker);
+          drawCueMoves.add(event);
+        } else {
+          pendingMoves.set(id, event);
+          const owner = drawOwner(options?.postEventState, options?.preEventState, id);
+          if (owner !== undefined) {
+            let moves = dealMoves.get(owner);
+            if (!moves) dealMoves.set(owner, moves = []);
+            moves.push(event);
+          }
+        }
+      } else if (event.type === "ZoneChanged") {
+        pendingMoves.delete(event.data.object_id);
+      } else if (event.type === "CardDrawn") {
+        const { object_id, player_id } = event.data;
+        drawPlayers.set(object_id, player_id);
+        const move = pendingMoves.get(object_id);
+        if (move) {
+          pendingMoves.delete(object_id);
+          pairedMarkers.add(event);
+          drawCueMoves.add(move);
+        } else earlyMarkers.set(object_id, event);
+      } else if (event.type === "CardsDrawn") {
+        // Pregame emits one marker after each recipient's last card, not one per card.
+        const moves = dealMoves.get(event.data.player_id);
+        let remaining = event.data.count;
+        // Moves a draw marker already cued are reported draws too: the count covers them.
+        let covered = 0;
+        while (moves?.length && remaining > 0) {
+          const move = moves.pop()!;
+          if (drawCueMoves.has(move)) {
+            covered++;
+            continue;
+          }
+          drawCueMoves.add(move);
+          remaining--;
+        }
+        if (remaining > covered) {
+          uncounted.push({
+            index, owner: event.data.player_id, remaining: remaining - covered, handSlot: event.data.hand_slot,
+          });
+        }
+      }
+    }
+  };
+  pairDraws();
+  // A viewer without access to a hand gets the count of a draw without the move: place its moves.
+  const counted = withCountedDrawMoves(events, uncounted, options?.preEventState, options?.postEventState);
+  if (counted !== events) {
+    events = counted;
+    pairDraws();
+  }
   const pacingMultipliers = options?.pacingMultipliers ?? defaultPacingMultipliers();
+  const departurePairs = pairBattlefieldDepartures(events);
   // One band decision per combat hit, from the state before this batch.
   const strikeBands = new Map<GameEvent, CombatStrikeBand>();
   for (const event of events) {
@@ -952,6 +1168,24 @@ export function normalizeEvents(
     }
 
     const event = events[index];
+    if (event.type === "CardDrawn") {
+      if (!pairedMarkers.has(event)) {
+        const audible: StepEffect = { event, duration: 0 };
+        const step = openStep();
+        if (step) step.effects.push(audible);
+        else steps.push({ effects: [audible], duration: 0 });
+      }
+      continue;
+    }
+    if (event.type === "LandPlayed") {
+      // Preserve the engine's land-play sound, not an empty beat before the
+      // paired ZoneChanged can land on the committed board.
+      const audible: StepEffect = { event, duration: 0 };
+      const step = openStep();
+      if (step) step.effects.push(audible);
+      else steps.push({ effects: [audible], duration: 0 });
+      continue;
+    }
     const isAnnouncement = event.type === "StackPushed" && announcements.has(event.data.object_id);
     if (isNonVisualEvent(event) && !isAnnouncement) {
       if (event.type === "PhaseChanged" || event.type === "PhaseChangedFor") boundary = steps.length;
@@ -959,6 +1193,19 @@ export function normalizeEvents(
     }
 
     const effect = toEffect(event, index, pacingMultipliers, strikeBands.get(event));
+    if (isBoardFlightEvent(event, options?.postEventState)) {
+      // The event decides the candidate stack-layout time; the presenter drops
+      // it when the slide or flight is not actually shown. No stack counts.
+      const pace = options?.skipBoardMotion ? 0 : pacingMultipliers.effects;
+      effect.boardFlightPacing = pace;
+      const cue = stackSlideCue([effect]);
+      effect.duration = cue ? Math.round((cue.delay + BOARD_STACK_SLIDE_MS) * pace) : 0;
+    }
+
+    const departure = departurePairs.get(event);
+    if (event.type === "CreatureDestroyed" || event.type === "PermanentSacrificed") {
+      effect.reportedBattlefieldExit = departure?.move.data.to ?? null;
+    }
 
     if (destructionTail && index <= destructionTail.until) {
       destructionTail.step.effects.push(effect);
@@ -974,7 +1221,7 @@ export function normalizeEvents(
 
     // CR 120.3a: a hit's loss is reported before its damage and joins that hit's
     // step; merging it backward would show it with the PREVIOUS hit.
-    if (event.type === "LifeChanged" && event.data.damage_source !== undefined) {
+    if (event.type === "LifeChanged" && event.data.damage_source !== undefined && event.data.amount <= 0) {
       const hitIndex = events.findIndex(
         (other, otherIndex) => otherIndex > index && !skipIndices.has(otherIndex) && isLossOfHit(event, other),
       );
@@ -984,43 +1231,78 @@ export function normalizeEvents(
       }
     }
 
-    const destruction = destructionOfMove(events, index);
-    if (destruction) {
+    // CR 120.3f: a named lifelink gain belongs with the hits of its own source,
+    // never with whichever hit happens to be last. On the paths measured the engine
+    // reports a gain after the hits of its source, so it joins the latest step
+    // presenting one of them; the search takes no account of seats, because a hit
+    // may land on any seat (a self-aimed lifelink hit gains and loses on one seat).
+    // With no such step (a gain resumed after a choice, whose hits were reported by
+    // an earlier action) it falls through to the merge below, nothing dropped.
+    // Where it was placed is settled by `holdNamedGainsInReportOrder` after the loop.
+    if (event.type === "LifeChanged" && event.data.damage_source !== undefined && event.data.amount > 0) {
+      let hitStepIndex = -1;
+      for (let stepIndex = steps.length - 1; stepIndex >= boundary && hitStepIndex === -1; stepIndex--) {
+        if (steps[stepIndex].effects.some(({ event: other }) => isGainOfSource(event, other))) hitStepIndex = stepIndex;
+      }
+      if (hitStepIndex !== -1) {
+        const hitStep = steps[hitStepIndex];
+        hitStep.effects.push(effect);
+        hitStep.duration = stepDuration(hitStep.effects);
+        continue;
+      }
+    }
+
+    if (departure?.move === event && canGroupDeparture(events, index, departure.reportIndex)) {
       // It joins a run of the same destructions, or starts its own.
       const lastStep = openStep();
-      const run = lastStep?.effects.some(({ event: other }) => other.type === destruction.type)
-        && lastStep.effects.every(({ event: other }) => other.type === destruction.type || leavesBattlefield(other) || libraryShuffle(other));
+      const run = lastStep?.effects.some(({ event: other }) => other.type === departure.report.type)
+        && lastStep.effects.every(({ event: other }) => other.type === departure.report.type || leavesBattlefield(other) || libraryShuffle(other));
       if (lastStep && run) {
         lastStep.effects.push(effect);
         lastStep.duration = stepDuration(lastStep.effects);
       } else {
         steps.push({ effects: [effect], duration: effect.duration });
       }
-      destructionTail = { step: steps[steps.length - 1], until: destruction.index };
+      destructionTail = { step: steps[steps.length - 1], until: departure.reportIndex };
       continue;
     }
 
     const openLast = openStep();
+    // A departure never starts with a grouped flurry: the flurry's hits land at its impact, so the
+    // card must leave after that impact, as a step of its own.
     if (MERGE_TYPES.has(event.type) && openLast
         && !(leavesBattlefield(event) && openLast.effects.every(
           ({ event: previous }) => previous.type === "PowerToughnessChanged",
+        ))
+        && !(leavesBattlefield(event) && openLast.effects.some(
+          ({ event: previous }) => previous.type === "GroupedDamageFlurry",
         ))) {
       const lastStep = openLast;
       lastStep.effects.push(effect);
-      lastStep.duration = stepDuration(lastStep.effects);
+      lastStep.duration = Math.max(lastStep.duration, effect.duration);
       continue;
     }
 
-    // DamageDealt: pair attacker↔blocker into the same step regardless of position,
-    // since the engine emits all attacker assignments before all blocker assignments.
+    // Only one card swings. Put the declared attacker first in the visual pair
+    // even when the engine reports the blocker's damage first. Leave the engine
+    // stream and the relative order of life readings alone.
     const pair = findCombatPairMatch(effect, steps);
     if (pair) {
-      // Only the first direction slams. The return carries the slamming effect's
-      // band and duration so its own creature's power cannot move the impact frame.
-      if (pair.slamming.strikeBand) effect.strikeBand = pair.slamming.strikeBand;
-      else delete effect.strikeBand;
-      effect.duration = pair.slamming.duration;
-      pair.step.effects.push(effect);
+      const { previous, step } = pair;
+      const attackers = options?.preEventState?.combat?.attackers;
+      const first = previous.event;
+      // Redirected damage can pair two attackers. Keep report order in a tie.
+      const attackerSecond = event.type === "DamageDealt" && event.data.is_combat
+        && first.type === "DamageDealt" && first.data.is_combat
+        && attackers?.some((a) => a.object_id === event.data.source_id)
+        && !attackers.some((a) => a.object_id === first.data.source_id);
+      const lead = attackerSecond ? effect : previous;
+      const reply = attackerSecond ? previous : effect;
+      if (lead.strikeBand) reply.strikeBand = lead.strikeBand;
+      else delete reply.strikeBand;
+      reply.duration = lead.duration;
+      if (attackerSecond) step.effects.splice(step.effects.indexOf(previous), 0, effect);
+      else step.effects.push(effect);
       pair.step.duration = stepDuration(pair.step.effects);
       continue;
     }
@@ -1044,5 +1326,40 @@ export function normalizeEvents(
     steps.push({ effects: [effect], duration: effect.duration });
   }
 
-  return steps;
+  const drawPace = options?.skipDrawMotion ? 0 : pacingMultipliers.effects;
+  for (const step of steps) {
+    for (const effect of step.effects) {
+      if (isCardDrawMove(effect.event) && drawCueMoves.has(effect.event)) effect.drawSound = true;
+    }
+    if (!step.effects.some((effect) => effect.event.type === "ZoneChanged" || isDrawEffect(effect))) continue;
+    const stepEvents = step.effects.map(({ event }) => event);
+    const slots = step.effects.some(isDrawEffect)
+      ? planCardDrawSlots(
+          step.effects,
+          (id) => drawOwner(options?.postEventState, options?.preEventState, id) ?? drawPlayers.get(id),
+        )
+      : undefined;
+    const quiet = classifyQuietRemovals(stepEvents, departurePairs);
+    for (const effect of step.effects) {
+      if (isDrawEffect(effect)) {
+        const slot = slots?.get(effect.event);
+        if (slot) effect.drawFlight = cardDrawFlight(slot, drawPace);
+        effect.duration = Math.round(CLASSIC_DRAW_FLIGHT_MS * drawPace) + (effect.drawFlight?.delayMs ?? 0);
+      }
+      if (effect.event.type !== "ZoneChanged") continue;
+      const removal = quiet.get(effect.event);
+      effect.quietRemoval = removal ?? null;
+      if (!removal) continue;
+      const presentation = options?.quietRemovalPresentation;
+      const pacing = presentation === "instant" ? 0 : pacingMultipliers.effects;
+      const length = removal.look === "graveyard" && presentation === "webgl"
+        ? QUIET_REMOVAL_FLIGHT_MS
+        : QUIET_REMOVAL_BOX_MS;
+      effect.quietRemovalPacing = pacing;
+      effect.duration = Math.round((length + removal.staggerMs) * pacing);
+    }
+    step.duration = stepDuration(step.effects);
+  }
+
+  return holdNamedGainsInReportOrder(steps, options?.preEventState);
 }

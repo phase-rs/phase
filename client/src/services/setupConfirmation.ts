@@ -166,9 +166,9 @@ export type SetupFrameClass =
  * requesting socket. A reattach into an active match is answered
  * `DraftMatchStart`, `GameStarted`, then `DraftCommandAccepted` (`Reconnected`);
  * one with no match by that result alone; one whose match cannot attach by
- * `DraftCommandRefused` after the seat was already installed, then an
- * unsolicited `DraftStateUpdate`. Every refusal of the reattach, before or in
- * dispatch, is that correlated refusal.
+ * that same result, then an uncorrelated `RequestRejected` naming the match's
+ * refusal. Every refusal of the reattach, before or in dispatch, is its
+ * correlated `DraftCommandRefused`.
  * Positive bootstrap, draft: `DraftCommandAccepted` carrying the reattach's own
  * id whose result is `Reconnected`, the reattach's own kind, and
  * `DraftMatchStart`, which is sent only to the seat's current sender and

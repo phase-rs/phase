@@ -1,5 +1,6 @@
 //! Runtime probes for turn-long rules effects that prevent countering spells.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -372,7 +373,10 @@ fn activate_domri(runner: &mut GameRunner, domri: ObjectId) {
         WaitingFor::Priority { .. }
     ));
     assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().objects[&domri].loyalty, Some(4));
+    assert_eq!(
+        runner.state().objects[&domri].loyalty(Reader::Outside),
+        Some(4)
+    );
     assert!(runner
         .state()
         .transient_continuous_effects
