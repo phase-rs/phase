@@ -507,17 +507,13 @@ fn mutate_pre_stamp_reload_splits_into_the_original_cards() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain).with_mana_pool(
         P0,
-        [
-            ManaType::Green,
-            ManaType::Green,
-            ManaType::Blue,
-            ManaType::Blue,
-        ]
-        .into_iter()
-        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
-        .collect(),
+        [ManaType::Green, ManaType::Green, ManaType::Blue]
+            .into_iter()
+            .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+            .collect(),
     );
     let bears = scenario.add_real_card(P0, BEARS, Zone::Battlefield, db());
+    let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
     let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db());
     let bounce = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db());
     let mut runner = build(scenario);
@@ -538,8 +534,12 @@ fn mutate_pre_stamp_reload_splits_into_the_original_cards() {
             side: MergeSide::Top,
         })
         .unwrap();
-    runner.advance_until_stack_empty();
+    // The stack is already empty, but the popped spell still needs settlement.
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
     assert_settled(&runner);
+    assert!(runner.state().resolving_stack_entry.is_none());
+    assert!(runner.state().pending_resolution_completion.is_none());
 
     let mut restored = reload_copy(
         save(&runner),
@@ -557,6 +557,7 @@ fn mutate_pre_stamp_reload_splits_into_the_original_cards() {
         .target_object(bears)
         .resolve()
         .assert_zone(&[bears, gemrazer], Zone::Hand);
+    assert!(restored.state().objects[&island].tapped);
     assert_settled(&restored);
     assert_face(&restored.state().objects[&bears], BEARS);
     assert_face(&restored.state().objects[&gemrazer], "Gemrazer");
