@@ -458,6 +458,7 @@ mod tyvar_the_bellicose_mana_counters;
 mod uba_mask_draw_to_exile_play;
 mod ugin_ineffable_token_tracked_set;
 mod ulalek_bulk_copy;
+mod uldaros_theorix;
 mod ultimate_magic_meteor_per_opponent_destroy;
 mod ultimate_nullification;
 mod umbra_mystic_grants_umbra_armor;

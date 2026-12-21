@@ -26780,6 +26780,12 @@ pub enum Effect {
         /// upper bound, never a forced count.
         #[serde(default)]
         count: Option<QuantityExpr>,
+        /// CR 202.3 + CR 707.12a: Optional whole-set constraint on which copies
+        /// may be chosen to cast (e.g. Uldaros Theorix's "spells with total
+        /// mana value 6 or less from among the copies"). Forwarded directly to
+        /// `WaitingFor::ChooseFromZoneChoice.constraint`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint: Option<ChooseFromZoneConstraint>,
     },
     /// CR 707.2 / CR 707.5: Create a token that's a copy of a permanent.
     /// Copies copiable characteristics (name, mana cost, color, types, P/T, abilities, keywords)

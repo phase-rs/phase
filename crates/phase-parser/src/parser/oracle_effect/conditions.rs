@@ -1716,14 +1716,16 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
     // `AbilityCondition` arm, which remains for any genuine effect-level rider of
     // this shape. MUST precede the positive form to avoid partial prefix matching.
     if let Some((zone, rest)) = nom_on_lower(text, &lower, |input| {
-        // Decompose into prefix + zone: the prefix accepts both the ASCII
-        // (`didn't`) and curly (`didn’t`, U+2019) apostrophe used by Scryfall
-        // printings; the zone is the shared owner-specific/exile alternation.
-        let (input, _) = alt((
-            tag("if you didn't cast it from "),
-            tag("if you didn’t cast it from "),
-        ))
-        .parse(input)?;
+        // Decompose into prefix + pronoun + zone: the prefix accepts both the
+        // ASCII (`didn't`) and curly (`didn’t`, U+2019) apostrophe used by
+        // Scryfall printings; the pronoun covers neuter and gendered legendary
+        // subjects; the zone is the shared owner-specific/exile alternation.
+        let (input, _) = (
+            alt((tag("if you didn't cast "), tag("if you didn’t cast "))),
+            alt((tag("them"), tag("him"), tag("her"), tag("it"))),
+            tag(" from "),
+        )
+            .parse(input)?;
         cast_origin_zone(input)
     }) {
         let rest = remainder_after_optional_comma(rest);
@@ -1734,9 +1736,15 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
             rest.to_string(),
         );
     }
-    // CR 603.4 + CR 601.2: Positive form — "if you cast it from your hand/exile/graveyard".
+    // CR 603.4 + CR 601.2: Positive form — "if you cast it/him/her/them from your hand/exile/graveyard".
     if let Some((zone, rest)) = nom_on_lower(text, &lower, |input| {
-        preceded(tag("if you cast it from "), cast_origin_zone).parse(input)
+        let (input, _) = (
+            tag("if you cast "),
+            alt((tag("them"), tag("him"), tag("her"), tag("it"))),
+            tag(" from "),
+        )
+            .parse(input)?;
+        cast_origin_zone(input)
     }) {
         let rest = remainder_after_optional_comma(rest);
         return (

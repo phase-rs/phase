@@ -3047,44 +3047,57 @@ pub fn selection_satisfies_constraint(
     }
 }
 
-fn selected_cards_cover_distinct_card_types(
-    state: &GameState,
-    chosen: &[ObjectId],
+/// CR 205.2a + CR 300.1: Returns true iff the given objects' card-type lists
+/// admit an injective assignment to distinct card types in `categories`.
+/// Multi-type objects (e.g. an Artifact Creature) may satisfy any one of their
+/// card types. Shared by `ChooseFromZoneConstraint::DistinctCardTypes` and
+/// `TargetSelectionConstraint::DistinctCardTypes`.
+pub(crate) fn objects_cover_distinct_card_types<'a>(
+    object_core_types: impl IntoIterator<Item = &'a [CoreType]>,
     categories: &[CoreType],
 ) -> bool {
-    if chosen.is_empty() {
+    let mut card_options: Vec<Vec<usize>> = Vec::new();
+    for core_types in object_core_types {
+        if card_options.len() >= categories.len() {
+            return false;
+        }
+        let matching: Vec<usize> = categories
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, category)| core_types.contains(category).then_some(idx))
+            .collect();
+        if matching.is_empty() {
+            return false;
+        }
+        card_options.push(matching);
+    }
+    if card_options.is_empty() {
         return true;
-    }
-    if chosen.len() > categories.len() {
-        return false;
-    }
-
-    let card_options: Option<Vec<Vec<usize>>> = chosen
-        .iter()
-        .map(|id| {
-            state.objects.get(id).map(|obj| {
-                categories
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, category)| {
-                        obj.card_types.core_types.contains(category).then_some(idx)
-                    })
-                    .collect::<Vec<_>>()
-            })
-        })
-        .collect();
-
-    let mut card_options = match card_options {
-        Some(options) => options,
-        None => return false,
-    };
-    if card_options.iter().any(Vec::is_empty) {
-        return false;
     }
 
     card_options.sort_by_key(Vec::len);
     let mut used = vec![false; categories.len()];
     assign_distinct_categories(&card_options, &mut used, 0)
+}
+
+fn selected_cards_cover_distinct_card_types(
+    state: &GameState,
+    chosen: &[ObjectId],
+    categories: &[CoreType],
+) -> bool {
+    let Some(core_types) = chosen
+        .iter()
+        .map(|id| {
+            state
+                .objects
+                .get(id)
+                .map(|obj| obj.card_types.core_types.as_slice())
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    objects_cover_distinct_card_types(core_types, categories)
 }
 
 fn assign_distinct_categories(card_options: &[Vec<usize>], used: &mut [bool], idx: usize) -> bool {

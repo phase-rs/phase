@@ -2,8 +2,7 @@ use crate::game::ability_utils::build_resolved_from_def;
 use crate::game::effects::prepare::open_copy_target_selection;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter,
-    TargetRef,
+    AbilityKind, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{CastingVariant, GameState, StackEntry, StackEntryKind, WaitingFor};
@@ -23,12 +22,13 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (target_filter, cost, count) = match &ability.effect {
+    let (target_filter, cost, count, constraint) = match &ability.effect {
         Effect::CastCopyOfCard {
             target,
             cost,
             count,
-        } => (target, cost, count),
+            constraint,
+        } => (target, cost, count, constraint),
         _ => return Err(EffectError::MissingParam("CastCopyOfCard".to_string())),
     };
 
@@ -93,9 +93,11 @@ pub fn resolve(
             resume.effect = Effect::CastCopyOfCard {
                 target: TargetFilter::None,
                 cost: cost.clone(),
-                // The cap is consumed by this choice; the resumed cast of the
-                // chosen copies (explicit targets) must not re-apply it.
+                // The cap and whole-set constraint are consumed by this choice;
+                // the resumed cast of the chosen copies (explicit targets) must
+                // not re-apply them.
                 count: None,
+                constraint: None,
             };
             resume.sub_ability = None;
             // CR 707.12a: under a "copy that card N times" loop the
@@ -109,7 +111,7 @@ pub fn resolve(
                 cards: source_ids,
                 count: choose,
                 up_to: true,
-                constraint: None,
+                constraint: constraint.clone(),
                 source_id: ability.source_id,
                 reciprocal_role: None,
             });
@@ -149,6 +151,7 @@ pub fn resolve(
                 target: TargetFilter::None,
                 cost: cost.clone(),
                 count: None,
+                constraint: None,
             };
             resume.sub_ability = None;
             // The rest of this iteration only (see the choice resume above).
@@ -184,24 +187,54 @@ pub fn resolve(
     Ok(())
 }
 
-/// CR 707.12 + CR 601.3 + CR 113.6f: the copy is created in the original's
-/// zone and cast from there, and it copies the original's own restriction on
-/// where it may be cast from (Haakon, Stromgald Scourge). A copy that can't be
-/// cast from that zone by `caster` (CR 109.5: "your graveyard" is the caster's)
-/// is neither offered nor created. A missing source is left to `cast_one_copy`,
-/// which reports it.
+/// CR 707.12 + CR 601.3 + CR 113.6f + CR 601.2e + CR 608.2d: the copy is
+/// created in the original's zone and cast from there, copying the original's
+/// cast-origin restrictions (Haakon, Stromgald Scourge), and requiring legal
+/// targets if the copy is an Aura (CR 303.4a) or a targeted spell. A copy that
+/// can't legally be cast is neither offered nor created. A missing source is
+/// left to `cast_one_copy`, which reports it.
 fn copy_castable_from_original_zone(
     state: &GameState,
     source_id: ObjectId,
     caster: crate::types::player::PlayerId,
 ) -> bool {
-    state.objects.get(&source_id).is_none_or(|source| {
-        crate::game::restrictions::restrictions_permit_cast_origin(
-            &source.casting_restrictions,
-            caster,
-            Some(crate::game::game_object::CastOrigin::of(source)),
+    let Some(source) = state.objects.get(&source_id) else {
+        return true;
+    };
+    let origin = crate::game::game_object::CastOrigin::of(source);
+    if !crate::game::restrictions::restrictions_permit_cast_origin(
+        &source.casting_restrictions,
+        caster,
+        Some(origin),
+    ) {
+        return false;
+    }
+    // CR 303.4a + CR 601.2e + CR 608.2d: An Aura copy must have at least one
+    // legal Enchant target on the battlefield/zone to be castable.
+    if let Some(filter) = crate::game::zone_pipeline::aura_enchant_filter_of(source) {
+        return !crate::game::targeting::find_legal_targets(state, &filter, caster, source_id)
+            .is_empty();
+    }
+    // CR 601.2e + CR 608.2d: A spell copy with required targets is castable
+    // only when a legal target assignment exists at announcement.
+    if let Some(def) = crate::game::casting::combined_spell_ability_def(source) {
+        let mut temp = build_resolved_from_def(&def, source_id, caster);
+        temp.context.cast_from_zone = Some(origin.zone);
+        // CR 601.2b + CR 107.3b: Publish any text-defined announce-locked X
+        // before applying the `{X}`-in-mana-cost X = 0 fallback.
+        crate::game::ability_utils::publish_announced_x(state, &mut temp, caster, source_id);
+        if source.mana_cost.has_x() && temp.chosen_x.is_none() {
+            temp.set_chosen_x_recursive(0);
+        }
+        return crate::game::ability_utils::announcing_target_assignment_exists(
+            state,
+            &temp,
+            def.distribute.as_ref(),
+            &temp.target_constraints,
         )
-    })
+        .unwrap_or(false);
+    }
+    true
 }
 
 fn references_tracked_set(filter: &TargetFilter) -> bool {
@@ -258,7 +291,13 @@ fn cast_one_copy(
     let copy_id = ObjectId(state.next_object_id);
     state.next_object_id += 1;
 
-    let ability_def = spell_ability_definition(&source.abilities);
+    // Capture `{X}` and Aura status and build the spell ability BEFORE moving `source`.
+    let has_x = source.mana_cost.has_x();
+    let is_aura = crate::game::zone_pipeline::aura_enchant_filter_of(&source).is_some();
+    // CR 707.12 + CR 608.2c + CR 608.3a: Combine only `AbilityKind::Spell`
+    // abilities. Permanents carry no spell ability (their activated/triggered
+    // abilities never execute on the stack when cast as permanent spell copies).
+    let ability_def = crate::game::casting::combined_spell_ability_def(&source);
     let mut copy = source;
     copy.id = copy_id;
     copy.controller = ability.controller;
@@ -303,12 +342,51 @@ fn cast_one_copy(
     // keywords (Cascade x2, Ripple) exactly as the seams' instance counting expects.
     crate::game::casting::snapshot_cast_spell_keywords(state, ability.controller, copy_id);
 
-    let mut resolved =
-        ability_def.map(|def| build_resolved_from_def(&def, copy_id, ability.controller));
+    let mut resolved = if let Some(def) = ability_def {
+        Some(build_resolved_from_def(&def, copy_id, ability.controller))
+    } else if is_aura {
+        // CR 303.4a + CR 608.3c: An Aura spell has no separate spell effect, so
+        // carry the empty placeholder (matching `casting.rs`) so copy
+        // announcement collects its Enchant target slot and resolution attaches.
+        Some(
+            ResolvedAbility::new(
+                Effect::Unimplemented {
+                    name: String::new(),
+                    description: None,
+                },
+                Vec::new(),
+                copy_id,
+                ability.controller,
+            )
+            .kind(AbilityKind::Spell),
+        )
+    } else {
+        None
+    };
     if let Some(resolved) = resolved.as_mut() {
         resolved.context.cast_from_zone = Some(origin_zone);
         // CR 707.12: a cast copy declares only the targets chosen for it.
         resolved.start_target_record_recursive();
+        // CR 601.2b: Publish any text-defined announce-locked X before falling
+        // back to X = 0 for `{X}` in mana cost.
+        crate::game::ability_utils::publish_announced_x(
+            state,
+            resolved,
+            ability.controller,
+            copy_id,
+        );
+    }
+    if has_x && resolved.as_ref().is_none_or(|r| r.chosen_x.is_none()) {
+        // CR 107.3b + CR 202.3e: Casting a spell with `{X}` in its mana cost
+        // without paying its mana cost requires choosing 0 as the value for X.
+        state
+            .objects
+            .get_mut(&copy_id)
+            .expect("copy exists")
+            .cost_x_paid = Some(0);
+        if let Some(r) = resolved.as_mut() {
+            r.set_chosen_x_recursive(0);
+        }
     }
 
     // CR 707.12 + CR 707.10: the copy-onto-stack authority emits `StackPushed`.
@@ -338,14 +416,6 @@ fn cast_one_copy(
     // complete (`casting_costs::commit_copy_cast`): immediately when it has
     // no target to announce, else at the end of its announcement walk.
     Ok(copy_id)
-}
-
-fn spell_ability_definition(abilities: &[AbilityDefinition]) -> Option<AbilityDefinition> {
-    abilities
-        .iter()
-        .find(|ability| ability.kind == AbilityKind::Spell)
-        .or_else(|| abilities.first())
-        .cloned()
 }
 
 #[cfg(test)]
@@ -395,6 +465,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -447,6 +518,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -506,6 +578,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -562,6 +635,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -617,6 +691,7 @@ mod tests {
                 },
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             Vec::new(),
             ObjectId(99),
@@ -663,6 +738,7 @@ mod tests {
                 },
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             Vec::new(),
             ObjectId(99),
@@ -710,6 +786,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -756,6 +833,7 @@ mod tests {
                 target: TargetFilter::None,
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             },
             vec![TargetRef::Object(source_id)],
             ObjectId(99),
@@ -797,5 +875,315 @@ mod tests {
             "a cast copy of a printed-Cascade card should enqueue a Cascade trigger \
              via the SpellCast seam reading the cast-time keyword snapshot"
         );
+    }
+
+    /// CR 707.12 + CR 608.3a: A permanent card with an activated ability must
+    /// NOT attach that activated ability as `StackEntryKind::Spell.ability` when
+    /// cast as a copy.
+    #[test]
+    fn cast_copy_of_permanent_with_activated_ability_has_no_spell_ability() {
+        use crate::types::ability::{AbilityDefinition, ManaProduction};
+        use crate::types::mana::ManaColor;
+
+        let mut state = GameState::new_two_player(7);
+        let source_cid = CardId(state.next_object_id);
+        let source_id = create_object(
+            &mut state,
+            source_cid,
+            PlayerId(0),
+            "Llanowar Elves".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&source_id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.abilities = Arc::new(vec![AbilityDefinition::new(
+                AbilityKind::Activated,
+                Effect::Mana {
+                    produced: ManaProduction::Fixed {
+                        colors: vec![ManaColor::Green],
+                        contribution: crate::types::ability::ManaContribution::Base,
+                    },
+                    restrictions: Vec::new(),
+                    grants: Vec::new(),
+                    expiry: None,
+                    target: None,
+                },
+            )]);
+        }
+        let ability = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: None,
+            },
+            vec![TargetRef::Object(source_id)],
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).expect("permanent copy casts cleanly");
+
+        let entry = state.stack.back().expect("copy on stack");
+        assert!(
+            matches!(entry.kind, StackEntryKind::Spell { ability: None, .. }),
+            "permanent copy must carry ability: None on the stack, got {:?}",
+            entry.kind
+        );
+    }
+
+    /// CR 303.4a + CR 601.2e: An Aura copy carries the empty Spell placeholder
+    /// so copy announcement collects its Enchant slot, and
+    /// `copy_castable_from_original_zone` rejects it when no legal host exists.
+    #[test]
+    fn cast_copy_of_aura_builds_placeholder_and_filters_untargetable_copy() {
+        use crate::types::ability::TypedFilter;
+        use crate::types::keywords::Keyword;
+
+        let mut state = GameState::new_two_player(7);
+        let aura_cid = CardId(state.next_object_id);
+        let aura_id = create_object(
+            &mut state,
+            aura_cid,
+            PlayerId(0),
+            "Pacifism".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&aura_id).unwrap();
+            obj.card_types.core_types.push(CoreType::Enchantment);
+            obj.card_types.subtypes.push("Aura".to_string());
+            obj.keywords.push(Keyword::Enchant(TargetFilter::Typed(
+                TypedFilter::creature(),
+            )));
+        }
+
+        // No creature on the battlefield -> Aura copy is not castable.
+        assert!(
+            !copy_castable_from_original_zone(&state, aura_id, PlayerId(0)),
+            "Aura copy with no legal Enchant target must not be castable"
+        );
+
+        // Add a creature -> Aura copy becomes castable and carries the empty Spell placeholder.
+        let creature_cid = CardId(state.next_object_id);
+        let creature = create_object(
+            &mut state,
+            creature_cid,
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+        assert!(copy_castable_from_original_zone(
+            &state,
+            aura_id,
+            PlayerId(0)
+        ));
+
+        let ability = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: None,
+            },
+            vec![TargetRef::Object(aura_id)],
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        let copy_id =
+            cast_one_copy(&mut state, aura_id, &ability, &mut events).expect("Aura copy pushed");
+        let entry = state.stack.back().expect("copy on stack");
+        assert_eq!(entry.id, copy_id);
+        match &entry.kind {
+            StackEntryKind::Spell {
+                ability: Some(placeholder),
+                ..
+            } => {
+                assert_eq!(placeholder.kind, AbilityKind::Spell);
+                assert!(matches!(
+                    &placeholder.effect,
+                    Effect::Unimplemented {
+                        name,
+                        description: None,
+                    } if name.is_empty()
+                ));
+            }
+            other => panic!("expected Aura placeholder spell ability, got {other:?}"),
+        }
+    }
+
+    /// CR 107.3b + CR 202.3e + R1-B4: Casting an `{X}` spell copy without paying
+    /// its mana cost stamps `cost_x_paid = Some(0)` and `chosen_x = Some(0)`;
+    /// `copy_castable_from_original_zone` threads `cast_from_zone` and runs
+    /// `publish_announced_x` before the `{X}` X=0 fallback.
+    #[test]
+    fn cast_copy_of_x_spell_stamps_zero_and_threads_constraint() {
+        use crate::types::ability::{
+            AbilityDefinition, ChooseFromZoneConstraint, Comparator, MultiTargetSpec, QuantityExpr,
+            QuantityRef,
+        };
+        use crate::types::mana::ManaCostShard;
+
+        let mut state = GameState::new_two_player(7);
+        let blaze_cid = CardId(state.next_object_id);
+        let blaze_id = create_object(
+            &mut state,
+            blaze_cid,
+            PlayerId(0),
+            "Blaze".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&blaze_id).unwrap();
+            obj.card_types.core_types.push(CoreType::Sorcery);
+            obj.mana_cost = ManaCost::Cost {
+                shards: vec![ManaCostShard::X, ManaCostShard::Red],
+                generic: 0,
+            };
+            obj.abilities = Arc::new(vec![AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::DealDamage {
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Variable {
+                            name: "X".to_string(),
+                        },
+                    },
+                    target: TargetFilter::Any,
+                    damage_source: None,
+                    excess: None,
+                },
+            )]);
+        }
+        assert!(copy_castable_from_original_zone(
+            &state,
+            blaze_id,
+            PlayerId(0)
+        ));
+
+        let ability = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: None,
+            },
+            vec![TargetRef::Object(blaze_id)],
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        let copy_id =
+            cast_one_copy(&mut state, blaze_id, &ability, &mut events).expect("Blaze copy pushed");
+        assert_eq!(state.objects[&copy_id].cost_x_paid, Some(0));
+        let entry = state.stack.back().expect("copy on stack");
+        let resolved = entry.ability().expect("spell ability");
+        assert_eq!(resolved.chosen_x, Some(0));
+
+        // R1-B4: A spell with text-defined announced_x ("where X is the number
+        // of creatures you control") and multi_target min=X must publish X
+        // before target-assignment existence runs.
+        let text_x_cid = CardId(state.next_object_id);
+        let text_x_id = create_object(
+            &mut state,
+            text_x_cid,
+            PlayerId(0),
+            "TextX Spell".to_string(),
+            Zone::Exile,
+        );
+        {
+            let mut def = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Destroy {
+                    target: TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
+                    cant_regenerate: false,
+                },
+            );
+            def.announced_x = Some(QuantityExpr::Fixed { value: 1 });
+            def.multi_target = Some(MultiTargetSpec {
+                min: QuantityExpr::Ref {
+                    qty: QuantityRef::Variable {
+                        name: "X".to_string(),
+                    },
+                },
+                max: Some(QuantityExpr::Ref {
+                    qty: QuantityRef::Variable {
+                        name: "X".to_string(),
+                    },
+                }),
+            });
+            let obj = state.objects.get_mut(&text_x_id).unwrap();
+            obj.card_types.core_types.push(CoreType::Instant);
+            obj.abilities = Arc::new(vec![def]);
+        }
+        // 0 creatures on battlefield, announced_x = 1 required -> not castable.
+        assert!(!copy_castable_from_original_zone(
+            &state,
+            text_x_id,
+            PlayerId(0)
+        ));
+        // Add 1 creature -> announced_x = 1 is published and targetable.
+        let c_cid = CardId(state.next_object_id);
+        let c = create_object(
+            &mut state,
+            c_cid,
+            PlayerId(0),
+            "Bear".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&c)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+        assert!(copy_castable_from_original_zone(
+            &state,
+            text_x_id,
+            PlayerId(0)
+        ));
+
+        // TotalManaValue constraint threads into WaitingFor::ChooseFromZoneChoice.
+        state
+            .tracked_object_sets
+            .insert(TrackedSetId(5), vec![blaze_id]);
+        let constrained = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(5),
+                },
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: Some(ChooseFromZoneConstraint::TotalManaValue {
+                    comparator: Comparator::LE,
+                    value: 6,
+                }),
+            },
+            Vec::new(),
+            ObjectId(99),
+            PlayerId(0),
+        );
+        let mut choice_events = Vec::new();
+        resolve(&mut state, &constrained, &mut choice_events).expect("choice opens");
+        assert!(matches!(
+            &state.waiting_for,
+            WaitingFor::ChooseFromZoneChoice {
+                constraint: Some(ChooseFromZoneConstraint::TotalManaValue {
+                    comparator: Comparator::LE,
+                    value: 6,
+                }),
+                up_to: true,
+                ..
+            }
+        ));
     }
 }

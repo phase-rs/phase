@@ -53385,3 +53385,120 @@ fn spell_quality_disjunction_does_not_split_property_or_inside_relative_clause()
         );
     }
 }
+
+/// CR 603.4 + CR 601.2: Gendered and neuter cast-provenance intervening-if
+/// clauses ("if you cast it/him/her/them [from <zone>] [and <cond>]") hoist
+/// cleanly to `TriggerCondition::WasCast`, while word-boundary guards reject
+/// prefix collisions like "hero" and "item".
+#[test]
+fn cast_provenance_intervening_if_supports_gendered_pronouns_and_word_boundaries() {
+    let him_def = parse_trigger_line(
+        "When Uldaros Theorix enters, if you cast him, draw a card.",
+        "Uldaros Theorix",
+    );
+    assert_eq!(
+        him_def.condition,
+        Some(TriggerCondition::WasCast {
+            zone: None,
+            controller: None,
+            owner: None,
+        })
+    );
+
+    let her_def = parse_trigger_line(
+        "When Test Legend enters, if you cast her, draw a card.",
+        "Test Legend",
+    );
+    assert_eq!(
+        her_def.condition,
+        Some(TriggerCondition::WasCast {
+            zone: None,
+            controller: None,
+            owner: None,
+        })
+    );
+
+    let annie_def = parse_trigger_line(
+        "When Annie Flash enters, if you cast it, return target permanent card with mana value 3 or less from your graveyard to the battlefield tapped.",
+        "Annie Flash, the Veteran",
+    );
+    assert_eq!(
+        annie_def.condition,
+        Some(TriggerCondition::WasCast {
+            zone: None,
+            controller: None,
+            owner: None,
+        })
+    );
+
+    let from_hand_him = parse_trigger_line(
+        "When Test Legend enters, if you cast him from your hand, draw a card.",
+        "Test Legend",
+    );
+    assert_eq!(
+        from_hand_him.condition,
+        Some(TriggerCondition::WasCast {
+            zone: Some(Zone::Hand),
+            controller: Some(ControllerRef::You),
+            owner: Some(ControllerRef::You),
+        })
+    );
+
+    let negated_her = parse_trigger_line(
+        "When Test Legend enters, if you didn't cast her from your hand, you lose the game.",
+        "Test Legend",
+    );
+    assert_eq!(
+        negated_her.condition,
+        Some(TriggerCondition::Not {
+            condition: Box::new(TriggerCondition::WasCast {
+                zone: Some(Zone::Hand),
+                controller: Some(ControllerRef::You),
+                owner: Some(ControllerRef::You),
+            }),
+        })
+    );
+
+    let conj_him = parse_trigger_line(
+        "When Test Legend enters, if you cast him and you control an artifact, draw a card.",
+        "Test Legend",
+    );
+    assert!(
+        matches!(
+            conj_him.condition,
+            Some(TriggerCondition::And { ref conditions })
+                if matches!(
+                    conditions.first(),
+                    Some(TriggerCondition::WasCast {
+                        zone: None,
+                        controller: None,
+                        owner: None,
+                    })
+                )
+        ),
+        "expected WasCast && condition conjunction, got {:?}",
+        conj_him.condition
+    );
+
+    // Negative word-boundary guards: "hero" starts with "her" and "item" starts
+    // with "it", so neither may hoist as `TriggerCondition::WasCast`.
+    let hero_def = parse_trigger_line(
+        "When Test Legend enters, if you cast hero, draw a card.",
+        "Test Legend",
+    );
+    assert!(
+        !matches!(hero_def.condition, Some(TriggerCondition::WasCast { .. })),
+        "word-boundary guard must reject 'hero', got {:?}",
+        hero_def.condition
+    );
+
+    let item_def = parse_trigger_line(
+        "When Test Legend enters, if you cast item, draw a card.",
+        "Test Legend",
+    );
+    assert!(
+        !matches!(item_def.condition, Some(TriggerCondition::WasCast { .. })),
+        "word-boundary guard must reject 'item', got {:?}",
+        item_def.condition
+    );
+}
