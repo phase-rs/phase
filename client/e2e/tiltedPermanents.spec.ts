@@ -1434,6 +1434,7 @@ test("768x1024 split: resizing the window by a few pixels never draws a zoomed s
   await page.waitForTimeout(5000);
   const before = await seatZoom(page, 1);
   expect(before, "the seat is zoomed to fit").toBeLessThan(0.95);
+  await expect(page.getByTestId("player-area-1").locator(".permanent-count-badge").first()).toBeVisible();
   await page.evaluate(() => {
     const seen: { zoom: number; held: boolean; boxes: number[] }[] = [];
     (window as unknown as { painted: typeof seen }).painted = seen;
@@ -1446,8 +1447,8 @@ test("768x1024 split: resizing the window by a few pixels never draws a zoomed s
       seen.push({
         zoom: copy && getComputedStyle(content).opacity !== "0" ? 99 : Number(root.style.zoom || 1),
         held: copy !== null,
-        boxes: Array.from(root.querySelectorAll("img"), (image) => {
-          const box = image.getBoundingClientRect();
+        boxes: Array.from(root.querySelectorAll("img, .permanent-count-badge"), (element) => {
+          const box = element.getBoundingClientRect();
           return [box.x, box.y, box.width, box.height];
         }).flat(),
       });
@@ -1465,7 +1466,7 @@ test("768x1024 split: resizing the window by a few pixels never draws a zoomed s
   expect(after, "the copy came off").toBeLessThan(painted.length);
   const moved = (a: number[], b: number[]) => (a.length === b.length ? Math.max(0, ...a.map((value, i) => Math.abs(value - b[i]))) : Infinity);
   const final = painted[painted.length - 1].boxes;
-  // The copy shows the seat as it was, and what is uncovered stays put.
+  // The copy keeps the cards and counts where they were, at the same size.
   expect(Math.max(...painted.slice(first, after).filter((frame) => frame.held).map((frame) => moved(frame.boxes, painted[first - 1].boxes)))).toBeLessThanOrEqual(0.5);
   expect(Math.max(...painted.slice(after).map((frame) => moved(frame.boxes, final)))).toBeLessThanOrEqual(0.5);
 });
@@ -2046,7 +2047,7 @@ for (const [width, height] of [[375, 812], [390, 844]] as const) {
 // Every counted shelf uses the same on-face badge, including the viewer's bottom row.
 for (const display of ["art_crop", "full_card"] as const) {
   for (const [width, height, seats, layout] of [[1920, 1080, 2, "focused"], [1024, 768, 2, "focused"], [1920, 1080, 4, "split"]] as const) {
-    test(`${width}x${height}, ${seats} seats, ${display}: each count has a 4px inset and stays inside its first face`, async ({ page }) => {
+    test(`${width}x${height}, ${seats} seats, ${display}: each count fits its first face with a 4px inset`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       const setup = { seats, layout, display, tapRotation: "mtga", tapped: "none", creatures: 1 } as const;
       const state = boardState({ ...setup, extras: { moreArtifacts: 5, moreLands: 10 } });
@@ -2103,6 +2104,42 @@ for (const display of ["art_crop", "full_card"] as const) {
         });
         expect(problems, `seat ${seat}`).toEqual([]);
         expect(besideAnother, `seat ${seat}: fixture includes a card to the left of a count`).toBeGreaterThan(0);
+      }
+
+      const sizes = await page.locator(".permanent-count-badge:visible").evaluateAll((badges) =>
+        badges.filter((badge) => !badge.closest("[data-seat-held]")).map((badge) => {
+          const face = badge.closest(".permanent-count-slot")!.querySelector(".permanent-card-counted")!;
+          const { width, height } = badge.getBoundingClientRect();
+          const style = getComputedStyle(badge);
+          return {
+            name: badge.getAttribute("aria-label") ?? badge.textContent,
+            faceHeight: face.getBoundingClientRect().height,
+            height,
+            width,
+            textHeight: parseFloat(style.fontSize) * badge.currentCSSZoom,
+            scale: Number(style.getPropertyValue("--screen-scale")),
+          };
+        }));
+      expect(sizes.length).toBeGreaterThanOrEqual(8);
+      for (const size of sizes) {
+        const { name, faceHeight, height, width, textHeight, scale } = size;
+        if (display === "full_card") {
+          const mainHeight = Math.max(14 * scale, Math.min(28 * scale, faceHeight * 0.13));
+          // These cases use a mouse: the full-card cap is the only extra limit.
+          expect(Math.abs(height - Math.min(mainHeight, 20 * scale)), `${name}: height for its face`).toBeLessThanOrEqual(0.5);
+          expect(width, `${name}: at least as wide as it is tall`).toBeGreaterThanOrEqual(height - 0.5);
+          expect(Math.abs(textHeight - height / 2), `${name}: text at half height`).toBeLessThanOrEqual(0.25);
+        } else {
+          expect(Math.abs(height - 20 * scale), `${name}: unconstrained art-crop height`).toBeLessThanOrEqual(0.5);
+          expect(Math.abs(textHeight - 10 * scale), `${name}: art-crop text size`).toBeLessThanOrEqual(0.25);
+        }
+      }
+      if (display === "full_card") {
+        const equalFaces = sizes.flatMap((badge, i) => sizes.slice(i + 1)
+          .filter((other) => Math.abs(other.faceHeight - badge.faceHeight) <= 0.5)
+          .map((other) => Math.abs(other.height - badge.height)));
+        expect(equalFaces.length, "the fixture includes equally tall faces").toBeGreaterThan(0);
+        expect(Math.max(...equalFaces), "counts on equally tall faces have equal heights").toBeLessThanOrEqual(0.5);
       }
     });
   }

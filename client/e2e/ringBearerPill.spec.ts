@@ -22,7 +22,7 @@ const database = {
 
 type Display = "art_crop" | "full_card";
 
-async function openBoard(page: Page, display: Display, tapped: boolean, count: number) {
+async function openBoard(page: Page, display: Display, tapped: boolean, count: number, withGoad = false) {
   await page.setViewportSize(VIEWPORT);
   await page.emulateMedia({ reducedMotion: "reduce" });
   // Distinct P/T values keep the tapped neighbours in individual slots. Put
@@ -35,19 +35,22 @@ async function openBoard(page: Page, display: Display, tapped: boolean, count: n
     battlefield: creatures.map(card => card.id),
     next_object_id: 200,
     ring_bearer: { 0: BEARER },
-    derived: { battlefield_statuses: { [BEARER]: [{ kind: "ring_bearer" }] } },
+    derived: { battlefield_statuses: { [BEARER]: [
+      ...(withGoad ? [{ kind: "goaded", players: [1] }] : []),
+      { kind: "ring_bearer" },
+    ] } },
   }, { database, playerCount: 2, preferences: { battlefieldCardDisplay: display, tapRotation: "mtga", cardSize: "medium" } });
   return page.locator(`[data-permanent-card="${BEARER}"]`).locator(PILL);
 }
 
 async function expectPill(pill: Locator, display: Display, tapped: boolean, count: number) {
-  await expect(pill).toHaveText("Ring-bearer");
+  await expect(pill).toBeVisible();
   if (count === 0) await expect(pill.getByText("Ring-bearer", { exact: true })).toBeVisible();
   await expect(async () => {
     const geometry = await pill.evaluate((element, { selector, overhang }) => {
       const card = element.closest<HTMLElement>(selector)!;
       const row = card.closest<HTMLElement>("[data-battlefield-row]")!;
-      const label = element.lastElementChild!;
+      const label = element.querySelector(".permanent-status-label")!;
       const matrix = (node: HTMLElement) => {
         const transform = getComputedStyle(node).transform;
         return new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
@@ -63,8 +66,9 @@ async function expectPill(pill: Locator, display: Display, tapped: boolean, coun
         const style = getComputedStyle(node);
         const x = (bounds.left + bounds.right) / 2 - cx;
         const y = (bounds.top + bounds.bottom) / 2 - cy;
-        const w = parseFloat(style.width) * node.currentCSSZoom * Math.hypot(transform.a, transform.b);
-        const h = parseFloat(style.height) * node.currentCSSZoom * Math.hypot(transform.c, transform.d);
+        const scale = (parseFloat(style.getPropertyValue("--status-paint-scale")) || 1) * node.currentCSSZoom;
+        const w = parseFloat(style.width) * scale * Math.hypot(transform.a, transform.b);
+        const h = parseFloat(style.height) * scale * Math.hypot(transform.c, transform.d);
         return { x: x * c + y * s, y: y * c - x * s, w, h, angle: Math.atan2(transform.b, transform.a) - angle };
       };
       const face = box(card);
@@ -126,24 +130,34 @@ for (const display of ["art_crop", "full_card"] as const) {
   }
 }
 
-test("the Ring-bearer wraps at the hyphen before falling back to its glyph", async ({ page }) => {
-  const pill = await openBoard(page, "art_crop", false, 0);
+test("the Ring-bearer stays on one line or falls back to its glyph", async ({ page }) => {
+  const pill = await openBoard(page, "art_crop", false, 0, true);
   const label = pill.getByText("Ring-bearer", { exact: true });
+  const icon = pill.locator(".permanent-status-icon");
+  const goaded = page.locator(`[data-permanent-card="${BEARER}"] [data-permanent-status=goaded]`);
   await expect(label).toBeVisible();
+  await expect.poll(() => label.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return range.getClientRects().length;
+  })).toBe(1);
   // Force only the lane width so this exercises label fitting, not the board fitter.
   await page.addStyleTag({ content: ".permanent-status-lane { width: 36px }" });
-  await expect.poll(() => label.evaluate((element) => {
-    const text = element.firstChild!;
-    const range = document.createRange();
-    const y = (i: number) => {
-      range.setStart(text, i);
-      range.setEnd(text, i + 1);
-      return range.getBoundingClientRect().top;
-    };
-    return { wrapsAtHyphen: y(4) < y(5), bearerStaysTogether: y(5) === y(10) };
-  })).toEqual({ wrapsAtHyphen: true, bearerStaysTogether: true });
-  await page.addStyleTag({ content: ".permanent-status-lane { width: 22px }" });
   await expect(label).toBeHidden();
+  await expect(icon).toBeVisible();
+  await expect(goaded.locator(".permanent-status-label")).toBeHidden();
+  await expect(goaded.locator(".permanent-status-icon")).toBeVisible();
+  await page.addStyleTag({ content: ".permanent-status-lane { width: calc(15px / var(--status-lane-zoom)) }" });
+  await expect.poll(() => pill.evaluate((element) => {
+    const lane = element.closest(".permanent-status-lane")!.getBoundingClientRect();
+    return Array.from(element.parentElement!.querySelectorAll(".permanent-status-icon")).every((mark) => {
+      const box = mark.getBoundingClientRect();
+      return box.width > 0 && box.left >= lane.left - 0.5 && box.right <= lane.right + 0.5;
+    });
+  })).toBe(true);
+  await page.addStyleTag({ content: ".permanent-status-lane { width: calc(4px / var(--status-lane-zoom)) }" });
+  await expect(goaded).toBeHidden();
+  await expect(icon).toBeVisible();
   await pill.click();
   await expect(page.getByRole("dialog", { name: "Statuses of Grizzly Bears", exact: true }).getByText("Ring-bearer", { exact: true })).toBeVisible();
 });

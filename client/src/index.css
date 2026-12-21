@@ -998,7 +998,15 @@ select.select-dark option {
    when the badge itself counter-zooms against the seat and row. */
 .permanent-count-slot {
   --permanent-count-inset: 4px;
-  --permanent-count-height: 20px;
+  --permanent-count-cap: 20px;
+  /* Counter-zoom leaves the probe fit in the paint. Compensate only the floor. */
+  --permanent-count-floor: min(var(--permanent-count-cap),
+    calc(14px * var(--row-zoom, 1) / var(--paint-row-zoom, var(--row-zoom, 1))));
+  --permanent-count-preferred-height: var(--permanent-count-cap);
+  --permanent-count-height: min(var(--permanent-count-preferred-height), var(--permanent-count-touch-cap, var(--permanent-count-cap)));
+  --permanent-count-min-width: var(--permanent-count-cap);
+  --permanent-count-font-size: calc(var(--permanent-count-cap) / 2);
+  --permanent-count-padding: calc(var(--spacing) * 0.5);
   --permanent-count-ring: 1px;
   --count-position-scale: calc(var(--seat-zoom, 1) * var(--row-zoom, 1) / var(--screen-scale));
   --count-tilt-cos: cos(var(--permanent-count-tilt));
@@ -1012,19 +1020,38 @@ select.select-dark option {
   --count-face-x: calc((var(--permanent-count-face-w) * (1 - 1 / var(--count-tilt-cos))) / 2 +
     (var(--permanent-count-face-h) / 2 - var(--permanent-count-inset)) * tan(var(--permanent-count-tilt)));
   --count-face-y: 0px;
-  /* Match the badge's padding, glyph and tabular digits in the sword's font.
-     Convert the painted width and 2px gap to face units, then to sword units. */
+  /* DejaVu Sans Bold's tabular digits are 0.696em. Round up and estimate
+     with the badge's font size, not the sword's. */
   --permanent-count-sword-left: calc(
     (var(--permanent-count-inset) + var(--count-face-x) +
-      (max(20px, 4px + 1em + var(--permanent-count-digits) * 1ch) +
+      (max(var(--permanent-count-min-width), 2 * var(--permanent-count-padding) +
+        var(--permanent-count-font-size) * (1 + var(--permanent-count-digits) * 0.72)) +
         var(--permanent-count-ring) + 2px / var(--screen-scale)) / var(--count-position-scale)) /
     var(--screen-scale)
   );
 }
 
+/* Convert the fitted face length into the counter-zoomed badge's units.
+   Select by face class so the rule also applies to a still seat copy. */
+.permanent-count-slot:has(> .permanent-card-counted:not(.permanent-card-art-crop), > :first-child > .permanent-card-counted:not(.permanent-card-art-crop)) {
+  --permanent-count-preferred-height: clamp(var(--permanent-count-floor),
+    calc(var(--permanent-count-face-h) * 0.13 * var(--count-position-scale)), var(--permanent-count-cap));
+  --permanent-count-min-width: var(--permanent-count-height);
+  --permanent-count-font-size: calc(var(--permanent-count-height) / 2);
+}
+
 .permanent-count-badge {
   left: calc((var(--permanent-count-card-inset, 0px) + var(--permanent-count-inset) + var(--count-face-x)) * var(--count-position-scale));
   top: calc((var(--permanent-count-inset) + var(--count-face-y)) * var(--count-position-scale));
+  height: var(--permanent-count-height);
+  min-width: var(--permanent-count-min-width);
+  padding-inline: var(--permanent-count-padding);
+  font-size: var(--permanent-count-font-size);
+}
+
+/* These are blockified flex items. Trim the line box, not the glyph ink. */
+.permanent-badge-text {
+  text-box: trim-both cap alphabetic;
 }
 
 .permanent-counted-copy-label {
@@ -1048,8 +1075,8 @@ button.permanent-count-badge:hover {
   filter: brightness(1.15);
 }
 
-/* Keep the paint above the card centre on short faces, shrinking the 20px
-   badge down to 14px if needed. The unpainted target can reach the centre. */
+/* Further limit the paint on short faces so it stays above the card centre.
+   The unpainted target can reach the centre. */
 @media (pointer: coarse) {
   .permanent-count-slot {
     --count-hit-face-w: var(--permanent-count-face-w);
@@ -1058,10 +1085,10 @@ button.permanent-count-badge:hover {
     --hit-marker-x1: 0px;
     --hit-marker-y0: 0px;
     --hit-marker-y1: var(--permanent-count-face-h);
-    --permanent-count-height: clamp(14px,
+    --permanent-count-touch-cap: clamp(var(--permanent-count-floor),
       calc((var(--permanent-count-face-h) / 2 - var(--permanent-count-inset) - var(--count-face-y)) *
         var(--count-position-scale) - var(--permanent-count-ring)),
-      20px);
+      var(--permanent-count-cap));
   }
 
   button.permanent-count-badge.permanent-count-pile::before {
@@ -1117,16 +1144,12 @@ button.permanent-count-badge:hover {
   }
 
   .permanent-count-slot:has(> .permanent-card-face > .counted-keyword-strip, > :first-child > .permanent-card-face > .counted-keyword-strip) {
-    /* The widest keyword marker is 24px at the decoration scale (tapGeometry).
-       Reserve it in face units: the column undoes the seat and row zooms. */
-    --count-marker-width: calc(24px * var(--deco-scale, var(--screen-scale))
+    /* Use the full-card keyword marker's own width, not the count's width.
+       Art crop keeps its existing conservative cutout. Convert to face units. */
+    --count-marker-width: calc(var(--count-keyword-size, 24px * var(--deco-scale, var(--screen-scale)))
       / (var(--seat-zoom, 1) * var(--row-zoom, 1)));
     /* Lower bound of the strip's top: omit its outline and left lip. */
-    --hit-marker-y0: min(var(--permanent-count-face-h), calc(
-      var(--count-clearance) * var(--count-tilt-cos) +
-      var(--permanent-count-face-h) / 2 * (1 - var(--count-tilt-cos)) +
-      var(--permanent-count-face-w) / 2 * var(--count-tilt-sin)
-    ));
+    --hit-marker-y0: min(var(--permanent-count-face-h), var(--count-card-block-clearance));
     --hit-marker-x1: min(var(--permanent-count-face-w), var(--count-marker-width));
   }
 
@@ -1198,9 +1221,8 @@ button.permanent-count-badge:hover {
   position: absolute;
   z-index: 30;
   inset-inline: 0;
-  --counted-keyword-clearance: calc(1px + var(--count-clearance) * var(--count-tilt-cos) +
-    var(--permanent-count-face-h) / 2 * (1 - var(--count-tilt-cos)) +
-    (var(--permanent-count-face-w) / 2 + var(--keyword-overlap)) * var(--count-tilt-sin));
+  --counted-keyword-clearance: calc(1px + var(--count-card-block-clearance) +
+    var(--keyword-overlap) * var(--count-tilt-sin));
   --counted-keyword-hit-top: max(var(--keyword-face-h) * var(--keyword-top-ratio), var(--counted-keyword-clearance));
   inset-block-start: max(var(--keyword-rest-top), var(--counted-keyword-clearance));
   inset-block-end: 1px;
@@ -1219,6 +1241,25 @@ button.permanent-count-badge:hover {
   inset-block-start: var(--keyword-rest-top);
   --counted-keyword-hit-top: calc(var(--keyword-face-h) * var(--keyword-top-ratio));
   --counted-keyword-left: calc(var(--keyword-overlap) + var(--count-clearance) + 1px);
+}
+
+.permanent-keyword-trigger,
+.permanent-keyword-overflow {
+  container-type: size;
+}
+
+.permanent-keyword-overflow {
+  width: var(--keyword-overflow-size);
+  height: var(--keyword-overflow-size);
+}
+
+.permanent-keyword-overflow::before {
+  /* Keep even a compressed circle's rim inside the size queried by its text. */
+  content: "";
+  position: absolute;
+  inset: min(1px, 5cqw);
+  border-radius: inherit;
+  background: var(--color-slate-950);
 }
 
 /* 11px per cell plus 2px between cells. Keep a single overflow cell even
@@ -1252,6 +1293,14 @@ button.permanent-count-badge:hover {
   /* Leave the name above; use the space to the right of keywords and above P/T.
      The lane clips only status paint/slop, not the card or other controls. */
   --status-face-to-lane: calc(1 / var(--marker-zoom));
+  /* Marker zoom cancels the seat and extra row shrink, not the row's probe fit. */
+  --status-lane-zoom: calc(var(--paint-row-zoom, var(--row-zoom, 1)) / var(--row-zoom, 1));
+  --status-deco-scale: var(--deco-scale, var(--screen-scale));
+  --status-text-floor: calc(6.5px / var(--status-lane-zoom));
+  --status-text-cap: calc(11px * var(--status-deco-scale) / var(--status-lane-zoom));
+  /* Resolve face container units here, before the lane becomes the container. */
+  font-size: min(var(--status-text-cap),
+    var(--status-face-to-lane) * var(--status-name-font-size, var(--card-w) * 0.085));
   --status-rest-bottom: 0px;
   --status-safe-bottom: calc(2px + anchor(--status-pt top, 0px));
   position: absolute;
@@ -1288,10 +1337,7 @@ button.permanent-count-badge:hover {
 }
 
 .permanent-card-counted:not([data-tap-angle="90"]) > .permanent-status-lane {
-  --status-lane-top: max(30%, calc(1px + var(--status-face-to-lane) *
-    (var(--count-clearance) * var(--count-tilt-cos) +
-    var(--permanent-count-face-h) / 2 * (1 - var(--count-tilt-cos)) +
-    var(--permanent-count-face-w) / 2 * var(--count-tilt-sin))));
+  --status-lane-top: max(30%, calc(1px + var(--status-face-to-lane) * var(--count-card-block-clearance)));
 }
 
 .permanent-card-counted[data-tap-angle="90"] > .permanent-status-lane {
@@ -1299,7 +1345,7 @@ button.permanent-count-badge:hover {
 }
 
 .permanent-status-trigger {
-  font-size: clamp(9px, 17cqw, 11px);
+  font-size: max(var(--status-text-floor), 1em);
 }
 
 @media (pointer: coarse) {
@@ -1311,130 +1357,66 @@ button.permanent-count-badge:hover {
   }
 }
 
-.permanent-status-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.permanent-status-pill,
+.permanent-status-more {
+  /* Scale the interior with the text, then add the two 1px borders. */
+  height: calc(1em * 12.5 / 11 + 2px);
+}
+
+.permanent-status-pill > .permanent-status-icon {
+  max-height: 100%;
+}
+
+.permanent-status-label,
+.permanent-status-count,
+.permanent-status-level-numeral,
+.permanent-status-counted-numeral,
+.permanent-status-more {
+  line-height: 1.25;
   white-space: nowrap;
-}
-
-.permanent-status-ring {
-  flex-shrink: 0;
-  font-size: 10.5px;
-  padding: 1px 4px;
-}
-
-.permanent-status-ring > .permanent-status-label {
-  overflow-wrap: normal;
-  word-break: keep-all;
-  hyphens: none;
-  white-space: normal;
-}
-
-@container permanent-status (width < 68px) {
-  .permanent-status-trigger:has(.permanent-status-ring) > :not(.permanent-status-ring),
-  .permanent-status-ring > .permanent-status-icon {
-    display: none;
-  }
-}
-
-.permanent-status-lane:is([data-ring-fit="compact"], [data-ring-fit="glyph"]) .permanent-status-ring {
-  font-size: 9px;
-  padding-inline: 2px;
-}
-
-.permanent-status-lane:is([data-ring-fit="compact"], [data-ring-fit="glyph"]) .permanent-status-trigger > :not(.permanent-status-ring),
-.permanent-status-lane[data-ring-fit="compact"] .permanent-status-ring > .permanent-status-icon,
-.permanent-status-lane[data-ring-fit="glyph"] .permanent-status-label {
-  display: none;
-}
-
-.permanent-status-lane[data-ring-fit="glyph"] .permanent-status-ring {
-  padding: 0;
-}
-
-.permanent-status-lane[data-ring-fit="glyph"] .permanent-status-ring > .permanent-status-icon {
-  display: block;
-  width: clamp(0px, min(100cqw - 2px, 100cqh - 2px), 9px);
-  height: clamp(0px, min(100cqw - 2px, 100cqh - 2px), 9px);
 }
 
 .permanent-status-level-numeral,
 .permanent-status-counted-numeral {
   display: none;
-  flex: none;
-  white-space: nowrap;
-}
-
-.permanent-status-lane[data-level-fit] .permanent-status-level {
-  flex-shrink: 0;
-}
-
-.permanent-status-lane[data-level-fit] .permanent-status-level-numeral {
-  display: block;
-}
-
-.permanent-status-lane[data-level-fit] .permanent-status-level > .permanent-status-label,
-.permanent-status-lane[data-level-fit="glyph"] .permanent-status-level > .permanent-status-icon {
-  display: none;
-}
-
-.permanent-status-lane[data-level-fit="glyph"] {
-  /* Grow up from the in-face baseline, even when the art-crop lane can hang below it. */
-  --status-rest-bottom: 2px;
-  bottom: max(var(--status-safe-bottom), var(--status-measured-bottom, 0px));
-}
-
-.permanent-status-lane[data-level-fit="glyph"] .permanent-status-level {
-  /* Budget 0.62em per character for JetBrains Mono (0.60em advance).
-     Let the pill shrink beside other statuses, then fit the text to its actual content box. */
-  --status-level-font: clamp(0px, 100cqh - 2px, 11px);
-  width: calc(2px + var(--status-level-font) * var(--status-level-length) * 0.62);
-  container-type: inline-size;
-  flex-shrink: 1;
-  overflow: visible;
-  padding-inline: 0;
-}
-
-.permanent-status-lane[data-level-fit="glyph"] .permanent-status-level-numeral {
   font-family: var(--font-mono);
-  font-size: calc(100cqw / (var(--status-level-length) * 0.62));
   font-weight: 700;
 }
 
-@container permanent-status (width < 28px) or (height < 13px) or ((width < 54px) and (height < 23px)) {
-  .permanent-status-pill:not(.permanent-status-ring) > .permanent-status-label,
-  .permanent-status-more { display: none; }
-  .permanent-status-pill:not(.permanent-status-ring) { padding-inline: 0; }
+.permanent-status-paint {
+  transform-origin: top left;
+  scale: var(--status-paint-scale, none);
 }
 
-.permanent-status-count,
-.permanent-status-counted-numeral {
-  line-height: 1.25;
+.permanent-status-paint:has(> [data-status-fit]) {
+  column-gap: 1px;
 }
 
-.permanent-status-counted[data-status-count-fit] {
-  font-size: calc(1em * var(--status-count-scale, 1));
-  column-gap: calc(var(--spacing) * 0.5 * var(--status-count-scale, 1));
+.permanent-status-pill[data-status-fit] {
+  padding-inline: 0;
+  column-gap: 1px;
 }
 
-.permanent-status-counted[data-status-count-fit] > .permanent-status-counted-numeral {
-  display: block;
+.permanent-status-pill[data-status-fit]:has(> :is(.permanent-status-count, .permanent-status-level-numeral, .permanent-status-counted-numeral)) {
+  padding-inline: 0.25em;
 }
 
-.permanent-status-counted[data-status-count-fit] > .permanent-status-label,
-.permanent-status-counted[data-status-count-fit]:has(> .permanent-status-counted-numeral) > .permanent-status-icon,
-.permanent-status-counted[data-status-count-fit="glyph"] > .permanent-status-icon {
+.permanent-status-paint[data-status-fit="tight"] > .permanent-status-pill {
+  padding-inline: 0;
+}
+
+.permanent-status-pill[data-status-fit] > .permanent-status-label,
+.permanent-status-pill[data-status-fit="numeral"] > .permanent-status-icon,
+.permanent-status-paint > [data-status-fit="hidden"] {
   display: none;
 }
 
-.permanent-status-counted:is([data-status-count-fit="scaled"], [data-status-count-fit="glyph"]) {
-  /* The fit already accounts for flex compression; don't compress the ink again. */
-  flex-shrink: 0;
+.permanent-status-pill[data-status-fit] > :is(.permanent-status-level-numeral, .permanent-status-counted-numeral) {
+  display: block;
 }
 
-.permanent-status-counted[data-status-count-fit="glyph"] {
-  padding: 0;
+.permanent-status-pill[data-status-fit="icon"] > .permanent-status-icon {
+  font-size: max(1em, calc(9px * var(--status-deco-scale) / var(--status-lane-zoom)));
 }
 
 /* Only dense split lanes need to trade surplus summary width for room beside

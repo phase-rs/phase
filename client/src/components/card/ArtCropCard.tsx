@@ -32,6 +32,13 @@ const PT_COLORS: Record<PTColor, string> = {
   white: "text-[#111]",
 };
 
+// eslint-disable-next-line react-refresh/only-export-components -- Shared with the battlefield status lane.
+export function artCropNameFontSize(isCompactHeight: boolean): string {
+  return isCompactHeight
+    ? "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 8px)"
+    : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), calc(11.5px * var(--screen-scale)))";
+}
+
 export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: ArtCropCardProps) {
   const { t } = useTranslation("game");
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
@@ -134,11 +141,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
     height: headerHeight,
     paddingInline: headerInlinePadding,
   } as CSSProperties;
-  const headerTextStyle = {
-    fontSize: isCompactHeight
-      ? "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 8px)"
-      : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), calc(11.5px * var(--screen-scale)))",
-  } as CSSProperties;
+  const headerTextStyle = { fontSize: artCropNameFontSize(isCompactHeight) };
   const counterStyle = {
     width: "clamp(13px, calc(var(--art-crop-w) * 0.24), calc(20px * var(--screen-scale)))",
     height: "clamp(13px, calc(var(--art-crop-w) * 0.24), calc(20px * var(--screen-scale)))",

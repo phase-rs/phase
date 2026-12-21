@@ -16,7 +16,7 @@ import {
   UN_TOUCH_ATTRIBUTE,
   UN_TOUCH_INCARNATION_ATTRIBUTE,
 } from "../../game/unTouch.ts";
-import { ArtCropCard } from "../card/ArtCropCard.tsx";
+import { ArtCropCard, artCropNameFontSize } from "../card/ArtCropCard.tsx";
 import { CardImage } from "../card/CardImage.tsx";
 import { FULL_CARD_PT_INSET, PTBox } from "./PTBox.tsx";
 import { ART_CROP_PT_INSET } from "../card/artCropGeometry.ts";
@@ -1578,6 +1578,7 @@ export const PermanentCard = memo(function PermanentCard({
           object={obj}
           memberIds={statusMemberIds}
           display={battlefieldCardDisplay}
+          nameFontSize={useArtCrop ? artCropNameFontSize(isCompactHeight) : undefined}
           ptInset={ptDisplay ? (useArtCrop ? ART_CROP_PT_INSET : FULL_CARD_PT_INSET) : undefined}
           keywordSize={keywordStrip?.badgeSize}
         />

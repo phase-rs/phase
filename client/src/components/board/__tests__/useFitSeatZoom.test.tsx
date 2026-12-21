@@ -285,7 +285,7 @@ describe("useFitSeatZoom", () => {
     try {
       await pass(5000);
       // Simulate the result of the live Ring-bearer fit measurement; this DOM has no text layout.
-      container.querySelector(".permanent-status-lane")!.setAttribute("data-ring-fit", "compact");
+      container.querySelector(".permanent-status-ring")!.setAttribute("data-status-fit", "mark");
       container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
       await pass(910);
 
@@ -295,7 +295,7 @@ describe("useFitSeatZoom", () => {
       const strip = face.querySelector(".counted-keyword-strip > .permanent-keyword-trigger")!;
       expect(strip.querySelector('[data-keyword-min-cells="3"]')).toHaveAttribute("aria-label", "First Strike");
       for (const cap of [1, 2, 3]) expect(strip.querySelector(`.permanent-keyword-overflow-${cap}`)).toHaveTextContent(`+${5 - cap}`);
-      expect(face.querySelector('.permanent-status-lane[data-status-display="art_crop"][data-ring-fit="compact"] .permanent-status-trigger .permanent-status-ring')).toHaveTextContent("Ring-bearer");
+      expect(face.querySelector('.permanent-status-lane[data-status-display="art_crop"] .permanent-status-ring[data-status-fit="mark"]')).toHaveTextContent("Ring-bearer");
       expect(face.nextElementSibling).toHaveClass("permanent-count-badge", "permanent-count-pile");
       expect(face.nextElementSibling).toHaveTextContent("×5");
       expect(copy.querySelector("[data-permanent-card], [data-permanent-count-anchor], [data-permanent-count], [data-permanent-pt], [data-keyword-badge], [data-keyword-overflow], [data-status-badge], [data-permanent-status]")).toBeNull();

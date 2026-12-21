@@ -82,7 +82,7 @@ const layoutPreferences = () => {
 const SETTLE_MS = 900;
 
 /** Paint data kept by the still copy. Style card and control identities via classes instead. */
-const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose|opponent-cards|board-surface|zone-summary|split-summary|swing-original|(?:keyword-min-cells|ring-fit|level-fit|status-count-fit|status-display)$)/;
+const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose|opponent-cards|board-surface|zone-summary|split-summary|swing-original|(?:keyword-min-cells|status-fit|status-display)$)/;
 
 /**
  * Shrink a seat that does not fit its pane (many seats on a small screen), and only then: a seat that fits keeps its size.

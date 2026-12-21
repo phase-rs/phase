@@ -305,21 +305,23 @@ function boardState(seats: 2 | 4 | 6, tapSerra: boolean, crowded: boolean, count
   };
 }
 
-async function loadBoard(page: Page, seats: 2 | 4 | 6, { display = "full_card", tapRotation = "mtga", tapSerra = false, crowded = false, counted = false, mountainFan = false, tokenCopies = false, withClass = false, withVileBile = false, customize }: {
+async function loadBoard(page: Page, seats: 2 | 4 | 6, { display = "full_card", tapRotation = "mtga", tapSerra = false, crowded = false, counted = false, mountainFan = false, tokenCopies = false, withClass = false, withVileBile = false, language = "en", customize }: {
   display?: "art_crop" | "full_card"; tapRotation?: "mtga" | "classic"; tapSerra?: boolean; crowded?: boolean; counted?: boolean; mountainFan?: boolean; tokenCopies?: boolean; withClass?: boolean; withVileBile?: boolean;
+  language?: "en" | "de";
   customize?: (state: { objects: Record<number, object>; battlefield: number[]; players: object[] } & Pick<GameState, "dungeon_progress">) => void;
 } = {}) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ display, tapRotation, split, mountainFan, withVileBile }) => {
+  await page.addInitScript(({ display, tapRotation, split, mountainFan, withVileBile, language }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
-        language: "en", cardSize: "medium", multiplayerBoardLayout: split ? "split" : "focused",
+        language, cardSize: "medium", multiplayerBoardLayout: split ? "split" : "focused",
         multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: 0,
+        dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
         battlefieldCardDisplay: display, tapRotation,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
         priorityPassingMode: "FullControl",
@@ -328,9 +330,9 @@ async function loadBoard(page: Page, seats: 2 | 4 | 6, { display = "full_card", 
         ...(mountainFan && { flexLayout: { activePreset: "custom", landSupportRatio: 0.53, cellAlign: { lands: "end" } } }),
       },
     }));
-  }, { display, tapRotation, split: crowded || counted && seats > 2, mountainFan, withVileBile });
+  }, { display, tapRotation, split: crowded || counted && seats > 2, mountainFan, withVileBile, language });
   await page.goto("/");
-  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("button", { name: language === "de" ? "Spielzustand laden" : "Load Game State", exact: true }).click();
   const state = boardState(seats, tapSerra, crowded, counted, mountainFan, tokenCopies, withClass);
   if (withVileBile) {
     state.objects[bearOf(1)] = boardObject("vile bile", bearOf(1), 1, "Battlefield", granted([]));
@@ -343,7 +345,7 @@ async function loadBoard(page: Page, seats: 2 | 4 | 6, { display = "full_card", 
     : state));
   // A mouse left on Load would rest on whichever card appears there.
   await page.mouse.move(0, 0);
-  await page.getByRole("button", { name: "Load", exact: true }).press("Enter");
+  await page.getByRole("button", { name: language === "de" ? "Laden" : "Load", exact: true }).press("Enter");
   await expect(page.getByTestId("player-area-0")).toBeVisible();
 }
 
@@ -969,6 +971,337 @@ for (const [width, height] of [[1024, 768], [1920, 1080]] as const) {
   }
 }
 
+for (const viewport of [
+  { width: 1920, height: 1080 },
+  { width: 1366, height: 1024 },
+  { width: 844, height: 390 },
+]) {
+  test.describe(`marker text at ${viewport.width}×${viewport.height}`, () => {
+    const touch = viewport.width !== 1920;
+    test.use({ viewport, ...(touch && { hasTouch: true, isMobile: true, deviceScaleFactor: 2 }) });
+
+    for (const display of ["art_crop", "full_card"] as const) {
+      test(`${display}: overflow ink and status text fit their painted badges`, async ({ page }) => {
+        await loadBoard(page, viewport.width === 1366 ? 4 : 2, {
+          display, withClass: true, counted: true, mountainFan: true,
+          customize: (state) => {
+            const extra: Keyword[] = ["Deathtouch", "Lifelink", "Reach", "Menace"];
+            Object.assign(state.objects[WALL], {
+              base_keywords: ["Defender", ...extra],
+              keywords: [...granted(["Defender"]).keywords, ...extra],
+              is_suspected: true, goaded_by: [1],
+            });
+            for (let i = 1; i < 5; i++) Object.assign(state.objects[SERRA_PILE + i], { goaded_by: [] });
+          },
+        });
+        await page.addStyleTag({ content: `
+          * { font-family: "DejaVu Sans", sans-serif !important }
+          [data-permanent-card="${WALL}"] > .permanent-status-lane { width: 60px }
+          [data-permanent-card="${BARBARIAN_CLASS}"] > .permanent-status-lane { max-width: 22px }
+        ` });
+        await page.evaluate(async () => { await document.fonts.ready; });
+        await expect.poll(() => page.evaluate(({ display, countedCard, checkPaintedFloor }) => {
+          const problems: string[] = [];
+          const canvas = document.createElement("canvas").getContext("2d")!;
+          const range = document.createRange();
+          const visible = (element: Element) => {
+            const box = element.getBoundingClientRect();
+            return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility === "visible";
+          };
+          const contains = (outer: DOMRect, inner: DOMRect) =>
+            inner.width > 0 && inner.height > 0 && inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5
+            && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+          const fontSize = (element: Element) => parseFloat(getComputedStyle(element).fontSize) * element.currentCSSZoom;
+          const measureInk = (text: Element, paintScale = 1) => {
+            range.selectNodeContents(text);
+            const advance = range.getBoundingClientRect();
+            const style = getComputedStyle(text);
+            // Keep the Range's advance width and locate its baseline with the font metrics.
+            canvas.font = `${style.fontWeight} 100px ${style.fontFamily}`;
+            const metrics = canvas.measureText(text.textContent ?? "");
+            const baseline = advance.top + advance.height * metrics.fontBoundingBoxAscent
+              / (metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent);
+            const scale = fontSize(text) * paintScale / 100;
+            return {
+              advance, baseline,
+              top: baseline - metrics.actualBoundingBoxAscent * scale,
+              bottom: baseline + metrics.actualBoundingBoxDescent * scale,
+            };
+          };
+          const overflows = new Set<string>();
+          for (const cell of Array.from<Element>(document.querySelectorAll(".permanent-keyword-trigger > span"))) {
+            const text = cell.textContent?.trim() ?? "";
+            if (!/^\+\d+$/.test(text) || !visible(cell)) continue;
+            overflows.add(text);
+            const box = cell.getBoundingClientRect();
+            if (Math.abs(box.width - box.height) > 0.5) problems.push(`${text} is not round: ${box.width}×${box.height}`);
+            const face = getComputedStyle(cell, "::before");
+            const inset = parseFloat(face.top);
+            const rim = (Number.isFinite(inset) ? inset : parseFloat(getComputedStyle(cell).borderTopWidth)) * cell.currentCSSZoom;
+            const radius = Math.min(box.width, box.height) / 2 - rim;
+            const { advance, top, bottom } = measureInk(cell.firstElementChild ?? cell);
+            const cx = (box.left + box.right) / 2;
+            const cy = (box.top + box.bottom) / 2;
+            const corner = Math.hypot(Math.max(cx - advance.left, advance.right - cx), Math.max(cy - top, bottom - cy));
+            if (!(corner <= radius + 0.15)) problems.push(`${text} ink corner at ${corner}px exceeds inner radius ${radius}px`);
+          }
+          for (const text of ["+5", "+10"]) if (!overflows.has(text)) problems.push(`missing visible ${text}`);
+
+          let sawIII = false;
+          let sawCount = false;
+          for (const pill of Array.from<Element>(document.querySelectorAll(".permanent-status-pill, .permanent-status-more"))) {
+            if (!visible(pill)) continue;
+            const style = getComputedStyle(pill);
+            const scale = parseFloat(style.getPropertyValue("--status-paint-scale")) || 1;
+            const face = pill.closest("[data-permanent-card]")!;
+            const more = pill.classList.contains("permanent-status-more");
+            const id = `${face.getAttribute("data-permanent-card")}: ${more ? "overflow" : pill.getAttribute("data-permanent-status")}`;
+            const box = pill.getBoundingClientRect();
+            if (more || !pill.closest('.permanent-status-paint[data-status-fit="tight"]')) {
+              const borderScale = pill.currentCSSZoom * scale;
+              const left = box.left + parseFloat(style.borderLeftWidth) * borderScale;
+              const right = box.right - parseFloat(style.borderRightWidth) * borderScale;
+              const top = box.top + parseFloat(style.borderTopWidth) * borderScale;
+              const bottom = box.bottom - parseFloat(style.borderBottomWidth) * borderScale;
+              const radius = (bottom - top) / 2;
+              const cy = top + radius;
+              for (const text of Array.from<Element>(pill.querySelectorAll(":scope > .permanent-badge-text"))) {
+                if (!visible(text)) continue;
+                const { advance, top: inkTop, baseline } = measureInk(text, scale);
+                // Farthest of the four corners from the capsule's centre segment.
+                // Stop at the baseline so descenders don't count against the cap ink.
+                const dx = Math.max(0, left + radius - advance.left, advance.right - (right - radius));
+                const dy = Math.max(cy - inkTop, baseline - cy);
+                const corner = Math.hypot(dx, dy);
+                if (!(advance.width > 0 && corner <= radius + 0.15)) {
+                  problems.push(`${id} "${text.textContent}" ink corner at ${corner}px exceeds inner radius ${radius}px`);
+                }
+              }
+            }
+            if (more) continue;
+            const tooSmall = (text: Element) => (checkPaintedFloor || scale === 1) && fontSize(text) * scale < 6.45;
+            const name = face.querySelector("span.font-extrabold.truncate");
+            const lane = pill.closest(".permanent-status-lane")!;
+            if (!contains(lane.getBoundingClientRect(), box)) problems.push(`${id} extends past its lane`);
+            const label = pill.querySelector(".permanent-status-label")!;
+            if (visible(label)) {
+              if (display === "art_crop" && (!name || fontSize(label) > fontSize(name) + 0.05)) {
+                problems.push(`${id} word exceeds the painted card name size`);
+              }
+              range.selectNodeContents(label);
+              // A Range includes font ascent/descent, not painted height.
+              // Check the unwrapped advance against both the label and the pill.
+              const advance = range.getBoundingClientRect();
+              const labelBox = label.getBoundingClientRect();
+              if (range.getClientRects().length !== 1 || advance.width <= 0
+                || advance.left < Math.max(labelBox.left, box.left) - 0.5
+                || advance.right > Math.min(labelBox.right, box.right) + 0.5) problems.push(`${id} word is cut or wrapped`);
+            }
+            const mark = Array.from<Element>(
+              pill.querySelectorAll(".permanent-status-icon, .permanent-status-level-numeral, .permanent-status-counted-numeral"),
+            ).find(visible);
+            if (!mark || !contains(box, mark.getBoundingClientRect())) problems.push(`${id} has no whole icon or numeral`);
+            const count = pill.querySelector(".permanent-status-count");
+            if (count) {
+              sawCount ||= face.getAttribute("data-permanent-card") === String(countedCard);
+              if (!visible(count) || !contains(box, count.getBoundingClientRect()) || tooSmall(count)
+                || (mark && count.getBoundingClientRect().left < mark.getBoundingClientRect().right - 0.5)) {
+                problems.push(`${id} count is not legible beside its mark`);
+              }
+            }
+            const numeral = Array.from<Element>(
+              pill.querySelectorAll(".permanent-status-level-numeral, .permanent-status-counted-numeral"),
+            ).find(visible);
+            if (numeral) {
+              sawIII ||= numeral.textContent === "III";
+              const laneStyle = getComputedStyle(lane);
+              const deco = parseFloat(laneStyle.getPropertyValue("--deco-scale") || laneStyle.getPropertyValue("--screen-scale"));
+              const faceSize = name ? fontSize(name) : face.getBoundingClientRect().width * 0.085;
+              const cap = Math.max(6.5, Math.min(11 * deco, faceSize));
+              if (tooSmall(numeral) || fontSize(numeral) * scale > cap + 0.05
+                || !contains(box, numeral.getBoundingClientRect())) problems.push(`${id} ${numeral.textContent} does not fit at its text size`);
+            }
+          }
+          if (!sawIII) problems.push("missing visible Class numeral III");
+          if (!sawCount) problems.push("missing visible count on the Serra Angel pile");
+          return problems;
+        }, { display, countedCard: SERRA_PILE, checkPaintedFloor: viewport.width >= 1366 })).toEqual([]);
+      });
+    }
+  });
+}
+
+async function paintedBadgeInk(page: Page, text: Locator, badgeSelector: string) {
+  const { clip, middle, outerBox } = await text.evaluate((node, selector) => {
+    const badge = node.closest(selector)!;
+    const box = badge.getBoundingClientRect();
+    // Include room to detect ink painting outside the badge.
+    const x = Math.max(0, Math.floor(box.left) - 4);
+    const y = Math.max(0, Math.floor(box.top) - 4);
+    return {
+      clip: {
+        x, y,
+        width: Math.min(innerWidth, Math.ceil(box.right) + 4) - x,
+        height: Math.min(innerHeight, Math.ceil(box.bottom) + 4) - y,
+      },
+      middle: box.top + box.height / 2,
+      outerBox: { left: box.left, right: box.right, top: box.top, bottom: box.bottom },
+    };
+  }, badgeSelector);
+  const shot = async () => (await page.screenshot({ clip, animations: "disabled", scale: "device" })).toString("base64");
+  const painted = await shot();
+  await text.evaluate((node) => node.classList.add("marker-ink-hidden"));
+  const blank = await shot().finally(() => text.evaluate((node) => node.classList.remove("marker-ink-hidden")));
+  return page.evaluate(async ({ painted, blank, clip, middle, outerBox }) => {
+    const pixels = async (png: string) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(image, 0, 0);
+      return ctx.getImageData(0, 0, image.width, image.height);
+    };
+    const [on, off] = await Promise.all([pixels(painted), pixels(blank)]);
+    const dpr = on.width / clip.width;
+    let rows = 0;
+    let columns = 0;
+    const inkColumns = new Uint8Array(on.width);
+    let first = on.height;
+    let last = -1;
+    let outsideOuterBox = false;
+    for (let y = 0; y < on.height; y++) {
+      const rowCenter = clip.y + (y + 0.5) / dpr;
+      let ink = false;
+      let solid = false;
+      for (let x = 0; x < on.width; x++) {
+        const i = (y * on.width + x) * 4;
+        const rg = Math.abs(on.data[i] - off.data[i]) + Math.abs(on.data[i + 1] - off.data[i + 1]);
+        if (rg + Math.abs(on.data[i + 2] - off.data[i + 2]) > 0) {
+          ink = true;
+          if (!inkColumns[x]) {
+            inkColumns[x] = 1;
+            columns++;
+          }
+          const columnCenter = clip.x + (x + 0.5) / dpr;
+          outsideOuterBox ||= columnCenter < outerBox.left || columnCenter > outerBox.right
+            || rowCenter < outerBox.top || rowCenter > outerBox.bottom;
+        }
+        solid ||= rg > 120;
+      }
+      if (ink) rows++;
+      if (solid) {
+        first = Math.min(first, y);
+        last = y;
+      }
+    }
+    // Ignore faint antialias fringes for the centre, but count them for clipping.
+    return { rows, columns, outsideOuterBox, centerOffset: last < 0 ? null : clip.y + (first + last + 1) / (2 * dpr) - middle };
+  }, { painted, blank, clip, middle, outerBox });
+}
+
+for (const viewport of [{ width: 844, height: 390 }, { width: 1920, height: 1080 }]) {
+  test.describe(`painted badge text at ${viewport.width}×${viewport.height}`, () => {
+    const touch = viewport.width === 844;
+    test.use({ viewport, deviceScaleFactor: 2, ...(touch && { isMobile: true, hasTouch: true }) });
+
+    for (const display of ["art_crop", "full_card"] as const) {
+      for (const [language, ringName] of [["en", "Ring-bearer"], ["de", "Ringträger"]] as const) {
+        test(`${display} (${language}): ink is centred and the Ring-bearer word is not clipped`, async ({ page }) => {
+          await loadBoard(page, 2, {
+            display, language, withClass: true, counted: true, mountainFan: true,
+            customize: (state) => {
+              const partner = 390;
+              const passage = 391;
+              for (let i = 1; i < 5; i++) Object.assign(state.objects[SERRA_PILE + i], { goaded_by: [] });
+              // Four statuses exercise the pill's own +N, not just the keyword cell.
+              Object.assign(state.objects[WALL], { is_suspected: true, goaded_by: [1], paired_with: partner, pair_controller: 0 });
+              state.objects[partner] = boardObject("deadeye navigator", partner, 0, "Battlefield", { paired_with: WALL, pair_controller: 0 });
+              state.objects[passage] = boardObject("rogue's passage", passage, 0, "Battlefield", { tapped: true });
+              state.battlefield.push(partner, passage);
+              Object.assign(state, {
+                transient_continuous_effects: [{
+                  id: 1, source_id: passage, source_name: "Rogue's Passage", public_source_name: "Rogue's Passage",
+                  controller: 0, timestamp: 1, duration: "UntilEndOfTurn", affected: { type: "SpecificObject", id: WALL },
+                  affected_recipient: { object_id: WALL, incarnation: 0 },
+                  modifications: [{ type: "AddStaticMode", mode: "CantBeBlocked" }],
+                }],
+                next_continuous_effect_id: 2, next_timestamp: 2,
+              });
+            },
+          });
+          expect(await page.evaluate(() => CSS.supports("text-box", "trim-both cap alphabetic"))).toBe(true);
+          await page.addStyleTag({ content: `
+            *, *::before, *::after { animation: none !important; transition: none !important }
+            * { font-family: "DejaVu Sans", sans-serif !important }
+            /* The desktop full-card lane needs a small shrink to keep both marks and +2. */
+            [data-permanent-card="${WALL}"] > .permanent-status-lane { width: ${!touch && display === "full_card" ? 30 : 60}px }
+            [data-permanent-card="${BARBARIAN_CLASS}"] > .permanent-status-lane { max-width: 22px }
+            ${touch && display === "full_card" ? `
+              /* The default phone lane can only show the Ring icon. Give the word room for the ink check. */
+              [data-permanent-card="${SERRA}"] > .permanent-status-lane { min-width: calc(9 * max(var(--status-text-floor), 1em)) }
+            ` : ""}
+            .marker-ink-hidden { color: transparent !important; text-shadow: none !important }
+            .marker-ink-reference { line-height: 2 !important }
+            .marker-ink-reference,
+            :is(.permanent-status-pill, .permanent-status-paint, .permanent-status-trigger, .permanent-status-lane):has(.marker-ink-reference) {
+              overflow: visible !important;
+              clip-path: none !important;
+            }
+          ` });
+          await page.evaluate(async () => { await document.fonts.ready; });
+          const ring = card(page, SERRA).locator("[data-permanent-status=ring] .permanent-status-label");
+          await expect(ring).toHaveText(ringName);
+          await expect(ring).toBeVisible();
+
+          const checkCentre = async (text: Locator, badge: string, name: string) => {
+            const { centerOffset } = await paintedBadgeInk(page, text, badge);
+            expect(centerOffset, `${name} paints measurable ink`).not.toBeNull();
+            expect(Math.abs(centerOffset!), `${name} ink offset in CSS px`).toBeLessThanOrEqual(1);
+          };
+          for (const [kind, selector, badge] of [
+            ["gold count", ".permanent-count-badge > span, .permanent-count-badge:not(:has(> span))", ".permanent-count-badge"],
+            ["keyword +N", ".permanent-keyword-overflow > span", ".permanent-keyword-overflow"],
+            ["pill count", ".permanent-status-count", ".permanent-status-pill"],
+            ["pill numeral", ".permanent-status-level-numeral, .permanent-status-counted-numeral", ".permanent-status-pill"],
+            ["pill +N", ".permanent-status-more > span, .permanent-status-more:not(:has(> span))", ".permanent-status-more"],
+          ]) {
+            const texts = page.locator(selector).filter({ visible: true });
+            await expect(texts.first(), kind).toBeVisible();
+            for (const text of await texts.all()) await checkCentre(text, badge, `${kind} ${await text.textContent()}`);
+          }
+
+          for (const label of await page.locator(".permanent-status-label:visible").all()) {
+            const word = await label.textContent();
+            // Hide only the leading capital in the blank shot. The remainder
+            // keeps its place, so descenders cannot move the measured centre.
+            await label.evaluate((node) => {
+              const range = document.createRange();
+              range.setStart(node.firstChild!, 0);
+              range.setEnd(node.firstChild!, 1);
+              range.surroundContents(document.createElement("span"));
+            });
+            await checkCentre(label.locator("span"), ".permanent-status-pill", word ?? "");
+            await label.evaluate((node) => {
+              const capital = node.firstElementChild!;
+              capital.replaceWith(...Array.from<ChildNode>(capital.childNodes));
+              node.normalize();
+            });
+          }
+
+          const normal = await paintedBadgeInk(page, ring, ".permanent-status-pill");
+          await ring.evaluate((node) => node.classList.add("marker-ink-reference"));
+          const whole = await paintedBadgeInk(page, ring, ".permanent-status-pill");
+          expect(whole.rows, `${ringName} paints ink in the unclipped reference`).toBeGreaterThan(0);
+          expect(normal.rows, `${ringName} retains all ink rows`).toBe(whole.rows);
+          expect(normal.columns, `${ringName} retains all ink columns`).toBe(whole.columns);
+          expect(normal.outsideOuterBox, `${ringName} ink stays inside the pill's outer box`).toBe(false);
+        });
+      }
+    }
+  });
+}
+
 for (const { width, height, display, seats, wide } of [
   { width: 1920, height: 1080, display: "full_card", seats: 2, wide: true },
   { width: 1024, height: 768, display: "full_card", seats: 4, wide: false },
@@ -982,11 +1315,8 @@ for (const { width, height, display, seats, wide } of [
       await page.setViewportSize({ width, height });
       await loadBoard(page, seats, { display, withClass: true });
       const pill = statusTrigger(page, BARBARIAN_CLASS).locator("[data-permanent-status=level]");
-      const label = pill.locator(".permanent-status-label");
-      const numeral = pill.locator(".permanent-status-level-numeral");
-      const paint = wide ? label : numeral;
-      await expect(paint).toHaveText(wide ? "Class level 3" : "III");
-      await expect(wide ? numeral : label).toBeHidden();
+      const paint = pill.locator(".permanent-status-label:visible, .permanent-status-level-numeral:visible");
+      await expect(paint).toHaveText(wide ? "Class level 3" : /^(Class level 3|III)$/);
       await expect(paint).toBeVisible();
       await expect.poll(() => paint.evaluate((text) => {
         const range = document.createRange();
@@ -995,7 +1325,8 @@ for (const { width, height, display, seats, wide } of [
         const content = range.getBoundingClientRect();
         const pill = text.closest(".permanent-status-pill")!.getBoundingClientRect();
         const lane = text.closest(".permanent-status-lane")!.getBoundingClientRect();
-        return content.width > 0 && content.left >= bounds.left - 0.5 && content.right <= bounds.right + 0.5
+        return range.getClientRects().length === 1 && content.width > 0
+          && content.left >= bounds.left - 0.5 && content.right <= bounds.right + 0.5
           && [pill, lane].every((rect) => bounds.left >= rect.left - 0.5 && bounds.right <= rect.right + 0.5
             && bounds.top >= rect.top - 0.5 && bounds.bottom <= rect.bottom + 0.5);
       })).toBe(true);
@@ -1217,15 +1548,15 @@ test.describe("coarse pointer", () => {
 
   for (const display of ["art_crop", "full_card"] as const) {
     test(`${display}: Serra Angel's on-card status leaves the tapped Mountain fan count tappable`, async ({ page }) => {
-      // At 1024×768 the Mountain fan isn't directly under Serra.
+      // At 1024×660, only art crop puts the Mountain count in Serra's old below-card hit area.
       await page.setViewportSize({ width: 1024, height: 660 });
       await loadBoard(page, 2, { display, mountainFan: true });
-      await expectMountainUnderSerra(page);
+      if (display === "art_crop") await expectMountainUnderSerra(page);
       expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
       const pill = statusTrigger(page, SERRA).locator("[data-permanent-status=ring]");
       const fan = card(page, MOUNTAIN_FAN).locator("xpath=ancestor::*[@data-staggered-group]");
       const count = fan.getByRole("button", { name: "Expand Mountain group" });
-      await expect(pill.getByText("Ring-bearer", { exact: true })).toBeVisible();
+      await expect(pill.locator(".permanent-status-icon:visible, .permanent-status-label:visible").first()).toBeVisible();
       await expect(fan.locator('[data-permanent-card][data-tap-angle="8"]')).toHaveCount(3);
       await expect(count).toHaveText("×3");
       await expect.poll(() => pill.evaluate((element, mode) => {
@@ -1577,14 +1908,12 @@ test("a mixed pile and fan paint the whole affected count on desktop and landsca
       await expect(count).toHaveText("×1");
       await expect(count).toBeVisible();
       await expect.poll(() => count.evaluate((text) => {
-        const range = document.createRange();
-        range.selectNodeContents(text);
-        const ink = range.getBoundingClientRect();
+        const bounds = text.getBoundingClientRect();
         const pill = text.closest(".permanent-status-pill")!.getBoundingClientRect();
         const lane = text.closest(".permanent-status-lane")!.getBoundingClientRect();
-        return ink.width > 0 && ink.height > 0 && [pill, lane].every((rect) =>
-          ink.left >= rect.left - 0.5 && ink.right <= rect.right + 0.5
-          && ink.top >= rect.top - 0.5 && ink.bottom <= rect.bottom + 0.5);
+        return bounds.width > 0 && bounds.height > 0 && [pill, lane].every((rect) =>
+          bounds.left >= rect.left - 0.5 && bounds.right <= rect.right + 0.5
+          && bounds.top >= rect.top - 0.5 && bounds.bottom <= rect.bottom + 0.5);
       }), { message: `${name} ×1 fits at ${width}×${height}` }).toBe(true);
     }
   }
@@ -1659,9 +1988,8 @@ for (const { seats, total, affected, unblockable } of [
         const lane = pill.closest(".permanent-status-lane")!.getBoundingClientRect();
         const face = pill.closest("[data-permanent-card]")!.getBoundingClientRect();
         const icon = pill.querySelector(".permanent-status-icon")!.getBoundingClientRect();
-        const range = document.createRange();
-        range.selectNodeContents(pill.querySelector(".permanent-status-count")!);
-        if (!contains(lane, box) || !contains(face, box) || !contains(box, icon) || !contains(box, range.getBoundingClientRect())) {
+        const count = pill.querySelector(".permanent-status-count")!.getBoundingClientRect();
+        if (!contains(lane, box) || !contains(face, box) || !contains(box, icon) || !contains(box, count)) {
           clipped.push(pill.getAttribute("data-permanent-status"));
         }
         widths.push(icon.width);
@@ -1700,7 +2028,7 @@ for (const { width, height, display } of [
     await expect(ring.locator(".permanent-status-label")).toBeHidden();
   });
 
-  test(`a counted Class keeps its numeral and count on a folded row at ${width}×${height} (${display})`, async ({ page }) => {
+  test(`a counted Class keeps its level and count on a folded row at ${width}×${height} (${display})`, async ({ page }) => {
     const classId = 390;
     const opalescenceId = 391;
     await page.setViewportSize({ width, height });
@@ -1723,23 +2051,27 @@ for (const { width, height, display } of [
     await expect(pt).toHaveText("1/1");
     await expect(area.locator("[data-permanent-count]")).toHaveText("×90");
     const pill = statusTrigger(page, classId).locator("[data-permanent-status=level]");
-    await expect(pill.getByText("III", { exact: true })).toBeVisible();
-    await expect(pill.getByText("×1", { exact: true })).toBeVisible();
-    await expect(pill.locator(".permanent-status-label")).toBeHidden();
-    await expect(pill.locator(".permanent-status-icon")).toBeHidden();
-    await expect.poll(() => pill.evaluate((element) => {
+    const paint = pill.locator(".permanent-status-label:visible, .permanent-status-counted-numeral:visible, .permanent-status-count:visible");
+    await expect(paint).toHaveText([/^(Class level 3|III)$/, "×1"]);
+    await expect.poll(() => paint.evaluateAll((texts, display) => {
+      if (texts.length !== 2) return false;
+      const element = texts[0].closest(".permanent-status-pill")!;
       const box = element.getBoundingClientRect();
       const lane = element.closest(".permanent-status-lane")!.getBoundingClientRect();
+      if (display === "art_crop") {
+        const name = element.closest("[data-permanent-card]")?.querySelector("span.font-extrabold.truncate");
+        const fontSize = (node: Element) => parseFloat(getComputedStyle(node).fontSize) * node.currentCSSZoom;
+        // Exercise the name-derived size, not a pill pinned to its floor.
+        if (!name || fontSize(name) <= 6.5) return false;
+        const scale = parseFloat(getComputedStyle(element).getPropertyValue("--status-paint-scale")) || 1;
+        if (texts.some(text => Math.abs(fontSize(text) * scale - fontSize(name)) > 0.1)) return false;
+      }
       const contains = (outer: DOMRect, inner: DOMRect) =>
         inner.width > 0 && inner.height > 0
         && inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5
         && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
-      const range = document.createRange();
-      return contains(lane, box) && [".permanent-status-counted-numeral", ".permanent-status-count"].every((selector) => {
-        range.selectNodeContents(element.querySelector(selector)!);
-        return contains(box, range.getBoundingClientRect());
-      });
-    })).toBe(true);
+      return contains(lane, box) && texts.every((text) => contains(box, text.getBoundingClientRect()));
+    }, display), { message: "the Class text fits and, at art crop, matches the painted name size above the floor" }).toBe(true);
   });
 }
 

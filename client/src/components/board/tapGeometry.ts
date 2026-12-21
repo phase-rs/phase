@@ -40,6 +40,12 @@ export const KEYWORD_STRIP_GEOMETRY = {
   maxHeight: 0.76,
 } as const;
 
+export function permanentKeywordBadgeSize(display: BattlefieldCardDisplay, faceWidth: string): string {
+  return display === "art_crop"
+    ? `clamp(11px, calc(${faceWidth} * 0.22), calc(22px * var(--deco-scale, var(--screen-scale))))`
+    : `clamp(11px, calc(${faceWidth} * 0.2), calc(24px * var(--deco-scale, var(--screen-scale))))`;
+}
+
 export function permanentKeywordStrip(
   display: BattlefieldCardDisplay,
   showKeywordStrip: boolean,
@@ -49,11 +55,8 @@ export function permanentKeywordStrip(
   if (!showKeywordStrip || keywordCount === 0) return null;
   const artCrop = display === "art_crop";
   const face = artCrop ? "--art-crop" : "--card";
-  const width = `calc(var(${face}-w) * ${faceScale})`;
   const height = `calc(var(${face}-h) * ${faceScale})`;
-  const badgeSize = artCrop
-    ? `clamp(11px, calc(${width} * 0.22), calc(22px * var(--deco-scale, var(--screen-scale))))`
-    : `clamp(11px, calc(${width} * 0.2), calc(24px * var(--deco-scale, var(--screen-scale))))`;
+  const badgeSize = permanentKeywordBadgeSize(display, `calc(var(${face}-w) * ${faceScale})`);
   const { top, leftOverlap, gapPx, maxCells, maxHeight } = KEYWORD_STRIP_GEOMETRY;
   const availableHeight = `calc(${height} * ${maxHeight})`;
   const cells = Math.min(keywordCount, maxCells);

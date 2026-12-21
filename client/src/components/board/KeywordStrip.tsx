@@ -83,9 +83,12 @@ export const KeywordStrip = memo(function KeywordStrip({
   const heightCap = availableHeight ? `calc(${availableHeight} / var(--marker-zoom))` : `${maxHeight * 100}%`;
   const overflow = (count: number, fitsCells: number) => (
     <span data-keyword-overflow={counted ? fitsCells : undefined}
-      className={`flex aspect-square h-full max-w-full items-center justify-center rounded-full border border-slate-300 bg-slate-950 font-bold leading-none text-amber-200${counted ? ` permanent-keyword-overflow-${fitsCells}` : ""}`}
-      style={{ fontSize: "clamp(9px, 0.6em, calc(14px * var(--deco-scale, var(--screen-scale))))" }}>
-      +{count}
+      className={`permanent-keyword-overflow relative flex items-center justify-center rounded-full bg-slate-300 font-bold leading-none text-amber-200${counted ? ` permanent-keyword-overflow-${fitsCells}` : ""}`}
+      style={{ "--keyword-overflow-size": `min(100cqw, (100cqh - ${(fitsCells - 1) * gapPx}px) / ${fitsCells})` } as CSSProperties}>
+      {/* The three-character ratio leaves room for the corners inside the rim. */}
+      <span className="permanent-badge-text relative whitespace-nowrap" style={{ fontSize: count < 10 ? "46cqw" : `calc(36cqw * 3 / ${String(count).length + 1})` }}>
+        +{count}
+      </span>
     </span>
   );
   const triggerStyle: CSSProperties & Record<`--${string}`, string> = {

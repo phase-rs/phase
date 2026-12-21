@@ -20,6 +20,7 @@ interface PermanentStatusesProps {
   object: GameObject;
   memberIds?: readonly ObjectId[];
   display?: BattlefieldCardDisplay;
+  nameFontSize?: string;
   ptInset?: string;
   keywordSize?: string;
 }
@@ -101,7 +102,7 @@ function selectStatusMembers(objectId: ObjectId, name: string | null, memberIds?
   };
 }
 
-export const PermanentStatuses = memo(function PermanentStatuses({ object, memberIds, display, ptInset, keywordSize }: PermanentStatusesProps) {
+export const PermanentStatuses = memo(function PermanentStatuses({ object, memberIds, display, nameFontSize, ptInset, keywordSize }: PermanentStatusesProps) {
   const { t, i18n } = useTranslation("game");
   const viewerId = usePlayerId();
   const spectator = useSpectatorMode();
@@ -120,8 +121,7 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
     }
   }
   const laneRef = useRef<HTMLDivElement>(null);
-  const statusCount = membersByStatus.size;
-  const hasStatuses = statusCount > 0;
+  const hasStatuses = membersByStatus.size > 0;
   const ringName = membersByStatus.has("ring") ? t("markers.ringBearer") : null;
   const levels = membersByStatus.get("level");
   const firstLevel = levels?.[0].row;
@@ -140,96 +140,81 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
   }, [hasStatuses]);
   useLayoutEffect(() => {
     const lane = laneRef.current;
-    const ring = lane?.querySelector<HTMLElement>(".permanent-status-ring");
-    const ringLabel = ring?.querySelector<HTMLElement>(".permanent-status-label");
-    const levelPill = lane?.querySelector<HTMLElement>(".permanent-status-level");
-    const levelLabel = levelPill?.querySelector<HTMLElement>(".permanent-status-label");
-    const numeral = levelPill?.querySelector<HTMLElement>(".permanent-status-level-numeral");
-    if (!lane) return;
-    const counted = Array.from(lane.querySelectorAll<HTMLElement>(".permanent-status-counted"), (pill) => ({
-      pill,
-      label: pill.querySelector<HTMLElement>(".permanent-status-label")!,
-      numeral: pill.querySelector<HTMLElement>(".permanent-status-counted-numeral"),
-      count: pill.querySelector<HTMLElement>(".permanent-status-count")!,
-    }));
-    if (!ring && !levelPill && !counted.length) {
-      delete lane.dataset.ringFit;
-      delete lane.dataset.levelFit;
-      lane.style.removeProperty("--status-count-scale");
-      return;
-    }
-    const fits = (pill: HTMLElement, label: HTMLElement) => {
-      const left = (pill.parentElement?.offsetLeft ?? 0) + pill.offsetLeft;
-      return label.scrollWidth <= label.clientWidth && pill.offsetHeight <= lane.clientHeight
-        && left >= 0 && left + pill.offsetWidth <= lane.clientWidth;
-    };
-    const countScale = (pills: typeof counted, glyph = false) => {
-      // Allow rounding at full size; keep extra room only when scaling.
-      const axisScale = (available: number, content: number) =>
-        content <= available + 0.1 ? 1 : (available - 0.25) / content;
-      const laneStyle = getComputedStyle(lane);
-      let scale = 1;
-      for (const { pill, numeral, count } of pills) {
-        const box = getComputedStyle(pill);
-        const text = getComputedStyle(count);
-        const width = parseFloat(glyph ? laneStyle.width : box.width)
-          - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight)
-          - parseFloat(box.borderLeftWidth) - parseFloat(box.borderRightWidth);
-        const height = parseFloat(laneStyle.height)
-          - parseFloat(box.paddingTop) - parseFloat(box.paddingBottom)
-          - parseFloat(box.borderTopWidth) - parseFloat(box.borderBottomWidth);
-        const markWidth = numeral ? parseFloat(getComputedStyle(numeral).width) : parseFloat(box.fontSize);
-        const contentWidth = parseFloat(text.width) + (glyph ? 0 : markWidth + parseFloat(box.columnGap));
-        scale = Math.min(scale, axisScale(width, contentWidth), axisScale(height, parseFloat(text.height)));
-      }
-      return Math.max(0, scale);
-    };
+    const paint = lane?.querySelector<HTMLElement>(".permanent-status-paint");
+    const trigger = paint?.parentElement;
+    if (!lane || !paint || !trigger) return;
+    const pills = Array.from(paint.querySelectorAll<HTMLElement>(".permanent-status-pill"));
+    const more = paint.querySelector<HTMLElement>(".permanent-status-more");
+    const level = pills.find(pill => pill.querySelector(".permanent-status-level-numeral, .permanent-status-counted-numeral"));
+    const ring = pills.find(pill => pill.classList.contains("permanent-status-ring"));
+    const priority = ring ? [ring, ...pills.filter(pill => pill !== ring)] : pills;
+    const dropOrder = more ? [...priority, more] : priority;
+    const loneIcons = pills.filter(pill => pill !== level && !pill.querySelector(".permanent-status-count"));
     const fit = () => {
-      delete lane.dataset.levelFit;
-      delete lane.dataset.ringFit;
-      lane.style.removeProperty("--status-count-scale");
-      for (const { pill } of counted) delete pill.dataset.statusCountFit;
-      if (ring && ringLabel) {
-        if (!fits(ring, ringLabel)) {
-          lane.dataset.ringFit = "compact";
-          if (!fits(ring, ringLabel)) lane.dataset.ringFit = "glyph";
-        }
-      }
-      // Ring priority can hide other pills. Where the lane itself hides
-      // labels, replace the Class icon with the numeral.
-      if (levelPill?.offsetHeight && levelLabel && numeral) {
-        if (!levelLabel.offsetHeight) {
-          lane.dataset.levelFit = "glyph";
-        } else if (!fits(levelPill, levelLabel)) {
-          lane.dataset.levelFit = "compact";
-          if (!fits(levelPill, numeral) || levelPill.scrollWidth > levelPill.clientWidth) lane.dataset.levelFit = "glyph";
-        }
-      }
-      if (!counted.length) return;
-      const visible = counted.filter(({ pill }) => pill.offsetHeight > 0);
-      const compact = visible.filter(({ pill, label }) =>
-        !label.offsetHeight || !fits(pill, label) || pill.scrollWidth > pill.clientWidth);
-      for (const { pill } of compact) pill.dataset.statusCountFit = "compact";
-      if (!compact.length) return;
-      let scale = countScale(compact);
-      if (scale === 1) return;
+      delete paint.dataset.statusFit;
+      if (!lane.getClientRects().length) return;
+      paint.style.removeProperty("--status-paint-scale");
+      trigger.style.removeProperty("width");
+      trigger.style.removeProperty("height");
+      for (const pill of pills) delete pill.dataset.statusFit;
+      if (more) delete more.dataset.statusFit;
 
-      // Once any icon/count pair needs scaling, give up all counted labels
-      // before sharing the tightest available scale across the lane.
-      if (compact.length !== visible.length) {
-        for (const { pill } of visible) pill.dataset.statusCountFit = "compact";
-        scale = countScale(visible);
-        if (scale === 1) return;
+      // Measure intrinsic paint in local CSS units, before rotation. Only
+      // children change presentation; the observed lane keeps its bounds.
+      const laneStyle = getComputedStyle(lane);
+      const width = parseFloat(laneStyle.width);
+      const height = parseFloat(laneStyle.height);
+      const measure = () => {
+        const style = getComputedStyle(paint);
+        return { width: parseFloat(style.width), height: parseFloat(style.height) };
+      };
+      const scaleToFit = (size = measure()) => Math.min(1, width / size.width, height / size.height);
+      const textSize = parseFloat(getComputedStyle(trigger).fontSize);
+      const wordsFitSize = display !== "art_crop" || parseFloat(laneStyle.fontSize) >= textSize;
+      if (wordsFitSize && scaleToFit() === 1) return;
+
+      for (const pill of pills) pill.dataset.statusFit = "mark";
+      let size = measure();
+      let scale = scaleToFit(size);
+      if (level && scale < 1) {
+        level.dataset.statusFit = "numeral";
+        size = measure();
+        scale = scaleToFit(size);
       }
-      const { pill: first, numeral: firstNumeral } = visible[0];
-      if (visible.length === 1 && !firstNumeral && Array.from(first.parentElement!.children)
-        .every((sibling) => sibling === first || !sibling.getClientRects().length)) {
-        first.dataset.statusCountFit = "glyph";
-        scale = countScale(visible, true);
-      } else {
-        for (const { pill } of visible) pill.dataset.statusCountFit = "scaled";
+      if (scale < 1) {
+        const minScale = 4.5 / (textSize * (lane.currentCSSZoom || 1));
+        if (scale < minScale) {
+          paint.dataset.statusFit = "tight";
+          size = measure();
+          scale = scaleToFit(size);
+        }
+        // Drop +N before the lowest-priority pills. The highest-priority
+        // pill takes whatever room the lane has.
+        for (let i = dropOrder.length - 1; i > 0 && scale < minScale; i--) {
+          dropOrder[i].dataset.statusFit = "hidden";
+          size = measure();
+          scale = scaleToFit(size);
+        }
       }
-      lane.style.setProperty("--status-count-scale", String(scale));
+      if (scale < 1) {
+        // Scale paint without shrinking the trigger's touch slop or the lane.
+        paint.style.setProperty("--status-paint-scale", String(scale));
+        trigger.style.width = `${size.width * scale}px`;
+        trigger.style.height = `${size.height * scale}px`;
+        return;
+      }
+
+      const tryFit = (pill: HTMLElement, mode?: "icon") => {
+        const previous = pill.dataset.statusFit!;
+        if (mode) pill.dataset.statusFit = mode;
+        else delete pill.dataset.statusFit;
+        if (scaleToFit() !== 1) pill.dataset.statusFit = previous;
+      };
+      // Spend spare width on whole words only after making room for every mark.
+      if (wordsFitSize && priority.every(pill => pill.dataset.statusFit !== "hidden")) {
+        for (const pill of priority) tryFit(pill);
+      }
+      for (const pill of loneIcons) if (pill.dataset.statusFit === "mark") tryFit(pill, "icon");
     };
     fit();
     const resize = new ResizeObserver(fit);
@@ -240,7 +225,7 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
       live = false;
       resize.disconnect();
     };
-  }, [ringName, levelName, levelNumeral, statusLayout, i18n.language]);
+  }, [display, nameFontSize, ringName, levelName, levelNumeral, statusLayout, i18n.language]);
   if (!hasStatuses) return null;
   const names: Record<PermanentStatusKey, string> = {
     goaded: t("markers.goaded"),
@@ -314,6 +299,7 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
     <div ref={laneRef} className="permanent-status-lane" data-status-display={display}
       style={{
         "--marker-zoom": KEEP_TAP_SIZE.zoom,
+        "--status-name-font-size": nameFontSize,
         "--status-pt-inset": ptInset,
         "--status-keyword-size": keywordSize,
         "--status-keyword-inset": keywordSize ? `calc(${keywordSize} * ${1 - KEYWORD_STRIP_GEOMETRY.leftOverlap})` : undefined,
@@ -322,7 +308,7 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
         kind="statuses"
         cardName={cardName}
         triggerLabel={triggerLabel}
-        className="permanent-status-trigger relative flex max-h-full max-w-full items-center justify-center gap-0.5"
+        className="permanent-status-trigger relative flex w-max shrink-0 items-start"
         details={<ul className="m-0 grid list-none gap-2 p-0">
           {statuses.map((status) => (
             <li key={status.key} className="flex items-start gap-2">
@@ -336,27 +322,33 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
           ))}
         </ul>}
       >
-        {shown.map((status) => {
-          const numeral = status.key === "level" ? levelNumeral : "";
-          const countText = status.count === undefined ? "" : `×${status.count}`;
-          const levelPill = numeral && !countText;
-          const paint = status.key === "ring" && !countText ? " permanent-status-ring" : levelPill ? " permanent-status-level" : "";
-          return (
-            <span key={status.key} data-permanent-status={status.key}
-              className={`permanent-status-pill inline-flex min-w-0 max-w-full items-center gap-0.5 overflow-hidden rounded-full border border-amber-300/80 bg-slate-950 px-0.5 leading-none text-amber-100${paint}${countText ? " permanent-status-counted" : ""}`}
-              style={levelPill ? { "--status-level-length": numeral.length } as CSSProperties : undefined}>
-              {icon(status.key)}
-              <span className="permanent-status-label">{status.name}</span>
-              {numeral && <span className={levelPill ? "permanent-status-level-numeral" : "permanent-status-counted-numeral"} aria-hidden="true">{numeral}</span>}
-              {countText && <>{" "}<span className="permanent-status-count flex-none whitespace-nowrap font-bold tabular-nums" aria-hidden="true">{countText}</span></>}
+        <span className="permanent-status-paint flex w-max shrink-0 items-center gap-0.5">
+          {shown.map((status) => {
+            const numeral = status.key === "level" ? levelNumeral : "";
+            const countText = status.count === undefined ? "" : `×${status.count}`;
+            const levelPill = numeral && !countText;
+            const paint = status.key === "ring" && !countText ? " permanent-status-ring" : levelPill ? " permanent-status-level" : "";
+            return (
+              <span key={status.key} data-permanent-status={status.key}
+                className={`permanent-status-pill inline-flex flex-none items-center gap-0.5 rounded-full border border-amber-300/80 bg-slate-950 px-0.5 text-amber-100${paint}`}>
+                {icon(status.key)}
+                <span className="permanent-badge-text permanent-status-label">{status.name}</span>
+                {numeral && <span className={`permanent-badge-text ${levelPill ? "permanent-status-level-numeral" : "permanent-status-counted-numeral"}`} aria-hidden="true">{numeral}</span>}
+                {countText && <>{" "}<span className="permanent-badge-text permanent-status-count flex-none whitespace-nowrap font-bold tabular-nums" aria-hidden="true">{countText}</span></>}
+              </span>
+            );
+          })}
+          {statuses.length > shown.length && (
+            <span className="permanent-status-more flex shrink-0 items-center rounded-full border border-slate-400 bg-slate-950 px-0.5 text-slate-100">
+              <span className="permanent-badge-text">+{statuses.length - shown.length}</span>
             </span>
-          );
-        })}
-        {statuses.length > shown.length && <span className="permanent-status-more shrink-0 rounded-full border border-slate-400 bg-slate-950 px-0.5 text-slate-100">+{statuses.length - shown.length}</span>}
+          )}
+        </span>
       </MarkerDetails>
     </div>
   );
 }, (before, after) =>
-  before.display === after.display && before.ptInset === after.ptInset && before.keywordSize === after.keywordSize
+  before.display === after.display && before.nameFontSize === after.nameFontSize
+  && before.ptInset === after.ptInset && before.keywordSize === after.keywordSize
   && before.object.id === after.object.id && before.object.name === after.object.name
   && before.object.face_down === after.object.face_down && shallow(before.memberIds, after.memberIds));
