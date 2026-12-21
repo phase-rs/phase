@@ -294,6 +294,13 @@ async function installPermanentPressRecorder(page: Page) {
   });
 }
 
+async function expectPermanentPress(page: Page, from: number, objectId: string, message: string): Promise<void> {
+  await expect.poll(() => page.evaluate(([sliceFrom, id]: [number, string]) => {
+    const probe = window as unknown as PageProbeWindow;
+    return probe.__permanentPresses.slice(sliceFrom).includes(id);
+  }, [from, objectId] as [number, string]), { message }).toBe(true);
+}
+
 /** Records engine actions the worker is sent, so a real tap on a Forest can be
  *  proven by the TapLandForMana action it produces. */
 async function installEngineActionHook(page: Page) {
@@ -424,35 +431,133 @@ async function barGaps(page: Page): Promise<BarGap[]> {
   });
 }
 
-/** An empty point inside the strip's box: raised requires the strip itself to
- *  be the hit; rest returns only a point whose underlying target is inert. */
-async function stripEmptyPoint(page: Page, mode: "raised" | "rest"): Promise<{ x: number; y: number } | null> {
-  return page.evaluate((targetMode: "raised" | "rest") => {
+/** A geometry-only point inside the slim strip's box, above the raise band's
+ *  top, outside every hand card, wing, companion and organizer box and (with
+ *  `avoidPermanents`) outside every battlefield permanent's box. */
+async function stripAboveBandPoint(page: Page, avoidPermanents: boolean): Promise<{ x: number; y: number } | null> {
+  return page.evaluate((avoid) => {
+    const strip = document.querySelector<HTMLElement>("[data-player-hand]");
+    const band = document.querySelector<HTMLElement>("[data-hand-raise-target]");
+    if (!strip || !band) return null;
+    const box = strip.getBoundingClientRect();
+    const bandTop = band.getBoundingClientRect().top;
+    const boxes = Array.from(document.querySelectorAll("[data-hand-card], [data-zone-fan-card], [data-companion-fan-card], [data-hand-organizer]"))
+      .map((node) => node.getBoundingClientRect())
+      .filter((rect) => rect.width > 0 && rect.height > 0);
+    if (avoid) {
+      for (const node of Array.from(document.querySelectorAll("[data-object-id]"))) {
+        if (node.closest("[data-player-hand]")) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) boxes.push(rect);
+      }
+    }
+    const covered = (x: number, y: number) => boxes.some((rect) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom);
+    const x0 = Math.max(1, box.left + 1);
+    const x1 = Math.min(innerWidth - 2, box.right - 1);
+    const y0 = Math.max(1, box.top + 1);
+    const y1 = Math.min(innerHeight - 2, box.bottom - 1, bandTop - 1);
+    for (let y = y0; y <= y1; y += 2) {
+      for (let x = x0; x <= x1; x += 2) {
+        if (!covered(x, y)) return { x, y };
+      }
+    }
+    return null;
+  }, avoidPermanents);
+}
+
+/** A board point outside the strip's box (above its top) and outside its DOM. */
+async function boardPointOutsideStrip(page: Page): Promise<{ x: number; y: number }> {
+  const point = await page.evaluate(() => {
     const strip = document.querySelector<HTMLElement>("[data-player-hand]");
     if (!strip) return null;
     const box = strip.getBoundingClientRect();
-    const covered = Array.from(document.querySelectorAll("[data-hand-card], [data-zone-fan-card], [data-companion-fan-card], [data-hand-organizer]"))
-      .map((node) => node.getBoundingClientRect())
-      .filter((rect) => rect.width > 0 && rect.height > 0);
-    const inCovered = (x: number, y: number) => covered.some((rect) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom);
-    const x0 = Math.max(1, box.left + 2);
-    const x1 = Math.min(innerWidth - 2, box.right - 2);
-    const y0 = Math.max(1, box.top + 2);
-    const y1 = Math.min(innerHeight - 2, box.bottom - 2);
-    for (let y = y0; y <= y1; y += 4) {
-      for (let x = x0; x <= x1; x += 4) {
-        if (inCovered(x, y)) continue;
-        const hit = document.elementFromPoint(x, y);
-        if (targetMode === "raised") {
-          if (hit === strip) return { x, y };
-        } else {
-          if (hit?.closest("[data-player-hand]")) continue;
-          if (!hit?.closest("[data-object-id], button, [role='button']")) return { x, y };
+    const candidates = [
+      { x: Math.round(box.left + box.width / 2), y: Math.round(box.top - 60) },
+      { x: Math.round(box.left - 30), y: Math.round(box.top - 30) },
+      { x: 2, y: 2 },
+    ];
+    for (const candidate of candidates) {
+      const x = Math.max(1, Math.min(innerWidth - 2, candidate.x));
+      const y = Math.max(1, Math.min(innerHeight - 2, candidate.y));
+      const inBox = x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+      if (inBox) continue;
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || strip.contains(hit)) continue;
+      return { x, y };
+    }
+    return null;
+  });
+  expect(point, "a board point outside the strip's box and DOM").not.toBeNull();
+  return point!;
+}
+
+/** A point on the last hand card (top of the resting fan) that the card itself
+ *  takes, plus its object id so the card's lift can be followed. */
+async function handCardClickPoint(page: Page): Promise<{ x: number; y: number; id: number }> {
+  const point = await page.evaluate(() => {
+    const strip = document.querySelector<HTMLElement>("[data-player-hand]");
+    if (!strip) return null;
+    const box = strip.getBoundingClientRect();
+    const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
+    for (let i = cards.length - 1; i >= 0; i--) {
+      const card = cards[i];
+      const id = Number(card.getAttribute("data-object-id"));
+      const rect = card.getBoundingClientRect();
+      const x0 = Math.max(1, box.left + 1, rect.left + 2);
+      const x1 = Math.min(innerWidth - 2, box.right - 1, rect.right - 2);
+      const y0 = Math.max(1, box.top + 1, rect.top + 2);
+      const y1 = Math.min(innerHeight - 2, box.bottom - 1, rect.bottom - 2);
+      const cx = (x0 + x1) / 2;
+      const cy = (y0 + y1) / 2;
+      for (let radius = 0; radius <= Math.max(x1 - x0, y1 - y0); radius += 4) {
+        const offsets: [number, number][] = [[0, 0], [radius, 0], [-radius, 0], [0, radius], [0, -radius]];
+        for (const [dx, dy] of offsets) {
+          const x = Math.round(cx + dx);
+          const y = Math.round(cy + dy);
+          if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+          if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) return { x, y, id };
         }
       }
     }
     return null;
-  }, mode);
+  });
+  expect(point, "a hand card exposes a point the card itself takes").not.toBeNull();
+  return point!;
+}
+
+/** A point inside the raised hand's box that no hand card, wing, companion or
+ *  organizer covers and that lands on a seat-0 battlefield permanent beneath
+ *  the strip. */
+async function raisedHandPermanentPoint(page: Page): Promise<{ x: number; y: number; id: string } | null> {
+  return page.evaluate(() => {
+    const strip = document.querySelector<HTMLElement>("[data-player-hand]");
+    const area = document.querySelector("[data-testid='player-area-0']");
+    if (!strip || !area) return null;
+    const box = strip.getBoundingClientRect();
+    const boxes = Array.from(document.querySelectorAll("[data-hand-card], [data-zone-fan-card], [data-companion-fan-card], [data-hand-organizer]"))
+      .map((node) => node.getBoundingClientRect())
+      .filter((rect) => rect.width > 0 && rect.height > 0);
+    const x0 = Math.max(1, box.left + 1);
+    const x1 = Math.min(innerWidth - 2, box.right - 1);
+    const y0 = Math.max(1, box.top + 1);
+    const y1 = Math.min(innerHeight - 2, box.bottom - 1);
+    for (let y = y0; y <= y1; y += 2) {
+      for (let x = x0; x <= x1; x += 2) {
+        if (boxes.some((rect) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom)) continue;
+        const hit = document.elementFromPoint(x, y);
+        if (!hit || hit.closest("[data-player-hand]")) continue;
+        const permanent = hit.closest("[data-object-id]");
+        if (!permanent || !area.contains(permanent) || permanent.closest("[data-hand-card]")) continue;
+        const row = permanent.closest("[data-battlefield-row]")?.getAttribute("data-battlefield-row");
+        if (row !== "lands" && row !== "support") continue;
+        const id = permanent.getAttribute("data-object-id");
+        if (!id) continue;
+        const rect = permanent.getBoundingClientRect();
+        if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return { x, y, id };
+      }
+    }
+    return null;
+  });
 }
 
 /** A point inside the fan's box between two hand cards, not on a card. */
@@ -680,15 +785,15 @@ for (const vp of VIEWPORTS.filter((entry) => !entry.touch)) {
       await waitForBoard(page, 7);
       const raised = page.locator("[data-player-hand][data-hand-raised]");
 
-      // At rest the slim strip takes no real press: empty strip space lets the press through and does not raise.
-      const restPoint = await stripEmptyPoint(page, "rest");
-      if (restPoint) {
-        const taken = await page.evaluate(([x, y]: [number, number]) => document.elementFromPoint(x, y)?.closest("[data-player-hand]") != null, [restPoint.x, restPoint.y] as [number, number]);
-        expect(taken, "at rest the slim strip does not take a real click").toBe(false);
-        await page.mouse.click(restPoint.x, restPoint.y);
-        await expect(raised).toHaveCount(0);
-        await page.keyboard.press("Escape").catch(() => undefined);
-      }
+      // At rest the slim strip takes no real press: a geometry-only point above
+      // its raise band and off every card and permanent lets the press through and does not raise.
+      const restPoint = await stripAboveBandPoint(page, true);
+      expect(restPoint, "a point above the band, in the strip's box, off every card and permanent").not.toBeNull();
+      const taken = await page.evaluate(([x, y]: [number, number]) => document.elementFromPoint(x, y)?.closest("[data-player-hand]") != null, [restPoint!.x, restPoint!.y] as [number, number]);
+      expect(taken, "at rest the slim strip does not take a real click").toBe(false);
+      await page.mouse.click(restPoint!.x, restPoint!.y);
+      await expect(raised).toHaveCount(0);
+      await page.keyboard.press("Escape").catch(() => undefined);
 
       // The bottom-left padding is topmost on the raise target, not a hand card.
       const point = await raiseClickPoint(page);
@@ -717,6 +822,35 @@ for (const vp of VIEWPORTS.filter((entry) => !entry.touch)) {
       });
       await page.mouse.move(outside.x, outside.y, { steps: 4 });
       await expect(raised).toHaveCount(0);
+    });
+
+    test("a clicked card in a hand that is not raised settles when the pointer leaves the strip", async ({ page }) => {
+      await loadBoard(page, 2, "art_crop", { creatures: 2, handSize: 7 });
+      await waitForBoard(page, 7);
+      const raised = page.locator("[data-player-hand][data-hand-raised]");
+      await expect(raised, "the hand starts down").toHaveCount(0);
+
+      const clicked = await handCardClickPoint(page);
+      const card = page.locator(`[data-hand-card][data-object-id="${clicked.id}"]`);
+      const restingTop = (await card.boundingBox())!.y;
+
+      await page.mouse.click(clicked.x, clicked.y);
+      // The fan carries no selected attribute; a selected card's rise is the
+      // observable. Move off the card through card-free strip space above the
+      // raise band, still inside the strip's box, which keeps it selected.
+      const through = await stripAboveBandPoint(page, false);
+      expect(through, "a point above the band, in the strip's box, off every hand card").not.toBeNull();
+      await page.mouse.move(through!.x, through!.y, { steps: 10 });
+      await page.waitForTimeout(150);
+      await expect.poll(async () => restingTop - ((await card.boundingBox())?.y ?? restingTop), {
+        message: "the clicked card stays lifted while the pointer is inside the strip's box",
+      }).toBeGreaterThan(40);
+
+      const outside = await boardPointOutsideStrip(page);
+      await page.mouse.move(outside.x, outside.y, { steps: 12 });
+      await expect.poll(async () => Math.abs(((await card.boundingBox())?.y ?? -Infinity) - restingTop), {
+        message: "the clicked card settles once the pointer leaves the strip",
+      }).toBeLessThanOrEqual(2);
     });
   });
 }
@@ -845,4 +979,37 @@ test.describe("a raised slim hand stays raised while the pointer reaches its car
       await expect.poll(() => raised.count(), { timeout: 3000 }).toBe(0);
     });
   }
+});
+
+test.describe("a raised slim hand keeps a land's press", () => {
+  test.use({ hasTouch: false });
+
+  test("a land under a raised hand takes its press and the hand stays raised", async ({ page }) => {
+    await installEngineActionHook(page);
+    const tried: string[] = [];
+    let target: { vp: string; x: number; y: number; id: string } | null = null;
+    for (const vp of VIEWPORTS.filter((entry) => !entry.touch)) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await loadBoard(page, 2, "art_crop", { creatures: 2, handSize: 7 });
+      await waitForBoard(page, 7);
+      const raised = page.locator("[data-player-hand][data-hand-raised]");
+      const raisePoint = await raiseClickPoint(page);
+      await page.mouse.click(raisePoint.x, raisePoint.y);
+      await expect(raised, `${vp.name}: the peek-band click raised the hand`).toHaveCount(1);
+      await page.waitForTimeout(150);
+      const point = await raisedHandPermanentPoint(page);
+      tried.push(vp.name);
+      if (point) {
+        target = { vp: vp.name, ...point };
+        break;
+      }
+    }
+    expect(target, `a seat-0 permanent sits under the raised hand at a mouse viewport (tried ${tried.join(", ")})`).not.toBeNull();
+    const found = target!;
+    await installPermanentPressRecorder(page);
+    const before = await page.evaluate(() => (window as unknown as PageProbeWindow).__permanentPresses.length);
+    await page.mouse.click(found.x, found.y);
+    await expectPermanentPress(page, before, found.id, `${found.vp}: permanent ${found.id} at (${Math.round(found.x)},${Math.round(found.y)}) took the real press`);
+    await expect(page.locator("[data-player-hand][data-hand-raised]"), `${found.vp}: the hand stays raised after the land's press`).toHaveCount(1);
+  });
 });

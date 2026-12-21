@@ -200,6 +200,58 @@ describe("PlayerHand slim raise survives the pointer leaving the strip subtree",
     }
   });
 
+  it("watches the window for a selected card when the slim hand is not raised", () => {
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+    const mine = HAND.map((id) => gameObjectFactory.withId(id).inHand().named(`Card ${id}`).build());
+    const state = gameStateFactory
+      .withPlayers({ id: 0, hand: HAND }, { id: 1, hand: [] })
+      .withObjects(...mine)
+      .activePlayer(0)
+      .inPhase("PreCombatMain")
+      .priority(0)
+      .build();
+    useGameStore.setState({
+      gameMode: "local",
+      gameState: state,
+      waitingFor: state.waiting_for,
+      spellCosts: {},
+      legalActions: [],
+      legalActionsByObject: {},
+    });
+    const { container } = render(<PlayerHand slimBar />);
+    const strip = container.querySelector<HTMLElement>("[data-player-hand]")!;
+    const card = container.querySelector<HTMLElement>("[data-hand-card]")!;
+    const face = card.querySelector<HTMLElement>("[data-draw-hand-card]")!;
+    const rect = vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(STRIP_RECT);
+    try {
+      expect(strip).not.toHaveAttribute("data-hand-raised");
+      const addedMoves = () => addSpy.mock.calls.filter(([type]) => type === "mousemove").map(([, listener]) => listener);
+      const removedMoves = () => removeSpy.mock.calls.filter(([type]) => type === "mousemove").map(([, listener]) => listener);
+      expect(addedMoves()).toHaveLength(0);
+
+      // A click selects the card without raising the hand.
+      fireEvent.click(card);
+      expect(face).toHaveClass("hand-fan-glow");
+      expect(addedMoves()).toHaveLength(1);
+      const handler = addedMoves()[0];
+
+      // Inside the strip's box the selection and its listener stay.
+      fireEvent.mouseMove(document.body, INSIDE);
+      expect(face).toHaveClass("hand-fan-glow");
+      expect(removedMoves()).not.toContain(handler);
+
+      // Outside the box, over the board, the selection clears and the listener goes.
+      fireEvent.mouseMove(document.body, OUTSIDE);
+      expect(face).not.toHaveClass("hand-fan-glow");
+      expect(removedMoves()).toContain(handler);
+    } finally {
+      rect.mockRestore();
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
+
   it("classic hand lowers on strip mouseleave even with the pointer inside its box", () => {
     setHand();
     const { container } = render(<PlayerHand />);

@@ -689,13 +689,15 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     [slimBar, lowerHand],
   );
 
-  // While the slim hand is raised, a pointer that leaves the strip's DOM
-  // subtree never fires the strip's mouseleave again until it re-enters, so
-  // watch the window instead: lower only when the pointer is outside the
-  // strip's box and outside the strip's DOM (raised cards sit above the box).
+  // Watch while the slim hand is raised or a card is selected: the strip's own
+  // mouseleave returns early while the pointer is still inside the strip's box,
+  // and no second leave fires once the pointer moves on to the board, so a card
+  // clicked while the hand is not raised would stay lifted. Lower only outside
+  // the strip's box and DOM; lowerHand clears both the raise and the selection.
   // mousemove, not pointermove: a tap elsewhere also sends a mousemove.
+  const watchLeave = slimBar && (expanded || selectedCardId !== null);
   useEffect(() => {
-    if (!slimBar || !expanded) return;
+    if (!watchLeave) return;
     const handleMouseMove = (e: MouseEvent) => {
       const container = handContainerRef.current;
       if (!container) return;
@@ -705,7 +707,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     };
     window.addEventListener("mousemove", handleMouseMove);
     return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, [expanded, slimBar, lowerHand]);
+  }, [watchLeave, lowerHand]);
 
   const handleDragStart = useCallback(
     (id: number) => {
