@@ -417,6 +417,14 @@ describe("useFitSeatZoom", () => {
         this.pointerId = init.pointerId ?? 0;
       }
     }
+    const clearPresses = () => {
+      for (let pointerId = 0; pointerId <= 99; pointerId += 1) {
+        window.dispatchEvent(new Touch("pointercancel", { pointerId }));
+      }
+    };
+    beforeEach(() => {
+      clearPresses();
+    });
     const setup = async () => {
       vi.stubGlobal("PointerEvent", Touch);
       const view = render(<Seat strayLand />);
@@ -435,6 +443,7 @@ describe("useFitSeatZoom", () => {
       return { hold: () => view.container.querySelector("[data-seat-hold]"), live, seen, touch, unmount: view.unmount };
     };
     afterEach(() => {
+      clearPresses();
       vi.unstubAllGlobals();
     });
 
@@ -1148,6 +1157,380 @@ describe("useFitSeatZoom", () => {
           expect(seenA).toHaveLength(owed);
         } finally {
           window.dispatchEvent(new Touch("pointercancel", { pointerId: id }));
+        }
+      },
+    );
+
+    const twoSeats = async () => {
+      vi.stubGlobal("PointerEvent", Touch);
+      const view = render(<><Seat strayLand surface="0" /><Seat strayLand surface="1" /></>);
+      await pass(5000);
+      const { container } = view;
+      const contentA = container.querySelector<HTMLElement>('[data-play-surface="0"] [data-testid="content"]')!;
+      const contentB = container.querySelector<HTMLElement>('[data-play-surface="1"] [data-testid="content"]')!;
+      const liveA = contentA.querySelector("button")!;
+      const liveB = contentB.querySelector("button")!;
+      const holdA = () => container.querySelector<HTMLElement>('[data-play-surface="0"] [data-seat-hold]');
+      const holdB = () => container.querySelector<HTMLElement>('[data-play-surface="1"] [data-seat-hold]');
+      return { container, contentA, contentB, liveA, liveB, holdA, holdB };
+    };
+
+    const mockHit = (container: HTMLElement, under: () => Element | null) => {
+      vi.spyOn(document, "elementFromPoint").mockImplementation(() => {
+        const hidden = Array.from(container.querySelectorAll<HTMLElement>("[data-seat-hold]")).some((picture) => picture.style.display === "none");
+        return hidden ? under() : null;
+      });
+    };
+
+    const trackWindowSignals = () => {
+      const added = vi.spyOn(window, "addEventListener");
+      return () => added.mock.calls.flatMap(([type, , options]) => {
+        const signal = typeof options === "object" && options ? options.signal : undefined;
+        return signal && (type.startsWith("pointer") || type.startsWith("click")) ? [signal] : [];
+      });
+    };
+
+    const controlSwap = (original: HTMLButtonElement) => {
+      let current: HTMLButtonElement | null = original;
+      return {
+        change(kind: "current" | "replaced" | "removed") {
+          if (kind === "replaced") {
+            const replacement = original.cloneNode(true) as HTMLButtonElement;
+            original.replaceWith(replacement);
+            current = replacement;
+          }
+          if (kind === "removed") {
+            original.remove();
+            current = null;
+          }
+        },
+        under: () => current,
+      };
+    };
+
+    const replayedPressOverLiveArea = async (controlChange: "removed" | "replaced", liftType: "pointerup" | "pointercancel") => {
+      vi.stubGlobal("PointerEvent", Touch);
+      const view = render(<><Seat strayLand surface="0" /><Seat strayLand surface="1" /></>);
+      await pass(5000);
+      const contentA = view.container.querySelector<HTMLElement>('[data-play-surface="0"] [data-testid="content"]')!;
+      const contentB = view.container.querySelector<HTMLElement>('[data-play-surface="1"] [data-testid="content"]')!;
+      const original = contentA.querySelector("button")!;
+      const liveB = contentB.querySelector("button")!;
+      const seenA: string[] = [];
+      for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) {
+        original.addEventListener(type, () => seenA.push(type));
+      }
+      let under: Element | null = original;
+      mockHit(view.container, () => under);
+      contentA.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+      const picture = view.container.querySelector<HTMLElement>('[data-play-surface="0"] [data-seat-hold] button')!;
+      expect(picture).not.toBeNull();
+      const id = 56;
+      picture.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+      await pass(60);
+      expect(seenA).toContain("pointerdown");
+      let replacement: HTMLButtonElement | undefined;
+      if (controlChange === "replaced") {
+        replacement = original.cloneNode(true) as HTMLButtonElement;
+        original.replaceWith(replacement);
+        under = replacement;
+      } else {
+        original.remove();
+        under = null;
+      }
+      liveB.dispatchEvent(new Touch(liftType, { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+      await pass(200);
+      return {
+        container: view.container, contentA, original, replacement, liveB, seenA, id,
+        holdA: () => view.container.querySelector<HTMLElement>('[data-play-surface="0"] [data-seat-hold]'),
+      };
+    };
+
+    it.each(
+      (["pointerup", "pointercancel"] as const).flatMap((liftType) =>
+        (["removed", "replaced"] as const).map((controlChange) => [controlChange, liftType] as const)),
+    )(
+      "clears the picture when a replayed press's control is %s and its pointer ends with %s over a live area",
+      async (controlChange, liftType) => {
+        const run = await replayedPressOverLiveArea(controlChange, liftType);
+        try {
+          expect(run.holdA()).toBeNull();
+          expect(run.seenA.filter((type) => type === "pointercancel")).toHaveLength(1);
+          expect(run.seenA).not.toContain("click");
+          if (liftType === "pointerup") {
+            const other = run.contentA.appendChild(document.createElement("button"));
+            const clicked = vi.fn();
+            other.addEventListener("click", clicked);
+            const late = new Touch("click", { pointerId: run.id, bubbles: true, cancelable: true });
+            expect(other.dispatchEvent(late)).toBe(false);
+            expect(late.defaultPrevented).toBe(true);
+            expect(clicked).not.toHaveBeenCalled();
+          } else {
+            const accepted = vi.fn();
+            run.liveB.addEventListener("click", accepted);
+            run.liveB.dispatchEvent(new Touch("pointerdown", { pointerId: run.id, bubbles: true, cancelable: true }));
+            const click = new Touch("click", { pointerId: run.id, bubbles: true, cancelable: true });
+            expect(run.liveB.dispatchEvent(click)).toBe(true);
+            expect(click.defaultPrevented).toBe(false);
+            expect(accepted).toHaveBeenCalledTimes(1);
+          }
+          expect(run.seenA.filter((type) => type === "pointercancel")).toHaveLength(1);
+        } finally {
+          window.dispatchEvent(new Touch("pointercancel", { pointerId: run.id }));
+        }
+      },
+    );
+
+    it("refuses an ID-less late click on the replacement after a replayed press lifts over a live area", async () => {
+      const run = await replayedPressOverLiveArea("replaced", "pointerup");
+      try {
+        const clicked = vi.fn();
+        run.replacement!.addEventListener("click", clicked);
+        const late = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+        expect(run.replacement!.dispatchEvent(late)).toBe(false);
+        expect(late.defaultPrevented).toBe(true);
+        expect(clicked).not.toHaveBeenCalled();
+      } finally {
+        window.dispatchEvent(new Touch("pointercancel", { pointerId: run.id }));
+      }
+    });
+
+    type PictureEnd = "pointerup" | "pointercancel";
+    type PicturePlace = "own picture" | "another seat's picture" | "live area" | "outside the window" | "own live control";
+    type PictureWhen = "before the replay" | "after the replay";
+    type ControlChange = "current" | "replaced" | "removed" | "with a new decision";
+
+    const expectedPictureCancels = (
+      endType: PictureEnd, place: PicturePlace, when: PictureWhen, controlChange: ControlChange,
+    ): 0 | 1 => {
+      if (when === "before the replay") {
+        if (controlChange !== "current") return 0;
+        return place === "own picture" && endType === "pointerup" ? 0 : 1;
+      }
+      if (controlChange !== "current") {
+        return place === "own live control" && endType === "pointercancel" && controlChange === "with a new decision" ? 0 : 1;
+      }
+      if (place === "own picture") return endType === "pointerup" ? 0 : 1;
+      if (place === "own live control") return 0;
+      return 1;
+    };
+
+    const expectedLiveCancels = (endType: PictureEnd, controlChange: ControlChange): 0 | 1 =>
+      endType === "pointerup" && controlChange !== "current" ? 1 : 0;
+
+    const liftReplayedPicturePress = async (place: PicturePlace, controlChange: Exclude<ControlChange, "current">) => {
+      const { container, contentA, contentB, liveA, liveB, holdA, holdB } = await twoSeats();
+      const swap = controlSwap(liveA);
+      mockHit(container, swap.under);
+      const started = vi.fn();
+      liveA.addEventListener("pointerdown", started);
+      contentA.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      if (place === "another seat's picture") contentB.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+      const pictureA = holdA()!.querySelector("button")!;
+      const pictureB = place === "another seat's picture" ? holdB()?.querySelector("button") ?? null : null;
+      expect(pictureA).not.toBeNull();
+      if (place === "another seat's picture") expect(pictureB).not.toBeNull();
+      const id = 62;
+      pictureA.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+      await pass(60);
+      expect(started, "the replayed press never reached the live control").toHaveBeenCalledTimes(1);
+      if (controlChange === "with a new decision") {
+        useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+      } else {
+        swap.change(controlChange);
+      }
+      const replacement = swap.under();
+      const target = place === "own picture" ? pictureA
+        : place === "another seat's picture" ? pictureB!
+        : place === "own live control" ? (controlChange === "removed" ? contentA : swap.under()!)
+        : place === "live area" ? liveB
+        : document.documentElement;
+      target.dispatchEvent(new Touch("pointerup", { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+      return { liveB, replacement, id };
+    };
+
+    it.each(
+      (["pointerup", "pointercancel"] as const).flatMap((endType) =>
+        (["own picture", "another seat's picture", "live area", "outside the window", "own live control"] as const).flatMap((place) =>
+          (["before the replay", "after the replay"] as const).flatMap((when) =>
+            (["current", "replaced", "removed", "with a new decision"] as const).map((controlChange) => [endType, place, when, controlChange] as const)))),
+    )(
+      "press on the picture ends: %s, %s, %s, control %s",
+      async (endType, place, when, controlChange) => {
+        const { container, contentA, contentB, liveA, liveB, holdA, holdB } = await twoSeats();
+        const seen = vi.fn();
+        const started = vi.fn();
+        const pointerups = vi.fn();
+        liveA.addEventListener("pointercancel", seen);
+        liveA.addEventListener("pointerdown", started);
+        liveA.addEventListener("pointerup", pointerups);
+        const swap = controlSwap(liveA);
+        mockHit(container, swap.under);
+        const signals = trackWindowSignals();
+        const originalWaitingFor = useGameStore.getState().waitingFor;
+        contentA.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+        if (place === "another seat's picture") contentB.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+        await pass(910);
+        const pictureA = holdA()!.querySelector("button")!;
+        const pictureB = place === "another seat's picture" ? holdB()?.querySelector("button") ?? null : null;
+        expect(pictureA).not.toBeNull();
+        if (place === "another seat's picture") expect(pictureB).not.toBeNull();
+        const id = 62;
+        try {
+          const signalsBeforeDown = signals().length;
+          pictureA.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+          let guardSignals: AbortSignal[] = [];
+          if (when === "after the replay") {
+            await pass(60);
+            expect(started, "the replayed press never reached the live control").toHaveBeenCalledTimes(1);
+            guardSignals = signals().slice(signalsBeforeDown);
+            expect(guardSignals.length, "the guard added no window listeners for the replayed press").toBeGreaterThan(0);
+          }
+          if (controlChange === "with a new decision") {
+            useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+          } else {
+            swap.change(controlChange);
+          }
+          const target = place === "own picture" ? pictureA
+            : place === "another seat's picture" ? pictureB!
+            : place === "own live control" ? (controlChange === "removed" ? contentA : swap.under()!)
+            : place === "live area" ? liveB
+            : document.documentElement;
+          const endEvent = new Touch(endType, { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+          const pointerupsBefore = pointerups.mock.calls.length;
+          target.dispatchEvent(endEvent);
+          if (when === "after the replay") {
+            if (endType === "pointercancel") {
+              for (const signal of guardSignals) expect(signal.aborted, "a guard listener stayed registered after a cancel").toBe(true);
+            } else {
+              for (const signal of guardSignals) expect(signal.aborted, "a guard listener ended before its grace").toBe(false);
+            }
+          }
+          let elapsed = 0;
+          while (holdA() && elapsed < 300) {
+            await pass(10);
+            elapsed += 10;
+          }
+          expect(holdA(), "picture of the pressed seat stayed").toBeNull();
+          if (controlChange === "current" && endType === "pointerup"
+            && (place === "own picture" || (place === "own live control" && when === "after the replay"))) {
+            expect(pointerups.mock.calls.length, "the control did not receive the pointerup").toBeGreaterThan(pointerupsBefore);
+          }
+          if (elapsed < 1010) await pass(1010 - elapsed);
+          if (when === "after the replay") {
+            for (const signal of guardSignals) expect(signal.aborted, "a guard listener stayed registered").toBe(true);
+          }
+          const otherCancels = () => seen.mock.calls.filter(([event]) => event !== endEvent).length;
+          expect(otherCancels()).toBe(expectedPictureCancels(endType, place, when, controlChange));
+          const cancels = otherCancels();
+          liveB.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true }));
+          expect(otherCancels()).toBe(cancels);
+        } finally {
+          useGameStore.setState({ waitingFor: originalWaitingFor });
+          window.dispatchEvent(new Touch("pointercancel", { pointerId: id }));
+        }
+      },
+    );
+
+    it.each(
+      (["pointerup", "pointercancel"] as const).flatMap((endType) =>
+        (["own control", "own picture", "another seat's picture", "live area", "outside the window"] as const).flatMap((place) =>
+          (["current", "replaced", "removed", "with a new decision"] as const).map((controlChange) => [endType, place, controlChange] as const))),
+    )(
+      "press on the live seat ends: %s, %s, control %s",
+      async (endType, place, controlChange) => {
+        const { container, contentA, contentB, liveA, liveB } = await twoSeats();
+        const seen = vi.fn();
+        liveA.addEventListener("pointercancel", seen);
+        const swap = controlSwap(liveA);
+        mockHit(container, swap.under);
+        const signals = trackWindowSignals();
+        const originalWaitingFor = useGameStore.getState().waitingFor;
+        const id = 63;
+        try {
+          const signalsBeforeDown = signals().length;
+          liveA.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+          const guardSignals = signals().slice(signalsBeforeDown);
+          expect(guardSignals.length, "no guard signal was collected").toBeGreaterThan(0);
+          if (place === "own picture") {
+            contentA.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+            await pass(910);
+          }
+          if (place === "another seat's picture") {
+            contentB.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+            await pass(910);
+          }
+          if (controlChange === "with a new decision") {
+            useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+          } else {
+            swap.change(controlChange);
+          }
+          const target = place === "own control" ? (controlChange === "removed" ? contentA : swap.under()!)
+            : place === "own picture" ? container.querySelector<HTMLElement>('[data-play-surface="0"] [data-seat-hold] button')!
+            : place === "another seat's picture" ? container.querySelector<HTMLElement>('[data-play-surface="1"] [data-seat-hold] button')!
+            : place === "live area" ? liveB
+            : document.documentElement;
+          const endEvent = new Touch(endType, { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+          target.dispatchEvent(endEvent);
+          if (endType === "pointercancel") {
+            for (const signal of guardSignals) expect(signal.aborted, "a guard listener stayed registered after a cancel").toBe(true);
+          } else {
+            for (const signal of guardSignals) expect(signal.aborted, "a guard listener ended before its grace").toBe(false);
+          }
+          await pass(1010);
+          for (const signal of guardSignals) expect(signal.aborted, "a guard listener stayed registered").toBe(true);
+          const otherCancels = () => seen.mock.calls.filter(([event]) => event !== endEvent).length;
+          expect(otherCancels()).toBe(expectedLiveCancels(endType, controlChange));
+          const cancels = otherCancels();
+          liveB.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true }));
+          expect(otherCancels()).toBe(cancels);
+        } finally {
+          useGameStore.setState({ waitingFor: originalWaitingFor });
+          window.dispatchEvent(new Touch("pointercancel", { pointerId: id }));
+        }
+      },
+    );
+
+    it.each(
+      (["own picture", "another seat's picture", "live area", "outside the window", "own live control"] as const).flatMap((place) =>
+        (["replaced", "removed", "with a new decision"] as const).map((controlChange) => [place, controlChange] as const)),
+    )(
+      "refuses a pointer-ID click on the other seat after a replayed press on the picture ends with pointerup: %s, control %s",
+      async (place, controlChange) => {
+        const originalWaitingFor = useGameStore.getState().waitingFor;
+        try {
+          const { liveB, id } = await liftReplayedPicturePress(place, controlChange);
+          const clicked = vi.fn();
+          liveB.addEventListener("click", clicked);
+          const click = new Touch("click", { pointerId: id, bubbles: true, cancelable: true });
+          expect(liveB.dispatchEvent(click)).toBe(false);
+          expect(click.defaultPrevented).toBe(true);
+          expect(clicked).not.toHaveBeenCalled();
+        } finally {
+          useGameStore.setState({ waitingFor: originalWaitingFor });
+          window.dispatchEvent(new Touch("pointercancel", { pointerId: 62 }));
+        }
+      },
+    );
+
+    it.each(["own picture", "another seat's picture", "live area", "outside the window", "own live control"] as const)(
+      "refuses an ID-less click on the replacement after a replayed press on the picture ends with pointerup: %s",
+      async (place) => {
+        const originalWaitingFor = useGameStore.getState().waitingFor;
+        try {
+          const { replacement } = await liftReplayedPicturePress(place, "replaced");
+          expect(replacement).not.toBeNull();
+          const clicked = vi.fn();
+          replacement!.addEventListener("click", clicked);
+          const late = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+          expect(replacement!.dispatchEvent(late)).toBe(false);
+          expect(late.defaultPrevented).toBe(true);
+          expect(clicked).not.toHaveBeenCalled();
+        } finally {
+          useGameStore.setState({ waitingFor: originalWaitingFor });
+          window.dispatchEvent(new Touch("pointercancel", { pointerId: 62 }));
         }
       },
     );

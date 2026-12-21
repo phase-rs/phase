@@ -117,6 +117,15 @@ const owners = new WeakMap<Event, Activation>();
 const clicks = new WeakMap<Element, { first: LivePress; paired: boolean }>();
 let listeners: AbortController | undefined;
 let cancelling: Event | undefined;
+// Still pictures whose pointer end the guard consumed before it could reach them.
+const consumedEndListeners = new Set<(event: MouseEvent) => void>();
+
+/** Tells a picture when the guard consumed its pointer's end before any picture listener heard it. */
+export function onConsumedEnd(listener: (event: MouseEvent) => void, signal: AbortSignal): void {
+  if (signal.aborted) return;
+  consumedEndListeners.add(listener);
+  signal.addEventListener("abort", () => consumedEndListeners.delete(listener), { once: true });
+}
 
 function forget(press: Activation) {
   window.clearTimeout(press.expiry);
@@ -145,8 +154,9 @@ function reject(press: Activation) {
 function endPress(press: Activation, event: MouseEvent, target: Element | null) {
   if (event.type === "pointercancel") {
     forget(press);
-    return;
+    return false;
   }
+  let stopped = false;
   const click = event.type === "click";
   const live = press.live;
   // An uncaptured drag may legitimately end off the card. Validate the
@@ -155,11 +165,12 @@ function endPress(press: Activation, event: MouseEvent, target: Element | null) 
   if (!live || !live.current(live.origin, at)) {
     event.preventDefault();
     event.stopImmediatePropagation();
+    stopped = true;
     reject(press);
   }
   // A cancellation handler can synchronously start a new press with the
   // same pointer ID. Never arm a timer or retire that newer activation.
-  if (active.get(press.id) !== press) return;
+  if (active.get(press.id) !== press) return stopped;
   if (click) {
     if (press.live) {
       const control = press.live.origin.control;
@@ -176,6 +187,7 @@ function endPress(press: Activation, event: MouseEvent, target: Element | null) 
     // grace period. A drag with no click must not keep its seat alive.
     press.expiry = window.setTimeout(() => forget(press), 1000);
   }
+  return stopped;
 }
 
 function onNativeEnd(event: MouseEvent) {
@@ -205,7 +217,10 @@ function onNativeEnd(event: MouseEvent) {
     event.stopImmediatePropagation();
     return;
   }
-  endPress(press, event, target);
+  const stopped = endPress(press, event, target);
+  if (stopped && (event.type === "pointerup" || event.type === "pointercancel")) {
+    for (const listener of [...consumedEndListeners]) listener(event);
+  }
 }
 
 function watchWindow() {
