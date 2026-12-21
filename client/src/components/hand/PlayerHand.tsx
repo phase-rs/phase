@@ -111,6 +111,12 @@ function readHandRects(container: HTMLElement) {
     return { objectId: Number(el.dataset.objectId), left, width, top, height };
   });
 }
+
+/** A zero-area rect (unmeasured) has no inside. */
+function pointInRect(x: number, y: number, rect: DOMRect) {
+  return rect.width > 0 && rect.height > 0
+    && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
 interface PlayerHandProps {
   interactionDisabled?: boolean;
   /** Resting cards peek above the slim bar; active cards draw in front of it. */
@@ -663,6 +669,44 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     [consumeHandScrubClick, isMobile, setMobileHandOpen],
   );
 
+  const lowerHand = useCallback(() => {
+    setExpanded(false);
+    setSelectedCardId(null);
+  }, []);
+
+  const handleStripMouseLeave = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      // The slim strip's empty boxes are pointer-events-none, so the pointer
+      // crosses the board above the peek band before reaching a card and the
+      // strip's own mouseleave fires there. Stay raised while the pointer is
+      // still inside the strip's box; only a leave beyond it lowers the hand.
+      if (slimBar) {
+        const bounds = handContainerRef.current?.getBoundingClientRect();
+        if (bounds && pointInRect(e.clientX, e.clientY, bounds)) return;
+      }
+      lowerHand();
+    },
+    [slimBar, lowerHand],
+  );
+
+  // While the slim hand is raised, a pointer that leaves the strip's DOM
+  // subtree never fires the strip's mouseleave again until it re-enters, so
+  // watch the window instead: lower only when the pointer is outside the
+  // strip's box and outside the strip's DOM (raised cards sit above the box).
+  // mousemove, not pointermove: a tap elsewhere also sends a mousemove.
+  useEffect(() => {
+    if (!slimBar || !expanded) return;
+    const handleMouseMove = (e: MouseEvent) => {
+      const container = handContainerRef.current;
+      if (!container) return;
+      if (pointInRect(e.clientX, e.clientY, container.getBoundingClientRect())) return;
+      if (e.target instanceof Node && container.contains(e.target)) return;
+      lowerHand();
+    };
+    window.addEventListener("mousemove", handleMouseMove);
+    return () => window.removeEventListener("mousemove", handleMouseMove);
+  }, [expanded, slimBar, lowerHand]);
+
   const handleDragStart = useCallback(
     (id: number) => {
       setDraggingCardId(id);
@@ -787,10 +831,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       } as CSSProperties}
       {...handScrubHandlers}
       onClick={handleContainerClick}
-      onMouseLeave={() => {
-        setExpanded(false);
-        setSelectedCardId(null);
-      }}
+      onMouseLeave={handleStripMouseLeave}
     >
       {/* The resting peek band is the slim hand's empty-click surface: it ends
           at the bar, below the land row, so every point it covers is part of

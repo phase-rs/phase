@@ -130,3 +130,88 @@ describe("PlayerHand strip in Customize Layout", () => {
     expect(parts(container).raiseTarget).not.toBeNull();
   });
 });
+
+describe("PlayerHand slim raise survives the pointer leaving the strip subtree", () => {
+  const STRIP_RECT = {
+    bottom: 1050,
+    height: 150,
+    left: 100,
+    right: 900,
+    top: 900,
+    width: 800,
+    x: 100,
+    y: 900,
+    toJSON: () => ({}),
+  } as DOMRect;
+  const INSIDE = { clientX: 500, clientY: 950 };
+  const OUTSIDE = { clientX: 50, clientY: 200 };
+
+  function mountRaisedSlimHand() {
+    setHand();
+    const { container } = render(<PlayerHand slimBar />);
+    const strip = container.querySelector<HTMLElement>("[data-player-hand]")!;
+    const raiseTarget = container.querySelector<HTMLElement>("[data-hand-raise-target]")!;
+    const rect = vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(STRIP_RECT);
+    fireEvent.click(raiseTarget);
+    expect(strip).toHaveAttribute("data-hand-raised");
+    return { container, strip, raiseTarget, rect };
+  }
+
+  it("stays raised when mouseleave lands inside the strip box and lowers beyond it", () => {
+    const { strip, rect } = mountRaisedSlimHand();
+    try {
+      fireEvent.mouseLeave(strip, INSIDE);
+      expect(strip).toHaveAttribute("data-hand-raised");
+      fireEvent.mouseLeave(strip, OUTSIDE);
+      expect(strip).not.toHaveAttribute("data-hand-raised");
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it("lowers on a window mousemove outside the box and strip DOM, not inside either", () => {
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+    const { strip, raiseTarget, rect } = mountRaisedSlimHand();
+    try {
+      const added = addSpy.mock.calls.filter(([type]) => type === "mousemove").map(([, listener]) => listener);
+      expect(added).toHaveLength(1);
+
+      // Inside the strip's box, with the board behind it as the event target.
+      fireEvent.mouseMove(document.body, INSIDE);
+      expect(strip).toHaveAttribute("data-hand-raised");
+      // Outside the box but over a raised card, which is a strip descendant.
+      fireEvent.mouseMove(raiseTarget, OUTSIDE);
+      expect(strip).toHaveAttribute("data-hand-raised");
+
+      fireEvent.mouseMove(document.body, OUTSIDE);
+      expect(strip).not.toHaveAttribute("data-hand-raised");
+
+      const removed = removeSpy.mock.calls.filter(([type]) => type === "mousemove").map(([, listener]) => listener);
+      expect(removed).toContain(added[0]);
+
+      // The listener is gone: a further move outside does nothing.
+      fireEvent.mouseMove(document.body, OUTSIDE);
+      expect(strip).not.toHaveAttribute("data-hand-raised");
+    } finally {
+      rect.mockRestore();
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
+
+  it("classic hand lowers on strip mouseleave even with the pointer inside its box", () => {
+    setHand();
+    const { container } = render(<PlayerHand />);
+    const strip = container.querySelector<HTMLElement>("[data-player-hand]")!;
+    const rect = vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(STRIP_RECT);
+    try {
+      fireEvent.click(strip);
+      expect(strip.style.zIndex).toBe("40");
+      fireEvent.mouseLeave(strip, INSIDE);
+      expect(strip.style.zIndex).toBe("");
+    } finally {
+      rect.mockRestore();
+    }
+  });
+});

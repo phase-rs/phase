@@ -773,3 +773,76 @@ for (const vp of VIEWPORTS.filter((entry) => entry.touch)) {
     });
   });
 }
+
+// A raised slim hand must not drop while the pointer travels from the peek
+// band to its cards across empty board space the pointer-events-none strip
+// does not own. At 1920x1080 every leg holds; at 1366x768 the leg to the first
+// card is left out (the pre-fix build already dropped there near step 31/40).
+test.describe("a raised slim hand stays raised while the pointer reaches its cards", () => {
+  test.use({ hasTouch: false });
+
+  for (const [w, h] of [[1920, 1080], [1366, 768]] as const) {
+    test(`PATH ${w}x${h}`, async ({ page }) => {
+      await page.setViewportSize({ width: w, height: h });
+      await loadBoard(page, 2, "art_crop", { creatures: 2, handSize: 7 });
+      await waitForBoard(page, 7);
+      const raisePoint = await raiseClickPoint(page);
+      await page.mouse.click(raisePoint.x, raisePoint.y);
+      await page.waitForTimeout(500);
+      const raised = page.locator("[data-player-hand][data-hand-raised]");
+      await expect(raised, "the peek-band click raised the hand").toHaveCount(1);
+
+      const centres = await page.locator("[data-hand-card]").evaluateAll((els) =>
+        els.map((el) => {
+          const r = el.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }));
+      expect(centres).toHaveLength(7);
+      const middle = centres[Math.floor(centres.length / 2)];
+      const last = centres[centres.length - 1];
+      const legs = w === 1920
+        ? [
+            { label: "first", target: centres[0] },
+            { label: "middle", target: middle },
+            { label: "last", target: last },
+          ]
+        : [
+            { label: "middle", target: middle },
+            { label: "last", target: last },
+          ];
+
+      let from = { x: raisePoint.x, y: raisePoint.y };
+      for (const leg of legs) {
+        const steps = 40;
+        for (let step = 1; step <= steps; step++) {
+          await page.mouse.move(
+            from.x + ((leg.target.x - from.x) * step) / steps,
+            from.y + ((leg.target.y - from.y) * step) / steps,
+          );
+          await expect(raised, `step ${step}/${steps} toward the ${leg.label} card`).toHaveCount(1);
+        }
+        from = leg.target;
+      }
+
+      // Move well away from the strip, into the middle of the opponent's board area.
+      const away = await page.evaluate(() => {
+        const strip = document.querySelector("[data-player-hand]")!.getBoundingClientRect();
+        const opponent = document.querySelector('[data-testid="player-area-1"]');
+        const box = (opponent ?? document.body).getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height * 0.25;
+        const hit = document.elementFromPoint(x, y);
+        return {
+          x,
+          y,
+          outside: x < strip.left || x > strip.right || y < strip.top || y > strip.bottom,
+          overStrip: hit?.closest("[data-player-hand]") != null,
+        };
+      });
+      expect(away.outside, "the away point lies outside the strip box").toBe(true);
+      expect(away.overStrip, "the away point is over the board, not the strip").toBe(false);
+      await page.mouse.move(away.x, away.y, { steps: 8 });
+      await expect.poll(() => raised.count(), { timeout: 3000 }).toBe(0);
+    });
+  }
+});
