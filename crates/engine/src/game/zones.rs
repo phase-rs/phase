@@ -695,6 +695,7 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             && (from == Zone::Battlefield || (from == Zone::Stack && to != Zone::Battlefield))
         {
             obj_mut.face_down = false;
+            obj_mut.face_down_marks_public = None;
             if let Some(back_face) = obj_mut.back_face.take() {
                 apply_back_face_to_object(obj_mut, back_face);
             }

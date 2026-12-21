@@ -7175,6 +7175,7 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         redact_printed_identity(obj);
         obj.case_state = None;
         obj.class_level = None;
+        obj.face_down_marks_public = None;
         // CR 708.2a + CR 708.4: base characteristics clear here, not in `redact_printed_identity`,
         // because a face-down permanent's or spell's base values are its public characteristics.
         obj.set_copiable_base_power(None);

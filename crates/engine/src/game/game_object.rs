@@ -5319,12 +5319,11 @@ impl GameObject {
         })
     }
 
-    /// CR 708.8: a card that is face up again has no hidden marks to record. A component
-    /// that stays marked as face down inside its pile keeps its record.
-    pub(crate) fn clear_face_down_marks_record(&mut self) {
-        if !self.is_face_down_component() {
-            self.face_down_marks_public = None;
-        }
+    /// The permanent is face up again. CR 730.2f: turning a pile face up turns up each
+    /// face-down component that represents it, so nothing under it stays hidden.
+    pub(crate) fn clear_face_down_records(&mut self) {
+        self.component_face_down = None;
+        self.face_down_marks_public = None;
     }
 
     pub fn has_keyword_kind(&self, kind: KeywordKind) -> bool {
