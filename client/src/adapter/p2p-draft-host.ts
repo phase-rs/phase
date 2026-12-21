@@ -518,6 +518,61 @@ function owedSeatMessageKey(msg: SeatMessage): string | null {
   }
 }
 
+/**
+ * A continuation a committed transition owes once its failed save heals: the
+ * engine-state predicate, the success path's own function, and whether it
+ * waits out an effective pause (a draft turn never moves while paused).
+ */
+type HealContinuation = {
+  owes: (view: DraftPlayerView) => boolean;
+  run: (view: DraftPlayerView) => Promise<void>;
+  whilePaused: "defer" | "run";
+};
+
+/**
+ * The bot turns a committed pick or replacement still owes, for the pick step
+ * its own drive would run in: the remainder of a timed-out pick sweep, or the
+ * bot drive with the event option its success path passes.
+ */
+type OwedBotTurns =
+  | { step: string; kind: "sweep" }
+  | { step: string; kind: "drive"; emit: boolean };
+
+/** Where a heal continuation stands: none owed, owed at the next heal, or held for the next resume. */
+type HealContinuationState = "settled" | "owed" | "awaitingResume";
+
+type CommittedStateOwes = "pairings" | "launches" | "draftTurns" | null;
+
+/**
+ * What a committed draft status still owes, read off the engine's view alone.
+ * `Pairing` is written by the last deck submission and by a round advance, and
+ * neither generates the pairings the window exists for; `MatchInProgress`
+ * owes the launches of its open pairings; `Drafting` may owe its bots' turns.
+ */
+function committedStateOwes(view: DraftPlayerView): CommittedStateOwes {
+  switch (view.status) {
+    case "Pairing":
+      return "pairings";
+    case "MatchInProgress":
+      return "launches";
+    case "Drafting":
+      return "draftTurns";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Whether a bot holds the shared stack's turn in the engine's view. Every
+ * success path that hands the turn to a bot drives it, so a bot holds the turn
+ * at rest only when that drive did not run.
+ */
+function botHoldsSharedStackTurn(view: DraftPlayerView): boolean {
+  if (!view.shared_stack) return false;
+  const active = view.shared_stack.active_seat;
+  return view.seats.some((seat) => seat.seat_index === active && seat.is_bot);
+}
+
 /** A pairing of the current round that is still to be played or being played. */
 function isOpenPairing(view: DraftPlayerView, pairing: PairingView): boolean {
   return (
@@ -983,6 +1038,11 @@ export class P2PDraftHost {
   private pickStep: { key: string; drafting: boolean } | null = null;
   private bo3TimerSweepGeneration: number | null = null;
   private pendingSharedStackPostSave = false;
+  /**
+   * The bot turns a committed pick or replacement still owes: set before that
+   * transition's save, cleared when a bot drive completes.
+   */
+  private pendingBotTurnsPostSave: OwedBotTurns | null = null;
   private dispatchedIntergameCommands = new Set<string>();
   private emittedBothSideboards = new Set<string>();
   /**
@@ -992,6 +1052,13 @@ export class P2PDraftHost {
   private owed = new Map<string, OwedPublication>();
   private owedDrain: Promise<void> | null = null;
   private owedDrainAgain = false;
+  /**
+   * `owed` when a transient owner-write failure left a committed transition's
+   * continuation unrun; read once when durability returns.
+   */
+  private healContinuation: HealContinuationState = "settled";
+  private healPass: Promise<void> | null = null;
+  private healPassAgain = false;
   /** Authoritative guest actions cannot race a snapshot/export boundary. */
   private mutationQueue = Promise.resolve();
   private pendingMutations = 0;
@@ -1181,13 +1248,9 @@ export class P2PDraftHost {
     }
     this.durabilityRetryInFlight = true;
     try {
-      await this.enqueueAuthoritativeMutation(async () => {
-        // A pick whose own save failed never reached the round-completion
-        // check; finish a round whose picks are all in once storage returns.
-        if (this.picksThisRound.size > 0 && this.canArmTimers()) {
-          await this.finishPickRoundIfReady();
-        }
-      });
+      // The queue's pre-flush is the heal; what the healed transitions still
+      // owe runs in the heal continuation pass it requests.
+      await this.enqueueAuthoritativeMutation(async () => {});
     } catch {
       // The persist funnel already classified the failure.
     } finally {
@@ -1229,6 +1292,7 @@ export class P2PDraftHost {
 
   private noteOwnerWriteFailure(error: unknown): void {
     if (this.blockOnOwnerWriteFailure(error)) return;
+    this.healContinuation = "owed";
     this.requestDurabilityRetry();
   }
 
@@ -2877,6 +2941,15 @@ export class P2PDraftHost {
       await this.seedPickStep();
       const view = await this.awaitEngineMutation(submitPick);
       this.picksThisRound.add(seat);
+      // A human seat's pick owes the bots their turns in the step it leaves
+      // open: its own tail drives them after this save, or the timed-out sweep
+      // that made it does.
+      if (options.persist && !this.isBotSeat(seat)) {
+        const step = this.pickStepOf(view).key;
+        this.pendingBotTurnsPostSave = options.resolveBots
+          ? { step, kind: "drive", emit: true }
+          : { step, kind: "sweep" };
+      }
 
       // A pick acknowledgement is externally authoritative: never publish it
       // until a host reload can restore the reducer result.  Bot sweeps during
@@ -3627,6 +3700,130 @@ export class P2PDraftHost {
     this.owedDrain = drain;
   }
 
+  /**
+   * Asks for the one heal continuation pass, behind the owed drain of the same
+   * heal so each continuation's publications follow what was already owed.
+   */
+  private requestHealContinuation(): void {
+    if (this.healContinuation !== "owed" || !this.draftStarted || !this.canArmTimers()) return;
+    if (this.healPass !== null) {
+      this.healPassAgain = true;
+      return;
+    }
+    const epoch = this.engineEpoch;
+    this.healPass = Promise.resolve();
+    const pass: Promise<void> = this.enqueueAuthoritativeMutation(() => this.continueHealedTransitions(epoch))
+      .catch((error: unknown) => {
+        if (
+          (this.lifecycle === "standalone" || this.lifecycle === "installed")
+          && !this.persistenceClosed
+          && this.resultState.kind !== "blocked"
+        ) {
+          this.reportDetachedMutationFailure("heal continuation", error);
+        }
+      })
+      .finally(() => {
+        if (this.healPass === pass) this.healPass = null;
+        if (this.healPassAgain) {
+          this.healPassAgain = false;
+          this.requestHealContinuation();
+        }
+      });
+    this.healPass = pass;
+  }
+
+  /**
+   * What a committed state still owes after a heal. Each entry pairs the
+   * engine-state predicate with the success path's own function; the view is
+   * re-read before each, so a continuation an earlier one satisfied is skipped.
+   */
+  private readonly healContinuations: readonly HealContinuation[] = [
+    {
+      owes: () => this.pendingSharedStackPostSave,
+      run: async () => { await this.finishSharedStackDecision(); },
+      whilePaused: "defer",
+    },
+    {
+      // On a shared stack a bot holding the turn is owed its move. Under
+      // pick-and-pass only a recorded drive is owed, in the step it was
+      // recorded for, and only while a bot there still holds a pack.
+      owes: (view) => committedStateOwes(view) === "draftTurns"
+        && (view.shared_stack
+          ? botHoldsSharedStackTurn(view)
+          : this.pendingBotTurnsPostSave?.step === this.pickStepOf(view).key
+            && view.seats.some((seat) => seat.is_bot && seat.active_pack_count > 0)),
+      run: async (view) => {
+        const owed = this.pendingBotTurnsPostSave;
+        if (!view.shared_stack && owed?.kind === "sweep") {
+          // The sweep's own remainder picks for every seat still owing this
+          // step, drives the bots, finishes the step and publishes.
+          await this.autoPickAllPending();
+          return;
+        }
+        if (view.shared_stack) {
+          await this.loadCardDatabaseForSharedStackBots(
+            (await this.ensureProcedure()).distribution,
+            view.seats.filter((seat) => seat.is_bot).length,
+          );
+        }
+        await this.resolveBotPicks({ emit: owed?.kind === "drive" && owed.emit, persist: true });
+        await this.broadcastViews();
+      },
+      whilePaused: "defer",
+    },
+    {
+      owes: () => this.picksThisRound.size > 0,
+      run: async () => { await this.finishPickRoundIfReady(); },
+      whilePaused: "defer",
+    },
+    {
+      owes: (view) => committedStateOwes(view) === "pairings",
+      run: () => this.generatePairingsInner(),
+      whilePaused: "run",
+    },
+    {
+      owes: (view) => committedStateOwes(view) === "launches" && this.undispatchedPairings(view).length > 0,
+      run: async (view) => {
+        try {
+          await this.launchRoundPairings(view);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.emit({ type: "error", message: `Failed to launch matches: ${message}` });
+        }
+      },
+      whilePaused: "run",
+    },
+  ];
+
+  private async continueHealedTransitions(epoch: number): Promise<void> {
+    // The obligation is consumed once per pass: when an owing entry starts or
+    // waits out the pause, when nothing owes, or when the epoch has moved. A
+    // pass stopped before any owing entry leaves it for the next request.
+    let consumed = false;
+    const consume = () => {
+      if (consumed) return;
+      consumed = true;
+      this.healContinuation = "settled";
+    };
+    for (const continuation of this.healContinuations) {
+      if (epoch !== this.engineEpoch) {
+        consume();
+        return;
+      }
+      if (!this.draftStarted || !this.canArmTimers()) return;
+      const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+      if (!continuation.owes(view)) continue;
+      consume();
+      if (this.paused && continuation.whilePaused === "defer") {
+        // A paused pod moves no draft turn; the resume asks for the pass again.
+        if (this.healContinuation === "settled") this.healContinuation = "awaitingResume";
+        continue;
+      }
+      await continuation.run(view);
+    }
+    consume();
+  }
+
   private async drainOwed(): Promise<void> {
     for (let progressed = true; progressed;) {
       progressed = false;
@@ -4027,6 +4224,10 @@ export class P2PDraftHost {
       return;
     }
     this.publishPause();
+    if (this.healContinuation === "awaitingResume") {
+      this.healContinuation = "owed";
+      this.requestHealContinuation();
+    }
     if (this.resumeFrozenTimer()) return;
     if (this.draftStarted && this.podPolicy === "Competitive") {
       const epoch = this.engineEpoch;
@@ -4154,6 +4355,7 @@ export class P2PDraftHost {
     if (!this.canArmTimers()) return;
     this.armUnscheduledReconnectGraces();
     this.requestOwedDrain();
+    this.requestHealContinuation();
     if (this.timerContext && this.timerInterval === null) {
       const remaining = Math.max(0, this.timerEndAt - Date.now());
       switch (this.timerContext) {
@@ -4528,15 +4730,21 @@ export class P2PDraftHost {
   private async resolveBotPicks(options: PickOptions = { emit: true, persist: true }): Promise<void> {
     const hostView = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
     const presentation = draftViewPresentation(hostView);
-    if (presentation.podPhase !== "drafting" || presentation.isReadOnly) return;
+    if (presentation.podPhase !== "drafting" || presentation.isReadOnly) {
+      this.pendingBotTurnsPostSave = null;
+      return;
+    }
 
     if (this.procedure !== null && isSharedStackDistribution(this.procedure.distribution)) {
       await this.resolveSharedStackBotTurns(hostView, options);
+      this.pendingBotTurnsPostSave = null;
       return;
     }
 
     for (const seat of hostView.seats) {
-      if (!seat.is_bot) continue;
+      // A bot whose engine count shows no pack owes no pick this step; the
+      // engine refuses a re-pick.
+      if (!seat.is_bot || seat.active_pack_count === 0) continue;
       const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(seat.seat_index));
       const pack = view.current_pack;
       if (!pack || pack.length === 0) continue;
@@ -4551,6 +4759,9 @@ export class P2PDraftHost {
         { acknowledge: false, emit: options.emit, persist: options.persist, resolveBots: false },
       );
     }
+    // A drive that finished owes nothing more; one a failed save stopped is
+    // still owed.
+    this.pendingBotTurnsPostSave = null;
   }
 
   /**
@@ -4629,49 +4840,65 @@ export class P2PDraftHost {
     try {
       const view = await this.awaitEngineMutation(() => this.adapter.generatePairings());
       await this.persistSessionStrict();
-      // The engine owns the round. Read it back; never compute it here.
-      const round = view.current_round;
-      const launchablePairings = view.pairings.filter((pairing) =>
-        pairing.round === round &&
-        (pairing.status === "Pending" || pairing.status === "InProgress")
-      );
-
-      for (const pairing of launchablePairings) {
-        if (
-          this.isBotSeatFromView(view, pairing.seat_a) &&
-          this.isBotSeatFromView(view, pairing.seat_b)
-        ) {
-          await this.dispatchMatchLaunch(pairing, view);
-        }
-      }
-
-      const postBotView = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
-      for (const pairing of postBotView.pairings) {
-        if (pairing.round !== round) continue;
-        if (pairing.status !== "Pending" && pairing.status !== "InProgress") continue;
-        if (
-          this.isBotSeatFromView(postBotView, pairing.seat_a) &&
-          this.isBotSeatFromView(postBotView, pairing.seat_b)
-        ) {
-          continue;
-        }
-
-        await this.dispatchMatchLaunch(pairing, postBotView);
-      }
-
-      const latestView = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
-
-      // Launch records may have changed while dispatching. Fence that final
-      // snapshot before either broadcasts or the host UI observe it.
-      await this.persistSessionStrict();
-      await this.broadcastViews();
-      this.emit({ type: "pairingsGenerated", round, pairings: latestView.pairings });
-      this.emit({ type: "viewUpdated", view: latestView });
+      await this.launchRoundPairings(view);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[P2PDraftHost] generatePairings failed:`, message);
       this.emit({ type: "error", message: `Failed to generate pairings: ${message}` });
     }
+  }
+
+  /**
+   * The open pairings of the current round no launch was dispatched for: a
+   * bot pair with no remembered launch (one launched to humans and replaced
+   * since is theirs, not the bots'), or a pairing with a human seat that has no
+   * remembered launch. A remembered launch is delivered or owed by the ledger.
+   */
+  private undispatchedPairings(view: DraftPlayerView): PairingView[] {
+    return view.pairings.filter((pairing) => {
+      if (!isOpenPairing(view, pairing)) return false;
+      const launches = this.matchLaunches.get(pairing.match_id);
+      return [pairing.seat_a, pairing.seat_b].some((seat) =>
+        !this.isBotSeatFromView(view, seat) && !launches?.has(seat))
+        || (launches === undefined
+          && [pairing.seat_a, pairing.seat_b].every((seat) => this.isBotSeatFromView(view, seat)));
+    });
+  }
+
+  /** Dispatches every undispatched pairing of the view's round, then fences and publishes. */
+  private async launchRoundPairings(view: DraftPlayerView): Promise<void> {
+    // The engine owns the round. Read it back; never compute it here.
+    const round = view.current_round;
+    for (const pairing of this.undispatchedPairings(view)) {
+      if (
+        this.isBotSeatFromView(view, pairing.seat_a) &&
+        this.isBotSeatFromView(view, pairing.seat_b)
+      ) {
+        await this.dispatchMatchLaunch(pairing, view);
+      }
+    }
+
+    const postBotView = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+    for (const pairing of this.undispatchedPairings(postBotView)) {
+      if (pairing.round !== round) continue;
+      if (
+        this.isBotSeatFromView(postBotView, pairing.seat_a) &&
+        this.isBotSeatFromView(postBotView, pairing.seat_b)
+      ) {
+        continue;
+      }
+
+      await this.dispatchMatchLaunch(pairing, postBotView);
+    }
+
+    const latestView = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+
+    // Launch records may have changed while dispatching. Fence that final
+    // snapshot before either broadcasts or the host UI observe it.
+    await this.persistSessionStrict();
+    await this.broadcastViews();
+    this.emit({ type: "pairingsGenerated", round, pairings: latestView.pairings });
+    this.emit({ type: "viewUpdated", view: latestView });
   }
 
   private matchBindingFor(pairing: PairingView, matchAuthoritySeat: number): DraftMatchBinding {
@@ -5142,8 +5369,14 @@ export class P2PDraftHost {
       binding,
     };
     if (!route) {
-      await this.sendMatchLaunch(matchHostSeat, frozenHost ?? hostLaunch);
-      await this.sendMatchLaunch(guestSeat, frozenGuest ?? guestLaunch);
+      // A remembered launch is delivered or owed already; only its own
+      // reconnecting seat is sent it again.
+      if (frozenHost === undefined || replaySeat === matchHostSeat) {
+        await this.sendMatchLaunch(matchHostSeat, frozenHost ?? hostLaunch);
+      }
+      if (frozenGuest === undefined || replaySeat === guestSeat) {
+        await this.sendMatchLaunch(guestSeat, frozenGuest ?? guestLaunch);
+      }
       return;
     }
 
@@ -5320,6 +5553,12 @@ export class P2PDraftHost {
         await this.flushPendingResult();
       }
       const view = await this.awaitEngineMutation(() => this.adapter.reportMatchResult(matchId, winnerSeat));
+      const completed = view.status === "Complete";
+      // Owed before the save: a failed save leaves the cleanup to the drain
+      // that follows its heal, and the cleanup below discharges it.
+      if (completed && this.backupEndpoint) {
+        this.recordOwed({ kind: "backupCleanup", epoch: this.engineEpoch });
+      }
       await this.persistSessionStrict();
       this.emit({ type: "matchResultReceived", matchId, winnerSeat });
 
@@ -5328,7 +5567,8 @@ export class P2PDraftHost {
       this.emit({ type: "viewUpdated", view });
 
       // Check if the reducer auto-advanced (Competitive mode)
-      if (view.status === "Complete") {
+      // The drain may already have delivered the cleanup recorded above.
+      if (completed && this.owed.has("backupCleanup")) {
         void this.cleanupServerBackup();
       }
     } catch (err) {
@@ -5388,6 +5628,11 @@ export class P2PDraftHost {
       // The clear comes first so it never removes the pause recorded here.
       this.clearOwedForSeat(seat, token);
       this.recordOwed({ kind: "pause", epoch: this.engineEpoch });
+      // A seat that becomes a bot while drafting owes the bots' turns; the
+      // drive below clears this.
+      if (stillDrafting) {
+        this.pendingBotTurnsPostSave = { step: this.pickStepOf(replaced).key, kind: "drive", emit: false };
+      }
       await this.persistSessionStrict();
 
       // A seat that just BECAME a bot may be the one the shared stack is
@@ -6404,6 +6649,7 @@ export class P2PDraftHost {
       this.recordOwed({ kind: "backupCleanup", epoch: this.engineEpoch });
       return;
     }
+    this.owed.delete("backupCleanup");
     await this.deleteServerBackup();
   }
 
@@ -6430,6 +6676,7 @@ export class P2PDraftHost {
     this.dispatchedIntergameCommands.clear();
     this.emittedBothSideboards.clear();
     this.pendingSharedStackPostSave = false;
+    this.pendingBotTurnsPostSave = null;
     this.perSeatWorkspaceSnapshots = new Map(
       Object.entries(session.perSeatWorkspaceSnapshots ?? {}).map(([seat, state]) => [
         Number(seat),
@@ -6564,9 +6811,10 @@ export class P2PDraftHost {
 
       this.reconcileEffectivePause();
 
-      if (view.status === "MatchInProgress") {
+      const owes = committedStateOwes(view);
+      if (owes === "launches") {
         await this.dispatchMatchLaunchesForSeat(view, 0);
-      } else if (view.status === "Pairing") {
+      } else if (owes === "pairings") {
         // Two engine sites write `Pairing`: `apply_submit_deck` opens the
         // round-0 window once all decks are in, and `apply_advance_round` opens
         // each later one. Neither has generated the pairings the window exists
@@ -6585,7 +6833,7 @@ export class P2PDraftHost {
         // is no round past the last one for this branch to invent.
         await this.generatePairingsInner();
         return this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
-      } else if (view.status === "Drafting") {
+      } else if (owes === "draftTurns") {
         return await this.resumeDraftingAfterRestore(view);
       }
 
@@ -6785,6 +7033,7 @@ export class P2PDraftHost {
     this.dispatchedIntergameCommands.clear();
     this.emittedBothSideboards.clear();
     this.pendingSharedStackPostSave = false;
+    this.pendingBotTurnsPostSave = null;
     this.guestLandSuggestionReservations.clear();
     this.reconnectDeadlines.clear();
     this.bo3State.clear();

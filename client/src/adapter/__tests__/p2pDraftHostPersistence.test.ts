@@ -46,6 +46,7 @@ import type {
   DraftEngineOperationLease,
   DraftEngineSessionOwner,
   DraftPlayerView,
+  PairingView,
 } from "../draft-adapter";
 import {
   DRAFT_PROTOCOL_VERSION, DraftPauseReason, decodeDraftWireMessage, encodeDraftWireMessage,
@@ -816,13 +817,16 @@ describe("P2PDraftHost persistence disposal", () => {
       guestSessions: Map<number, { send: ReturnType<typeof vi.fn> }>;
       generatePairingsInner: ReturnType<typeof vi.fn>;
       handleGuestMessage: (seat: number, message: DraftP2PMessage) => Promise<void>;
+      handleGuestSessionMessage: (seat: number, message: DraftP2PMessage, session: unknown) => void;
+      mutationQueue: Promise<void>;
     };
     const view = { status: "Pairing", seats: [{ has_submitted_deck: true, is_bot: false }] };
     privateHost.draftStarted = true;
     privateHost.adapter.submitDeckForSeat = vi.fn(async () => view);
     privateHost.adapter.getViewForSeat = vi.fn(async () => view);
     privateHost.adapter.exportSession = vi.fn(async () => "{\"status\":\"Deckbuilding\"}");
-    privateHost.generatePairingsInner = vi.fn(async () => {});
+    // Generation leaves Pairing, as the engine's does.
+    privateHost.generatePairingsInner = vi.fn(async () => { view.status = "MatchInProgress"; });
     const session = { send: vi.fn(async () => {}) };
     privateHost.guestSessions.set(1, session);
     saveDraftHostSession.mockRejectedValueOnce(new Error("IDB unavailable"));
@@ -833,7 +837,10 @@ describe("P2PDraftHost persistence disposal", () => {
       type: "draft_error", submissionId: "submission-1", submissionDisposition: "Retryable",
     }));
 
-    await privateHost.handleGuestMessage(1, deckCommand("submission-1"));
+    // The connection's retry enters through the queue, as the transport delivers it.
+    privateHost.handleGuestSessionMessage(1, deckCommand("submission-1"), session);
+    await vi.waitFor(() => expect(privateHost.generatePairingsInner).toHaveBeenCalled());
+    for (let i = 0; i < 8; i++) await privateHost.mutationQueue;
     expect(privateHost.generatePairingsInner).toHaveBeenCalledOnce();
     const recoveredSnapshot = saveDraftHostSession.mock.calls[
       saveDraftHostSession.mock.calls.length - 1
@@ -4716,6 +4723,117 @@ describe("P2PDraftHost persistence disposal", () => {
       return release;
     }
 
+    /** One seat of the engine's view: connected, its deck in, holding `activePackCount` packs. */
+    function engineSeat(seat: number, isBot: boolean, activePackCount: number) {
+      return {
+        seat_index: seat, display_name: `Seat ${seat}`, is_bot: isBot, connected: true,
+        has_submitted_deck: true, pick_status: "Pending", active_pack_count: activePackCount,
+        drafted_card_count: 0, face_up_draft_cards: [],
+      };
+    }
+
+    /**
+     * The engine's round flow, stateful: an advance only from `RoundComplete`,
+     * pairings only from `Pairing` (a new round, every seat paired in table
+     * order), the last deck into `Pairing` (or `Complete`), a replaced seat a
+     * bot, and the pod `Complete` once every pairing of its round is.
+     */
+    function roundFlowEngine(podSize: number, options: {
+      status?: "RoundComplete" | "Deckbuilding" | "MatchInProgress";
+      kind?: "Premier" | "Traditional";
+      matchType?: "Bo1" | "Bo3";
+      completeOnDeck?: boolean;
+    } = {}) {
+      let status: string = options.status ?? "RoundComplete";
+      let round = status === "Deckbuilding" ? 0 : 1;
+      const bots = new Set<number>();
+      const pairingsOf = (pairingRound: number): PairingView[] => Array.from(
+        { length: podSize / 2 },
+        (_, table) => ({
+          round: pairingRound, table, seat_a: 2 * table, name_a: `Seat ${2 * table}`,
+          seat_b: 2 * table + 1, name_b: `Seat ${2 * table + 1}`, match_id: `r${pairingRound}-t${table}`,
+          status: "Pending", winner_seat: null, score_a: null, score_b: null,
+        }) as unknown as PairingView,
+      );
+      let pairings: PairingView[] = status === "MatchInProgress" ? pairingsOf(round) : [];
+      const view = () => simpleDraftingView({
+        status, kind: options.kind ?? "Premier", current_pack: null, current_round: round, pairings,
+        pod_policy: "Casual", match_config: { match_type: options.matchType ?? "Bo1" },
+        seats: Array.from({ length: podSize }, (_, seat) => engineSeat(seat, bots.has(seat), 0)),
+      });
+      const submittedDecks = Object.fromEntries(Array.from({ length: podSize }, (_, seat) => [
+        seat, { seat, main_deck: [`Deck ${seat}`], commanders: [] },
+      ]));
+      return {
+        getViewForSeat: vi.fn(async () => view()),
+        setSeatConnected: vi.fn(async () => view()),
+        exportSession: vi.fn(async () => JSON.stringify({
+          status, round, pools: Array.from({ length: podSize }, () => []), submitted_decks: submittedDecks,
+        })),
+        boosterPackPoolForGame: vi.fn(async () => null),
+        advanceRound: vi.fn(async () => {
+          if (status !== "RoundComplete") throw new Error(`InvalidTransition from ${status}`);
+          status = "Pairing";
+          return view();
+        }),
+        generatePairings: vi.fn(async () => {
+          if (status !== "Pairing") throw new Error(`InvalidTransition from ${status}`);
+          round += 1;
+          status = "MatchInProgress";
+          pairings = pairingsOf(round);
+          return view();
+        }),
+        submitDeckForSeat: vi.fn(async () => {
+          status = options.completeOnDeck ? "Complete" : "Pairing";
+          return view();
+        }),
+        replaceSeatWithBot: vi.fn(async (seat: number) => {
+          bots.add(seat);
+          return view();
+        }),
+        reportMatchResult: vi.fn(async (matchId: string) => {
+          pairings = pairings.map((pairing) => (
+            pairing.match_id === matchId ? { ...pairing, status: "Complete" } as PairingView : pairing
+          ));
+          if (pairings.every((pairing) => pairing.status === "Complete")) status = "Complete";
+          return view();
+        }),
+      };
+    }
+
+    /**
+     * The engine's legacy pick-and-pass flow, stateful: a seat that has picked
+     * keeps its pack but shows no active pack until every seat has picked, and a
+     * second pick in the same step is refused, as `pick_pass.rs` refuses it.
+     */
+    function pickFlowEngine(bots: boolean[], podPolicy: "Casual" | "Competitive" = "Casual") {
+      let pickNumber = 1;
+      const picked = new Set<number>();
+      const log: number[] = [];
+      const view = (seat: number) => simpleDraftingView({
+        pick_number: pickNumber, pod_policy: podPolicy,
+        seats: bots.map((isBot, index) => engineSeat(index, isBot, picked.has(index) ? 0 : 1)),
+        current_pack: [{ instance_id: `p${pickNumber}-s${seat}`, name: "Opt" }],
+      });
+      const adapter = {
+        getViewForSeat: vi.fn(async (seat: number) => view(seat)),
+        setSeatConnected: vi.fn(async () => view(0)),
+        exportSession: vi.fn(async () => JSON.stringify({ log })),
+        allPicksSubmitted: vi.fn(async () => false),
+        submitPickForSeat: vi.fn(async (seat: number) => {
+          if (picked.has(seat)) throw new Error(`SeatAlreadyPickedThisRound ${seat}`);
+          picked.add(seat);
+          log.push(seat);
+          if (picked.size === bots.length) {
+            picked.clear();
+            pickNumber += 1;
+          }
+          return view(seat);
+        }),
+      };
+      return { adapter, log, pickNumber: () => pickNumber };
+    }
+
     it("publishes a pause once however often the effective pause is reconciled", async () => {
       const { host, priv, sessions, events } = owedPod();
       host.requestPause();
@@ -5497,18 +5615,33 @@ describe("P2PDraftHost persistence disposal", () => {
       await pod.host.dispose();
     });
 
-    it("announces a round advance whose save failed once the save heals", async () => {
-      const advanceRound = vi.fn(async () => simpleDraftingView({ status: "Pairing" }));
-      const pod = owedPod({ adapter: { advanceRound } });
+    it("continues a round advance whose save failed, once, when the retry heals it", async () => {
+      vi.useFakeTimers();
+      const adapter = roundFlowEngine(8);
+      const pod = owedPod({ podSize: 8, adapter });
       saveDraftHostSession.mockRejectedValueOnce(new Error("advance save failed"));
       await pod.host.advanceRound();
       expect(eventCount(pod.events, "error")).toBe(1);
       expect(eventCount(pod.events, "roundAdvanced")).toBe(0);
 
-      await pod.host.getHostView();
+      // No player acts and no view is read: the host's own retry heals the save.
+      await vi.advanceTimersByTimeAsync(10_000);
       await settle(pod.priv);
+      await settle(pod.priv);
+      expect((pod.priv as unknown as { resultState: { kind: string } }).resultState.kind).toBe("clean");
       expect(eventCount(pod.events, "roundAdvanced")).toBe(1);
-      expect(advanceRound).toHaveBeenCalledOnce();
+      expect(adapter.advanceRound).toHaveBeenCalledOnce();
+      // The advance's own continuation: the next round's pairings, and one
+      // launch to every seat of each open pairing.
+      expect(adapter.generatePairings).toHaveBeenCalledOnce();
+      expect([...pod.sessions.values()].map((session) => countOf(session, "draft_match_start")))
+        .toEqual([1, 1, 1, 1, 1, 1, 1]);
+      expect(eventCount(pod.events, "matchStart")).toBe(1);
+      expect(eventCount(pod.events, "pairingsGenerated")).toBe(1);
+      // The heal's own delivery of the committed views, then the pairings' own.
+      expect(eventCount(pod.events, "viewUpdated")).toBe(3);
+      expect([...pod.sessions.values()].map((session) => countOf(session, "draft_state_update")))
+        .toEqual([2, 2, 2, 2, 2, 2, 2]);
       await pod.host.dispose();
     });
 
@@ -5818,9 +5951,20 @@ describe("P2PDraftHost persistence disposal", () => {
         ],
       });
       const run = async (failedSave: boolean) => {
-        const replaceSeatWithBot = vi.fn(async () => botView());
+        // A bot that has picked owes no pick this step, as the engine counts it.
+        let botPicked = false;
+        const view = () => {
+          const current = botView();
+          if (botPicked) current.seats[1]!.active_pack_count = 0;
+          return current;
+        };
+        const replaceSeatWithBot = vi.fn(async () => view());
         const pod = owedPod({
-          adapter: { replaceSeatWithBot, getViewForSeat: vi.fn(async () => botView()) },
+          adapter: {
+            replaceSeatWithBot,
+            getViewForSeat: vi.fn(async () => view()),
+            submitPickForSeat: vi.fn(async () => { botPicked = true; return view(); }),
+          },
         });
         internals(pod).procedure = draftProcedureFixture({ pod_size: 3, human_seats: 2 });
         saveDraftHostSession.mockResolvedValueOnce(undefined);
@@ -7300,6 +7444,747 @@ describe("P2PDraftHost persistence disposal", () => {
         expect(await wireCount(wire.conn, "draft_bo3_sideboard_prompt")).toBe(1);
         await pod.host.dispose();
       });
+    });
+
+    /**
+     * A committed transition whose save failed: once storage heals, the host
+     * performs the continuation the transition's success path would have
+     * performed, exactly once, from the committed state.
+     */
+    describe("heal continuation", () => {
+      type HealHost = OwedHost & {
+        resultState: { kind: string };
+        picksThisRound: Set<number>;
+        timerContext: string | null;
+        engineEpoch: number;
+        enqueueAuthoritativeMutation: (operation: () => Promise<void>) => Promise<void>;
+      };
+      type HealPod = {
+        host: P2PDraftHost;
+        priv: HealHost;
+        events: DraftHostEvent[];
+        sessions: Map<number, OwedSession>;
+      };
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+        saveDraftHostSession.mockReset();
+        saveDraftHostSession.mockResolvedValue(undefined);
+      });
+
+      /**
+       * A started persistent pod wired as `owedPod` wires one, for the kind,
+       * policy and backup the row needs; only `guests` hold a recording session.
+       */
+      function healPod(options: {
+        podSize: number;
+        guests: number[];
+        adapter: Record<string, ReturnType<typeof vi.fn>>;
+        kind?: "Premier" | "Traditional";
+        podPolicy?: "Casual" | "Competitive";
+        backupEndpoint?: string;
+      }): HealPod {
+        const host = new P2PDraftHost(
+          { id: "host-peer" } as never,
+          () => () => {},
+          { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+          options.kind ?? "Premier", options.podSize, "Host", "Swiss", options.podPolicy ?? "Casual", 60_000,
+          "heal-pod", "ABCDE", options.backupEndpoint,
+        );
+        const priv = host as unknown as HealHost;
+        const events: DraftHostEvent[] = [];
+        host.onEvent((event) => { events.push(event); });
+        const sessions = new Map<number, OwedSession>();
+        priv.draftStarted = true;
+        priv.activePodSize = options.podSize;
+        for (const seat of options.guests) {
+          const session = fakeSession();
+          sessions.set(seat, session);
+          priv.guestSessions.set(seat, session);
+          priv.seatTokens.set(seat, `t${seat}`);
+          priv.seatNames.set(seat, `Guest ${seat}`);
+        }
+        priv.adapter = options.adapter;
+        return { host, priv, events, sessions };
+      }
+
+      // The backup host the other backup suites use; `fetch` is replaced in every row that sets it.
+      const BACKUP_URL = "https://backup.example";
+      const everyGuest = (podSize: number) => Array.from({ length: podSize - 1 }, (_, index) => index + 1);
+
+      /** Every queued mutation, the drain and the heal pass behind them included. */
+      async function settleAll(priv: HealHost): Promise<void> {
+        await settle(priv);
+        await settle(priv);
+      }
+
+      /** The host's own durability retry, with no player action and no view read. */
+      async function heal(priv: HealHost): Promise<void> {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await settleAll(priv);
+      }
+
+      const startsOf = (pod: HealPod) => [...pod.sessions.values()]
+        .map((session) => countOf(session, "draft_match_start"));
+      const launchedMatchesOf = (pod: HealPod) => [...pod.sessions.values()].map((session) => session.sent
+        .filter((message) => message.type === "draft_match_start")
+        .map((message) => (message as { launch: { matchId: string } }).launch.matchId));
+      const lastStatusOf = (session: OwedSession) => session.sent
+        .filter((message) => message.type === "draft_state_update")
+        .map((message) => (message as unknown as { view: { status: string } }).view.status)
+        .at(-1);
+      const pickedSeats = (events: DraftHostEvent[]) => events
+        .filter((event) => event.type === "pickReceived")
+        .map((event) => (event as { seatIndex: number }).seatIndex);
+      const errorReasonsTo = (session: OwedSession) => session.sent
+        .filter((message) => message.type === "draft_error")
+        .map((message) => (message as { reason?: string }).reason);
+
+      async function withBackupFetch<T>(body: (fetchMock: ReturnType<typeof vi.fn>) => Promise<T>): Promise<T> {
+        const fetchMock = vi.fn(async () => new Response("", { status: 200 }));
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = fetchMock as unknown as typeof fetch;
+        try {
+          return await body(fetchMock);
+        } finally {
+          globalThis.fetch = originalFetch;
+        }
+      }
+      const deletesOf = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls
+        .filter((call) => (call[1] as RequestInit | undefined)?.method === "DELETE").length;
+
+      /**
+       * Starts a quiesce at the k-th engine view read after `arm()`, the way a
+       * replacement installation's quiesce of its predecessor lands at any await
+       * of a running mutation. `fallback()` quiesces afterwards when that read
+       * never came, so a host that makes fewer reads still reaches the row's
+       * assertions.
+       */
+      function quiesceAtRead(host: P2PDraftHost, getView: ReturnType<typeof vi.fn>, k: number) {
+        let armedAt = -1;
+        let quiesce: Promise<void> | null = null;
+        const read = getView.getMockImplementation()!;
+        getView.mockImplementation(async (...args: unknown[]) => {
+          if (armedAt >= 0 && quiesce === null && getView.mock.calls.length - armedAt === k) {
+            quiesce = host.quiesceInstallation();
+          }
+          return (read as (...readArgs: unknown[]) => Promise<DraftPlayerView>)(...args);
+        });
+        return {
+          arm: () => { if (armedAt < 0) armedAt = getView.mock.calls.length; },
+          async fallback() {
+            if (quiesce === null) quiesce = host.quiesceInstallation();
+            await quiesce;
+          },
+        };
+      }
+
+      it("continues a round advance whose save failed when a view read heals it", async () => {
+        const adapter = roundFlowEngine(8);
+        const pod = healPod({ podSize: 8, guests: everyGuest(8), adapter });
+        saveDraftHostSession.mockRejectedValueOnce(new Error("advance save failed"));
+        await pod.host.advanceRound();
+        await pod.host.getHostView();
+        for (let i = 0; i < 20; i++) await pod.priv.mutationQueue;
+        expect(adapter.generatePairings).toHaveBeenCalledOnce();
+        expect(startsOf(pod)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+        expect(eventCount(pod.events, "matchStart")).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it("repeats nothing of a continued round advance when a later save fails and heals", async () => {
+        const adapter = roundFlowEngine(8);
+        const pod = healPod({ podSize: 8, guests: everyGuest(8), adapter });
+        saveDraftHostSession.mockRejectedValueOnce(new Error("advance save failed"));
+        await pod.host.advanceRound();
+        await heal(pod.priv);
+        expect(adapter.generatePairings).toHaveBeenCalledOnce();
+
+        saveDraftHostSession.mockRejectedValueOnce(new Error("later save failed"));
+        await expect(pod.priv.persistSessionStrict()).rejects.toThrow("later save failed");
+        await heal(pod.priv);
+        expect(pod.priv.resultState.kind).toBe("clean");
+        expect(adapter.generatePairings).toHaveBeenCalledOnce();
+        expect(startsOf(pod)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+        expect(eventCount(pod.events, "matchStart")).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it("keeps a continuation a quiesce refused while it was queued, and runs it once on the resume", async () => {
+        const adapter = roundFlowEngine(8);
+        const pod = healPod({ podSize: 8, guests: everyGuest(8), adapter });
+        let quiesce: Promise<void> | null = null;
+        // The heal's drain announces the advance while the continuation is still queued.
+        pod.host.onEvent((event) => {
+          if (event.type === "roundAdvanced" && quiesce === null) quiesce = pod.host.quiesceInstallation();
+        });
+        saveDraftHostSession.mockRejectedValueOnce(new Error("advance save failed"));
+        await pod.host.advanceRound();
+        expect(eventCount(pod.events, "roundAdvanced")).toBe(0);
+        await heal(pod.priv);
+        await quiesce;
+        expect(quiesce).not.toBeNull();
+        expect(pod.host.canResumeInstallation).toBe(true);
+        expect(adapter.generatePairings).not.toHaveBeenCalled();
+
+        pod.host.resumeInstallation(null, null);
+        await settleAll(pod.priv);
+        await vi.advanceTimersByTimeAsync(30_000);
+        await settleAll(pod.priv);
+        expect(pod.priv.resultState.kind).toBe("clean");
+        expect(adapter.advanceRound).toHaveBeenCalledOnce();
+        expect(eventCount(pod.events, "roundAdvanced")).toBe(1);
+        expect(adapter.generatePairings).toHaveBeenCalledOnce();
+        expect(startsOf(pod)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+        expect(eventCount(pod.events, "matchStart")).toBe(1);
+        for (const session of pod.sessions.values()) expect(lastStatusOf(session)).toBe("MatchInProgress");
+        await pod.host.dispose();
+      });
+
+      // Reads 1 to 3 precede the owing continuation, so the pass stops and the
+      // pairings wait for the resume; read 4 is the owing continuation's own, so
+      // it runs to its end under the quiesce and the resume repeats nothing.
+      it.each([[1, 0], [2, 0], [3, 0], [4, 1]])(
+        "runs a continued round advance once when a quiesce lands at heal read %i (%i generations before the resume)",
+        async (read, generatedAtQuiesce) => {
+          const adapter = roundFlowEngine(8);
+          const pod = healPod({ podSize: 8, guests: everyGuest(8), adapter });
+          const at = quiesceAtRead(pod.host, adapter.getViewForSeat, read);
+          let sawAdvance = false;
+          // Armed at the drain's last delivery of the heal.
+          pod.host.onEvent((event) => {
+            if (event.type === "roundAdvanced") sawAdvance = true;
+            else if (event.type === "viewUpdated" && sawAdvance) at.arm();
+          });
+          saveDraftHostSession.mockRejectedValueOnce(new Error("advance save failed"));
+          await pod.host.advanceRound();
+          expect(eventCount(pod.events, "roundAdvanced")).toBe(0);
+          await heal(pod.priv);
+          await at.fallback();
+          expect(pod.host.canResumeInstallation).toBe(true);
+          expect(adapter.generatePairings).toHaveBeenCalledTimes(generatedAtQuiesce);
+
+          pod.host.resumeInstallation(null, null);
+          await settleAll(pod.priv);
+          await vi.advanceTimersByTimeAsync(30_000);
+          await settleAll(pod.priv);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          expect(adapter.advanceRound).toHaveBeenCalledOnce();
+          expect(eventCount(pod.events, "roundAdvanced")).toBe(1);
+          expect(adapter.generatePairings).toHaveBeenCalledOnce();
+          expect(startsOf(pod)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+          expect(eventCount(pod.events, "matchStart")).toBe(1);
+          for (const session of pod.sessions.values()) expect(lastStatusOf(session)).toBe("MatchInProgress");
+          await pod.host.dispose();
+        },
+      );
+
+      it("finishes a pairing generation a quiesce lands in, and repeats nothing on the resume", async () => {
+        const adapter = roundFlowEngine(8);
+        const pod = healPod({ podSize: 8, guests: everyGuest(8), adapter });
+        let quiesce: Promise<void> | null = null;
+        const generate = adapter.generatePairings.getMockImplementation()!;
+        adapter.generatePairings.mockImplementation(async () => {
+          if (quiesce === null) quiesce = pod.host.quiesceInstallation();
+          return (generate as () => Promise<DraftPlayerView>)();
+        });
+        saveDraftHostSession.mockRejectedValueOnce(new Error("advance save failed"));
+        await pod.host.advanceRound();
+        await heal(pod.priv);
+        if (quiesce === null) quiesce = pod.host.quiesceInstallation();
+        await quiesce;
+        expect(pod.host.canResumeInstallation).toBe(true);
+
+        pod.host.resumeInstallation(null, null);
+        await settleAll(pod.priv);
+        await vi.advanceTimersByTimeAsync(30_000);
+        await settleAll(pod.priv);
+        expect(pod.priv.resultState.kind).toBe("clean");
+        expect(adapter.generatePairings).toHaveBeenCalledOnce();
+        expect(startsOf(pod)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+        expect(eventCount(pod.events, "matchStart")).toBe(1);
+        for (const session of pod.sessions.values()) expect(lastStatusOf(session)).toBe("MatchInProgress");
+        await pod.host.dispose();
+      });
+
+      // Read 1 precedes the bot picks, so they wait for the resume; read 2 is
+      // the owing continuation's own, so the bots pick under the quiesce.
+      it.each([[1, [0]], [2, [0, 1, 2]]] as const)(
+        "picks for each bot once after a failed pick save when a quiesce lands at heal read %i (picks %j before the resume)",
+        async (read, picksAtQuiesce) => {
+          const engine = pickFlowEngine([false, true, true]);
+          const pod = healPod({ podSize: 3, guests: [], adapter: engine.adapter });
+          const at = quiesceAtRead(pod.host, engine.adapter.getViewForSeat, read);
+          saveDraftHostSession.mockRejectedValueOnce(new Error("pick save failed"));
+          await expect(pod.host.submitHostPick(["p1-s0"])).rejects.toThrow("pick save failed");
+          at.arm();
+          await heal(pod.priv);
+          await at.fallback();
+          expect(pod.host.canResumeInstallation).toBe(true);
+          expect(engine.log).toEqual([...picksAtQuiesce]);
+
+          pod.host.resumeInstallation(null, null);
+          await settleAll(pod.priv);
+          await vi.advanceTimersByTimeAsync(30_000);
+          await settleAll(pod.priv);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          expect(engine.log).toEqual([0, 1, 2]);
+          expect(engine.pickNumber()).toBe(2);
+          await pod.host.dispose();
+        },
+      );
+
+      it("finishes the bot picks a quiesce lands in under a pick clock, and repeats nothing on the resume", async () => {
+        const engine = pickFlowEngine([false, true, true], "Competitive");
+        const pod = healPod({ podSize: 3, guests: [], adapter: engine.adapter, podPolicy: "Competitive" });
+        saveDraftHostSession.mockRejectedValueOnce(new Error("pick save failed"));
+        await expect(pod.host.submitHostPick(["p1-s0"])).rejects.toThrow("pick save failed");
+        let quiesce: Promise<void> | null = null;
+        pod.host.onEvent((event) => {
+          if (event.type === "pickReceived" && quiesce === null) quiesce = pod.host.quiesceInstallation();
+        });
+        await heal(pod.priv);
+        if (quiesce === null) quiesce = pod.host.quiesceInstallation();
+        await quiesce;
+        expect(pod.host.canResumeInstallation).toBe(true);
+
+        pod.host.resumeInstallation(null, null);
+        await settleAll(pod.priv);
+        expect(engine.log).toEqual([0, 1, 2]);
+        expect(engine.pickNumber()).toBe(2);
+        await pod.host.dispose();
+      });
+
+      it("launches the remaining pairings once when a launch save fails part-way", async () => {
+        const adapter = roundFlowEngine(8);
+        const pod = healPod({ podSize: 8, guests: everyGuest(8), adapter });
+        // Saves: the advance, the pairings, the first table's launch, then the second's (fails).
+        saveDraftHostSession
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error("launch save failed"));
+        await pod.host.advanceRound();
+        await heal(pod.priv);
+        expect(pod.priv.resultState.kind).toBe("clean");
+        expect([...pod.sessions.entries()].map(([seat, session]) => [seat, countOf(session, "draft_match_start")]))
+          .toEqual([[1, 1], [2, 1], [3, 1], [4, 1], [5, 1], [6, 1], [7, 1]]);
+        await pod.host.dispose();
+      });
+
+      it("sends the second of a pair's two launches once, and the first not again, when the second's save fails", async () => {
+        const adapter = roundFlowEngine(4, { kind: "Traditional", matchType: "Bo3" });
+        const pod = healPod({ podSize: 4, guests: everyGuest(4), adapter, kind: "Traditional" });
+        // Saves: the advance, the pairings, both launches of the first table, then
+        // the first launch of the second (fails).
+        saveDraftHostSession
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error("launch save failed"));
+        await pod.host.advanceRound();
+        await heal(pod.priv);
+        expect([...pod.sessions.entries()].map(([seat, session]) => [seat, countOf(session, "draft_match_start")]))
+          .toEqual([[1, 1], [2, 1], [3, 1]]);
+        await pod.host.dispose();
+      });
+
+      it("generates the pairings once and launches them when the last deck's save fails and heals", async () => {
+        const adapter = roundFlowEngine(2, { status: "Deckbuilding" });
+        const pod = healPod({ podSize: 2, guests: [1], adapter });
+        const guest = pod.sessions.get(1)!;
+        saveDraftHostSession.mockRejectedValueOnce(new Error("deck save failed"));
+        pod.priv.handleGuestSessionMessage(1, deckCommand("submission-1"), guest);
+        await vi.waitFor(() => expect(countOf(guest, "draft_error")).toBe(1));
+        await heal(pod.priv);
+        expect(pod.priv.resultState.kind).toBe("clean");
+        expect(adapter.generatePairings).toHaveBeenCalledOnce();
+        expect(countOf(guest, "draft_match_start")).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it("picks for each bot once when a human pick's save fails in a pod with no clock", async () => {
+        const engine = pickFlowEngine([false, true, true]);
+        const pod = healPod({ podSize: 3, guests: [], adapter: engine.adapter });
+        saveDraftHostSession.mockRejectedValueOnce(new Error("pick save failed"));
+        await expect(pod.host.submitHostPick(["p1-s0"])).rejects.toThrow("pick save failed");
+        await heal(pod.priv);
+        expect(pod.priv.resultState.kind).toBe("clean");
+        expect(engine.log).toEqual([0, 1, 2]);
+        expect(engine.pickNumber()).toBe(2);
+        await pod.host.dispose();
+      });
+
+      it("picks only for the bots still owing a pick when a bot's save fails part-way", async () => {
+        const engine = pickFlowEngine([false, true, true]);
+        const pod = healPod({ podSize: 3, guests: [], adapter: engine.adapter });
+        saveDraftHostSession
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error("bot save failed"));
+        await expect(pod.host.submitHostPick(["p1-s0"])).rejects.toThrow("bot save failed");
+        expect(engine.log).toEqual([0, 1]);
+        await heal(pod.priv);
+        expect(engine.log).toEqual([0, 1, 2]);
+        await pod.host.dispose();
+      });
+
+      it("does not pick again for a bot that already picked this step when a later human picks", async () => {
+        const engine = pickFlowEngine([false, false, false, true]);
+        const pod = healPod({ podSize: 4, guests: [1, 2], adapter: engine.adapter });
+        const guest = pod.sessions.get(1)!;
+        await pod.host.submitHostPick(["p1-s0"]);
+        expect(engine.log).toEqual([0, 3]);
+        pod.priv.handleGuestSessionMessage(1, { type: "draft_pick", cardInstanceIds: ["p1-s1"] }, guest);
+        await settleAll(pod.priv);
+        // Reach guard: the guest's pick was applied and acknowledged.
+        expect(engine.log).toEqual([0, 3, 1]);
+        expect(countOf(guest, "draft_pick_ack")).toBe(1);
+        expect(errorReasonsTo(guest)).toEqual([]);
+        expect(eventCount(pod.events, "error")).toBe(0);
+        await pod.host.dispose();
+      });
+
+      it("deletes the backup once when a direct final result's save fails and heals", async () => {
+        await withBackupFetch(async (fetchMock) => {
+          const adapter = roundFlowEngine(2, { status: "MatchInProgress" });
+          const pod = healPod({ podSize: 2, guests: [1], adapter, backupEndpoint: BACKUP_URL });
+          saveDraftHostSession.mockRejectedValueOnce(new Error("result save failed"));
+          await expect(pod.host.reportMatchResult("r1-t0", 0)).rejects.toThrow("result save failed");
+          await heal(pod.priv);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          expect(deletesOf(fetchMock)).toBe(1);
+          await pod.host.dispose();
+        });
+      });
+
+      it("reports nothing for a launched pairing whose two seats are replaced mid-match when a save heals", async () => {
+        const adapter = roundFlowEngine(4);
+        const pod = healPod({ podSize: 4, guests: everyGuest(4), adapter });
+        await pod.host.advanceRound();
+        await settleAll(pod.priv);
+        expect(launchedMatchesOf(pod)).toEqual([["r2-t0"], ["r2-t1"], ["r2-t1"]]);
+        await pod.host.replaceSeatWithBot(2);
+        await settleAll(pod.priv);
+        saveDraftHostSession.mockRejectedValueOnce(new Error("replacement save failed"));
+        await pod.host.replaceSeatWithBot(3);
+        await settleAll(pod.priv);
+        expect(pod.priv.resultState.kind).not.toBe("clean");
+
+        await heal(pod.priv);
+        expect(pod.priv.resultState.kind).toBe("clean");
+        expect(adapter.replaceSeatWithBot).toHaveBeenCalledTimes(2);
+        expect(adapter.reportMatchResult).not.toHaveBeenCalled();
+        expect(startsOf(pod)).toEqual([1, 1, 1]);
+        await pod.host.dispose();
+      });
+
+      it("deletes a completed pod's backup once, and later heals delete nothing more", async () => {
+        await withBackupFetch(async (fetchMock) => {
+          const adapter = roundFlowEngine(2, { status: "MatchInProgress" });
+          const pod = healPod({ podSize: 2, guests: [1], adapter, backupEndpoint: BACKUP_URL });
+          await pod.host.overrideMatchResult("r1-t0", 0);
+          await settleAll(pod.priv);
+          expect((await adapter.getViewForSeat()).status).toBe("Complete");
+          expect(deletesOf(fetchMock)).toBe(1);
+
+          saveDraftHostSession.mockRejectedValueOnce(new Error("pause save failed"));
+          pod.host.requestPause();
+          await settleAll(pod.priv);
+          await heal(pod.priv);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          saveDraftHostSession.mockRejectedValueOnce(new Error("resume save failed"));
+          pod.host.requestResume();
+          await settleAll(pod.priv);
+          await heal(pod.priv);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          expect(deletesOf(fetchMock)).toBe(1);
+          await pod.host.dispose();
+        });
+      });
+
+      it("deletes the backup once when a queued final result's save fails and heals, and a later heal adds none", async () => {
+        await withBackupFetch(async (fetchMock) => {
+          const adapter = roundFlowEngine(2, { status: "MatchInProgress" });
+          const pod = healPod({ podSize: 2, guests: [1], adapter, backupEndpoint: BACKUP_URL });
+          saveDraftHostSession.mockRejectedValueOnce(new Error("result save failed"));
+          await expect(pod.host.overrideMatchResult("r1-t0", 0)).rejects.toThrow("result save failed");
+          expect(deletesOf(fetchMock)).toBe(0);
+          await heal(pod.priv);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          expect(deletesOf(fetchMock)).toBe(1);
+
+          saveDraftHostSession.mockRejectedValueOnce(new Error("pause save failed"));
+          pod.host.requestPause();
+          await settleAll(pod.priv);
+          await heal(pod.priv);
+          expect(deletesOf(fetchMock)).toBe(1);
+          await pod.host.dispose();
+        });
+      });
+
+      it.each([["with no failure", false], ["healed", true]] as const)(
+        "deletes no backup for a pod its last deck completes (%s)",
+        async (_label, failedSave) => {
+          await withBackupFetch(async (fetchMock) => {
+            const adapter = roundFlowEngine(2, { status: "Deckbuilding", completeOnDeck: true });
+            const pod = healPod({ podSize: 2, guests: [1], adapter, backupEndpoint: BACKUP_URL });
+            if (failedSave) saveDraftHostSession.mockRejectedValueOnce(new Error("deck save failed"));
+            pod.priv.handleGuestSessionMessage(1, deckCommand("submission-1"), pod.sessions.get(1)!);
+            await settleAll(pod.priv);
+            await heal(pod.priv);
+            expect(pod.priv.resultState.kind).toBe("clean");
+            expect((await adapter.getViewForSeat()).status).toBe("Complete");
+            expect(deletesOf(fetchMock)).toBe(0);
+            await pod.host.dispose();
+          });
+        },
+      );
+
+      it("picks for no bot while paused after a failed pick save heals, then once after the resume", async () => {
+        const engine = pickFlowEngine([false, true, true]);
+        const pod = healPod({ podSize: 3, guests: [], adapter: engine.adapter });
+        saveDraftHostSession.mockRejectedValueOnce(new Error("pick save failed"));
+        await expect(pod.host.submitHostPick(["p1-s0"])).rejects.toThrow("pick save failed");
+        pod.host.requestPause();
+        await settleAll(pod.priv);
+        await heal(pod.priv);
+        expect(pod.priv.resultState.kind).toBe("clean");
+        expect(pod.host.isPaused).toBe(true);
+        expect(engine.log).toEqual([0]);
+
+        pod.host.requestResume();
+        await settleAll(pod.priv);
+        await heal(pod.priv);
+        expect(pod.host.isPaused).toBe(false);
+        expect(engine.log).toEqual([0, 1, 2]);
+        expect(engine.pickNumber()).toBe(2);
+        await pod.host.dispose();
+      });
+
+      it("continues nothing once the host's engine epoch moves before the queued pass runs", async () => {
+        const adapter = roundFlowEngine(8);
+        const pod = healPod({ podSize: 8, guests: everyGuest(8), adapter });
+        saveDraftHostSession.mockRejectedValueOnce(new Error("advance save failed"));
+        await pod.host.advanceRound();
+        // Hold the pass behind a running mutation, then end this host's authority.
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        const blocker = pod.priv.enqueueAuthoritativeMutation(async () => { await held; });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(pod.priv.resultState.kind).toBe("clean");
+        pod.priv.engineEpoch += 1;
+        release();
+        await blocker;
+        await settleAll(pod.priv);
+        expect(adapter.generatePairings).not.toHaveBeenCalled();
+        await pod.host.dispose();
+      });
+
+      it("ends the pass when a continuation's own save fails, and finishes once at the next heal", async () => {
+        const adapter = roundFlowEngine(8);
+        const pod = healPod({ podSize: 8, guests: everyGuest(8), adapter });
+        // Saves: the advance (fails), the retry's flush, the pairings (fails).
+        saveDraftHostSession
+          .mockRejectedValueOnce(new Error("advance save failed"))
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error("pairings save failed"));
+        await pod.host.advanceRound();
+        await vi.advanceTimersByTimeAsync(1_000);
+        for (let i = 0; i < 20; i++) await pod.priv.mutationQueue;
+        expect(adapter.generatePairings).toHaveBeenCalledOnce();
+        expect(pod.priv.resultState.kind).not.toBe("clean");
+        expect(startsOf(pod)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+
+        await heal(pod.priv);
+        expect(pod.priv.resultState.kind).toBe("clean");
+        expect(adapter.generatePairings).toHaveBeenCalledOnce();
+        expect(startsOf(pod)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+        await pod.host.dispose();
+      });
+
+      /** A pod of the host and two bots whose first pick step finished on the success path. */
+      async function secondStepPod() {
+        const engine = pickFlowEngine([false, true, true]);
+        const pod = healPod({ podSize: 3, guests: [], adapter: engine.adapter });
+        await pod.host.submitHostPick(["p1-s0"]);
+        await settleAll(pod.priv);
+        expect(engine.log).toEqual([0, 1, 2]);
+        expect(engine.pickNumber()).toBe(2);
+        return { ...pod, engine };
+      }
+
+      it.each([["with no failure", false], ["after a failed pause save", true]] as const)(
+        "picks for no bot before the human at a step start when the pod pauses and resumes (%s)",
+        async (_label, failedSave) => {
+          const pod = await secondStepPod();
+          const picksBefore = pickedSeats(pod.events).length;
+          if (failedSave) saveDraftHostSession.mockRejectedValueOnce(new Error("pause save failed"));
+          pod.host.requestPause();
+          await settleAll(pod.priv);
+          await heal(pod.priv);
+          expect(pod.host.isPaused).toBe(true);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          pod.host.requestResume();
+          await settleAll(pod.priv);
+          await vi.advanceTimersByTimeAsync(30_000);
+          await settleAll(pod.priv);
+          expect(pod.host.isPaused).toBe(false);
+          expect(pod.engine.log).toEqual([0, 1, 2]);
+          expect(pickedSeats(pod.events).length - picksBefore).toBe(0);
+          // Reach guard: the human's own pick still brings the bots, once.
+          await pod.host.submitHostPick(["p2-s0"]);
+          await settleAll(pod.priv);
+          expect(pod.engine.log).toEqual([0, 1, 2, 0, 1, 2]);
+          await pod.host.dispose();
+        },
+      );
+
+      it.each([["with no failure", false], ["after a failed resume save", true]] as const)(
+        "picks for no bot before the human at a step start when the pod resumes (%s)",
+        async (_label, failedSave) => {
+          const pod = await secondStepPod();
+          pod.host.requestPause();
+          await settleAll(pod.priv);
+          expect(pod.host.isPaused).toBe(true);
+          const picksBefore = pickedSeats(pod.events).length;
+          if (failedSave) saveDraftHostSession.mockRejectedValueOnce(new Error("resume save failed"));
+          pod.host.requestResume();
+          await settleAll(pod.priv);
+          await heal(pod.priv);
+          await vi.advanceTimersByTimeAsync(30_000);
+          await settleAll(pod.priv);
+          expect(pod.host.isPaused).toBe(false);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          expect(pod.engine.log).toEqual([0, 1, 2]);
+          expect(pickedSeats(pod.events).length - picksBefore).toBe(0);
+          await pod.host.submitHostPick(["p2-s0"]);
+          await settleAll(pod.priv);
+          expect(pod.engine.log).toEqual([0, 1, 2, 0, 1, 2]);
+          await pod.host.dispose();
+        },
+      );
+
+      it.each([["with no failure", false], ["after a failed replacement save", true]] as const)(
+        "picks for the bots once, with no pick events, when a seat becomes a bot at a step start (%s)",
+        async (_label, failedSave) => {
+          const bots = [false, false, true];
+          const engine = pickFlowEngine(bots);
+          const adapter = {
+            ...engine.adapter,
+            draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 3 })),
+            replaceSeatWithBot: vi.fn(async (seat: number) => {
+              bots[seat] = true;
+              return engine.adapter.getViewForSeat(0);
+            }),
+          };
+          const pod = healPod({ podSize: 3, guests: [1], adapter });
+          if (failedSave) saveDraftHostSession.mockRejectedValueOnce(new Error("replacement save failed"));
+          await pod.host.replaceSeatWithBot(1);
+          await settleAll(pod.priv);
+          await heal(pod.priv);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          expect(adapter.replaceSeatWithBot).toHaveBeenCalledOnce();
+          expect(engine.log).toEqual([1, 2]);
+          expect(pickedSeats(pod.events)).toEqual([]);
+          // Reach guard: the host's pick completes the step and brings the bots.
+          await pod.host.submitHostPick(["p1-s0"]);
+          await settleAll(pod.priv);
+          expect(engine.log).toEqual([1, 2, 0, 1, 2]);
+          expect(engine.pickNumber()).toBe(2);
+          await pod.host.dispose();
+        },
+      );
+
+      it.each([["with no failure", false], ["after a failed pause save", true]] as const)(
+        "adds nothing mid-step, with one human still to pick, when the pod pauses and resumes (%s)",
+        async (_label, failedSave) => {
+          const engine = pickFlowEngine([false, false, true]);
+          const pod = healPod({ podSize: 3, guests: [1], adapter: engine.adapter });
+          await pod.host.submitHostPick(["p1-s0"]);
+          await settleAll(pod.priv);
+          expect(engine.log).toEqual([0, 2]);
+          const eventsBefore = pod.events.length;
+          if (failedSave) saveDraftHostSession.mockRejectedValueOnce(new Error("pause save failed"));
+          pod.host.requestPause();
+          await settleAll(pod.priv);
+          await heal(pod.priv);
+          pod.host.requestResume();
+          await settleAll(pod.priv);
+          await vi.advanceTimersByTimeAsync(30_000);
+          await settleAll(pod.priv);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          expect(engine.log).toEqual([0, 2]);
+          expect(pod.events.slice(eventsBefore)
+            .map((event) => event.type)
+            .filter((type) => type === "pickReceived" || type === "roundComplete")).toEqual([]);
+          // Reach guard: the second human's pick finishes the step.
+          pod.priv.handleGuestSessionMessage(
+            1, { type: "draft_pick", cardInstanceIds: ["p1-s1"] }, pod.sessions.get(1)!,
+          );
+          await settleAll(pod.priv);
+          expect(engine.log).toEqual([0, 2, 1, 2]);
+          expect(engine.pickNumber()).toBe(2);
+          await pod.host.dispose();
+        },
+      );
+
+      it.each([["with no failure", false], ["after the last bot's save fails", true]] as const)(
+        "finishes the step and picks for no bot ahead of the human in the next one (%s)",
+        async (_label, failedSave) => {
+          const engine = pickFlowEngine([false, true, true]);
+          const pod = healPod({ podSize: 3, guests: [], adapter: engine.adapter });
+          if (failedSave) {
+            saveDraftHostSession
+              .mockResolvedValueOnce(undefined)
+              .mockResolvedValueOnce(undefined)
+              .mockRejectedValueOnce(new Error("bot save failed"));
+          }
+          await pod.host.submitHostPick(["p1-s0"]).catch(() => {});
+          await settleAll(pod.priv);
+          await heal(pod.priv);
+          await vi.advanceTimersByTimeAsync(30_000);
+          await settleAll(pod.priv);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          expect(engine.log).toEqual([0, 1, 2]);
+          expect(engine.pickNumber()).toBe(2);
+          expect([...pod.priv.picksThisRound]).toEqual([]);
+          // Reach guard: the human's next pick brings the bots, once.
+          await pod.host.submitHostPick(["p2-s0"]);
+          await settleAll(pod.priv);
+          expect(engine.log).toEqual([0, 1, 2, 0, 1, 2]);
+          expect(engine.pickNumber()).toBe(3);
+          await pod.host.dispose();
+        },
+      );
+
+      it.each([["with no failure", false], ["after the auto-pick's save fails", true]] as const)(
+        "finishes the clock's auto-pick of the human with the bots' picks, once (%s)",
+        async (_label, failedSave) => {
+          const engine = pickFlowEngine([false, true, true], "Competitive");
+          const pod = healPod({ podSize: 3, guests: [], adapter: engine.adapter, podPolicy: "Competitive" });
+          await pod.host.submitHostPick(["p1-s0"]);
+          await settleAll(pod.priv);
+          expect(engine.log).toEqual([0, 1, 2]);
+          expect(pod.priv.timerContext).toBe("pick");
+          const picksBefore = pickedSeats(pod.events).length;
+          if (failedSave) saveDraftHostSession.mockRejectedValueOnce(new Error("auto-pick save failed"));
+          for (let second = 0; second < 400 && engine.log.length === 3; second++) {
+            await vi.advanceTimersByTimeAsync(1_000);
+            await settleAll(pod.priv);
+          }
+          await heal(pod.priv);
+          await vi.advanceTimersByTimeAsync(2_000);
+          await settleAll(pod.priv);
+          expect(pod.priv.resultState.kind).toBe("clean");
+          expect(engine.log).toEqual([0, 1, 2, 0, 1, 2, 1, 2]);
+          // The failed save's own pick event is never emitted; every bot's is.
+          expect(pickedSeats(pod.events).slice(picksBefore).filter((seat) => seat !== 0)).toEqual([1, 2, 1, 2]);
+          expect(engine.pickNumber()).toBe(3);
+          expect(pod.priv.timerContext).toBe("pick");
+          await pod.host.dispose();
+        },
+      );
     });
   });
 });
