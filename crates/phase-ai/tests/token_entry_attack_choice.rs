@@ -168,8 +168,9 @@ fn ai_chooses_a_legal_attacker_for_the_added_blocking_token() {
     else {
         panic!("expected an object ChooseTarget for the blocking choice, got {action:?}");
     };
+    let attacker = *attacker;
     assert!(
-        valid_attackers.contains(attacker),
+        valid_attackers.contains(&attacker),
         "AI picked an attacker the engine offered: {attacker:?}"
     );
     runner.act(action).expect("the AI blocking choice is legal");
@@ -183,7 +184,7 @@ fn ai_chooses_a_legal_attacker_for_the_added_blocking_token() {
             .blocker_to_attacker
             .get(&object_id)
             .and_then(|attackers| attackers.first()),
-        Some(attacker),
+        Some(&attacker),
         "the AI's chosen attacker is the entrant's single block"
     );
 }

@@ -18880,7 +18880,7 @@ fn apply_replacement_to_token_batches(
         let total =
             resolve_token_append_count(state, rid, controller, &definition.count, admitted_total);
         let proportional = token_append_is_proportional(definition, total, &admitted_counts);
-        // CR 509.4 + CR 614.1f: freeze the appended token's blocking request
+        // CR 509.4 + CR 614.6: freeze the appended token's blocking request
         // from the admitted (nonzero) batch views at the moment this appender
         // applies. `for_appended_token` is the single typed authority.
         let admitted_blocking: Vec<(usize, AdmittedBlocking)> = views

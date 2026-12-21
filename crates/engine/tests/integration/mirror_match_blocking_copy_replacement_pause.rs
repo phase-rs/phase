@@ -4524,7 +4524,7 @@ fn mirror_match_allenal_chatterfang_halving_season_survivors_and_prompt_order() 
 ///   exile to the additional Thopter.
 ///
 /// Both appended batches inherit `ControllerChooses` because the admitted copy
-/// batches pin different attackers (CR 614.1f appender rule), so each prompts
+/// batches pin different attackers (CR 614.6 appender rule), so each prompts
 /// with both Walkers offered. With only these two replacements their final
 /// behaviour multisets are equal (each order yields two copies plus one Soldier
 /// plus one Thopter with identical blocking choices), so the engine may auto-
