@@ -45,6 +45,7 @@ import type {
 import { stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
+import { getPerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -267,10 +268,17 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       finish();
       if (release) setActiveCastArcs((previous) => previous.filter((item) => item.id !== arc.id));
     };
-    // A cancelled cast's return is cut when the hand surface changes (drawer
-    // opening/closing), releasing its veil so the returned card is usable on
-    // the surface the player is looking at. Other hand returns keep flying.
-    const finish = trackFlight(board.snapshotSeq, complete, board.flight?.returnsCancelledCast === true);
+    // A cancelled cast's return to the viewer's own hand is cut when the hand
+    // surface changes (drawer opening/closing), releasing its veil so the
+    // returned card is usable on the surface the player is looking at. Other
+    // returns (another seat's hand, graveyard, Command) keep flying.
+    const finish = trackFlight(
+      board.snapshotSeq,
+      complete,
+      board.flight?.returnsCancelledCast === true
+        && board.flight.route.to === "Hand"
+        && board.flight.route.ownerId === getPerspectivePlayerId(),
+    );
     let fellBack = false;
     let launchedBoard: CastArc["board"] | undefined;
     const boardAtLaunch = (): CastArc["board"] => {

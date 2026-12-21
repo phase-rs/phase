@@ -1127,6 +1127,68 @@ describe("commit-owned cast and arrival", () => {
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
   });
 
+  it("keeps an opponent's cancelled cast return to their hand in flight when the hand surface changes", () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    layer.supported = false;
+    classic.render = true;
+    useUiStore.setState({ mobileHandOpen: false });
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").ownedBy(1).controlledBy(0).instant();
+    const cancelled = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: X, returned_to: "Hand" },
+    } as const;
+    const { container } = render(<div />);
+    mountAnchor(container, "data-stack-entry", X, 40, 270);
+    seed(cancelled, bolt.params({ zone: "Stack" }).build(), bolt.params({ zone: "Hand" }).build());
+    renderOverlay();
+    commitPresentedState([cancelled]);
+
+    expect(castArcs().at(-1)?.board.flight?.returnsCancelledCast).toBe(true);
+    expect(castArcs().at(-1)?.board.flight?.route).toMatchObject({ to: "Hand", ownerId: 1 });
+    const flight = document.querySelector('[data-board-card-flight="stack-transfer"]');
+    expect(flight).not.toBeNull();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+
+    act(() => { cancelDrawFlights(); });
+
+    expect(document.querySelector('[data-board-card-flight="stack-transfer"]')).toBe(flight);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+    act(() => castArcs().at(-1)?.onComplete());
+    expect(flight).not.toBeInTheDocument();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+  });
+
+  it("keeps a cancelled flashback return to the graveyard in flight when the hand surface changes", () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    layer.supported = false;
+    classic.render = true;
+    useUiStore.setState({ mobileHandOpen: false });
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+    const cancelled = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: X, returned_to: "Graveyard" },
+    } as const;
+    const { container } = render(<div />);
+    mountAnchor(container, "data-stack-entry", X, 40, 270);
+    seed(cancelled, bolt.params({ zone: "Stack" }).build(), bolt.params({ zone: "Graveyard" }).build());
+    renderOverlay();
+    commitPresentedState([cancelled]);
+
+    expect(castArcs().at(-1)?.board.flight?.returnsCancelledCast).toBe(true);
+    expect(castArcs().at(-1)?.board.flight?.route).toMatchObject({ to: "Graveyard" });
+    const flight = document.querySelector('[data-board-card-flight="resolve-spell"]');
+    expect(flight).not.toBeNull();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Graveyard")).toBe(true);
+
+    act(() => { cancelDrawFlights(); });
+
+    expect(document.querySelector('[data-board-card-flight="resolve-spell"]')).toBe(flight);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Graveyard")).toBe(true);
+    act(() => castArcs().at(-1)?.onComplete());
+    expect(flight).not.toBeInTheDocument();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Graveyard")).toBe(false);
+  });
+
   it("draws drawer-layer flights above the closing drawer and keeps board flights on their layer", async () => {
     const { CastArcAnimation: ClassicArc } = await vi.importActual<{ CastArcAnimation: typeof CastArcAnimation }>("../CastArcAnimation.tsx");
     const from = { x: 100, y: 100, w: 80, h: 112, angleDeg: 0 };

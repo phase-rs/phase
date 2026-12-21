@@ -1,5 +1,5 @@
 import {
-  boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, ownNode, sourceElement,
+  boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, sourceElement,
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -146,11 +146,10 @@ export const presentBoardFlight = (
     // step must not reserve a fallback wait for it here.
     return false;
   }
-  // A compact Command dock with its popover closed paints no real Command card
-  // anchor; a return would aim at the seat HUD instead. Skip it like main.
-  const commandAnchor = cancelling && route.to === "Command" ? ownNode(route, objectId) : null;
-  if (!from || (cancelling && (!stackSurfaceShown() || cancellingHoldHidden
-    || (route.to === "Command" && !commandAnchor)))) {
+  // A cancelled cast's return to the Command zone never flies: a compact
+  // Command dock can close its popover after admission, and the live aim would
+  // then fall back to the seat HUD. Skip it like main.
+  if (!from || (cancelling && (!stackSurfaceShown() || cancellingHoldHidden || route.to === "Command"))) {
     releaseVeil?.();
     return false;
   }

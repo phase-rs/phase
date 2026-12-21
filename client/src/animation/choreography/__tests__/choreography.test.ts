@@ -1730,7 +1730,7 @@ describe("a cancelled cast return", () => {
       expect(useAnimationStore.getState().flightVeiledObjectIds.has(COMMANDER)).toBe(false);
     });
 
-    it("flies the return to the Command card anchor when one is mounted", () => {
+    it("skips the return even when a real Command card anchor is mounted", () => {
       mountStack();
       mountHold(COMMANDER);
       const anchor = document.createElement("div");
@@ -1742,12 +1742,9 @@ describe("a cancelled cast return", () => {
       onTestFinished(() => anchor.remove());
       seedCommandCancel();
       const { shown, spawnCastArc } = presentCommandCancel();
-      expect(shown).toBe(true);
-      expect(spawnCastArc).toHaveBeenCalledTimes(1);
-      const call = spawnCastArc.mock.calls[0]!;
-      expect(call[1]).toBe("stack-transfer");
-      expect(call[3].from).toEqual({ x: 670, y: 230, w: 100, h: 140, angleDeg: 0 });
-      expect(call[3].aim()).toEqual({ x: 340, y: 256, w: 80, h: 112, angleDeg: 0 });
+      expect(shown).toBe(false);
+      expect(spawnCastArc).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(COMMANDER)).toBe(false);
     });
   });
 
