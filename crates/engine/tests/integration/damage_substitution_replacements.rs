@@ -5767,6 +5767,142 @@ fn pending_whole_redirect_can_add_a_dealer_to_a_fully_covered_recipient() {
     assert_eq!(life(&runner, P1), 20);
 }
 
+/// CR 510.2 + CR 615.7 + CR 616.1 + CR 616.2: Pariah and Nomads can
+/// bring a third dealer to the Guard before either Bear spends its shield.
+#[test]
+fn pending_redirect_chain_can_add_deathtouch_to_fully_covered_combat_damage() {
+    let mut scenario = scenario();
+    let [first, second] = [(); 2].map(|()| {
+        scenario
+            .add_creature(P0, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id()
+    });
+    let rats = scenario
+        .add_creature(P0, "Typhoid Rats", 1, 1)
+        .with_subtypes(vec!["Rat"])
+        .from_oracle_text_with_keywords(
+            &["Deathtouch"],
+            "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)",
+        )
+        .id();
+    let guard = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Palace Guard",
+            1,
+            4,
+            "This creature can block any number of creatures.",
+        )
+        .with_subtypes(vec!["Human", "Soldier"])
+        .id();
+    let nomads = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Nomads en-Kor",
+            1,
+            1,
+            "{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead.",
+        )
+        .with_subtypes(vec!["Kor", "Nomad", "Soldier"])
+        .id();
+    let pariah = scenario
+        .add_enchantment_from_oracle(P1, "Pariah", PARIAH)
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"], PARIAH)
+        .id();
+    let [personal, creature] = [(); 2].map(|()| {
+        scenario
+            .add_spell_to_hand_from_oracle(P1, "Mending Hands", true, MENDING_HANDS)
+            .id()
+    });
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), pariah, nomads);
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(personal).target_player(P1).resolve();
+    let unspent = runner.state().pending_damage_replacements.clone();
+    assert_eq!(unspent.len(), 1);
+    assert_eq!(
+        unspent[0].shield_kind,
+        ShieldKind::Prevention {
+            amount: PreventionAmount::Next(4)
+        }
+    );
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(creature).target_object(guard).resolve();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.activate(nomads, 0).target_object(guard).resolve();
+    assert_at_rest(&runner);
+    let mut events = combat_events(
+        &mut runner,
+        vec![first, second, rats],
+        vec![(guard, first), (guard, second)],
+    );
+    let WaitingFor::ReplacementChoice {
+        player: P1,
+        kind: ReplacementChoiceKind::DamageBatch,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected P1 to order both shields and Pariah, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(candidates.iter().any(|candidate| {
+        candidate.description.starts_with(HANDS_SHIELD)
+            && candidate.damage.as_ref().is_some_and(|damage| {
+                damage
+                    .rows
+                    .iter()
+                    .any(|row| row.recipient == player_target(P1) && row.source == Some(rats))
+            })
+    }));
+    choose_source(&mut runner, &mut events, pariah);
+    assert_damage_chooser(&runner, P1);
+    choose(&mut runner, &mut events, |candidate| {
+        candidate.damage.as_ref().is_some_and(|damage| {
+            damage
+                .rows
+                .iter()
+                .any(|row| row.recipient == object_target(nomads) && row.source == Some(rats))
+        })
+    });
+    prevent_point(
+        &mut runner,
+        &mut events,
+        object_target(guard),
+        &[first, second, rats],
+        rats,
+    );
+    for chosen in [first, second, first] {
+        prevent_point(
+            &mut runner,
+            &mut events,
+            object_target(guard),
+            &[first, second],
+            chosen,
+        );
+    }
+    assert_at_rest(&runner);
+    assert!(runner.state().pending_combat_lifelink.is_none());
+    assert_eq!(runner.state().pending_damage_replacements, unspent);
+    assert_eq!(life(&runner, P1), 20);
+    assert_eq!(zone(&runner, guard), Zone::Battlefield);
+    assert_eq!(damage(&runner, guard), 1);
+    assert!(events.iter().any(|event| matches!(event,
+        GameEvent::DamageDealt { source_id, target, amount: 1, .. }
+            if *source_id == second && *target == object_target(guard)
+    )));
+    assert_eq!(dealt_to(&events, guard), vec![1]);
+    assert_eq!(prevented(&events), 1);
+    assert!(events.iter().any(|event| matches!(event,
+        GameEvent::DamagePrevented { target, amount: 4, .. }
+            if *target == object_target(guard)
+    )));
+}
+
 /// CR 614.9 + CR 615.7: Pariah sends the Giant's hit to the Bears.
 /// P1 chooses for both recipients, but neither shield competes with the other.
 #[test]
