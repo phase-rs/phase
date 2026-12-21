@@ -76,8 +76,8 @@
     "off": "Désactivé",
     "interactive": "Interactif",
     "tournament": "Tournoi",
-    "interactiveTitle": "Toute boucle trouvée dans les actions des joueurs sera proposée.",
-    "tournamentTitle": "Maintenez Ctrl (⌘ sur Mac) de la première action d'une boucle jusqu'à la résolution de sa dernière étape ; seul ce qui se passe pendant que vous la maintenez est vérifié, et une boucle trouvée ainsi est proposée. Un joueur IA la maintient pendant chacun de ses propres tours."
+    "interactiveTitle": "Les boucles obligatoires se terminent automatiquement ; des raccourcis sont proposés pour les boucles qu'un joueur contrôle.",
+    "tournamentTitle": "Maintenez Ctrl (⌘ sur Mac) de la première action de votre boucle jusqu'à la résolution de sa dernière étape ; seules les boucles que vous jouez pendant ce temps vous sont proposées. Les boucles obligatoires ne se terminent automatiquement que lorsqu'un joueur maintient la touche. Un joueur IA la maintient pendant chacun de ses propres tours."
   },
   "gameMenu": {
     "sections": {

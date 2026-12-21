@@ -76,8 +76,8 @@
     "off": "Aus",
     "interactive": "Interaktiv",
     "tournament": "Turnier",
-    "interactiveTitle": "Jede in Spieleraktionen gefundene Schleife wird angeboten.",
-    "tournamentTitle": "Halte Strg (⌘ auf dem Mac) vom ersten Spielzug einer Schleife gedrückt, bis ihr letzter Schritt verrechnet ist; nur was geschieht, während du sie hältst, wird geprüft, und eine dort gefundene Schleife wird angeboten. Ein KI-Spieler hält sie während jedes seiner eigenen Züge."
+    "interactiveTitle": "Pflichtschleifen enden automatisch; für Schleifen, die ein Spieler steuert, werden Abkürzungen angeboten.",
+    "tournamentTitle": "Halte Strg (⌘ auf dem Mac) vom ersten Spielzug deiner Schleife gedrückt, bis ihr letzter Schritt verrechnet ist; dir werden nur Schleifen angeboten, die du währenddessen spielst. Pflichtschleifen enden nur dann automatisch, wenn gerade ein Spieler die Taste hält. Ein KI-Spieler hält sie während jedes seiner eigenen Züge."
   },
   "gameMenu": {
     "sections": {

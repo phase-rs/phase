@@ -358,7 +358,7 @@ describe("GameSetupPage — cEDH bracket warning chip", () => {
       expect(tournament).toBeEnabled();
       expect(tournament).toHaveAttribute(
         "title",
-        "Hold Ctrl (⌘ on Mac) from a loop's first play until its last step resolves; only what happens while you hold it is checked, and a loop found there is offered. An AI player holds it through each of its own turns.",
+        "Hold Ctrl (⌘ on Mac) from your loop's first play until its last step resolves; only loops you play while holding it are offered to you. Mandatory loops end automatically only while a player is holding the key. An AI player holds it through each of its own turns.",
       );
       await user.click(tournament);
       expect(usePreferencesStore.getState().lastLoopDetection).toEqual({ type: "Tournament" });

@@ -76,8 +76,8 @@
     "off": "Desligado",
     "interactive": "Interativo",
     "tournament": "Torneio",
-    "interactiveTitle": "Qualquer loop encontrado nas ações dos jogadores será oferecido.",
-    "tournamentTitle": "Segure Ctrl (⌘ no Mac) desde a primeira jogada de um loop até que sua última etapa seja resolvida; só é verificado o que acontece enquanto você o segura, e um loop encontrado ali é oferecido. Um jogador de IA o segura durante cada um de seus próprios turnos."
+    "interactiveTitle": "Loops obrigatórios terminam automaticamente; para loops que um jogador controla, são oferecidos atalhos.",
+    "tournamentTitle": "Segure Ctrl (⌘ no Mac) desde a primeira jogada do seu loop até que sua última etapa seja resolvida; só são oferecidos a você os loops que você jogar enquanto o segura. Loops obrigatórios só terminam automaticamente enquanto algum jogador segura a tecla. Um jogador de IA a segura durante cada um de seus próprios turnos."
   },
   "gameMenu": {
     "sections": {

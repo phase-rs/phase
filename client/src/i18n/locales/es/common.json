@@ -76,8 +76,8 @@
     "off": "Desactivado",
     "interactive": "Interactivo",
     "tournament": "Torneo",
-    "interactiveTitle": "Se ofrecerá cualquier bucle encontrado en las acciones de los jugadores.",
-    "tournamentTitle": "Mantén pulsado Ctrl (⌘ en Mac) desde la primera jugada de un bucle hasta que se resuelva su último paso; solo se comprueba lo que ocurre mientras lo mantienes, y se ofrece un bucle encontrado ahí. Un jugador de IA lo mantiene durante cada uno de sus propios turnos."
+    "interactiveTitle": "Los bucles obligatorios terminan automáticamente; para los bucles que controla un jugador se ofrecen atajos.",
+    "tournamentTitle": "Mantén pulsado Ctrl (⌘ en Mac) desde la primera jugada de tu bucle hasta que se resuelva su último paso; solo se te ofrecen los bucles que juegues mientras lo mantienes. Los bucles obligatorios solo terminan automáticamente mientras algún jugador mantiene la tecla. Un jugador de IA la mantiene durante cada uno de sus propios turnos."
   },
   "gameMenu": {
     "sections": {
