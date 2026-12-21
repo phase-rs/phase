@@ -7225,6 +7225,52 @@ fn resolve_token_append_count(
     .unwrap_or_default()
 }
 
+/// CR 614.1a + CR 614.6 + CR 509.4: split a token-appending replacement's
+/// resolved total across the admitted batch views of one owner. Only the
+/// canonical proportional form (`EventContextAmount`, Chatterfang/Bilbo) is
+/// split: each admitted batch gets its own count `c_i`, so each appended batch
+/// inherits its originating batch's creating-instruction riders
+/// (`blocking_attacker`, `tapped`, `enters_attacking`). Every other count
+/// (fixed, wrapped, multiplied or capped) gives the whole total to the first
+/// admitted view, preserving the previous placement. Returns one entry per
+/// input view: `Some(share)` for an admitted view (including `Some(0)` so the
+/// applier does not re-resolve the quantity per view), `None` for a
+/// non-admitted view.
+///
+/// With Halving Season, the odd survivor can land on a different batch than on
+/// HEAD, whichever replacement is applied first. Chatterfang first: the two
+/// 1-Squirrel batches halve to one Squirrel on the second batch. Halving first:
+/// the Squirrel goes to the surviving batch instead of the emptied first batch.
+/// Totals are unchanged. Do not assert which attacker receives the Squirrel.
+fn distribute_token_append_count(
+    additional: &crate::types::ability::AdditionalTokenSpec,
+    total: u32,
+    admitted_counts: &[Option<u32>],
+) -> Vec<Option<u32>> {
+    let admitted: Vec<(usize, u32)> = admitted_counts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, count)| count.map(|count| (index, count)))
+        .collect();
+    let admitted_total: u64 = admitted.iter().map(|&(_, count)| u64::from(count)).sum();
+    // The canonical proportional form resolves to exactly admitted_total unless
+    // u32 -> i32 saturation clamped event_amount; guard that too so Σ shares
+    // always equals the resolved total.
+    let proportional = additional.is_proportional() && u64::from(total) == admitted_total;
+    let mut shares = vec![None; admitted_counts.len()];
+    for (position, &(index, count)) in admitted.iter().enumerate() {
+        let share = if proportional {
+            count
+        } else if position == 0 {
+            total
+        } else {
+            0
+        };
+        shares[index] = Some(share);
+    }
+    shares
+}
+
 fn create_token_applier(
     event: ProposedEvent,
     rid: ReplacementId,
@@ -18619,6 +18665,12 @@ fn same_token_kind<'a>(
 /// each batch it matches (Parallel Lives doubles each batch, Ojer Taq triples
 /// only the creature batches).
 ///
+/// A token-appending replacement's total is resolved once over every admitted
+/// batch, then dispatched on the typed count: the canonical proportional form
+/// (`EventContextAmount`, Chatterfang/Bilbo) is split per admitted batch so
+/// each appended batch inherits its originating batch's creating-instruction
+/// riders; any other count gives the whole total to the first admitted batch.
+///
 /// Applicability is settled for every batch before anything is applied, so an
 /// earlier batch's application cannot change which later batches it reaches.
 /// `rid` is marked on every batch of `owner` (admitted or not) before it
@@ -18663,16 +18715,26 @@ fn apply_replacement_to_token_batches(
         return Ok(ProposedEvent::from_token_batch_views(views)
             .expect("a compound token event's views reassemble"));
     }
-    // CR 614.5 + CR 616.1f: the chosen appender acts once on the owner's
-    // current admitted batches. Its output stays in the same pending event.
-    let mut append_count = token_append_definition(state, rid).map(|(definition, controller)| {
-        let admitted_count = views
+    // CR 614.1a + CR 614.5 + CR 614.6: resolve the appender's total once over
+    // every admitted batch of this owner (the "that many" of the single event),
+    // then dispatch on the typed count: the proportional form gives each
+    // admitted batch its own share so each appended batch inherits its
+    // originating batch's creating-instruction riders; every other count gives
+    // the whole total to the first admitted batch as before.
+    let append_counts = token_append_definition(state, rid).map(|(definition, controller)| {
+        let admitted_counts: Vec<Option<u32>> = views
             .iter()
             .zip(&admits)
-            .filter(|(_, admitted)| **admitted)
-            .filter_map(|(view, _)| view.create_token_count())
+            .map(|(view, admitted)| admitted.then(|| view.create_token_count().unwrap_or(0)))
+            .collect();
+        let admitted_total = admitted_counts
+            .iter()
+            .flatten()
+            .copied()
             .fold(0u32, u32::saturating_add);
-        resolve_token_append_count(state, rid, controller, &definition.count, admitted_count)
+        let total =
+            resolve_token_append_count(state, rid, controller, &definition.count, admitted_total);
+        distribute_token_append_count(definition, total, &admitted_counts)
     });
     let reduced_counts = stored_replacement_definition(state, rid)
         .filter(|def| def.quantity_modification == Some(QuantityModification::Half))
@@ -18684,13 +18746,15 @@ fn apply_replacement_to_token_batches(
             continue;
         }
         let reduced_count = reduced_counts.as_ref().and_then(|counts| counts[index]);
+        let append_count = append_counts
+            .as_ref()
+            .and_then(|counts| counts.get(index).copied().flatten());
         let adjustment = (append_count.is_some() || reduced_count.is_some()).then_some(
             CompoundTokenAdjustment {
                 append_count,
                 reduced_count,
             },
         );
-        append_count = append_count.map(|_| 0);
         match apply_single_replacement(
             state,
             view,
@@ -44143,6 +44207,107 @@ mod tests {
             hand_before,
             "no leg is paid before the whole choice is refused"
         );
+    }
+
+    fn append_spec_with_count(
+        count: crate::types::ability::QuantityExpr,
+    ) -> crate::types::ability::AdditionalTokenSpec {
+        crate::types::ability::AdditionalTokenSpec {
+            spec: compound_test_token_spec("Squirrel", CoreType::Creature, ObjectId(0)),
+            count,
+        }
+    }
+
+    fn proportional_append_spec() -> crate::types::ability::AdditionalTokenSpec {
+        use crate::types::ability::AdditionalTokenSpec;
+        append_spec_with_count(AdditionalTokenSpec::proportional_count())
+    }
+
+    fn assert_append_shares(
+        additional: &crate::types::ability::AdditionalTokenSpec,
+        total: u32,
+        admitted_counts: &[Option<u32>],
+        expected: &[Option<u32>],
+    ) {
+        let shares = super::distribute_token_append_count(additional, total, admitted_counts);
+        assert_eq!(shares.as_slice(), expected);
+        assert_eq!(
+            shares.iter().flatten().copied().sum::<u32>(),
+            total,
+            "shares must sum to the resolved total"
+        );
+    }
+
+    /// CR 614.1a + CR 614.6 + CR 616.1f: the canonical proportional appender
+    /// gives each admitted batch its own count, skipping non-admitted views, and
+    /// the shares always sum to the resolved total.
+    #[test]
+    fn distribute_token_append_count_proportional_shares_follow_admitted_counts() {
+        let proportional = proportional_append_spec();
+        assert_append_shares(&proportional, 4, &[Some(1), Some(3)], &[Some(1), Some(3)]);
+        assert_append_shares(
+            &proportional,
+            4,
+            &[Some(1), None, Some(3)],
+            &[Some(1), None, Some(3)],
+        );
+        assert_append_shares(&proportional, 3, &[Some(3)], &[Some(3)]);
+    }
+
+    /// CR 614.1a + CR 614.6 + CR 616.1f: every other typed count (fixed, wrapped
+    /// or the saturation fallback where total != admitted_total) keeps the whole
+    /// resolved total on the first admitted view, including the divisibility
+    /// case Fixed(1) over [0, 1] where S == 1.
+    #[test]
+    fn distribute_token_append_count_non_proportional_keeps_total_on_first_admitted() {
+        use crate::types::ability::QuantityExpr;
+        let fixed_one = append_spec_with_count(QuantityExpr::Fixed { value: 1 });
+        let multiplied = append_spec_with_count(QuantityExpr::Multiply {
+            factor: 2,
+            inner: Box::new(crate::types::ability::AdditionalTokenSpec::proportional_count()),
+        });
+        let proportional = proportional_append_spec();
+        assert_append_shares(&fixed_one, 1, &[Some(0), Some(1)], &[Some(1), Some(0)]);
+        assert_append_shares(&fixed_one, 1, &[Some(1), Some(3)], &[Some(1), Some(0)]);
+        assert_append_shares(&fixed_one, 3, &[Some(3)], &[Some(3)]);
+        assert_append_shares(&multiplied, 6, &[Some(1), Some(2)], &[Some(6), Some(0)]);
+        // Saturation guard: i32 clamping makes total < admitted_total.
+        assert_append_shares(&proportional, 2, &[Some(1), Some(2)], &[Some(2), Some(0)]);
+        assert_append_shares(
+            &fixed_one,
+            1,
+            &[None, Some(1), Some(2)],
+            &[None, Some(1), Some(0)],
+        );
+    }
+
+    /// CR 614.1a + CR 614.6: a resolved total of zero gives every admitted view
+    /// `Some(0)` (so the applier never re-resolves per view) and leaves
+    /// non-admitted views `None`, for both typed forms.
+    #[test]
+    fn distribute_token_append_count_zero_total_keeps_admitted_zero_shares() {
+        use crate::types::ability::QuantityExpr;
+        let fixed_one = append_spec_with_count(QuantityExpr::Fixed { value: 1 });
+        let proportional = proportional_append_spec();
+        let expected: Vec<Option<u32>> = vec![Some(0), None, Some(0)];
+        for additional in [&proportional, &fixed_one] {
+            assert_append_shares(additional, 0, &[Some(1), None, Some(2)], &expected);
+        }
+    }
+
+    /// CR 614.1a + CR 616.1f: typed dispatch — only the canonical
+    /// `EventContextAmount` form is proportional; `Fixed(1)` and a wrapper such
+    /// as `Multiply` are not.
+    #[test]
+    fn additional_token_spec_is_proportional_only_for_canonical_event_context_amount() {
+        use crate::types::ability::QuantityExpr;
+        assert!(proportional_append_spec().is_proportional());
+        assert!(!append_spec_with_count(QuantityExpr::Fixed { value: 1 }).is_proportional());
+        let multiplied = append_spec_with_count(QuantityExpr::Multiply {
+            factor: 2,
+            inner: Box::new(crate::types::ability::AdditionalTokenSpec::proportional_count()),
+        });
+        assert!(!multiplied.is_proportional());
     }
 }
 

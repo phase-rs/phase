@@ -48418,6 +48418,14 @@ impl AdditionalTokenSpec {
             qty: QuantityRef::EventContextAmount,
         }
     }
+
+    /// CR 614.1a + CR 616.1f: whether this appender's count is the canonical
+    /// "that many" form (`EventContextAmount`). Only that typed form is split
+    /// across the event's admitted batches; fixed and wrapped forms keep the
+    /// single-event legacy placement.
+    pub fn is_proportional(&self) -> bool {
+        self.count == Self::proportional_count()
+    }
 }
 
 /// Identifies a runtime-installed replacement with its own lifetime.
