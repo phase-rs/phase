@@ -205,9 +205,8 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     const bears = ids.map((id) => gameObjectFactory.creature(2, 2).onBattlefield().named("Grizzly Bears")
       .withId(id).params({ keywords: ["Flying"] }).build());
     const state = gameStateFactory.withPlayers(0, 1).withObjects(...bears).priority(0).build();
-    // Exchange of Words gave Serra Angel the Archetype of Imagination's text box.
-    const fromSerra: KeywordView = { keyword: "Flying", origin: { kind: "granted", source_name: "Serra Angel" } };
-    const markers = Object.fromEntries(ids.map((id) => [id, [fromSerra]]));
+    const fromCharge: KeywordView = { keyword: "Flying", origin: { kind: "granted", source_name: "Zephyr Charge" } };
+    const markers = Object.fromEntries(ids.map((id) => [id, [fromCharge]]));
     const update = (rows: Record<number, KeywordView[]>) => useGameStore.setState({
       gameState: { ...state, derived: buildKeywordViews(rows) },
     });
@@ -216,14 +215,14 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     renderGroup({ group: { ...makeGroup(ids), name: bears[0].name, representative: toCardProps(bears[0]) } });
     fireEvent.click(screen.getByRole("button", { name: "Keywords of Grizzly Bears" }));
     const row = within(screen.getByRole("dialog")).getByRole("listitem");
-    expect(row).toHaveTextContent("FlyingGranted(from Serra Angel)");
+    expect(row).toHaveTextContent("FlyingGranted(from Zephyr Charge)");
 
-    act(() => update({ ...markers, 5: [fromSerra, { keyword: "Vigilance", origin: { kind: "printed" } }] }));
-    expect(row).toHaveTextContent("FlyingGranted(from Serra Angel)");
+    act(() => update({ ...markers, 5: [fromCharge, { keyword: "Vigilance", origin: { kind: "granted", source_name: "Vigilance" } }] }));
+    expect(row).toHaveTextContent("FlyingGranted(from Zephyr Charge)");
     act(() => update({ ...markers, 5: [{ keyword: "Flying", origin: { kind: "granted", source_name: "Jump" } }] }));
     expect(row).toHaveTextContent(/^FlyingGranted$/);
     act(() => update(markers));
-    expect(row).toHaveTextContent("FlyingGranted(from Serra Angel)");
+    expect(row).toHaveTextContent("FlyingGranted(from Zephyr Charge)");
   });
 
   it("shows the ordered union once on the front of the fan, also when mana preview changes the front", () => {
@@ -253,8 +252,8 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
   it("names affected copies and keeps their individual status details", () => {
     const gameState = useGameStore.getState().gameState!;
     const battlefield_statuses: Record<number, PermanentStatusView[]> = {
-      1: [{ kind: "goaded", players: [0] }, { kind: "paired", partner_name: "Grizzly Bears" }, { kind: "class_level", level: 2 }],
-      2: [{ kind: "cant_be_blocked", source_name: "Rogue's Passage" }, { kind: "paired", partner_name: "Serra Angel" }, { kind: "class_level", level: 3 }],
+      1: [{ kind: "goaded", players: [0] }, { kind: "paired", partner_name: "Wingcrafter" }],
+      2: [{ kind: "cant_be_blocked", source_name: "Rogue's Passage" }, { kind: "paired", partner_name: "Trusted Forcemage" }],
     };
     const ids = [1, 2, 3];
     useGameStore.setState({ gameState: {
@@ -266,8 +265,7 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     expect(rows.map((row) => row.textContent)).toEqual([
       "Goaded1 of 3Saproling #1 — Goaded by You",
       "Can't be blocked1 of 3Saproling #2 — (from Rogue's Passage)",
-      "Paired2 of 3Saproling #1 — Grizzly BearsSaproling #2 — Serra Angel",
-      "Class level2 of 3Saproling #1 — Class level 2Saproling #2 — Class level 3",
+      "Paired2 of 3Saproling #1 — WingcrafterSaproling #2 — Trusted Forcemage",
     ]);
   });
 

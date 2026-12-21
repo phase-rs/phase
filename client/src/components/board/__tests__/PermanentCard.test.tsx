@@ -906,7 +906,10 @@ describe("PermanentCard", () => {
     expect(screen.queryByRole("button", { name: "Statuses of Serra Angel" })).not.toBeInTheDocument();
 
     act(() => useGameStore.setState({ gameState: { ...storedView, derived: {
-      ...buildKeywordViews({ 1: [{ keyword: "Flying", origin: { kind: "printed" } }] }),
+      ...buildKeywordViews({ 1: [
+        { keyword: "Flying", origin: { kind: "printed" } },
+        { keyword: "Vigilance", origin: { kind: "printed" } },
+      ] }),
       battlefield_statuses: { 1: [{ kind: "goaded", players: [1] }] },
     } } }));
     expect(screen.getByRole("button", { name: "Keywords of Serra Angel" })).toBeVisible();
@@ -955,15 +958,20 @@ describe("PermanentCard", () => {
   });
 
   it("names both marker controls and dialogs for each permanent without exposing a face-down name", () => {
-    const visible = makeObject({ id: 1, name: "Serra Angel" });
-    const secret = makeObject({ id: 2, name: "Grizzly Bears", face_down: true });
+    const visible = gameObjectFactory.creature(4, 4).onBattlefield().named("Serra Angel").withId(1)
+      .params({ base_keywords: ["Flying", "Vigilance"], keywords: ["Flying", "Vigilance", "Menace"] }).build();
+    const secret = makeObject({ id: 2, name: "Grizzly Bears", face_down: true, keywords: ["Menace"] });
     const gameState = buildGameState({
       objects: buildObjectMap(visible, secret),
       battlefield: [1, 2],
       derived: {
         ...buildKeywordViews({
-          1: [{ keyword: "Flying", origin: { kind: "printed" } }],
-          2: [{ keyword: "Menace", origin: { kind: "granted" } }],
+          1: [
+            { keyword: "Flying", origin: { kind: "printed" } },
+            { keyword: "Vigilance", origin: { kind: "printed" } },
+            { keyword: "Menace", origin: { kind: "granted" } },
+          ],
+          2: [{ keyword: "Menace", origin: { kind: "granted", source_name: "Killer's Mask" } }],
         }),
         battlefield_statuses: { 1: [{ kind: "suspected" }], 2: [{ kind: "goaded", players: [0] }] },
       },

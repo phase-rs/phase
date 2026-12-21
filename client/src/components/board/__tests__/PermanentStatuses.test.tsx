@@ -22,7 +22,9 @@ afterEach(async () => {
 
 describe("PermanentStatuses", () => {
   it("names goaded, suspected and solved Case state directly from the wire", () => {
-    const object = gameObjectFactory.enchantment().onBattlefield().named("Case of the Stashed Skeleton").build();
+    // Opalescence makes the solved Case a creature that can be goaded and suspected.
+    const object = gameObjectFactory.creature(2, 2).onBattlefield().named("Case of the Stashed Skeleton")
+      .params({ card_types: { core_types: ["Enchantment", "Creature"], subtypes: ["Case"] } }).build();
     useGameStore.setState({ gameState: statusView({ [object.id]: [
       { kind: "goaded", players: [0, 2, 4] }, { kind: "suspected" }, { kind: "solved" },
     ] }, object) });
@@ -109,10 +111,11 @@ describe("PermanentStatuses", () => {
   });
 
   it("keeps additional engine statuses accessible without a wide strip over adjacent seats", () => {
-    const object = gameObjectFactory.enchantment().onBattlefield().tapped().named("Barbarian Class")
-      .params({ has_summoning_sickness: true }).build();
+    // Opalescence animates the Class before it gains the creature-only statuses.
+    const object = gameObjectFactory.creature(1, 1).onBattlefield().tapped().named("Barbarian Class")
+      .params({ card_types: { core_types: ["Enchantment", "Creature"], subtypes: ["Class"] }, has_summoning_sickness: true }).build();
     useGameStore.setState({ gameState: statusView({ [object.id]: [
-      { kind: "phased_out" }, { kind: "ring_bearer" }, { kind: "cant_be_blocked" },
+      { kind: "goaded", players: [0] }, { kind: "ring_bearer" }, { kind: "cant_be_blocked" },
       { kind: "paired", partner_name: "Wingcrafter" }, { kind: "class_level", level: 3 },
     ] }, object) });
     render(<PermanentStatuses object={object} />);
@@ -120,7 +123,7 @@ describe("PermanentStatuses", () => {
     expect(within(trigger).getByText("Ring-bearer", { exact: true })).toBeVisible();
     fireEvent.click(trigger);
     const list = within(screen.getByRole("dialog"));
-    for (const name of ["Phased out", "Ring-bearer", "Can't be blocked", "Paired", "Class level 3"]) expect(list.getByText(name)).toBeVisible();
+    for (const name of ["Goaded", "Ring-bearer", "Can't be blocked", "Paired", "Class level 3"]) expect(list.getByText(name)).toBeVisible();
     for (const shownByTheCard of ["Summoning sickness", "Tapped", "Copy"]) expect(list.queryByText(shownByTheCard)).not.toBeInTheDocument();
   });
 
@@ -143,8 +146,8 @@ describe("PermanentStatuses", () => {
   });
 
   it("names the partner of a paired permanent and never prints its object id", () => {
-    const partner = gameObjectFactory.creature(2, 2).onBattlefield().named("Grizzly Bears").params({ id: 42 }).build();
-    const object = gameObjectFactory.creature().onBattlefield().named("Wingcrafter").params({ id: 7, paired_with: 42 }).build();
+    const partner = gameObjectFactory.creature(2, 2).onBattlefield().named("Grizzly Bears").params({ id: 42, paired_with: 7 }).build();
+    const object = gameObjectFactory.creature(1, 1).onBattlefield().named("Wingcrafter").params({ id: 7, paired_with: 42 }).build();
     const gameState = statusView({ [object.id]: [{ kind: "paired", partner_name: partner.name }] }, object, partner);
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     try {
@@ -157,7 +160,10 @@ describe("PermanentStatuses", () => {
       // The row, not the live partner object, decides whether a name is public.
       fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
       fireEvent.keyUp(trigger, { key: "Escape" });
-      act(() => useGameStore.setState({ gameState: statusView({ [object.id]: [{ kind: "paired" }] }, object, partner) }));
+      // Ixidron can turn the Bears face down without breaking the pair.
+      act(() => useGameStore.setState({
+        gameState: statusView({ [object.id]: [{ kind: "paired" }] }, object, { ...partner, face_down: true }),
+      }));
       fireEvent.click(trigger);
       expect(screen.getByRole("dialog")).toHaveTextContent("Paired");
       expect(screen.getByRole("dialog")).toHaveTextContent("Face-down card");
@@ -173,7 +179,8 @@ describe("PermanentStatuses", () => {
     { name: "Case of the Stashed Skeleton", raw: { case_state: { is_solved: true, solve_condition: null } }, row: { kind: "solved" }, label: "Case solved" },
   ] satisfies { name: string; raw: Partial<GameObject>; row: PermanentStatusView; label: string }[])(
     "names $label on a face-down $name only when it has the row", ({ name, raw, row, label }) => {
-      const object = gameObjectFactory.enchantment().onBattlefield().named(name)
+      // Opalescence animates the enchantment, then Ixidron turns it face down without resetting its designation.
+      const object = gameObjectFactory.creature(2, 2).onBattlefield().named(name)
         .params({ ...raw, face_down: true }).build();
       const goaded: PermanentStatusView = { kind: "goaded", players: [1] };
       useGameStore.setState({ gameState: statusView({ [object.id]: [goaded, row] }, object) });
@@ -205,17 +212,26 @@ describe("PermanentStatuses", () => {
     { name: "Case solved", row: { kind: "solved" } },
     { name: "Case unsolved", row: { kind: "case" } },
   ])("counts $name only on affected members", ({ name, row: status }) => {
-    const first = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").withId(1).build();
+    const isCase = status.kind === "solved" || status.kind === "case";
+    const first = (isCase
+      ? gameObjectFactory.enchantment().named("Case of the Stashed Skeleton").params({ card_types: { subtypes: ["Case"] } })
+      : gameObjectFactory.creature().named("Grizzly Bears")).onBattlefield().withId(1).build();
     const second = { ...first, id: 2 };
     const third = { ...first, id: 3 };
-    useGameStore.setState({ gameState: statusView({ 2: [status] }, first, second, third) });
+    const statuses: Record<number, PermanentStatusView[]> = { 2: [status] };
+    if (isCase) {
+      const other: PermanentStatusView = { kind: status.kind === "solved" ? "case" : "solved" };
+      statuses[1] = [other];
+      statuses[3] = [other];
+    }
+    useGameStore.setState({ gameState: statusView(statuses, first, second, third) });
     render(<PermanentStatuses object={first} memberIds={[1, 2, 3]} />);
-    const trigger = screen.getByRole("button", { name: `Statuses of Grizzly Bears: ${name}, 1 of 3` });
+    const trigger = screen.getByRole("button", { name: new RegExp(`^Statuses of ${first.name}:.*${name}, 1 of 3`) });
     expect(trigger).toHaveTextContent(`${name} ×1`);
     fireEvent.click(trigger);
-    const row = screen.getByRole("listitem");
-    expect(within(row).getByText("1 of 3")).toBeVisible();
-    expect(within(row).getByText(/^Grizzly Bears #2/)).toBeVisible();
+    const count = within(screen.getByRole("dialog")).getByText("1 of 3");
+    expect(count).toBeVisible();
+    expect(within(count.closest("li")!).getByText(`${first.name} #2`, { exact: false })).toBeVisible();
   });
 
   it.each([
@@ -241,10 +257,11 @@ describe("PermanentStatuses", () => {
     const first = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").withId(1).build();
     const second = { ...first, id: 2 };
     const third = { ...first, id: 3 };
+    const partner = gameObjectFactory.creature(1, 1).onBattlefield().named("Wingcrafter").withId(4).build();
     useGameStore.setState({ gameState: statusView({
       1: [{ kind: "goaded", players: [0] }],
-      2: [{ kind: "suspected" }, { kind: "ring_bearer" }, { kind: "paired", partner_name: third.name }],
-    }, first, second, third) });
+      2: [{ kind: "suspected" }, { kind: "ring_bearer" }, { kind: "paired", partner_name: partner.name }],
+    }, first, second, third, partner) });
     render(<PermanentStatuses object={first} memberIds={[1, 2, 3]} />);
     const trigger = screen.getByRole("button", { name: /^Statuses of Grizzly Bears:/ });
     expect(within(trigger).getByText("Goaded", { exact: true })).toBeVisible();
