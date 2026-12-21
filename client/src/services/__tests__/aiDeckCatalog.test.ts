@@ -832,13 +832,12 @@ describe("combo declarations", () => {
   });
 
   it("submits a null tier for an estimated bracket-5 deck, which the cEDH launch gate refuses", () => {
-    const submitted = { main_deck: ["Forest"], sideboard: [], commander: [] };
-    const estimated = {
+    const estimated: AiDeckCandidate = {
       ...makeCandidate("EstimatedB5", 5),
       declaredBracket: null,
       comboDeclaration: { kind: "undeclared" },
     };
-    const declared = { ...estimated, declaredBracket: 5 };
+    const declared: AiDeckCandidate = { ...estimated, declaredBracket: 5 };
 
     // The seat sends the declared tag, never the filter bracket: the
     // estimated deck reaches the engine undeclared and plays at its own
