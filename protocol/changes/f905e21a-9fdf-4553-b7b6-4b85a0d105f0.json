@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Resolution state wire version 27: simultaneous multi-member battlefield entries (Genesis Ultimatum, Genesis Wave) are decided in a staged approval frame that carries the pre-entry board and each player's pre-choice life totals (StagedBatchDelivery.pre_choice_player_life). An older peer would drop the life snapshot and reject the v27 wire; v26 saves paused with a co-entrant still to deliver are refused at load."
+  "reason": "Resolution state wire version 27: simultaneous multi-member battlefield entries (Genesis Ultimatum, Genesis Wave) are decided in a staged approval frame that carries the pre-entry board and each player's pre-choice life totals (StagedBatchDelivery.pre_choice_player_life). An older peer would drop the life snapshot and reject the v27 wire; unstaged v26-or-earlier batch pauses with a co-entrant still to deliver are refused at load when a conditional entry replacement could decide a remaining entry, or a remaining entrant needs a pre-entry board the save lacks. Other v26 pauses still load."
 }
