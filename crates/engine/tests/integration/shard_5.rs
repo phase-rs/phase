@@ -65,6 +65,7 @@ mod roiling_vortex_upkeep_damage_2891;
 mod role_token_optional_host;
 mod room_door_lock_unlock;
 mod room_unlock_pre_spend_choice;
+mod rootborn_defenses_populate_replacement_resume;
 mod roots_of_wisdom_if_you_cant_draw;
 mod roughshod_mentor_green_trample_grant;
 mod rug_of_smothering_cast_history;

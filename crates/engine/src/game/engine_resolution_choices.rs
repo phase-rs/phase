@@ -5467,7 +5467,16 @@ pub(super) fn handle_resolution_choice(
                 player,
             );
             let _ = effects::populate::create_token_copy(state, token_id, &dummy_ability, events);
-            ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
+            // CR 701.36a + CR 614.1a: creating the copy runs the token creation
+            // replacement pipeline, which may pause on a replacement choice
+            // (e.g. Jinnie Fay). Keep that prompt; finish only when the copy
+            // completed inline and no new prompt replaced `PopulateChoice`.
+            let waiting_for = if matches!(state.waiting_for, WaitingFor::PopulateChoice { .. }) {
+                finish_with_continuation(state, player, events)
+            } else {
+                state.waiting_for.clone()
+            };
+            ResolutionChoiceOutcome::WaitingFor(waiting_for)
         }
         (
             WaitingFor::BeholdChoice { player, choices },
