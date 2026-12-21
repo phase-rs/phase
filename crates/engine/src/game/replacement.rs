@@ -7237,11 +7237,10 @@ fn resolve_token_append_count(
 /// applier does not re-resolve the quantity per view), `None` for a
 /// non-admitted view.
 ///
-/// With Halving Season, the odd survivor can land on a different batch than on
-/// HEAD, whichever replacement is applied first. Chatterfang first: the two
-/// 1-Squirrel batches halve to one Squirrel on the second batch. Halving first:
-/// the Squirrel goes to the surviving batch instead of the emptied first batch.
-/// Totals are unchanged. Do not assert which attacker receives the Squirrel.
+/// With Halving Season applied after Chatterfang, the two 1-Squirrel batches
+/// halve to one Squirrel, on the second batch. When Halving Season applies first,
+/// Chatterfang considers only the surviving batches: a batch halved to zero is
+/// not admitted. Totals are the same as for an unsplit append.
 fn distribute_token_append_count(
     additional: &crate::types::ability::AdditionalTokenSpec,
     total: u32,
