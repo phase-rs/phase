@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
-import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
 import { AmountInput, parseAmount } from "./AmountInput.tsx";
@@ -13,7 +12,6 @@ export function PayAmountChoiceUI() {
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameState = useGameStore((s) => s.gameState);
   const dispatch = useGameStore((s) => s.dispatch);
-  const cancelDispatch = useGameDispatch();
   const canAct = useCanActForWaitingState();
 
   const isPayAmount = waitingFor?.type === "PayAmountChoice";
@@ -121,9 +119,12 @@ export function PayAmountChoiceUI() {
                       resource: resourceLabel,
                     })}
             </button>
+            {/* Withdrawing a turn-face-up announcement returns to priority with no
+                SpellCastCancelled event (engine.rs CancelCast arm), so there is no
+                return flight to animate: use the store's direct dispatch. */}
             {turnFaceUp && (
               <button
-                onClick={() => { void cancelDispatch({ type: "CancelCast" }); }}
+                onClick={() => dispatch({ type: "CancelCast" })}
                 className="rounded-lg bg-gray-700 px-4 py-1.5 text-sm font-semibold text-gray-200 transition hover:bg-gray-600"
               >
                 {t("common:actions.cancel")}

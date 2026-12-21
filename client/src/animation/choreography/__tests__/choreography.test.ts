@@ -1608,6 +1608,7 @@ describe("a cancelled cast return", () => {
     entry.getBoundingClientRect = () => new DOMRect(620, 160, 100, 140);
     document.body.append(panel, entry);
     onTestFinished(() => { panel.remove(); entry.remove(); });
+    return entry;
   }
 
   function mountHold(id: number = CARD) {
@@ -1676,6 +1677,17 @@ describe("a cancelled cast return", () => {
     mountStack();
     const hold = mountHold();
     hold.style.visibility = "hidden";
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel();
+    expect(shown).toBe(false);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(CARD)).toBe(false);
+  });
+
+  it("skips the return when no held copy is drawn and the stack entry is hidden behind the incoming cast flight", () => {
+    // Lightning Bolt — “Lightning Bolt deals 3 damage to any target.”
+    const entry = mountStack();
+    entry.style.visibility = "hidden";
     seedCancel();
     const { shown, spawnCastArc } = presentCancel();
     expect(shown).toBe(false);

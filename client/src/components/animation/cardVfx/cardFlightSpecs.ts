@@ -278,9 +278,13 @@ function routedObjectFor(event: AnimationEvent, pre: GameState | null, post: Gam
     case "SpellCastCancelled": {
       // CR 733.1: an undone cast returns its card from the stack placeholder to
       // its origin zone. A cast from outside the game has no zone to fly to.
-      const { object_id: objectId, returned_to: returnedTo, player_id: playerId } = event.data;
+      const { object_id: objectId, returned_to: returnedTo } = event.data;
       if (returnedTo === null || returnedTo === "Battlefield" || returnedTo === "Stack") return null;
-      const owner = post?.objects[objectId]?.owner ?? playerId;
+      // The card's owner routes the return; the event's player is the caster,
+      // who can differ from the owner (and is not a substitute for a missing
+      // post state).
+      const owner = post?.objects[objectId]?.owner;
+      if (owner === undefined) return null;
       return { objectId, sourceId: objectId, route: { from: "Stack", to: returnedTo, ownerId: owner } };
     }
     case "TokenCreated":
@@ -363,14 +367,18 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   const arrivalOnly = overCap && boardMode === "resolve-permanent" && event.type === "ZoneChanged";
   if ((overCap && !arrivalOnly) || drawTiming?.pace === 0) return null;
   const endObject = post?.objects[objectId];
+  const before = pre?.objects[objectId];
   // A face-down board-flight card (morph/disguise) shows its back even when the engine
   // reveals its identity to the viewer (CR 708.5); only the viewer's visible face is drawn.
+  // CR 733.1: a cancelled face-down cast keeps its back on the arrival too — the
+  // restored card is face up again in its origin zone, but the viewer never saw
+  // that face during the cast.
   const endFace = (boardMode && routed.route.to === "Library")
     || (boardMode && endObject?.face_down === true)
+    || (cancelling && before?.face_down === true)
     || ((quiet || (boardMode && routed.route.to !== "Stack")) && endObject?.zone !== routed.route.to)
       ? null : visibleAnimationImageSnapshot(endObject);
   // A token has no face before it exists; it comes out of its source already showing it.
-  const before = pre?.objects[objectId];
   // CR 733.1: undoing the cast returns the spell to its origin zone. The departure
   // face comes from the viewer's pre-cancel state unless a face-down cast hides it.
   const startFace = cancelling

@@ -7,7 +7,7 @@ import { flashCardArrival, playCardLanding, rememberCardLanding } from "../cardL
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import { holdFlightVeil } from "../presenters/flightVeilHold.ts";
 import { takeRelease } from "../releaseOrigin.ts";
-import { drawnPendingCastHold, pendingCastHoldPose, stackCardPose } from "../stackAnchor.ts";
+import { drawnPendingCastHold, pendingCastHoldPose, stackCardPose, stackEntryHidden } from "../stackAnchor.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { pendingCastObjectId } from "../../viewmodel/pendingCast.ts";
@@ -51,10 +51,14 @@ export const presentBoardFlight = (
     : event.type === "SpellCast" ? event.data.cast_incarnation : undefined;
   const holdElement = route.to === "Stack" || cancelling
     ? document.querySelector<HTMLElement>(`[data-pending-cast-hold="${objectId}"]`) : null;
-  // A hold hidden behind the incoming cast flight is not a painted source copy:
-  // the return does not start from a copy the viewer never saw.
-  const cancellingHoldHidden = cancelling && holdElement !== null && drawnPendingCastHold(objectId) === null;
   const held = viewportCardPose(holdElement);
+  // A held copy or stack entry hidden behind the incoming cast flight is not a
+  // painted source copy: the return does not start from a surface the viewer
+  // never saw. With no measured held copy, the stack entry supplies the pose.
+  const cancellingSourceHidden = cancelling && (
+    (holdElement !== null && drawnPendingCastHold(objectId) === null)
+    || (held === null && stackEntryHidden(objectId))
+  );
   const source = cancelling ? null : sourceElement(route, objectId);
   const measured = cancelling ? null : viewportCardPose(source);
   // A cast that starts in the drawer keeps its layer: the source card is gone
@@ -149,7 +153,7 @@ export const presentBoardFlight = (
   // A cancelled cast's return to the Command zone never flies: a compact
   // Command dock can close its popover after admission, and the live aim would
   // then fall back to the seat HUD. Skip it like main.
-  if (!from || (cancelling && (!stackSurfaceShown() || cancellingHoldHidden || route.to === "Command"))) {
+  if (!from || (cancelling && (!stackSurfaceShown() || cancellingSourceHidden || route.to === "Command"))) {
     releaseVeil?.();
     return false;
   }

@@ -62,6 +62,12 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
   });
 
   it("distinguishes announcing X = 0 from withdrawing a turn-up", () => {
+    // Bane of the Living — {2}{B}{B} Creature — Insect 4/3; “Morph {X}{B}{B} (You may
+    // cast this card face down as a 2/2 creature for {3}. Turn it face up any time
+    // for its morph cost.) When this creature is turned face up, all creatures get
+    // -X/-X until end of turn.” Withdrawing the turn-face-up X announcement returns
+    // to priority without SpellCastCancelled (engine.rs CancelCast arm), so the
+    // prompt cancels through the store's direct dispatch, not the animation pipeline.
     const { dispatch } = renderPrompt(
       buildPayAmountChoiceWaitingFor({
         data: {
@@ -83,8 +89,8 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm X = 0" }));
     expect(dispatch).toHaveBeenLastCalledWith({ type: "SubmitPayAmount", data: { amount: 0 } });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(cancelDispatch).toHaveBeenLastCalledWith({ type: "CancelCast" });
-    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatch).toHaveBeenLastCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).not.toHaveBeenCalled();
   });
 
   it("announces X within the engine's tap count bound", () => {
