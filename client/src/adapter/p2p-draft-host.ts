@@ -1063,6 +1063,8 @@ export class P2PDraftHost {
    * continuation unrun; read once when durability returns.
    */
   private healContinuation: HealContinuationState = "settled";
+  /** Counts the failed owner writes that left a continuation owed; a pass discharges only if none landed during it. */
+  private healFailuresNoted = 0;
   private healPass: Promise<void> | null = null;
   private healPassAgain = false;
   /** Authoritative guest actions cannot race a snapshot/export boundary. */
@@ -1299,6 +1301,7 @@ export class P2PDraftHost {
   private noteOwnerWriteFailure(error: unknown): void {
     if (this.blockOnOwnerWriteFailure(error)) return;
     this.healContinuation = "owed";
+    this.healFailuresNoted++;
     this.requestDurabilityRetry();
   }
 
@@ -3825,32 +3828,40 @@ export class P2PDraftHost {
   ];
 
   private async continueHealedTransitions(epoch: number): Promise<void> {
-    // The obligation is consumed once per pass: when an owing entry starts or
-    // waits out the pause, when nothing owes, or when the epoch has moved. A
-    // pass stopped before any owing entry leaves it for the next request.
-    let consumed = false;
-    const consume = () => {
-      if (consumed) return;
-      consumed = true;
-      this.healContinuation = "settled";
+    // The obligation is discharged only as it stood when the pass began: by
+    // a pass that went through every entry, by an epoch move, or by a throw
+    // while the host is live (standalone or installed, persistence open).
+    // A throw before the first owing entry has started discharges nothing.
+    const noted = this.healFailuresNoted;
+    let started = false;
+    let deferred = false;
+    const discharge = () => {
+      if (this.healFailuresNoted !== noted) return;
+      this.healContinuation = deferred ? "awaitingResume" : "settled";
     };
-    for (const continuation of this.healContinuations) {
-      if (epoch !== this.engineEpoch) {
-        consume();
-        return;
+    try {
+      for (const continuation of this.healContinuations) {
+        if (epoch !== this.engineEpoch) {
+          discharge();
+          return;
+        }
+        if (!this.draftStarted || !this.canArmTimers()) return;
+        const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+        if (!continuation.owes(view)) continue;
+        started = true;
+        if (this.paused && continuation.whilePaused === "defer") {
+          deferred = true;
+          continue;
+        }
+        await continuation.run(view);
       }
-      if (!this.draftStarted || !this.canArmTimers()) return;
-      const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
-      if (!continuation.owes(view)) continue;
-      consume();
-      if (this.paused && continuation.whilePaused === "defer") {
-        // A paused pod moves no draft turn; the resume asks for the pass again.
-        if (this.healContinuation === "settled") this.healContinuation = "awaitingResume";
-        continue;
+    } catch (error) {
+      if (started && !this.persistenceClosed && (this.lifecycle === "standalone" || this.lifecycle === "installed")) {
+        discharge();
       }
-      await continuation.run(view);
+      throw error;
     }
-    consume();
+    discharge();
   }
 
   private async drainOwed(): Promise<void> {

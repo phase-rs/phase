@@ -4674,10 +4674,11 @@ describe("P2PDraftHost persistence disposal", () => {
     function owedPod(options: {
       podSize?: number;
       podPolicy?: "Competitive" | "Casual";
+      kind?: "Premier" | "Traditional";
       adapter?: Record<string, ReturnType<typeof vi.fn>>;
     } = {}) {
       const podSize = options.podSize ?? 3;
-      const host = makePersistentPodHost({ podSize, podPolicy: options.podPolicy ?? "Casual" });
+      const host = makePersistentPodHost({ podSize, podPolicy: options.podPolicy ?? "Casual", kind: options.kind });
       const priv = host as unknown as OwedHost;
       const events: DraftHostEvent[] = [];
       host.onEvent((event) => { events.push(event); });
@@ -6849,8 +6850,8 @@ describe("P2PDraftHost persistence disposal", () => {
     });
 
     /** A four-seat pod with two matches between games: the host against seat 1, seat 2 against seat 3. */
-    async function twoMatchPod() {
-      const pod = owedPod({ podPolicy: "Casual", podSize: 4 });
+    async function twoMatchPod(kind?: "Traditional") {
+      const pod = owedPod({ podPolicy: "Casual", podSize: 4, kind });
       const priv = pod.priv as unknown as SeatHost;
       const launchOf = (matchId: string, seat: number) => ({
         type: seat === 0 ? "HumanHost" : "HumanGuest", matchId, localSeat: seat,
@@ -6899,6 +6900,98 @@ describe("P2PDraftHost persistence disposal", () => {
       expect(status("sb-2")).toBe("Pending");
       expect(countOf(pod.sessions.get(2)!, "draft_bo3_intergame_authorized")).toBe(0);
       expect(pod.events.flatMap((e) => (e.type === "bo3BothSideboardsSubmitted" ? [e.matchId] : []))).toEqual(["m1"]);
+      await pod.host.dispose();
+    });
+
+    /**
+     * Two matches between games. The first match's completing receipt save
+     * fails, so its play/draw step is owed to the heal; then the second
+     * match's first authorization save fails, and the healed pass authorizes
+     * the second match again. `duringSecond` runs inside the save of that
+     * second authorization.
+     */
+    async function healTwoMatches(duringSecond: (pod: Awaited<ReturnType<typeof twoMatchPod>>) => void) {
+      vi.useFakeTimers();
+      const pod = await twoMatchPod("Traditional");
+      const live = (id: string) => pod.priv.intergameCommands.snapshot().find((c) => c.commandId === id);
+      const status = (id: string) => live(id)?.status;
+      const receipt = (seat: number, id: string, receiptId: string) => pod.priv.handleGuestSessionMessage(seat, {
+        type: "draft_bo3_intergame_receipt", acknowledgement: commandAcknowledgement(live(id)!), receiptId,
+      }, pod.priv.guestSessions.get(seat));
+      const prompts = (seat: number) => countOf(pod.sessions.get(seat)!, "draft_bo3_play_draw_prompt");
+      const authorized = (seat: number) => countOf(pod.sessions.get(seat)!, "draft_bo3_intergame_authorized");
+      pod.host.submitAuthorized(0, pod.command("m1", 0, "sb-0"));
+      pod.host.submitAuthorized(1, pod.command("m1", 1, "sb-1"));
+      pod.host.submitAuthorized(2, pod.command("m2", 2, "sb-2"));
+      await settle(pod.priv);
+      await pod.priv.mutationQueue;
+      pod.host.submitAuthorized(0, { ...live("sb-0")!, status: "Receipted", receiptId: "r0" });
+      await settle(pod.priv);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("receipt save failed"));
+      receipt(1, "sb-1", "r1");
+      await settle(pod.priv);
+      let failedFirst = false;
+      let reachedSecond = false;
+      saveDraftHostSession.mockImplementation(async () => {
+        if (!failedFirst && status("sb-2") === "Executing" && status("sb-3") === "Pending") {
+          failedFirst = true;
+          throw new Error("authorization save failed");
+        }
+        if (!reachedSecond && status("sb-3") === "Executing") {
+          reachedSecond = true;
+          duringSecond(pod);
+        }
+      });
+      pod.host.submitAuthorized(3, pod.command("m2", 3, "sb-3"));
+      await settle(pod.priv);
+      await pod.priv.mutationQueue;
+      // Reach guards: the first match's receipt is recorded and both injected saves were reached.
+      expect(status("sb-1")).toBe("Receipted");
+      expect(failedFirst).toBe(true);
+      expect(reachedSecond).toBe(true);
+      return { pod, receipt, prompts, authorized };
+    }
+
+    it("moves both matches on once when the host is replaced during a healed pass and the replacement is cancelled", async () => {
+      let quiesced = null as Promise<void> | null;
+      const { pod, receipt, prompts, authorized } = await healTwoMatches((p) => {
+        quiesced = p.host.quiesceInstallation();
+      });
+      await quiesced;
+      // Reach guard: the pass stopped at the quiesce before the first match moved on.
+      expect(prompts(1)).toBe(0);
+      // The replacement is cancelled: the predecessor resumes, as the install adapter does.
+      pod.host.resumeInstallation(null, null);
+      await settle(pod.priv);
+      await pod.priv.mutationQueue;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settle(pod.priv);
+      expect(healedHost(pod).resultState.kind).toBe("clean");
+      expect(prompts(1)).toBe(1);
+      expect([authorized(2), authorized(3)]).toEqual([1, 1]);
+      receipt(2, "sb-2", "r2");
+      receipt(3, "sb-3", "r3");
+      await settle(pod.priv);
+      await pod.priv.mutationQueue;
+      expect([prompts(1), prompts(2), prompts(3)]).toEqual([1, 0, 1]);
+      await pod.host.dispose();
+    });
+
+    it("moves both matches on once when a healed pass's own authorization save fails and the retry heals", async () => {
+      const { pod, receipt, prompts, authorized } = await healTwoMatches(() => {
+        throw new Error("authorization save failed again");
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settle(pod.priv);
+      await pod.priv.mutationQueue;
+      expect(healedHost(pod).resultState.kind).toBe("clean");
+      expect(prompts(1)).toBe(1);
+      expect([authorized(2), authorized(3)]).toEqual([1, 1]);
+      receipt(2, "sb-2", "r2");
+      receipt(3, "sb-3", "r3");
+      await settle(pod.priv);
+      await pod.priv.mutationQueue;
+      expect([prompts(1), prompts(2), prompts(3)]).toEqual([1, 0, 1]);
       await pod.host.dispose();
     });
 
@@ -8229,6 +8322,30 @@ describe("P2PDraftHost persistence disposal", () => {
         await pod.host.dispose();
       });
 
+      it("keeps the heal owed when a launch save fails inside the healed pass, and launches the rest once at the retry", async () => {
+        const adapter = roundFlowEngine(8);
+        const pod = healPod({ podSize: 8, guests: everyGuest(8), adapter });
+        // Saves: the advance, the pairings, the first launch, the second launch (fails), the
+        // heal's flush, then the healed pass's next launch (fails).
+        saveDraftHostSession
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error("launch save failed"))
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error("healed launch save failed"));
+        await pod.host.advanceRound();
+        await settleAll(pod.priv);
+        // Reach guards: the healed pass's launches entry met its own failed save.
+        expect(pod.events).toContainEqual({ type: "error", message: "Failed to launch matches: healed launch save failed" });
+        expect(startsOf(pod)).toEqual([1, 1, 1, 0, 0, 0, 0]);
+        await heal(pod.priv);
+        await heal(pod.priv);
+        expect(pod.priv.resultState.kind).toBe("clean");
+        expect(startsOf(pod)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+        await pod.host.dispose();
+      });
+
       it("sends the second of a pair's two launches once, and the first not again, when the second's save fails", async () => {
         const adapter = roundFlowEngine(4, { kind: "Traditional", matchType: "Bo3" });
         const pod = healPod({ podSize: 4, guests: everyGuest(4), adapter, kind: "Traditional" });
@@ -8457,6 +8574,88 @@ describe("P2PDraftHost persistence disposal", () => {
         expect(pod.priv.resultState.kind).toBe("clean");
         expect(adapter.generatePairings).toHaveBeenCalledOnce();
         expect(startsOf(pod)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+        await pod.host.dispose();
+      });
+
+      it("ends a healed pass that an engine refusal stops, and later saves run it no more", async () => {
+        const engine = pickFlowEngine([false, true, true]);
+        const submit = engine.adapter.submitPickForSeat.getMockImplementation()!;
+        engine.adapter.submitPickForSeat.mockImplementation(async (seat: number) => {
+          if (seat === 1) throw new Error("bot pick refused");
+          return (submit as (s: number) => Promise<DraftPlayerView>)(seat);
+        });
+        const pod = healPod({ podSize: 3, guests: [], adapter: engine.adapter });
+        const refusals = () => engine.adapter.submitPickForSeat.mock.calls.filter(([seat]) => seat === 1).length;
+        saveDraftHostSession.mockRejectedValueOnce(new Error("pick save failed"));
+        await expect(pod.host.submitHostPick(["p1-s0"])).rejects.toThrow("pick save failed");
+        await heal(pod.priv);
+        // Reach guard: the healed pass reached the refused bot pick.
+        expect(refusals()).toBeGreaterThan(0);
+        const persist = (pod.priv as unknown as { persistSessionStrict: () => Promise<void> }).persistSessionStrict;
+        for (let i = 0; i < 2; i++) {
+          await pod.priv.enqueueAuthoritativeMutation(() => persist.call(pod.priv));
+          await settleAll(pod.priv);
+        }
+        expect(refusals()).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it("keeps the heal owed when an engine refusal ends a healed pass a quiesce has stopped, and picks for each bot once on the resume", async () => {
+        const engine = pickFlowEngine([false, true, true]);
+        const submit = engine.adapter.submitPickForSeat.getMockImplementation()!;
+        let refused = false;
+        let quiesced = null as Promise<void> | null;
+        // The healed pass's first bot pick meets a replacement's quiesce and a
+        // one-off engine refusal, neither of them a failed save.
+        engine.adapter.submitPickForSeat.mockImplementation(async (seat: number) => {
+          if (seat === 1 && !refused && pod.priv.resultState.kind === "clean") {
+            refused = true;
+            quiesced = pod.host.quiesceInstallation();
+            throw new Error("bot pick refused once");
+          }
+          return (submit as (s: number) => Promise<DraftPlayerView>)(seat);
+        });
+        const pod = healPod({ podSize: 3, guests: [], adapter: engine.adapter });
+        saveDraftHostSession.mockRejectedValueOnce(new Error("pick save failed"));
+        await expect(pod.host.submitHostPick(["p1-s0"])).rejects.toThrow("pick save failed");
+        await heal(pod.priv);
+        await quiesced;
+        // Reach guards: the refusal ran inside the healed pass, and the host quiesced.
+        expect(refused).toBe(true);
+        expect(pod.host.canResumeInstallation).toBe(true);
+        // The replacement is cancelled: the predecessor resumes, as the install adapter does.
+        pod.host.resumeInstallation(null, null);
+        await settleAll(pod.priv);
+        await vi.advanceTimersByTimeAsync(30_000);
+        await settleAll(pod.priv);
+        expect(engine.log).toEqual([0, 1, 2]);
+        await pod.host.dispose();
+      });
+
+      it("keeps the heal owed when a one-off view refusal ends a healed pass before any entry owes, so the pass runs again and picks for each bot once", async () => {
+        const engine = pickFlowEngine([false, true, true]);
+        const read = engine.adapter.getViewForSeat.getMockImplementation()!;
+        let refusals = 0;
+        let pickedAtRefusal: number[] = [];
+        // The healed pass's first view read is refused once, before any entry owes.
+        engine.adapter.getViewForSeat.mockImplementation(async (seat: number) => {
+          const running = (pod.priv as unknown as { healPass: Promise<void> | null }).healPass !== null;
+          if (seat === 0 && refusals === 0 && running && pod.priv.resultState.kind === "clean") {
+            refusals += 1;
+            pickedAtRefusal = [...engine.log];
+            throw new Error("view read refused once");
+          }
+          return (read as (s: number) => Promise<DraftPlayerView>)(seat);
+        });
+        const pod = healPod({ podSize: 3, guests: [], adapter: engine.adapter });
+        saveDraftHostSession.mockRejectedValueOnce(new Error("pick save failed"));
+        await expect(pod.host.submitHostPick(["p1-s0"])).rejects.toThrow("pick save failed");
+        await heal(pod.priv);
+        // Reach guards: the refusal ended a healed pass once, before any bot had picked.
+        expect(refusals).toBe(1);
+        expect(pickedAtRefusal).toEqual([0]);
+        expect(pod.events).toContainEqual({ type: "error", message: "heal continuation did not commit: view read refused once" });
+        expect(engine.log).toEqual([0, 1, 2]);
         await pod.host.dispose();
       });
 
