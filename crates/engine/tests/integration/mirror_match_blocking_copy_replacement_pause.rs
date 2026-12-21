@@ -3993,6 +3993,7 @@ fn drive_allenal_moonlit_order_and_blocking(
 ///   batches with copies of the enchanted Ox (keeping their pins), then
 ///   Allenal appends one ControllerChooses Soldier, which prompts with both
 ///   attackers offered.
+///
 /// Either answer seats the prompted token on the chosen attacker; the two
 /// pinned blockers keep their own attackers and all three tokens are exiled at
 /// end of combat. Positive reach guard: both the Order prompt and Moonlit's
