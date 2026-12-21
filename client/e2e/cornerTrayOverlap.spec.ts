@@ -107,11 +107,12 @@ function withFullStack(state: ReturnType<typeof boardState>) {
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline", fullStack = false, railOffset = null as { dx: number; dy: number } | null } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline", fullStack = false, railOffset = null as { dx: number; dy: number } | null, preservePreferences = false } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft, commandZone, railOffset }) => {
+  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft, commandZone, railOffset, preservePreferences }) => {
+    if (preservePreferences && localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
@@ -126,12 +127,16 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
         } }),
       },
     }));
-  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft, commandZone, railOffset });
+  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft, commandZone, railOffset, preservePreferences });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
-  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   const state = boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded);
-  await page.getByRole("textbox").fill(JSON.stringify(fullStack ? withFullStack(state) : state));
+  await importBoardState(page, fullStack ? withFullStack(state) : state);
+}
+
+async function importBoardState(page: Page, state: ReturnType<typeof boardState>) {
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -1281,6 +1286,15 @@ for (const [side, dx] of [["right", 4000], ["left", -4000]] as const)
     await expect.poll(reachable).toEqual({ found: true, onScreen: true, clearOfLog: true, takesPointer: true });
   });
 
+async function dragRail(page: Page, rail: Locator, dx: number) {
+  const box = (await rail.boundingBox())!;
+  const at = { x: box.x + box.width / 2, y: box.y + box.height - 6 };
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x + dx, at.y, { steps: 12 });
+  await page.mouse.up();
+}
+
 test("with the log open, dragging the rail to either edge keeps the commander on screen and takes the pointer", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await loadBoard(page, 2, "art_crop");
@@ -1288,19 +1302,11 @@ test("with the log open, dragging the rail to either edge keeps the commander on
   await openLog(page);
   const rail = page.locator("[data-flex-zone='actionRail']");
   const commander = page.locator("[data-commander-home] [data-command-dock='player'] button[data-object-id]").first();
-  const drag = async (dx: number) => {
-    const box = (await rail.boundingBox())!;
-    const at = { x: box.x + box.width / 2, y: box.y + box.height - 6 };
-    await page.mouse.move(at.x, at.y);
-    await page.mouse.down();
-    await page.mouse.move(at.x + dx, at.y, { steps: 12 });
-    await page.mouse.up();
-  };
   for (const dx of [1500, -3000]) {
     // Dragged in the layout editor, then looked at in play: while editing, the home takes no pointer.
     await page.keyboard.press("Control+Shift+L");
     await expect(page.locator('[data-flex-splitter="top"]')).toBeVisible();
-    await drag(dx);
+    await dragRail(page, rail, dx);
     await page.keyboard.press("Escape");
     await expect(page.locator('[data-flex-splitter="top"]')).toHaveCount(0);
     // A drop past the edge is saved at the edge: the saved offset is the one shown, not the raw drop.
@@ -1321,6 +1327,86 @@ test("with the log open, dragging the rail to either edge keeps the commander on
     }), `dragged by ${dx}`).toBe(true);
   }
 });
+
+for (const [width, hasTouch] of [[1366, false], [1024, true]] as const) {
+  test.describe(`saved rail position at ${width}x768`, () => {
+    test.use({ viewport: { width, height: 768 }, hasTouch });
+
+    for (const side of ["left", "right", "middle"] as const) {
+      test(`with the log open, the hand and bar stay inside the board after reloading a rail dragged ${side}`, async ({ page }) => {
+        await loadBoard(page, 2, "art_crop", { preservePreferences: true });
+        await expect(page.locator("[data-command-dock='player'] button[data-object-id]").first()).toBeVisible({ timeout: 30_000 });
+        await openLog(page);
+        const rail = page.locator("[data-flex-zone='actionRail']");
+        const board = page.locator("[data-game-board-column]");
+        const splitter = page.locator('[data-flex-splitter="top"]');
+        const log = page.getByRole("region", { name: "Game log panel", exact: true });
+        await page.keyboard.press("Control+Shift+L");
+        await expect(splitter).toBeVisible();
+        const column = (await board.boundingBox())!;
+        const dock = (await rail.boundingBox())!;
+        const toMiddle = Math.round(column.x + column.width / 2 - (dock.x + dock.width / 2));
+        await dragRail(page, rail, side === "left" ? -3000 : side === "right" ? 1500 : toMiddle);
+        await page.keyboard.press("Escape");
+        await expect(splitter).toHaveCount(0);
+
+        const savedOffset = () => page.evaluate(() => {
+          const saved = JSON.parse(localStorage.getItem("phase-preferences") ?? "null") as
+            { state?: { flexLayout?: { widgets?: { actionRail?: { dx: number; dy: number } } } } } | null;
+          return saved?.state?.flexLayout?.widgets?.actionRail ?? null;
+        });
+        await expect.poll(savedOffset).not.toBeNull();
+        const offset = await savedOffset();
+
+        await page.reload();
+        await page.goto("/");
+        await importBoardState(page, boardState(2));
+        await expect(page.locator("[data-command-dock='player'] button[data-object-id]").first()).toBeVisible({ timeout: 30_000 });
+        if (!(await log.isVisible())) await openLog(page);
+        await expect(log).toBeVisible();
+        expect(await savedOffset()).toEqual(offset);
+
+        await expect.poll(() => board.evaluate((element, side) => {
+          const bounds = element.getBoundingClientRect();
+          const rail = document.querySelector("[data-flex-zone='actionRail']")?.getBoundingClientRect();
+          const cards = Array.from(element.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]"));
+          const strip = element.querySelector("[data-player-bar-slot] [data-two-mains]");
+          const button = Array.from(element.querySelectorAll("[data-player-bar-slot] button:enabled")).find((button) => {
+            const style = getComputedStyle(button);
+            return button.getClientRects().length > 0 && style.visibility === "visible" && style.pointerEvents !== "none";
+          });
+          const problems: string[] = [];
+          const inside = (node: Element) => {
+            const box = node.getBoundingClientRect();
+            return box.width > 0 && box.height > 0 &&
+              box.left >= Math.max(bounds.left, 0) - 0.5 && box.right <= Math.min(bounds.right, innerWidth) + 0.5 &&
+              box.top >= Math.max(bounds.top, 0) - 0.5 && box.bottom <= Math.min(bounds.bottom, innerHeight) + 0.5;
+          };
+          const takesPointer = (node: Element | undefined) => {
+            if (!node) return false;
+            const box = node.getBoundingClientRect();
+            return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+          };
+          if (rail) {
+            const distance = side === "left" ? rail.left - bounds.left : side === "right" ? bounds.right - rail.right :
+              (rail.left + rail.right - bounds.left - bounds.right) / 2;
+            if (Math.abs(distance) > 2) problems.push(`Rail ${distance}px from ${side}`);
+          } else {
+            problems.push("Rail missing");
+          }
+          if (cards.length !== 6) problems.push(`Expected six hand cards, found ${cards.length}`);
+          cards.forEach((card, index) => {
+            if (!inside(card)) problems.push(`Hand card ${index + 1} outside board or viewport`);
+          });
+          if (!strip || !inside(strip)) problems.push("Bar strip missing or outside board or viewport");
+          if (!takesPointer(cards[Math.floor(cards.length / 2)])) problems.push("Middle hand card misses the pointer");
+          if (!takesPointer(button)) problems.push("Bar button misses the pointer");
+          return problems;
+        }, side)).toEqual([]);
+      });
+    }
+  });
+}
 
 // The commander's home grows with the rail, so it is part of what limits an enlargement beside the
 // player's own cards. A permanent is put where only the home (the tallest part of the rail) would

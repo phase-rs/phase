@@ -6,12 +6,11 @@ import { screenScale } from "../utils/screenScale.ts";
 const MIN_GAP_PX = 12;
 
 /**
- * Centres the hand's fan and the bar's strip together on the free room between the piles widget's right edge
- * and the action rail's left edge (equal clear gaps on both sides), or on the board column's centre when that
- * leaves both gaps equal and at least the minimum clearance. It publishes `--band-centre-shift`, the sideways
- * move from the padded room's centre (where the slot and the hand row lay their content out) to that target,
- * clamped so neither the fan nor the strip touches or tucks under the rail: where the room cannot hold the
- * minimum gaps the pair stays centred in the room, and where it cannot hold the band at all the rail wins.
+ * Centres the hand's fan and the bar's strip together with equal gaps in the free room. The piles and action
+ * rail bound the room on the side of the column they stand on, so a rail on the left bounds the left end.
+ * Widgets outside the band's height leave the room unchanged. When the room is too narrow for the band, the
+ * slot's padded centre takes over. `--band-centre-shift` moves the band from that padded centre and is clamped
+ * to keep it inside the board column. If the column is too narrow for the band, the band centres on the column.
  */
 export function useBandCentring(active: boolean): void {
   useLayoutEffect(() => {
@@ -78,39 +77,53 @@ export function useBandCentring(active: boolean): void {
       const baseCentre = roomCentre + (padLeft - padRight) / 2;
       const boardBox = board?.getBoundingClientRect();
       const boardCentre = boardBox && boardBox.width > 0 ? boardBox.left + boardBox.width / 2 : roomCentre;
+      const slotBox = slot.getBoundingClientRect();
+      const handBox = hand?.getBoundingClientRect();
+      const bandTop = Math.min(slotBox.top, handBox?.top ?? slotBox.top);
+      const bandBottom = Math.max(slotBox.bottom, handBox?.bottom ?? slotBox.bottom);
       // The hand's box is its fan plus 1rem each side, but the fan's end cards turn outward and their painted corners
       // reach past that box: the reach is the cards' own span. The strip is the row plus its even padding (14 per 30px of height).
       const cards = hand ? Array.from(hand.querySelectorAll<HTMLElement>("[data-hand-card]"), (card) => card.getBoundingClientRect()) : [];
       const reach = cards.length > 0 ? Math.max(...cards.map((box) => box.right)) - Math.min(...cards.map((box) => box.left)) : 0;
-      const fan = Math.max(hand?.getBoundingClientRect().width ?? 0, reach);
+      const fan = Math.max(handBox?.width ?? 0, reach);
       const row = frame?.getBoundingClientRect();
       const strip = row ? row.width + 28 * (row.height / 30) : 0;
       const half = Math.max(fan, strip) / 2;
-      // The free room is between the piles widget's right edge and the action rail's left edge; until either has
-      // mounted, the padded room the slot and the hand row lay out in stands in for it.
       const pilesBox = piles?.getBoundingClientRect();
       const railBox = rail?.getBoundingClientRect();
-      const freeLeft = pilesBox && pilesBox.width > 0 && pilesBox.height > 0 ? pilesBox.right : roomLeft + padLeft;
-      const freeRight = railBox && railBox.width > 0 && railBox.height > 0 ? railBox.left : roomLeft + roomWidth - padRight;
+      const hasPiles = pilesBox && pilesBox.width > 0 && pilesBox.height > 0;
+      const hasRail = railBox && railBox.width > 0 && railBox.height > 0;
+      const boardLeft = boardBox && boardBox.width > 0 ? boardBox.left : roomLeft;
+      const boardRight = boardBox && boardBox.width > 0 ? boardBox.right : roomLeft + roomWidth;
+      // Reserve the docked space for widgets that have yet to mount.
+      let freeLeft = hasPiles ? boardLeft : roomLeft + padLeft;
+      let freeRight = hasRail ? boardRight : roomLeft + roomWidth - padRight;
+      for (const box of [hasPiles ? pilesBox : undefined, hasRail ? railBox : undefined]) {
+        if (!box || box.top >= bandBottom || box.bottom <= bandTop) continue;
+        if (box.left + box.width / 2 < boardCentre) {
+          freeLeft = Math.max(freeLeft, box.right);
+        } else {
+          freeRight = Math.min(freeRight, box.left);
+        }
+      }
       const minGap = MIN_GAP_PX * screenScale();
       const leftGap = boardCentre - half - freeLeft;
       const rightGap = freeRight - boardCentre - half;
       const fitsBoardColumn = leftGap >= minGap && rightGap >= minGap && Math.abs(leftGap - rightGap) <= 0.5;
       let centre = fitsBoardColumn ? boardCentre : (freeLeft + freeRight) / 2;
-      // Keep the minimum clear gap where the room allows it, equal gaps otherwise (which is the room's centre),
-      // and never let the band run under the rail.
+      // Keep the minimum clear gap where the room allows it, and equal gaps when only the band fits.
       const minCentre = freeLeft + half + minGap;
       const maxCentre = freeRight - half - minGap;
       if (minCentre <= maxCentre) {
         centre = Math.max(minCentre, Math.min(maxCentre, centre));
-      } else {
-        const roomMin = freeLeft + half;
-        const roomMax = freeRight - half;
-        centre = roomMin <= roomMax
-          ? Math.max(roomMin, Math.min(roomMax, centre))
-          : freeRight - half - minGap;
+      } else if (freeRight - freeLeft < 2 * half) {
+        centre = baseCentre;
       }
-      const shift = Math.round((centre - baseCentre) * 2) / 2;
+      // Clamp after rounding so a fractional column edge cannot let the rounded shift clip the band.
+      const roundedShift = Math.round((centre - baseCentre) * 2) / 2;
+      const shift = boardRight - boardLeft > 2 * half
+        ? Math.max(boardLeft + half - baseCentre, Math.min(boardRight - half - baseCentre, roundedShift))
+        : boardCentre - baseCentre;
       root.style.setProperty("--band-centre-shift", `${shift}px`);
     }
     measureAndSettle();
