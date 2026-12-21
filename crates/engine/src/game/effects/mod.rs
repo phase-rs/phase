@@ -18682,6 +18682,20 @@ pub(crate) fn awaits_resolution_object_choice(ability: &ResolvedAbility) -> bool
                     .iter()
                     .any(|target| matches!(target, TargetRef::Object(_)))
         }
+        // CR 115.10a + CR 608.2d: a described turn-face-up ("turn a creature you
+        // control face up") chooses one object while the instruction is applied,
+        // independently of whether an inherited chain carried a player target. A
+        // literal "target" form carries Stack timing; context references are
+        // determined by the game and never prompt. Once an object target is bound
+        // (single candidate or answered prompt), the choice is made.
+        Effect::TurnFaceUp { target } => {
+            !target.is_context_ref()
+                && !target.contains_source_attachment_host()
+                && !ability
+                    .targets
+                    .iter()
+                    .any(|target| matches!(target, TargetRef::Object(_)))
+        }
         _ => false,
     };
     ability.target_choice_timing == TargetChoiceTiming::Resolution
@@ -18888,6 +18902,9 @@ pub(crate) fn open_resolution_object_choice_candidates(state: &GameState) -> Opt
         }
         Effect::BecomeCopy { .. } => become_copy::linked_copy_candidates(state, chain),
         Effect::PutCounter { .. } => Some(counters::resolution_recipient_candidates(state, chain)),
+        Effect::TurnFaceUp { target } => Some(turn_face_up::resolution_choice_candidates(
+            state, chain, target,
+        )),
         _ => None,
     }
 }
@@ -18942,7 +18959,7 @@ fn open_resolution_object_choice(state: &GameState) -> Option<&ResolvedAbility> 
     }
     let chain = &state.active_ability_continuation_frame()?.pending.chain;
     let awaits_choice = match &chain.effect {
-        Effect::TargetOnly { .. } | Effect::BecomeCopy { .. } => {
+        Effect::TargetOnly { .. } | Effect::BecomeCopy { .. } | Effect::TurnFaceUp { .. } => {
             awaits_resolution_object_choice(chain)
         }
         Effect::PutCounter { .. } => counters::awaits_resolution_recipient_choice(chain),
@@ -24131,6 +24148,10 @@ fn optional_instruction_is_infeasible(
                 && counters::awaits_resolution_recipient_choice(ability)
                 && counters::resolution_recipient_candidates(state, ability).is_empty()
         }
+        // CR 115.10a + CR 608.2d: an optional described turn-face-up ("You may
+        // turn a creature you control face up") with no eligible face-down
+        // object is an impossible option, so it is not offered.
+        Effect::TurnFaceUp { .. } => turn_face_up::optional_is_infeasible(state, ability),
         Effect::Draw { .. } | Effect::TargetOnly { .. } => {
             optional_draw_is_infeasible(state, ability)
         }
@@ -34040,6 +34061,11 @@ fn resolve_chain_body(
             // option; accepting would leave its "when you do" reflexive to
             // read an action that never happened.
             | Effect::CollectEvidence { .. }
+            // CR 115.10a + CR 608.2d: with no eligible face-down object, a
+            // described optional turn-face-up is an impossible option. Decline
+            // it so no performed signal escapes and "If you do" riders stay
+            // gated.
+            | Effect::TurnFaceUp { .. }
             // CR 121.2b + CR 118.12: an unaffordable "may have you draw" is a
             // declined option, so the printed "If they don't" branch runs and
             // its payload is not suppressed by an impossible accept.
@@ -34495,6 +34521,9 @@ fn resolve_chain_body(
         }
         let object_choices = match &ability.effect {
             Effect::BecomeCopy { .. } => become_copy::linked_copy_candidates(state, ability),
+            Effect::TurnFaceUp { target } => Some(turn_face_up::resolution_choice_candidates(
+                state, ability, target,
+            )),
             Effect::PutCounter { target, .. } if !target.contains_source_attachment_host() => {
                 Some(counters::resolution_recipient_candidates(state, ability))
             }
@@ -85752,6 +85781,161 @@ mod untargeted_target_only_choice_tests {
             )),
             "a declaring target does not supply the missing fight subject"
         );
+    }
+
+    /// CR 115.10a + CR 608.2d: an untargeted described turn-face-up is a
+    /// resolution-time object choice only while no object target is bound and
+    /// the filter is not a context reference.
+    #[test]
+    fn awaits_resolution_object_choice_for_described_turn_face_up() {
+        let described = |timing| {
+            let mut ability = ResolvedAbility::new(
+                Effect::TurnFaceUp {
+                    target: TargetFilter::Typed(
+                        TypedFilter::creature().controller(ControllerRef::You),
+                    ),
+                },
+                vec![],
+                ObjectId(100),
+                P0,
+            );
+            ability.target_choice_timing = timing;
+            ability
+        };
+
+        assert!(awaits_resolution_object_choice(&described(
+            TargetChoiceTiming::Resolution
+        )));
+
+        // CR 115.1: a literal "target" form carries Stack timing.
+        assert!(!awaits_resolution_object_choice(&described(
+            TargetChoiceTiming::Stack
+        )));
+
+        // The choice has been made: an object target is bound.
+        let mut bound = described(TargetChoiceTiming::Resolution);
+        bound.targets = vec![TargetRef::Object(ObjectId(5))];
+        assert!(!awaits_resolution_object_choice(&bound));
+
+        for context in [
+            TargetFilter::SelfRef,
+            TargetFilter::ExiledBySource,
+            TargetFilter::ParentTarget,
+        ] {
+            let mut context_ref = described(TargetChoiceTiming::Resolution);
+            context_ref.effect = Effect::TurnFaceUp { target: context };
+            assert!(
+                !awaits_resolution_object_choice(&context_ref),
+                "a context reference is determined by the game, never prompted"
+            );
+        }
+    }
+
+    /// CR 608.2d + CR 116.2b + CR 708.7: the described turn-up candidate scan
+    /// keeps only face-down objects controlled by "you" that an active
+    /// CantBeTurnedFaceUp static does not block. Uses real Karlov Watchdog
+    /// ("Permanents your opponents control can't be turned face up during your
+    /// turn."). The printed single-permanent counterpart is Unable to Scream
+    /// ("As long as enchanted creature is face down, it can't be turned face
+    /// up."), whose static line currently parses with no effect — a parser gap
+    /// this PR does not change.
+    #[test]
+    fn turn_face_up_resolution_candidates_exclude_cant_be_turned_face_up() {
+        const ORACLE_KARLOV_WATCHDOG: &str = "Vigilance\nPermanents your opponents control can't be turned face up during your turn.\nWhenever you attack with three or more creatures, creatures you control get +1/+1 until end of turn.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        // P0 is the active player and controls Karlov Watchdog, so P1's
+        // face-down permanents cannot be turned face up this turn.
+        let blocked = scenario
+            .add_creature_to_hand(P1, "Glacial Stalker", 4, 5)
+            .id();
+        let eligible = scenario.add_creature_to_hand(P0, "Sagu Archer", 2, 5).id();
+        let source = scenario
+            .add_creature_from_oracle(P0, "Karlov Watchdog", 3, 2, ORACLE_KARLOV_WATCHDOG)
+            .id();
+        let mut runner = scenario.build();
+
+        let mut events = Vec::new();
+        for (controller, card) in [(P1, blocked), (P0, eligible)] {
+            crate::game::morph::play_face_down(runner.state_mut(), controller, card, &mut events)
+                .expect("stage the face-down candidate through the production entry");
+        }
+        assert!(
+            !turn_face_up::object_can_be_turned_face_up(runner.state(), blocked),
+            "printed Karlov Watchdog blocks P1's face-down permanent during P0's turn"
+        );
+        assert!(
+            turn_face_up::object_can_be_turned_face_up(runner.state(), eligible),
+            "positive reach-guard: a face-down permanent P0 controls is eligible"
+        );
+
+        // P1's described turn-up filter ("a permanent you control") matches P1's
+        // blocked Glacial Stalker; the candidate scan must exclude it.
+        let mut ability = ResolvedAbility::new(
+            Effect::TurnFaceUp {
+                target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+            },
+            vec![],
+            source,
+            P1,
+        );
+        ability.target_choice_timing = TargetChoiceTiming::Resolution;
+        let target = match &ability.effect {
+            Effect::TurnFaceUp { target } => target,
+            _ => unreachable!(),
+        };
+        let candidates =
+            turn_face_up::resolution_choice_candidates(runner.state(), &ability, target);
+        assert!(
+            candidates.is_empty(),
+            "Karlov Watchdog removes P1's blocked candidate from the scan, got {candidates:?}"
+        );
+    }
+
+    /// CR 608.2d: an open ChooseFromZoneChoice prompt parked by a described
+    /// Resolution-timed TurnFaceUp exposes its live eligible candidates through
+    /// `open_resolution_object_choice_candidates`.
+    #[test]
+    fn open_resolution_object_choice_candidates_recognizes_turn_face_up() {
+        let mut scenario = GameScenario::new();
+        let first = scenario
+            .add_creature_to_hand(P0, "Glacial Stalker", 4, 5)
+            .id();
+        let second = scenario.add_creature_to_hand(P0, "Sagu Archer", 2, 5).id();
+        let mut runner = scenario.build();
+
+        let mut events = Vec::new();
+        for card in [first, second] {
+            crate::game::morph::play_face_down(runner.state_mut(), P0, card, &mut events)
+                .expect("stage the face-down candidate through the production entry");
+        }
+
+        let mut ability = ResolvedAbility::new(
+            Effect::TurnFaceUp {
+                target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+            },
+            vec![],
+            ObjectId(100),
+            P0,
+        );
+        ability.target_choice_timing = TargetChoiceTiming::Resolution;
+        resolve_ability_chain(runner.state_mut(), &ability, &mut events, 0).unwrap();
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ChooseFromZoneChoice { .. }
+            ),
+            "two eligible candidates must park and prompt, got {:?}",
+            runner.state().waiting_for
+        );
+
+        let mut live = open_resolution_object_choice_candidates(runner.state())
+            .expect("the open TurnFaceUp choice must expose its live candidates");
+        live.sort_by_key(|id| id.0);
+        let mut expected = vec![first, second];
+        expected.sort_by_key(|id| id.0);
+        assert_eq!(live, expected);
     }
 }
 

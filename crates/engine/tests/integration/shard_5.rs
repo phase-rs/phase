@@ -436,6 +436,7 @@ mod turn_based_draw_step_miracle_offer;
 mod turn_control_game_end;
 mod turn_control_priority_softlock;
 mod turn_control_semantic_owner;
+mod turn_face_up_targeted_selection;
 mod twice_instead_repeat_for;
 mod twilight_prophet_upkeep_drain_1375;
 mod twinflame_paused_copy_referent;

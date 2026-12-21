@@ -34615,6 +34615,7 @@ fn single_declared_slot_filter(
             ..
         } | Effect::Destroy { .. }
             | Effect::TargetOnly { .. }
+            | Effect::TurnFaceUp { .. }
             | Effect::ChangeZone { .. }
             | Effect::Bounce { .. }
             | Effect::GainControl { .. }

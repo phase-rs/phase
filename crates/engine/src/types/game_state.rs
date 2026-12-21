@@ -27023,12 +27023,132 @@ impl GameState {
         Ok(())
     }
 
+    /// CR 608.2b: v0.147.1 saved targeted TurnFaceUp nodes with no recorded
+    /// target because that release exposed no target slot; at this head those
+    /// nodes require a stack target. Walks every executable branch
+    /// (`sub_ability`, `else_ability`, coin branches) and every parked
+    /// continuation carrier, refusing only legacy nodes whose stack-time target
+    /// is still unbound. Resolution-timed described choices and saves written
+    /// by this head keep loading.
+    fn has_unbound_legacy_turn_face_up_target(&self) -> bool {
+        fn walk(state: &GameState, node: &ResolvedAbility) -> bool {
+            let unbound = matches!(
+                &node.effect,
+                crate::types::ability::Effect::TurnFaceUp { target }
+                    if !target.is_context_ref()
+            ) && node.target_choice_timing
+                == crate::types::ability::TargetChoiceTiming::Stack
+                && node.targets.is_empty()
+                && crate::game::ability_utils::has_required_target_slot(state, node)
+                    .unwrap_or(true);
+            unbound || node.child_links().any(|(_, child)| walk(state, child))
+        }
+
+        let mut found = self
+            .stack
+            .iter()
+            .chain(&self.resolving_stack_entry)
+            .chain(self.persisted_staged_copy_entries())
+            .filter_map(|entry| entry.ability())
+            .any(|ability| walk(self, ability));
+        if !found {
+            self.for_each_loop_ability_carrier(&mut |_, ability| {
+                found |= walk(self, ability);
+            });
+        }
+        // CR 601.2c + CR 601.2h: a cast suspended after target declaration —
+        // at mana payment or a post-target optional/additional cost prompt —
+        // carries its resolved ability on a pending-cast owner instead of on
+        // the stack. Check each owner only once targets are declared: skip
+        // target selection itself, mode/splice prompts that precede targets, and
+        // any flow whose `deferred_target_selection` still owes target choice.
+        if !found {
+            let target_selection_still_pending = matches!(
+                &self.waiting_for,
+                WaitingFor::TargetSelection { .. }
+                    | WaitingFor::ModeChoice { .. }
+                    | WaitingFor::SpliceOffer { .. }
+            );
+            if !target_selection_still_pending {
+                found = PendingCastOwner::ALL.into_iter().any(|owner| {
+                    self.pending_cast_at(owner).is_some_and(|pending| {
+                        !pending.deferred_target_selection && walk(self, &pending.ability)
+                    })
+                });
+            }
+        }
+        if !found {
+            found = self.resolution_stack.iter().any(|frame| match frame {
+                ResolutionFrame::OptionalEffect(frame) => walk(self, &frame.ability),
+                ResolutionFrame::AbilityContinuation(frame) => {
+                    walk(self, &frame.pending.chain)
+                        || frame
+                            .pending
+                            .player_scope_tail
+                            .as_ref()
+                            .is_some_and(|tail| walk(self, &tail.after_scope))
+                }
+                ResolutionFrame::RepeatFor(frame) => walk(self, &frame.ability),
+                ResolutionFrame::RepeatUntil(frame) => walk(self, &frame.ability),
+                ResolutionFrame::RepeatedOptionalPayment(frame) => {
+                    frame.pending.as_deref().is_some_and(|pending| {
+                        walk(self, &pending.payment_unit) || walk(self, &pending.reflexive)
+                    })
+                }
+                ResolutionFrame::ChooseOneOf(frame) => frame
+                    .continuation
+                    .as_deref()
+                    .is_some_and(|continuation| walk(self, continuation)),
+                ResolutionFrame::CoinFlip(frame) => {
+                    frame
+                        .win_effect
+                        .as_deref()
+                        .is_some_and(|branch| walk(self, branch))
+                        || frame
+                            .lose_effect
+                            .as_deref()
+                            .is_some_and(|branch| walk(self, branch))
+                }
+                ResolutionFrame::PerPlayerZoneChoice(frame) => walk(self, &frame.ability),
+                ResolutionFrame::PerCategoryZoneChoice(frame) => walk(self, &frame.pending.ability),
+                ResolutionFrame::UnlessCompletion(_)
+                | ResolutionFrame::ChangeZone(_)
+                | ResolutionFrame::BatchDelivery(_)
+                | ResolutionFrame::CounterMoves(_)
+                | ResolutionFrame::CounterRemovals(_)
+                | ResolutionFrame::CounterAdditions(_)
+                | ResolutionFrame::CopyToken(_)
+                | ResolutionFrame::DebugCardEntries(_)
+                | ResolutionFrame::EachPlayerCopyChosen(_)
+                | ResolutionFrame::VoteBallot(_)
+                | ResolutionFrame::DieRoll(_)
+                | ResolutionFrame::Proliferate(_)
+                | ResolutionFrame::MultiDraw(_)
+                | ResolutionFrame::Discard(_)
+                | ResolutionFrame::ConniveReentry(_)
+                | ResolutionFrame::LifeTotalAssignment(_)
+                | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::MutateMerge(_)
+                | ResolutionFrame::CipherEncode(_)
+                | ResolutionFrame::EntryAttackSeat(_)
+                | ResolutionFrame::PostReplacement(_) => false,
+            });
+        }
+        found
+    }
+
     /// Validate entries that can still resolve. Historical stack entries in the
     /// rules journal may still contain bare keyword-action ids.
     fn refuse_unresolvable_persisted_stack(&self) -> Result<(), PersistedRestoreError> {
         use super::identifiers::LEGACY_INCARNATION;
         const MISSING_SOURCE: &str =
             "pending Crew, Saddle or Station is missing its source incarnation";
+
+        if self.has_unbound_legacy_turn_face_up_target() {
+            return Err(PersistedRestoreError::UnsupportedStackObject(
+                "targeted TurnFaceUp stack object is missing its recorded target",
+            ));
+        }
 
         for entry in self
             .stack
