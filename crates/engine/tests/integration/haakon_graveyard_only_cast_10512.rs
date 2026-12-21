@@ -979,6 +979,8 @@ struct TinybonesBoard {
     stolen: ObjectId,
     /// The paid-cast offer named the stolen card.
     offered: bool,
+    /// Any paid-cast offer opened during the trigger's resolution.
+    cast_offer_seen: bool,
 }
 
 /// P0's Tinybones attacks P1 unblocked; P1's graveyard holds `stolen` (and the
@@ -1015,7 +1017,7 @@ fn tinybones_steals(steal_haakon: bool, mana: &[ManaType]) -> TinybonesBoard {
     r.declare_attackers(&[(tinybones, engine::game::combat::AttackTarget::Player(P1))])
         .expect("Tinybones attacks P1");
     let mut offered = false;
-    let mut cast_tried = false;
+    let mut cast_offer_seen = false;
     for _ in 0..40 {
         let result = match r.state().waiting_for.clone() {
             WaitingFor::DeclareBlockers { .. } => r.declare_blockers(&[]),
@@ -1029,9 +1031,9 @@ fn tinybones_steals(steal_haakon: bool, mana: &[ManaType]) -> TinybonesBoard {
             WaitingFor::CastOffer {
                 kind: CastOfferKind::GraveyardPaidCast { hit_card, .. },
                 ..
-            } if !cast_tried => {
+            } if !cast_offer_seen => {
                 offered = hit_card == stolen;
-                cast_tried = true;
+                cast_offer_seen = true;
                 add_mana(&mut r, mana);
                 match r.act(GameAction::GraveyardPaidCastChoice {
                     choice: CastChoice::Cast,
@@ -1061,7 +1063,7 @@ fn tinybones_steals(steal_haakon: bool, mana: &[ManaType]) -> TinybonesBoard {
         };
         result.expect("drive Tinybones' attack");
     }
-    assert!(cast_tried, "reach: Tinybones' paid-cast offer appeared");
+    assert_eq!(r.life(P1), 19, "reach: Tinybones dealt combat damage to P1");
     // The offering resolution and combat finished: the loop above can also stop
     // by running out of actions.
     assert!(
@@ -1079,14 +1081,24 @@ fn tinybones_steals(steal_haakon: bool, mana: &[ManaType]) -> TinybonesBoard {
         Phase::PostCombatMain,
         "combat must have finished"
     );
-    TinybonesBoard { r, stolen, offered }
+    TinybonesBoard {
+        r,
+        stolen,
+        offered,
+        cast_offer_seen,
+    }
 }
 
-/// CR 109.5 + CR 601.3: P0 can't cast P1's Haakon from P1's graveyard.
+/// CR 109.5 + CR 601.3 + CR 608.2d: P0 can't cast P1's Haakon from P1's
+/// graveyard, so the paid-cast offer never opens.
 #[test]
 fn tinybones_cannot_cast_an_opponents_haakon_from_their_graveyard() {
     let b = tinybones_steals(true, HAAKON_MANA);
-    assert!(b.offered, "reach: the offer named Haakon");
+    assert!(
+        !b.cast_offer_seen,
+        "CR 608.2d: an impossible cast must not open an offer"
+    );
+    assert!(!b.offered, "no paid-cast offer named Haakon");
     assert_haakon_parsed(&b.r, b.stolen);
     assert_eq!(
         b.r.state().objects[&b.stolen].zone,
@@ -1101,6 +1113,7 @@ fn tinybones_cannot_cast_an_opponents_haakon_from_their_graveyard() {
 #[test]
 fn control_tinybones_casts_an_opponents_bears_from_their_graveyard() {
     let b = tinybones_steals(false, BEARS_MANA);
+    assert!(b.cast_offer_seen, "reach: the paid-cast offer appeared");
     assert!(b.offered, "reach: the offer named the Bears");
     let bears = object_named_in(&b.r, BEARS, Zone::Battlefield);
     assert_eq!(
