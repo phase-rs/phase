@@ -888,7 +888,9 @@ impl CardDatabase {
     /// are unioned, so when lists are attached with `with_bracket_lists`, a
     /// stale export cannot suppress a newly curated Game Changer. Other axes
     /// likewise retain signals from either source. An export-loaded database
-    /// attaches no lists and reads the export's stamps alone.
+    /// attaches no lists and reads the export's stamps alone, unless no
+    /// record stamps Permanent Fast Mana — then the export predates the
+    /// field, and the compiled-in bundled lists are attached as a backfill.
     /// Returns all-false `BracketSignals` when the name is unknown to both.
     ///
     /// Multi-face combined names (`"A // B"` — partner pairs, MDFCs, split,

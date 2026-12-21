@@ -84,7 +84,6 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "sanctum lurker",
     "sphinx of foresight",
     "spoils of the vault",
-    "urza's rage",
     "voltaic visionary",
     "witherbloom apprentice",
     "zimone the calculating",
