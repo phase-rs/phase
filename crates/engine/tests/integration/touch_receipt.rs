@@ -333,8 +333,8 @@ fn a_second_touch_moves_from_revision_past_the_first_touch() {
     );
 }
 
-/// A takeback installs the pre-touch board and advances the revision; the
-/// raised revision is what withdraws the receipt.
+/// Taking back the touch installs the board from before it, which never held a
+/// receipt.
 #[test]
 fn takeback_after_a_touch_publishes_no_receipt() {
     let (mut runner, bile, _hyena) = two_player_scene(false);
@@ -360,6 +360,52 @@ fn takeback_after_a_touch_publishes_no_receipt() {
     );
     assert!(state.state_revision > after_touch_revision);
     assert_eq!(state.touch_receipt, None);
+    assert_eq!(own_touch(state, Some(P0)), None);
+}
+
+/// A board that once held a receipt can come back later at a higher revision:
+/// after a touch, a later action (here passing priority) withdraws the
+/// receipt, and taking that action back restores the board from right after
+/// the touch, receipt and all, while the takeback raises the revision. The
+/// old receipt must not match the new revision, so the player sees no touch.
+#[test]
+fn takeback_after_a_later_action_does_not_republish_the_old_receipt() {
+    let (mut runner, bile, _hyena) = two_player_scene(false);
+    let state = runner.state_mut();
+
+    let touch = touch_action(bile, state);
+    apply(state, P0, touch).expect("touch applies");
+    assert!(
+        own_touch(state, Some(P0)).is_some(),
+        "reach guard: the touch published its receipt"
+    );
+
+    let action = GameAction::PassPriority;
+    let mut ledger = TakebackLedger::new(state.game_number);
+    ledger.admit_action(&action).expect("the pass is admitted");
+    let capture = TakebackLedger::capture(state, Some(&action));
+    let result = apply(state, P0, action.clone()).expect("the pass applies");
+    ledger.record_human_action(state, P0, capture, &action, &result, &[P1]);
+    assert_eq!(
+        own_touch(state, Some(P0)),
+        None,
+        "the pass moved the board past the touch's decision"
+    );
+
+    let outcome = ledger
+        .request(state, P0, RewindTarget::LastAction, &[P1])
+        .expect("takeback request resolves");
+    assert_eq!(
+        outcome,
+        TakebackOutcome::Resolved(TakebackResolution::Approved)
+    );
+    let restored_receipt = state
+        .touch_receipt
+        .expect("reach guard: the restored board is the one right after the touch");
+    assert!(
+        state.state_revision > restored_receipt.at_revision,
+        "takeback raises the revision above the restored receipt's revision"
+    );
     assert_eq!(own_touch(state, Some(P0)), None);
 }
 
