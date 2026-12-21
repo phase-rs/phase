@@ -650,7 +650,9 @@ for (const pointer of ["mouse", "finger"] as const) {
       });
       const touchTargets = () => page.evaluate(() => (window as unknown as TouchObservation).touchTargets);
       const bileIds = [330, 331] as const;
-      await page.setViewportSize({ width: 1366, height: 768 });
+      // At smaller viewports the stack's rules-text bubble can cross the mouse
+      // resting at the old count position and trigger a second touch.
+      await page.setViewportSize({ width: 1920, height: 1080 });
       await loadBoard(page, 2, {
         withVileBile: true,
         customize: (state) => {
@@ -694,12 +696,9 @@ for (const pointer of ["mouse", "finger"] as const) {
       }
       await expect(page.getByRole("button", { name: "Collapse Vile Bile group", exact: true })).toBeVisible();
       if (pointer === "mouse") {
-        // Opening exposes the anchor; the stack can briefly cover it and cause re-entry.
-        await expect.poll(async () => {
-          const targets = await touchTargets();
-          return targets.length > 0 && targets.every(id => id === bileIds[0]);
-        }).toBe(true);
-        await expect.poll(() => anchor.evaluate((el, { point: { x, y }, faceObstructions }) => {
+        // Expanding the fan slides the first face under the stationary mouse.
+        await expect.poll(touchTargets).toEqual([bileIds[0]]);
+        expect(await anchor.evaluate((el, { point: { x, y }, faceObstructions }) => {
           const hit = document.elementFromPoint(x, y);
           return hit?.closest("[data-permanent-card]") === el && !hit.closest(faceObstructions);
         }, { point, faceObstructions })).toBe(true);
@@ -732,18 +731,9 @@ for (const pointer of ["mouse", "finger"] as const) {
         }
         throw new Error("No unobstructed point on the settled second Vile Bile face");
       }, faceObstructions);
-      if (pointer === "mouse") {
-        await page.mouse.move(facePoint.x, facePoint.y);
-        await expect.poll(async () => {
-          const targets = await touchTargets();
-          const firstFrontTouch = targets.indexOf(bileIds[1]);
-          return targets.at(-1) === bileIds[1] && targets.every((id, index) =>
-            id === bileIds[0] || (index >= firstFrontTouch && id === bileIds[1]));
-        }).toBe(true);
-      } else {
-        await page.touchscreen.tap(facePoint.x, facePoint.y);
-        await expect.poll(touchTargets).toEqual([bileIds[1]]);
-      }
+      if (pointer === "mouse") await page.mouse.move(facePoint.x, facePoint.y);
+      else await page.touchscreen.tap(facePoint.x, facePoint.y);
+      await expect.poll(touchTargets).toEqual(pointer === "mouse" ? [...bileIds] : [bileIds[1]]);
     });
   });
 }
