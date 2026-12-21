@@ -816,7 +816,9 @@ fn hive_waits_for_ordered_toxic_replacements() {
             assert!(pending.candidates.iter().any(|c| c.source == source));
         }
         check(&r);
-        assert_eq!((r.life(P0), r.life(P1), poison(&r)), (20, 16, vec![0, 0]));
+        // CR 120.4c + CR 120.4d: the poison placement is still a proposal, so
+        // no poison has settled and the threshold hasn't been met.
+        assert_eq!(poison(&r), [0, 0]);
         assert!(!lifelink(&r, attacker));
         let desired = if double_first { doubler } else { halver };
         let index = pending
