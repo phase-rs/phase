@@ -730,7 +730,7 @@ test("a rail dragged to the left half is cleared there, and a card to its right 
   expect([Math.round(after.x), Math.round(after.y), Math.round(after.width)]).toEqual([Math.round(supportAt.x), Math.round(supportAt.y), Math.round(supportAt.width)]);
 });
 
-test("a pile's expand badge is cleared when the rail covers only the badge", async ({ page }) => {
+test("the rail clears a pile's face and its expand badge after a drag", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await loadBoard(page, 2, "art_crop", { piles: true });
   const badge = page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] button[aria-label^='Expand'][aria-label$='group']").first();
