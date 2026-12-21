@@ -166,9 +166,9 @@ pub fn eligible_ai_decision(
     })
 }
 
-/// CR 732.2a: the loop-recording key an AI seat reports now, as that seat. By the USER's ruling
-/// an AI seat holds its key through its own turns (CR 102.1 + CR 805.4a: every member of the
-/// active team), read off the live state at each driver run. The lowest such seat goes first.
+/// CR 732.2a: the loop-recording key an AI seat reports now, as that seat. An AI seat holds its
+/// key through each of its own turns and releases it otherwise (CR 102.1 + CR 805.4a: every member
+/// of the active team), read off the live state at each driver run. The lowest such seat goes first.
 pub fn due_loop_recording_key(
     state: &GameState,
     ai_players: &HashSet<PlayerId>,
@@ -183,10 +183,7 @@ pub fn due_loop_recording_key(
                 .iter()
                 .copied()
                 .filter(|&seat| {
-                    state
-                        .players
-                        .iter()
-                        .any(|player| player.id == seat && !player.is_eliminated)
+                    engine::game::players::is_alive(state, seat)
                         && state.loop_keys_held.contains(&seat)
                             != engine::game::players::is_turn_player(state, seat)
                 })

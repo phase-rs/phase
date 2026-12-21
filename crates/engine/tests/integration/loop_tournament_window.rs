@@ -153,7 +153,7 @@ fn interactive_first_offer(db: &CardDatabase) -> Offer {
         .expect("Interactive offers the Altar period")
 }
 
-/// V1: a seat holding its key from its first action is offered exactly what Interactive offers.
+/// A seat holding its key from its first action is offered exactly what Interactive offers.
 #[test]
 fn a_window_held_from_the_first_action_offers_as_interactive_does() {
     let Some(db) = shared_card_db() else { return };
@@ -176,7 +176,7 @@ fn a_window_held_from_the_first_action_offers_as_interactive_does() {
     assert_eq!(held, interactive);
 }
 
-/// V2: a press released before a full period offers nothing, and the release drops the seat's
+/// A press released before a full period offers nothing, and the release drops the seat's
 /// evidence.
 #[test]
 fn a_release_before_a_full_period_drops_the_evidence_and_offers_nothing() {
@@ -193,7 +193,7 @@ fn a_release_before_a_full_period_drops_the_evidence_and_offers_nothing() {
     assert_eq!(board.first_offer(1, HALVES), None);
 }
 
-/// V3: a press drops the seat's plays recorded before it inside another seat's window, so its
+/// A press drops the seat's plays recorded before it inside another seat's window, so its
 /// first offer comes one period after the press.
 #[test]
 fn a_press_drops_the_seats_earlier_evidence() {
@@ -215,7 +215,7 @@ fn a_press_drops_the_seats_earlier_evidence() {
     assert_eq!(offer.axes, [ResourceAxis::Life(P0), ResourceAxis::Casts]);
 }
 
-/// V4 (CR 732.2a): a seat's plays recorded inside another seat's window are never named or
+/// CR 732.2a: a seat's plays recorded inside another seat's window are never named or
 /// offered to it.
 #[test]
 fn a_seat_is_offered_only_inside_its_own_window() {
@@ -229,7 +229,7 @@ fn a_seat_is_offered_only_inside_its_own_window() {
     );
 }
 
-/// V5: once no window is open, the next action drops the trace.
+/// Once no window is open, the next action drops the trace.
 #[test]
 fn no_open_window_leaves_no_trace() {
     let Some(db) = shared_card_db() else { return };
@@ -269,7 +269,7 @@ fn no_open_window_leaves_no_trace() {
     assert!(play_trace_view(runner.state()).is_none());
 }
 
-/// V6 (CR 732.2a): a standing offer outlives the release of the key, and a take performs it.
+/// CR 732.2a: a standing offer outlives the release of the key, and a take performs it.
 #[test]
 fn a_standing_offer_outlives_a_release() {
     let Some(db) = shared_card_db() else { return };
@@ -326,7 +326,7 @@ fn terminal(state: &GameState) -> Option<Terminal> {
     }
 }
 
-/// V7 (CR 104.4b + CR 732.4): Worldgorger Dragon returned by Animate Dead is a mandatory loop,
+/// CR 104.4b + CR 732.4: Worldgorger Dragon returned by Animate Dead is a mandatory loop,
 /// drawn inside an open window and run on outside every window.
 #[test]
 fn a_mandatory_trigger_loop_draws_only_inside_a_window() {
@@ -386,7 +386,7 @@ fn a_mandatory_trigger_loop_draws_only_inside_a_window() {
     }
 }
 
-/// V8 (CR 605.4a + CR 104.4b): Toph, the First Metalbender makes Caged Sun's chosen-green mana
+/// CR 605.4a + CR 104.4b: Toph, the First Metalbender makes Caged Sun's chosen-green mana
 /// trigger on its own production, a mandatory triggered-mana loop, drawn inside an open window
 /// and left to Off's reading outside every window.
 #[test]
@@ -435,7 +435,7 @@ fn a_mandatory_triggered_mana_loop_draws_only_inside_a_window() {
     }
 }
 
-/// V9: Interactive ignores the key, so a press and release changes nothing it offers.
+/// Interactive ignores the key, so a press and release changes nothing it offers.
 #[test]
 fn interactive_ignores_the_key() {
     let Some(db) = shared_card_db() else { return };
@@ -452,7 +452,7 @@ fn interactive_ignores_the_key() {
     assert_eq!(offer, interactive);
 }
 
-/// V10: a rewind keeps the live key and drops the seat's evidence across the flip.
+/// A rewind keeps the live key and drops the seat's evidence across the flip.
 #[test]
 fn a_rewind_carries_the_live_key_and_drops_evidence_across_a_flip() {
     let Some(db) = shared_card_db() else { return };
@@ -471,7 +471,7 @@ fn a_rewind_carries_the_live_key_and_drops_evidence_across_a_flip() {
     assert_eq!(entries_of(&snapshot, P0), 0);
 }
 
-/// V17 (CR 704.5a + CR 800.4a): a holder who leaves the game no longer holds a window open.
+/// CR 704.5a + CR 800.4a: a holder who leaves the game no longer holds a window open.
 #[test]
 fn an_eliminated_holders_window_closes() {
     let Some(db) = shared_card_db() else { return };

@@ -50946,11 +50946,7 @@ impl GameState {
             LoopDetectionMode::Off => false,
             LoopDetectionMode::Interactive => true,
             LoopDetectionMode::Tournament => {
-                self.loop_keys_held.contains(&seat)
-                    && self
-                        .players
-                        .iter()
-                        .any(|player| player.id == seat && !player.is_eliminated)
+                self.loop_keys_held.contains(&seat) && crate::game::players::is_alive(self, seat)
             }
         }
     }
