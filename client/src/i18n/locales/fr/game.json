@@ -2257,6 +2257,11 @@
     "attachments": "Avec {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Payer le coût de progéniture de {{cost}} ?",
+      "pay": "Payer la progéniture",
+      "without": "Continuer sans progéniture"
+    },
     "buyback": {
       "question": "Payer le coût de rappel de {{cost}} ?",
       "pay": "Payer le rappel",

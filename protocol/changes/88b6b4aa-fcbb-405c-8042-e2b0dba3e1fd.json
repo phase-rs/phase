@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Replace the Buyback declaration question with PayKeywordCost for fixed Buyback and Offspring offers"
+}

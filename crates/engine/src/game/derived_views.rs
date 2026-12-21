@@ -835,11 +835,19 @@ pub enum KickerFamily {
     },
 }
 
+/// CR 601.2b: fixed one-shot additions announced during casting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FixedCostKeyword {
+    Buyback,
+    Offspring,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceQuestion {
-    /// CR 702.27a + CR 601.2b: the fixed addition declared at this prompt.
-    PayBuyback {
+    /// CR 601.2b: announce this addition before payment.
+    PayKeywordCost {
+        keyword: FixedCostKeyword,
         cost: ManaCost,
     },
     /// CR 702.33a: the offered addition, before determining the total cost.
@@ -1034,7 +1042,7 @@ fn choice_default(
     outcomes: &[ChoiceOutcomeView; 2],
 ) -> Option<AutoMayChoice> {
     match question {
-        ChoiceQuestion::PayBuyback { .. }
+        ChoiceQuestion::PayKeywordCost { .. }
         | ChoiceQuestion::PayKicker { .. }
         | ChoiceQuestion::Generic { .. }
         | ChoiceQuestion::PayLifeForEntry { .. } => None,
@@ -1260,22 +1268,46 @@ fn optional_cost_presentation(
 
     let interaction_id = super::interaction::single_prompt_id_for_viewer(state, *player, viewer);
     let (question, outcomes) = if let AdditionalCost::Optional { cost: operand, .. } = offer {
-        let cost = super::casting_costs::buyback_declaration(state)?;
-        // Unlike kicker, the unkeyed price itself does not disclose a keyword.
+        use super::casting_costs;
         let (_, seen, printed) = visible_face?;
-        if *origin != AdditionalCostOrigin::Other
-            || gift_kind.is_some()
+        if gift_kind.is_some()
             || seen
                 .base_printed_ref
                 .as_ref()
                 .is_some_and(|base| base != printed)
-            || !super::casting_costs::unique_buyback(&seen.keywords, operand)
             || !super::interaction::valid_single_prompt_binding(state, interaction_id.as_ref())
         {
             return None;
         }
+        let (keyword, cost) = match origin {
+            AdditionalCostOrigin::Other => {
+                let price = casting_costs::buyback_declaration(state)?;
+                casting_costs::unique_buyback(&seen.keywords, operand).then_some(())?;
+                (FixedCostKeyword::Buyback, price)
+            }
+            AdditionalCostOrigin::Offspring => {
+                let price = casting_costs::offspring_declaration(state)?;
+                if visible.additional_cost_prompt != pending_cast.additional_cost_prompt
+                    || visible.additional_cost_queue.first()
+                        != pending_cast.additional_cost_queue.first()
+                    || !casting_costs::unique_offspring(&seen.keywords, &price)
+                {
+                    return None;
+                }
+                (FixedCostKeyword::Offspring, price)
+            }
+            AdditionalCostOrigin::Kicker
+            | AdditionalCostOrigin::Casualty
+            | AdditionalCostOrigin::Squad
+            | AdditionalCostOrigin::Replicate
+            | AdditionalCostOrigin::Conspire
+            | AdditionalCostOrigin::Bargain
+            | AdditionalCostOrigin::Teamwork
+            | AdditionalCostOrigin::Gift
+            | AdditionalCostOrigin::Printed => return None,
+        };
         (
-            ChoiceQuestion::PayBuyback { cost },
+            ChoiceQuestion::PayKeywordCost { keyword, cost },
             [
                 outcome(AutoMayChoice::Accept, ChoiceOutcomeLabel::Accept),
                 outcome(AutoMayChoice::Decline, ChoiceOutcomeLabel::Decline),

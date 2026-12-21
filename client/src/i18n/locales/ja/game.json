@@ -2298,6 +2298,11 @@
     "attachments": "{{names}}がついている"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "新生コスト{{cost}}を支払いますか？",
+      "pay": "新生コストを支払う",
+      "without": "新生なしで続ける"
+    },
     "buyback": {
       "question": "バイバック・コスト{{cost}}を支払いますか？",
       "pay": "バイバックを支払う",
