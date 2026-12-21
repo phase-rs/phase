@@ -11204,31 +11204,109 @@ pub(crate) fn goading_players_for_creature_gated(
     if obj.zone != Zone::Battlefield || obj.is_phased_out() {
         return HashSet::new();
     }
-    let mut players = obj.goaded_by.clone();
-
-    // CR 701.15b + CR 611.2a/b: A resolving effect designates the exact
-    // registered object for its stated lifetime. Its controller is the goader;
-    // removing abilities from the recipient does not remove that designation.
-    players.extend(state.transient_continuous_effects.iter().filter_map(|tce| {
-        (matches!(tce.affected, TargetFilter::SpecificObject { id } if id == creature_id)
-            && tce.modifications.iter().any(|modification| {
-                matches!(
-                    modification,
-                    ContinuousModification::AddStaticMode {
-                        mode: StaticMode::Goaded
-                    }
-                )
-            })
-            && super::layers::transient_effect_is_live(state, tce))
-        .then_some(tce.controller)
-    }));
-
+    let transients = state
+        .transient_continuous_effects
+        .iter()
+        .filter_map(|effect| transient_goad(state, effect, |id| id == creature_id))
+        .map(|(_, player)| player);
     if has_goad_static {
         crate::game::perf_counters::record_static_full_scan();
-        players.extend(goad_static_hits_for_creature(state, creature_id).map(|(p, _)| p));
+    }
+    let statics = has_goad_static.then(|| goad_static_sources(state));
+    goading_players_for_permanent(state, obj, transients, statics.into_iter().flatten()).collect()
+}
+
+/// CR 701.15b + CR 611.2a: a live resolution-created designation records its
+/// player on the exact registered recipient, independently of its abilities.
+fn transient_goad(
+    state: &GameState,
+    effect: &TransientContinuousEffect,
+    includes: impl FnOnce(ObjectId) -> bool,
+) -> Option<(ObjectId, PlayerId)> {
+    let &TargetFilter::SpecificObject { id } = &effect.affected else {
+        return None;
+    };
+    (includes(id)
+        && effect.modifications.iter().any(|modification| {
+            matches!(
+                modification,
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::Goaded,
+                }
+            )
+        })
+        && super::layers::transient_effect_is_live(state, effect))
+    .then_some((id, effect.controller))
+}
+
+fn goading_players_for_permanent<'a>(
+    state: &'a GameState,
+    object: &'a GameObject,
+    transients: impl Iterator<Item = PlayerId> + 'a,
+    statics: impl Iterator<Item = (&'a GameObject, &'a TargetFilter)> + 'a,
+) -> impl Iterator<Item = PlayerId> + 'a {
+    object
+        .goaded_by
+        .iter()
+        .copied()
+        .chain(transients)
+        .chain(goad_static_hits(state, object.id, statics).map(|(player, _)| player))
+}
+
+/// Same sources as `goading_players_for_creature_gated`, gathered once for a
+/// projection that asks about every permanent.
+pub(crate) struct BattlefieldGoadSources<'a> {
+    transients: HashMap<ObjectId, Vec<PlayerId>>,
+    statics: Vec<(&'a GameObject, &'a TargetFilter)>,
+}
+
+impl<'a> BattlefieldGoadSources<'a> {
+    pub(crate) fn collect(state: &'a GameState) -> Self {
+        let mut transients = HashMap::<_, Vec<_>>::new();
+        for (id, player) in state
+            .transient_continuous_effects
+            .iter()
+            .filter_map(|effect| transient_goad(state, effect, |_| true))
+        {
+            transients.entry(id).or_default().push(player);
+        }
+        let statics = if static_kind_present(state, StaticModeKind::Goaded) {
+            crate::game::perf_counters::record_static_full_scan();
+            goad_static_sources(state).collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            transients,
+            statics,
+        }
     }
 
-    players
+    pub(crate) fn display_players(
+        &mut self,
+        state: &GameState,
+        object: &GameObject,
+    ) -> Vec<PlayerId> {
+        if self.transients.is_empty() && self.statics.is_empty() && object.goaded_by.is_empty() {
+            return Vec::new();
+        }
+        let mut players = if object.is_phased_out() {
+            // Preserve the stored designations while continuous effects don't apply.
+            object.goaded_by.iter().copied().collect::<Vec<_>>()
+        } else {
+            let mut players = self.transients.remove(&object.id).unwrap_or_default();
+            players.extend(goading_players_for_permanent(
+                state,
+                object,
+                std::iter::empty(),
+                self.statics.iter().copied(),
+            ));
+            players
+        };
+        players.sort_unstable();
+        players.dedup();
+        players
+    }
 }
 
 pub(crate) fn goading_players_for_creature(
@@ -11335,17 +11413,28 @@ fn goad_static_hits_for_creature<'a>(
     state: &'a GameState,
     creature_id: ObjectId,
 ) -> impl Iterator<Item = (PlayerId, ObjectId)> + 'a {
-    super::functioning_abilities::battlefield_active_statics(state).filter_map(
-        move |(source, def)| {
-            if !static_designates_goad(def) {
-                return None;
-            }
-            let affected = def.affected.as_ref()?;
-            let ctx = FilterContext::from_source(state, source.id);
-            matches_target_filter(state, creature_id, affected, &ctx)
-                .then_some((source.controller, source.id))
-        },
-    )
+    goad_static_hits(state, creature_id, goad_static_sources(state))
+}
+
+fn goad_static_sources(state: &GameState) -> impl Iterator<Item = (&GameObject, &TargetFilter)> {
+    battlefield_active_statics(state).filter_map(|(source, def)| {
+        if !static_designates_goad(def) {
+            return None;
+        }
+        Some((source, def.affected.as_ref()?))
+    })
+}
+
+fn goad_static_hits<'a>(
+    state: &'a GameState,
+    creature_id: ObjectId,
+    sources: impl Iterator<Item = (&'a GameObject, &'a TargetFilter)> + 'a,
+) -> impl Iterator<Item = (PlayerId, ObjectId)> + 'a {
+    sources.filter_map(move |(source, affected)| {
+        let ctx = FilterContext::from_source(state, source.id);
+        matches_target_filter(state, creature_id, affected, &ctx)
+            .then_some((source.controller, source.id))
+    })
 }
 
 /// Declare blockers: validate, populate CombatState, emit event, auto-order by ObjectId.

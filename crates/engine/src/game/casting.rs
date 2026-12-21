@@ -20092,7 +20092,7 @@ pub(crate) fn revert_bestow_aura_form(obj: &mut crate::game::game_object::GameOb
             obj.base_card_types.subtypes.push(subtype);
         }
     }
-    obj.keywords.retain(|k| !matches!(k, Keyword::Enchant(_)));
+    obj.retain_keywords(|k| !matches!(k, Keyword::Enchant(_)));
     obj.base_keywords
         .retain(|k| !matches!(k, Keyword::Enchant(_)));
     obj.restore_token_art_baseline();

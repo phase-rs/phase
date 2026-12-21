@@ -17,13 +17,20 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::io;
 use std::num::NonZeroUsize;
+
+use rustc_hash::{FxHashMap, FxHasher};
+use smallvec::SmallVec;
 
 use crate::analysis::resource::ResourceAxis;
 use crate::database::card_db::CardDbHandle;
 use crate::game::ability_utils::{declared_target_entries_in_chain, map_targets_in_chain};
 use crate::game::casting::activated_ability_definitions;
-use crate::game::combat::{active_attack_target, AttackTarget, TrampleKind};
+use crate::game::combat::{
+    active_attack_target, AttackTarget, BattlefieldGoadSources, TrampleKind,
+};
 use crate::game::combat_damage::{
     combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split,
     normal_assignment_total, ExcessRoute,
@@ -32,7 +39,10 @@ use crate::game::effects::become_copy::definition_retains_activated_this_ability
 use crate::game::effects::deal_damage::CombatDamageForecast;
 use crate::game::effects::token::materialize_catalog_token_payload;
 use crate::game::filter::{matches_target_filter, FilterContext};
-use crate::game::game_object::{AttachTarget, DisplaySource, GameObject, ObjectIncarnationRefExt};
+use crate::game::game_object::{
+    AttachTarget, DisplaySource, GameObject, KeywordGrantSource, LiveKeywordOrigin,
+    ObjectIncarnationRefExt,
+};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
 use crate::game::stack::{
     effective_stack_ability, stack_display_controller, stack_display_groups,
@@ -59,7 +69,8 @@ use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
     AutoMayChoice, CastingVariant, CombatDamageSplit, CombatDamageSubStep, CounterRemovalBudget,
     DepartedStackSpell, GameState, MemberOrderPurpose, PayCostKind, PendingManaAbility, StackEntry,
-    StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
+    StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TransientContinuousEffect,
+    TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::{InteractionId, InteractionSubmission};
@@ -1630,6 +1641,50 @@ fn typed_choice(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeywordView {
+    pub keyword: Keyword,
+    pub origin: KeywordOriginView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KeywordOriginView {
+    Printed,
+    Granted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_name: Option<String>,
+    },
+    Cloaked,
+    Disguised,
+    Unknown,
+}
+
+/// A display-only row, in the board's permanent status order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PermanentStatusView {
+    Goaded {
+        players: Vec<PlayerId>,
+    },
+    Suspected,
+    Solved,
+    Case,
+    PhasedOut,
+    RingBearer,
+    CantBeBlocked {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_name: Option<String>,
+    },
+    Paired {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        partner_name: Option<String>,
+    },
+    ClassLevel {
+        level: u8,
+    },
+}
+
 /// Engine-authored projections used by the display layer. Keep this struct
 /// small — every field becomes mandatory payload on every state snapshot
 /// the client receives. Add a new field only when the frontend would
@@ -1777,6 +1832,27 @@ pub struct DerivedViews {
     /// next one belongs too.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub battlefield_keyword_badges: HashMap<ObjectId, Vec<Keyword>>,
+    /// Distinct, ordered keyword row lists, in first-use order (battlefield
+    /// order, markers before preview-only). Both keyword maps index this table.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyword_lists: Vec<Vec<KeywordView>>,
+    /// Battlefield object ID to its board-marker list index in `keyword_lists`.
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        serialize_with = "crate::types::deterministic_serde::hash_map"
+    )]
+    pub keyword_markers: HashMap<ObjectId, usize>,
+    /// Battlefield object ID to its non-marker list index in `keyword_lists`.
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        serialize_with = "crate::types::deterministic_serde::hash_map"
+    )]
+    pub preview_only_keywords: HashMap<ObjectId, usize>,
+    /// Ordered board statuses, keyed only by permanents with at least one row.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub battlefield_statuses: HashMap<ObjectId, Vec<PermanentStatusView>>,
     /// CR 400.7 + CR 607.2a: the cards currently exiled with each battlefield permanent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub linked_exile_ids: BTreeMap<ObjectId, Vec<ObjectId>>,
@@ -3093,18 +3169,17 @@ fn object_has_copy_effect(state: &GameState, object_id: ObjectId) -> bool {
     })
 }
 
-/// CR 509.1b + CR 611.2c + CR 613.1f: return the public source for the first
-/// live, until-end-of-turn `CantBeBlocked` modification attributed to this
-/// recipient in the current ability layer. `Some(None)` means the grant is
-/// active but its source is no longer a public, phased-in battlefield object.
+/// CR 509.1b + CR 611.2c + CR 613.1f: return the first live, until-end-of-turn
+/// `CantBeBlocked` modification attributed to this recipient in the ability layer.
 ///
 /// Attribution is the layer engine's authoritative record of modifications
 /// that actually applied. Reading its indexed `EffectRef` avoids re-scanning
 /// raw effect filters, which could disagree with the resolved layer recipient.
-fn temporary_cant_be_blocked_source(
-    state: &GameState,
+fn temporary_cant_be_blocked_effect<'a>(
+    state: &'a GameState,
+    transient_by_id: &mut Option<HashMap<u64, &'a TransientContinuousEffect>>,
     object_id: ObjectId,
-) -> Option<Option<ObjectId>> {
+) -> Option<&'a TransientContinuousEffect> {
     let effects = state
         .attribution
         .get(&object_id)?
@@ -3114,10 +3189,7 @@ fn temporary_cant_be_blocked_source(
         let EffectRef::Transient { id, mod_index } = effect_ref else {
             return None;
         };
-        let effect = state
-            .transient_continuous_effects
-            .iter()
-            .find(|effect| effect.id == *id)?;
+        let effect = transient_effect_by_id(state, transient_by_id, *id)?;
         (effect.duration == Duration::UntilEndOfTurn
             && crate::game::layers::transient_effect_is_live(state, effect)
             && {
@@ -3134,13 +3206,7 @@ fn temporary_cant_be_blocked_source(
                             && definition.mode == StaticMode::CantBeBlocked
                 )
             })
-        .then(|| {
-            state
-                .objects
-                .get(&effect.source_id)
-                .filter(|source| source.zone == Zone::Battlefield && source.is_phased_in())
-                .map(|_| effect.source_id)
-        })
+        .then_some(effect)
     })
 }
 
@@ -3365,6 +3431,416 @@ fn activation_preview_text(
     text
 }
 
+fn transient_effect_by_id<'a>(
+    state: &'a GameState,
+    transient_by_id: &mut Option<HashMap<u64, &'a TransientContinuousEffect>>,
+    id: u64,
+) -> Option<&'a TransientContinuousEffect> {
+    transient_by_id
+        .get_or_insert_with(|| {
+            state
+                .transient_continuous_effects
+                .iter()
+                .map(|effect| (effect.id, effect))
+                .collect()
+        })
+        .get(&id)
+        .copied()
+}
+
+/// The viewer filter has already cleared any recorded name whose storage id
+/// would identify a face-down source.
+fn public_transient_grant_source_name<'a>(
+    recipient: &GameObject,
+    effect: &'a TransientContinuousEffect,
+) -> Option<&'a str> {
+    if recipient.is_phased_out() || effect.source_id == recipient.id {
+        return None;
+    }
+    effect.public_source_name.get().as_deref()
+}
+
+/// Read names only from a viewer projection. Static origins identify the exact
+/// current object; transient origins carry the name recorded at installation.
+fn public_grant_source_name<'a>(
+    state: &'a GameState,
+    transient_by_id: &mut Option<HashMap<u64, &'a TransientContinuousEffect>>,
+    recipient: &GameObject,
+    source: KeywordGrantSource,
+) -> Option<&'a str> {
+    if recipient.is_phased_out() {
+        return None;
+    }
+    match source {
+        KeywordGrantSource::Object(source) => {
+            let object = state.objects.get(&source.object_id)?;
+            (recipient.id != object.id
+                && source.incarnation == object.incarnation
+                && !object.face_down
+                && object.zone.is_public()
+                && !object.is_outside_game())
+            .then_some(object.name.as_str())
+        }
+        KeywordGrantSource::Transient(id) => {
+            let effect = transient_effect_by_id(state, transient_by_id, id)?;
+            public_transient_grant_source_name(recipient, effect)
+        }
+        KeywordGrantSource::Unnamed | KeywordGrantSource::Unknown => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum BorrowedKeywordOrigin<'a> {
+    Printed,
+    Granted(Option<&'a str>),
+    Cloaked,
+    Disguised,
+    Unknown,
+}
+
+impl<'a> From<&'a KeywordOriginView> for BorrowedKeywordOrigin<'a> {
+    fn from(origin: &'a KeywordOriginView) -> Self {
+        match origin {
+            KeywordOriginView::Printed => Self::Printed,
+            KeywordOriginView::Granted { source_name } => Self::Granted(source_name.as_deref()),
+            KeywordOriginView::Cloaked => Self::Cloaked,
+            KeywordOriginView::Disguised => Self::Disguised,
+            KeywordOriginView::Unknown => Self::Unknown,
+        }
+    }
+}
+
+struct KeywordRow<'a> {
+    keyword: &'a Keyword,
+    origin: BorrowedKeywordOrigin<'a>,
+}
+
+impl KeywordRow<'_> {
+    fn to_view(&self) -> KeywordView {
+        use BorrowedKeywordOrigin::*;
+
+        KeywordView {
+            keyword: self.keyword.clone(),
+            origin: match self.origin {
+                Printed => KeywordOriginView::Printed,
+                Granted(source) => KeywordOriginView::Granted {
+                    source_name: source.map(str::to_owned),
+                },
+                Cloaked => KeywordOriginView::Cloaked,
+                Disguised => KeywordOriginView::Disguised,
+                Unknown => KeywordOriginView::Unknown,
+            },
+        }
+    }
+}
+
+fn keyword_row<'a>(
+    state: &'a GameState,
+    transient_by_id: &mut Option<HashMap<u64, &'a TransientContinuousEffect>>,
+    object: &GameObject,
+    index: usize,
+    keyword: &'a Keyword,
+) -> KeywordRow<'a> {
+    use crate::types::ability::FaceDownCause;
+    use BorrowedKeywordOrigin::*;
+
+    let origin = match object
+        .keyword_origins
+        .get()
+        .origin_at(&object.keywords, index, keyword)
+    {
+        LiveKeywordOrigin::Characteristic => {
+            // The face-down profile is not the hidden card's text.
+            if object.face_down {
+                match object.face_down_cause {
+                    Some(FaceDownCause::Cloak) => Cloaked,
+                    Some(FaceDownCause::Disguise) => Disguised,
+                    Some(
+                        FaceDownCause::Manifest
+                        | FaceDownCause::Morph
+                        | FaceDownCause::TurnedFaceDown,
+                    )
+                    | None => Granted(None),
+                }
+            } else {
+                Printed
+            }
+        }
+        LiveKeywordOrigin::Unknown | LiveKeywordOrigin::Granted(KeywordGrantSource::Unknown) => {
+            Unknown
+        }
+        LiveKeywordOrigin::Granted(KeywordGrantSource::Unnamed) => Granted(None),
+        LiveKeywordOrigin::Granted(source) => Granted(public_grant_source_name(
+            state,
+            transient_by_id,
+            object,
+            source,
+        )),
+    };
+    KeywordRow { keyword, origin }
+}
+
+struct HashWriter<'a>(&'a mut FxHasher);
+
+impl io::Write for HashWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct KeywordListIndex(FxHashMap<u64, SmallVec<[usize; 1]>>);
+
+impl KeywordListIndex {
+    fn intern(
+        &mut self,
+        rows: &[KeywordRow<'_>],
+        lists: &mut Vec<Vec<KeywordView>>,
+        last: &mut Option<usize>,
+    ) -> usize {
+        let matches_rows = |list: &[KeywordView]| {
+            list.len() == rows.len()
+                && list.iter().zip(rows).all(|(stored, row)| {
+                    &stored.keyword == row.keyword
+                        && BorrowedKeywordOrigin::from(&stored.origin) == row.origin
+                })
+        };
+        // Repeated tokens often hit the most recent list; skip hashing them.
+        if let Some(index) = *last {
+            if matches_rows(&lists[index]) {
+                return index;
+            }
+        }
+        let mut hasher = FxHasher::default();
+        rows.len().hash(&mut hasher);
+        for row in rows {
+            // Keyword has no Hash implementation. Stream its complete wire
+            // value (including the payload) without a string or byte buffer.
+            serde_json::to_writer(HashWriter(&mut hasher), row.keyword)
+                .expect("keyword row must be serializable");
+            row.origin.hash(&mut hasher);
+        }
+        let bucket = self.0.entry(hasher.finish()).or_default();
+        let index = bucket
+            .iter()
+            .copied()
+            .find(|&index| matches_rows(&lists[index]))
+            .unwrap_or_else(|| {
+                let index = lists.len();
+                lists.push(rows.iter().map(KeywordRow::to_view).collect());
+                bucket.push(index);
+                index
+            });
+        *last = Some(index);
+        index
+    }
+}
+
+fn permanent_status_rows(
+    state: &GameState,
+    object: &GameObject,
+    goad_sources: &mut BattlefieldGoadSources<'_>,
+    cant_be_blocked: bool,
+    temporary: Option<&TransientContinuousEffect>,
+) -> Vec<PermanentStatusView> {
+    use PermanentStatusView::*;
+
+    let mut rows = Vec::new();
+    let players = goad_sources.display_players(state, object);
+    if !players.is_empty() {
+        rows.push(Goaded { players });
+    }
+    if object.is_suspected {
+        rows.push(Suspected);
+    }
+
+    // CR 716.2b + CR 719.3b: levels and solved status can outlast the
+    // visible Class or Case. Hidden components use the same gate as redaction.
+    let visible_face = !object.face_down && object.component_face_down != Some(true);
+    let (level_public, case_public) =
+        if !visible_face && (object.class_level.is_some() || object.case_state.is_some()) {
+            object.public_face_down_marks()
+        } else {
+            (visible_face, visible_face)
+        };
+    if let Some(case) = &object.case_state {
+        if case.is_solved && case_public {
+            rows.push(Solved);
+        } else if !case.is_solved && visible_face {
+            rows.push(Case);
+        }
+    }
+    if object.is_phased_out() {
+        rows.push(PhasedOut);
+    }
+    if state.ring_bearer.get(&object.controller) == Some(&Some(object.id)) {
+        rows.push(RingBearer);
+    }
+    if cant_be_blocked || temporary.is_some() {
+        rows.push(CantBeBlocked {
+            source_name: temporary
+                .and_then(|effect| public_transient_grant_source_name(object, effect))
+                .map(str::to_owned),
+        });
+    }
+    if let Some(partner) = object.paired_with {
+        // CR 708.2 + CR 708.5: neither the face-down permanent nor permission
+        // to look at its card supplies a public partner name.
+        rows.push(Paired {
+            partner_name: state
+                .objects
+                .get(&partner)
+                .filter(|partner| !partner.face_down)
+                .map(|partner| partner.name.clone()),
+        });
+    }
+    if let Some(level) = object.class_level.filter(|_| level_public) {
+        rows.push(ClassLevel { level });
+    }
+    rows
+}
+
+#[cfg(test)]
+mod keyword_origin_tests {
+    use super::*;
+    use crate::types::identifiers::CardId;
+
+    fn object(keywords: Vec<Keyword>) -> GameObject {
+        let mut object = GameObject::new(
+            ObjectId(1),
+            CardId(1),
+            PlayerId(0),
+            "Keyword witness".to_owned(),
+            Zone::Battlefield,
+        );
+        object.keywords = keywords;
+        object
+    }
+
+    fn rows(object: &GameObject) -> Vec<KeywordView> {
+        let state = GameState::new_two_player(1);
+        let mut transients = None;
+        object
+            .keywords
+            .iter()
+            .enumerate()
+            .map(|(index, keyword)| {
+                keyword_row(&state, &mut transients, object, index, keyword).to_view()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn equal_keywords_use_the_characteristic_count_then_the_grant_order() {
+        let keyword = Keyword::Toxic(1);
+        let mut object = object(vec![keyword.clone()]);
+        object.push_granted_keyword(keyword.clone(), KeywordGrantSource::Unknown);
+        object.capture_characteristic_keywords();
+        object.grant_layer_keyword(keyword.clone(), KeywordGrantSource::Unnamed);
+        assert_eq!(
+            rows(&object),
+            [
+                KeywordView {
+                    keyword: keyword.clone(),
+                    origin: KeywordOriginView::Printed
+                },
+                KeywordView {
+                    keyword: keyword.clone(),
+                    origin: KeywordOriginView::Unknown
+                },
+                KeywordView {
+                    keyword,
+                    origin: KeywordOriginView::Granted { source_name: None }
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn equal_replacement_crew_drops_the_old_origin() {
+        let crew = Keyword::Crew {
+            power: 5,
+            once_per_turn: None,
+        };
+        let mut object = object(vec![crew.clone()]);
+        object.capture_characteristic_keywords();
+        object.grant_layer_keyword(crew.clone(), KeywordGrantSource::Unknown);
+        assert_eq!(
+            rows(&object),
+            [KeywordView {
+                keyword: crew.clone(),
+                origin: KeywordOriginView::Unknown,
+            }]
+        );
+        object.grant_layer_keyword(crew.clone(), KeywordGrantSource::Unnamed);
+        assert_eq!(
+            rows(&object),
+            [KeywordView {
+                keyword: crew,
+                origin: KeywordOriginView::Granted { source_name: None },
+            }]
+        );
+    }
+
+    #[test]
+    fn lost_and_regranted_flying_does_not_restore_printed_origin() {
+        let mut object = object(vec![Keyword::Flying]);
+        object.capture_characteristic_keywords();
+        object.retain_keywords(|keyword| !matches!(keyword, Keyword::Flying));
+        assert!(rows(&object).is_empty());
+        object.grant_layer_keyword(Keyword::Flying, KeywordGrantSource::Unnamed);
+        assert_eq!(
+            rows(&object),
+            [KeywordView {
+                keyword: Keyword::Flying,
+                origin: KeywordOriginView::Granted { source_name: None },
+            }]
+        );
+    }
+
+    #[test]
+    fn missing_capture_is_unknown_but_an_unrecorded_layer_write_is_unnamed() {
+        let mut object = object(vec![Keyword::Flying]);
+        object.base_keywords = object.keywords.clone();
+        assert_eq!(
+            rows(&object),
+            [KeywordView {
+                keyword: Keyword::Flying,
+                origin: KeywordOriginView::Unknown,
+            }]
+        );
+        object.capture_characteristic_keywords();
+        object.keywords.push(Keyword::Flying);
+        assert_eq!(
+            rows(&object),
+            [
+                KeywordView {
+                    keyword: Keyword::Flying,
+                    origin: KeywordOriginView::Printed
+                },
+                KeywordView {
+                    keyword: Keyword::Flying,
+                    origin: KeywordOriginView::Granted { source_name: None }
+                },
+            ]
+        );
+        object.keywords.push(Keyword::Haste);
+        object.retain_keywords(|keyword| !matches!(keyword, Keyword::Flying));
+        assert_eq!(
+            rows(&object),
+            [KeywordView {
+                keyword: Keyword::Haste,
+                origin: KeywordOriginView::Granted { source_name: None },
+            }]
+        );
+    }
+}
+
 /// Compute all engine-authored projections over `state`. Runs in O(objects + `∞`
 /// targets + damage entries) per call; the JIT short-circuit for non-Commander
 /// formats (where `commander_damage_threshold` is `None`) still keeps the
@@ -3502,6 +3978,13 @@ fn derive_views_with_authority(
     // dominant case.
     let block_restrictions =
         crate::game::combat::collect_functioning_block_restriction_statics(state);
+    let mut goad_sources = BattlefieldGoadSources::collect(state);
+    let mut transient_by_id = None;
+    let mut keyword_lists = KeywordListIndex::default();
+    let mut markers = Vec::new();
+    let mut preview = Vec::new();
+    let mut last_markers = None;
+    let mut last_preview = None;
     for &obj_id in &state.battlefield {
         let Some(obj) = state.objects.get(&obj_id) else {
             continue;
@@ -3509,14 +3992,26 @@ fn derive_views_with_authority(
         if obj.zone != Zone::Battlefield {
             continue;
         }
-        let badges: Vec<Keyword> = obj
-            .keywords
-            .iter()
-            .filter(|keyword| keyword.is_battlefield_display_relevant())
-            .cloned()
-            .collect();
-        if !badges.is_empty() {
+        let mut badges = Vec::new();
+        markers.clear();
+        preview.clear();
+        for (index, keyword) in obj.keywords.iter().enumerate() {
+            let row = keyword_row(state, &mut transient_by_id, obj, index, keyword);
+            if keyword.is_battlefield_display_relevant() {
+                badges.push(keyword.clone());
+                markers.push(row);
+            } else {
+                preview.push(row);
+            }
+        }
+        if !markers.is_empty() {
             views.battlefield_keyword_badges.insert(obj_id, badges);
+            let index = keyword_lists.intern(&markers, &mut views.keyword_lists, &mut last_markers);
+            views.keyword_markers.insert(obj_id, index);
+        }
+        if !preview.is_empty() {
+            let index = keyword_lists.intern(&preview, &mut views.keyword_lists, &mut last_preview);
+            views.preview_only_keywords.insert(obj_id, index);
         }
         let linked: Vec<ObjectId> = crate::game::exile_links::live_links_for_source(state, obj_id)
             .map(|link| link.exiled_id)
@@ -3524,7 +4019,13 @@ fn derive_views_with_authority(
         if !linked.is_empty() {
             views.linked_exile_ids.insert(obj_id, linked);
         }
-        if let Some(source_id) = temporary_cant_be_blocked_source(state, obj_id) {
+        let temporary = temporary_cant_be_blocked_effect(state, &mut transient_by_id, obj_id);
+        if let Some(effect) = temporary {
+            let source_id = state
+                .objects
+                .get(&effect.source_id)
+                .filter(|source| source.zone == Zone::Battlefield && source.is_phased_in())
+                .map(|_| effect.source_id);
             views.temporary_cant_be_blocked.insert(obj_id, source_id);
         }
         let text = activation_preview_text(state, obj, authority.card_db.as_ref());
@@ -3539,14 +4040,19 @@ fn derive_views_with_authority(
                 .room_half_identities
                 .insert(obj_id, crate::game::room::effective_room_halves(obj));
         }
-        if obj.card_types.core_types.contains(&CoreType::Creature)
+        let cant_be_blocked = obj.card_types.core_types.contains(&CoreType::Creature)
             && crate::game::combat::has_cant_be_blocked_static_from_precomputed(
                 state,
                 obj_id,
                 &block_restrictions,
-            )
-        {
+            );
+        if cant_be_blocked {
             views.cant_be_blocked.push(obj_id);
+        }
+        let statuses =
+            permanent_status_rows(state, obj, &mut goad_sources, cant_be_blocked, temporary);
+        if !statuses.is_empty() {
+            views.battlefield_statuses.insert(obj_id, statuses);
         }
         // CR 613.2a + CR 707.2 / CR 708.2: see `copied_permanents`. Matched
         // through the same `matches_target_filter` the layer engine uses to

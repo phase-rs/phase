@@ -44349,6 +44349,10 @@ pub struct TransientContinuousEffect {
     /// Giant Growth") survives the source's zone change.
     #[serde(default)]
     pub source_name: String,
+    /// Face-up public name at installation, if the source's identity was proven.
+    /// Display only; old saves cannot reconstruct that evidence from `source_name`.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub public_source_name: DisplayOnly<Option<String>>,
     /// CR 109.5 + CR 701.21a: the installer-resolved actor this effect's
     /// prohibition binds (`StaticDefinition::bound_actor` lowered through
     /// install). `Some(player)` = installer-bound player bar (Call for Aid):
@@ -52730,6 +52734,81 @@ impl GameState {
         )
     }
 
+    fn exact_transient_source_read<'a>(
+        &'a self,
+        source: ObjectIncarnationRef,
+        context: Option<&'a TriggerSourceContext>,
+    ) -> Option<TriggerSourceRead<'a, 'a>> {
+        self.objects
+            .get(&source.object_id)
+            .filter(|object| object.incarnation == source.incarnation)
+            .map(TriggerSourceRead::ExactLive)
+            .or_else(|| {
+                self.incarnation_departure_record(source)
+                    .and_then(ZoneChangeRecord::trigger_source_context)
+                    .map(TriggerSourceRead::Latched)
+            })
+            .or_else(|| {
+                context
+                    .filter(|context| context.identity.reference == source)
+                    .map(TriggerSourceRead::Latched)
+            })
+    }
+
+    fn unbound_transient_source_read(
+        &self,
+        source_id: ObjectId,
+    ) -> Option<TriggerSourceRead<'_, '_>> {
+        self.objects
+            .get(&source_id)
+            .map(TriggerSourceRead::ExactLive)
+            .or_else(|| {
+                let record = terminal_battlefield_departure_row(self, source_id)?;
+                match battlefield_departure_source_context_from_record(record) {
+                    BattlefieldDepartureSourceContext::Present(context) => {
+                        Some(TriggerSourceRead::Latched(context))
+                    }
+                    BattlefieldDepartureSourceContext::Absent
+                    | BattlefieldDepartureSourceContext::Malformed => None,
+                }
+            })
+    }
+
+    fn transient_display_source<'a>(
+        &'a self,
+        source_id: ObjectId,
+        creating_ability: Option<&'a ResolvedAbility>,
+    ) -> Option<TriggerSourceRead<'a, 'a>> {
+        if let Some(source) = self
+            .resolving_stack_object
+            .filter(|source| source.object_id == source_id)
+        {
+            return self.exact_transient_source_read(source, None);
+        }
+
+        // Choice answers can replace the executing node's source context.
+        // The resolution carrier still names the source that made the ability,
+        // including for handlers that register effects without an ability argument.
+        let ability = self
+            .resolving_stack_entry
+            .as_ref()
+            .and_then(StackEntry::ability)
+            .filter(|ability| ability.source_id == source_id)
+            .or(creating_ability);
+        let Some(ability) = ability else {
+            return self.unbound_transient_source_read(source_id);
+        };
+        let context = ability
+            .trigger_source
+            .as_ref()
+            .filter(|context| context.identity.reference.object_id == source_id);
+        let incarnation = ability
+            .announced_source_incarnation
+            .or_else(|| context.map(|context| context.identity.reference.incarnation))
+            .or(ability.source_incarnation)?;
+        self.exact_transient_source_read(ObjectIncarnationRef::of(source_id, incarnation), context)
+    }
+
     /// Installs and journals an effect whose duration has already been found to
     /// start; reached only through the checked registration entry points above.
     #[allow(clippy::too_many_arguments)]
@@ -52787,45 +52866,46 @@ impl GameState {
         // departure record is the authority for it (CR 608.2h).
         //
         // With a creating ability — passed only by `effect.rs::install_transient`, the GenericEffect installer — the deadline binds that ability's own source (`ResolvedAbility::effect_source_ref`): the exact object while it is live, else its last known information — its departure record this turn (CR 113.7a + CR 608.2h), else the source context the ability carries across turns (CR 603.7d / CR 603.7e) — and `None` when none exists: a newer object reusing the storage id never stands in for it (CR 400.7). Every other install (the public wrappers and `add_simultaneous_transient_continuous_effects`, and through them the other ability-driven handlers) passes none: the live object at the id, else its terminal battlefield departure.
-        let duration_event_source = match (&duration, creating_ability) {
-            (Duration::UntilEvent { .. }, Some(ability)) => ability
-                .effect_source_ref(self)
-                .and_then(|source| {
-                    self.objects
-                        .get(&source.object_id)
-                        .filter(|object| object.incarnation == source.incarnation)
-                        .map(|object| trigger_source_context_for_latch(self, object))
-                        .or_else(|| {
-                            self.incarnation_departure_record(source)
-                                .and_then(ZoneChangeRecord::trigger_source_context)
-                                .cloned()
-                        })
-                        .or_else(|| {
-                            ability
-                                .trigger_source
-                                .as_ref()
-                                .filter(|context| context.identity.reference == source)
-                                .cloned()
-                        })
+        let duration_event_source = if matches!(duration, Duration::UntilEvent { .. }) {
+            let source = if let Some(ability) = creating_ability {
+                ability.effect_source_ref(self).and_then(|source| {
+                    self.exact_transient_source_read(source, ability.trigger_source.as_ref())
                 })
-                .map(Box::new),
-            (Duration::UntilEvent { .. }, None) => self
-                .objects
-                .get(&source_id)
-                .map(|source| trigger_source_context_for_latch(self, source))
-                .or_else(|| {
-                    let record = terminal_battlefield_departure_row(self, source_id)?;
-                    match battlefield_departure_source_context_from_record(record) {
-                        BattlefieldDepartureSourceContext::Present(context) => {
-                            Some(context.clone())
-                        }
-                        BattlefieldDepartureSourceContext::Absent
-                        | BattlefieldDepartureSourceContext::Malformed => None,
+            } else {
+                self.unbound_transient_source_read(source_id)
+            };
+            source.map(|source| {
+                Box::new(match source {
+                    TriggerSourceRead::ExactLive(object) => {
+                        trigger_source_context_for_latch(self, object)
                     }
+                    TriggerSourceRead::Latched(context) => context.clone(),
                 })
-                .map(Box::new),
-            _ => None,
+            })
+        } else {
+            None
         };
+        let display_source = self.transient_display_source(source_id, creating_ability);
+        let public_source_name = DisplayOnly::new(display_source.and_then(|source| {
+            // CR 400.2: a public zone proves a name only for a face-up object.
+            match source {
+                TriggerSourceRead::ExactLive(object)
+                    if !object.face_down
+                        && object.zone.is_public()
+                        && !object.is_outside_game() =>
+                {
+                    Some(object.name.clone())
+                }
+                TriggerSourceRead::Latched(context)
+                    if !context.face_down
+                        && context.identity.expected_zone.is_public()
+                        && !context.created_outside_game =>
+                {
+                    Some(context.lki.name.clone())
+                }
+                TriggerSourceRead::ExactLive(_) | TriggerSourceRead::Latched(_) => None,
+            }
+        }));
         let command = ResolvedContinuousEffectCommand {
             effect: TransientContinuousEffect {
                 id,
@@ -52843,6 +52923,7 @@ impl GameState {
                 end_permission,
                 granting_object: bindings.granting_object,
                 source_name,
+                public_source_name,
                 bound_actor,
             },
             expected_installed_count: self.transient_continuous_effects.len(),
@@ -57559,6 +57640,8 @@ pub(crate) fn objects_content_eq(a: &ObjectMap, b: &ObjectMap) -> bool {
 /// `fodder_content_eq`, `loop_states_equal`) to their enclosing `fn` and reading that call's
 /// frames; a feed list written here would be falsified by the next call site added.
 pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
+    // Keyword-origin records are presentation only; the comparison below uses
+    // the rules-bearing keyword lists and perpetual edits, not their labels.
     x.controller == y.controller
         && x.zone == y.zone
         && x.tapped == y.tapped
@@ -63292,6 +63375,7 @@ mod tests {
             granting_object: None,
             duration_event_source: None,
             source_name: String::new(),
+            public_source_name: DisplayOnly::default(),
             bound_actor: None,
         };
         let mut legacy = serde_json::to_value(effect).expect("effect serializes");

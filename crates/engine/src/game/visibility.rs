@@ -1510,6 +1510,7 @@ fn disclose_hidden_hand_identities(state: &GameState, filtered: &mut GameState) 
         };
         let mut disclosed = canonical.clone();
         disclosed.display_visible_to_viewer = true;
+        disclosed.perpetual_keyword_origins_forget();
         filtered.objects.insert(id, disclosed);
     }
 }
@@ -2366,8 +2367,24 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // with its owner (CR 800.4a) but remains stored in exile, outside the
     // command-zone leaf above. Enforcing it once over the final object set keeps
     // every projection path — in-game, game-end, seated and unseated — on one answer.
-    for (_, obj) in filtered.objects.iter_mut() {
-        if obj.face_down && !can_view_private_for_player(obj.controller) {
+    let redact_objects: Vec<_> = filtered
+        .objects
+        .iter()
+        .filter_map(|(&id, obj)| {
+            let forget = obj.has_perpetual_keyword_origins();
+            let redact_agenda = obj.face_down
+                && (obj.agenda_name_count != 0 || !obj.secret_chosen_names.is_empty())
+                && !can_view_private_for_player(obj.controller);
+            (forget || redact_agenda).then_some((id, forget, redact_agenda))
+        })
+        .collect();
+    for (id, forget, redact_agenda) in redact_objects {
+        let obj = filtered.objects.get_mut(&id).expect("object to redact");
+        // Save-only display evidence, not part of any viewer's object identity.
+        if forget {
+            obj.perpetual_keyword_origins_forget();
+        }
+        if redact_agenda {
             redact_secret_agenda_choices(obj);
         }
     }
@@ -2590,15 +2607,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     }
     // CR 611.2a + CR 601.2h + CR 406.3: an until-event effect latches its source's context,
     // payment snapshots and linked-exile members included. A read-only pass selects the
-    // effects whose context needs redaction, so only those are taken mutably.
-    let latched_effects: Vec<usize> = filtered
+    // effects whose name or context needs redaction, so only those are taken mutably.
+    let latched_effects: Vec<_> = filtered
         .transient_continuous_effects
         .iter()
         .enumerate()
-        .filter(|(_, effect)| {
+        .filter_map(|(index, effect)| {
             let crate::types::game_state::TransientContinuousEffect {
                 id: _,
-                source_id: _,
+                source_id,
                 controller: _,
                 timestamp: _,
                 duration: _,
@@ -2613,24 +2630,36 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 // An id-only incarnation reference, not a payment carrier.
                 granting_object: _,
                 source_name: _,
-                // Merge seam (upstream/main): the actor binding is irrelevant
-                // to hidden-member redaction — only `duration_event_source`
-                // is read below.
+                public_source_name,
+                // The actor binding carries no public name or hidden member.
                 bound_actor: _,
             } = effect;
-            duration_event_source.as_deref().is_some_and(|context| {
+            // The public name was recorded for an incarnation, but the wire
+            // carries its storage id. Judge that id on the unprojected state.
+            // CR 730.2e: a face-up pile can still have a face-down component at
+            // that id. The top card does not reveal the component's identity.
+            let redact_name = !public_source_name.is_none()
+                && state.objects.get(source_id).is_some_and(|object| {
+                    (object.face_down
+                        && matches!(object.zone, Zone::Battlefield | Zone::Stack | Zone::Exile))
+                        || (object.zone == Zone::Battlefield
+                            && object.component_face_down == Some(true))
+                });
+            let redact_context = duration_event_source.as_deref().is_some_and(|context| {
                 source_context_needs_redaction(context, &hidden_zone_change_ids)
-            })
+            });
+            (redact_name || redact_context).then_some((index, redact_name, redact_context))
         })
-        .map(|(index, _)| index)
         .collect();
-    for index in latched_effects {
-        if let Some(context) = filtered
-            .transient_continuous_effects
-            .get_mut(index)
-            .and_then(|effect| effect.duration_event_source.as_deref_mut())
-        {
-            redact_source_context(context, &hidden_zone_change_ids);
+    for (index, redact_name, redact_context) in latched_effects {
+        let effect = &mut filtered.transient_continuous_effects[index];
+        if redact_name {
+            *effect.public_source_name.get_mut() = None;
+        }
+        if redact_context {
+            if let Some(context) = effect.duration_event_source.as_deref_mut() {
+                redact_source_context(context, &hidden_zone_change_ids);
+            }
         }
     }
     // CR 400.2 + CR 401.2 + CR 603.7: a phase-delayed ability carries the
@@ -8349,6 +8378,7 @@ mod tests {
                 end_permission: None,
                 granting_object: None,
                 source_name: "Paid Permanent".to_string(),
+                public_source_name: Default::default(),
                 // Merge seam (upstream/main): object-anchored test effect,
                 // never an installer-bound bar.
                 bound_actor: None,
@@ -9230,6 +9260,7 @@ mod tests {
                 end_permission: None,
                 granting_object: None,
                 source_name: "Paid Permanent".to_string(),
+                public_source_name: Default::default(),
                 // Merge seam (upstream/main): object-anchored test effect,
                 // never an installer-bound bar.
                 bound_actor: None,

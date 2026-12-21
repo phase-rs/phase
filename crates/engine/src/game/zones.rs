@@ -4921,7 +4921,8 @@ pub fn apply_resolved_zone_record_edit(
 
 /// CR 707.10 + CR 707.12 + CR 722.3c: records-then-applies the birth of `body`,
 /// a copy its writer built on the stack or in exile with a freshly drawn id.
-pub(crate) fn resolve_and_apply_copy_creation(state: &mut GameState, body: GameObject) {
+pub(crate) fn resolve_and_apply_copy_creation(state: &mut GameState, mut body: GameObject) {
+    body.reset_copied_keyword_origins();
     let command = ResolvedCopyCreationCommand {
         resulting_next_object_id: body.id.0 + 1,
         body: Box::new(body),

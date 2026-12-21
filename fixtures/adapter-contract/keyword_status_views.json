@@ -1,0 +1,28 @@
+{
+  "battlefield_statuses": {
+    "2": [{ "kind": "goaded", "players": [0] }],
+    "3": [{ "kind": "class_level", "level": 3 }],
+    "4": [{ "kind": "cant_be_blocked" }]
+  },
+  "keyword_lists": [
+    [
+      { "keyword": "Flying", "origin": { "kind": "printed" } },
+      { "keyword": "Haste", "origin": { "kind": "granted", "source_name": "Barbarian Class" } }
+    ],
+    [
+      {
+        "keyword": { "Evoke": { "type": "Mana", "data": { "type": "Cost", "shards": ["Blue"], "generic": 2 } } },
+        "origin": { "kind": "printed" }
+      }
+    ],
+    [
+      {
+        "keyword": { "Ward": { "type": "Mana", "data": { "type": "Cost", "shards": [], "generic": 2 } } },
+        "origin": { "kind": "cloaked" }
+      },
+      { "keyword": "Haste", "origin": { "kind": "granted", "source_name": "Barbarian Class" } }
+    ]
+  ],
+  "keyword_markers": { "1": 0, "4": 2 },
+  "preview_only_keywords": { "1": 1 }
+}

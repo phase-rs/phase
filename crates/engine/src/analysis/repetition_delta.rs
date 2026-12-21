@@ -4767,6 +4767,7 @@ impl AdvanceOperands for TransientContinuousEffect {
             end_permission,
             granting_object,
             source_name: _,
+            public_source_name: _, // Display only; contains no advancing operands.
             bound_actor: _,
         } = self;
         f(Operand::Id(Allocator::ContinuousEffect, id));

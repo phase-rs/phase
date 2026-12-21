@@ -1,0 +1,682 @@
+use engine::game::derived_views::{derive_views, PermanentStatusView};
+use engine::game::layers::flush_layers;
+use engine::game::merge::MergeSide;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+use engine::types::ability::{Effect, FaceDownCause};
+use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
+use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaType::*, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+use PermanentStatusView::*;
+
+const CLASS: &str = "Barbarian Class";
+const CASE: &str = "Case of the Stashed Skeleton";
+const BEARS: &str = "Grizzly Bears";
+
+fn scenario() -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+fn card(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    scenario.add_real_card(player, name, zone, shared_card_db().expect("card fixture"))
+}
+
+fn fund(runner: &mut GameRunner, player: PlayerId, mana: &[ManaType]) {
+    let pool = &mut runner.state_mut().players[usize::from(player.0)].mana_pool;
+    for &kind in mana {
+        pool.add(ManaUnit::new(kind, ObjectId(0), false, vec![]));
+    }
+}
+
+fn assert_rows(state: &GameState, permanent: ObjectId, expected: &[PermanentStatusView]) {
+    let controller = state.objects[&permanent].controller;
+    let opponent = if controller == P0 { P1 } else { P0 };
+    for viewer in [Some(controller), Some(opponent), None] {
+        let filtered = match viewer {
+            Some(player) => filter_state_for_viewer(state, player),
+            None => filter_state_for_unseated_viewer(state),
+        };
+        assert_eq!(
+            derive_views(&filtered, viewer)
+                .battlefield_statuses
+                .get(&permanent)
+                .map(Vec::as_slice),
+            (!expected.is_empty()).then_some(expected),
+            "{} ({permanent:?}), viewer {viewer:?}",
+            state.objects[&permanent].name,
+        );
+    }
+}
+
+fn assert_settled(state: &GameState, payer: PlayerId) {
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(state.players[usize::from(payer.0)].mana_pool.total(), 0);
+}
+
+fn pass_round(runner: &mut GameRunner) {
+    for _ in 0..2 {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+}
+
+fn assert_trigger(state: &GameState, source: ObjectId, effect: impl FnOnce(&Effect) -> bool) {
+    let entry = state.stack.last().expect("trigger on the stack");
+    assert_eq!(entry.source_id, source);
+    assert!(matches!(
+        entry.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    assert!(effect(&entry.ability().expect("trigger ability").effect));
+}
+
+fn assert_face_down(state: &GameState, host: ObjectId, cause: FaceDownCause) {
+    let object = &state.objects[&host];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert!(object.face_down);
+    assert_eq!(object.face_down_cause, Some(cause));
+}
+
+fn animate(runner: &mut GameRunner, opalescence: ObjectId, host: ObjectId) {
+    fund(runner, P0, &[White, White, Colorless, Colorless]);
+    let outcome = runner.cast(opalescence).resolve();
+    outcome.assert_zone(&[opalescence], Zone::Battlefield);
+    assert_settled(outcome.state(), P0);
+    assert!(outcome.state().objects[&host]
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature));
+}
+
+fn turn_down(runner: &mut GameRunner, cyber: ObjectId, host: ObjectId) {
+    fund(runner, P0, &[Blue, Blue]);
+    let outcome = runner.cast(cyber).target_object(host).resolve();
+    outcome.assert_zone(&[cyber], Zone::Graveyard);
+    assert_settled(outcome.state(), P0);
+    assert_face_down(outcome.state(), host, FaceDownCause::TurnedFaceDown);
+}
+
+fn cloak(runner: &mut GameRunner, coat: ObjectId, host: ObjectId) {
+    fund(runner, P0, &[Blue, Colorless, Colorless]);
+    let cast = runner.cast(coat).commit();
+    assert_eq!(cast.state().objects[&coat].zone, Zone::Stack);
+    assert_eq!(cast.state().players[0].mana_pool.total(), 0);
+    pass_round(runner);
+    assert_eq!(runner.state().objects[&coat].zone, Zone::Battlefield);
+    assert_trigger(runner.state(), coat, |effect| {
+        matches!(effect, Effect::Cloak { .. })
+    });
+    assert_eq!(runner.state().objects[&host].zone, Zone::Library);
+    pass_round(runner);
+    assert_settled(runner.state(), P0);
+    // CR 701.58a: Cloak puts the card onto the battlefield face down.
+    assert_face_down(runner.state(), host, FaceDownCause::Cloak);
+    assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
+}
+
+fn opponent_cast_through_ward(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    host: ObjectId,
+    mana: &[ManaType],
+) {
+    fund(runner, P1, mana);
+    fund(runner, P1, &[Colorless, Colorless]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    runner.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    let cast = runner.cast(spell).target_object(host).commit();
+    assert_eq!(cast.state().objects[&spell].zone, Zone::Stack);
+    assert_eq!(cast.state().players[1].mana_pool.total(), 2);
+    // CR 702.21a: ward triggers before the opponent's targeted spell resolves.
+    let top = cast.state().stack.last().expect("ward trigger");
+    assert_eq!(top.source_id, host);
+    assert!(matches!(top.kind, StackEntryKind::TriggeredAbility { .. }));
+    pass_round(runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::UnlessPayment { player: P1, .. }
+    ));
+    runner.act(GameAction::PayUnlessCost { pay: true }).unwrap();
+    assert_eq!(runner.state().players[1].mana_pool.total(), 0);
+    assert_eq!(
+        runner.state().stack.last().map(|entry| entry.id),
+        Some(spell)
+    );
+    pass_round(runner);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert_settled(runner.state(), P1);
+}
+
+#[test]
+fn plain_creature_has_no_status_row() {
+    let mut scenario = scenario();
+    let bears = card(&mut scenario, P0, BEARS, Zone::Hand);
+    let mut runner = scenario.build();
+    fund(&mut runner, P0, &[Green, Colorless]);
+    let outcome = runner.cast(bears).resolve();
+    outcome.assert_zone(&[bears], Zone::Battlefield);
+    assert_settled(outcome.state(), P0);
+    assert_rows(outcome.state(), bears, &[]);
+    let filtered = filter_state_for_unseated_viewer(outcome.state());
+    let wire = serde_json::to_value(derive_views(&filtered, None)).unwrap();
+    assert!(wire.get("battlefield_statuses").is_none());
+}
+
+#[test]
+fn public_class_level_survives_turning_face_down() {
+    let mut scenario = scenario();
+    let class = card(&mut scenario, P0, CLASS, Zone::Hand);
+    let opalescence = card(&mut scenario, P0, "Opalescence", Zone::Hand);
+    let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+    let mut runner = scenario.build();
+
+    fund(&mut runner, P0, &[Red]);
+    let outcome = runner.cast(class).resolve();
+    outcome.assert_zone(&[class], Zone::Battlefield);
+    assert_settled(outcome.state(), P0);
+    assert_rows(outcome.state(), class, &[ClassLevel { level: 1 }]);
+    // CR 716.2a: pay the next level's activation cost, in order.
+    for (level, mana) in [
+        (2, &[Red, Colorless][..]),
+        (3, &[Red, Colorless, Colorless][..]),
+    ] {
+        fund(&mut runner, P0, mana);
+        runner.activate(class, usize::from(level - 2)).resolve();
+        assert_settled(runner.state(), P0);
+        assert_eq!(runner.state().objects[&class].class_level, Some(level));
+        assert_rows(runner.state(), class, &[ClassLevel { level }]);
+    }
+    animate(&mut runner, opalescence, class);
+    assert_rows(runner.state(), class, &[ClassLevel { level: 3 }]);
+    turn_down(&mut runner, cyber, class);
+    // Bug: permanentStatusKeys gates the level on !face_down even when it was earned in public.
+    assert_rows(runner.state(), class, &[ClassLevel { level: 3 }]);
+}
+
+#[test]
+fn solved_case_stays_solved_when_turned_face_down() {
+    let mut scenario = scenario();
+    let case = card(&mut scenario, P0, CASE, Zone::Hand);
+    let rites = card(&mut scenario, P0, "Village Rites", Zone::Hand);
+    let opalescence = card(&mut scenario, P0, "Opalescence", Zone::Hand);
+    let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+    card(&mut scenario, P0, "Forest", Zone::Library);
+    card(&mut scenario, P0, "Forest", Zone::Library);
+    let mut runner = scenario.build();
+
+    fund(&mut runner, P0, &[Black, Colorless]);
+    let cast = runner.cast(case).commit();
+    assert_eq!(cast.state().objects[&case].zone, Zone::Stack);
+    pass_round(&mut runner);
+    assert_trigger(runner.state(), case, |effect| {
+        matches!(effect, Effect::Token { .. })
+    });
+    assert_rows(runner.state(), case, &[Case]);
+    pass_round(&mut runner);
+    assert_settled(runner.state(), P0);
+    let skeleton = *runner
+        .state()
+        .battlefield
+        .iter()
+        .find(|&&id| runner.state().objects[&id].name == "Skeleton")
+        .expect("Case's Skeleton token");
+    // The committed fixture has a known missing Suspect rider. The real token
+    // and real end-step trigger are still reached; this is not a test of that rider.
+    assert_rows(runner.state(), case, &[Case]);
+    fund(&mut runner, P0, &[Black]);
+    let cast = runner.cast(rites).sacrifice_with(&[skeleton]).commit();
+    assert_eq!(cast.state().objects[&rites].zone, Zone::Stack);
+    assert!(!cast.state().battlefield.contains(&skeleton));
+    let outcome = cast.resolve();
+    outcome.assert_zone(&[rites], Zone::Graveyard);
+    outcome.assert_hand_drawn(P0, 2);
+    assert_settled(outcome.state(), P0);
+    assert_rows(outcome.state(), case, &[Case]);
+    animate(&mut runner, opalescence, case);
+    assert_rows(runner.state(), case, &[Case]);
+
+    runner.advance_to_end_step();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { player: P0, .. }
+    ) {
+        runner.declare_attackers(&[]).unwrap();
+        runner.advance_to_end_step();
+    }
+    assert_eq!(runner.state().phase, Phase::End);
+    assert_eq!(runner.state().active_player, P0);
+    // CR 719.3a: the Case does not become solved until its end-step trigger resolves.
+    assert_trigger(runner.state(), case, |effect| {
+        matches!(effect, Effect::SolveCase)
+    });
+    assert_rows(runner.state(), case, &[Case]);
+    pass_round(&mut runner);
+    assert_settled(runner.state(), P0);
+    assert_rows(runner.state(), case, &[Solved]);
+    turn_down(&mut runner, cyber, case);
+    // Bug: permanentStatusKeys gates Solved on !face_down; being solved survives.
+    assert_rows(runner.state(), case, &[Solved]);
+}
+
+#[test]
+fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
+    for name in [CLASS, CASE] {
+        let mut scenario = scenario();
+        let host = card(&mut scenario, P0, name, Zone::Library);
+        let land = card(&mut scenario, P0, "Forest", Zone::Library);
+        let coat = card(&mut scenario, P0, "Cryptic Coat", Zone::Hand);
+        let greathorn = card(&mut scenario, P0, "Migratory Greathorn", Zone::Hand);
+        let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+        let mut runner = scenario.build();
+        assert_eq!(runner.state().players[0].library.front(), Some(&host));
+        cloak(&mut runner, coat, host);
+        let controller_view = filter_state_for_viewer(runner.state(), P0);
+        let object = &controller_view.objects[&host];
+        assert_eq!(object.class_level, (name == CLASS).then_some(1));
+        assert_eq!(
+            object.case_state.as_ref().map(|case| case.is_solved),
+            (name == CASE).then_some(false)
+        );
+        assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
+
+        // CR 702.140a: pay only the mutate cost and select the cloaked non-Human.
+        fund(&mut runner, P0, &[Green, Colorless, Colorless]);
+        let cast = runner.cast(greathorn).target_object(host).commit();
+        assert!(cast.state().objects[&greathorn].mutate_form.is_some());
+        assert_eq!(cast.state().players[0].mana_pool.total(), 0);
+        pass_round(&mut runner);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::MutateMergeChoice { player: P0, merging_id, target_id }
+                if merging_id == greathorn && target_id == host
+        ));
+        runner
+            .act(GameAction::ChooseMutateMergeSide {
+                side: MergeSide::Top,
+            })
+            .unwrap();
+        let pile = &runner.state().objects[&host];
+        // CR 730.2e: the top is face up but the hidden component is not.
+        assert_eq!(pile.merged_components.as_slice(), &[greathorn, host]);
+        assert_eq!(
+            (pile.face_down, pile.component_face_down),
+            (false, Some(true))
+        );
+        assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
+        assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
+        assert_trigger(runner.state(), host, |effect| {
+            matches!(effect, Effect::SearchLibrary { .. })
+        });
+        pass_round(&mut runner);
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::SearchChoice { player: P0, count: 1, cards, .. } if cards.contains(&land)
+        ));
+        runner
+            .act(GameAction::SelectCards { cards: vec![land] })
+            .unwrap();
+        assert_settled(runner.state(), P0);
+        let found = &runner.state().objects[&land];
+        assert_eq!((found.zone, found.tapped), (Zone::Battlefield, true));
+        assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
+        assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
+        turn_down(&mut runner, cyber, host);
+        // Bug on the old raw-data path: the face-up pile exposed hidden marks;
+        // permanentStatusKeys could badge that component because the pile was face up.
+        assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
+        assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
+    }
+}
+
+#[test]
+fn public_level_one_after_break_open_stays_visible_when_turned_back_down() {
+    let mut scenario = scenario();
+    let class = card(&mut scenario, P0, CLASS, Zone::Library);
+    let coat = card(&mut scenario, P0, "Cryptic Coat", Zone::Hand);
+    let opalescence = card(&mut scenario, P0, "Opalescence", Zone::Hand);
+    let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+    let open = card(&mut scenario, P1, "Break Open", Zone::Hand);
+    let mut runner = scenario.build();
+
+    cloak(&mut runner, coat, class);
+    assert_rows(
+        runner.state(),
+        class,
+        &[CantBeBlocked { source_name: None }],
+    );
+    opponent_cast_through_ward(&mut runner, open, class, &[Red, Colorless]);
+    // CR 708.8: Break Open restores the face-up characteristics without a new entry.
+    assert!(!runner.state().objects[&class].face_down);
+    assert_eq!(runner.state().objects[&class].name, CLASS);
+    assert_eq!(runner.state().objects[&coat].attached_to, None);
+    assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
+    animate(&mut runner, opalescence, class);
+    assert_eq!(runner.state().objects[&coat].attached_to, None);
+    assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
+    turn_down(&mut runner, cyber, class);
+    assert_eq!(runner.state().objects[&coat].attached_to, None);
+    assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
+}
+
+#[test]
+fn turning_a_cloaked_class_face_down_does_not_publish_its_level() {
+    let mut scenario = scenario();
+    let class = card(&mut scenario, P0, CLASS, Zone::Library);
+    let coat = card(&mut scenario, P0, "Cryptic Coat", Zone::Hand);
+    let cyber = card(&mut scenario, P1, "Cyber Conversion", Zone::Hand);
+    let mut runner = scenario.build();
+    cloak(&mut runner, coat, class);
+    assert_rows(
+        runner.state(),
+        class,
+        &[CantBeBlocked { source_name: None }],
+    );
+    opponent_cast_through_ward(&mut runner, cyber, class, &[Blue, Blue]);
+    // CR 708.2b: turning an already face-down permanent face down does nothing.
+    assert_face_down(runner.state(), class, FaceDownCause::Cloak);
+    assert_eq!(runner.state().objects[&class].class_level, Some(1));
+    assert_eq!(
+        runner.state().objects[&coat].attached_to,
+        Some(class.into())
+    );
+    assert_rows(
+        runner.state(),
+        class,
+        &[CantBeBlocked { source_name: None }],
+    );
+}
+
+#[test]
+fn paired_creature_does_not_publish_its_face_down_partners_name() {
+    let mut scenario = scenario();
+    let bears = card(&mut scenario, P0, BEARS, Zone::Battlefield);
+    let wing = card(&mut scenario, P0, "Wingcrafter", Zone::Hand);
+    let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+    let mut runner = scenario.build();
+    assert_rows(runner.state(), bears, &[]);
+    fund(&mut runner, P0, &[Blue]);
+    let outcome = runner.cast(wing).commit().accept_optional().resolve();
+    outcome.assert_zone(&[wing], Zone::Battlefield);
+    assert_eq!(outcome.state().players[0].mana_pool.total(), 0);
+    // CR 702.95a: the soulbond ability chooses a partner on resolution, not a target.
+    assert!(matches!(outcome.final_waiting_for(),
+        WaitingFor::PairChoice { player: P0, source_id, choices }
+            if *source_id == wing && choices.as_slice() == [bears]
+    ));
+    runner
+        .act(GameAction::ChoosePair {
+            partner: Some(bears),
+        })
+        .unwrap();
+    assert_settled(runner.state(), P0);
+    assert_rows(
+        runner.state(),
+        wing,
+        &[Paired {
+            partner_name: Some(BEARS.to_owned()),
+        }],
+    );
+    assert_rows(
+        runner.state(),
+        bears,
+        &[Paired {
+            partner_name: Some("Wingcrafter".to_owned()),
+        }],
+    );
+
+    turn_down(&mut runner, cyber, wing);
+    // CR 702.95e: both remain creatures on the battlefield under the same controller.
+    assert_eq!(runner.state().objects[&bears].paired_with, Some(wing));
+    assert_rows(runner.state(), bears, &[Paired { partner_name: None }]);
+    assert_rows(
+        runner.state(),
+        wing,
+        &[Paired {
+            partner_name: Some(BEARS.to_owned()),
+        }],
+    );
+}
+
+#[test]
+fn the_sound_of_drums_publishes_the_aura_controller_as_goader() {
+    let mut scenario = scenario();
+    let bears = card(&mut scenario, P1, BEARS, Zone::Battlefield);
+    let bystander = card(&mut scenario, P1, BEARS, Zone::Battlefield);
+    let drums = card(&mut scenario, P0, "The Sound of Drums", Zone::Hand);
+    let mut runner = scenario.build();
+    assert_rows(runner.state(), bears, &[]);
+    fund(&mut runner, P0, &[Red, Colorless, Colorless]);
+    let outcome = runner.cast(drums).target_object(bears).resolve();
+    outcome.assert_zone(&[drums], Zone::Battlefield);
+    assert_settled(outcome.state(), P0);
+    assert_eq!(
+        outcome.state().objects[&drums].attached_to,
+        Some(bears.into())
+    );
+    // Bug: permanentStatusKeys sees only goaded_by, not the Aura's goad static.
+    assert!(outcome.state().objects[&bears].goaded_by.is_empty());
+    // CR 701.15b: the goading player is the Aura's controller, not the creature's.
+    assert_rows(outcome.state(), bears, &[Goaded { players: vec![P0] }]);
+    assert_rows(outcome.state(), bystander, &[]);
+}
+
+#[test]
+fn incriminating_impetus_publishes_goad_before_suspected() {
+    let mut scenario = scenario();
+    let bears = card(&mut scenario, P1, BEARS, Zone::Battlefield);
+    let impetus = card(&mut scenario, P0, "Incriminating Impetus", Zone::Hand);
+    let mut runner = scenario.build();
+    assert_rows(runner.state(), bears, &[]);
+    fund(&mut runner, P0, &[Red, Colorless, Colorless]);
+    let cast = runner.cast(impetus).target_object(bears).commit();
+    assert_eq!(cast.state().objects[&impetus].zone, Zone::Stack);
+    pass_round(&mut runner);
+    assert_eq!(
+        runner.state().objects[&impetus].attached_to,
+        Some(bears.into())
+    );
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    assert_trigger(runner.state(), impetus, |effect| {
+        matches!(effect, Effect::Suspect { .. })
+    });
+    // Bug: the old client would show no Goaded pill even though Aura goad already applies.
+    assert_rows(runner.state(), bears, &[Goaded { players: vec![P0] }]);
+    pass_round(&mut runner);
+    assert_settled(runner.state(), P0);
+    assert_rows(
+        runner.state(),
+        bears,
+        &[Goaded { players: vec![P0] }, Suspected],
+    );
+}
+
+#[test]
+fn suspected_creature_has_a_status_row() {
+    let mut scenario = scenario();
+    let bears = card(&mut scenario, P0, BEARS, Zone::Battlefield);
+    let meddler = card(&mut scenario, P0, "Clandestine Meddler", Zone::Hand);
+    let mut runner = scenario.build();
+    assert_rows(runner.state(), bears, &[]);
+    fund(&mut runner, P0, &[Black, Colorless, Colorless]);
+    let outcome = runner.cast(meddler).target_object(bears).resolve();
+    outcome.assert_zone(&[meddler], Zone::Battlefield);
+    assert_settled(outcome.state(), P0);
+    // CR 701.60b: the designation belongs to the creature that was suspected.
+    assert_rows(outcome.state(), bears, &[Suspected]);
+    assert_rows(outcome.state(), meddler, &[]);
+}
+
+#[test]
+fn only_the_chosen_creature_gets_the_ring_bearer_status() {
+    let mut scenario = scenario();
+    let bears = card(&mut scenario, P0, BEARS, Zone::Battlefield);
+    let other = card(&mut scenario, P0, BEARS, Zone::Battlefield);
+    let victim = card(&mut scenario, P1, BEARS, Zone::Battlefield);
+    let claim = card(&mut scenario, P0, "Claim the Precious", Zone::Hand);
+    let mut runner = scenario.build();
+    fund(&mut runner, P0, &[Black, Black, Colorless]);
+    let outcome = runner.cast(claim).target_object(victim).resolve();
+    outcome.assert_zone(&[victim], Zone::Graveyard);
+    assert_eq!(outcome.state().players[0].mana_pool.total(), 0);
+    assert_rows(outcome.state(), bears, &[]);
+    // CR 701.54a: choose a creature you control to become your Ring-bearer.
+    assert!(matches!(outcome.final_waiting_for(),
+        WaitingFor::ChooseRingBearer { player: P0, candidates }
+            if candidates.contains(&bears) && candidates.contains(&other)
+    ));
+    runner
+        .act(GameAction::ChooseRingBearer { target: bears })
+        .unwrap();
+    assert_settled(runner.state(), P0);
+    assert_rows(runner.state(), bears, &[RingBearer]);
+    assert_rows(runner.state(), other, &[]);
+}
+
+#[test]
+fn phased_out_creature_keeps_its_stored_goad_status() {
+    let mut scenario = scenario();
+    let bears = card(&mut scenario, P1, BEARS, Zone::Battlefield);
+    let decorum = card(&mut scenario, P0, "Disrupt Decorum", Zone::Hand);
+    let ripple = card(&mut scenario, P0, "Reality Ripple", Zone::Hand);
+    let mut runner = scenario.build();
+    fund(&mut runner, P0, &[Red, Red, Colorless, Colorless]);
+    let outcome = runner.cast(decorum).resolve();
+    outcome.assert_zone(&[decorum], Zone::Graveyard);
+    assert_settled(outcome.state(), P0);
+    assert!(outcome.state().objects[&bears].goaded_by.contains(&P0));
+    assert_rows(outcome.state(), bears, &[Goaded { players: vec![P0] }]);
+
+    fund(&mut runner, P0, &[Blue, Colorless]);
+    let outcome = runner.cast(ripple).target_object(bears).resolve();
+    outcome.assert_zone(&[ripple], Zone::Graveyard);
+    assert_settled(outcome.state(), P0);
+    // CR 702.26b: the permanent's status changes to phased out.
+    assert!(outcome.state().objects[&bears].is_phased_out());
+    assert_rows(
+        outcome.state(),
+        bears,
+        &[Goaded { players: vec![P0] }, PhasedOut],
+    );
+}
+
+#[test]
+fn temporary_unblockability_names_its_source_only_while_public() {
+    let mut scenario = scenario();
+    let bears = card(&mut scenario, P0, BEARS, Zone::Battlefield);
+    let tunneler = card(&mut scenario, P0, "Goblin Tunneler", Zone::Battlefield);
+    let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+    let mut runner = scenario.build();
+    assert_rows(runner.state(), bears, &[]);
+    runner.activate(tunneler, 0).target_object(bears).resolve();
+    assert_settled(runner.state(), P0);
+    assert!(runner.state().objects[&tunneler].tapped);
+    assert_rows(
+        runner.state(),
+        bears,
+        &[CantBeBlocked {
+            source_name: Some("Goblin Tunneler".to_owned()),
+        }],
+    );
+    turn_down(&mut runner, cyber, tunneler);
+    // CR 611.2a: turning the source down does not end its until-end-of-turn effect.
+    assert_rows(
+        runner.state(),
+        bears,
+        &[CantBeBlocked { source_name: None }],
+    );
+}
+
+#[test]
+fn printed_unblockability_is_not_a_named_temporary_grant() {
+    let mut scenario = scenario();
+    let stalker = card(&mut scenario, P0, "Invisible Stalker", Zone::Battlefield);
+    let mut runner = scenario.build();
+    flush_layers(runner.state_mut());
+    // CR 509.1b: this permanent's own blocking restriction needs no source label.
+    assert_rows(
+        runner.state(),
+        stalker,
+        &[CantBeBlocked { source_name: None }],
+    );
+}
+
+/// Shared with the client via `fixtures/adapter-contract`. Set
+/// `PHASE_UPDATE_KEYWORD_STATUS_FIXTURE=1` to rewrite the engine's projection.
+#[test]
+fn opponent_keyword_and_status_views_match_adapter_fixture() {
+    let mut scenario = scenario();
+    card(&mut scenario, P0, "Mulldrifter", Zone::Battlefield);
+    let bears = card(&mut scenario, P1, BEARS, Zone::Battlefield);
+    let class = card(&mut scenario, P0, CLASS, Zone::Hand);
+    let hidden = card(&mut scenario, P0, "Black Knight", Zone::Library);
+    let coat = card(&mut scenario, P0, "Cryptic Coat", Zone::Hand);
+    let decorum = card(&mut scenario, P0, "Disrupt Decorum", Zone::Hand);
+    let mut runner = scenario.build();
+
+    fund(&mut runner, P0, &[Red]);
+    let outcome = runner.cast(class).resolve();
+    outcome.assert_zone(&[class], Zone::Battlefield);
+    assert_settled(outcome.state(), P0);
+    for (level, mana) in [
+        (2, &[Red, Colorless][..]),
+        (3, &[Red, Colorless, Colorless][..]),
+    ] {
+        fund(&mut runner, P0, mana);
+        runner.activate(class, usize::from(level - 2)).resolve();
+        assert_settled(runner.state(), P0);
+        assert_eq!(runner.state().objects[&class].class_level, Some(level));
+    }
+    cloak(&mut runner, coat, hidden);
+    fund(&mut runner, P0, &[Red, Red, Colorless, Colorless]);
+    let outcome = runner.cast(decorum).resolve();
+    outcome.assert_zone(&[decorum], Zone::Graveyard);
+    assert_settled(outcome.state(), P0);
+    assert!(outcome.state().objects[&bears].goaded_by.contains(&P0));
+
+    let filtered = filter_state_for_viewer(outcome.state(), P1);
+    let mut wire = serde_json::to_value(derive_views(&filtered, Some(P1))).unwrap();
+    let fields = wire.as_object_mut().unwrap();
+    fields.retain(|field, _| {
+        matches!(
+            field.as_str(),
+            "keyword_lists" | "keyword_markers" | "preview_only_keywords" | "battlefield_statuses"
+        )
+    });
+
+    const PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/adapter-contract/keyword_status_views.json"
+    );
+    const UPDATE_VAR: &str = "PHASE_UPDATE_KEYWORD_STATUS_FIXTURE";
+    if std::env::var_os(UPDATE_VAR).as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let mut text = serde_json::to_string_pretty(&wire).unwrap();
+        text.push('\n');
+        std::fs::write(PATH, text).expect("write keyword/status adapter fixture");
+    } else {
+        let text = std::fs::read_to_string(PATH).expect("read keyword/status adapter fixture");
+        let expected: serde_json::Value =
+            serde_json::from_str(&text).expect("parse adapter fixture");
+        pretty_assertions::assert_eq!(wire, expected, "regenerate with {UPDATE_VAR}=1");
+    }
+}
