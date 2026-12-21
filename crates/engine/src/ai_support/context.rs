@@ -720,7 +720,9 @@ mod tests {
         state.priority_player = p0;
         state.waiting_for = WaitingFor::Priority { player: p0 };
         state.loop_detection = LoopDetectionMode::Tournament;
-        state.loop_keys_held.insert(p1);
+        state
+            .loop_keys_held
+            .insert(p1, crate::types::phase::PhaseStopScope::AllTurns);
         let release = GameAction::SetLoopRecordingKey {
             key: LoopRecordingKey::Released,
         };
@@ -731,7 +733,7 @@ mod tests {
             apply_ai_action_proposal(&mut refused, &decision, p1, release.clone(), 0),
             AiProposalApplication::Stale
         ));
-        assert!(refused.loop_keys_held.contains(&p1));
+        assert!(refused.loop_keys_held.contains_key(&p1));
 
         let preference = AiDecisionContract::for_preference(&state, p1, release.clone());
         assert!(matches!(

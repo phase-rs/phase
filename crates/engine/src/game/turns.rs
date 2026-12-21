@@ -2122,7 +2122,19 @@ pub fn start_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // the most spells any one of its active players cast before a skipped turn (CR 500.11 +
     // CR 614.10) restarts the boundary below with another `active_player`.
     day_night::record_previous_turn(state);
+    let windows: Vec<(PlayerId, bool)> = state
+        .loop_keys_held
+        .keys()
+        .map(|&seat| (seat, state.records_loops_for(seat)))
+        .collect();
     begin_next_turn(state, events);
+    // CR 102.1 + CR 805.4a + CR 732.2a: a hold scoped to some players' turns opens or closes its
+    // window here with no message from its seat, so the window's evidence ends at the boundary.
+    for (seat, open) in windows {
+        if state.records_loops_for(seat) != open {
+            super::play_trace::key_edge(state, seat);
+        }
+    }
 }
 
 /// The turn boundary after [`start_next_turn`]'s check and day/night record. A skipped turn

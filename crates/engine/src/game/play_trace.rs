@@ -2424,6 +2424,16 @@ pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
     };
     let mut kept = PlayTrace::new(trace.window);
     kept.carrying = trace.carrying.clone();
+    // CR 733.1: another seat's play in progress keeps the point its cancel returns to.
+    let process_at = play_in_progress(state)
+        .then(|| {
+            trace
+                .undo
+                .iter()
+                .find(|point| point.undoes == Reversal::Process)
+                .map(|point| point.before.entries.len())
+        })
+        .flatten();
     let mut owner = None;
     let mut kept_at = Vec::new();
     for (at, entry) in trace.entries.iter().enumerate() {
@@ -2434,7 +2444,7 @@ pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
             owner = Some(entry.seat);
         }
         if owner.unwrap_or(entry.seat) != holder {
-            kept.rerecord(trace, at, entry.clone(), false);
+            kept.rerecord(trace, at, entry.clone(), Some(at) == process_at);
             kept_at.push(at);
         }
     }

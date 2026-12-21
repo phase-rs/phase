@@ -9,6 +9,7 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{GameState, LoopDetectionMode, LoopRecordingKey, WaitingFor};
 use engine::types::log::GameLogEntry;
+use engine::types::phase::PhaseStopScope;
 use engine::types::player::PlayerId;
 use rand::Rng;
 use std::sync::Arc;
@@ -166,9 +167,10 @@ pub fn eligible_ai_decision(
     })
 }
 
-/// CR 732.2a: the loop-recording key an AI seat reports now, as that seat. An AI seat holds its
-/// key through each of its own turns and releases it otherwise (CR 102.1 + CR 805.4a: every member
-/// of the active team), read off the live state at each driver run. The lowest such seat goes first.
+/// CR 732.2a: the loop-recording key an AI seat reports now, as that seat. An AI seat records its
+/// whole turn and never another's, so it holds its key scoped to its own turns (CR 102.1 +
+/// CR 805.4a: every member of the active team) and the engine opens and closes the window at each
+/// turn boundary. The lowest seat not yet holding so goes first.
 pub fn due_loop_recording_key(
     state: &GameState,
     ai_players: &HashSet<PlayerId>,
@@ -184,15 +186,12 @@ pub fn due_loop_recording_key(
                 .copied()
                 .filter(|&seat| {
                     engine::game::players::is_alive(state, seat)
-                        && state.loop_keys_held.contains(&seat)
-                            != engine::game::players::is_turn_player(state, seat)
+                        && state.loop_keys_held.get(&seat) != Some(&PhaseStopScope::OwnTurn)
                 })
                 .min()
                 .map(|seat| {
-                    let key = if state.loop_keys_held.contains(&seat) {
-                        LoopRecordingKey::Released
-                    } else {
-                        LoopRecordingKey::Held
+                    let key = LoopRecordingKey::Held {
+                        scope: PhaseStopScope::OwnTurn,
                     };
                     (seat, GameAction::SetLoopRecordingKey { key })
                 })
@@ -1723,20 +1722,22 @@ mod tests {
         state.priority_player = p0;
         state.waiting_for = WaitingFor::Priority { player: p0 };
         state.loop_detection = LoopDetectionMode::Tournament;
-        state.loop_keys_held = [p1, p2].into();
+        state.loop_keys_held = [(p1, PhaseStopScope::AllTurns)].into();
         let ai_players = HashSet::from([p1, p2]);
         let ai_configs = HashMap::from([(p1, AiConfig::default()), (p2, AiConfig::default())]);
         let session = AiSession::arc_from_game(&state);
         let mut rng = rand::rngs::SmallRng::seed_from_u64(7);
-        let released = GameAction::SetLoopRecordingKey {
-            key: LoopRecordingKey::Released,
+        let own_turns = GameAction::SetLoopRecordingKey {
+            key: LoopRecordingKey::Held {
+                scope: PhaseStopScope::OwnTurn,
+            },
         };
 
         let first =
             run_ai_actions_bounded(&mut state, &ai_players, &ai_configs, &mut rng, &session, 1);
         assert_eq!(first.results.len(), 1);
-        assert_eq!(first.results[0].action, released);
-        assert_eq!(state.loop_keys_held, [p2].into());
+        assert_eq!(first.results[0].action, own_turns);
+        assert_eq!(state.loop_keys_held, [(p1, PhaseStopScope::OwnTurn)].into());
         assert!(matches!(
             first.stop,
             AiActionsStop::ActionBudgetReached { limit: 1 }
@@ -1745,8 +1746,12 @@ mod tests {
         let second =
             run_ai_actions_bounded(&mut state, &ai_players, &ai_configs, &mut rng, &session, 1);
         assert_eq!(second.results.len(), 1);
-        assert_eq!(second.results[0].action, released);
-        assert!(state.loop_keys_held.is_empty());
+        assert_eq!(second.results[0].action, own_turns);
+        assert_eq!(
+            state.loop_keys_held,
+            [(p1, PhaseStopScope::OwnTurn), (p2, PhaseStopScope::OwnTurn)].into()
+        );
         assert!(matches!(second.stop, AiActionsStop::NoEligibleAiActor));
+        assert_eq!(due_loop_recording_key(&state, &ai_players), None);
     }
 }

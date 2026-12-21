@@ -2505,12 +2505,13 @@ mod tests {
         (runner, monolith)
     }
 
-    /// CR 732.2a: an AI seat presses its key on its own turn, so its Monolith loop is offered to
+    /// CR 732.2a: an AI seat holds its key for its own turns, so its Monolith loop is offered to
     /// it, and it declares a count whose life cost (Burning-Tree Shaman) the take pays exactly.
     #[test]
     fn an_ai_seat_holds_its_key_on_its_own_turn_and_combos() {
-        use crate::auto_play::run_ai_actions_bounded;
+        use crate::auto_play::{due_loop_recording_key, run_ai_actions_bounded};
         use engine::types::game_state::LoopRecordingKey;
+        use engine::types::phase::PhaseStopScope;
         use std::collections::{HashMap, HashSet};
 
         let (runner, monolith) = tournament_monolith_board(P0);
@@ -2525,10 +2526,13 @@ mod tests {
         assert_eq!(
             press.results[0].action,
             GameAction::SetLoopRecordingKey {
-                key: LoopRecordingKey::Held
+                key: LoopRecordingKey::Held {
+                    scope: PhaseStopScope::OwnTurn
+                }
             }
         );
-        assert_eq!(state.loop_keys_held, [P0].into());
+        assert_eq!(state.loop_keys_held, [(P0, PhaseStopScope::OwnTurn)].into());
+        assert_eq!(due_loop_recording_key(&state, &ai_players), None);
 
         let abilities = [
             activated_ability(&state, monolith, true),
@@ -2568,18 +2572,22 @@ mod tests {
         }
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(state.players[0].life, life - count as i32);
+        assert_eq!(due_loop_recording_key(&state, &ai_players), None);
     }
 
-    /// CR 732.2a: an AI seat releases its key when another player's turn is under way, though it
-    /// owns no decision, so its loop on that turn is offered to nobody.
+    /// CR 102.1 + CR 732.2a: an AI seat's hold covers only its own turns, so on another player's
+    /// turn, where it owns no decision, its loop is offered to nobody.
     #[test]
-    fn an_ai_seat_releases_its_key_off_its_turn_and_is_offered_nothing() {
-        use crate::auto_play::{eligible_ai_decision, run_ai_actions_bounded};
+    fn an_ai_seat_holds_only_its_own_turns_and_is_offered_nothing_off_them() {
+        use crate::auto_play::{
+            due_loop_recording_key, eligible_ai_decision, run_ai_actions_bounded,
+        };
         use engine::types::game_state::{CastPaymentMode, LoopRecordingKey};
+        use engine::types::phase::PhaseStopScope;
         use std::collections::{HashMap, HashSet};
 
         let (mut runner, monolith) = tournament_monolith_board(P1);
-        runner.state_mut().loop_keys_held = [P1].into();
+        runner.state_mut().loop_keys_held = [(P1, PhaseStopScope::AllTurns)].into();
         let ai_players = HashSet::from([P1]);
         let ai_configs = HashMap::from([(P1, create_config(AiDifficulty::Easy, Platform::Native))]);
         let session = AiSession::arc_from_game(runner.state());
@@ -2590,7 +2598,7 @@ mod tests {
         ));
         assert_eq!(eligible_ai_decision(runner.state(), &ai_players), None);
 
-        let release = run_ai_actions_bounded(
+        let press = run_ai_actions_bounded(
             runner.state_mut(),
             &ai_players,
             &ai_configs,
@@ -2599,11 +2607,15 @@ mod tests {
             1,
         );
         assert_eq!(
-            release.results[0].action,
+            press.results[0].action,
             GameAction::SetLoopRecordingKey {
-                key: LoopRecordingKey::Released
+                key: LoopRecordingKey::Held {
+                    scope: PhaseStopScope::OwnTurn
+                }
             }
         );
+        assert_eq!(due_loop_recording_key(runner.state(), &ai_players), None);
+        assert!(!runner.state().records_loops());
 
         let (tap, untap) = (
             activated_ability(runner.state(), monolith, true),
@@ -2651,5 +2663,112 @@ mod tests {
             life - 4,
             "reach: four untaps"
         );
+    }
+
+    /// CR 605.4a + CR 104.4b: with Toph, the First Metalbender, Caged Sun's chosen-green mana
+    /// triggers on its own production, a mandatory loop drawn only inside an open window. An AI
+    /// seat's window closes as its turn ends, with no driver run between, so the next player's tap
+    /// plays on; the same tap during the AI's turn draws.
+    #[test]
+    fn an_ai_seats_window_closes_when_its_turn_ends() {
+        use crate::auto_play::run_ai_actions_bounded;
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::ability::ChosenAttribute;
+        use engine::types::game_state::LoopDetectionMode;
+        use engine::types::mana::{ManaColor, ManaType};
+        use engine::types::phase::Phase;
+        use std::collections::{HashMap, HashSet};
+
+        let db = integration_card_db();
+        for on_ai_turn in [true, false] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.add_real_card(P0, "Toph, the First Metalbender", Zone::Battlefield, &db);
+            let sun = scenario.add_real_card(P0, "Caged Sun", Zone::Battlefield, &db);
+            let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, &db);
+            scenario.with_library_top(P0, &["Wastes"; 10]);
+            scenario.with_library_top(P1, &["Wastes"; 10]);
+            let mut runner = scenario.build();
+            let state = runner.state_mut();
+            state.loop_detection = LoopDetectionMode::Tournament;
+            state
+                .objects
+                .get_mut(&sun)
+                .expect("the Sun")
+                .chosen_attributes
+                .push(ChosenAttribute::Color(ManaColor::Green));
+            state.layers_dirty.mark_full();
+            state.active_player = P1;
+            state.priority_player = P1;
+            state.waiting_for = WaitingFor::Priority { player: P1 };
+            let ai_players = HashSet::from([P1]);
+            let ai_configs =
+                HashMap::from([(P1, create_config(AiDifficulty::Easy, Platform::Native))]);
+            let session = AiSession::arc_from_game(runner.state());
+            let mut rng = SmallRng::seed_from_u64(0);
+            let press = run_ai_actions_bounded(
+                runner.state_mut(),
+                &ai_players,
+                &ai_configs,
+                &mut rng,
+                &session,
+                1,
+            );
+            assert!(matches!(
+                press.results[0].action,
+                GameAction::SetLoopRecordingKey { .. }
+            ));
+
+            if on_ai_turn {
+                runner.act(GameAction::PassPriority).expect("P1 passes");
+            } else {
+                for _ in 0..64 {
+                    let state = runner.state();
+                    if state.active_player == P0
+                        && state.phase == Phase::PreCombatMain
+                        && matches!(state.waiting_for, WaitingFor::Priority { player: P0 })
+                    {
+                        break;
+                    }
+                    runner.pass_holding_team().expect("the seats pass");
+                }
+            }
+            let state = runner.state();
+            assert!(
+                matches!(state.waiting_for, WaitingFor::Priority { player: P0 })
+                    && (state.active_player == P1) == on_ai_turn,
+                "on_ai_turn={on_ai_turn}: reach: P0 has priority on the intended turn"
+            );
+
+            let (_, _, grouped) = engine::ai_support::legal_actions_full(state);
+            let tap = grouped
+                .get(&forest)
+                .and_then(|actions| {
+                    actions
+                        .iter()
+                        .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+                })
+                .cloned()
+                .expect("the Forest can tap for mana");
+            runner.act(tap).expect("the Forest taps");
+            let state = runner.state();
+            assert!(
+                state.players[0].mana_pool.count_color(ManaType::Green) >= 1,
+                "on_ai_turn={on_ai_turn}: reach: the Forest produced"
+            );
+            assert_eq!(
+                matches!(state.waiting_for, WaitingFor::GameOver { winner: None }),
+                on_ai_turn,
+                "on_ai_turn={on_ai_turn}: {:?}",
+                state.waiting_for
+            );
+            if !on_ai_turn {
+                assert!(matches!(
+                    state.waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+            }
+        }
     }
 }

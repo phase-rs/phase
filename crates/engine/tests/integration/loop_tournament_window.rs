@@ -7,9 +7,10 @@ use engine::analysis::loop_check::ShortcutResponse;
 use engine::analysis::resource::ResourceAxis;
 use engine::database::card_db::CardDatabase;
 use engine::game::engine::apply;
-use engine::game::play_trace_view;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::takeback::{RewindTarget, TakebackLedger, TakebackOutcome, TakebackResolution};
+use engine::game::{play_trace_view, EntryKind};
 use engine::types::ability::ChosenAttribute;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{
@@ -17,7 +18,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
-use engine::types::phase::Phase;
+use engine::types::phase::{Phase, PhaseStopScope};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
@@ -26,6 +27,9 @@ use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
 const HALVES: usize = 16;
+const HELD: LoopRecordingKey = LoopRecordingKey::Held {
+    scope: PhaseStopScope::AllTurns,
+};
 
 fn key(runner: &mut GameRunner, seat: PlayerId, key: LoopRecordingKey) {
     apply(
@@ -169,7 +173,7 @@ fn a_window_held_from_the_first_action_offers_as_interactive_does() {
     );
 
     let mut board = altar_board(db, LoopDetectionMode::Tournament);
-    key(&mut board.runner, P0, LoopRecordingKey::Held);
+    key(&mut board.runner, P0, HELD);
     let held = board
         .first_offer(0, HALVES)
         .expect("the held window offers");
@@ -182,7 +186,7 @@ fn a_window_held_from_the_first_action_offers_as_interactive_does() {
 fn a_release_before_a_full_period_drops_the_evidence_and_offers_nothing() {
     let Some(db) = shared_card_db() else { return };
     let mut board = altar_board(db, LoopDetectionMode::Tournament);
-    key(&mut board.runner, P0, LoopRecordingKey::Held);
+    key(&mut board.runner, P0, HELD);
     board.half(0);
     assert!(
         entries_of(board.runner.state(), P0) > 0,
@@ -200,13 +204,13 @@ fn a_press_drops_the_seats_earlier_evidence() {
     let Some(db) = shared_card_db() else { return };
     let interactive = interactive_first_offer(db);
     let mut board = altar_board(db, LoopDetectionMode::Tournament);
-    key(&mut board.runner, P1, LoopRecordingKey::Held);
+    key(&mut board.runner, P1, HELD);
     assert_eq!(board.first_offer(0, 4), None);
     assert!(
         entries_of(board.runner.state(), P0) > 0,
         "reach: P1's window recorded P0's plays"
     );
-    key(&mut board.runner, P0, LoopRecordingKey::Held);
+    key(&mut board.runner, P0, HELD);
     assert_eq!(entries_of(board.runner.state(), P0), 0);
     let offer = board.first_offer(4, HALVES).expect("P0's window offers");
     assert_eq!(offer.half, 4 + interactive.half);
@@ -221,7 +225,7 @@ fn a_press_drops_the_seats_earlier_evidence() {
 fn a_seat_is_offered_only_inside_its_own_window() {
     let Some(db) = shared_card_db() else { return };
     let mut board = altar_board(db, LoopDetectionMode::Tournament);
-    key(&mut board.runner, P1, LoopRecordingKey::Held);
+    key(&mut board.runner, P1, HELD);
     assert_eq!(board.first_offer(0, HALVES), None);
     assert!(
         entries_of(board.runner.state(), P0) > 0,
@@ -239,7 +243,7 @@ fn no_open_window_leaves_no_trace() {
         ritual = Some(scenario.add_real_card(P1, "Dark Ritual", Zone::Hand, db));
     });
     let ritual = ritual.expect("Dark Ritual in P1's hand");
-    key(&mut board.runner, P0, LoopRecordingKey::Held);
+    key(&mut board.runner, P0, HELD);
     cast(
         &mut board.runner,
         board.gravecrawler,
@@ -274,7 +278,7 @@ fn no_open_window_leaves_no_trace() {
 fn a_standing_offer_outlives_a_release() {
     let Some(db) = shared_card_db() else { return };
     let mut board = altar_board(db, LoopDetectionMode::Tournament);
-    key(&mut board.runner, P0, LoopRecordingKey::Held);
+    key(&mut board.runner, P0, HELD);
     let offer = board
         .first_offer(0, HALVES)
         .expect("the held window offers");
@@ -350,7 +354,7 @@ fn a_mandatory_trigger_loop_draws_only_inside_a_window() {
         let mut runner = scenario.build();
         runner.state_mut().loop_detection = mode;
         if held {
-            key(&mut runner, P0, LoopRecordingKey::Held);
+            key(&mut runner, P0, HELD);
         }
         drop(runner.cast(animate).target_object(dragon).commit());
         let mut stacked = 0;
@@ -409,7 +413,7 @@ fn a_mandatory_triggered_mana_loop_draws_only_inside_a_window() {
             .push(ChosenAttribute::Color(ManaColor::Green));
         state.layers_dirty.mark_full();
         if held {
-            key(&mut runner, P0, LoopRecordingKey::Held);
+            key(&mut runner, P0, HELD);
         }
         let (_, _, grouped) = legal_actions_full(runner.state());
         let tap = grouped
@@ -441,7 +445,7 @@ fn interactive_ignores_the_key() {
     let Some(db) = shared_card_db() else { return };
     let interactive = interactive_first_offer(db);
     let mut board = altar_board(db, LoopDetectionMode::Interactive);
-    key(&mut board.runner, P0, LoopRecordingKey::Held);
+    key(&mut board.runner, P0, HELD);
     board.half(0);
     key(&mut board.runner, P0, LoopRecordingKey::Released);
     assert!(board.runner.state().loop_keys_held.is_empty());
@@ -457,12 +461,12 @@ fn interactive_ignores_the_key() {
 fn a_rewind_carries_the_live_key_and_drops_evidence_across_a_flip() {
     let Some(db) = shared_card_db() else { return };
     let mut board = altar_board(db, LoopDetectionMode::Tournament);
-    key(&mut board.runner, P0, LoopRecordingKey::Held);
+    key(&mut board.runner, P0, HELD);
     board.half(0);
     let mut snapshot = board.runner.state().clone();
     key(&mut board.runner, P0, LoopRecordingKey::Released);
     assert!(
-        entries_of(&snapshot, P0) > 0 && snapshot.loop_keys_held.contains(&P0),
+        entries_of(&snapshot, P0) > 0 && snapshot.loop_keys_held.contains_key(&P0),
         "reach: the snapshot holds P0's key and evidence"
     );
     snapshot.carry_priority_preferences_from(board.runner.state());
@@ -483,7 +487,7 @@ fn an_eliminated_holders_window_closes() {
         let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
         let mut runner = scenario.build();
         runner.state_mut().loop_detection = LoopDetectionMode::Tournament;
-        key(&mut runner, P2, LoopRecordingKey::Held);
+        key(&mut runner, P2, HELD);
         drop(runner.cast(bolt).target_player(P2).commit());
         settle(&mut runner, &|_| 0);
         assert!(
@@ -502,6 +506,183 @@ fn an_eliminated_holders_window_closes() {
             play_trace_view(runner.state()).is_some(),
             !eliminated,
             "life {life}"
+        );
+    }
+}
+
+/// A takeback whose restored point lies in an earlier hold drops that hold's evidence, though the
+/// key is held in both states; a takeback inside one continuous hold keeps it.
+#[test]
+fn a_takeback_across_a_release_and_a_press_drops_the_earlier_holds_evidence() {
+    let Some(db) = shared_card_db() else { return };
+    let interactive = interactive_first_offer(db);
+    for flip in [false, true] {
+        let mut board = altar_board(db, LoopDetectionMode::Tournament);
+        let mut ledger = TakebackLedger::new(1);
+        key(&mut board.runner, P0, HELD);
+        board.half(0);
+        ledger.record_point(P0, board.runner.state().clone());
+        if flip {
+            key(&mut board.runner, P0, LoopRecordingKey::Released);
+            key(&mut board.runner, P0, HELD);
+        }
+        let state = board.runner.state_mut();
+        assert_eq!(
+            ledger.request(state, P0, RewindTarget::LastAction, &[]),
+            Ok(TakebackOutcome::Pending)
+        );
+        assert_eq!(
+            ledger.respond(state, P1, true, &[]),
+            Ok(TakebackOutcome::Resolved(TakebackResolution::Approved))
+        );
+        assert!(
+            state.loop_keys_held.contains_key(&P0),
+            "flip={flip}: the live key is held"
+        );
+        assert_eq!(entries_of(state, P0) > 0, !flip, "flip={flip}");
+        board.half(1);
+        if flip {
+            assert_eq!(board.offer(1), None);
+        } else {
+            assert_eq!(board.offer(1), Some(interactive.clone()));
+        }
+    }
+}
+
+/// The kinds of the current window's trace entries, as their actions.
+fn traced_actions(state: &GameState) -> Vec<GameAction> {
+    play_trace_view(state).map_or_else(Vec::new, |view| {
+        view.entries
+            .into_iter()
+            .filter_map(|entry| match entry.kind {
+                EntryKind::Play { action, .. } => Some(action),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+/// CR 733.1: a cancelled cast is reversed and leaves only the mana ability activated while it was
+/// made, even when a key edge rebuilt the trace during its payment.
+#[test]
+fn a_cancel_after_a_key_edge_mid_payment_reverses_the_cast() {
+    let Some(db) = shared_card_db() else { return };
+    #[derive(Debug, Clone, Copy)]
+    enum Edge {
+        None,
+        OpponentPress,
+        OwnReleaseAndPress,
+    }
+    for edge in [Edge::None, Edge::OpponentPress, Edge::OwnReleaseAndPress] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Tournament;
+        key(&mut runner, P0, HELD);
+        cast(&mut runner, bears, vec![], CastPaymentMode::Manual);
+        let (_, _, grouped) = legal_actions_full(runner.state());
+        let tap = grouped
+            .get(&forest)
+            .into_iter()
+            .flatten()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .cloned()
+            .expect("the Forest can tap for mana");
+        runner.act(tap).expect("the Forest taps");
+        assert_eq!(
+            traced_actions(runner.state()).len(),
+            2,
+            "{edge:?}: reach: the cast and the tap are recorded"
+        );
+        match edge {
+            Edge::None => {}
+            Edge::OpponentPress => key(&mut runner, P1, HELD),
+            Edge::OwnReleaseAndPress => {
+                key(&mut runner, P0, LoopRecordingKey::Released);
+                key(&mut runner, P0, HELD);
+            }
+        }
+        runner
+            .act(GameAction::CancelCast)
+            .expect("the cast cancels");
+        let state = runner.state();
+        assert_eq!(state.objects[&bears].zone, Zone::Hand, "{edge:?}");
+        assert!(state.objects[&forest].tapped, "{edge:?}");
+        let traced = traced_actions(state);
+        match edge {
+            Edge::None | Edge::OpponentPress => assert!(
+                matches!(traced.as_slice(), [GameAction::TapLandForMana { .. }]),
+                "{edge:?}: {traced:?}"
+            ),
+            Edge::OwnReleaseAndPress => assert!(traced.is_empty(), "{edge:?}: {traced:?}"),
+        }
+    }
+}
+
+/// CR 102.1 + CR 500.7 + CR 732.2a: a hold scoped to its seat's own turns opens at the boundary
+/// into that seat's turn with no message from it, so a span the seat began outside its window does
+/// not carry into it; a hold on every turn keeps the span.
+#[test]
+fn an_own_turn_hold_opens_with_no_carried_evidence() {
+    let Some(db) = shared_card_db() else { return };
+    for (scope, carried) in [(PhaseStopScope::AllTurns, 1), (PhaseStopScope::OwnTurn, 0)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_library_top(P0, &["Island"; 10]);
+        scenario.with_library_top(P1, &["Island"; 10]);
+        let sieve = scenario.add_real_card(P0, "Time Sieve", Zone::Battlefield, db);
+        for _ in 0..5 {
+            scenario.add_real_card(P0, "Ornithopter", Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.loop_detection = LoopDetectionMode::Tournament;
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        key(&mut runner, P1, HELD);
+        key(&mut runner, P0, LoopRecordingKey::Held { scope });
+        runner.act(GameAction::PassPriority).expect("P1 passes");
+        let index = ability(runner.state(), sieve, false);
+        activate(&mut runner, sieve, index);
+        for _ in 0..2000 {
+            let state = runner.state();
+            if state.active_player == P0 && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            {
+                break;
+            }
+            let action = match &state.waiting_for {
+                WaitingFor::PayCost { choices, count, .. } => GameAction::SelectCards {
+                    cards: choices
+                        .iter()
+                        .copied()
+                        .filter(|&id| id != sieve)
+                        .take(*count)
+                        .collect(),
+                },
+                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+                WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                    assignments: vec![],
+                },
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                other => panic!("no answer to {other:?}"),
+            };
+            runner.act(action).expect("the drive's action applies");
+        }
+        let state = runner.state();
+        assert_eq!(state.active_player, P0, "{scope:?}: reach: P0's extra turn");
+        assert!(state.records_loops_for(P0), "{scope:?}");
+        let spans = play_trace_view(state).map_or_else(Vec::new, |view| view.carried);
+        assert_eq!(
+            spans.iter().filter(|span| span.seat == P0).count(),
+            carried,
+            "{scope:?}: {spans:?}"
         );
     }
 }

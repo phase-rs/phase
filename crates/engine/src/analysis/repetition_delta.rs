@@ -637,6 +637,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         state_revision: _,
         // A presentation count of opened priority windows, excluded from `PartialEq`.
         priority_windows_opened: _,
+        // A hold's identity counter, excluded from `PartialEq`.
+        loop_key_edges: _,
         transient_continuous_effects,
         next_continuous_effect_id,
         next_end_effect_group_id,

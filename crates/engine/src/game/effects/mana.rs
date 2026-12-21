@@ -456,34 +456,39 @@ fn complete_triggered_mana_production(
     if !is_triggered_mana_inline || total == 0 {
         return;
     }
-    // CR 605.4a + CR 104.4b: Tournament decides a mandatory triggered-mana loop only inside an
-    // open recording window, and outside every window behaves as Off.
-    let trigger_state = match state.loop_detection {
-        LoopDetectionMode::Off => ManaAbilityTriggerState::ObserversOnly,
-        LoopDetectionMode::Interactive => ManaAbilityTriggerState::Pending,
-        LoopDetectionMode::Tournament if state.records_loops() => ManaAbilityTriggerState::Pending,
-        LoopDetectionMode::Tournament => ManaAbilityTriggerState::ObserversOnly,
+    // CR 605.4a: every other triggered mana ability resolves right after this one, so Tournament
+    // announces the production as Interactive does whatever key is held.
+    let announces = match state.loop_detection {
+        LoopDetectionMode::Off => false,
+        LoopDetectionMode::Interactive | LoopDetectionMode::Tournament => true,
     };
-    let event = GameEvent::ManaAbilityProduced {
+    let event = |trigger_state| GameEvent::ManaAbilityProduced {
         player_id: recipient,
         source_id: ability.source_id,
-        produced,
+        produced: produced.clone(),
         resolution: ManaResolutionShare::WholeResolution { total },
         trigger_state,
     };
-    // CR 104.4b + CR 732.4: a mandatory self-retrigger inside one mana resolution
-    // (CR 605.4a) is a loop of mandatory actions.
-    if trigger_state.is_pending()
+    // CR 104.4b + CR 732.4: a mandatory self-retrigger inside one mana resolution is a loop of
+    // mandatory actions, drawn only while a recording window is open; outside every window it is
+    // left to Off's reading.
+    let retriggers = announces
         && crate::game::triggers::mana_production_retriggers_itself_mandatorily(
-            state, ability, &event,
-        )
-    {
+            state,
+            ability,
+            &event(ManaAbilityTriggerState::Pending),
+        );
+    if retriggers && state.records_loops() {
         if state.game_end.is_none() {
             super::declare_mandatory_loop_draw(state, events);
         }
-    } else {
-        events.push(event);
+        return;
     }
+    events.push(event(if announces && !retriggers {
+        ManaAbilityTriggerState::Pending
+    } else {
+        ManaAbilityTriggerState::ObserversOnly
+    }));
 }
 
 /// CR 106.3 + CR 608.2d: Complete a mana-choice prompt created while a spell

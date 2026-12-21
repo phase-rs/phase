@@ -4307,7 +4307,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .retain(|pid| viewer.is_some_and(|viewer| *pid == viewer));
     filtered
         .loop_keys_held
-        .retain(|pid| viewer.is_some_and(|viewer| *pid == viewer));
+        .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
     // A reaction-aware Pass turn record is private to its seat and to the
     // player who installed it (a controller, while it controls the seat).
     filtered.pass_turn_shortcuts.retain(|seat, record| {
@@ -10686,15 +10686,24 @@ mod tests {
 
     #[test]
     fn a_loop_recording_key_is_visible_only_to_its_owner() {
+        use crate::types::phase::PhaseStopScope;
         let mut state = GameState::new(FormatConfig::standard(), 3, 42);
-        state.loop_keys_held.insert(PlayerId(0));
+        state.loop_keys_held = [
+            (PlayerId(0), PhaseStopScope::OwnTurn),
+            (PlayerId(1), PhaseStopScope::AllTurns),
+        ]
+        .into();
 
         let p0 = filter_state_for_viewer(&state, PlayerId(0));
         assert_eq!(
             p0.loop_keys_held,
-            std::collections::BTreeSet::from([PlayerId(0)])
+            std::collections::BTreeMap::from([(PlayerId(0), PhaseStopScope::OwnTurn)])
         );
-        assert!(filter_state_for_viewer(&state, PlayerId(1))
+        assert_eq!(
+            filter_state_for_viewer(&state, PlayerId(1)).loop_keys_held,
+            std::collections::BTreeMap::from([(PlayerId(1), PhaseStopScope::AllTurns)])
+        );
+        assert!(filter_state_for_viewer(&state, PlayerId(2))
             .loop_keys_held
             .is_empty());
         assert!(filter_state_for_unseated_viewer(&state)

@@ -14607,7 +14607,9 @@ mod continuity_tests {
                 op: TriggerOrderTemplateOp::ClearAll,
             },
             GameAction::SetLoopRecordingKey {
-                key: crate::types::game_state::LoopRecordingKey::Held,
+                key: crate::types::game_state::LoopRecordingKey::Held {
+                    scope: crate::types::phase::PhaseStopScope::AllTurns,
+                },
             },
             GameAction::GrantDebugPermission {
                 player_id: PlayerId(1),

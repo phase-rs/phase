@@ -28,7 +28,7 @@ use engine::types::action_rejection::ActionRejection;
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::format::{validate_starting_life_bounds, FormatConfig, GameFormat};
-use engine::types::game_state::{GameState, PersistedGameState, PlayerDeckPool};
+use engine::types::game_state::{GameState, LoopRecordingKey, PersistedGameState, PlayerDeckPool};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionPreview, InteractionPreviewRequest, InteractionSessionId, InteractionSubmission,
@@ -1774,6 +1774,13 @@ impl GameSession {
             bind_interaction_session(&mut state, &ps.game_code);
         }
 
+        // A restored session starts with every seat disconnected, and a disconnect releases the
+        // seat's loop-recording key.
+        let held: Vec<PlayerId> = state.loop_keys_held.keys().copied().collect();
+        for seat in held {
+            state.set_loop_recording_key(seat, LoopRecordingKey::Released);
+        }
+
         let ai_seats: HashSet<PlayerId> = ps.ai_seats.iter().map(|&s| PlayerId(s)).collect();
 
         let ai_configs: HashMap<PlayerId, AiConfig> = ps
@@ -2553,6 +2560,9 @@ impl GameSession {
             return;
         }
         self.connected[player.0 as usize] = false;
+        // CR 732.2a: a departed client sends no release, so its seat's window closes here.
+        self.state
+            .set_loop_recording_key(player, LoopRecordingKey::Released);
         // Queue host-stamped presence; the admitted contest driver applies it.
         self.queue_contest_connection_at(
             player,
@@ -7694,9 +7704,9 @@ mod tests {
     }
 
     /// CR 732.2a: an AI seat's due loop-recording key is AI work on its own, so a run whose
-    /// only work is the key releases it while a human holds priority.
+    /// only work is the key reports its own-turn hold while a human holds priority.
     #[test]
-    fn an_ai_run_whose_only_work_is_a_key_releases_it() {
+    fn an_ai_run_whose_only_work_is_a_key_reports_it() {
         use engine::types::game_state::LoopDetectionMode;
 
         for mode in [
@@ -7706,7 +7716,7 @@ mod tests {
             let (mgr, code, _token0, ai_seat) = single_user_game_vs_ai();
             let mut session = mgr.try_session(&code).unwrap();
             session.state.loop_detection = mode;
-            session.state.loop_keys_held = [ai_seat].into();
+            session.state.loop_keys_held = [(ai_seat, PhaseStopScope::AllTurns)].into();
             session.state.active_player = PlayerId(0);
             session.state.priority_player = PlayerId(0);
             session.state.waiting_for = WaitingFor::Priority {
@@ -7719,8 +7729,162 @@ mod tests {
                 continue;
             }
             assert_eq!(first.transitions.len(), 1, "{mode:?}");
-            assert!(first.transitions[0].state.loop_keys_held.is_empty());
+            assert_eq!(
+                first.transitions[0].state.loop_keys_held,
+                [(ai_seat, PhaseStopScope::OwnTurn)].into()
+            );
             assert!(session.run_ai().transitions.is_empty());
+        }
+    }
+
+    /// CR 732.2a: a disconnect releases the seat's key, whether it was held before or by a
+    /// message that landed just before the socket closed; a reconnect does not press it again,
+    /// and another seat's hold stands.
+    #[test]
+    fn a_disconnect_releases_the_seats_loop_recording_key() {
+        use engine::types::game_state::LoopDetectionMode;
+
+        let held = LoopRecordingKey::Held {
+            scope: PhaseStopScope::AllTurns,
+        };
+        for (mode, through_message) in [
+            (LoopDetectionMode::Tournament, false),
+            (LoopDetectionMode::Tournament, true),
+            (LoopDetectionMode::Interactive, true),
+        ] {
+            let (mgr, code, token0, ai_seat) = single_user_game_vs_ai();
+            let mut session = mgr.try_session(&code).unwrap();
+            session.state.loop_detection = mode;
+            session.mark_connected(PlayerId(0));
+            session.state.set_loop_recording_key(
+                ai_seat,
+                LoopRecordingKey::Held {
+                    scope: PhaseStopScope::OwnTurn,
+                },
+            );
+            if through_message {
+                session
+                    .handle_action(&token0, GameAction::SetLoopRecordingKey { key: held })
+                    .expect("the key is accepted");
+            } else {
+                session.state.set_loop_recording_key(PlayerId(0), held);
+            }
+            assert_eq!(
+                session.state.loop_keys_held.contains_key(&PlayerId(0)),
+                mode == LoopDetectionMode::Tournament,
+                "{mode:?}: reach: the key is held"
+            );
+
+            session.mark_disconnected(PlayerId(0));
+            assert!(!session.state.loop_keys_held.contains_key(&PlayerId(0)));
+            assert!(
+                mode != LoopDetectionMode::Tournament
+                    || !session.state.records_loops_for(PlayerId(0)),
+                "{mode:?}"
+            );
+            assert_eq!(
+                session.state.loop_keys_held.contains_key(&ai_seat),
+                mode == LoopDetectionMode::Tournament,
+                "{mode:?}: the AI seat's hold stands"
+            );
+            session.mark_connected(PlayerId(0));
+            assert!(!session.state.loop_keys_held.contains_key(&PlayerId(0)));
+        }
+    }
+
+    /// CR 732.2a: a restored session has every seat disconnected, so no key comes back held.
+    #[test]
+    fn a_restored_session_holds_no_loop_recording_key() {
+        use engine::types::game_state::LoopDetectionMode;
+
+        let (mgr, code, _token0, _ai_seat) = single_user_game_vs_ai();
+        let mut session = mgr.try_session(&code).unwrap();
+        session.state.loop_detection = LoopDetectionMode::Tournament;
+        session.state.set_loop_recording_key(
+            PlayerId(0),
+            LoopRecordingKey::Held {
+                scope: PhaseStopScope::AllTurns,
+            },
+        );
+        assert!(
+            session.state.loop_keys_held.contains_key(&PlayerId(0)),
+            "reach: the persisted state holds P0's key"
+        );
+        let persisted = session.to_persisted();
+        drop(session);
+
+        let db = Arc::new(CardDatabase::default());
+        let restored = GameSession::from_persisted(persisted, &db, &ComboTable::default())
+            .expect("the snapshot restores");
+        assert_eq!(restored.state.loop_detection, LoopDetectionMode::Tournament);
+        assert!(!restored.state.loop_keys_held.contains_key(&PlayerId(0)));
+        assert!(!restored.state.records_loops_for(PlayerId(0)));
+    }
+
+    /// CR 732.2a: a key is live input, so it is admitted during a takeback vote; a declined vote
+    /// leaves the release standing. Every other action stays frozen.
+    #[test]
+    fn a_release_during_a_takeback_vote_is_applied() {
+        use engine::types::game_state::LoopDetectionMode;
+
+        for mode in [
+            LoopDetectionMode::Tournament,
+            LoopDetectionMode::Interactive,
+        ] {
+            let (mgr, code, token0, token1) = setup_two_player_game();
+            mgr.try_session(&code).unwrap().state.loop_detection = mode;
+            mgr.try_session(&code)
+                .unwrap()
+                .handle_action(
+                    &token0,
+                    GameAction::SetLoopRecordingKey {
+                        key: LoopRecordingKey::Held {
+                            scope: PhaseStopScope::AllTurns,
+                        },
+                    },
+                )
+                .expect("the key is accepted");
+            assert!(
+                mgr.try_session(&code)
+                    .unwrap()
+                    .state
+                    .records_loops_for(PlayerId(0)),
+                "{mode:?}: reach: P0's window is open"
+            );
+            open_vote_by_p0(&mgr, &code);
+
+            let frozen = mgr
+                .try_session(&code)
+                .unwrap()
+                .handle_action_with_card_db_outcome(&token1, GameAction::PassPriority, None)
+                .expect_err("the vote freezes every other action");
+            assert!(matches!(
+                frozen,
+                SessionActionError::Rejected(rejection)
+                    if rejection.code
+                        == engine::types::action_rejection::ActionRejectionCode::ActionNotAllowed
+            ));
+            mgr.try_session(&code)
+                .unwrap()
+                .handle_action(
+                    &token0,
+                    GameAction::SetLoopRecordingKey {
+                        key: LoopRecordingKey::Released,
+                    },
+                )
+                .expect("the release is admitted during the vote");
+            let mut session = mgr.try_session(&code).unwrap();
+            assert!(session.takeback.is_pending());
+            assert_eq!(
+                session.respond_takeback(PlayerId(1), false),
+                Ok(TakebackOutcome::Resolved(TakebackResolution::Declined))
+            );
+            assert!(session.state.loop_keys_held.is_empty(), "{mode:?}");
+            assert_eq!(
+                session.state.records_loops_for(PlayerId(0)),
+                mode == LoopDetectionMode::Interactive,
+                "{mode:?}"
+            );
         }
     }
 

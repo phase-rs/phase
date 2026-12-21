@@ -17497,38 +17497,45 @@ mod hosted_takeback_tests {
     }
 
     /// CR 732.2a: the key proposal body mints an AI seat's due key, its submission applies for a
-    /// seat that owns no decision, and nothing is minted once the key agrees with the turn or
+    /// seat that owns no decision, and nothing is minted once the seat holds its own turns or
     /// while a hosted takeback vote is open.
     #[test]
     fn an_ai_loop_key_proposal_is_minted_submitted_and_withheld() {
         use engine::types::game_state::{LoopDetectionMode, LoopRecordingKey};
+        use engine::types::phase::PhaseStopScope;
 
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let mut state = scenario.build().state().clone();
         state.loop_detection = LoopDetectionMode::Tournament;
-        state.loop_keys_held.insert(P1);
         host(state);
-        let release = GameAction::SetLoopRecordingKey {
-            key: LoopRecordingKey::Released,
+        let own_turns = GameAction::SetLoopRecordingKey {
+            key: LoopRecordingKey::Held {
+                scope: PhaseStopScope::OwnTurn,
+            },
         };
         let proposal = ai_loop_key_proposal(&[1])
             .expect("a game is installed")
-            .expect("P1's release is due");
+            .expect("P1's hold is due");
         assert_eq!(proposal["actor"], 1);
-        assert_eq!(proposal["action"], serde_json::to_value(&release).unwrap());
+        assert_eq!(
+            proposal["action"],
+            serde_json::to_value(&own_turns).unwrap()
+        );
         let token = proposal["token"].as_str().expect("a token").to_string();
         assert!(matches!(
-            submit_ai_action_proposal_inner(&token, P1, release),
+            submit_ai_action_proposal_inner(&token, P1, own_turns),
             AiProposalSubmission::Applied { .. }
         ));
-        assert!(installed().loop_keys_held.is_empty());
+        assert_eq!(
+            installed().loop_keys_held,
+            [(P1, PhaseStopScope::OwnTurn)].into()
+        );
         assert_eq!(ai_loop_key_proposal(&[1]), Ok(None));
 
         bolt_3h_with_p0_vote_open();
         with_installed_state_mut(|state| {
             state.loop_detection = LoopDetectionMode::Tournament;
-            state.loop_keys_held.insert(P3);
         })
         .expect("a game is installed");
         assert!(
@@ -17537,9 +17544,66 @@ mod hosted_takeback_tests {
                 &std::collections::HashSet::from([P3])
             )
             .is_some(),
-            "reach: P3's release is due"
+            "reach: P3's hold is due"
         );
         assert_eq!(ai_loop_key_proposal(&[3]), Ok(None));
+    }
+
+    /// CR 732.2a: a key is live input, so the host admits it during an open vote; a declined
+    /// vote leaves the release standing. Every other action stays frozen.
+    #[test]
+    fn a_release_during_an_open_vote_is_applied() {
+        use engine::types::game_state::{LoopDetectionMode, LoopRecordingKey};
+        use engine::types::phase::PhaseStopScope;
+
+        for mode in [
+            LoopDetectionMode::Tournament,
+            LoopDetectionMode::Interactive,
+        ] {
+            let mut state = bolt_3h();
+            state.loop_detection = mode;
+            state.set_loop_recording_key(
+                P0,
+                LoopRecordingKey::Held {
+                    scope: PhaseStopScope::AllTurns,
+                },
+            );
+            host(state);
+            assert!(
+                installed().records_loops_for(P0),
+                "{mode:?}: reach: P0's window is open"
+            );
+            pass(P0);
+            assert_eq!(
+                request(P0, &[P3]),
+                TakebackReply::Requested(vote(P0, &[P1]))
+            );
+            assert!(matches!(
+                submit(P1, GameAction::PassPriority),
+                SubmittedAction::Rejected { rejection } if rejection == not_allowed()
+            ));
+
+            assert_eq!(
+                applied(
+                    P0,
+                    GameAction::SetLoopRecordingKey {
+                        key: LoopRecordingKey::Released,
+                    },
+                ),
+                None
+            );
+            assert_eq!(
+                respond(P1, false, &[P3]),
+                resolved(TakebackResolution::Declined, Some(P1))
+            );
+            let state = installed();
+            assert!(state.loop_keys_held.is_empty(), "{mode:?}");
+            assert_eq!(
+                state.records_loops_for(P0),
+                mode == LoopDetectionMode::Interactive,
+                "{mode:?}"
+            );
+        }
     }
 
     /// W1: on the current branch only the humans still in the game vote.
