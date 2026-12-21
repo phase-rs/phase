@@ -59,6 +59,25 @@ created card definitions.
   (`_LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4`). Committed `.json.gz` dumps
   carry the old tags; rewrite them in place when the shim is removed.
 
+### `LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4`
+
+- **Covers:** the entering cause of trigger doublers and ability-triggered
+  observers as it was written before it carried its entrant as one filter:
+  `{"EntersBattlefield":{"core_types":[...]}}`. `TriggerCauseWire` (the
+  `#[serde(try_from)]` deserialize mirror of `TriggerCause`) reads `[]` as
+  `entrant_filter: Typed(Permanent)`, one type `T` as `Typed(T)`, and several
+  as `Typed(AnyOf[...])`, the filters the parser now writes for the same text.
+  A list holding a type the old parser never wrote is refused. Frozen
+  `.json.gz` saves carry the old shape; committed integration-card fixtures
+  were regenerated to `entrant_filter`.
+- **Added in:** 0.148.0.
+- **Removal trigger:** the compile-time check fails after 0.162.x. Remove the
+  legacy `core_types` arm (or the whole `TriggerCauseWire` mirror and
+  `#[serde(try_from)]`) and the tripwire, and rewrite the committed dumps in
+  place.
+- **Source:** `crates/phase-ast/src/types/statics.rs:972`
+  (`_LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4`).
+
 ### `LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4`
 
 - **Covers:** the pre-typed `{"type":"AssignDamageFromToughness"}` unit tag,

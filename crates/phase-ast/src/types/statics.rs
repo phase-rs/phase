@@ -773,6 +773,7 @@ pub enum PlayerCauseAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "TriggerCauseWire")]
 pub enum TriggerCause {
     /// Unrestricted doubler — matches any trigger cause.
     Any,
@@ -847,6 +848,135 @@ pub enum TriggerCause {
 fn default_true() -> bool {
     true
 }
+
+/// Deserialize-only mirror of [`TriggerCause`] that also reads the entering
+/// cause's pre-filter `core_types` list, which persisted games and older card
+/// exports still carry. Tripwired by `_LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4`;
+/// see docs/LEGACY-COMPAT.md.
+#[derive(Deserialize)]
+#[serde(rename = "TriggerCause")]
+enum TriggerCauseWire {
+    Any,
+    EntersBattlefield {
+        entrant_filter: Option<TargetFilter>,
+        /// LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4: the shape before `entrant_filter`.
+        core_types: Option<Vec<super::card_type::CoreType>>,
+        #[serde(default)]
+        entrant: CausingObject,
+    },
+    CreatureAttacking,
+    CreatureDying,
+    ControlledCreature {
+        event: ControlledCreatureEvent,
+    },
+    ControllerCastOrCopiedSpell {
+        #[serde(default)]
+        core_types: Vec<super::card_type::CoreType>,
+    },
+    RoomEntered,
+    PlayerAction {
+        player: super::ability::PlayerRelation,
+        action: PlayerCauseAction,
+    },
+    TurnedFaceUp,
+    BattlefieldTransition {
+        #[serde(default = "default_true")]
+        enter: bool,
+        #[serde(default)]
+        leave: bool,
+        #[serde(default)]
+        qualifiers: Vec<ZoneChangeQualifier>,
+    },
+}
+
+impl TryFrom<TriggerCauseWire> for TriggerCause {
+    type Error = String;
+
+    fn try_from(wire: TriggerCauseWire) -> Result<Self, String> {
+        Ok(match wire {
+            TriggerCauseWire::Any => TriggerCause::Any,
+            TriggerCauseWire::EntersBattlefield {
+                entrant_filter,
+                core_types,
+                entrant,
+            } => {
+                TriggerCause::EntersBattlefield {
+                    entrant_filter: match (entrant_filter, core_types) {
+                        (Some(entrant_filter), None) => entrant_filter,
+                        (None, Some(core_types)) => legacy_entrant_filter(&core_types)?,
+                        _ => return Err(
+                            "EntersBattlefield needs exactly one of entrant_filter and core_types"
+                                .to_string(),
+                        ),
+                    },
+                    entrant,
+                }
+            }
+            TriggerCauseWire::CreatureAttacking => TriggerCause::CreatureAttacking,
+            TriggerCauseWire::CreatureDying => TriggerCause::CreatureDying,
+            TriggerCauseWire::ControlledCreature { event } => {
+                TriggerCause::ControlledCreature { event }
+            }
+            TriggerCauseWire::ControllerCastOrCopiedSpell { core_types } => {
+                TriggerCause::ControllerCastOrCopiedSpell { core_types }
+            }
+            TriggerCauseWire::RoomEntered => TriggerCause::RoomEntered,
+            TriggerCauseWire::PlayerAction { player, action } => {
+                TriggerCause::PlayerAction { player, action }
+            }
+            TriggerCauseWire::TurnedFaceUp => TriggerCause::TurnedFaceUp,
+            TriggerCauseWire::BattlefieldTransition {
+                enter,
+                leave,
+                qualifiers,
+            } => TriggerCause::BattlefieldTransition {
+                enter,
+                leave,
+                qualifiers,
+            },
+        })
+    }
+}
+
+/// LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4: the old list matched an entrant
+/// having any listed type, and an empty list matched any permanent. The parser
+/// that wrote it emitted only these five types, so any other is refused.
+fn legacy_entrant_filter(
+    core_types: &[super::card_type::CoreType],
+) -> Result<TargetFilter, String> {
+    use super::card_type::CoreType;
+    let mut types = core_types
+        .iter()
+        .map(|core_type| match core_type {
+            CoreType::Artifact => Ok(TypeFilter::Artifact),
+            CoreType::Creature => Ok(TypeFilter::Creature),
+            CoreType::Enchantment => Ok(TypeFilter::Enchantment),
+            CoreType::Land => Ok(TypeFilter::Land),
+            CoreType::Planeswalker => Ok(TypeFilter::Planeswalker),
+            other => Err(format!(
+                "EntersBattlefield core_types never carried {other:?}"
+            )),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let type_filter = match types.len() {
+        0 => TypeFilter::Permanent,
+        1 => types.remove(0),
+        _ => TypeFilter::AnyOf(types),
+    };
+    Ok(TargetFilter::Typed(TypedFilter::new(type_filter)))
+}
+
+/// Tripwire: fails to compile once the workspace ships past 0.162.x, the
+/// removal point for the legacy `EntersBattlefield { core_types }` shape.
+#[allow(dead_code)]
+const _LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4: () = {
+    let major = super::ability::parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
+    let minor = super::ability::parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
+    assert!(
+        major == 0 && minor <= 162,
+        "LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4: remove the legacy core_types arm of TriggerCauseWire and this tripwire; see docs/LEGACY-COMPAT.md"
+    );
+};
 
 /// `TargetFilter` does not implement `Hash`, so `EntersBattlefield` hashes its
 /// `entrant` alone; causes that compare equal still hash equally.
@@ -5278,8 +5408,9 @@ mod tests {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
-    /// Every current `TriggerCause` shape round-trips through the derived deserializer, and the
-    /// pre-0.131 unit `ControlledCreatureDealtDamage` is refused.
+    /// Every current `TriggerCause` shape round-trips through the deserializer, the pre-0.131
+    /// unit `ControlledCreatureDealtDamage` is refused, and the entering cause's pre-filter
+    /// `core_types` list decodes to the filter the parser now writes for the same text.
     #[test]
     fn trigger_cause_round_trips_every_shape_and_refuses_the_pre_parameterization_tag() {
         assert_eq!(
@@ -5345,11 +5476,44 @@ mod tests {
                 "{json}"
             );
         }
-        assert!(
-            serde_json::from_str::<TriggerCause>(r#"{"EntersBattlefield":{"core_types":[]}}"#)
-                .is_err(),
-            "the pre-filter core-type list is no longer accepted"
+        let decode = |json: &str| serde_json::from_str::<TriggerCause>(json);
+        let legacy = |json: &str, type_filter: TypeFilter, entrant: CausingObject| {
+            assert_eq!(
+                decode(json).unwrap(),
+                TriggerCause::EntersBattlefield {
+                    entrant_filter: TargetFilter::Typed(TypedFilter::new(type_filter)),
+                    entrant,
+                },
+                "{json}"
+            );
+        };
+        legacy(
+            r#"{"EntersBattlefield":{"core_types":[]}}"#,
+            TypeFilter::Permanent,
+            CausingObject::Any,
         );
+        legacy(
+            r#"{"EntersBattlefield":{"core_types":[],"entrant":"OtherThanDoubler"}}"#,
+            TypeFilter::Permanent,
+            CausingObject::OtherThanDoubler,
+        );
+        legacy(
+            r#"{"EntersBattlefield":{"core_types":["Land"]}}"#,
+            TypeFilter::Land,
+            CausingObject::Any,
+        );
+        legacy(
+            r#"{"EntersBattlefield":{"core_types":["Artifact","Creature"]}}"#,
+            TypeFilter::AnyOf(vec![TypeFilter::Artifact, TypeFilter::Creature]),
+            CausingObject::Any,
+        );
+        for refused in [
+            r#"{"EntersBattlefield":{}}"#,
+            r#"{"EntersBattlefield":{"core_types":["Instant"]}}"#,
+            r#"{"EntersBattlefield":{"core_types":[],"entrant_filter":{"type":"Any"}}}"#,
+        ] {
+            assert!(decode(refused).is_err(), "{refused}");
+        }
     }
 
     // ===== ROW C — the polarity-typed deferral rule, STRUCTURAL half =====
