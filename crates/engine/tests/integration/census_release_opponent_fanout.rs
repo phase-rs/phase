@@ -249,6 +249,7 @@ fn eradicator_valkyrie_boast_makes_each_opponent_sacrifice_their_own() {
     r.act(GameAction::ActivateAbility {
         source_id: valkyrie,
         ability_index: 0,
+        payment_mode: Default::default(),
     })
     .expect("activate Boast");
     settle(&mut r);
