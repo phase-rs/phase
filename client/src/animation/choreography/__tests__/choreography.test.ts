@@ -1574,6 +1574,245 @@ describe("a pending cast StackPushed flight", () => {
   });
 });
 
+describe("a cancelled cast return", () => {
+  const CARD = 45;
+  const bolt = (zone: GameObject["zone"]) => buildGameObject({
+    id: CARD,
+    name: "Lightning Bolt",
+    zone,
+    card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+    display_visible_to_viewer: true,
+  });
+  const event = {
+    type: "SpellCastCancelled",
+    data: { player_id: 0, object_id: CARD, returned_to: "Hand" },
+  } as const;
+
+  function seedCancel() {
+    const pre: GameState = {
+      ...gameState(bolt("Hand")),
+      stack: [buildStackEntry({ id: CARD, source_id: CARD })],
+      waiting_for: buildManaPaymentWaitingFor(),
+      has_pending_cast: true,
+      pending_cast: buildPendingCast({ object_id: CARD }),
+    };
+    seed(pre, gameState(bolt("Hand")));
+  }
+
+  function mountStack() {
+    const panel = document.createElement("div");
+    panel.setAttribute("data-testid", "stack-panel");
+    panel.getBoundingClientRect = () => new DOMRect(600, 100, 200, 300);
+    const entry = document.createElement("div");
+    entry.setAttribute("data-stack-entry", String(CARD));
+    entry.getBoundingClientRect = () => new DOMRect(620, 160, 100, 140);
+    document.body.append(panel, entry);
+    onTestFinished(() => { panel.remove(); entry.remove(); });
+    return entry;
+  }
+
+  function mountHold(id: number = CARD) {
+    const hold = document.createElement("div");
+    hold.setAttribute("data-pending-cast-hold", String(id));
+    hold.getBoundingClientRect = () => new DOMRect(620, 160, 100, 140);
+    Object.defineProperty(hold, "offsetWidth", { value: 100 });
+    Object.defineProperty(hold, "offsetHeight", { value: 140 });
+    document.body.appendChild(hold);
+    onTestFinished(() => hold.remove());
+    return hold;
+  }
+
+  function presentCancel(options: {
+    reduceMotion?: boolean; pace?: number; vfxQuality?: "full" | "minimal";
+    spawn?: ClassicPresenter["spawnCastArc"];
+  } = {}) {
+    const effect = effectFor(event);
+    const spawnCastArc = options.spawn
+      ? vi.fn<ClassicPresenter["spawnCastArc"]>(options.spawn)
+      : vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const shown = presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: options.pace ?? 1,
+      vfxQuality: options.vfxQuality ?? "full", reduceMotion: options.reduceMotion ?? false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    return { shown, spawnCastArc };
+  }
+
+  it("returns Lightning Bolt from the held copy to the owner's hand", () => {
+    mountStack();
+    const hold = mountHold();
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel();
+    expect(shown).toBe(true);
+    expect(spawnCastArc).toHaveBeenCalledTimes(1);
+    const call = spawnCastArc.mock.calls[0]!;
+    expect(call[0]).toMatchObject({ cardName: "Lightning Bolt" });
+    expect(call[1]).toBe("stack-transfer");
+    expect(call[2]).toBe(1);
+    expect(call[3].from).toEqual({ x: 670, y: 230, w: 100, h: 140, angleDeg: 0 });
+    expect(call[3].endFace).toMatchObject({ cardName: "Lightning Bolt" });
+    // Once the commit removed the held copy, the flight aims at the real hand card.
+    hold.remove();
+    const hand = document.createElement("div");
+    hand.setAttribute("data-hand-card", "");
+    hand.dataset.objectId = String(CARD);
+    hand.getBoundingClientRect = () => new DOMRect(120, 520, 60, 84);
+    Object.defineProperty(hand, "offsetWidth", { value: 60 });
+    Object.defineProperty(hand, "offsetHeight", { value: 84 });
+    document.body.appendChild(hand);
+    onTestFinished(() => hand.remove());
+    expect(call[3].aim()).toEqual({ x: 150, y: 562, w: 60, h: 84, angleDeg: 0 });
+  });
+
+  it("falls back to the stack entry pose when no held copy is drawn", () => {
+    mountStack();
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel();
+    expect(shown).toBe(true);
+    expect(spawnCastArc.mock.calls[0]?.[3].from).toEqual({ x: 670, y: 230, w: 100, h: 140, angleDeg: 0 });
+  });
+
+  it("skips the return when the held copy is hidden behind the incoming cast flight", () => {
+    mountStack();
+    const hold = mountHold();
+    hold.style.visibility = "hidden";
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel();
+    expect(shown).toBe(false);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(CARD)).toBe(false);
+  });
+
+  it("skips the return when no held copy is drawn and the stack entry is hidden behind the incoming cast flight", () => {
+    // Lightning Bolt — “Lightning Bolt deals 3 damage to any target.”
+    const entry = mountStack();
+    entry.style.visibility = "hidden";
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel();
+    expect(shown).toBe(false);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(CARD)).toBe(false);
+  });
+
+  describe("returning to the command zone", () => {
+    const COMMANDER = 46;
+    const atraxa = (zone: GameObject["zone"]) => buildGameObject({
+      id: COMMANDER,
+      name: "Atraxa, Praetors' Voice",
+      zone,
+      card_types: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Phyrexian", "Angel", "Horror"] },
+      display_visible_to_viewer: true,
+    });
+    const commandEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: COMMANDER, returned_to: "Command" },
+    } as const;
+
+    function seedCommandCancel() {
+      const pre: GameState = {
+        ...gameState(atraxa("Command")),
+        stack: [buildStackEntry({ id: COMMANDER, source_id: COMMANDER })],
+        waiting_for: buildManaPaymentWaitingFor(),
+        has_pending_cast: true,
+        pending_cast: buildPendingCast({ object_id: COMMANDER }),
+      };
+      seed(pre, gameState(atraxa("Command")));
+    }
+
+    function presentCommandCancel() {
+      const effect = effectFor(commandEvent);
+      const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+      const shown = presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+        vfxQuality: "full", reduceMotion: false,
+        classic: { ...recordingClassic([]), spawnCastArc },
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      return { shown, spawnCastArc };
+    }
+
+    it("skips the return when no real Command card anchor is mounted", () => {
+      mountStack();
+      mountHold(COMMANDER);
+      seedCommandCancel();
+      const { shown, spawnCastArc } = presentCommandCancel();
+      expect(shown).toBe(false);
+      expect(spawnCastArc).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(COMMANDER)).toBe(false);
+    });
+
+    it("skips the return even when a real Command card anchor is mounted", () => {
+      mountStack();
+      mountHold(COMMANDER);
+      const anchor = document.createElement("div");
+      anchor.setAttribute("data-command-card", String(COMMANDER));
+      anchor.getBoundingClientRect = () => new DOMRect(300, 200, 80, 112);
+      Object.defineProperty(anchor, "offsetWidth", { value: 80 });
+      Object.defineProperty(anchor, "offsetHeight", { value: 112 });
+      document.body.appendChild(anchor);
+      onTestFinished(() => anchor.remove());
+      seedCommandCancel();
+      const { shown, spawnCastArc } = presentCommandCancel();
+      expect(shown).toBe(false);
+      expect(spawnCastArc).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(COMMANDER)).toBe(false);
+    });
+  });
+
+  it("drops the return flight when the card is cast again or leaves the returned zone", () => {
+    mountStack();
+    mountHold();
+    seedCancel();
+    const { spawnCastArc } = presentCancel();
+    const board = spawnCastArc.mock.calls[0]![3];
+    const post = useAnimationStore.getState().animationNewState!;
+    expect(board.accepts(post, new Set<GameEvent>([event]))).toBe(true);
+    const recast: GameState = {
+      ...post,
+      stack: [buildStackEntry({ id: CARD, source_id: CARD })],
+      waiting_for: buildManaPaymentWaitingFor(),
+      has_pending_cast: true,
+      pending_cast: buildPendingCast({ object_id: CARD }),
+      derived: {
+        stack_entry_details: {
+          [CARD]: { source_name: "Lightning Bolt", kind_label: "Spell", is_pending: true },
+        },
+      },
+    };
+    expect(board.stillThere(recast)).toBe(false);
+    expect(board.accepts(recast, new Set<GameEvent>([event]))).toBe(false);
+    expect(board.stillThere(gameState(bolt("Graveyard")))).toBe(false);
+  });
+
+  it("reports an arc the host settled synchronously as unshown", () => {
+    // document.hidden, motion off or speed 0 makes spawnBoardArc settle inside the call.
+    mountStack();
+    mountHold();
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel({
+      spawn: (_snapshot, _mode, _pace, board) => { board.onSettled?.(); },
+    });
+    expect(spawnCastArc).toHaveBeenCalledTimes(1);
+    expect(shown).toBe(false);
+  });
+
+  it.each([
+    { label: "reduced motion", reduceMotion: true, pace: 1, vfxQuality: "full" as const, stackSurface: true },
+    { label: "speed 0", reduceMotion: false, pace: 0, vfxQuality: "full" as const, stackSurface: true },
+    { label: "minimal vfx quality", reduceMotion: false, pace: 1, vfxQuality: "minimal" as const, stackSurface: true },
+    { label: "no stack surface", reduceMotion: false, pace: 1, vfxQuality: "full" as const, stackSurface: false },
+  ])("presents nothing and adds no wait at $label", ({ reduceMotion, pace, vfxQuality, stackSurface }) => {
+    if (stackSurface) mountStack();
+    mountHold();
+    seedCancel();
+    const { shown, spawnCastArc } = presentCancel({ reduceMotion, pace, vfxQuality });
+    expect(shown).toBe(false);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(CARD)).toBe(false);
+  });
+});
+
 describe("a card leaving the stack", () => {
   const CARD = 42;
 

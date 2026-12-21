@@ -37675,6 +37675,26 @@ pub struct BlockDeclarationBackup {
     pub counters: Vec<(ObjectId, std::collections::BTreeMap<CounterType, u32>)>,
 }
 
+/// Presentation receipt for the most recent applied Un-card touch (no CR
+/// entry: presentation authority, not a rules fact). Runtime-only: never
+/// serialized, excluded from equality, and cleared on every successful action
+/// boundary unless that boundary is the touch it describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TouchReceipt {
+    /// The authenticated player who sent the touch (not necessarily the
+    /// Priority holder, e.g. under turn control).
+    pub actor: PlayerId,
+    /// The exact permanent incarnation that was touched.
+    pub target: ObjectIncarnationRef,
+    /// The board's revision when the engine began applying the touch. It
+    /// equals the revision the player pressed on unless something changed the
+    /// board in between, and then the press is refused.
+    pub from_revision: u64,
+    /// The board revision this touch produced; the receipt is published only
+    /// while the authoritative board is still at this revision.
+    pub at_revision: u64,
+}
+
 // A pre-entry board keeps its objects and their derived indexes together. Every
 // other field is refreshed exhaustively from live state by declare_game_state.
 macro_rules! refresh_pre_entry_context_field {
@@ -38306,6 +38326,12 @@ declare_game_state! {
     /// for a restored game.
     #[serde(skip, default)]
     pub priority_windows_opened: u64,
+    /// Presentation receipt of the latest applied Un-card touch, published only
+    /// to its actor while the board is still at the revision the touch produced.
+    /// Runtime-only: not serialized, excluded from `PartialEq`, restarts as
+    /// `None` for a restored game.
+    #[serde(skip, default)]
+    pub touch_receipt: Option<TouchReceipt>,
 
     // Runtime continuous effects (from resolved spells/abilities, not printed card text)
     #[serde(default)]
@@ -51558,6 +51584,7 @@ impl GameState {
             public_state_dirty: PublicStateDirty::all_dirty(),
             state_revision: 0,
             priority_windows_opened: 0,
+            touch_receipt: None,
             transient_continuous_effects: im::Vector::new(),
             next_continuous_effect_id: 1,
             // CR 116.2c: 0 is never a valid `EndEffectGroupId`.
@@ -53459,6 +53486,8 @@ impl GameState {
         clone.state_revision = 0;
         // Monotone window counter, not game position (CR 104.4b loop detection).
         clone.priority_windows_opened = 0;
+        // Presentation receipt, not game position.
+        clone.touch_receipt = None;
         // The Auto-pass expiry count advances at every turn start of the seat's side,
         // so a position one turn cycle later would never compare equal. It is product
         // state read only by the Auto-pass pick, never game position (CR 104.4b).
@@ -56346,6 +56375,7 @@ impl GameState {
             state_revision: _,
             // Monotone counter, not game position: excluded like the interaction ledger.
             priority_windows_opened: _,
+            touch_receipt: _,
             transient_continuous_effects: _,
             next_continuous_effect_id: _,
             next_end_effect_group_id: _,
@@ -57760,6 +57790,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         state_revision: _,
         // Monotone counter, not game position: excluded like the interaction ledger.
         priority_windows_opened: _,
+        touch_receipt: _,
         transient_continuous_effects: _,
         next_continuous_effect_id: _,
         next_end_effect_group_id: _,
@@ -58531,6 +58562,7 @@ impl PartialEq for GameState {
             // `priority_windows_opened` is INTENTIONALLY excluded: a monotone counter, not game
             // position. Unlike `state_revision` (compared above and copied by `same_position`),
             // excluding it means `same_position` needs no copy.
+            // `touch_receipt` is INTENTIONALLY excluded: presentation-only, not game position.
             && self.day_night == other.day_night
             && self.spells_cast_this_turn == other.spells_cast_this_turn
             && self.most_spells_cast_by_one_previous_active_player
