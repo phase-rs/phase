@@ -1275,7 +1275,7 @@ mod tests {
 
     /// An export without the Permanent Fast Mana field cannot suppress the
     /// floors: the loader backfills the category from the bundled lists, so
-    /// one fast-mana card still floors to B3 and four still floor to B5.
+    /// one fast-mana card still floors to B4 and four still floor to B5.
     #[test]
     fn stale_export_without_the_pfm_field_still_floors_fast_mana() {
         let db = CardDatabase::from_json_str(CARD_DATA_WITHOUT_PFM_FIELD).unwrap();
