@@ -1,0 +1,105 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { GameAction } from "../../adapter/types.ts";
+import { registerMovingCallout, swallowPress } from "../../components/stack/calloutPress.ts";
+
+const dispatched: GameAction[] = [];
+vi.mock("../dispatch.ts", () => ({
+  dispatchActionWithOutcome: (action: GameAction) => {
+    dispatched.push(action);
+    return Promise.resolve({ status: "applied" });
+  },
+  reportActionError: () => {},
+}));
+
+const { retainTouchTracking, UN_TOUCH_ATTRIBUTE } = await import("../unTouch.ts");
+
+const touchAction: GameAction = {
+  type: "UnAction",
+  data: { action: { type: "TouchObject", data: { target: { object_id: 1, incarnation: 0 } } } },
+};
+
+describe("Un-card touches and the stack's moving bubble", () => {
+  let card: HTMLElement;
+  let bubble: HTMLElement;
+  let release: () => void;
+  let bubbleLeaves: () => void;
+  const bubbleArrives = () => {
+    bubbleLeaves = registerMovingCallout({ current: bubble });
+  };
+
+  beforeEach(() => {
+    dispatched.length = 0;
+    card = document.createElement("div");
+    card.setAttribute("data-permanent-card", "1");
+    card.setAttribute(UN_TOUCH_ATTRIBUTE, "1");
+    bubble = document.createElement("div");
+    document.body.append(card, bubble);
+    // The bubble covers the card, but is found only while it takes the pointer.
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: () => (bubble.style.pointerEvents === "auto" ? bubble : card),
+    });
+    release = retainTouchTracking();
+    bubbleArrives();
+  });
+
+  afterEach(() => {
+    bubbleLeaves();
+    release();
+    card.remove();
+    bubble.remove();
+    delete (document as { elementFromPoint?: unknown }).elementFromPoint;
+  });
+
+  let screenX = 200;
+  function send(type: string, pointerId: number, pointerType: "mouse" | "touch", clientX = 0) {
+    const event = new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId, pointerType, clientX, screenX: (screenX += 1), screenY: 300,
+    });
+    card.dispatchEvent(event);
+    return event;
+  }
+
+  it("a finger on the bubble does not touch the card beneath it", () => {
+    send("pointerover", 7, "touch");
+    send("pointermove", 7, "touch");
+    expect(dispatched).toEqual([]);
+  });
+
+  it("a mouse hovers through the bubble and touches the card", () => {
+    send("pointerover", 1, "mouse");
+    send("pointermove", 1, "mouse");
+    expect(dispatched).toEqual([touchAction]);
+  });
+
+  it("a finger on the card stays one touch while the bubble slides over it and off again", () => {
+    bubbleLeaves();
+    send("pointerover", 7, "touch");
+    expect(dispatched).toEqual([touchAction]);
+    bubbleArrives();
+    send("pointermove", 7, "touch");
+    bubbleLeaves();
+    send("pointermove", 7, "touch");
+    expect(dispatched).toEqual([touchAction]);
+  });
+
+  it("a finger that pressed the bubble and stays there touches nothing once the bubble has gone", () => {
+    swallowPress(send("pointerdown", 9, "touch"));
+    bubbleLeaves();
+    send("pointermove", 9, "touch");
+    expect(dispatched).toEqual([]);
+
+    send("pointerup", 9, "touch");
+    send("pointerover", 9, "touch");
+    expect(dispatched).toEqual([touchAction]);
+  });
+
+  it("a finger that slides from the bubble onto the card's bare face touches it", () => {
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 200, 100));
+    swallowPress(send("pointerdown", 9, "touch"));
+    bubbleLeaves();
+    send("pointermove", 9, "touch", 40);
+    expect(dispatched).toEqual([touchAction]);
+  });
+});

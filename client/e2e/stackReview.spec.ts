@@ -51,6 +51,9 @@ const shockExport = cardExport("shock");
 // this creature gets +2/+0 until end of turn." Cast a spell while controlling it, and its trigger
 // goes on the stack right above that spell (CR 603.3), a legal spell-then-trigger pair.
 const crasherExport = cardExport("festival crasher");
+// Vile Bile (Unhinged): "Whenever a player's skin or fingernail touches this creature, that player loses 2 life."
+// Its printed body is 2½/2½; the engine has no half-point power or toughness, so its fixture body is 2/2.
+const vileBileExport = cardExport("vile bile");
 // The game's own English and Japanese strings name the casting controls.
 const gameStrings = (language: "en" | "ja") => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/game.json`, import.meta.url), "utf8")) as Record<string, Record<string, string>>;
 const landfallIds = [110, 111, 112];
@@ -2402,17 +2405,43 @@ test.describe("with a mouse", () => {
   // The bubble is painted over player 0's untapped land while its entrance spring runs:
   // pressing it must not tap the land.
   const pressLandId = 50;
+  const pressSecondLandId = 51;
+  const pressVileId = 50;
   const pressCrasherId = 32;
   const pressAbilityId = 200;
-  const pressDatabase = { mountain: mountainExport, "festival crasher": crasherExport };
+  const pressDatabase = { mountain: mountainExport, island: islandExport, "festival crasher": crasherExport, "vile bile": vileBileExport };
   type PressAction = { type?: string; data?: Record<string, unknown> };
   type PressObservation = Window & {
     stackCalloutActions: PressAction[];
-    stackCalloutPress: { pointerEvents: string | null; hitInLand: boolean } | null;
+    stackCalloutPress: {
+      pointerEvents: string | null; hitInLand: boolean; hitCardId: string | null;
+      inBubble: boolean; pointerType: string | null;
+    } | null;
+    stackCalloutRelease: {
+      pointerEvents: string | null; hitInLand: boolean; hitCardId: string | null;
+      targetCardId: string | null; pointerType: string | null;
+    } | null;
+    stackCalloutClicks: Array<{ targetCardId: string | null; onBubble: boolean }>;
   };
 
-  function pressBoardState(withAbility: boolean) {
-    const base = preCastBoardState([], [[pressLandId, mountainExport]], [[pressCrasherId, 0, crasherExport]]);
+  function pressBoardState(withAbility: boolean, {
+    lands = [[pressLandId, mountainExport]],
+    creatures = [[pressCrasherId, 0, crasherExport]],
+    unCardActions = false,
+  }: {
+    lands?: Array<[number, CardExport]>;
+    creatures?: Array<[number, number, CardExport]>;
+    unCardActions?: boolean;
+  } = {}) {
+    const base = preCastBoardState([], lands, creatures);
+    const objects = base.objects as unknown as Record<string, Record<string, unknown>>;
+    const touchable: Array<{ object_id: number; incarnation: number }> = [];
+    for (const object of Object.values(objects)) {
+      if (object.name !== "Vile Bile") continue;
+      // Printed 2½/2½; the engine has no half-point power or toughness, so the card's fixture is 2/2.
+      Object.assign(object, { power: 2, base_power: 2, toughness: 2, base_toughness: 2 });
+      if (unCardActions) touchable.push({ object_id: Number(object.id), incarnation: 0 });
+    }
     const trigger = (crasherExport.triggers as Array<{ description: string; execute: Record<string, unknown> }>)[0];
     const ability = {
       ...trigger.execute,
@@ -2424,6 +2453,7 @@ test.describe("with a mouse", () => {
     };
     return {
       ...base,
+      ...(touchable.length > 0 ? { un_actions: { enabled_players: [0], touchable } } : {}),
       next_object_id: 201,
       next_timestamp: 201,
       stack: withAbility ? [{
@@ -2440,23 +2470,35 @@ test.describe("with a mouse", () => {
     };
   }
 
-  function isLandAction(action: PressAction) {
+  function isLandAction(action: PressAction, landId: number = pressLandId) {
     const selection = action.data?.selection as { source?: { object_id?: number } } | undefined;
-    return action.data?.source_id === pressLandId || selection?.source?.object_id === pressLandId;
+    return action.data?.source_id === landId || selection?.source?.object_id === landId;
   }
 
-  async function preparePressBoard(page: Page) {
+  function isTouchObjectAction(action: PressAction) {
+    const nested = action.data?.action;
+    return typeof nested === "object" && nested !== null && "type" in nested && nested.type === "TouchObject";
+  }
+
+  async function preparePressBoard(page: Page, {
+    stackPanel = { dx: -796, dy: 120 },
+    unCardActions = false,
+  }: {
+    stackPanel?: { dx: number; dy: number };
+    unCardActions?: boolean;
+  } = {}) {
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.route("**/card-data.json", (route) => route.fulfill({ json: pressDatabase }));
     await page.route("**/card-data.ja.json", (route) => route.fulfill({ json: {} }));
     await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
     await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-    await page.addInitScript(({ dx, dy }) => {
+    await page.addInitScript(({ dx, dy, unCardActions }) => {
       localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
         language: "en", stackDockSide: "right", logPanelLastChoice: "closed", cardSize: "small",
         multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
         animationSpeedMultiplier: 1, battlefieldCardDisplay: "full_card", cardPreviewMode: "side",
         boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
+        ...(unCardActions ? { unCardActionsEnabled: true } : {}),
         flexLayout: {
           gridBands: { top: { pct: 12, pxCap: 100 }, bottom: { pct: 18, pxCap: 150 } },
           widgets: { stackPanel: { dx, dy } }, scales: { stack: 1 },
@@ -2466,6 +2508,8 @@ test.describe("with a mouse", () => {
       const observed = window as unknown as PressObservation;
       observed.stackCalloutActions = [];
       observed.stackCalloutPress = null;
+      observed.stackCalloutRelease = null;
+      observed.stackCalloutClicks = [];
       type PostArguments = [message: unknown, options?: Transferable[] | StructuredSerializeOptions];
       const send = Worker.prototype.postMessage as (...args: PostArguments) => void;
       Worker.prototype.postMessage = function (this: Worker, ...args: PostArguments) {
@@ -2480,7 +2524,7 @@ test.describe("with a mouse", () => {
           observed.stackCalloutActions.push(request.action);
         }
       };
-    }, { dx: -796, dy: 120 });
+    }, { dx: stackPanel.dx, dy: stackPanel.dy, unCardActions });
   }
 
   async function submitPressState(page: Page, state: unknown) {
@@ -2490,33 +2534,41 @@ test.describe("with a mouse", () => {
     await page.getByRole("button", { name: "Load", exact: true }).click();
   }
 
-  /** The first frame the ability bubble is visible over the land, with the premise probe armed. */
-  async function pressBubblePoint(page: Page, landId: number) {
-    return page.evaluate((id) => {
+  /** The first frame the ability bubble is visible over the card, with the premise probe armed. */
+  async function pressBubblePoint(page: Page, cardId: number, minOverlap = 8) {
+    return page.evaluate(({ id, minOverlap }) => {
       const { promise, resolve, reject } = Promise.withResolvers<{ x: number; y: number }>();
       let frames = 0;
       const tick = () => {
         const bubble = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
-        const land = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`);
-        if (bubble && land) {
+        const card = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`);
+        if (bubble && card) {
           const style = getComputedStyle(bubble);
           const bubbleBox = bubble.getBoundingClientRect();
-          const landBox = land.getBoundingClientRect();
-          const left = Math.max(bubbleBox.left, landBox.left);
-          const right = Math.min(bubbleBox.right, landBox.right);
-          const top = Math.max(bubbleBox.top, landBox.top);
-          const bottom = Math.min(bubbleBox.bottom, landBox.bottom);
-          if (style.visibility !== "hidden" && Number(style.opacity) > 0 && right - left > 8 && bottom - top > 8) {
+          const cardBox = card.getBoundingClientRect();
+          const left = Math.max(bubbleBox.left, cardBox.left);
+          const right = Math.min(bubbleBox.right, cardBox.right);
+          const top = Math.max(bubbleBox.top, cardBox.top);
+          const bottom = Math.min(bubbleBox.bottom, cardBox.bottom);
+          if (style.visibility !== "hidden" && Number(style.opacity) > 0 && right - left > minOverlap && bottom - top > minOverlap) {
             const observed = window as unknown as PressObservation;
             observed.stackCalloutActions = [];
             window.addEventListener("pointerdown", (event) => {
               const pointer = event as PointerEvent;
               const callout = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
-              const card = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`);
+              const currentCard = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`);
               const hit = document.elementFromPoint(pointer.clientX, pointer.clientY);
+              const calloutBox = callout?.getBoundingClientRect();
               observed.stackCalloutPress = {
                 pointerEvents: callout ? getComputedStyle(callout).pointerEvents : null,
-                hitInLand: Boolean(card && hit && (hit === card || card.contains(hit))),
+                hitInLand: Boolean(currentCard && hit && (hit === currentCard || currentCard.contains(hit))),
+                hitCardId: hit instanceof Element
+                  ? hit.closest<HTMLElement>("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? null
+                  : null,
+                inBubble: Boolean(calloutBox
+                  && pointer.clientX >= calloutBox.left && pointer.clientX <= calloutBox.right
+                  && pointer.clientY >= calloutBox.top && pointer.clientY <= calloutBox.bottom),
+                pointerType: pointer.pointerType,
               };
             }, { capture: true, once: true });
             resolve({ x: (left + right) / 2, y: (top + bottom) / 2 });
@@ -2525,14 +2577,14 @@ test.describe("with a mouse", () => {
         }
         frames += 1;
         if (frames > 600) {
-          reject(new Error("The ability bubble never appeared over the land"));
+          reject(new Error("The ability bubble never appeared over the card"));
           return;
         }
         requestAnimationFrame(tick);
       };
       requestAnimationFrame(tick);
       return promise;
-    }, landId);
+    }, { id: cardId, minOverlap });
   }
 
   test("a press on the moving bubble over a land does not tap the land", async ({ page }) => {
@@ -2552,7 +2604,7 @@ test.describe("with a mouse", () => {
     await page.mouse.click(landBox.x + landBox.width / 2, landBox.y + landBox.height / 2);
     await expect.poll(async () => {
       const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
-      return actions.filter(isLandAction).length;
+      return actions.filter((action) => isLandAction(action)).length;
     }).toBeGreaterThan(0);
     await expect.poll(() => land.evaluate((element) => element.getAttribute("data-tap-angle"))).not.toBeNull();
 
@@ -2572,8 +2624,261 @@ test.describe("with a mouse", () => {
     await waitForStill(bubble);
     await expect.poll(() => bubble.evaluate((element) => getComputedStyle(element).pointerEvents)).toBe("auto");
     const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
-    expect(actions.filter(isLandAction)).toEqual([]);
+    expect(actions.filter((action) => isLandAction(action))).toEqual([]);
     expect(await land.getAttribute("data-tap-angle")).toBeNull();
+  });
+
+  test.describe("with a finger", () => {
+    test.use({ hasTouch: true });
+
+    test("a finger on the moving bubble over Vile Bile does not touch the card", async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await preparePressBoard(page, { stackPanel: { dx: -250, dy: 120 }, unCardActions: true });
+      await submitPressState(page, pressBoardState(true, {
+        lands: [],
+        creatures: [[pressVileId, 0, vileBileExport], [pressCrasherId, 0, crasherExport]],
+        unCardActions: true,
+      }));
+      const point = await pressBubblePoint(page, pressVileId);
+      await page.touchscreen.tap(point.x, point.y);
+      await expect.poll(() => page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress)).not.toBeNull();
+      const premise = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress);
+      expect(premise!.pointerEvents).toBe("none");
+      expect(premise!.hitInLand).toBe(true);
+      expect(premise!.hitCardId).toBe(String(pressVileId));
+      expect(premise!.inBubble).toBe(true);
+      expect(premise!.pointerType).toBe("touch");
+
+      const bubble = shownCallout(page);
+      await expect(bubble).toBeVisible();
+      await waitForStill(bubble);
+      await expect.poll(() => bubble.evaluate((element) => getComputedStyle(element).pointerEvents)).toBe("auto");
+      await expect.poll(async () => {
+        const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+        return actions.filter(isTouchObjectAction).length;
+      }).toBe(0);
+      const vile = page.locator(`[data-permanent-card="${pressVileId}"]`);
+      await expect(vile).toHaveAttribute("data-un-touch-object-id", String(pressVileId));
+
+      const exposed = await page.evaluate((id) => {
+        const card = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`);
+        const callout = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
+        if (!card || !callout) throw new Error("Vile Bile and its resting bubble are not both mounted");
+        const cardBox = card.getBoundingClientRect();
+        const calloutBox = callout.getBoundingClientRect();
+        for (let row = 1; row < 10; row++) {
+          for (let column = 1; column < 10; column++) {
+            const x = cardBox.left + (cardBox.width * column) / 10;
+            const y = cardBox.top + (cardBox.height * row) / 10;
+            if (x >= calloutBox.left && x <= calloutBox.right && y >= calloutBox.top && y <= calloutBox.bottom) continue;
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || callout.contains(hit)) continue;
+            const hitCardId = hit instanceof Element
+              ? hit.closest<HTMLElement>("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? null
+              : null;
+            if (hitCardId !== String(id)) continue;
+            return { x, y, hitCardId };
+          }
+        }
+        throw new Error("No exposed point of Vile Bile's face is left by the resting bubble");
+      }, pressVileId);
+      expect(exposed.hitCardId).toBe(String(pressVileId));
+      await page.touchscreen.tap(exposed.x, exposed.y);
+      await expect.poll(async () => {
+        const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+        return actions.filter(isTouchObjectAction).length;
+      }).toBe(1);
+    });
+
+    test("a finger tapping a clear Island does not let go of a mouse press on the moving bubble over a Mountain", async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await preparePressBoard(page, { stackPanel: { dx: -689, dy: 180 } });
+      await submitPressState(page, pressBoardState(true, {
+        lands: [[pressLandId, islandExport], [pressSecondLandId, mountainExport]],
+      }));
+      const underBubble = page.locator(`[data-permanent-card="${pressSecondLandId}"]`);
+      const clear = page.locator(`[data-permanent-card="${pressLandId}"]`);
+
+      // Record the mouse release's hit element and the click's target before pressing: the click must
+      // target the Mountain even though the bubble swallowed it.
+      await page.evaluate((underId) => {
+        const observed = window as unknown as PressObservation;
+        observed.stackCalloutRelease = null;
+        observed.stackCalloutClicks = [];
+        const cardIdOf = (target: EventTarget | null) => target instanceof Element
+          ? target.closest<HTMLElement>("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? null
+          : null;
+        window.addEventListener("pointerup", (event) => {
+          const pointer = event as PointerEvent;
+          if (pointer.pointerType !== "mouse") return;
+          const callout = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
+          const hit = document.elementFromPoint(pointer.clientX, pointer.clientY);
+          observed.stackCalloutRelease = {
+            pointerEvents: callout ? getComputedStyle(callout).pointerEvents : null,
+            hitInLand: cardIdOf(hit) === String(underId),
+            hitCardId: cardIdOf(hit),
+            targetCardId: cardIdOf(pointer.target),
+            pointerType: pointer.pointerType,
+          };
+        }, { capture: true });
+        window.addEventListener("click", (event) => {
+          observed.stackCalloutClicks.push({
+            targetCardId: cardIdOf(event.target),
+            onBubble: event.target instanceof Element && Boolean(event.target.closest("[data-stack-callout]")),
+          });
+        }, { capture: true });
+        // Both pointers' input takes longer than an entrance does. The stack panel keeps moving by a
+        // pixel, so the bubble follows its card, and is a moving one, until the test ends.
+        let step = 0;
+        const move = () => {
+          const panel = document.querySelector<HTMLElement>('[data-testid="stack-panel"]');
+          if (panel) panel.style.translate = `${(step += 1) % 2}px`;
+          requestAnimationFrame(move);
+        };
+        requestAnimationFrame(move);
+      }, pressSecondLandId);
+
+      const client = await page.context().newCDPSession(page);
+      const point = await pressBubblePoint(page, pressSecondLandId, 16);
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      // The finger goes down, the mouse lets go, and only then does the finger lift: a tap that
+      // ends while the mouse is held costs the mouse its click in Chromium.
+      const clearBox = await rectangle(clear);
+      const finger = { x: clearBox.x + clearBox.width / 2, y: clearBox.y + clearBox.height / 2 };
+      await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [finger] });
+      await page.mouse.up();
+      await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      const premise = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress);
+      expect(premise).not.toBeNull();
+      expect(premise!.pointerEvents).toBe("none");
+      expect(premise!.hitInLand).toBe(true);
+      expect(premise!.hitCardId).toBe(String(pressSecondLandId));
+      expect(premise!.inBubble).toBe(true);
+      expect(premise!.pointerType).toBe("mouse");
+      await expect.poll(() => page.evaluate(() => (window as unknown as PressObservation).stackCalloutRelease)).not.toBeNull();
+      const release = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutRelease);
+      expect(release!.hitInLand).toBe(true);
+      expect(release!.hitCardId).toBe(String(pressSecondLandId));
+      expect(release!.pointerType).toBe("mouse");
+      await expect.poll(() => page.evaluate((underId) => (window as unknown as PressObservation).stackCalloutClicks
+        .some((click) => click.targetCardId === String(underId) && !click.onBubble), pressSecondLandId)).toBe(true);
+      await expect.poll(async () => {
+        const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+        return actions.filter((action) => isLandAction(action, pressLandId)).length;
+      }).toBeGreaterThan(0);
+      await expect.poll(() => clear.evaluate((element) => element.getAttribute("data-tap-angle"))).not.toBeNull();
+
+      const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
+      expect(actions.filter((action) => isLandAction(action, pressSecondLandId))).toEqual([]);
+      expect(await underBubble.getAttribute("data-tap-angle")).toBeNull();
+      expect(await clear.getAttribute("data-tap-angle")).not.toBeNull();
+    });
+  });
+
+  test("a bubble opening under a still mouse keeps the preview until its entrance finishes", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
+    await submitPressState(page, pressBoardState(true));
+    const bubble = shownCallout(page);
+    await expect(bubble).toBeVisible();
+    await waitForStill(bubble);
+    await expect.poll(() => bubble.evaluate((element) => getComputedStyle(element).pointerEvents)).toBe("auto");
+    const fullSizeBox = await bubble.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+    });
+    const bolt = page.locator('[data-testid="stack-callout-toggle"]');
+    await bolt.evaluate((element) => (element as HTMLElement).focus());
+    await page.keyboard.press("Enter");
+    await expect(shownCallout(page)).toHaveCount(0);
+    await expect(page.locator("[data-stack-callout]")).toHaveCount(0);
+    await expect(bolt).toBeFocused();
+
+    const hoverPoint = await page.evaluate(({ left, top, right, bottom }) => {
+      const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => card.getBoundingClientRect());
+      const fractions = [0.1, 0.25, 0.5, 0.75, 0.9];
+      for (const inset of [2, 4, 6, 10, 16]) {
+        const candidates: Array<[number, number]> = [];
+        for (const fraction of fractions) {
+          candidates.push(
+            [left + inset, top + (bottom - top) * fraction],
+            [right - inset, top + (bottom - top) * fraction],
+            [left + (right - left) * fraction, top + inset],
+            [left + (right - left) * fraction, bottom - inset],
+          );
+        }
+        for (const [x, y] of candidates) {
+          if (cards.some((box) => x >= box.left + 1 && x <= box.right - 1 && y >= box.top + 1 && y <= box.bottom - 1)) {
+            return { x, y, inset };
+          }
+        }
+      }
+      throw new Error("No board card lies inside the bubble near its edge");
+    }, fullSizeBox);
+    expect(hoverPoint.inset).toBeLessThanOrEqual(16);
+    await page.mouse.move(0, 0);
+    await page.mouse.move(hoverPoint.x, hoverPoint.y);
+    const preview = page.locator("[data-card-preview]").first();
+    await expect(preview).toBeVisible();
+    await expect.poll(() => preview.evaluate((element) => Number(getComputedStyle(element).opacity))).toBeGreaterThan(0.99);
+
+    type CalloutFrame = { t: number; width: number | null; pointerEvents: string | null; preview: boolean };
+    type CalloutObservation = Window & { __calloutRecording: Promise<CalloutFrame[]> };
+    await page.evaluate(() => {
+      const host = window as unknown as CalloutObservation;
+      const frames: CalloutFrame[] = [];
+      const start = performance.now();
+      const previewShown = () => Array.from(document.querySelectorAll<HTMLElement>("[data-card-preview]")).some((element) => {
+        const style = getComputedStyle(element);
+        const box = element.getBoundingClientRect();
+        return style.display !== "none" && style.visibility !== "hidden"
+          && Number(style.opacity) > 0 && box.width > 0 && box.height > 0;
+      });
+      const recording = Promise.withResolvers<CalloutFrame[]>();
+      const firstFrame = Promise.withResolvers<void>();
+      host.__calloutRecording = recording.promise;
+      let waitingForFirstFrame = true;
+      const read = () => {
+        const callout = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');
+        const box = callout?.getBoundingClientRect();
+        frames.push({
+          t: performance.now() - start,
+          width: box && box.width > 0 ? box.width : null,
+          pointerEvents: callout ? getComputedStyle(callout).pointerEvents : null,
+          preview: previewShown(),
+        });
+        if (waitingForFirstFrame) {
+          waitingForFirstFrame = false;
+          firstFrame.resolve();
+        }
+        if (performance.now() - start >= 1000) {
+          recording.resolve(frames);
+          return;
+        }
+        requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      return firstFrame.promise;
+    });
+    await bolt.evaluate((element) => (element as HTMLElement).focus());
+    await page.keyboard.press("Enter");
+    const frames = await page.evaluate(() => (window as unknown as CalloutObservation).__calloutRecording);
+    expect(frames.length).toBeGreaterThan(8);
+    const settledWidth = Math.max(...frames.map((frame) => frame.width ?? 0));
+    const growing = frames.filter((frame) => frame.width !== null && frame.width < settledWidth - 0.05);
+    // A slow machine draws fewer of them.
+    expect(growing.length).toBeGreaterThanOrEqual(3);
+    for (const frame of growing) {
+      expect(frame.pointerEvents).toBe("none");
+      expect(frame.preview).toBe(true);
+    }
+    const end = frames[frames.length - 1]!;
+    expect(end.width).not.toBeNull();
+    expect(Math.abs(end.width! - settledWidth)).toBeLessThan(0.05);
+    expect(end.pointerEvents).toBe("auto");
+    // The browser notices what now lies under a still mouse in its own time.
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
   });
 });
 for (const width of [1366, 1367]) {

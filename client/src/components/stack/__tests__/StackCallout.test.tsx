@@ -6,6 +6,15 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { StackCallout } from "../StackCallout.tsx";
 import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX, stackCalloutWidthPx } from "../stackLayout.ts";
 
+// framer-motion keeps the requestAnimationFrame it finds when it loads: one fake clock for the
+// whole file, in place before that, runs its animations too. Without `animate` it uses its own
+// driver on that clock: Happy DOM's never finishes on it.
+vi.hoisted(() => {
+  vi.useFakeTimers();
+  Reflect.deleteProperty(Element.prototype, "animate");
+  Reflect.deleteProperty(HTMLElement.prototype, "animate");
+});
+
 // Phones, every iPad size in both orientations, and desktops.
 const VIEWPORTS = [
   ["phone portrait", 390, 844],
@@ -63,7 +72,6 @@ function Harness({ side, cardHeight, open = true, id = "callout", onMouseLeave }
 }
 
 beforeEach(() => {
-  vi.useFakeTimers();
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(0), 16) as unknown as number);
   vi.stubGlobal("cancelAnimationFrame", (handle: number) => clearTimeout(handle));
   const originalRect = HTMLElement.prototype.getBoundingClientRect;
@@ -81,7 +89,6 @@ beforeEach(() => {
 afterEach(() => {
   boardRect = null;
   cleanup();
-  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   Reflect.deleteProperty(document, "elementFromPoint");
@@ -337,7 +344,7 @@ describe("StackCallout pointer", () => {
     });
   });
 
-  function PressTarget({ onEvent }: { onEvent: (event: string) => void }) {
+  function PressTarget({ onEvent, label = "land" }: { onEvent: (event: string) => void; label?: string }) {
     const buttonRef = useRef<HTMLButtonElement>(null);
     useEffect(() => {
       const button = buttonRef.current;
@@ -356,7 +363,7 @@ describe("StackCallout pointer", () => {
         onPointerDown={() => onEvent("react:pointerdown")}
         onClick={() => onEvent("react:click")}
       >
-        land
+        {label}
       </button>
     );
   }
@@ -378,19 +385,71 @@ describe("StackCallout pointer", () => {
     cardRect = new DOMRect(1216, 300, 168, 232);
   }
 
-  function advanceFrame() {
-    act(() => vi.advanceTimersByTime(16));
+  // The entrance reports its end through a promise, so frames are awaited here.
+  async function advanceFrame() {
+    await act(() => vi.advanceTimersByTimeAsync(16));
   }
 
-  function takesPointerWithin(bubble: HTMLElement, frames: number) {
+  /** The bubble once it is placed, has entered and is at rest. */
+  async function rested() {
+    for (let frame = 0; frame < 40; frame += 1) await advanceFrame();
+    return screen.getByTestId("stack-callout");
+  }
+
+  async function takesPointerWithin(bubble: HTMLElement, frames: number) {
     for (let frame = 0; frame < frames; frame += 1) {
-      advanceFrame();
+      await advanceFrame();
       if (!bubble.classList.contains("pointer-events-none")) return true;
     }
     return false;
   }
 
-  it("takes no pointer while its card moves from the first placement, and takes it again on resting", () => {
+  // Chromium names the pointer on click and contextmenu (the keyboard's is -1); Safari
+  // sends plain mouse events with no pointerId.
+  const CLICK_FORMS = [
+    ["Chromium PointerEvent", "pointer"],
+    ["Safari MouseEvent", "mouse"],
+  ] as const;
+  type ClickForm = (typeof CLICK_FORMS)[number][1];
+
+  // Each pointer presses in a place of its own; the keyboard's menu comes at its control.
+  const PLACE: Record<number, { clientX: number; clientY: number }> = {
+    1: { clientX: 20, clientY: 20 },
+    7: { clientX: 320, clientY: 220 },
+    [-1]: { clientX: 60, clientY: 60 },
+  };
+
+  function dispatchPointer(type: "pointerdown" | "pointerup", target: Element, pointerId: number, pointerType: "mouse" | "touch") {
+    target.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, button: 0, ...PLACE[pointerId], pointerId, pointerType, isPrimary: true,
+    }));
+  }
+
+  function dispatchPress(target: Element, pointerId: number, pointerType: "mouse" | "touch") {
+    dispatchPointer("pointerdown", target, pointerId, pointerType);
+    target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, detail: 1, ...PLACE[pointerId] }));
+  }
+
+  function dispatchRelease(target: Element, pointerId: number, pointerType: "mouse" | "touch") {
+    dispatchPointer("pointerup", target, pointerId, pointerType);
+  }
+
+  function dispatchAs(type: "click" | "contextmenu", target: Element, form: ClickForm, pointerId: number, button: number) {
+    const init = { bubbles: true, cancelable: true, detail: type === "click" ? 1 : 0, button, ...PLACE[pointerId] };
+    const event = form === "pointer" ? new PointerEvent(type, { ...init, pointerId }) : new MouseEvent(type, init);
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  function dispatchClick(target: Element, form: ClickForm, pointerId: number) {
+    return dispatchAs("click", target, form, pointerId, 0);
+  }
+
+  function dispatchContextMenu(target: Element, form: ClickForm, pointerId: number, button: number) {
+    return dispatchAs("contextmenu", target, form, pointerId, button);
+  }
+
+  it("takes no pointer while its card moves from the first placement, and takes it again on resting", async () => {
     setUp();
     render(<Harness side="left" cardHeight={232} />);
     const bubble = screen.getByTestId("stack-callout");
@@ -400,17 +459,17 @@ describe("StackCallout pointer", () => {
     // The card moves frame by frame into the stack.
     for (let frame = 1; frame <= 5; frame += 1) {
       cardRect = new DOMRect(1216, 300 - frame * 8, 168, 232);
-      advanceFrame();
+      await advanceFrame();
       expect(bubble).toHaveClass("pointer-events-none");
     }
-    // Once its place has held for a few frames, it takes the pointer back.
-    expect(takesPointerWithin(bubble, 10)).toBe(true);
+    // Once its place has held for a few frames, and its entrance has played, it takes the pointer back.
+    expect(await takesPointerWithin(bubble, 30)).toBe(true);
   });
 
-  it("takes no pointer when a resting bubble's card starts moving again, until it rests again", () => {
+  it("takes no pointer when a resting bubble's card starts moving again, until it rests again", async () => {
     setUp();
     render(<Harness side="left" cardHeight={232} />);
-    const bubble = placed().bubble;
+    const bubble = await rested();
     expect(bubble).not.toHaveClass("pointer-events-none");
 
     for (let frame = 1; frame <= 5; frame += 1) {
@@ -421,15 +480,15 @@ describe("StackCallout pointer", () => {
       });
       expect(bubble).toHaveClass("pointer-events-none");
     }
-    expect(takesPointerWithin(bubble, 10)).toBe(true);
+    expect(await takesPointerWithin(bubble, 10)).toBe(true);
   });
 
-  it("keeps taking the pointer while it moves if the pointer is already inside it", () => {
+  it("keeps taking the pointer while it moves if the pointer is already inside it", async () => {
     setUp();
     const onMouseLeave = vi.fn();
     render(<Harness side="left" cardHeight={232} onMouseLeave={onMouseLeave} />);
-    const bubble = placed().bubble;
-    fireEvent.pointerEnter(bubble);
+    const bubble = await rested();
+    fireEvent.pointerEnter(bubble, { pointerId: 1, pointerType: "mouse" });
     fireEvent.mouseEnter(bubble);
     expect(bubble).not.toHaveClass("pointer-events-none");
 
@@ -444,40 +503,44 @@ describe("StackCallout pointer", () => {
     expect(onMouseLeave).not.toHaveBeenCalled();
   });
 
-  it("keeps taking the pointer while the pointer moves elsewhere and its card stands still", () => {
+  it("keeps taking the pointer while the pointer moves elsewhere and its card stands still", async () => {
     setUp();
     render(<Harness side="left" cardHeight={232} />);
-    const bubble = placed().bubble;
+    const bubble = await rested();
     expect(bubble).not.toHaveClass("pointer-events-none");
 
-    act(() => window.dispatchEvent(new PointerEvent("pointermove", { clientX: 2, clientY: 2 })));
+    act(() => window.dispatchEvent(new PointerEvent("pointermove", {
+      clientX: 2, clientY: 2, pointerId: 1, pointerType: "mouse",
+    })));
     expect(bubble).not.toHaveClass("pointer-events-none");
     for (let frame = 0; frame < 10; frame += 1) {
       act(() => {
-        window.dispatchEvent(new PointerEvent("pointermove", { clientX: 2, clientY: 2 }));
+        window.dispatchEvent(new PointerEvent("pointermove", {
+          clientX: 2, clientY: 2, pointerId: 1, pointerType: "mouse",
+        }));
         vi.advanceTimersByTime(16);
       });
       expect(bubble).not.toHaveClass("pointer-events-none");
     }
   });
 
-  it("follows a card that starts moving frames after the scroll that woke it", () => {
+  it("follows a card that starts moving frames after the scroll that woke it", async () => {
     setUp();
     render(<Harness side="left" cardHeight={232} />);
     const before = placed();
     // Woken from rest by a scroll while the card stands still for 10 frames.
     act(() => window.dispatchEvent(new Event("scroll")));
-    for (let frame = 0; frame < 10; frame += 1) advanceFrame();
+    for (let frame = 0; frame < 10; frame += 1) await advanceFrame();
     cardRect = new DOMRect(1216, 200, 168, 232);
-    advanceFrame();
+    await advanceFrame();
     const after = placed();
     expect(after.top + after.tailAt).toBe(before.top + before.tailAt - 100);
   });
 
-  it("does not take the pointer from re-renders without an animation frame between them", () => {
+  it("does not take the pointer from re-renders without an animation frame between them", async () => {
     setUp();
     const { rerender } = render(<Harness side="left" cardHeight={232} />);
-    const bubble = placed().bubble;
+    const bubble = await rested();
     expect(bubble).not.toHaveClass("pointer-events-none");
     // One animation frame sees the move, then the loop waits for the next frame.
     cardRect = new DOMRect(1216, 200, 168, 232);
@@ -490,11 +553,11 @@ describe("StackCallout pointer", () => {
     expect(bubble).toHaveClass("pointer-events-none");
   });
 
-  it("takes no pointer while leaving, even with the pointer inside and the card moving", () => {
+  it("takes no pointer while leaving, even with the pointer inside and the card moving", async () => {
     setUp();
     const { rerender } = render(<Harness side="left" cardHeight={232} />);
-    const bubble = placed().bubble;
-    fireEvent.pointerEnter(bubble);
+    const bubble = await rested();
+    fireEvent.pointerEnter(bubble, { pointerId: 1, pointerType: "mouse" });
     fireEvent.mouseEnter(bubble);
     rerender(<Harness side="left" cardHeight={232} open={false} />);
     const leaving = screen.getByTestId("stack-callout-leaving");
@@ -518,32 +581,32 @@ describe("StackCallout pointer", () => {
     const windowPresses: string[] = [];
     window.addEventListener("pointerdown", (event) => windowPresses.push(event.type), { capture: true, once: true });
 
-    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20, pointerId: 1, pointerType: "mouse", button: 0 });
     expect(windowPresses).toEqual(["pointerdown"]);
     expect(seenPointerEvents).toBe("auto");
     expect(bubble.style.pointerEvents).toBe("");
-    fireEvent.mouseDown(button, { detail: 1 });
-    fireEvent.pointerUp(button);
-    fireEvent.click(button, { detail: 1 });
+    fireEvent.mouseDown(button, { detail: 1, clientX: 20, clientY: 20 });
+    fireEvent.pointerUp(button, { clientX: 20, clientY: 20, pointerId: 1, pointerType: "mouse", button: 0 });
+    fireEvent.click(button, { detail: 1, clientX: 20, clientY: 20 });
 
     expect(events).toEqual(["native:pointerup"]);
   });
 
-  it("still swallows the click when the bubble comes to rest between the lift and the click", () => {
+  it("still swallows the click when the bubble comes to rest between the lift and the click", async () => {
     setUp();
     const { events } = renderScene();
     const button = screen.getByRole("button", { name: "land" });
     const bubble = screen.getByTestId("stack-callout");
     pointInsideBubble(bubble);
 
-    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
-    fireEvent.pointerUp(button);
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20, pointerId: 1, pointerType: "mouse", button: 0 });
+    fireEvent.pointerUp(button, { clientX: 20, clientY: 20, pointerId: 1, pointerType: "mouse", button: 0 });
     expect(events).toEqual(["native:pointerup"]);
-    expect(takesPointerWithin(bubble, 10)).toBe(true);
+    expect(await takesPointerWithin(bubble, 30)).toBe(true);
     expect(bubble).not.toHaveClass("pointer-events-none");
 
-    fireEvent.mouseDown(button, { detail: 1 });
-    fireEvent.click(button, { detail: 1 });
+    fireEvent.mouseDown(button, { detail: 1, clientX: 20, clientY: 20 });
+    fireEvent.click(button, { detail: 1, clientX: 20, clientY: 20 });
     expect(events).toEqual(["native:pointerup"]);
   });
 
@@ -554,14 +617,14 @@ describe("StackCallout pointer", () => {
     const bubble = screen.getByTestId("stack-callout");
     pointInsideBubble(bubble);
 
-    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
-    fireEvent.pointerUp(button);
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20, pointerId: 1, pointerType: "mouse", button: 0 });
+    fireEvent.pointerUp(button, { clientX: 20, clientY: 20, pointerId: 1, pointerType: "mouse", button: 0 });
     rerender(<><PressTarget onEvent={onEvent} /></>);
     expect(screen.queryByTestId("stack-callout")).not.toBeInTheDocument();
     expect(events).toEqual(["native:pointerup"]);
 
-    fireEvent.mouseDown(button, { detail: 1 });
-    fireEvent.click(button, { detail: 1 });
+    fireEvent.mouseDown(button, { detail: 1, clientX: 20, clientY: 20 });
+    fireEvent.click(button, { detail: 1, clientX: 20, clientY: 20 });
     expect(events).toEqual(["native:pointerup"]);
   });
 
@@ -573,10 +636,10 @@ describe("StackCallout pointer", () => {
     expect(bubble).toHaveClass("pointer-events-none");
     hitElement = button;
 
-    fireEvent.pointerDown(button, { clientX: 2, clientY: 2 });
-    fireEvent.mouseDown(button, { detail: 1 });
-    fireEvent.pointerUp(button);
-    fireEvent.click(button, { detail: 1 });
+    fireEvent.pointerDown(button, { clientX: 2, clientY: 2, pointerId: 1, pointerType: "mouse", button: 0 });
+    fireEvent.mouseDown(button, { detail: 1, clientX: 20, clientY: 20 });
+    fireEvent.pointerUp(button, { clientX: 20, clientY: 20, pointerId: 1, pointerType: "mouse", button: 0 });
+    fireEvent.click(button, { detail: 1, clientX: 20, clientY: 20 });
 
     expect(events).toEqual([
       "native:pointerdown", "react:pointerdown", "native:mousedown",
@@ -591,28 +654,28 @@ describe("StackCallout pointer", () => {
     const bubble = screen.getByTestId("stack-callout");
     pointInsideBubble(bubble);
 
-    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20, pointerId: 1, pointerType: "mouse", button: 0 });
     expect(events).toEqual([]);
 
     hitElement = button;
-    fireEvent.pointerDown(button, { clientX: 2, clientY: 2 });
-    fireEvent.click(button, { detail: 1 });
+    fireEvent.pointerDown(button, { clientX: 2, clientY: 2, pointerId: 1, pointerType: "mouse", button: 0 });
+    fireEvent.click(button, { detail: 1, clientX: 20, clientY: 20 });
     expect(events).toEqual([
       "native:pointerdown", "react:pointerdown", "native:click", "react:click",
     ]);
   });
 
-  it("swallows nothing at rest", () => {
+  it("swallows nothing at rest", async () => {
     setUp();
     const { events } = renderScene();
     const button = screen.getByRole("button", { name: "land" });
-    const bubble = placed().bubble;
+    const bubble = await rested();
     expect(bubble).not.toHaveClass("pointer-events-none");
     pointInsideBubble(bubble);
 
-    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
-    fireEvent.mouseDown(button, { detail: 1 });
-    fireEvent.click(button, { detail: 1 });
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20, pointerId: 1, pointerType: "mouse", button: 0 });
+    fireEvent.mouseDown(button, { detail: 1, clientX: 20, clientY: 20 });
+    fireEvent.click(button, { detail: 1, clientX: 20, clientY: 20 });
 
     expect(events).toEqual([
       "native:pointerdown", "react:pointerdown", "native:mousedown",
@@ -627,9 +690,196 @@ describe("StackCallout pointer", () => {
     const bubble = screen.getByTestId("stack-callout");
     pointInsideBubble(bubble);
 
-    fireEvent.pointerDown(button, { clientX: 20, clientY: 20 });
+    fireEvent.pointerDown(button, { clientX: 20, clientY: 20, pointerId: 1, pointerType: "mouse", button: 0 });
     fireEvent.click(button, { detail: 0 });
 
     expect(events).toEqual(["native:click", "react:click"]);
+  });
+
+  it("keeps taking no pointer while its entrance still plays, though its place has held", async () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble.style.visibility).toBe("visible");
+    // Its place holds from the first frame, so by frame 5 it is at rest; the 0.18 s
+    // entrance has not finished.
+    for (let frame = 1; frame <= 9; frame += 1) {
+      await advanceFrame();
+      expect(bubble).toHaveClass("pointer-events-none");
+    }
+    expect(await takesPointerWithin(bubble, 21)).toBe(true);
+  });
+
+  it("takes the pointer again when closed and opened at once", async () => {
+    setUp();
+    const { rerender } = render(<Harness side="left" cardHeight={232} />);
+    const bubble = await rested();
+    expect(bubble).not.toHaveClass("pointer-events-none");
+    rerender(<Harness side="left" cardHeight={232} open={false} />);
+    expect(screen.getByTestId("stack-callout-leaving")).toHaveClass("pointer-events-none");
+    await advanceFrame();
+    rerender(<Harness side="left" cardHeight={232} open />);
+    const reopened = screen.getByTestId("stack-callout");
+    expect(reopened).toHaveClass("pointer-events-none");
+    expect(await takesPointerWithin(reopened, 30)).toBe(true);
+  });
+
+  it.each(CLICK_FORMS)("keeps two pointers' presses and clicks apart (%s)", (_browser, form) => {
+    setUp();
+    const first: string[] = [];
+    const second: string[] = [];
+    render(<>
+      <PressTarget label="Lightning Bolt" onEvent={(event) => first.push(event)} />
+      <PressTarget label="Counterspell" onEvent={(event) => second.push(event)} />
+      <Harness side="left" cardHeight={232} />
+    </>);
+    const firstButton = screen.getByRole("button", { name: "Lightning Bolt" });
+    const secondButton = screen.getByRole("button", { name: "Counterspell" });
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble).toHaveClass("pointer-events-none");
+    pointInsideBubble(bubble);
+
+    dispatchPress(firstButton, 1, "mouse");
+    expect(first).toEqual([]);
+    hitElement = secondButton;
+    dispatchPress(secondButton, 7, "touch");
+    dispatchRelease(secondButton, 7, "touch");
+    dispatchClick(secondButton, form, 7);
+    expect(second).toContain("native:click");
+    expect(second).toContain("react:click");
+
+    dispatchRelease(firstButton, 1, "mouse");
+    dispatchClick(firstButton, form, 1);
+    expect(first).not.toContain("native:click");
+    expect(first).not.toContain("react:click");
+  });
+
+  it.each(CLICK_FORMS)("keeps a pointer already down apart from a swallowed press (%s)", (_browser, form) => {
+    setUp();
+    const first: string[] = [];
+    const second: string[] = [];
+    render(<>
+      <PressTarget label="Lightning Bolt" onEvent={(event) => first.push(event)} />
+      <PressTarget label="Counterspell" onEvent={(event) => second.push(event)} />
+      <Harness side="left" cardHeight={232} />
+    </>);
+    const firstButton = screen.getByRole("button", { name: "Lightning Bolt" });
+    const secondButton = screen.getByRole("button", { name: "Counterspell" });
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble).toHaveClass("pointer-events-none");
+
+    hitElement = secondButton;
+    dispatchPress(secondButton, 7, "touch");
+    expect(second).toContain("native:pointerdown");
+    pointInsideBubble(bubble);
+    dispatchPress(firstButton, 1, "mouse");
+    expect(first).toEqual([]);
+
+    dispatchRelease(secondButton, 7, "touch");
+    dispatchClick(secondButton, form, 7);
+    expect(second).toContain("native:click");
+    expect(second).toContain("react:click");
+
+    dispatchRelease(firstButton, 1, "mouse");
+    dispatchClick(firstButton, form, 1);
+    expect(first).not.toContain("native:click");
+    expect(first).not.toContain("react:click");
+  });
+
+  it.each(CLICK_FORMS)("knows a click that comes after another pointer's press (%s)", (_browser, form) => {
+    setUp();
+    const first: string[] = [];
+    const second: string[] = [];
+    render(<>
+      <PressTarget label="Lightning Bolt" onEvent={(event) => first.push(event)} />
+      <PressTarget label="Counterspell" onEvent={(event) => second.push(event)} />
+      <Harness side="left" cardHeight={232} />
+    </>);
+    const firstButton = screen.getByRole("button", { name: "Lightning Bolt" });
+    const secondButton = screen.getByRole("button", { name: "Counterspell" });
+    const bubble = screen.getByTestId("stack-callout");
+
+    // The swallowed finger lifts, the other presses, and only then does the first one's click come.
+    pointInsideBubble(bubble);
+    dispatchPress(firstButton, 1, "touch");
+    dispatchRelease(firstButton, 1, "touch");
+    hitElement = secondButton;
+    dispatchPress(secondButton, 7, "touch");
+    dispatchClick(firstButton, form, 1);
+    expect(first).not.toContain("native:click");
+
+    // The other lifts, a new press is swallowed, and only then does the other one's click come.
+    dispatchRelease(secondButton, 7, "touch");
+    pointInsideBubble(bubble);
+    dispatchPress(firstButton, 1, "touch");
+    dispatchClick(secondButton, form, 7);
+    expect(second).toContain("react:click");
+  });
+
+  it.each(CLICK_FORMS)("tells a held finger's context menu from the keyboard's before it (%s)", (_browser, form) => {
+    setUp();
+    renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    pointInsideBubble(screen.getByTestId("stack-callout"));
+    const menus: Event[] = [];
+    button.addEventListener("contextmenu", (event) => { menus.push(event); });
+
+    dispatchPress(button, 1, "touch");
+    button.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
+    const keyboardMenu = dispatchContextMenu(button, form, -1, 0);
+    dispatchContextMenu(button, form, 1, 0);
+    expect(menus).toEqual([keyboardMenu]);
+  });
+
+  it.each(CLICK_FORMS)("keeps a swallowed press's context menu from the button, but not the keyboard's (%s)", (_browser, form) => {
+    setUp();
+    const { events } = renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    const bubble = screen.getByTestId("stack-callout");
+    pointInsideBubble(bubble);
+    button.focus();
+    const menus: Event[] = [];
+    button.addEventListener("contextmenu", (event) => { menus.push(event); });
+
+    dispatchPress(button, 1, "mouse");
+    expect(events).toEqual([]);
+    const beforeRelease = dispatchContextMenu(button, form, 1, 2);
+    expect(beforeRelease.defaultPrevented).toBe(true);
+    expect(menus).toEqual([]);
+
+    dispatchRelease(button, 1, "mouse");
+    const afterRelease = dispatchContextMenu(button, form, 1, 2);
+    expect(afterRelease.defaultPrevented).toBe(true);
+    expect(menus).toEqual([]);
+
+    dispatchClick(button, form, 1);
+    expect(events).not.toContain("native:click");
+
+    button.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
+    const keyboardMenu = dispatchContextMenu(button, form, -1, 0);
+    expect(menus).toEqual([keyboardMenu]);
+    expect(keyboardMenu.defaultPrevented).toBe(false);
+  });
+
+  it.each(CLICK_FORMS)("still lets a keyboard context menu through after the bubble unmounted (%s)", (_browser, form) => {
+    setUp();
+    const { onEvent, rerender } = renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    const bubble = screen.getByTestId("stack-callout");
+    pointInsideBubble(bubble);
+    const menus: Event[] = [];
+    button.addEventListener("contextmenu", (event) => { menus.push(event); });
+
+    dispatchPress(button, 1, "mouse");
+    dispatchRelease(button, 1, "mouse");
+    dispatchClick(button, form, 1);
+    rerender(<><PressTarget onEvent={onEvent} /></>);
+    expect(screen.queryByTestId("stack-callout")).not.toBeInTheDocument();
+
+    button.focus();
+    button.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
+    const keyboardMenu = dispatchContextMenu(button, form, -1, 0);
+    expect(menus).toEqual([keyboardMenu]);
+    expect(keyboardMenu.defaultPrevented).toBe(false);
   });
 });
