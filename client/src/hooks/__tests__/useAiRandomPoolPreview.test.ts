@@ -41,9 +41,13 @@ beforeEach(() => {
 
 describe("useAiRandomPoolPreview", () => {
   describe("cEDH mode and selected format", () => {
-    const candidates = [candidate("Cedh", { bracket: 5 }), candidate("Casual", { bracket: 2 })];
+    const candidates = [
+      candidate("Cedh", { bracket: 5, declaredBracket: 5 }),
+      candidate("Estimated", { bracket: 5, declaredBracket: null }),
+      candidate("Casual", { bracket: 2 }),
+    ];
 
-    it("keeps only bracket-5 decks in a Commander cEDH table", () => {
+    it("keeps only declared bracket-5 decks in a Commander cEDH table", () => {
       const { result } = renderHook(() =>
         useAiRandomPoolPreview(candidates, { selectedFormat: "Commander", cedhMode: true }),
       );
@@ -54,14 +58,14 @@ describe("useAiRandomPoolPreview", () => {
       const { result } = renderHook(() =>
         useAiRandomPoolPreview(candidates, { selectedFormat: "Commander", cedhMode: false }),
       );
-      expect(ids(result.current)).toEqual(["Cedh", "Casual"]);
+      expect(ids(result.current)).toEqual(["Cedh", "Estimated", "Casual"]);
     });
 
     it("ignores cEDH mode outside the Commander family", () => {
       const { result } = renderHook(() =>
         useAiRandomPoolPreview(candidates, { selectedFormat: "Standard", cedhMode: true }),
       );
-      expect(ids(result.current)).toEqual(["Cedh", "Casual"]);
+      expect(ids(result.current)).toEqual(["Cedh", "Estimated", "Casual"]);
     });
   });
 
