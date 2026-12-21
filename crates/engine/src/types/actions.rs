@@ -5,7 +5,7 @@ use super::counter::CounterType;
 use super::game_state::{
     AutoMayChoice, AutoPassRequest, CastPaymentMode, CombatDamageAssignmentMode,
     CompanionDeclaration, CounterCostChoice, CounterMoveChoice, CounterRemovalResponse,
-    MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PriorityPassingMode,
+    LoopRecordingKey, MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PriorityPassingMode,
     ReplacementAutoChoiceId, ShardChoice, YieldScope, YieldTarget,
 };
 use super::identifiers::{CardId, ObjectId};
@@ -1135,6 +1135,13 @@ pub enum GameAction {
         epoch: u64,
         representative: PlayerId,
     },
+    /// CR 732.2a: report the acting player's loop-recording key in
+    /// `LoopDetectionMode::Tournament`. Legal in any WaitingFor state and routed to
+    /// the acting player, like the other preference actions. Last, so the derived
+    /// `GameActionKind` ordering of the existing variants stays stable.
+    SetLoopRecordingKey {
+        key: LoopRecordingKey,
+    },
 }
 
 /// One representative's explicit Resolve All decision.
@@ -2191,6 +2198,7 @@ impl GameAction {
                     action: super::un_actions::UnAction::SetEnabled { .. },
                 }
                 | GameAction::SetTriggerOrderTemplate { .. }
+                | GameAction::SetLoopRecordingKey { .. }
                 | GameAction::ReorderHand { .. }
         )
     }
@@ -2339,6 +2347,7 @@ impl GameAction {
             | Self::SetPriorityPassingMode { .. }
             | Self::UnAction { .. }
             | Self::SetTriggerOrderTemplate { .. }
+            | Self::SetLoopRecordingKey { .. }
             | Self::ChooseCountersToRemove { .. }
             | Self::SubmitPayAmount { .. }
             | Self::ChooseX { .. }
@@ -2714,6 +2723,7 @@ impl GameAction {
                 | GameAction::SetReplacementAutoChoice { .. }
             | GameAction::UnAction { .. }
             | GameAction::SetTriggerOrderTemplate { .. }
+            | GameAction::SetLoopRecordingKey { .. }
             | GameAction::AssignCombatDamage { .. }
             | GameAction::AssignBlockerDamage { .. }
             | GameAction::DistributeAmong { .. }

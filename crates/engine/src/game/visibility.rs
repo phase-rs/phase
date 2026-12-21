@@ -1656,6 +1656,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::UnAction { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. }
         | GameAction::AssignCombatDamage { .. }
         | GameAction::AssignBlockerDamage { .. }
         | GameAction::DistributeAmong { .. }
@@ -4240,6 +4241,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // The interruption latch is private to the actor it interrupted.
     filtered
         .priority_passing_interrupted
+        .retain(|pid| viewer.is_some_and(|viewer| *pid == viewer));
+    filtered
+        .loop_keys_held
         .retain(|pid| viewer.is_some_and(|viewer| *pid == viewer));
     // A reaction-aware Pass turn record is private to its seat and to the
     // player who installed it (a controller, while it controls the seat).
@@ -10454,6 +10458,24 @@ mod tests {
         let spectator = filter_state_for_unseated_viewer(&state);
         assert!(spectator.priority_passing_modes.is_empty());
         assert!(spectator.priority_passing_returns.is_empty());
+    }
+
+    #[test]
+    fn a_loop_recording_key_is_visible_only_to_its_owner() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        state.loop_keys_held.insert(PlayerId(0));
+
+        let p0 = filter_state_for_viewer(&state, PlayerId(0));
+        assert_eq!(
+            p0.loop_keys_held,
+            std::collections::BTreeSet::from([PlayerId(0)])
+        );
+        assert!(filter_state_for_viewer(&state, PlayerId(1))
+            .loop_keys_held
+            .is_empty());
+        assert!(filter_state_for_unseated_viewer(&state)
+            .loop_keys_held
+            .is_empty());
     }
 
     /// The Auto-pass expiry count rides on the seat, whose count every viewer sees: each

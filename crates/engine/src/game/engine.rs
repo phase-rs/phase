@@ -24,13 +24,14 @@ use crate::types::game_state::{
     ActionResult, AssistState, AutoMayChoice, AutoPassMode, AutoPassRequest, BatchCompletion,
     CastOfferKind, CastPaymentMode, CastingVariant, ConvokeMode, CostResume,
     CounterCostRootSubtree, DistributionScope, DistributionUnit, FirstPass, GameState,
-    LandPlayRecord, ManaAbilityResume, MayTriggerAutoChoiceKey, PassTurnShortcut, PayCostKind,
-    PendingCostMoveCompletion, PendingCostMoveResume, PendingCounterPostAction,
-    PendingEffectResolved, PendingManaAbility, PersistedRestoreError, PriorityPassingMode,
-    ResolveAllConsentParticipant, ResolveAllConsentRun, ResolveAllPrioritySnapshot, RetargetScope,
-    RetargetSlotAddress, SettleWitness, StackEntry, StackEntryKind, StackResolutionAutoPassOverlay,
-    StackResolutionBudget, StackResolutionEntryFence, StackResolutionPolicy,
-    StackResolutionSession, TurnBoundary, UntapStepProgress, WaitingFor,
+    LandPlayRecord, LoopDetectionMode, LoopRecordingKey, ManaAbilityResume,
+    MayTriggerAutoChoiceKey, PassTurnShortcut, PayCostKind, PendingCostMoveCompletion,
+    PendingCostMoveResume, PendingCounterPostAction, PendingEffectResolved, PendingManaAbility,
+    PersistedRestoreError, PriorityPassingMode, ResolveAllConsentParticipant, ResolveAllConsentRun,
+    ResolveAllPrioritySnapshot, RetargetScope, RetargetSlotAddress, SettleWitness, StackEntry,
+    StackEntryKind, StackResolutionAutoPassOverlay, StackResolutionBudget,
+    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession, TurnBoundary,
+    UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{CardId, DelayedTriggerOrigin, ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchType;
@@ -14696,6 +14697,20 @@ fn apply_action(
         match op {
             TriggerOrderTemplateOp::ClearAll => {
                 state.clear_trigger_order_templates(actor);
+            }
+        }
+        return Ok(ActionResult::applied(vec![], state.waiting_for.clone()));
+    }
+
+    // CR 732.2a: a seat opens or closes its recording window; only Tournament reads the key.
+    if let GameAction::SetLoopRecordingKey { key } = &action {
+        if state.loop_detection == LoopDetectionMode::Tournament {
+            let changed = match key {
+                LoopRecordingKey::Held => state.loop_keys_held.insert(actor),
+                LoopRecordingKey::Released => state.loop_keys_held.remove(&actor),
+            };
+            if changed {
+                super::play_trace::key_edge(state, actor);
             }
         }
         return Ok(ActionResult::applied(vec![], state.waiting_for.clone()));

@@ -76,7 +76,7 @@ impl Drop for BoundaryDepth {
 /// A deeper apply is the engine completing the outer choice, which replaying that choice
 /// reproduces, so it records nothing.
 pub(crate) fn recording(state: &GameState) -> bool {
-    state.loop_detection.samples() && !in_simulation_probe() && BOUNDARY_DEPTH.with(Cell::get) == 1
+    state.records_loops() && !in_simulation_probe() && BOUNDARY_DEPTH.with(Cell::get) == 1
 }
 
 /// CR 500.2: the window is the step (a phase without steps is one window); an empty stack does
@@ -1026,6 +1026,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
         | GameAction::SetReplacementAutoChoice { .. }
         | GameAction::UnAction { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. }
         | GameAction::Debug(_)
         | GameAction::GrantDebugPermission { .. }
         | GameAction::RevokeDebugPermission { .. }
@@ -1470,7 +1471,7 @@ pub(crate) fn begin_action(
     seat: PlayerId,
     action: &GameAction,
 ) -> Option<TraceSnapshot> {
-    if !state.loop_detection.samples() {
+    if !state.records_loops() {
         state.play_trace = None;
         return None;
     }
@@ -2149,6 +2150,11 @@ pub(crate) fn name_window(state: &mut GameState) -> Vec<NamedSpan> {
     let WaitingFor::Priority { player: holder } = state.waiting_for else {
         return Vec::new();
     };
+    // CR 732.2a: another seat's open window records the holder's plays only so they replay;
+    // they are named for the holder only inside its own.
+    if !state.records_loops_for(holder) {
+        return Vec::new();
+    }
     roll(state);
     let Some(mut trace) = state.play_trace.as_deref().cloned() else {
         return Vec::new();
@@ -2415,6 +2421,13 @@ pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
         .collect();
     state.play_trace =
         (!kept.entries.is_empty() || !kept.carried.is_empty()).then(|| Box::new(kept));
+}
+
+/// CR 732.2a: a seat's evidence never spans a change of its loop-recording key, so no period
+/// splices plays made before a press onto plays made after it.
+pub(crate) fn key_edge(state: &mut GameState, seat: PlayerId) {
+    roll(state);
+    discard_seat(state, seat);
 }
 
 /// The current window's entries.

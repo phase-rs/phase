@@ -1177,14 +1177,23 @@ fn mint_ai_action_proposal(
     contract: AiDecisionContract,
     action: GameAction,
 ) -> JsValue {
+    ai_action_proposal(state, semantic_owner, contract, action)
+        .map_or(JsValue::NULL, |proposal| to_js(&proposal))
+}
+
+/// The natively callable body of [`mint_ai_action_proposal`].
+fn ai_action_proposal(
+    state: &GameState,
+    semantic_owner: PlayerId,
+    contract: AiDecisionContract,
+    action: GameAction,
+) -> Option<serde_json::Value> {
     if !contract.contains_action(state, &action) {
-        return JsValue::NULL;
+        return None;
     }
     let actor = contract.authorized_actor;
-    let Some(token) = issue_ai_proposal_token(contract) else {
-        return JsValue::NULL;
-    };
-    to_js(&serde_json::json!({
+    let token = issue_ai_proposal_token(contract)?;
+    Some(serde_json::json!({
         "token": token,
         "semanticOwner": semantic_owner.0,
         "actor": actor.0,
@@ -11203,6 +11212,25 @@ pub fn get_ai_action_proposal(difficulty: &str, player_id: u8) -> Result<JsValue
     })?
 }
 
+/// Mint a proposal for the loop-recording key one of `seats` (the caller's AI seats) is due to
+/// report, or `null` when none is.
+#[wasm_bindgen]
+pub fn get_ai_loop_key_proposal(seats: Vec<u8>) -> Result<JsValue, JsValue> {
+    let proposal = ai_loop_key_proposal(&seats).map_err(|error| JsValue::from_str(&error))?;
+    Ok(proposal.map_or(JsValue::NULL, |proposal| to_js(&proposal)))
+}
+
+/// The natively callable body of [`get_ai_loop_key_proposal`].
+fn ai_loop_key_proposal(seats: &[u8]) -> Result<Option<serde_json::Value>, String> {
+    with_installed_state(|state| {
+        let ai_players: std::collections::HashSet<PlayerId> =
+            seats.iter().copied().map(PlayerId).collect();
+        let (seat, action) = phase_ai::auto_play::due_loop_recording_key(state, &ai_players)?;
+        let contract = AiDecisionContract::for_preference(state, seat, action.clone());
+        ai_action_proposal(state, seat, contract, action)
+    })
+}
+
 /// Mint a proposal using the existing tactical floor without entering
 /// rollout search. This is the engine-owned escape for a timed-out optional
 /// scorer; it still issues and validates the current decision contract.
@@ -17028,6 +17056,52 @@ mod hosted_takeback_tests {
             request(P0, &[P3]),
             TakebackReply::Requested(vote(P0, &[P1]))
         );
+    }
+
+    /// CR 732.2a: the key proposal body mints an AI seat's due key, its submission applies for a
+    /// seat that owns no decision, and nothing is minted once the key agrees with the turn or
+    /// while a hosted takeback vote is open.
+    #[test]
+    fn an_ai_loop_key_proposal_is_minted_submitted_and_withheld() {
+        use engine::types::game_state::{LoopDetectionMode, LoopRecordingKey};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mut state = scenario.build().state().clone();
+        state.loop_detection = LoopDetectionMode::Tournament;
+        state.loop_keys_held.insert(P1);
+        host(state);
+        let release = GameAction::SetLoopRecordingKey {
+            key: LoopRecordingKey::Released,
+        };
+        let proposal = ai_loop_key_proposal(&[1])
+            .expect("a game is installed")
+            .expect("P1's release is due");
+        assert_eq!(proposal["actor"], 1);
+        assert_eq!(proposal["action"], serde_json::to_value(&release).unwrap());
+        let token = proposal["token"].as_str().expect("a token").to_string();
+        assert!(matches!(
+            submit_ai_action_proposal_inner(&token, P1, release),
+            AiProposalSubmission::Applied { .. }
+        ));
+        assert!(installed().loop_keys_held.is_empty());
+        assert_eq!(ai_loop_key_proposal(&[1]), Ok(None));
+
+        bolt_3h_with_p0_vote_open();
+        with_installed_state_mut(|state| {
+            state.loop_detection = LoopDetectionMode::Tournament;
+            state.loop_keys_held.insert(P3);
+        })
+        .expect("a game is installed");
+        assert!(
+            phase_ai::auto_play::due_loop_recording_key(
+                &installed(),
+                &std::collections::HashSet::from([P3])
+            )
+            .is_some(),
+            "reach: P3's release is due"
+        );
+        assert_eq!(ai_loop_key_proposal(&[3]), Ok(None));
     }
 
     /// W1: on the current branch only the humans still in the game vote.

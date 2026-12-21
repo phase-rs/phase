@@ -8,7 +8,10 @@ use crate::types::actions::GameAction;
 use crate::types::player::PlayerId;
 
 use super::{
-    candidates::{candidate_actions_for_semantic_owner_with_probe, CandidateAction},
+    candidates::{
+        candidate_actions_for_semantic_owner_with_probe, ActionMetadata, CandidateAction,
+        TacticalClass,
+    },
     FilterPipeline,
 };
 
@@ -124,11 +127,34 @@ impl AiDecisionContract {
         }
     }
 
+    /// The bound for one actor-scoped preference `seat` submits for itself: the
+    /// action is its only candidate, and `seat` need not own the pending decision.
+    pub fn for_preference(state: &GameState, seat: PlayerId, action: GameAction) -> Self {
+        Self {
+            semantic_owner: seat,
+            authorized_actor: seat,
+            state_revision: state.state_revision,
+            candidates: vec![CandidateAction {
+                action,
+                metadata: ActionMetadata::for_actor(Some(seat), TacticalClass::Utility),
+            }],
+        }
+    }
+
     /// Checks the values that are stable within an engine state. Transport
     /// session/generation invalidation belongs to the authority that mints the
     /// opaque proposal token (WASM/server), because a restored state resets its
     /// serialized revision.
     pub fn permits(&self, state: &GameState, actor: PlayerId, action: &GameAction) -> bool {
+        // CR 723.5b: a preference names the submitting seat itself, so it is admitted for the
+        // contract's own seat without that seat owning the pending decision. A decision
+        // contract never issues a preference candidate, so it still refuses one.
+        if action.is_actor_scoped_preference() {
+            return self.state_revision == state.state_revision
+                && self.semantic_owner == actor
+                && self.authorized_actor == actor
+                && self.contains_action(state, action);
+        }
         // CR 805.5a: the semantic owner is whoever owns this decision. On a
         // shared-turn Priority window that is every living teammate — the
         // window names one member at a time, but any member may act —
@@ -679,5 +705,39 @@ mod tests {
             ),
             AiProposalApplication::AppliedAction { .. }
         ));
+    }
+
+    /// CR 732.2a: a seat's key proposal applies under its preference contract though the seat
+    /// owns no decision; the seat's decision contract refuses the same preference.
+    #[test]
+    fn a_preference_contract_admits_a_key_a_decision_contract_refuses() {
+        use crate::types::game_state::{LoopDetectionMode, LoopRecordingKey};
+
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut state = GameState::new(FormatConfig::standard(), 2, 7);
+        state.phase = Phase::PreCombatMain;
+        state.active_player = p0;
+        state.priority_player = p0;
+        state.waiting_for = WaitingFor::Priority { player: p0 };
+        state.loop_detection = LoopDetectionMode::Tournament;
+        state.loop_keys_held.insert(p1);
+        let release = GameAction::SetLoopRecordingKey {
+            key: LoopRecordingKey::Released,
+        };
+
+        let mut refused = state.clone();
+        let decision = AiDecisionContract::issue(&refused, p1);
+        assert!(matches!(
+            apply_ai_action_proposal(&mut refused, &decision, p1, release.clone(), 0),
+            AiProposalApplication::Stale
+        ));
+        assert!(refused.loop_keys_held.contains(&p1));
+
+        let preference = AiDecisionContract::for_preference(&state, p1, release.clone());
+        assert!(matches!(
+            apply_ai_action_proposal(&mut state, &preference, p1, release, 0),
+            AiProposalApplication::AppliedAction { .. }
+        ));
+        assert!(state.loop_keys_held.is_empty());
     }
 }

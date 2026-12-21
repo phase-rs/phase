@@ -7,7 +7,7 @@ use engine::game::engine::{
 use engine::game::turn_control;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{GameState, LoopDetectionMode, LoopRecordingKey, WaitingFor};
 use engine::types::log::GameLogEntry;
 use engine::types::player::PlayerId;
 use rand::Rng;
@@ -166,6 +166,49 @@ pub fn eligible_ai_decision(
     })
 }
 
+/// CR 732.2a: the loop-recording key an AI seat reports now, as that seat. By the USER's ruling
+/// an AI seat holds its key through its own turns (CR 102.1 + CR 805.4a: every member of the
+/// active team), read off the live state at each driver run. The lowest such seat goes first.
+pub fn due_loop_recording_key(
+    state: &GameState,
+    ai_players: &HashSet<PlayerId>,
+) -> Option<(PlayerId, GameAction)> {
+    match state.loop_detection {
+        LoopDetectionMode::Off | LoopDetectionMode::Interactive => None,
+        LoopDetectionMode::Tournament => {
+            if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+                return None;
+            }
+            ai_players
+                .iter()
+                .copied()
+                .filter(|&seat| {
+                    state
+                        .players
+                        .iter()
+                        .any(|player| player.id == seat && !player.is_eliminated)
+                        && state.loop_keys_held.contains(&seat)
+                            != engine::game::players::is_turn_player(state, seat)
+                })
+                .min()
+                .map(|seat| {
+                    let key = if state.loop_keys_held.contains(&seat) {
+                        LoopRecordingKey::Released
+                    } else {
+                        LoopRecordingKey::Held
+                    };
+                    (seat, GameAction::SetLoopRecordingKey { key })
+                })
+        }
+    }
+}
+
+/// Whether an AI driver has work: a due loop-recording key or an AI-owned decision.
+pub fn ai_driver_has_work(state: &GameState, ai_players: &HashSet<PlayerId>) -> bool {
+    due_loop_recording_key(state, ai_players).is_some()
+        || eligible_ai_decision(state, ai_players).is_some()
+}
+
 impl std::ops::Deref for AiActionsRun {
     type Target = Vec<AiActionResult>;
     fn deref(&self) -> &Vec<AiActionResult> {
@@ -276,6 +319,21 @@ pub fn run_ai_action(
     rng: &mut impl Rng,
     session: &Arc<AiSession>,
 ) -> std::ops::ControlFlow<AiActionsStop, AiActionResult> {
+    if let Some((seat, action)) = due_loop_recording_key(state, ai_players) {
+        return match apply_interaction(state, seat, seat, action.clone()) {
+            Ok(result) => std::ops::ControlFlow::Continue(AiActionResult {
+                action,
+                state: state.clone(),
+                events: result.events,
+                log_entries: result.log_entries,
+            }),
+            Err(error) => std::ops::ControlFlow::Break(AiActionsStop::ApplyFailed {
+                player: seat,
+                action: Box::new(action),
+                error,
+            }),
+        };
+    }
     // CR 723.5: The controller makes the controlled player's decisions, so the
     // authorized submitter, not the semantic owner, selects the AI config.
     let Some((semantic_owner, actor)) = eligible_ai_decision(state, ai_players) else {
@@ -491,7 +549,7 @@ fn run_ai_actions_with_limit(
 
     AiActionsRun {
         results,
-        stop: if eligible_ai_decision(state, ai_players).is_none() {
+        stop: if !ai_driver_has_work(state, ai_players) {
             AiActionsStop::NoEligibleAiActor
         } else if action_limit.is_safety_cap() {
             AiActionsStop::ActionSafetyCapReached { limit }
@@ -1655,5 +1713,43 @@ mod tests {
         assert!(turn_control::pending_decision_bindings(&ready).is_empty());
         assert_eq!(eligible_ai_decision(&ready, &HashSet::from([frozen])), None);
         assert_eq!(eligible_ai_decision(&ready, &HashSet::from([rep])), None);
+    }
+
+    /// A batch whose last budgeted action leaves another AI seat's key due stops on its budget,
+    /// not as if no AI work were left.
+    #[test]
+    fn a_due_key_keeps_the_driver_working_after_the_budget() {
+        let (p0, p1, p2) = (PlayerId(0), PlayerId(1), PlayerId(2));
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 7);
+        state.phase = Phase::PreCombatMain;
+        state.active_player = p0;
+        state.priority_player = p0;
+        state.waiting_for = WaitingFor::Priority { player: p0 };
+        state.loop_detection = LoopDetectionMode::Tournament;
+        state.loop_keys_held = [p1, p2].into();
+        let ai_players = HashSet::from([p1, p2]);
+        let ai_configs = HashMap::from([(p1, AiConfig::default()), (p2, AiConfig::default())]);
+        let session = AiSession::arc_from_game(&state);
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(7);
+        let released = GameAction::SetLoopRecordingKey {
+            key: LoopRecordingKey::Released,
+        };
+
+        let first =
+            run_ai_actions_bounded(&mut state, &ai_players, &ai_configs, &mut rng, &session, 1);
+        assert_eq!(first.results.len(), 1);
+        assert_eq!(first.results[0].action, released);
+        assert_eq!(state.loop_keys_held, [p2].into());
+        assert!(matches!(
+            first.stop,
+            AiActionsStop::ActionBudgetReached { limit: 1 }
+        ));
+
+        let second =
+            run_ai_actions_bounded(&mut state, &ai_players, &ai_configs, &mut rng, &session, 1);
+        assert_eq!(second.results.len(), 1);
+        assert_eq!(second.results[0].action, released);
+        assert!(state.loop_keys_held.is_empty());
+        assert!(matches!(second.stop, AiActionsStop::NoEligibleAiActor));
     }
 }

@@ -33597,6 +33597,17 @@ pub enum LoopDetectionMode {
     /// A legacy `On` loads as `Interactive`.
     #[serde(alias = "On")]
     Interactive,
+    /// CR 732.2a: records play only while a seat holds its loop-recording key
+    /// ([`GameState::loop_keys_held`]). CR 732.1c: a UX gate, not the Magic
+    /// Tournament Rules.
+    Tournament,
+}
+
+/// A seat's loop-recording key in [`LoopDetectionMode::Tournament`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum LoopRecordingKey {
+    Held,
+    Released,
 }
 
 impl LoopDetectionMode {
@@ -33607,7 +33618,10 @@ impl LoopDetectionMode {
 
     /// CR 732.2a: whether play is recorded and loops are decided.
     pub fn samples(self) -> bool {
-        matches!(self, LoopDetectionMode::Interactive)
+        matches!(
+            self,
+            LoopDetectionMode::Interactive | LoopDetectionMode::Tournament
+        )
     }
 }
 
@@ -36741,6 +36755,12 @@ declare_game_state! {
     /// so excluding it cannot cause a false loop match or a missed position dedup.
     #[serde(default)]
     pub loop_detection: LoopDetectionMode,
+
+    /// CR 732.2a: the seats holding their loop-recording key in
+    /// [`LoopDetectionMode::Tournament`]; absence means released. A player's live
+    /// input, excluded from `PartialEq` and `loop_fingerprint` as `loop_detection` is.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub loop_keys_held: BTreeSet<PlayerId>,
 
     #[serde(default)]
     pub match_config: MatchConfig,
@@ -48384,10 +48404,49 @@ impl GameState {
             .retain(|_, record| record.released_window.is_none() || record.installer != actor);
     }
 
+    /// CR 732.2a: whether the detector names and offers `seat`'s loops — always in
+    /// `Interactive`, and in `Tournament` only while the living seat holds its key.
+    pub fn records_loops_for(&self, seat: PlayerId) -> bool {
+        match self.loop_detection {
+            LoopDetectionMode::Off => false,
+            LoopDetectionMode::Interactive => true,
+            LoopDetectionMode::Tournament => {
+                self.loop_keys_held.contains(&seat)
+                    && self
+                        .players
+                        .iter()
+                        .any(|player| player.id == seat && !player.is_eliminated)
+            }
+        }
+    }
+
+    /// CR 732.2a: whether any recording window is open, so play is recorded.
+    pub fn records_loops(&self) -> bool {
+        match self.loop_detection {
+            LoopDetectionMode::Off => false,
+            LoopDetectionMode::Interactive => true,
+            LoopDetectionMode::Tournament => self
+                .loop_keys_held
+                .iter()
+                .any(|&seat| self.records_loops_for(seat)),
+        }
+    }
+
     /// A rewind (undo, checkpoint restore, takeback) installs an earlier state,
     /// but a priority-passing preference belongs to its player and is not
     /// rewound: every seat keeps the mode and return memory `replaced` holds.
+    /// The loop-recording keys are live input too; a seat whose key differs
+    /// between the two states crosses a key edge.
     pub fn carry_priority_preferences_from(&mut self, replaced: &GameState) {
+        let flipped: Vec<PlayerId> = self
+            .loop_keys_held
+            .symmetric_difference(&replaced.loop_keys_held)
+            .copied()
+            .collect();
+        self.loop_keys_held = replaced.loop_keys_held.clone();
+        for seat in flipped {
+            crate::game::play_trace::key_edge(self, seat);
+        }
         self.priority_passing_modes = replaced.priority_passing_modes.clone();
         self.priority_passing_returns = replaced.priority_passing_returns.clone();
         // The legacy interruption latch belongs to the mode it interrupted: a
@@ -49367,6 +49426,7 @@ impl GameState {
             unimplemented_oracle_ids: BTreeSet::new(),
             pending_trigger_abandons: Vec::new(),
             loop_detection: LoopDetectionMode::Off,
+            loop_keys_held: BTreeSet::new(),
         }
     }
 
@@ -53811,6 +53871,7 @@ impl GameState {
             unimplemented_oracle_ids: _,
             pending_trigger_abandons: _,
             loop_detection: _,
+            loop_keys_held: _,
             match_config: _,
             match_phase: _,
             match_score: _,
@@ -55232,6 +55293,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         unimplemented_oracle_ids: _,
         pending_trigger_abandons: _,
         loop_detection: _,
+        loop_keys_held: _,
         match_config: _,
         match_phase: _,
         match_score: _,
@@ -67284,6 +67346,22 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(identity.contains("different object"), "{identity}");
+    }
+
+    #[test]
+    fn held_loop_recording_keys_survive_serialization() {
+        let mut state = GameState::new_two_player(42);
+        state.loop_detection = LoopDetectionMode::Tournament;
+        assert!(serde_json::to_value(&state)
+            .unwrap()
+            .get("loop_keys_held")
+            .is_none());
+
+        state.loop_keys_held.insert(PlayerId(0));
+        let decoded: GameState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert_eq!(decoded.loop_keys_held, BTreeSet::from([PlayerId(0)]));
+        assert_eq!(decoded.loop_detection, LoopDetectionMode::Tournament);
     }
 
     #[test]

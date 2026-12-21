@@ -630,6 +630,7 @@ pub enum InteractionActionCode {
     SetPriorityYield,
     SetMayTriggerAutoChoice,
     SetTriggerOrderTemplate,
+    SetLoopRecordingKey,
     AssignCombatDamage,
     AssignBlockerDamage,
     DistributeAmong,

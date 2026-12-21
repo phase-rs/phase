@@ -456,9 +456,13 @@ fn complete_triggered_mana_production(
     if !is_triggered_mana_inline || total == 0 {
         return;
     }
+    // CR 605.4a + CR 104.4b: Tournament decides a mandatory triggered-mana loop only inside an
+    // open recording window, and outside every window behaves as Off.
     let trigger_state = match state.loop_detection {
         LoopDetectionMode::Off => ManaAbilityTriggerState::ObserversOnly,
         LoopDetectionMode::Interactive => ManaAbilityTriggerState::Pending,
+        LoopDetectionMode::Tournament if state.records_loops() => ManaAbilityTriggerState::Pending,
+        LoopDetectionMode::Tournament => ManaAbilityTriggerState::ObserversOnly,
     };
     let event = GameEvent::ManaAbilityProduced {
         player_id: recipient,
@@ -4120,6 +4124,7 @@ mod tests {
             let expected_state = match mode {
                 LoopDetectionMode::Off => ManaAbilityTriggerState::ObserversOnly,
                 LoopDetectionMode::Interactive => ManaAbilityTriggerState::Pending,
+                LoopDetectionMode::Tournament => unreachable!(),
             };
             assert!(
                 matches!(

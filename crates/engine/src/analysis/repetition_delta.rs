@@ -707,6 +707,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         unimplemented_oracle_ids,
         pending_trigger_abandons,
         loop_detection,
+        loop_keys_held,
         match_config,
         match_phase,
         match_score,
@@ -1028,7 +1029,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         format_config, fixed_team_seed_remainder, eliminated_players, commander_damage, debug_mode,
         debug_permitted,
         debug_infinite_mana, unbounded_resources, unbounded_rising, unbounded_loop_pile,
-        unbounded_counter_targets, unimplemented_oracle_ids, pending_trigger_abandons, loop_detection, match_config,
+        unbounded_counter_targets, unimplemented_oracle_ids, pending_trigger_abandons, loop_detection, loop_keys_held, match_config,
         match_phase, match_score, match_forfeit_result, game_number, current_starting_player,
         next_game_chooser, deck_pools, outside_game_cards_brought_in, sideboard_submitted,
         pending_attack_trigger_events, pending_permanent_type_slot, pending_miracle_offers,
@@ -5842,6 +5843,7 @@ impl AdvanceOperands for GameAction {
             | GameAction::SetMayTriggerAutoChoice { .. }
             | GameAction::UnAction { .. }
             | GameAction::SetTriggerOrderTemplate { .. }
+            | GameAction::SetLoopRecordingKey { .. }
             | GameAction::AssignCombatDamage { .. }
             | GameAction::AssignBlockerDamage { .. }
             | GameAction::DistributeAmong { .. }

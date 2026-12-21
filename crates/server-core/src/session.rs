@@ -1581,7 +1581,7 @@ impl GameSession {
     }
 
     fn ai_seat_can_act(&self) -> bool {
-        phase_ai::auto_play::eligible_ai_decision(&self.state, &self.ai_seats).is_some()
+        phase_ai::auto_play::ai_driver_has_work(&self.state, &self.ai_seats)
     }
 
     /// Recomputes the broadcast-ready fields (legal actions, auto-pass,
@@ -7536,6 +7536,37 @@ mod tests {
             !session.ai_seat_can_act(),
             "a terminal state cannot be reported as an AI driver stall"
         );
+    }
+
+    /// CR 732.2a: an AI seat's due loop-recording key is AI work on its own, so a run whose
+    /// only work is the key releases it while a human holds priority.
+    #[test]
+    fn an_ai_run_whose_only_work_is_a_key_releases_it() {
+        use engine::types::game_state::LoopDetectionMode;
+
+        for mode in [
+            LoopDetectionMode::Tournament,
+            LoopDetectionMode::Interactive,
+        ] {
+            let (mgr, code, _token0, ai_seat) = single_user_game_vs_ai();
+            let mut session = mgr.try_session(&code).unwrap();
+            session.state.loop_detection = mode;
+            session.state.loop_keys_held = [ai_seat].into();
+            session.state.active_player = PlayerId(0);
+            session.state.priority_player = PlayerId(0);
+            session.state.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+
+            let first = session.run_ai();
+            if mode == LoopDetectionMode::Interactive {
+                assert!(first.transitions.is_empty(), "{mode:?}");
+                continue;
+            }
+            assert_eq!(first.transitions.len(), 1, "{mode:?}");
+            assert!(first.transitions[0].state.loop_keys_held.is_empty());
+            assert!(session.run_ai().transitions.is_empty());
+        }
     }
 
     #[test]
