@@ -507,6 +507,32 @@ describe("AudioManager", () => {
     expect(launches).toHaveLength(2);
   });
 
+  it.each([
+    ["one draw", 1, 0.6],
+    ["three draws at once", 3, 0.6 * 1.45],
+  ])("plays %s at 60% of the file's level", async (_, count, level) => {
+    audioManager.warmUp();
+    await audioManager.preloadSfx();
+    mockCreateGain.mockClear();
+
+    audioManager.playDraws(count);
+
+    expect(mockCreateGain).toHaveBeenCalledTimes(1);
+    expect(mockCreateGain.mock.results[0].value.gain.value).toBeCloseTo(level);
+  });
+
+  it("leaves a sound with no volume of its own at the file's level", async () => {
+    audioManager.warmUp();
+    await audioManager.preloadSfx();
+    mockCreateGain.mockClear();
+    mockCreateBufferSource.mockClear();
+
+    audioManager.playSfx("CreatureDestroyed");
+
+    expect(mockCreateBufferSource).toHaveBeenCalledTimes(1);
+    expect(mockCreateGain).not.toHaveBeenCalled();
+  });
+
   // --- startMusic / setContext ---
 
   it("setContext to battlefield creates HTMLAudioElement and plays", () => {

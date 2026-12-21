@@ -212,6 +212,16 @@ describe("themeRegistry", () => {
       expect((result as AudioThemeManifest).id).toBe("test");
     });
 
+    it("takes a sound's volume when it has one, and rejects one that is no level", () => {
+      const withVolume = (volume: unknown) =>
+        validateThemeManifest({ ...validManifest, sfx: [{ ...validManifest.sfx[0], volume }] });
+
+      expect(resolveTheme(validManifest).sfxVolumes).toEqual({});
+      expect(resolveTheme(withVolume(0.5) as AudioThemeManifest).sfxVolumes).toEqual({ DamageDealt: 0.5 });
+      expect(withVolume("loud")).toBeInstanceOf(Error);
+      expect(withVolume(-1)).toBeInstanceOf(Error);
+    });
+
     it("rejects non-object input", () => {
       expect(validateThemeManifest("not an object")).toBeInstanceOf(Error);
       expect(validateThemeManifest(null)).toBeInstanceOf(Error);

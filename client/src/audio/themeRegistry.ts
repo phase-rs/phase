@@ -67,8 +67,10 @@ export function resolveTheme(manifest: AudioThemeManifest): ResolvedTheme {
 
   // Build sfxMap with resolved URLs
   const sfxMap: Record<string, string> = {};
+  const sfxVolumes: Record<string, number> = {};
   for (const entry of manifest.sfx) {
     sfxMap[entry.eventType] = resolveUrl(entry.url, baseUrl);
+    if (entry.volume !== undefined) sfxVolumes[entry.eventType] = entry.volume;
   }
 
   // Resolve URLs in music tracks
@@ -106,7 +108,7 @@ export function resolveTheme(manifest: AudioThemeManifest): ResolvedTheme {
     }
   }
 
-  return { manifest, sfxMap, musicByContext };
+  return { manifest, sfxMap, sfxVolumes, musicByContext };
 }
 
 // ---------------------------------------------------------------------------
@@ -196,6 +198,9 @@ export function validateThemeManifest(
       return new Error(
         "Each sfx entry must have 'eventType' and 'url' strings",
       );
+    }
+    if (e.volume !== undefined && !(typeof e.volume === "number" && Number.isFinite(e.volume) && e.volume >= 0)) {
+      return new Error("An sfx 'volume' must be a number of 0 or more");
     }
   }
 
