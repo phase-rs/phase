@@ -16654,7 +16654,7 @@ fn snuff_out_from_card_database_alt_cost_destroys_target() {
     assert!(
         events.iter().any(|event| matches!(
             event,
-            GameEvent::CreatureDestroyed { object_id, source_id }
+            GameEvent::CreatureDestroyed { object_id, source_id, .. }
                 if *object_id == target_id && *source_id == Some(spell_id)
         )),
         "Snuff Out must emit destruction of the exact target with itself as source"

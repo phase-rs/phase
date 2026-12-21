@@ -2257,6 +2257,11 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "buyback": {
+      "question": "Pagare il costo di riscatto di {{cost}}?",
+      "pay": "Paga il riscatto",
+      "without": "Continua senza riscatto"
+    },
     "kicker": {
       "question": "Pagare il potenziamento {{cost}}?",
       "multi": "Pagare il multipotenziamento {{cost}}?",

@@ -2257,6 +2257,11 @@
     "attachments": "Mit {{names}}"
   },
   "optionalCost": {
+    "buyback": {
+      "question": "Rückkaufkosten von {{cost}} bezahlen?",
+      "pay": "Rückkauf bezahlen",
+      "without": "Ohne Rückkauf fortfahren"
+    },
     "kicker": {
       "question": "Bonus {{cost}} bezahlen?",
       "multi": "Multibonus {{cost}} bezahlen?",

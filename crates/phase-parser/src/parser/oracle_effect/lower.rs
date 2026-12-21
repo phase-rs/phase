@@ -3204,6 +3204,19 @@ pub(super) fn target_choice_timing_for_parsed(
             return TargetChoiceTiming::Resolution;
         }
     }
+    // CR 115.1a + CR 115.1c + CR 115.1d + CR 115.10a + CR 608.2d: a turn-face-up
+    // instruction declares a target when its text identifies an object with
+    // "target [something]";
+    // a described form ("turn a creature you control face up" — Bustle,
+    // Ugin's Mastery, Zimone) chooses its object while applying the effect, so
+    // it claims no stack slot. Context references
+    // ("the exiled card", "this creature", "it") are determined by the game and
+    // keep their existing slotless reading.
+    if let Effect::TurnFaceUp { target } = &parsed.effect {
+        if !nom_primitives::scan_contains(&lower, "target ") && !target.is_context_ref() {
+            return TargetChoiceTiming::Resolution;
+        }
+    }
     // CR 115.10a + CR 608.2d: an untargeted DESCRIBED damage recipient ("a
     // creature or player", "another creature you control") is not announced when
     // the ability goes on the stack — only a thing identified by the word "target"

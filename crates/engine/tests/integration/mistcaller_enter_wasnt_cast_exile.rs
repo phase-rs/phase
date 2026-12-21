@@ -3231,7 +3231,7 @@ fn feldon_mycoloth_entry_order(
         .expect("Moonlight really applies after entry work");
     let sacrifice_index = events.iter().position(|event| {
         matches!(event,
-        GameEvent::PermanentSacrificed { object_id, player_id }
+        GameEvent::PermanentSacrificed { object_id, player_id, .. }
             if *object_id == bears && *player_id == P0)
     });
     if devour_first && sacrifice_bears {
@@ -3444,7 +3444,7 @@ fn saw_mycoloth_devour_counters_do_not_leak_into_the_next_moonlight_entry() {
         .iter()
         .position(|event| {
             matches!(event,
-        GameEvent::PermanentSacrificed { object_id, player_id }
+        GameEvent::PermanentSacrificed { object_id, player_id, .. }
             if *object_id == bears && *player_id == P0)
         })
         .expect("Bears was actually sacrificed");

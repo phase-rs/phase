@@ -6664,10 +6664,6 @@ impl AdvanceOperands for GameEvent {
             }
             | Self::ObjectConjured { object_id, name: _ }
             | Self::CardCopyCreated { object_id, name: _ }
-            | Self::PermanentSacrificed {
-                object_id,
-                player_id: _,
-            }
             | Self::ControllerChanged {
                 object_id,
                 old_controller: _,
@@ -6973,13 +6969,32 @@ impl AdvanceOperands for GameEvent {
                 player_id: _,
                 object_id,
                 source_id,
-            }
-            | Self::CreatureDestroyed {
-                object_id,
-                source_id,
             } => {
                 object_id.operands(f);
                 source_id.operands(f);
+            }
+            // CR 400.7: the departed incarnation advances with its object, as
+            // `PermanentTapped`'s does.
+            Self::CreatureDestroyed {
+                object_id,
+                source_id,
+                incarnation,
+            } => {
+                if let Some(incarnation) = incarnation {
+                    f(Operand::Incarnation(*object_id, incarnation));
+                }
+                object_id.operands(f);
+                source_id.operands(f);
+            }
+            Self::PermanentSacrificed {
+                object_id,
+                player_id: _,
+                incarnation,
+            } => {
+                if let Some(incarnation) = incarnation {
+                    f(Operand::Incarnation(*object_id, incarnation));
+                }
+                object_id.operands(f);
             }
             Self::AbilityTriggered {
                 stack_entry,

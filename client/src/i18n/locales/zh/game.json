@@ -2304,6 +2304,11 @@
     "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）"
   },
   "optionalCost": {
+    "buyback": {
+      "question": "支付购回费用{{cost}}？",
+      "pay": "支付购回费用",
+      "without": "不支付购回费用并继续"
+    },
     "kicker": {
       "question": "支付增幅费用 {{cost}}？",
       "multi": "支付多重增幅费用 {{cost}}？",

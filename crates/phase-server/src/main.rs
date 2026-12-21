@@ -59710,8 +59710,12 @@ mod auto_pass_refusal_wire_tests {
         use engine::types::phase::Phase;
         use engine::types::zones::Zone;
 
-        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let db = std::sync::Arc::new(
+            engine::database::card_db::CardDatabase::from_integration_fixture().unwrap(),
+        );
         for (name, mana, controller, casualty) in [
+            ("Whispers of the Muse", ManaColor::Blue, P0, false),
+            ("Whispers of the Muse", ManaColor::Blue, P1, false),
             ("Pouncing Kavu", ManaColor::Red, P0, false),
             ("Burst Lightning", ManaColor::Red, P0, false),
             ("Burst Lightning", ManaColor::Red, P0, true),
@@ -59721,7 +59725,8 @@ mod auto_pass_refusal_wire_tests {
             ("Everflowing Chalice", ManaColor::Blue, P0, false),
             ("Pouncing Kavu", ManaColor::Red, P1, false),
         ] {
-            let mut scenario = if controller == P0 {
+            let buyback = name == "Whispers of the Muse";
+            let mut scenario = if controller == P0 && !buyback {
                 GameScenario::new()
             } else {
                 GameScenario::new_n_player(3, 42)
@@ -59729,7 +59734,7 @@ mod auto_pass_refusal_wire_tests {
             scenario.at_phase(Phase::PreCombatMain);
             let object_id = scenario.add_real_card(P0, name, Zone::Hand, &db);
             for color in [mana, mana, mana, mana, ManaColor::Red, ManaColor::Black] {
-                scenario.add_basic_land(P0, color);
+                scenario.add_basic_land(P0, if buyback { mana } else { color });
             }
             let sacrifice = casualty.then(|| {
                 scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, &db);
@@ -59758,6 +59763,7 @@ mod auto_pass_refusal_wire_tests {
             });
             let mut runner = scenario.build();
             engine::game::rehydrate_game_from_card_db(runner.state_mut(), &db);
+            engine::game::install_card_db(runner.state_mut(), db.clone());
             engine::game::interaction::bind_interaction_authority(
                 runner.state_mut(),
                 InteractionSessionId("wire".into()),
@@ -59897,9 +59903,18 @@ mod auto_pass_refusal_wire_tests {
                             serde_json::from_value(label.clone()).unwrap();
                         assert_eq!(&serde_json::to_value(decoded).unwrap(), label);
                     }
-                    assert_eq!(expected["question"]["type"], "PayKicker");
+                    if buyback {
+                        assert_eq!(
+                            expected["question"],
+                            serde_json::json!({"type":"PayBuyback","cost":{"type":"Cost","generic":5,"shards":[]}})
+                        );
+                        assert_eq!(expected["outcomes"][0]["label"]["type"], "Accept");
+                        assert_eq!(expected["outcomes"][1]["label"]["type"], "Decline");
+                    } else {
+                        assert_eq!(expected["question"]["type"], "PayKicker");
+                        assert_eq!(expected["outcomes"][1]["label"]["type"], "DeclineKicker");
+                    }
                     assert!(expected["interaction_id"].is_string());
-                    assert_eq!(expected["outcomes"][1]["label"]["type"], "DeclineKicker");
                 }
                 let (wire, decoded) = sent_frame(state, seat);
                 if multikicker {
@@ -59987,6 +60002,11 @@ mod auto_pass_refusal_wire_tests {
                         vec![]
                     };
                 let fork = &session.state;
+                for player in &fork.players {
+                    let (wire, decoded) = sent_frame(fork, player.id);
+                    assert!(wire["data"]["derived"].get("choice_presentation").is_none());
+                    assert!(decoded.choice_presentation.is_none());
+                }
                 assert_eq!(fork.waiting_for, WaitingFor::Priority { player: P0 });
                 assert!(fork.pending_cast.is_none());
                 let spell = &fork.objects[&object_id];
@@ -59996,7 +60016,7 @@ mod auto_pass_refusal_wire_tests {
                     assert!(fork.stack.is_empty());
                     continue;
                 }
-                let expected: &[_] = match (name == "Archangel of Wrath", accepted) {
+                let expected: &[_] = match (name == "Archangel of Wrath", accepted && !buyback) {
                     (true, true) => &[First, Second],
                     (true, false) | (false, true) => &[First],
                     (false, false) => &[],
@@ -60006,9 +60026,32 @@ mod auto_pass_refusal_wire_tests {
                 assert_eq!(fork.stack.len(), 1);
                 let entry = &fork.stack[0];
                 assert_eq!(entry.source_id, object_id);
-                let StackEntryKind::Spell { ability, .. } = &entry.kind else {
+                let StackEntryKind::Spell {
+                    ability,
+                    actual_mana_spent,
+                    ..
+                } = &entry.kind
+                else {
                     panic!("expected spell")
                 };
+                if buyback {
+                    assert_eq!(*actual_mana_spent, if accepted { 6 } else { 1 });
+                    let resolved = ability.as_ref().expect("draw spell has an ability");
+                    assert_eq!(
+                        resolved.context.additional_cost_payments,
+                        spell.additional_cost_payments
+                    );
+                    assert_eq!(spell.additional_cost_payments.len(), usize::from(accepted));
+                    if accepted {
+                        assert_eq!(
+                            spell.additional_cost_payments[0],
+                            engine::types::ability::AdditionalCostInstancePayment::new(
+                                engine::types::ability::AdditionalCostOrigin::Other,
+                                1
+                            )
+                        );
+                    }
+                }
                 if let Some(ability) = ability {
                     assert_eq!(ability.context.kickers_paid, expected);
                 }
