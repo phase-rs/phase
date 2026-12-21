@@ -19,13 +19,13 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    ActionDisposition, CastPaymentMode, DrainStatus, GameState, PostReplacementDrain,
+    ActionDisposition, AutoPassMode, CastPaymentMode, DrainStatus, GameState, PostReplacementDrain,
     PostReplacementDrainStack, PriorityPassingMode, ResidentDrainPolicy, StackEntryKind,
-    TouchReceipt, WaitingFor,
+    TouchReceipt, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
-use engine::types::phase::Phase;
+use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
 use engine::types::statics::{ActivationExemption, CostModifyMode, StaticMode};
 use engine::types::un_actions::{PhysicalTell, UnAction, UnTell};
@@ -258,39 +258,38 @@ fn a_laugh_before_the_touch_makes_the_receipt_start_after_the_pressed_revision()
     );
 }
 
+/// Scene shared by the Auto-pass touch tests: Vile Bile for P0 and eight Plains
+/// in each library, both seats opted in, both on standing Auto-pass when
+/// `auto_pass` is set, and the table at Priority in P0's turn in `phase`.
+fn auto_pass_scene(phase: Phase, auto_pass: bool) -> (GameRunner, ObjectId) {
+    let db = load_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(phase);
+    let bile = scenario
+        .add_creature_from_oracle(P0, "Vile Bile", 2, 2, VILE_BILE)
+        .with_subtypes(vec!["Ooze"])
+        .id();
+    for seat in [P0, P1] {
+        for _ in 0..8 {
+            scenario.add_real_card(seat, "Plains", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    for seat in [P0, P1] {
+        enable(&mut runner, seat);
+        if auto_pass {
+            select_priority_passing_mode(runner.state_mut(), seat, PriorityPassingMode::AutoPass)
+                .expect("set standing Auto-pass");
+        }
+    }
+    (runner, bile)
+}
+
 /// Both seats on Auto-pass resolve the touch's trigger in the same boundary,
 /// so the touch did not end at the decision the player saw: no receipt.
 #[test]
 fn auto_pass_resolving_the_touch_trigger_publishes_no_receipt() {
-    let db = load_db().expect("integration card fixture must load");
-    let build = |auto_pass: bool| -> (GameRunner, ObjectId) {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        let bile = scenario
-            .add_creature_from_oracle(P0, "Vile Bile", 2, 2, VILE_BILE)
-            .with_subtypes(vec!["Ooze"])
-            .id();
-        for seat in [P0, P1] {
-            for _ in 0..8 {
-                scenario.add_real_card(seat, "Plains", Zone::Library, db);
-            }
-        }
-        let mut runner = scenario.build();
-        for seat in [P0, P1] {
-            enable(&mut runner, seat);
-            if auto_pass {
-                select_priority_passing_mode(
-                    runner.state_mut(),
-                    seat,
-                    PriorityPassingMode::AutoPass,
-                )
-                .expect("set standing Auto-pass");
-            }
-        }
-        (runner, bile)
-    };
-
-    let (mut clean, clean_bile) = build(false);
+    let (mut clean, clean_bile) = auto_pass_scene(Phase::PreCombatMain, false);
     let clean_pressed = clean.state().state_revision;
     touch(&mut clean, P0, clean_bile).expect("the same fixture's clean touch applies");
     assert_eq!(
@@ -299,13 +298,70 @@ fn auto_pass_resolving_the_touch_trigger_publishes_no_receipt() {
         "without Auto-pass the same fixture publishes its receipt"
     );
 
-    let (mut runner, bile) = build(true);
+    let (mut runner, bile) = auto_pass_scene(Phase::PreCombatMain, true);
     assert_eq!(runner.life(P0), 20);
     touch(&mut runner, P0, bile).expect("the touch applies");
     assert_eq!(
         runner.life(P0),
         18,
         "reach guard: the auto-pass loop resolved the trigger"
+    );
+    assert_eq!(runner.state().touch_receipt, None);
+    assert_eq!(own_touch(runner.state(), Some(P0)), None);
+}
+
+/// Auto-pass resolves the touch's trigger and then stops at Priority of the
+/// same player P0 at a later phase stop, so the receipt cannot rest on the
+/// holder check alone: the Auto-pass advance and the pass and resolution
+/// events both withdraw it.
+#[test]
+fn auto_pass_stopping_at_the_same_holders_priority_publishes_no_receipt() {
+    let (mut runner, bile) = auto_pass_scene(Phase::PostCombatMain, true);
+    // Starting in the postcombat main phase leaves no combat step between the
+    // touch and the end-step stop, so P0 is never offered an attack decision.
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPhaseStops {
+            stops: vec![PhaseStop {
+                phase: Phase::End,
+                scope: PhaseStopScope::AllTurns,
+            }],
+        },
+    )
+    .expect("P0 sets an end-step stop");
+    // Standing Auto-pass alone passes every ordinary window regardless of
+    // phase stops; a stop ends only a bounded turn-boundary request, so install
+    // the Pass turn request that the end-step stop finishes.
+    runner.state_mut().auto_pass.insert(
+        P0,
+        AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+
+    touch(&mut runner, P0, bile).expect("the touch applies");
+    assert_eq!(
+        runner.life(P0),
+        18,
+        "reach guard: the auto-pass loop resolved the trigger"
+    );
+    assert_eq!(
+        runner.state().phase,
+        Phase::End,
+        "reach guard: the loop reached the stopped step"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "reach guard: the loop stopped at the same holder's Priority, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: the trigger resolved off the stack"
     );
     assert_eq!(runner.state().touch_receipt, None);
     assert_eq!(own_touch(runner.state(), Some(P0)), None);

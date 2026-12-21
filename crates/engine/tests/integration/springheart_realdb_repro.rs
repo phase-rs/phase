@@ -2374,11 +2374,13 @@ fn project_v0140(
         assert_eq!(record["departure_copy"], serde_json::json!({}));
     }
     assert!(context.get("created_outside_game").is_none());
-    // The post-tag counter and layer grants are runtime-only. This board
-    // has no priority automation, cleanup, cast permission, or damage pause.
+    // The post-tag counter, layer grants and the touch receipt are runtime-only.
+    // This board has no priority automation, cleanup, cast permission, or damage
+    // pause.
     for field in [
         "priority_windows_opened",
         "priority_passing_interrupted",
+        "touch_receipt",
         "pending_cleanup_discards",
         "current_trigger_damage_total",
     ] {
