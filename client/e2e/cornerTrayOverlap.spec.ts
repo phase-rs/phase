@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page, type Locator } from "@playwright/test";
+import { dblclickVisibleHandCard } from "./handCardClick.ts";
 import { expectReach44 } from "./hitTargetReach";
 import { openOnlineFixture } from "./onlineGameFixture";
 
@@ -36,7 +37,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
 const CREATURE_NAMES = ["Serra Angel", "Llanowar Elves", "Savannah Lions", "Mother of Runes", "Birds of Paradise"];
 for (const name of CREATURE_NAMES) database[name.toLowerCase()] = { ...database["grizzly bears"], name };
 
-function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false, bearPile = false, melded = false) {
+function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false, bearPile = false, melded = false, zonePiles = false) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -68,10 +69,12 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
     }
     return {
       ...defaults.players[0], id: seat, life: 40,
+      graveyard: zonePiles && seat === 0 ? [add(forest, seat, "Graveyard")] : [],
       library: Array.from({ length: 10 }, () => add(forest, seat, "Library")),
       hand: Array.from({ length: 6 }, () => add(forest, seat, "Hand")),
     };
   });
+  if (zonePiles) add(forest, 0, "Exile");
   return {
     ...defaults,
     format_config: { ...saved.format_config, max_players: seats },
@@ -79,6 +82,7 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
     priority_passing_modes: { 0: "FullControl" },
     objects: Object.fromEntries(objects.map((object) => [object.id, object])),
     battlefield: objects.filter((object) => object.zone === "Battlefield").map((object) => object.id),
+    exile: objects.filter((object) => object.zone === "Exile").map((object) => object.id),
     command_zone: objects.filter((object) => object.zone === "Command").map((object) => object.id),
   };
 }
@@ -107,7 +111,7 @@ function withFullStack(state: ReturnType<typeof boardState>) {
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline", fullStack = false, railOffset = null as { dx: number; dy: number } | null, preservePreferences = false } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline", fullStack = false, railOffset = null as { dx: number; dy: number } | null, preservePreferences = false, zonePiles = false } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -130,7 +134,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
   }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft, commandZone, railOffset, preservePreferences });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
-  const state = boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded);
+  const state = boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded, zonePiles);
   await importBoardState(page, fullStack ? withFullStack(state) : state);
 }
 
@@ -1328,13 +1332,14 @@ test("with the log open, dragging the rail to either edge keeps the commander on
   }
 });
 
-function bandProblems(board: Locator, railSide: "left" | "right" | "middle" | null = null) {
-  return board.evaluate((element, railSide) => {
+function bandProblems(board: Locator, railSide: "left" | "right" | "middle" | null = null,
+  { handCount = 6, checkRightmostControl = false } = {}) {
+  return board.evaluate((element, { railSide, handCount, checkRightmostControl }) => {
     const bounds = element.getBoundingClientRect();
     const rail = document.querySelector("[data-flex-zone='actionRail']")?.getBoundingClientRect();
     const cards = Array.from(element.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]"));
     const strip = element.querySelector("[data-player-bar-slot] [data-two-mains]");
-    const button = Array.from(element.querySelectorAll("[data-player-bar-slot] button:enabled")).find((button) => {
+    const buttons = Array.from(element.querySelectorAll("[data-player-bar-slot] button:enabled")).filter((button) => {
       const style = getComputedStyle(button);
       return button.getClientRects().length > 0 && style.visibility === "visible" && style.pointerEvents !== "none";
     });
@@ -1371,15 +1376,28 @@ function bandProblems(board: Locator, railSide: "left" | "right" | "middle" | nu
         problems.push("Rail missing");
       }
     }
-    if (cards.length !== 6) problems.push(`Expected six hand cards, found ${cards.length}`);
+    if (cards.length !== handCount) problems.push(`Expected ${handCount} hand cards, found ${cards.length}`);
     cards.forEach((card, index) => {
       if (!inside(card, true)) problems.push(`Hand card ${index + 1} outside board or viewport`);
     });
     if (!strip || !inside(strip)) problems.push("Bar strip missing or outside board or viewport");
     if (!takesPointer(cards[Math.floor(cards.length / 2)], true)) problems.push("Middle hand card misses the pointer");
-    if (!takesPointer(button)) problems.push("Bar button misses the pointer");
+    if (!takesPointer(buttons[0])) problems.push("Bar button misses the pointer");
+    if (checkRightmostControl) {
+      const rightmost = buttons.reduce<Element | undefined>((right, button) =>
+        !right || button.getBoundingClientRect().right > right.getBoundingClientRect().right ? button : right, undefined);
+      // The Manual chip's box reaches a few px below the screen at rest (as on the earlier builds), so the
+      // limit that matters here is the sideways one, and the control's centre must be on screen.
+      const rightmostBox = rightmost?.getBoundingClientRect();
+      if (!rightmostBox || rightmostBox.left < Math.max(bounds.left, 0) - 0.5 ||
+          rightmostBox.right > Math.min(bounds.right, innerWidth) + 0.5 ||
+          rightmostBox.top + rightmostBox.height / 2 > Math.min(bounds.bottom, innerHeight)) {
+        problems.push("Rightmost bar control missing or outside board or viewport");
+      }
+      if (!takesPointer(rightmost)) problems.push("Rightmost bar control misses the pointer");
+    }
     return problems;
-  }, railSide);
+  }, { railSide, handCount, checkRightmostControl });
 }
 
 for (const [width, hasTouch] of [[1366, false], [1024, true]] as const) {
@@ -1503,6 +1521,9 @@ test.describe("live band fit at 1366x768", () => {
 
   const boardColumn = (page: Page) => page.locator("[data-game-board-column]");
   const railWidget = (page: Page) => page.locator("[data-flex-zone='actionRail']");
+  const pilesWidget = (page: Page) => page.locator("[data-flex-zone='playerPiles']");
+  const barSlot = (page: Page) => page.locator("[data-player-bar-slot]");
+  const handFan = (page: Page) => page.locator("[data-slim-player-hand]");
   const splitter = (page: Page) => page.locator("[data-flex-splitter='top']");
   const logPanel = (page: Page) => page.getByRole("region", { name: "Game log panel", exact: true });
 
@@ -1518,11 +1539,11 @@ test.describe("live band fit at 1366x768", () => {
     await expect(splitter(page)).toHaveCount(0);
   }
 
-  const savedBarOffset = (page: Page) => page.evaluate(() => {
+  const savedWidgetOffset = (page: Page, key: "playerHud" | "actionRail" = "playerHud") => page.evaluate((key) => {
     const saved = JSON.parse(localStorage.getItem("phase-preferences") ?? "null") as
-      { state?: { flexLayout?: { widgets?: { playerHud?: { dx: number; dy: number } } } } } | null;
-    return saved?.state?.flexLayout?.widgets?.playerHud ?? null;
-  });
+      { state?: { flexLayout?: { widgets?: Record<string, { dx: number; dy: number }> } } } | null;
+    return saved?.state?.flexLayout?.widgets?.[key] ?? null;
+  }, key);
 
   async function parkBarRight(page: Page) {
     const hud = page.locator("[data-player-bar-slot] [data-flex-zone='playerHud']");
@@ -1534,15 +1555,62 @@ test.describe("live band fit at 1366x768", () => {
     await page.mouse.down();
     await page.mouse.move(at.x + 1500, at.y, { steps: 12 });
     await page.mouse.up();
-    await expect.poll(() => savedBarOffset(page)).not.toBeNull();
+    await expect.poll(() => savedWidgetOffset(page)).not.toBeNull();
     await expect.poll(async () => {
       const column = (await boardColumn(page).boundingBox())!;
       const bar = (await hud.boundingBox())!;
       return Math.abs(column.x + column.width - bar.x - bar.width);
     }, "bar parked flush with the right edge").toBeLessThanOrEqual(1);
-    const saved = (await savedBarOffset(page))!;
+    const saved = (await savedWidgetOffset(page))!;
     expect(saved.dx, "a positive rightward offset was saved").toBeGreaterThan(0);
     return saved;
+  }
+
+  async function raiseRail(page: Page) {
+    const slot = (await barSlot(page).boundingBox())!;
+    const fan = (await handFan(page).boundingBox())!;
+    const rail = railWidget(page);
+    const box = (await rail.boundingBox())!;
+    const bandTop = Math.min(slot.y, fan.y);
+    await dragRail(page, rail, 0, bandTop - (box.y + box.height) - 48);
+  }
+
+  async function expectRailAboveBand(page: Page) {
+    await expect.poll(async () => {
+      const slot = (await barSlot(page).boundingBox())!;
+      const fan = (await handFan(page).boundingBox())!;
+      const rail = (await railWidget(page).boundingBox())!;
+      return Math.min(slot.y, fan.y) - rail.y - rail.height;
+    }, "rail clears the top of the band").toBeGreaterThan(0);
+  }
+
+  async function expectParkedBand(page: Page, saved: { dx: number; dy: number }, handCount = 6) {
+    await expect.poll(() => bandProblems(boardColumn(page), null, { handCount, checkRightmostControl: true })).toEqual([]);
+    expect(await savedWidgetOffset(page)).toEqual(saved);
+  }
+
+  async function parkBarWithRailAbove(page: Page, options: { preservePreferences?: boolean; zonePiles?: boolean } = {}) {
+    await loadBoard(page, 2, "art_crop", options);
+    await openLog(page);
+    await editLayout(page);
+    const saved = await parkBarRight(page);
+    await raiseRail(page);
+    await leaveEditor(page);
+    await expectRailAboveBand(page);
+    await expectParkedBand(page, saved);
+    return saved;
+  }
+
+  async function dragFrom(page: Page, handle: Locator, dx: number) {
+    await expect(handle).toBeVisible();
+    const box = (await handle.boundingBox())!;
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    expect(await handle.evaluate((element, point) =>
+      element.contains(document.elementFromPoint(point.x, point.y)), at), "the drag starts on its handle").toBe(true);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + dx, at.y, { steps: 12 });
+    await page.mouse.up();
   }
 
   test("refits a bar parked on the right when the rail moves above the band and Escape closes the editor", async ({ page }) => {
@@ -1552,19 +1620,12 @@ test.describe("live band fit at 1366x768", () => {
     const saved = await parkBarRight(page);
     // Exercise the fit at the end of the translate transition as well as the initial shift write.
     await page.emulateMedia({ reducedMotion: "no-preference" });
-    const slot = page.locator("[data-player-bar-slot]");
-    const rail = railWidget(page);
+    const slot = barSlot(page);
     const before = (await slot.boundingBox())!;
-    const fan = (await page.locator("[data-slim-player-hand]").boundingBox())!;
-    const railBox = (await rail.boundingBox())!;
-    const bandTop = Math.min(before.y, fan.y);
-    await dragRail(page, rail, 0, bandTop - (railBox.y + railBox.height) - 48);
+    await raiseRail(page);
     await leaveEditor(page);
 
-    await expect.poll(async () => {
-      const box = (await rail.boundingBox())!;
-      return box.y + box.height;
-    }, "rail clears the top of the band").toBeLessThan(bandTop);
+    await expectRailAboveBand(page);
     await expect.poll(() => slot.evaluate((element, left) =>
       element.getBoundingClientRect().left > left + 1 && element.getAnimations().length === 0, before.x),
       "the bar's home moves right and settles").toBe(true);
@@ -1574,7 +1635,7 @@ test.describe("live band fit at 1366x768", () => {
       return new DOMMatrixReadOnly(transform === "none" ? undefined : transform).e;
     });
     expect(shownDx).toBeLessThan(saved.dx);
-    expect(await savedBarOffset(page)).toEqual(saved);
+    expect(await savedWidgetOffset(page)).toEqual(saved);
   });
 
   for (const ending of ["Escape", "closing and reopening the log", "resizing down and back"] as const) {
@@ -1603,6 +1664,97 @@ test.describe("live band fit at 1366x768", () => {
     });
   }
 
+  test("refits the parked bar when the piles scale up", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page, { zonePiles: true });
+    const piles = pilesWidget(page);
+    for (const zone of ["exile", "graveyard", "library"]) {
+      await expect(piles.locator(`[data-${zone}-pile]`)).toBeVisible();
+    }
+    const barHome = () => barSlot(page).locator("[data-flex-zone='playerHud']").evaluate((bar) => {
+      const transform = getComputedStyle(bar).transform;
+      const dx = new DOMMatrixReadOnly(transform === "none" ? undefined : transform).e;
+      return { left: bar.getBoundingClientRect().left - dx, dx };
+    });
+    await editLayout(page);
+    const before = await barHome();
+    const width = (await piles.boundingBox())!.width;
+    await dragFrom(page, piles.getByRole("slider", { name: "Resize", exact: true }), 45);
+    await leaveEditor(page);
+    await expect.poll(async () => (await piles.boundingBox())!.width).toBeGreaterThan(width * 1.2);
+    await expect.poll(async () => (await barHome()).left, "the bar's home moved right").toBeGreaterThan(before.left + 1);
+    await expectParkedBand(page, saved);
+    await expect.poll(async () => (await barHome()).dx, "the painted offset was fitted to the new home").toBeLessThan(before.dx - 1);
+  });
+
+  test("refits the parked bar as the log closes and reopens", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page);
+    await logPanel(page).getByRole("button", { name: "Close game log", exact: true }).click();
+    await expect(logPanel(page)).toBeHidden();
+    await expectParkedBand(page, saved);
+    await openLog(page);
+    await expectParkedBand(page, saved);
+  });
+
+  test("refits the parked bar as the viewport shrinks and grows", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expectParkedBand(page, saved);
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await expectParkedBand(page, saved);
+  });
+
+  test("refits the parked bar after the piles are dropped on the right", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page, { zonePiles: true });
+    const piles = pilesWidget(page);
+    await editLayout(page);
+    const board = (await boardColumn(page).boundingBox())!;
+    const start = (await piles.boundingBox())!;
+    const centre = board.x + board.width / 2;
+    await dragFrom(page, piles.locator("[data-library-pile]"), centre + 120 - (start.x + start.width / 2));
+    await leaveEditor(page);
+    await expect.poll(async () => {
+      const box = (await piles.boundingBox())!;
+      return box.x + box.width / 2;
+    }, "the pile cluster crossed the board centre").toBeGreaterThan(centre);
+    await expectParkedBand(page, saved);
+  });
+
+  test("fits the parked bar and raised rail on reload with both offsets saved", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page, { preservePreferences: true });
+    const railOffset = await savedWidgetOffset(page, "actionRail");
+    expect(railOffset?.dy).toBeLessThan(0);
+
+    await page.reload();
+    await page.goto("/");
+    await importBoardState(page, boardState(2));
+    await expect(page.locator("[data-command-dock='player'] button[data-object-id]").first()).toBeVisible({ timeout: 30_000 });
+    await expect(logPanel(page)).toBeVisible();
+    await expectRailAboveBand(page);
+    await expectParkedBand(page, saved);
+    expect(await savedWidgetOffset(page, "actionRail")).toEqual(railOffset);
+  });
+
+  test("fits the parked bar when a Forest leaves the hand", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page);
+    const hand = handFan(page).locator("[data-hand-card]");
+    await dblclickVisibleHandCard(page, hand.nth(3));
+    await page.mouse.move(2, 2);
+    await expect(hand).toHaveCount(5);
+    await expectParkedBand(page, saved, 5);
+  });
+
+  test("fits the parked bar when the raised rail scales up", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page);
+    const rail = railWidget(page);
+    await editLayout(page);
+    const width = (await rail.boundingBox())!.width;
+    await dragFrom(page, rail.getByRole("slider", { name: "Resize", exact: true }), -60);
+    await leaveEditor(page);
+    await expect.poll(async () => (await rail.boundingBox())!.width).toBeGreaterThan(width);
+    await expectRailAboveBand(page);
+    await expectParkedBand(page, saved);
+  });
+
   test("fits a bar parked on the right when the log opens", async ({ page }) => {
     await loadBoard(page, 2, "art_crop");
     await editLayout(page);
@@ -1611,7 +1763,7 @@ test.describe("live band fit at 1366x768", () => {
     await openLog(page);
 
     await expect.poll(() => bandProblems(boardColumn(page))).toEqual([]);
-    expect(await savedBarOffset(page)).toEqual(saved);
+    expect(await savedWidgetOffset(page)).toEqual(saved);
   });
 });
 

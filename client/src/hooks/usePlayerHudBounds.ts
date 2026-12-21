@@ -7,7 +7,7 @@ import type { WidgetOffsetBounds } from "./useDraggableWidget.ts";
 
  * board column (which ends at the docked game log and clips what leaves it) and the viewport, so no control of it (life total, step tiles, mode buttons, mana) can be parked past a screen edge.
  * The limits are measured from the bar's place with no drag (its painted box less the drag's translation) and
- * follow its size, the column's size and the home's band-centre shift.
+ * follow its size, its home position and the column's available space.
  */
 export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undefined {
   const [bounds, setBounds] = useState<WidgetOffsetBounds | undefined>();
@@ -15,11 +15,16 @@ export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undef
     if (!enabled) return;
     const root = document.documentElement;
     let widget: HTMLElement | null = null;
-    let observed: HTMLElement | null = null;
+    let slot: HTMLElement | null = null;
+    let column: HTMLElement | null = null;
     let frame = 0;
     const schedule = () => { frame ||= requestAnimationFrame(measure); };
-    const observer = new ResizeObserver(schedule);
+    const sizes = new ResizeObserver(schedule);
+    const layout = new MutationObserver(schedule);
     const mounts = new MutationObserver(schedule);
+    const onSlotTransition = (event: TransitionEvent) => {
+      if (event.target === slot && event.propertyName === "translate") schedule();
+    };
     const measure = () => {
       frame = 0;
       // The bar can mount after this effect first runs.
@@ -27,7 +32,16 @@ export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undef
         widget = document.querySelector<HTMLElement>("[data-player-bar-slot] [data-flex-zone='playerHud']");
         if (!widget) { mounts.observe(root, { childList: true, subtree: true }); return; }
         mounts.disconnect();
-        observer.observe(widget);
+        slot = widget.closest<HTMLElement>("[data-player-bar-slot]");
+        column = widget.closest<HTMLElement>("[data-game-board-column]");
+        sizes.observe(widget);
+        // An ancestor's padding or positioning can move the home without resizing the bar.
+        // Observe only its layout path. Card and widget transforms live below the slot.
+        for (let node = slot; node && node !== root; node = node.parentElement) {
+          sizes.observe(node);
+          layout.observe(node, { attributes: true, attributeFilter: ["style", "class"] });
+          if (node === column) break;
+        }
       }
       const box = widget.getBoundingClientRect();
       if (!box.width || !box.height) return;
@@ -37,8 +51,6 @@ export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undef
       const anchorTop = box.top - moved.f;
       // The docked place itself is always allowed; a bar wider than the screen cannot do better than its own width.
       // The board column paints clipped: a bar dragged past the docked log's edge would be cut, not just off-centre.
-      const column = widget.closest<HTMLElement>("[data-game-board-column]");
-      if (column && column !== observed) { observer.observe(column); observed = column; }
       const area = column?.getBoundingClientRect();
       const areaLeft = Math.max(0, area?.left ?? 0);
       const areaRight = Math.min(window.innerWidth, area?.right ?? window.innerWidth);
@@ -60,29 +72,17 @@ export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undef
       schedule();
     });
     bandMoves.observe(root, { attributes: true, attributeFilter: ["style"] });
-    const onBandTransition = (event: TransitionEvent) => {
-      if (event.propertyName === "translate" && event.target === widget?.closest("[data-player-bar-slot]")) schedule();
-    };
-    root.addEventListener("transitionend", onBandTransition);
-    root.addEventListener("transitioncancel", onBandTransition);
-    observer.observe(root);
-    window.addEventListener("resize", schedule);
-    // A new drag can start while the home is still moving. Read its current painted anchor.
-    const onPointerDown = () => {
-      if (!widget) return;
-      cancelAnimationFrame(frame);
-      measure();
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
+    root.addEventListener("transitionend", onSlotTransition);
+    root.addEventListener("transitioncancel", onSlotTransition);
+    sizes.observe(root);
     measure();
     return () => {
-      observer.disconnect();
+      sizes.disconnect();
+      layout.disconnect();
       mounts.disconnect();
       bandMoves.disconnect();
-      root.removeEventListener("transitionend", onBandTransition);
-      root.removeEventListener("transitioncancel", onBandTransition);
-      window.removeEventListener("resize", schedule);
-      document.removeEventListener("pointerdown", onPointerDown, true);
+      root.removeEventListener("transitionend", onSlotTransition);
+      root.removeEventListener("transitioncancel", onSlotTransition);
       cancelAnimationFrame(frame);
     };
   }, [enabled]);
