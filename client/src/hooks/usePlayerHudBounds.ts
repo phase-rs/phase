@@ -20,9 +20,11 @@ export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undef
     let frame = 0;
     const schedule = () => { frame ||= requestAnimationFrame(measure); };
     const sizes = new ResizeObserver(schedule);
-    // While cards animate, the board column is nudged by transforms (which move the bar with it) and re-publishes
-    // --corner-grow-cap every few frames (it sizes the rail, whose effect on the band arrives through the band's
-    // shift). Only a change of the other style values (or the class) can move the bar's home against the column.
+    // A board-column translation moves the column and bar together. We measure both boxes in the same frame,
+    // so the bar's home relative to the column stays put. --corner-grow-cap feeds --corner-zoom for the rail,
+    // the attack-target overlay, its restore tab and the dialog height cap. It does not size the bar or its home.
+    // If the rail affects the bar's home, we observe changes to --band-centre-shift or to a non-ignored style
+    // value or class on the slot or an ancestor through the column.
     const layoutValue = (name: string, value: string | null) =>
       name === "style" ? (value ?? "").replace(/(^|;)\s*(transform|translate|rotate|scale|--corner-grow-cap)\s*:[^;]*/g, "$1") : value ?? "";
     const layout = new MutationObserver((records) => {

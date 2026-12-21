@@ -1613,6 +1613,73 @@ test.describe("live band fit at 1366x768", () => {
     await page.mouse.up();
   }
 
+  test("skips bar measurements for board shake and corner cap writes but measures a piles scale change", async ({ page }) => {
+    await loadBoard(page, 2, "art_crop");
+    await openLog(page);
+    const hudSelector = "[data-player-bar-slot] [data-flex-zone='playerHud']";
+    await expect(page.locator(hudSelector).locator("[data-two-mains]")).toBeVisible();
+    await page.evaluate(async () => { await document.fonts.ready; });
+
+    const reads = await boardColumn(page).evaluate(async (element, hudSelector) => {
+      const column = element as HTMLElement;
+      const nextFrame = () => new Promise<number>(requestAnimationFrame);
+      const waitFrames = async (count: number) => {
+        for (let frame = 0; frame < count; frame += 1) await nextFrame();
+      };
+      const originalRect = Element.prototype.getBoundingClientRect;
+      let count = 0;
+      Element.prototype.getBoundingClientRect = function (this: Element) {
+        if (this.matches(hudSelector)) count += 1;
+        return originalRect.call(this);
+      };
+      const style = column.style;
+      const capProperty = "--corner-grow-cap";
+      const pilesProperty = "--player-piles-widget-scale";
+      const originalStyles = ["transform", capProperty, pilesProperty].map((property) => ({
+        property, value: style.getPropertyValue(property), priority: style.getPropertyPriority(property),
+      }));
+
+      try {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+        const cap = getComputedStyle(column).getPropertyValue(capProperty).trim();
+        // Resolve the column's --corner-scale calc() through zoom, using an out-of-flow probe.
+        const probe = document.createElement("div");
+        probe.style.position = "absolute";
+        probe.style.zoom = "var(--corner-scale, 1)";
+        column.append(probe);
+        const cornerScale = Number(getComputedStyle(probe).zoom);
+        probe.remove();
+        if (!(cornerScale > 0 && Number(cap || "99") >= cornerScale)) {
+          throw new Error("The fixture must start with the rail at its uncapped corner scale");
+        }
+        const sweepStart = Math.max(1, cornerScale, Number(cap));
+
+        // Seed both declarations before counting changes to their values frame by frame.
+        style.transform = "translate(0px, 0px)";
+        style.setProperty(capProperty, String(sweepStart));
+        await waitFrames(2);
+        const before = count;
+        for (let frame = 1; frame <= 30; frame += 1) {
+          await nextFrame();
+          style.transform = `translate(${frame % 7 - 3}px, ${(2 * frame) % 5 - 2}px)`;
+          style.setProperty(capProperty, String(sweepStart + frame / 100));
+        }
+        await waitFrames(3);
+        const afterSweep = count;
+
+        style.setProperty(pilesProperty, "1.2");
+        await waitFrames(3);
+        return { before, afterSweep, afterPilesScale: count };
+      } finally {
+        Element.prototype.getBoundingClientRect = originalRect;
+        for (const { property, value, priority } of originalStyles) style.setProperty(property, value, priority);
+      }
+    }, hudSelector);
+
+    expect(reads.afterSweep, "board shake and corner cap writes").toBe(reads.before);
+    expect(reads.afterPilesScale, "piles scale change").toBeGreaterThan(reads.afterSweep);
+  });
+
   test("refits a bar parked on the right when the rail moves above the band and Escape closes the editor", async ({ page }) => {
     await loadBoard(page, 2, "art_crop");
     await openLog(page);
