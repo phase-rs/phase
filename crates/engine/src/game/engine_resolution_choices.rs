@@ -1213,6 +1213,63 @@ pub(crate) fn settle_entry_attack_choice_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
+/// CR 509.4 + CR 506.3e + CR 800.4a: recompute an entering blocker's live
+/// legal attackers after a departure removes attackers or changes their
+/// control. A sole attacker is forced, several re-offer the prompt, and none
+/// settles the token unblocking (CR 609.3). A vanished entrant's parked work
+/// is retired by resuming under a living priority seat; its departed creator's
+/// remaining tokens are not made (CR 800.4b).
+pub(crate) fn settle_entry_blocking_choice_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::EntryBlockingAttackerChoice {
+        player, object_id, ..
+    } = state.waiting_for.clone()
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let Some(controller) = state
+        .objects
+        .get(&object_id)
+        .filter(|object| object.zone == Zone::Battlefield)
+        .map(|object| object.controller)
+    else {
+        // The unrecorded entrant ceased with its owner (CR 800.4a): retire
+        // every queued finalizer/continuation for that object explicitly
+        // (CR 800.4b: its departed creator's remaining tokens are not made)
+        // instead of resuming work against a missing object. Then resume the
+        // surviving continuation for a living priority seat.
+        super::effects::token::retire_vanished_token_entry_continuation(state, object_id);
+        set_priority(state, super::engine::living_priority_seat(state));
+        resume_instructions_after_departure(state, events)?;
+        return Ok(DepartureSettlement::Settled);
+    };
+    if !super::players::is_alive(state, controller) {
+        // CR 800.4a: a departed controller's entrant is removed with them, so this
+        // is the same retirement as a missing entrant, never a prompt left open.
+        super::effects::token::retire_vanished_token_entry_continuation(state, object_id);
+        set_priority(state, super::engine::living_priority_seat(state));
+        resume_instructions_after_departure(state, events)?;
+        return Ok(DepartureSettlement::Settled);
+    }
+    // The entrant's current controller chooses (CR 109.5); if it survives,
+    // recompute live candidates and either force/clear or re-offer the prompt.
+    if super::combat::choose_entry_blocking_attacker_or_enter(state, object_id, controller, events)
+        .is_some()
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let holder = if super::players::is_alive(state, player) && player == controller {
+        player
+    } else {
+        controller
+    };
+    set_priority(state, holder);
+    resume_instructions_after_departure(state, events)?;
+    Ok(DepartureSettlement::Settled)
+}
+
 /// CR 800.4a + CR 608.2d: refresh the copy-source options after the
 /// departure removes objects or ends control effects. Revisit the current
 /// chooser through the normal walk so an impossible choice is skipped
@@ -2497,6 +2554,7 @@ pub(super) fn handles(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::ScryChoice { .. }
             | WaitingFor::LibraryTopArrangement { .. }
             | WaitingFor::ArrangePlanarDeckTopChoice { .. }
@@ -3707,6 +3765,63 @@ pub(super) fn handle_resolution_choice(
             state.set_waiting_for(WaitingFor::Priority { player });
             crate::game::meld::finish_meld_attack_choice(state, context, target, events);
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
+        }
+        (
+            WaitingFor::EntryBlockingAttackerChoice {
+                player,
+                object_id,
+                valid_attackers,
+            },
+            GameAction::ChooseTarget {
+                target: Some(crate::types::ability::TargetRef::Object(attacker_id)),
+            },
+        ) => {
+            // CR 509.4 + CR 506.3e: choose one offered, currently legal
+            // attacker for the entering token to block. This is a choice, not
+            // a targeting action, so no targeting restriction applies.
+            if !valid_attackers.contains(&attacker_id) {
+                return Err(EngineError::InvalidAction(
+                    "blocking attacker is not one of the offered attackers".to_string(),
+                ));
+            }
+            let controller = state
+                .objects
+                .get(&object_id)
+                .filter(|object| object.zone == crate::types::zones::Zone::Battlefield)
+                .map(|object| object.controller)
+                .ok_or_else(|| {
+                    EngineError::InvalidAction(
+                        "the entering token is no longer on the battlefield".to_string(),
+                    )
+                })?;
+            let live = crate::game::combat::valid_entry_blocking_attackers(state, controller);
+            if !live.contains(&attacker_id) {
+                // A stale offered attacker is never accepted as a block:
+                // recompute through the shared entry authority, which seats a
+                // sole survivor or refreshes the prompt for several. With none
+                // left the token enters unblocking (CR 609.3).
+                if crate::game::combat::choose_entry_blocking_attacker_or_enter(
+                    state, object_id, controller, events,
+                )
+                .is_some()
+                {
+                    return Ok(ResolutionChoiceOutcome::WaitingFor(
+                        state.waiting_for.clone(),
+                    ));
+                }
+                state.set_waiting_for(WaitingFor::Priority { player });
+                return Ok(ResolutionChoiceOutcome::WaitingFor(
+                    finish_with_continuation(state, player, events),
+                ));
+            }
+            crate::game::combat::place_blocking(state, object_id, attacker_id, events);
+            state.set_waiting_for(WaitingFor::Priority { player });
+            ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
+        }
+        (WaitingFor::EntryBlockingAttackerChoice { .. }, GameAction::ChooseTarget { .. }) => {
+            return Err(EngineError::InvalidAction(
+                "choose one offered attacking creature for the entering token to block".to_string(),
+            ));
         }
         (
             WaitingFor::EntryAttackTargetChoice {

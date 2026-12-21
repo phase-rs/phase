@@ -317,6 +317,7 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::AssistChoosePlayer { .. }
         | WaitingFor::ExertChoice { .. }
@@ -586,6 +587,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::ChooseXValue { .. }
         | WaitingFor::UntapChoice { .. }
         | WaitingFor::ExertChoice { .. }
@@ -5831,6 +5833,7 @@ fn selection_projection(
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::ManaPayment { .. }
         | WaitingFor::ManaSourceSelection { .. }
         | WaitingFor::ManaAbilityManaPayment { .. }

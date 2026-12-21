@@ -2475,6 +2475,27 @@ describe("PermanentCard", () => {
     });
   });
 
+  it("dispatches ChooseTarget for an offered attacker on an entry-blocking attacker choice", () => {
+    // CR 509.4: the engine offers the live attackers; the board click returns
+    // the existing ChooseTarget object pick, not a declare-blockers action.
+    const gameState: GameState = {
+      ...makeState(),
+      waiting_for: {
+        type: "EntryBlockingAttackerChoice",
+        data: { player: 0, object_id: 42, valid_attackers: [1] },
+      },
+    };
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+
+    const { container } = renderPermanent(new Set([1]));
+    fireEvent.click(container.querySelector('[data-object-id="1"]') as HTMLElement);
+
+    expect(dispatchAction).toHaveBeenCalledWith({
+      type: "ChooseTarget",
+      data: { target: { Object: 1 } },
+    });
+  });
+
   it("dispatches a target click even when a stale combat mode lingers during target selection", () => {
     // Regression: a spell's TargetSelection must win over a leftover
     // `combatMode` UI flag. PermanentCard routed combat clicks on `combatMode`

@@ -5643,6 +5643,7 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }

@@ -17691,6 +17691,7 @@ mod tests {
         if let ProposedEvent::ZoneChange { enter_as_copy, .. } = &mut event {
             *enter_as_copy = Some(Box::new(crate::types::proposed_event::CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: Default::default(),
                 extra_keywords: vec![],
@@ -31377,6 +31378,7 @@ mod tests {
         {
             *enter_as_copy = Some(Box::new(CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: crate::game::game_object::DisplayIdentity {
                     display_source: crate::game::game_object::DisplaySource::Token,

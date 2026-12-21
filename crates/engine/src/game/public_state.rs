@@ -833,6 +833,16 @@ mod tests {
             }),
             None,
         );
+        // CR 509.4: adding a blocking attacker resolves during any combat step
+        // (or later in the turn via an effect), not a turn-based action.
+        assert_eq!(
+            step_bound_phase(&WaitingFor::EntryBlockingAttackerChoice {
+                player: PlayerId(0),
+                object_id: ObjectId(1),
+                valid_attackers: Vec::new(),
+            }),
+            None,
+        );
     }
 
     #[test]

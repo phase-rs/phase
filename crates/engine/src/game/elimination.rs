@@ -1403,6 +1403,20 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
             };
+        let entry_blocking_choice =
+            match super::engine_resolution_choices::settle_entry_blocking_choice_after_departure(
+                state, events,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "entry blocking choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "entry blocking choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
 
         // CR 800.4a + CR 608.2d + CR 609.3: an open resolution-time player choice
         // ("choose a different opponent") stored its options when it was raised.
@@ -1890,6 +1904,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    entry_blocking_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     resolution_player_choice,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -1970,6 +1988,7 @@ pub(crate) fn eliminate_players(
                 player_scope_choice,
                 resolution_object_choice,
                 entry_attack_choice,
+                entry_blocking_choice,
                 resolution_player_choice,
                 private_pile_settlement,
                 departed_seat_zone_choice,
@@ -3270,6 +3289,10 @@ fn move_owned_object_leaving_game(
         WaitingFor::EntryAttackTargetChoice {
             object_id: entrant,
             purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+            ..
+        }
+        | WaitingFor::EntryBlockingAttackerChoice {
+            object_id: entrant,
             ..
         } if entrant == object_id
     ) && super::triggers::battlefield_entrant_unrecorded(state, object_id)

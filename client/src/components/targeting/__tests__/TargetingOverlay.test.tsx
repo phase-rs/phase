@@ -1234,6 +1234,30 @@ describe("TargetingOverlay", () => {
     ).toBeInTheDocument();
   });
 
+  it("renders the entry-blocking attacker prompt", () => {
+    const dispatch = vi.fn().mockResolvedValue([]);
+    const gameState = createGameState({
+      waiting_for: {
+        type: "EntryBlockingAttackerChoice",
+        data: { player: 0, object_id: 42, valid_attackers: [10, 11] },
+      },
+    });
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        dispatch,
+      });
+    });
+
+    render(<TargetingOverlay />);
+
+    expect(
+      screen.getByText("Choose which attacker it blocks"),
+    ).toBeInTheDocument();
+  });
+
   it("renders the plain prompt when no mode label is present", () => {
     const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = createGameState({

@@ -307,6 +307,10 @@ export function TargetingOverlay({
   // pick. Picker is a CHOICE (not a target), and the action shape mirrors
   // ReturnAsAuraTarget (`GameAction::ChooseTarget` with the chosen host ref).
   const isChooseTokenHost = waitingFor?.type === "ChooseTokenHost";
+  // CR 509.4: choose which attacker a token put onto the battlefield blocking
+  // blocks. Picker is a CHOICE (not a target), answered by `ChooseTarget` with
+  // the chosen attacker's ObjectId — same board-pick shape as ChooseTokenHost.
+  const isEntryBlockingAttackerChoice = waitingFor?.type === "EntryBlockingAttackerChoice";
   // CR 115.7: Single-target retargets (Bolt Bend, Misdirection) are picked on the
   // board through this overlay; multi-target retargets keep the dialog.
   const isRetargetChoice = waitingFor?.type === "RetargetChoice" && waitingFor.data.scope.type === "Single";
@@ -437,7 +441,8 @@ export function TargetingOverlay({
   const [descriptionOverflows, setDescriptionOverflows] = useState(false);
   const showOverlay = canActForWaitingState && (isTargetSelection || isCopyTargetChoice ||
     isCopyRetarget || isExploreChoice || isEquipTarget || isPopulateChoice || isReturnAsAuraTarget ||
-    isChooseTokenHost || isChooseObjectsSinglePick || isRetargetChoice || isTapCreatureChoice || isBoardChoice);
+    isChooseTokenHost || isEntryBlockingAttackerChoice || isChooseObjectsSinglePick || isRetargetChoice ||
+    isTapCreatureChoice || isBoardChoice);
   const actionsRef = useRef<HTMLDivElement>(null);
   const promptBlockRef = useRef<HTMLDivElement | null>(null);
   useBoardChoiceAnchor(actionsRef, promptBlockRef, boardRef, playerHud, showOverlay);
@@ -479,6 +484,8 @@ export function TargetingOverlay({
             ? t("targeting.chooseReturnAsAuraTarget")
             : isChooseTokenHost
               ? t("targeting.chooseTokenHost")
+            : isEntryBlockingAttackerChoice
+              ? t("targeting.chooseBlockingAttacker")
             : isChooseObjectsSinglePick
               ? (waitingFor.data.min === 0
                   ? t("targeting.chooseUpToOneHighlighted")

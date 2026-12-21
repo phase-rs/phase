@@ -949,6 +949,7 @@
     "chooseCreatureTokenToPopulate": "Escolha uma ficha de criatura para popular",
     "chooseReturnAsAuraTarget": "Escolha um permanente para encantar",
     "chooseTokenHost": "Escolha um hospedeiro para a ficha",
+    "chooseBlockingAttacker": "Escolha qual atacante ele bloqueia",
     "chooseOneHighlighted": "Escolha uma das opções destacadas",
     "chooseUpToOneHighlighted": "Escolha até uma das opções destacadas",
     "tapUntappedCreatures_one": "Vire {{count}} criatura desvirada",

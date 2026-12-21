@@ -5619,6 +5619,9 @@ function MeldChoiceModal() {
     );
   }
 
+  // CR 508.4 + CR 508.7: attack-entry target choices keep the dialog.
+  // `EntryBlockingAttackerChoice` (CR 509.4) is intentionally absent here —
+  // the player picks the attacker on the board via TargetingOverlay.
   if (
     waitingFor?.type === "MeldAttackTargetChoice" ||
     waitingFor?.type === "EntryAttackTargetChoice"

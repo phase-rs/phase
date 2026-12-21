@@ -91,6 +91,7 @@ fn prompt(waiting: &WaitingFor) -> Prompt<'_> {
         | MeldPairChoice { .. }
         | MeldAttackTargetChoice { .. }
         | EntryAttackTargetChoice { .. }
+        | EntryBlockingAttackerChoice { .. }
         | MulliganDecision { .. }
         | OpeningHandBottomCards { .. }
         | ManaPayment { .. }

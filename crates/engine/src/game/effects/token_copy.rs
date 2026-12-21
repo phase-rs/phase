@@ -32,7 +32,7 @@ use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
     CopiedDoubleFaces, CopiedFaceUp, CopyTokenSpec, CounterCause, EtbTapState, ProposedEvent,
-    TokenAttackRequest, TokenCharacteristics, TokenSpec,
+    TokenAttackRequest, TokenBlockingChoice, TokenCharacteristics, TokenSpec,
 };
 use crate::types::resolution::ChildStackDepth;
 use crate::types::resolved_commands::{
@@ -353,6 +353,7 @@ pub(crate) fn resolve_copy_token_specs(
         let double_faced = copied_double_faces(state, &source);
         specs.push(CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(source.values),
             // Created copy-tokens derive their descriptor from their
             // own base at injection (copy exceptions included), so the
@@ -524,7 +525,7 @@ fn collect_copy_batches(
     let mut specs = resolve_copy_token_specs(state, ability, entry)?;
     if let Some(attacker) = blocking_attacker {
         for spec in &mut specs {
-            spec.blocking_attacker = Some(attacker);
+            spec.set_blocking_attacker_ref(Some(attacker));
         }
     }
 
@@ -1331,7 +1332,7 @@ fn propose_copy_batch(state: &mut GameState, mut batch: PendingCopyTokenBatch) -
     let mut spec = copy_entry_probe_spec(&batch.copy, &state.all_creature_types);
     spec.tapped = batch.copy.tapped;
     spec.enters_attacking = batch.copy.enters_attacking;
-    spec.set_blocking_attacker_ref(batch.copy.blocking_attacker);
+    spec.set_blocking_intent(batch.copy.blocking_choice, batch.copy.blocking_attacker);
     let enter_tapped = EtbTapState::from_seeded_tapped(batch.copy.tapped);
     ProposedEvent::CreateToken {
         redirected_to: None,
@@ -1778,6 +1779,7 @@ fn apply_copy_token_batch_on_board(
         enters_attacking,
         attack_request,
         blocking_attacker,
+        blocking_choice,
         sacrifice_at,
         source_id,
         controller,
@@ -1894,6 +1896,7 @@ fn apply_copy_token_batch_on_board(
                 enters_attacking,
                 attack_request: attack_request.clone(),
                 blocking_attacker,
+                blocking_choice,
                 sacrifice_at: sacrifice_at.clone(),
                 source_id,
                 controller,
@@ -2030,6 +2033,7 @@ fn apply_copy_token_batch_on_board(
             enters_attacking,
             attack_request: attack_request.clone(),
             blocking_attacker,
+            blocking_choice,
             sacrifice_at: sacrifice_at.clone(),
             source_id,
             controller,
@@ -2449,6 +2453,10 @@ struct CopyTokenFinalization {
     enters_attacking: bool,
     attack_destination: EntryAttackDestination,
     blocking_attacker: Option<ObjectIncarnationRef>,
+    blocking_choice: TokenBlockingChoice,
+    /// CR 508.4: the entrant's attack destination is its controller's choice
+    /// (asked before any blocking choice, CR 509.4).
+    choose_defender: bool,
     source_id: ObjectId,
     controller: crate::types::player::PlayerId,
     /// CR 608.2h + CR 707.9b: donor incarnation donor-referential exceptions
@@ -2523,12 +2531,15 @@ fn finish_non_liminal_copy_token_entry(
     let controller = copy_spec.controller;
     let additional_modifications = copy_spec.additional_modifications.clone();
     let name = copy_spec.values.name.clone();
+    let blocking_choice = tail.copy.blocking_choice;
 
     let finalization = CopyTokenFinalization {
         name: name.clone(),
         enters_attacking,
         attack_destination: attack_destination.clone(),
         blocking_attacker: tail.copy.blocking_attacker,
+        blocking_choice,
+        choose_defender,
         source_id,
         controller,
         donor: copy_spec.donor,
@@ -2562,8 +2573,18 @@ fn finish_non_liminal_copy_token_entry(
     // on the accepted CreateToken spec, even for copy tokens whose full
     // CR 707 payload lives in `CopyTokenSpec`.
     let attack_paused = choose_defender && super::token::choose_token_entry_attack(state, token_id);
+    // CR 509.4: an appended token whose blocking attacker is its controller's
+    // choice settles at entry (sole legal attacker forced, several prompt).
+    // CR 508.4: when an attack choice is open, ask it first and defer the
+    // blocking choice to the SettleEntryBlocking continuation.
+    let blocking_now = !attack_paused && blocking_choice == TokenBlockingChoice::ControllerChooses;
+    let blocking_paused = blocking_now
+        && super::token::choose_token_entry_blocking(state, token_id, controller, events);
+    let deferred_blocking =
+        attack_paused && blocking_choice == TokenBlockingChoice::ControllerChooses;
     let mut counters = etb_counters.iter().filter(|(_, count)| *count > 0);
     if attack_paused
+        || blocking_paused
         || counters.by_ref().any(|(counter_type, count)| {
             !super::counters::add_counter_with_replacement(
                 state,
@@ -2591,30 +2612,37 @@ fn finish_non_liminal_copy_token_entry(
                 }
             })
             .collect();
+        let mut post_actions = Vec::new();
+        if deferred_blocking {
+            post_actions.push(PendingCounterPostAction::SettleEntryBlocking {
+                object_id: token_id,
+                controller,
+            });
+        }
+        post_actions.push(PendingCounterPostAction::FinalizeCopyTokenEntry {
+            object_id: token_id,
+            name: name.clone(),
+            enters_attacking,
+            attack_destination: attack_destination.clone(),
+            blocking_attacker: finalization.blocking_attacker,
+            blocking_choice: finalization.blocking_choice,
+            source_id,
+            controller,
+        });
+        post_actions.push(PendingCounterPostAction::ContinueCopyTokenCreation {
+            owner: token_owner,
+            copy: copy_spec.clone(),
+            enter_tapped,
+            enter_with_counters: enter_with_counters.clone(),
+            remaining_count,
+        });
         super::counters::stash_pending_counter_additions(
             state,
             remaining_counters,
             crate::types::game_state::PendingEffectResolved::with_post_actions_without_effect(
                 EffectKind::CopyTokenOf,
                 source_id,
-                vec![
-                    PendingCounterPostAction::FinalizeCopyTokenEntry {
-                        object_id: token_id,
-                        name: name.clone(),
-                        enters_attacking,
-                        attack_destination: attack_destination.clone(),
-                        blocking_attacker: finalization.blocking_attacker,
-                        source_id,
-                        controller,
-                    },
-                    PendingCounterPostAction::ContinueCopyTokenCreation {
-                        owner: token_owner,
-                        copy: copy_spec.clone(),
-                        enter_tapped,
-                        enter_with_counters: enter_with_counters.clone(),
-                        remaining_count,
-                    },
-                ],
+                post_actions,
             ),
         );
         return false;
@@ -2653,7 +2681,11 @@ fn finish_non_liminal_copy_token_entry(
     // CR 608.2i battlefield-entry bookkeeping itself, so the co-located
     // `record_battlefield_entry` call is deleted — keeping it would double-count
     // `battlefield_entries_this_turn`.
-    super::token::place_token_blocking(state, token_id, finalization.blocking_attacker, events);
+    // CR 509.4: a ControllerChooses entrant already had its blocking attacker
+    // settled (forced or answered) before this point; a named pin places here.
+    if finalization.blocking_choice == TokenBlockingChoice::Pinned {
+        super::token::place_token_blocking(state, token_id, finalization.blocking_attacker, events);
+    }
     super::token::push_committed_token_entry_events(state, token_id, name, source_id, events)
         .expect("token just created");
     sink.publish(state, token_id);
@@ -2946,8 +2978,10 @@ pub(crate) fn apply_remaining_token_modifications_after_counter_pause(
     enters_attacking: bool,
     attack_destination: EntryAttackDestination,
     blocking_attacker: Option<ObjectIncarnationRef>,
+    blocking_choice: TokenBlockingChoice,
     source_id: ObjectId,
     controller: crate::types::player::PlayerId,
+    choose_defender: bool,
     remaining_modifications: Vec<ContinuousModification>,
     donor: Option<ObjectIncarnationRef>,
     events: &mut Vec<GameEvent>,
@@ -2957,6 +2991,8 @@ pub(crate) fn apply_remaining_token_modifications_after_counter_pause(
         enters_attacking,
         attack_destination,
         blocking_attacker,
+        blocking_choice,
+        choose_defender,
         source_id,
         controller,
         donor,
@@ -2971,6 +3007,38 @@ pub(crate) fn apply_remaining_token_modifications_after_counter_pause(
         return false;
     }
     finalize_copied_token(state, source_id, token_id);
+    // CR 508.4: a ChooseDefender attack destination is resolved before any
+    // CR 509.4 blocking choice on this resumed copy entry.
+    let attack_paused = choose_defender && super::token::choose_token_entry_attack(state, token_id);
+    let blocking_now = !attack_paused && blocking_choice == TokenBlockingChoice::ControllerChooses;
+    let blocking_paused = blocking_now
+        && super::token::choose_token_entry_blocking(state, token_id, controller, events);
+    if attack_paused || blocking_paused {
+        let mut post_actions = Vec::new();
+        if attack_paused && blocking_choice == TokenBlockingChoice::ControllerChooses {
+            post_actions.push(PendingCounterPostAction::SettleEntryBlocking {
+                object_id: token_id,
+                controller,
+            });
+        }
+        post_actions.push(PendingCounterPostAction::FinalizeCopyTokenEntry {
+            object_id: token_id,
+            name: name.clone(),
+            enters_attacking: false,
+            attack_destination: finalization.attack_destination.clone(),
+            blocking_attacker: finalization.blocking_attacker,
+            blocking_choice,
+            source_id,
+            controller,
+        });
+        super::counters::stash_pending_counter_post_actions(
+            state,
+            EffectKind::CopyTokenOf,
+            source_id,
+            post_actions,
+        );
+        return false;
+    }
     if enters_attacking {
         crate::game::combat::enter_attacking_at_destination(
             state,
@@ -3002,7 +3070,9 @@ pub(crate) fn apply_remaining_token_modifications_after_counter_pause(
     // and this batch's `created_ids`, which `drain_pending_copy_token_resolution` assigns wholesale
     // back onto ledger 3 — because a separate buffer push republished the withheld id and clobbered
     // the guarded list on top of it.
-    super::token::place_token_blocking(state, token_id, blocking_attacker, events);
+    if blocking_choice == TokenBlockingChoice::Pinned {
+        super::token::place_token_blocking(state, token_id, blocking_attacker, events);
+    }
     super::token::push_committed_token_entry_events(state, token_id, name, source_id, events);
     super::token::record_last_created_copy_batch_token(state, token_id);
     true
@@ -3144,8 +3214,10 @@ fn apply_token_modifications(
                                 enters_attacking: finalization.enters_attacking,
                                 attack_destination: finalization.attack_destination.clone(),
                                 blocking_attacker: finalization.blocking_attacker,
+                                blocking_choice: finalization.blocking_choice,
                                 source_id: finalization.source_id,
                                 controller: finalization.controller,
+                                choose_defender: finalization.choose_defender,
                                 remaining_modifications: modifications[index + 1..].to_vec(),
                                 donor: finalization.donor,
                             },
@@ -3827,6 +3899,7 @@ mod tests {
             crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&source_id]);
         let copy = CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(values),
             display: DisplayIdentity {
                 display_source: DisplaySource::Token,
@@ -3943,6 +4016,7 @@ mod tests {
 
         CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &state.objects[&source_id],
             )),
@@ -8520,6 +8594,7 @@ mod tests {
         });
         let copy = CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &state.objects[&source_id],
             )),

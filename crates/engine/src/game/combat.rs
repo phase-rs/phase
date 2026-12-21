@@ -1854,6 +1854,93 @@ pub fn choose_entry_attack_target_or_enter(
     }
 }
 
+/// CR 509.4 + CR 506.3e: the live attackers a creature put onto the
+/// battlefield blocking may choose: current attackers still in play whose
+/// live attack destination is `blocker_controller`, a planeswalker they
+/// control, or a battle they protect. Blocking restrictions do not apply
+/// (CR 509.4b); a stale/retired attack destination is not offered.
+pub fn valid_entry_blocking_attackers(
+    state: &GameState,
+    blocker_controller: PlayerId,
+) -> Vec<ObjectId> {
+    let Some(combat) = state.combat.as_ref() else {
+        return Vec::new();
+    };
+    combat
+        .attackers
+        .iter()
+        .filter_map(|info| {
+            let attacker = info.object_id;
+            if !is_attacker_in_play(state, attacker) {
+                return None;
+            }
+            let live_destination = match info.attack_target {
+                AttackTarget::Player(player) => player == blocker_controller,
+                AttackTarget::Planeswalker(id) => state.objects.get(&id).is_some_and(|object| {
+                    object.zone == Zone::Battlefield
+                        && !object.is_phased_out()
+                        && object
+                            .card_types
+                            .core_types
+                            .contains(&CoreType::Planeswalker)
+                        && object.controller == blocker_controller
+                }),
+                AttackTarget::Battle(id) => state.objects.get(&id).is_some_and(|object| {
+                    object.zone == Zone::Battlefield
+                        && !object.is_phased_out()
+                        && object.card_types.core_types.contains(&CoreType::Battle)
+                        && object.protector() == Some(blocker_controller)
+                }),
+            };
+            live_destination.then_some(attacker)
+        })
+        .collect()
+}
+
+/// CR 509.4 + CR 506.3e: settle which attacker a token put onto the
+/// battlefield blocking blocks as it enters. No legal attacker enters
+/// unblocking (CR 609.3); a sole live legal attacker is seated; several park
+/// `WaitingFor::EntryBlockingAttackerChoice` for the controller's board pick.
+/// Returns the chooser only when resolution must pause.
+pub fn choose_entry_blocking_attacker_or_enter(
+    state: &mut GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Option<PlayerId> {
+    // CR 613.1 + CR 614.12: settle continuous type changes before deciding
+    // whether the actual entrant is a creature (CR 506.3a).
+    crate::game::layers::flush_layers(state);
+    let is_creature = state.objects.get(&object_id).is_some_and(|entrant| {
+        entrant.zone == Zone::Battlefield
+            && entrant.card_types.core_types.contains(&CoreType::Creature)
+    });
+    if !is_creature {
+        return None;
+    }
+    let valid_attackers = valid_entry_blocking_attackers(state, controller);
+    match valid_attackers.as_slice() {
+        [] => None,
+        [attacker] => {
+            // CR 509.4: the sole live legal attacker is forced. The named path
+            // keeps `place_token_blocking`'s recorded-defender guard; this
+            // path already validated the live destination.
+            let _placed = place_blocking(state, object_id, *attacker, events);
+            None
+        }
+        _ => {
+            state.set_waiting_for(
+                crate::types::game_state::WaitingFor::EntryBlockingAttackerChoice {
+                    player: controller,
+                    object_id,
+                    valid_attackers,
+                },
+            );
+            Some(controller)
+        }
+    }
+}
+
 /// CR 508.7b + CR 508.7c: destinations an attacking creature may be reselected
 /// to attack: opponents of ITS controller (not of the chooser), their
 /// planeswalkers, and battles they protect; declaration requirements and

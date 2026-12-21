@@ -62,6 +62,9 @@ export const CLICK_THROUGH_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> = 
   "UntapChoice",
   "ChooseUntapSubset",
   "ChooseObjectsSelection",
+  // CR 509.4: choose which attacker a token entering blocking blocks — a board
+  // pick answered with `ChooseTarget`, so clicks must reach the battlefield.
+  "EntryBlockingAttackerChoice",
 ]);
 
 // CR 118.3 + CR 605.3b: a `PayCost` prompt is click-through only for the

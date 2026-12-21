@@ -987,6 +987,7 @@
     "chooseCreatureTokenToPopulate": "居住でコピーするクリーチャー・トークンを選択",
     "chooseReturnAsAuraTarget": "エンチャントするパーマネントを選択",
     "chooseTokenHost": "トークンをつけるホストを選択",
+    "chooseBlockingAttacker": "ブロックする攻撃クリーチャーを選択",
     "chooseOneHighlighted": "強調表示された候補から1つを選択",
     "chooseUpToOneHighlighted": "強調表示された候補から最大1つを選択",
     "tapUntappedCreatures_one": "アンタップ状態のクリーチャー{{count}}体をタップ",

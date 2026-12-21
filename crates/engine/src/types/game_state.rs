@@ -73,7 +73,7 @@ use super::phase::{Phase, PhaseStop, PhaseStopScope, TurnDirection, TurnSegment}
 use super::player::{Player, PlayerCounterKind, PlayerId};
 use super::proposed_event::{
     AppliedReplacementKey, CopyTokenSpec, CounterCause, ProposedEvent, ReplacementId, TokenBatch,
-    TokenSpec,
+    TokenBlockingChoice, TokenSpec,
 };
 use super::replacements::ReplacementEvent;
 #[cfg(debug_assertions)]
@@ -13781,6 +13781,10 @@ pub struct PendingTokenBattlefieldEntry {
     /// CR 509.4: the bound attacker to block at completed battlefield entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocking_attacker: Option<ObjectIncarnationRef>,
+    /// CR 509.4: whether the blocking attacker is pinned or the token
+    /// controller's choice (`Pinned` default omitted).
+    #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+    pub blocking_choice: TokenBlockingChoice,
 }
 
 /// Synchronous access to the exact batch owner parked by a paused move.
@@ -14051,6 +14055,15 @@ pub enum PendingCounterPostAction {
         source_id: ObjectId,
         controller: PlayerId,
     },
+    /// CR 509.4 + CR 506.3e: finish an entrant's controller-chosen blocking
+    /// attacker before its entry events publish. Re-parked by the drain when
+    /// the prompt pauses; a resumed run sees the block already placed by the
+    /// answer handler (or recomputes 0/1 live attackers and clears the choice
+    /// on the parked entry).
+    SettleEntryBlocking {
+        object_id: ObjectId,
+        controller: PlayerId,
+    },
     FinalizeOutsideGameCardEntry {
         object_id: ObjectId,
         source_id: ObjectId,
@@ -14082,6 +14095,8 @@ pub enum PendingCounterPostAction {
         attack_destination: EntryAttackDestination,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocking_attacker: Option<ObjectIncarnationRef>,
+        #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+        blocking_choice: TokenBlockingChoice,
         source_id: ObjectId,
         controller: PlayerId,
     },
@@ -14104,8 +14119,14 @@ pub enum PendingCounterPostAction {
         attack_destination: EntryAttackDestination,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocking_attacker: Option<ObjectIncarnationRef>,
+        #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+        blocking_choice: TokenBlockingChoice,
         source_id: ObjectId,
         controller: PlayerId,
+        /// CR 508.4: this entrant's attack request is `ChooseDefender`; the
+        /// attack prompt owed before any blocking prompt.
+        #[serde(default)]
+        choose_defender: bool,
         remaining_modifications: Vec<ContinuousModification>,
         /// CR 608.2h + CR 707.9b: donor incarnation carried across the
         /// counter pause so resumed dynamic-P/T stamps halve donor values.
@@ -14155,6 +14176,8 @@ pub enum PendingCounterPostAction {
         /// CR 509.4: the bound attacker to block at completed battlefield entry.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocking_attacker: Option<ObjectIncarnationRef>,
+        #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+        blocking_choice: TokenBlockingChoice,
         attach_to: Option<AttachTarget>,
         sacrifice_at: Option<Duration>,
         created_ids: Vec<ObjectId>,
@@ -29142,6 +29165,17 @@ pub enum WaitingFor {
         )]
         purpose: AttackTargetChoicePurpose,
     },
+    /// CR 509.4 + CR 506.3e: choose which attacking creature a token put onto
+    /// the battlefield blocking blocks as it enters. The engine supplies the
+    /// complete live legal set (creatures still attacking the token
+    /// controller, a planeswalker they control, or a battle they protect);
+    /// blocking restrictions do not apply (CR 509.4b). Answered with the
+    /// existing `GameAction::ChooseTarget` object pick, never a declaration.
+    EntryBlockingAttackerChoice {
+        player: PlayerId,
+        object_id: ObjectId,
+        valid_attackers: Vec<ObjectId>,
+    },
     /// CR 103.5 + 103.5b: London mulligan — each un-kept player decides
     /// simultaneously. The `pending` list holds every player who has not yet
     /// finished the flow, each with their current mulligan count and a
@@ -32961,6 +32995,7 @@ impl WaitingFor {
             WaitingFor::MeldPairChoice { .. } => "MeldPairChoice",
             WaitingFor::MeldAttackTargetChoice { .. } => "MeldAttackTargetChoice",
             WaitingFor::EntryAttackTargetChoice { .. } => "EntryAttackTargetChoice",
+            WaitingFor::EntryBlockingAttackerChoice { .. } => "EntryBlockingAttackerChoice",
             WaitingFor::MulliganDecision { .. } => "MulliganDecision",
             WaitingFor::OpeningHandBottomCards { .. } => "OpeningHandBottomCards",
             WaitingFor::ManaPayment { .. } => "ManaPayment",
@@ -33140,6 +33175,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { player, .. }
             | WaitingFor::MeldAttackTargetChoice { player, .. }
             | WaitingFor::EntryAttackTargetChoice { player, .. }
+            | WaitingFor::EntryBlockingAttackerChoice { player, .. }
             | WaitingFor::ManaPayment { player, .. }
             | WaitingFor::ManaSourceSelection { player, .. }
             | WaitingFor::ChooseXValue { player, .. }
@@ -33424,6 +33460,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }
@@ -33726,6 +33763,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }
@@ -33943,6 +33981,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }
@@ -42350,6 +42389,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::OpeningHandBottomCards { .. }
         | WaitingFor::ManaPayment { .. }
@@ -59844,6 +59884,7 @@ mod tests {
         );
         let copy = Box::new(crate::types::proposed_event::CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &state.objects[&object_id],
             )),
@@ -59877,6 +59918,7 @@ mod tests {
         check(
             |attack_destination| PendingCounterPostAction::FinalizeCopyTokenEntry {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 object_id,
                 name: "Goblin".to_string(),
                 enters_attacking: true,
@@ -59900,6 +59942,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: crate::types::proposed_event::TokenCharacteristics {
                 display_name: "Squirrel".to_string(),
                 power: Some(1),
@@ -60211,6 +60254,7 @@ mod tests {
                     count: 1,
                     copy: Box::new(CopyTokenSpec {
                         blocking_attacker: None,
+                        blocking_choice: Default::default(),
                         values: Box::new(intrinsic_copiable_values(&source)),
                         display: Default::default(),
                         extra_keywords: vec![Keyword::Haste],
@@ -80965,6 +81009,24 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(json["data"]["purpose"]["cost"]["type"], "EffectCost");
         assert!(json["data"].get("gift_kind").is_none());
         let back: WaitingFor = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, prompt);
+    }
+
+    /// CR 509.4: the blocking-attacker choice prompt carries public object ids
+    /// only and round-trips through its tagged wire shape.
+    #[test]
+    fn entry_blocking_attacker_choice_round_trips() {
+        let prompt = WaitingFor::EntryBlockingAttackerChoice {
+            player: PlayerId(0),
+            object_id: ObjectId(42),
+            valid_attackers: vec![ObjectId(10), ObjectId(11)],
+        };
+        let json = serde_json::to_value(&prompt).expect("serialize blocking prompt");
+        assert_eq!(json["type"], "EntryBlockingAttackerChoice");
+        assert_eq!(json["data"]["player"], serde_json::json!(0));
+        assert_eq!(json["data"]["object_id"], serde_json::json!(42));
+        assert_eq!(json["data"]["valid_attackers"], serde_json::json!([10, 11]));
+        let back: WaitingFor = serde_json::from_value(json).expect("deserialize blocking prompt");
         assert_eq!(back, prompt);
     }
 

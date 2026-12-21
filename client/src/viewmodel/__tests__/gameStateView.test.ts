@@ -218,6 +218,21 @@ describe("getWaitingForObjectChoiceIds", () => {
     ).toEqual([10, 11]);
   });
 
+  // CR 509.4: the engine publishes the live legal attackers for the token put
+  // onto the battlefield blocking. The board pick highlights exactly these
+  // object ids; the variant carries ObjectId[], not TargetRef[], so the player
+  // axis and the click-target axis stay empty.
+  it("returns valid_attackers for EntryBlockingAttackerChoice", () => {
+    const wf = {
+      type: "EntryBlockingAttackerChoice" as const,
+      data: { player: 0, object_id: 42, valid_attackers: [10, 11] },
+    };
+
+    expect(getWaitingForObjectChoiceIds(wf)).toEqual([10, 11]);
+    expect(getWaitingForClickTargetRefs(wf)).toBeNull();
+    expect(getWaitingForPlayerChoiceIds(wf)).toEqual([]);
+  });
+
   // PairChoice is modal-resolved (PairChoiceModal dispatches ChoosePair), so it
   // must NOT seed board-clickable object glow. The engine rejects ChooseTarget
   // for PairChoice, so a board click would dead-end. Mirrors CrewVehicle /
@@ -1363,6 +1378,7 @@ const PARTITION_FIXTURES: Record<
   MeldPairChoice: NO_TARGET_REF_LEGAL_SET,
   MeldAttackTargetChoice: NO_TARGET_REF_LEGAL_SET,
   EntryAttackTargetChoice: NO_TARGET_REF_LEGAL_SET,
+  EntryBlockingAttackerChoice: NO_TARGET_REF_LEGAL_SET,
   ActivationCostOneOfChoice: NO_TARGET_REF_LEGAL_SET,
   MulliganDecision: NO_TARGET_REF_LEGAL_SET,
   OpeningHandBottomCards: NO_TARGET_REF_LEGAL_SET,

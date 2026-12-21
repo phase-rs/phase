@@ -61,6 +61,7 @@ export const DECISION_BY_VARIANT: Record<WaitingFor["type"], DecisionId> = {
   MeldPairChoice: "castOrEnter",
   MeldAttackTargetChoice: "targets",
   EntryAttackTargetChoice: "targets",
+  EntryBlockingAttackerChoice: "targets",
   ActivationCostOneOfChoice: "payCost",
   MulliganDecision: "mulligan",
   OpeningHandBottomCards: "bottomCards",
