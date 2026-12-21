@@ -4374,8 +4374,8 @@ fn decide_mandatory_span(
         .profile
         .clone()
         .with_option_proof(|| super::period_confirm::OptionProof::Continues);
-    // Every return below refuses a period with neither a loss axis on the shared view nor an
-    // offer, so it needs no holder reading.
+    // CR 104.4b: a period forced even were every option to continue is the referee's alone to
+    // draw, and one neither forced nor offered is no offer, so it needs no holder reading.
     if has_no_loss_axis(&game.loss) && !continuing.is_offered() {
         return MandatoryDecision::Keep(Witnessed::Refused);
     }
@@ -4390,11 +4390,6 @@ fn decide_mandatory_span(
     // shortcut it.
     if !has_no_loss_axis(&game.loss) {
         return MandatoryDecision::Keep(Witnessed::Breakable);
-    }
-    // CR 104.4b: a period forced even were every option to continue is the referee's alone to
-    // draw, and one neither forced nor offered is no offer.
-    if !continuing.is_offered() {
-        return MandatoryDecision::Keep(Witnessed::Refused);
     }
     let proved = reading.profile.clone();
     let certificate = reading.certificate.as_ref();
