@@ -1955,8 +1955,11 @@ test.describe("log filter space", () => {
     const panics = await load(page, { ...abradeModes, save: JSON.stringify(state), open: async (p) => {
       const land = p.locator('[data-hand-card][data-object-id="312"]');
       await expect(land).toBeVisible();
-      await land.dispatchEvent("dblclick");
-      await expect(land).toHaveCount(0);
+      // A play the board receives before it settles is dropped, so play again until the land leaves.
+      await expect(async () => {
+        if (await land.isVisible()) await land.dispatchEvent("dblclick", undefined, { timeout: 2_000 });
+        await expect(land).toHaveCount(0, { timeout: 2_000 });
+      }).toPass({ timeout: 15_000 });
       await abradeModes.open(p);
     } });
     await page.setViewportSize({ width, height });

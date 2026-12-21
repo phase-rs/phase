@@ -418,7 +418,7 @@ mod tests {
     use engine::types::identifiers::CardId;
     use engine::types::mana::{ManaCost, ManaCostShard};
     use engine::types::replacements::ReplacementEvent;
-    use engine::types::statics::StaticMode;
+    use engine::types::statics::{RuleModExemptionAction, StaticMode};
 
     fn make_state() -> GameState {
         let mut state = GameState::new_two_player(42);
@@ -753,8 +753,8 @@ mod tests {
         id
     }
 
-    /// Mirror Gallery: a global `LegendRuleDoesntApply` static that exempts every
-    /// legendary permanent from the legend rule (CR 704.5j).
+    /// Mirror Gallery: a global `RuleModExemption { action: LegendRule }` static
+    /// that exempts every legendary permanent from the legend rule (CR 704.5j).
     fn add_mirror_gallery(state: &mut GameState) {
         let id = create_object(
             state,
@@ -763,7 +763,9 @@ mod tests {
             "Mirror Gallery".to_string(),
             Zone::Battlefield,
         );
-        let mut def = StaticDefinition::new(StaticMode::LegendRuleDoesntApply);
+        let mut def = StaticDefinition::new(StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        });
         def.affected = None;
         state
             .objects

@@ -602,6 +602,7 @@ fn dalkovan_encampment_installs_a_distinct_token_batch_per_declaration() {
                 if let GameEvent::PermanentSacrificed {
                     object_id,
                     player_id,
+                    ..
                 } = event
                 {
                     assert_eq!(player_id, P0);

@@ -2257,6 +2257,11 @@
     "attachments": "Com {{names}}"
   },
   "optionalCost": {
+    "buyback": {
+      "question": "Pagar o custo de recuperar de {{cost}}?",
+      "pay": "Pagar recuperar",
+      "without": "Continuar sem recuperar"
+    },
     "kicker": {
       "question": "Pagar o reforço {{cost}}?",
       "multi": "Pagar o multirreforço {{cost}}?",

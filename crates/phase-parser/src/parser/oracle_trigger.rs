@@ -13729,12 +13729,13 @@ fn split_or_event_compound(cond_lower: &str, condition: &str) -> Option<Vec<Stri
     // handlers via the per-half re-parse loop.
     // Renamed from `is_event_verb_start`: it now answers "does an event HEAD start
     // here", covering the active-voice verbs AND the state-change/passive voices.
-    // 4 of the 12 event-head lexicon CONSULTATION SITES are WIDE: this one; the LEADING-half gate in
+    // 4 of the 13 event-head lexicon CONSULTATION SITES are WIDE: this one; the LEADING-half gate in
     // split_cross_subject_event_compound; extract_subject_text (a fn-value handoff to
     // scan_split_at_phrase); and the pass-2 scan in is_new_sentence_not_type_continuation (issue #7451).
-    // 8 stay narrow: split_cross_subject_event_compound's TRAILING-half gate — that function owns one
+    // 9 stay narrow: split_cross_subject_event_compound's TRAILING-half gate — that function owns one
     // gate of EACH width — the three trailing-leg gates in split_serial_event_compound, the three in
-    // continues_serial_event_condition, and the StateGate arm of parse_bare_leg_verb. Counting unit +
+    // continues_serial_event_condition, the StateGate arm of parse_bare_leg_verb, and the first-leg gate
+    // in elided_passive_auxiliary. Counting unit +
     // regeneration command: see parse_event_head_start's doc.
     fn is_event_head_start(text: &str) -> bool {
         parse_event_head_start(text).is_ok()
@@ -13853,9 +13854,54 @@ fn split_or_event_compound(cond_lower: &str, condition: &str) -> Option<Vec<Stri
 
             return Some(vec![first, second]);
         }
+        // CR 603.1 + CR 603.2: a second passive leg whose auxiliary is elided
+        // after "or" (Jaws, Relentless Predator: "Whenever a noncreature
+        // artifact is sacrificed or destroyed, …") names a second trigger event.
+        // The auxiliary is restored on the second leg, and the restored head
+        // must pass the same event-head gate as an explicit one.
+        let (first_half, or_and_second) = cond.split_at(pos);
+        if let Some(auxiliary) = elided_passive_auxiliary(first_half.lower, after_lower) {
+            let second_participle = or_and_second.split_at(OR_SEP.len()).1.original.trim();
+            let restored = format!("{auxiliary} {second_participle}");
+            if is_event_head_start(&restored.to_lowercase()) {
+                let keyword_and_subject = extract_keyword_and_subject(first_half);
+                return Some(vec![
+                    first_half.original.trim().to_string(),
+                    format!("{keyword_and_subject} {restored}"),
+                ]);
+            }
+        }
         search_start = pos + OR_SEP.len();
     }
     None
+}
+
+/// CR 603.1 + CR 603.2: the auxiliary ("is"/"are") a first passive leg shares
+/// with an elided second leg — "is sacrificed or destroyed" (Jaws, Relentless
+/// Predator). The second leg must be exactly one bare word, so a quantity
+/// disjunction inside a state condition ("there are four or more … counters")
+/// never matches.
+///
+/// NARROW consultation site: the first leg must END in a passive head of
+/// `parse_event_verb_start` ("is/are sacrificed", "is/are exiled"). A wider
+/// gate would split Trial and Error's "Whenever ~ is countered or fizzles",
+/// whose second leg is a finite verb ("fizzles"), not an elided participle,
+/// into a fabricated "is fizzles" arm.
+fn elided_passive_auxiliary(first_lower: &str, second_lower: &str) -> Option<&'static str> {
+    all_consuming(alpha1::<_, OracleError<'_>>)
+        .parse(second_lower.trim_end())
+        .ok()?;
+    let (_, (auxiliary, ()), _) = scan_preceded(first_lower.trim_end(), |i| {
+        all_consuming(pair(
+            peek(terminated(
+                alt((value("is", tag("is ")), value("are", tag("are ")))),
+                alpha1,
+            )),
+            parse_event_verb_start,
+        ))
+        .parse(i)
+    })?;
+    Some(auxiliary)
 }
 
 fn parse_event_boundary(input: &str) -> OracleResult<'_, ()> {
@@ -14167,15 +14213,15 @@ fn parse_non_event_complement(input: &str) -> OracleResult<'_, ()> {
 /// ```
 /// One line per site; the WIDE ones are exactly the lines naming `parse_event_head_start`.
 ///
-/// Composed at exactly **FOUR of the TWELVE** consultation sites: the **LEADING**-half gate in
+/// Composed at exactly **FOUR of the THIRTEEN** consultation sites: the **LEADING**-half gate in
 /// `split_cross_subject_event_compound` (deliberately wide — see its own comment there), the 2-way
 /// or-split gate (`is_event_head_start`, defined inside `split_or_event_compound` and consulted by
 /// that function's `" or "` scan loop), the subject-span terminator (`extract_subject_text`), and the
 /// widened-window pass-2 scan in `is_new_sentence_not_type_continuation` (issue #7451). The other
-/// **EIGHT** stay NARROW — `split_cross_subject_event_compound`'s **TRAILING**-half gate (that function
+/// **NINE** stay NARROW — `split_cross_subject_event_compound`'s **TRAILING**-half gate (that function
 /// owns one gate of EACH width; do not read it as a narrow-only consumer), the three serial TRAILING-leg
 /// gates in `split_serial_event_compound`, the three in `continues_serial_event_condition`, and the
-/// `StateGate` arm of `parse_bare_leg_verb` — each with a named counterexample or a measured
+/// `StateGate` arm of `parse_bare_leg_verb`, and the first-leg gate in `elided_passive_auxiliary` — each with a named counterexample or a measured
 /// zero-demand justification at its own site.
 ///
 /// The #7451 site is the only composition whose consumer can move a condition/effect boundary, and it is

@@ -160,10 +160,7 @@ pub(crate) fn apply_sacrifice_after_replacement(
                         } else {
                             // CR 701.21: The delivery move completed; only an ordinary post-effect
                             // child prompt paused. Emit the sacrifice event now so observers trigger.
-                            events.push(GameEvent::PermanentSacrificed {
-                                object_id: oid,
-                                player_id: pid,
-                            });
+                            events.push(GameEvent::permanent_sacrificed(state, oid, pid));
                         }
                         return SacrificeApply::NeedsChoice(player);
                     }
@@ -190,10 +187,7 @@ pub(crate) fn apply_sacrifice_after_replacement(
             }
             // CR 701.21: PermanentSacrificed fires regardless of the redirected
             // zone (leaves-the-battlefield is still a sacrifice).
-            events.push(GameEvent::PermanentSacrificed {
-                object_id: oid,
-                player_id: pid,
-            });
+            events.push(GameEvent::permanent_sacrificed(state, oid, pid));
             SacrificeApply::Complete
         }
         ProposedEvent::ZoneChange { .. } => {
@@ -453,27 +447,18 @@ pub(crate) fn deliver_consulted_sacrifice(
                 } else {
                     // CR 701.21: the move completed; only a post-effect child
                     // prompt paused.
-                    events.push(GameEvent::PermanentSacrificed {
-                        object_id,
-                        player_id,
-                    });
+                    events.push(GameEvent::permanent_sacrificed(state, object_id, player_id));
                 }
                 return SacrificeDelivery::NeedsChoice(choice_player);
             }
-            events.push(GameEvent::PermanentSacrificed {
-                object_id,
-                player_id,
-            });
+            events.push(GameEvent::permanent_sacrificed(state, object_id, player_id));
             SacrificeDelivery::Delivered
         }
         PendingSacrificeMove::InnerPrevented {
             object_id,
             player_id,
         } => {
-            events.push(GameEvent::PermanentSacrificed {
-                object_id,
-                player_id,
-            });
+            events.push(GameEvent::permanent_sacrificed(state, object_id, player_id));
             SacrificeDelivery::Delivered
         }
         PendingSacrificeMove::DirectMove { zone_event } => {
@@ -761,7 +746,7 @@ mod tests {
 
         assert!(events.iter().any(|e| matches!(
             e,
-            GameEvent::PermanentSacrificed { object_id, player_id }
+            GameEvent::PermanentSacrificed { object_id, player_id, .. }
                 if *object_id == obj_id && *player_id == PlayerId(0)
         )));
     }

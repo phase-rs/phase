@@ -24714,7 +24714,10 @@ pub enum PerpetualGrantModification {
     /// as a synthetic self-affecting `StaticDefinition` onto `static_definitions`
     /// + `base_static_definitions`.
     AddStaticMode {
-        #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+        #[serde(
+            serialize_with = "crate::types::statics::serialize_static_mode_compat",
+            deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+        )]
         mode: StaticMode,
     },
     /// A full spell/activated ability body (Topsoil Turner's "{T}: Add {G}{G}."
@@ -29239,6 +29242,11 @@ pub enum Effect {
     /// source exiled). Reveals the card's real characteristics; any conditional
     /// follow-up ("if it's a creature card, put it onto the battlefield …")
     /// chains as a sub-ability.
+    ///
+    /// CR 115.10a: this turn-face-up instruction declares a target when it says "target";
+    /// an untargeted described form ("turn a creature you control face up") chooses
+    /// its object while the effect is applied (CR 608.2d). CR 608.2b: a targeted
+    /// form is checked for target legality as it resolves.
     TurnFaceUp {
         #[serde(default = "default_target_filter_exiled_by_source")]
         target: TargetFilter,
@@ -35700,6 +35708,14 @@ impl Effect {
             // cast-time target slot is built and CR 608.2b re-validates it at
             // resolution.
             | Effect::TurnFaceDown { target, .. }
+            // CR 115.1 + CR 115.1a + CR 115.1c + CR 115.1d + CR 708.7 + CR 608.2b:
+            // "Turn target face-down ... face up" declares a real target at
+            // announcement; surface it so the cast/activation/trigger target slot
+            // is built and re-validated at resolution. Described untargeted forms
+            // ("turn a creature you control face up") are parser Resolution-timed
+            // and surface no stack slot; context refs are filtered by
+            // extract_target_filter_from_effect's is_context_ref guard.
+            | Effect::TurnFaceUp { target }
             // CR 709.5f-g: the Room is a real declared target ("target Room you
             // control"); surface it so the cast/trigger-time target slot is
             // built and CR 608.2b re-validates it at resolution.
@@ -36149,7 +36165,6 @@ impl Effect {
             | Effect::Manifest { .. }
             | Effect::ManifestDread
             | Effect::Cloak { .. }
-            | Effect::TurnFaceUp { .. }
             | Effect::RollDie { .. }
             | Effect::FlipCoins { .. }
             | Effect::RingTemptsYou
@@ -36373,6 +36388,7 @@ impl Effect {
             | Effect::Goad { target, .. }
             | Effect::Detain { target, .. }
             | Effect::TurnFaceDown { target, .. }
+            | Effect::TurnFaceUp { target }
             | Effect::SetRoomDoorLock { target, .. }
             | Effect::ExtraTurn { target, .. }
             | Effect::GrantExtraLoyaltyActivations { target, .. }
@@ -36656,7 +36672,6 @@ impl Effect {
             | Effect::Manifest { .. }
             | Effect::ManifestDread
             | Effect::Cloak { .. }
-            | Effect::TurnFaceUp { .. }
             | Effect::RollDie { .. }
             | Effect::FlipCoins { .. }
             | Effect::RingTemptsYou
@@ -47434,7 +47449,10 @@ impl TriggerDefinition {
 /// Static ability definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaticDefinition {
-    #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+    #[serde(
+        serialize_with = "crate::types::statics::serialize_static_mode_compat",
+        deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+    )]
     pub mode: StaticMode,
     #[serde(default)]
     pub affected: Option<TargetFilter>,
@@ -49821,7 +49839,10 @@ pub enum ContinuousModification {
     /// Grants a rule-modification static mode (e.g. MustBeBlocked, CantBeBlocked)
     /// to the affected object. Applied at layer 6 (ability-modifying).
     AddStaticMode {
-        #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+        #[serde(
+            serialize_with = "crate::types::statics::serialize_static_mode_compat",
+            deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+        )]
         mode: StaticMode,
     },
     /// CR 113.3d + CR 604.1 + CR 613.1f: Grant a full static ability to the

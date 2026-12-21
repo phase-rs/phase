@@ -3561,16 +3561,64 @@ pub(super) fn kicker_damage_instructions(
     Some([kicked, base])
 }
 
-/// CR 702.33a + CR 601.2b: describe only the current declaration. Feasibility
-/// has already been established by the producer, before the player answers.
-pub(super) fn kicker_declaration(
-    state: &GameState,
-) -> Option<(ManaCost, super::derived_views::KickerFamily)> {
-    use super::derived_views::KickerFamily;
-    use crate::types::ability::{
-        AdditionalCostRepeatability::{Once, Repeatable},
-        KickerVariant::{First, Second},
-    };
+fn declaration_options_match(options: &[OptionalCostOption], offered: &AbilityCost) -> bool {
+    matches!(options, [OptionalCostOption::Pay(pay), OptionalCostOption::Decline] if pay == offered)
+}
+
+fn fixed_declaration_cost(cost: &AbilityCost) -> Option<&ManaCost> {
+    match cost {
+        AbilityCost::Mana { cost } => match cost {
+            ManaCost::Cost { .. } => (!cost_has_x(cost)).then_some(cost),
+            ManaCost::NoCost
+            | ManaCost::SelfManaCost
+            | ManaCost::SelfManaValue
+            | ManaCost::SelfManaCostReduced { .. } => None,
+        },
+        AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice(_)
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::Composite { .. }
+        | AbilityCost::OneOf { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => None,
+    }
+}
+
+struct Declaration<'a> {
+    player: PlayerId,
+    cost: &'a AdditionalCost,
+    times_kicked: u32,
+    pending: &'a PendingCast,
+    announcement: &'a StackEntry,
+}
+
+fn declaration(state: &GameState) -> Option<Declaration<'_>> {
     use crate::types::game_state::SpellAlternativeCostElection::{Legacy, Offered};
     let WaitingFor::OptionalCostChoice {
         player,
@@ -3581,16 +3629,6 @@ pub(super) fn kicker_declaration(
         gift_kind: None,
     } = &state.waiting_for
     else {
-        return None;
-    };
-    let AdditionalCost::Kicker {
-        costs: offered,
-        repeatability,
-    } = cost
-    else {
-        return None;
-    };
-    let Some(AdditionalCost::Kicker { costs, .. }) = &pending.additional_cost_flow else {
         return None;
     };
     let spell = state.objects.get(&pending.object_id)?;
@@ -3617,59 +3655,148 @@ pub(super) fn kicker_declaration(
     {
         return None;
     }
-    let (position, current, mode) = next_kicker_option(state, *player, pending)?;
-    let paid = &pending.ability.context.kickers_paid;
-    let declared = u32::try_from(paid.len()).ok()?;
-    if declared != *times_kicked
-        || mode != *repeatability
-        || offered.as_slice() != std::slice::from_ref(&current)
-        || !matches!(optional_cost_options(cost).as_slice(), [OptionalCostOption::Pay(pay), OptionalCostOption::Decline] if *pay == current)
+
+    Some(Declaration {
+        player: *player,
+        cost,
+        times_kicked: *times_kicked,
+        pending,
+        announcement,
+    })
+}
+
+// CR 702.27a: the printed optional slot mirrors the keyword's cost.
+fn buyback_matches(keyword: &Keyword, offered: &AbilityCost) -> bool {
+    use crate::types::keywords::BuybackCost;
+    match keyword {
+        Keyword::Buyback(BuybackCost::NonMana(cost)) => cost == offered,
+        Keyword::Buyback(BuybackCost::Mana(price)) => {
+            matches!(offered, AbilityCost::Mana { cost } if cost == price)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn unique_buyback(keywords: &[Keyword], offered: &AbilityCost) -> bool {
+    let mut instances = keywords.iter().filter(|k| matches!(k, Keyword::Buyback(_)));
+    instances
+        .next()
+        .is_some_and(|k| buyback_matches(k, offered))
+        && instances.next().is_none()
+}
+
+/// CR 702.27a + CR 601.2b: prove only the declared addition. Prior keyed
+/// payments and changes to the total do not identify this keyword.
+pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
+    use crate::types::ability::{AdditionalCostRepeatability::Once, CharacteristicSetRef};
+    use crate::types::game_state::SpellAlternativeCostElection::Undecided;
+    let Declaration {
+        player,
+        cost,
+        times_kicked: 0,
+        pending: p,
+        announcement,
+    } = declaration(state)?
+    else {
+        return None;
+    };
+    let AdditionalCost::Optional {
+        cost: offered,
+        repeatability: Once,
+        printed_additional_cost_ordinal: None,
+    } = cost
+    else {
+        return None;
+    };
+    let price = fixed_declaration_cost(offered)?;
+    if p.additional_cost_flow.is_some()
+        || p.deferred_target_selection
+        || p.additional_cost_source != SpellCostSource::Other
+        || !declaration_options_match(&optional_cost_options(cost), offered)
+        || !matches!(
+            announcement.kind,
+            StackEntryKind::Spell { ability: None, actual_mana_spent: 0, casting_variant, .. }
+                if casting_variant == p.casting_variant
+        )
+        || state
+            .stack
+            .iter()
+            .filter(|e| e.id == p.object_id)
+            .nth(1)
+            .is_some()
+        || (p.alternative_cost_election == Undecided
+            && pending_alternative_cost_is_offered(state, player, p))
     {
         return None;
     }
-    fn fixed(cost: &AbilityCost) -> Option<&ManaCost> {
-        match cost {
-            AbilityCost::Mana { cost } => match cost {
-                ManaCost::Cost { .. } => (!cost_has_x(cost)).then_some(cost),
-                ManaCost::NoCost
-                | ManaCost::SelfManaCost
-                | ManaCost::SelfManaValue
-                | ManaCost::SelfManaCostReduced { .. } => None,
-            },
-            AbilityCost::ManaDynamic { .. }
-            | AbilityCost::Tap
-            | AbilityCost::Untap
-            | AbilityCost::Loyalty { .. }
-            | AbilityCost::SayPhrase { .. }
-            | AbilityCost::Sacrifice(_)
-            | AbilityCost::PayLife { .. }
-            | AbilityCost::Discard { .. }
-            | AbilityCost::Exile { .. }
-            | AbilityCost::ExileMaterials { .. }
-            | AbilityCost::CollectEvidence { .. }
-            | AbilityCost::ExileWithAggregate { .. }
-            | AbilityCost::TapCreatures { .. }
-            | AbilityCost::RemoveCounter { .. }
-            | AbilityCost::PayEnergy { .. }
-            | AbilityCost::PaySpeed { .. }
-            | AbilityCost::ReturnToHand { .. }
-            | AbilityCost::Unattach
-            | AbilityCost::UnattachFrom { .. }
-            | AbilityCost::Mill { .. }
-            | AbilityCost::Exert
-            | AbilityCost::Blight { .. }
-            | AbilityCost::Reveal { .. }
-            | AbilityCost::Behold { .. }
-            | AbilityCost::Composite { .. }
-            | AbilityCost::OneOf { .. }
-            | AbilityCost::Waterbend { .. }
-            | AbilityCost::NinjutsuFamily { .. }
-            | AbilityCost::EffectCost { .. }
-            | AbilityCost::PerCounter { .. }
-            | AbilityCost::KeywordCostOfCastSpell { .. }
-            | AbilityCost::GetPlayerCounters { .. }
-            | AbilityCost::Unimplemented { .. } => None,
-        }
+    let spell = &state.objects[&p.object_id];
+    let printed = spell.printed_ref.as_ref()?;
+    let face = state.card_db.as_ref()?.get_face_by_printed_ref(printed)?;
+    if spell.face_down
+        || spell.is_copy
+        || spell.is_token
+        || spell.characteristic_set() != CharacteristicSetRef::Own
+        || spell.base_printed_ref.as_ref() != Some(printed)
+        || spell.name != printed.face_name
+        || ![&face.card_type, &spell.base_card_types, &spell.card_types]
+            .iter()
+            .all(|ty| {
+                ty.core_types
+                    .iter()
+                    .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
+            })
+        || face.additional_cost.as_ref() != Some(cost)
+        || spell.additional_cost.as_ref() != Some(cost)
+        || ![&face.keywords, &spell.base_keywords, &spell.keywords]
+            .iter()
+            .all(|ks| unique_buyback(ks, offered))
+        || super::casting::has_granted_buyback(state, player, p.object_id)
+        || !unique_buyback(
+            &super::casting::effective_spell_keywords(state, player, p.object_id),
+            offered,
+        )
+    {
+        return None;
+    }
+    Some(price.clone())
+}
+
+/// CR 702.33a + CR 601.2b: describe only the current declaration. Feasibility
+/// has already been established by the producer, before the player answers.
+pub(super) fn kicker_declaration(
+    state: &GameState,
+) -> Option<(ManaCost, super::derived_views::KickerFamily)> {
+    use super::derived_views::KickerFamily;
+    use crate::types::ability::{
+        AdditionalCostRepeatability::{Once, Repeatable},
+        KickerVariant::{First, Second},
+    };
+    let Declaration {
+        player,
+        cost,
+        times_kicked,
+        pending,
+        ..
+    } = declaration(state)?;
+    let AdditionalCost::Kicker {
+        costs: offered,
+        repeatability,
+    } = cost
+    else {
+        return None;
+    };
+    let Some(AdditionalCost::Kicker { costs, .. }) = &pending.additional_cost_flow else {
+        return None;
+    };
+    let (position, current, mode) = next_kicker_option(state, player, pending)?;
+    let paid = &pending.ability.context.kickers_paid;
+    let declared = u32::try_from(paid.len()).ok()?;
+    if declared != times_kicked
+        || mode != *repeatability
+        || offered.as_slice() != std::slice::from_ref(&current)
+        || !declaration_options_match(&optional_cost_options(cost), &current)
+    {
+        return None;
     }
     // CR 702.33b + CR 702.33c + CR 702.33d: two separate costs retain
     // their positions. Only multikicker can repeat the first declaration.
@@ -3682,8 +3809,8 @@ pub(super) fn kicker_declaration(
     ) {
         (Once, [_], First, [], []) => KickerFamily::Single,
         (Once, [first, second], _, _, _) => {
-            let first = fixed(first)?;
-            fixed(second)?;
+            let first = fixed_declaration_cost(first)?;
+            fixed_declaration_cost(second)?;
             let retained = match (
                 position,
                 paid.as_slice(),
@@ -3703,7 +3830,7 @@ pub(super) fn kicker_declaration(
         }
         _ => return None,
     };
-    Some((fixed(&current)?.clone(), family))
+    Some((fixed_declaration_cost(&current)?.clone(), family))
 }
 
 fn next_kicker_option(
@@ -4016,6 +4143,12 @@ fn replicate_declaration_is_offerable(
     cost: &AbilityCost,
 ) -> Result<bool, EngineError> {
     match cost {
+        // CR 118.6 + CR 118.6a + CR 702.56a: an alternative cost can let
+        // the spell be cast, but a replicate cost based on its absent mana
+        // cost is still unpayable. Skip only this optional instance.
+        AbilityCost::Mana {
+            cost: ManaCost::NoCost,
+        } => return Ok(false),
         AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed { value },
         } => {
@@ -14276,15 +14409,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
             ..
         }) if super::casting::effective_spell_keywords(state, player, object_id)
             .iter()
-            .any(|keyword| match keyword {
-                Keyword::Buyback(crate::types::keywords::BuybackCost::NonMana(buyback)) => {
-                    buyback == cost
-                }
-                Keyword::Buyback(crate::types::keywords::BuybackCost::Mana(buyback)) => {
-                    matches!(cost, AbilityCost::Mana { cost } if cost == buyback)
-                }
-                _ => false,
-            }) =>
+            .any(|keyword| buyback_matches(keyword, cost)) =>
         {
             SpellCostSource::Other
         }
@@ -32492,7 +32617,7 @@ mod tests {
                 if eligible {
                     runner.state_mut().waiting_for = result.unwrap();
                     assert_eq!(runner.state().objects[&candidate].zone, Zone::Graveyard);
-                    assert!(events.iter().any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id }
+                    assert!(events.iter().any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id, .. }
                         if *object_id == candidate && *player_id == PlayerId(0))));
                     assert_eq!(runner.state().stack.len(), 1);
                     runner.resolve_top();
@@ -32733,7 +32858,7 @@ mod tests {
                     runner.state_mut().waiting_for = result.unwrap();
                     assert_eq!(runner.state().objects[&candidate].zone, Zone::Graveyard);
                     assert!(events.iter().any(|event| matches!(event,
-                        GameEvent::PermanentSacrificed { object_id, player_id }
+                        GameEvent::PermanentSacrificed { object_id, player_id, .. }
                         if *object_id == candidate && *player_id == PlayerId(0))));
                     assert_eq!(runner.state().stack.len(), 1);
                     runner.resolve_top();

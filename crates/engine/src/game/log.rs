@@ -2037,6 +2037,7 @@ fn format_segments_inner(
         GameEvent::PermanentSacrificed {
             object_id,
             player_id,
+            ..
         } => vec![
             player_seg(state, *player_id),
             text(" sacrifices "),
