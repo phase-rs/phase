@@ -2933,7 +2933,6 @@ pub(crate) fn finalize_persisted_restore(
     super::combat::restore_declared_block_pairs(state)
         .map_err(PersistedRestoreError::RehydrationFailed)?;
     finalize_rules_state(state);
-    super::casting_costs::restore_conspire_payment_origin(state);
     super::casting_costs::restore_additional_cost_prompt_key(state);
     super::casting_costs::validate_restored_replicate_payment(state)
         .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
