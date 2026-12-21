@@ -6374,7 +6374,7 @@ fn witness_for_entering_copy(
 /// CR 614.1c + CR 122.6 + CR 614.5 + CR 707.5: one coalesced placement of a
 /// copy's own entry counters, the counters delivery collected before its copied
 /// choice paused it, its intrinsic loyalty (CR 306.5b) when delivery did not
-/// seed it, and its copy-exception counters (CR 707.9b).
+/// seed it, and its copy-exception counters (CR 707.9e + CR 707.9f).
 fn merge_copy_entry_counters(
     state: &GameState,
     source_id: ObjectId,
