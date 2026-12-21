@@ -6700,6 +6700,9 @@ pub(crate) struct CostMoveLedger {
     deferred_cost_events: Vec<GameEvent>,
     /// Per-turn LKI record identities of the battlefield departures so far.
     departure_record_indices: Vec<usize>,
+    /// CR 603.10a + CR 608.2h: Pre-event snapshots for the simultaneous cost
+    /// move, captured before the first member leaves the battlefield.
+    departure_snapshots: Vec<crate::types::game_state::DepartureCombatSnapshot>,
 }
 
 impl CostMoveLedger {
@@ -6707,17 +6710,44 @@ impl CostMoveLedger {
     pub(crate) fn resumed(
         deferred_cost_events: Vec<GameEvent>,
         departure_record_indices: Vec<usize>,
+        departure_snapshots: Vec<crate::types::game_state::DepartureCombatSnapshot>,
     ) -> Self {
         Self {
             deferred_cost_events,
             departure_record_indices,
+            departure_snapshots,
         }
     }
 
     /// Hand the ledger's parts to the typed resume root that carries them
-    /// across a pause: `(deferred_cost_events, departure_record_indices)`.
-    pub(crate) fn into_parts(self) -> (Vec<GameEvent>, Vec<usize>) {
-        (self.deferred_cost_events, self.departure_record_indices)
+    /// across a pause: `(deferred_cost_events, departure_record_indices, departure_snapshots)`.
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        Vec<GameEvent>,
+        Vec<usize>,
+        Vec<crate::types::game_state::DepartureCombatSnapshot>,
+    ) {
+        (
+            self.deferred_cost_events,
+            self.departure_record_indices,
+            self.departure_snapshots,
+        )
+    }
+
+    /// CR 603.10a + CR 608.2h: Capture pre-event snapshots for `chosen` before
+    /// the first permanent in this multi-object cost move leaves the battlefield.
+    pub(crate) fn capture_departures(&mut self, state: &GameState, chosen: &[ObjectId]) {
+        if self.departure_snapshots.is_empty() {
+            self.departure_snapshots =
+                crate::game::zones::capture_simultaneous_departure_snapshots(state, chosen);
+        }
+    }
+
+    pub(crate) fn departure_snapshots(
+        &self,
+    ) -> &[crate::types::game_state::DepartureCombatSnapshot] {
+        &self.departure_snapshots
     }
 
     /// CR 603.2c + CR 603.10a: A move of `chosen` paused for a replacement
@@ -6761,6 +6791,7 @@ impl CostMoveLedger {
         let Self {
             mut deferred_cost_events,
             mut departure_record_indices,
+            departure_snapshots: _,
         } = self;
         record_sacrifice_cost_departure_records(
             &mut departure_record_indices,
@@ -6894,6 +6925,9 @@ fn move_cost_objects(
     ledger: &mut CostMoveLedger,
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
+    if start_at_index == 0 {
+        ledger.capture_departures(state, chosen);
+    }
     for (index, &object_id) in chosen.iter().enumerate().skip(start_at_index) {
         let mut request = ZoneMoveRequest::cost(object_id, destination, pending.object_id);
         // CR 406.6: the delve exile is the casting spell's own cost, so a delivered
@@ -6901,7 +6935,12 @@ fn move_cost_objects(
         if cost_move_tracks_exile_by_source(completion) {
             request = request.track_exiled_by_source();
         }
-        match zone_pipeline::move_object(state, request, events) {
+        match crate::game::zones::with_departure_snapshot(
+            state,
+            ledger.departure_snapshots(),
+            object_id,
+            |state| zone_pipeline::move_object(state, request, events),
+        ) {
             ZoneMoveResult::Done => {
                 record_untracked_cost_exile(state, completion, object_id, pending.object_id);
             }
@@ -6924,6 +6963,7 @@ fn move_cost_objects(
                     requested_cost_count,
                     deferred_cost_events: std::mem::take(&mut ledger.deferred_cost_events),
                     departure_record_indices: std::mem::take(&mut ledger.departure_record_indices),
+                    departure_snapshots: std::mem::take(&mut ledger.departure_snapshots),
                 });
                 // A delivered move can surface its own post-effect prompt; only a live
                 // CR 616.1 ordering choice is synthesized here.
@@ -7293,6 +7333,7 @@ pub(crate) fn resume_interrupted_cost_payment(
             requested_cost_count,
             deferred_cost_events,
             departure_record_indices,
+            departure_snapshots,
         }) = state.pending_cost_move_resume.take()
         else {
             unreachable!("matched a cast cost-move continuation")
@@ -7325,10 +7366,11 @@ pub(crate) fn resume_interrupted_cost_payment(
             requested_cost_count,
             replacement_action_cost_event_start.unwrap_or(events.len()),
             true,
-            CostMoveLedger {
+            CostMoveLedger::resumed(
                 deferred_cost_events,
                 departure_record_indices,
-            },
+                departure_snapshots,
+            ),
             events,
         );
     }
@@ -8124,6 +8166,7 @@ fn pay_deferred_spell_sacrifices_at_commit(
         completion,
         Vec::new(),
         Vec::new(),
+        Vec::new(),
         events,
         cost_event_start,
     )
@@ -8142,6 +8185,7 @@ fn continue_deferred_spell_sacrifice_batch(
     mut completion: PendingSacrificeCostCompletion,
     deferred_cost_events: Vec<GameEvent>,
     departure_record_indices: Vec<usize>,
+    mut departure_snapshots: Vec<crate::types::game_state::DepartureCombatSnapshot>,
     events: &mut Vec<GameEvent>,
     cost_event_start: usize,
 ) -> Result<WaitingFor, EngineError> {
@@ -8174,13 +8218,35 @@ fn continue_deferred_spell_sacrifice_batch(
                     }
                 }
             }
+            // CR 603.10a + CR 601.2h: Capture the pre-event attachment and
+            // combat state of THIS payment's departing permanents before its
+            // first sacrifice moves and severs live edges (CR 701.3d). Each
+            // payment is its own simultaneous group, so a later payment must
+            // see the board the earlier ones produced, not their snapshot.
+            // A non-empty snapshot here means this payment paused midway.
+            if batch.next_delivery_offset == 0 && departure_snapshots.is_empty() {
+                departure_snapshots = crate::game::zones::capture_simultaneous_departure_snapshots(
+                    state,
+                    &chosen[payment.clone()],
+                );
+            }
             while let Some(outcome) = batch.deliveries.pop_front() {
                 batch.next_delivery_offset += 1;
                 let Some(delivery) = outcome else {
                     continue;
                 };
+                let member_id = delivery.sacrifice.object_id();
                 let depth = state.resolution_stack.len();
-                match sacrifice::deliver_consulted_sacrifice(state, delivery, events) {
+                let delivered = match member_id {
+                    Some(id) => crate::game::zones::with_departure_snapshot(
+                        state,
+                        &departure_snapshots,
+                        id,
+                        |state| sacrifice::deliver_consulted_sacrifice(state, delivery, events),
+                    ),
+                    None => sacrifice::deliver_consulted_sacrifice(state, delivery, events),
+                };
+                match delivered {
                     SacrificeDelivery::Delivered | SacrificeDelivery::Skipped => {}
                     SacrificeDelivery::NeedsChoice(choice_player) => {
                         batch.delivery_resume_at_depth = Some(depth);
@@ -8191,6 +8257,7 @@ fn continue_deferred_spell_sacrifice_batch(
             next_consult = payment.end;
             batch.next_delivery_offset = 0;
             batch.payment_index += 1;
+            departure_snapshots.clear();
         }
         None
     };
@@ -8204,6 +8271,7 @@ fn continue_deferred_spell_sacrifice_batch(
             completion,
             deferred_cost_events,
             departure_record_indices,
+            departure_snapshots,
             events,
             cost_event_start,
             choice_player,
@@ -8573,6 +8641,7 @@ fn pause_sacrifice_for_cost(
     completion: PendingSacrificeCostCompletion,
     mut deferred_cost_events: Vec<GameEvent>,
     mut departure_record_indices: Vec<usize>,
+    departure_snapshots: Vec<crate::types::game_state::DepartureCombatSnapshot>,
     events: &[GameEvent],
     cost_event_start: usize,
     choice_player: PlayerId,
@@ -8591,6 +8660,7 @@ fn pause_sacrifice_for_cost(
         completion,
         deferred_cost_events,
         departure_record_indices,
+        departure_snapshots,
     });
     // The inner sacrifice-zone-change pipeline has normally already installed
     // this prompt. Preserve a delivery-tail prompt if one owns the action
@@ -8886,6 +8956,7 @@ pub(crate) fn resume_sacrifice_for_cost(
         completion,
         deferred_cost_events,
         departure_record_indices,
+        departure_snapshots,
     }) = state.pending_cost_move_resume.take()
     else {
         unreachable!("sacrifice cost-move resume requires its typed continuation")
@@ -8904,6 +8975,7 @@ pub(crate) fn resume_sacrifice_for_cost(
             completion,
             deferred_cost_events,
             departure_record_indices,
+            departure_snapshots,
             events,
             replacement_action_cost_event_start,
         );
@@ -8932,8 +9004,13 @@ pub(crate) fn resume_sacrifice_for_cost(
             });
             return Ok(state.waiting_for.clone());
         }
-        match super::sacrifice::sacrifice_permanent(state, chosen[index], player, events)
-            .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+        match crate::game::zones::with_departure_snapshot(
+            state,
+            &departure_snapshots,
+            chosen[index],
+            |state| super::sacrifice::sacrifice_permanent(state, chosen[index], player, events),
+        )
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
         {
             super::sacrifice::SacrificeOutcome::Complete => {}
             // CR 601.2h + CR 602.2b: a mid-payment bar on the chosen victim
@@ -8953,6 +9030,7 @@ pub(crate) fn resume_sacrifice_for_cost(
                     completion,
                     deferred_cost_events,
                     departure_record_indices,
+                    departure_snapshots,
                     events,
                     replacement_action_cost_event_start,
                     choice_player,
@@ -9289,12 +9367,20 @@ pub(crate) fn handle_sacrifice_for_cost(
     // block after `finish_pending_cost_or_cast`).
     let cost_event_start = events.len();
 
-    // CR 601.2h + CR 616.1: A selected cost sacrifice can pause at any
-    // selected object. Keep the complete selection and event span on the
-    // typed root; resumption starts after the object resolved by the chooser.
+    // CR 601.2h + CR 603.10a + CR 616.1: Snapshot every departing permanent's
+    // pre-event attachment edges before the first sacrifice severs them
+    // (CR 701.3d). Keep the complete selection, event span, and snapshots on
+    // the typed root if a replacement choice pauses the loop.
+    let departure_snapshots =
+        crate::game::zones::capture_simultaneous_departure_snapshots(state, chosen);
     for (index, &id) in chosen.iter().enumerate() {
-        match super::sacrifice::sacrifice_permanent(state, id, player, events)
-            .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+        match crate::game::zones::with_departure_snapshot(
+            state,
+            &departure_snapshots,
+            id,
+            |state| super::sacrifice::sacrifice_permanent(state, id, player, events),
+        )
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
         {
             super::sacrifice::SacrificeOutcome::Complete => {}
             // CR 601.2h + CR 602.2b: a mid-payment bar on the chosen victim
@@ -9314,6 +9400,7 @@ pub(crate) fn handle_sacrifice_for_cost(
                     PendingSacrificeCostCompletion::SelectedNonSelf,
                     Vec::new(),
                     Vec::new(),
+                    departure_snapshots,
                     events,
                     cost_event_start,
                     choice_player,
@@ -9452,9 +9539,16 @@ pub(crate) fn handle_resolution_optional_sacrifice_for_cost(
         selected,
     };
     let cost_event_start = events.len();
+    let departure_snapshots =
+        crate::game::zones::capture_simultaneous_departure_snapshots(state, chosen);
     for (index, &id) in chosen.iter().enumerate() {
-        match super::sacrifice::sacrifice_permanent(state, id, player, events)
-            .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+        match crate::game::zones::with_departure_snapshot(
+            state,
+            &departure_snapshots,
+            id,
+            |state| super::sacrifice::sacrifice_permanent(state, id, player, events),
+        )
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
         {
             super::sacrifice::SacrificeOutcome::Complete => {}
             // CR 118.3: a mid-payment bar on the chosen victim fails the
@@ -9474,6 +9568,7 @@ pub(crate) fn handle_resolution_optional_sacrifice_for_cost(
                     completion,
                     Vec::new(),
                     Vec::new(),
+                    departure_snapshots,
                     events,
                     cost_event_start,
                     choice_player,
@@ -16387,6 +16482,7 @@ fn pay_additional_cost_with_source(
                             vec![object_id],
                             0,
                             PendingSacrificeCostCompletion::SelfRef,
+                            Vec::new(),
                             Vec::new(),
                             Vec::new(),
                             events,
@@ -28717,6 +28813,7 @@ mod tests {
             },
             deferred_cost_events: Vec::new(),
             departure_record_indices: Vec::new(),
+            departure_snapshots: Vec::new(),
         });
     }
 

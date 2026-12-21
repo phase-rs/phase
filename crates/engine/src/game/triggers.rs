@@ -26532,7 +26532,22 @@ fn evaluate_trigger_condition_with_source(
             );
             state.damage_dealt_this_turn.iter().any(|record| {
                 damage_record_matches_dying_object(state, record, subj, trigger_event)
-                    && matches_target_filter_on_damage_record_source(state, record, source, &ctx)
+                    && (matches_target_filter_on_damage_record_source(state, record, source, &ctx)
+                        // CR 603.10a + CR 301.5a + CR 303.4b: "equipped /
+                        // enchanted creature" is read immediately before the
+                        // death. A host that died in the same event has already
+                        // been severed from the trigger source, so the live
+                        // attachment can't name it; its departure snapshot can.
+                        || (matches!(source, TargetFilter::AttachedTo)
+                            && source_context.is_some_and(|source| {
+                                damage_source_was_co_departed_host(
+                                    state,
+                                    record,
+                                    source,
+                                    subj,
+                                    trigger_event,
+                                )
+                            })))
             })
         }
         // CR 701.26 + CR 603.4: "if it's the first time [it] has become tapped this
@@ -27476,6 +27491,131 @@ fn damage_record_source_incarnation_matches(
         })
 }
 
+/// CR 603.10a + CR 301.5a + CR 303.4b: whether `record`'s damage source is a
+/// creature that left the battlefield in the same simultaneous event as the
+/// dying object `dying` (or IS `dying` itself, e.g. Wave of Reckoning) while
+/// the trigger `source` (an Equipment / Aura) was attached to it.
+///
+/// A dies trigger looks back in time, so "equipped creature" / "enchanted
+/// creature" names the source's host immediately before the event. When that
+/// host dies alongside the victim (or kills itself),
+/// `sever_battlefield_attachment_graph_on_exit` has already cleared the live
+/// attachment, so the host is recovered from the event instead:
+///
+/// - self-damage (`record.source_id == dying`): the host snapshot IS
+///   `dying_row` itself (note `mark_simultaneous_departures` omits a departing
+///   member from its own `co_departed` list);
+/// - co-departure (`record.source_id != dying`): simultaneity comes from
+///   `dying_row.co_departed` (a host that left in an earlier, separate event is
+///   not listed), the host's departure row is matched by exact source
+///   incarnation (CR 400.7), and no battlefield re-entry of the host may sit
+///   between them;
+/// - in both cases, the host's departure `attachments` snapshot must name the
+///   source's exact incarnation.
+fn damage_source_was_co_departed_host(
+    state: &GameState,
+    record: &DamageRecord,
+    source: &TriggerSourceContext,
+    dying: ObjectId,
+    trigger_event: Option<&GameEvent>,
+) -> bool {
+    let Some(GameEvent::ZoneChanged {
+        record: dying_row, ..
+    }) = trigger_event
+    else {
+        return false;
+    };
+    if dying_row.object_id != dying || dying_row.from_zone != Some(Zone::Battlefield) {
+        return false;
+    }
+    if record.source_id == dying {
+        let incarnation_matches = record.source_incarnation.is_none_or(|incarnation| {
+            dying_row.trigger_source_context().is_some_and(|ctx| {
+                ctx.identity.reference == ObjectIncarnationRef::of(dying, incarnation)
+            })
+        });
+        return incarnation_matches
+            && dying_row
+                .attachments
+                .iter()
+                .any(|attachment| attachment.identity == Some(source.identity.reference));
+    }
+    if !dying_row.co_departed.contains(&record.source_id) {
+        return false;
+    }
+    let host_row = match record.source_incarnation {
+        Some(incarnation) => crate::types::game_state::exact_battlefield_departure_row(
+            state,
+            ObjectIncarnationRef {
+                object_id: record.source_id,
+                incarnation,
+            },
+        ),
+        None => state.zone_changes_this_turn.iter().rev().find(|row| {
+            row.object_id == record.source_id && row.from_zone == Some(Zone::Battlefield)
+        }),
+    };
+    let Some(host_row) = host_row else {
+        return false;
+    };
+    let (first, last) = if host_row.turn_zone_change_index < dying_row.turn_zone_change_index {
+        (
+            host_row.turn_zone_change_index,
+            dying_row.turn_zone_change_index,
+        )
+    } else {
+        (
+            dying_row.turn_zone_change_index,
+            host_row.turn_zone_change_index,
+        )
+    };
+    let host_reentered_between = state.zone_changes_this_turn.iter().any(|row| {
+        row.object_id == record.source_id
+            && row.to_zone == Zone::Battlefield
+            && row.turn_zone_change_index > first
+            && row.turn_zone_change_index < last
+    });
+    !host_reentered_between
+        && host_row
+            .attachments
+            .iter()
+            .any(|attachment| attachment.identity == Some(source.identity.reference))
+}
+
+/// CR 111.7 + CR 400.7 + CR 603.10a: Recover the dying object's pre-departure
+/// incarnation directly from the death event's `ZoneChangeRecord` (or the
+/// matching battlefield-departure ledger row for `CreatureDestroyed`).
+///
+/// Tokens removed by CR 704.5d cease to exist in `state.objects` before
+/// trigger collection runs, yet their `ZoneChanged` event still carries their
+/// exact pre-departure `trigger_source_context`. Reading the event record first
+/// keeps token-death triggers alive per CR 111.7 without relying on live
+/// storage.
+fn dying_object_incarnation_from_event(
+    state: &GameState,
+    object_id: ObjectId,
+    trigger_event: Option<&GameEvent>,
+) -> Option<u64> {
+    let record = match trigger_event? {
+        GameEvent::ZoneChanged {
+            object_id: event_id,
+            record,
+            ..
+        } if *event_id == object_id => Some(record.as_ref()),
+        GameEvent::CreatureDestroyed {
+            object_id: event_id,
+            ..
+        } if *event_id == object_id => state.zone_changes_this_turn.iter().rev().find(|change| {
+            change.object_id == object_id && change.from_zone == Some(Zone::Battlefield)
+        }),
+        _ => None,
+    }?;
+    record
+        .trigger_source_context()
+        .filter(|ctx| ctx.identity.reference.object_id == object_id)
+        .map(|ctx| ctx.identity.reference.incarnation)
+}
+
 pub(crate) fn damage_record_matches_dying_object(
     state: &GameState,
     record: &DamageRecord,
@@ -27488,6 +27628,11 @@ pub(crate) fn damage_record_matches_dying_object(
     let Some(recorded_incarnation) = record.target_incarnation else {
         return true;
     };
+    if let Some(departed_incarnation) =
+        dying_object_incarnation_from_event(state, object_id, trigger_event)
+    {
+        return departed_incarnation == recorded_incarnation;
+    }
     let Some(current_incarnation) = state
         .objects
         .get(&object_id)
@@ -27536,6 +27681,11 @@ pub(crate) fn exploit_record_matches_dying_object(
     let Some(recorded_incarnation) = record.sacrificed_incarnation else {
         return true;
     };
+    if let Some(departed_incarnation) =
+        dying_object_incarnation_from_event(state, object_id, trigger_event)
+    {
+        return departed_incarnation == recorded_incarnation;
+    }
     let Some(current_incarnation) = state
         .objects
         .get(&object_id)
