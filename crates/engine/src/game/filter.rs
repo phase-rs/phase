@@ -5131,6 +5131,99 @@ pub(crate) fn filter_implies_battlefield_permanent(filter: &TargetFilter) -> boo
     }
 }
 
+/// CR 305.9: whether `filter` describes only lands, which are played and never cast. True when a
+/// `Typed` term is `Land` (or an `AnyOf` of lands), an `And` has such a member, or every branch of
+/// an `Or` does.
+pub(crate) fn filter_admits_only_lands(filter: &TargetFilter) -> bool {
+    fn type_is_land(t: &TypeFilter) -> bool {
+        match t {
+            TypeFilter::Land => true,
+            TypeFilter::AnyOf(inners) => !inners.is_empty() && inners.iter().all(type_is_land),
+            TypeFilter::Creature
+            | TypeFilter::Artifact
+            | TypeFilter::Enchantment
+            | TypeFilter::Planeswalker
+            | TypeFilter::Battle
+            | TypeFilter::Kindred
+            | TypeFilter::Permanent
+            | TypeFilter::Subtype(_)
+            | TypeFilter::Non(_)
+            | TypeFilter::Instant
+            | TypeFilter::Sorcery
+            | TypeFilter::Card
+            | TypeFilter::Scheme
+            | TypeFilter::Any => false,
+        }
+    }
+    match filter {
+        TargetFilter::Typed(tf) => tf.type_filters.iter().any(type_is_land),
+        TargetFilter::And { filters } => filters.iter().any(filter_admits_only_lands),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(filter_admits_only_lands)
+        }
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
+    }
+}
+
 /// CR 108.2: the subject must be a card on every successful branch.
 /// A negated card term or one alternative alone cannot impose that requirement.
 pub(crate) fn filter_requires_card(filter: &TargetFilter) -> bool {

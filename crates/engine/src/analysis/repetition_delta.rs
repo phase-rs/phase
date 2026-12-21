@@ -1936,12 +1936,14 @@ impl Count {
                 match characteristic {
                     Characteristic::Power => obj.power(Reader::Outside).map(i128::from),
                     Characteristic::Toughness => obj.toughness(Reader::Outside).map(i128::from),
+                    // CR 208.4b + CR 613.4a + CR 613.4b: base P/T after characteristic-defining
+                    // and setting effects, as LKI and zone-change records hold it.
                     Characteristic::BasePower => {
-                        obj.copiable_base_power(Reader::Outside).map(i128::from)
+                        obj.effective_base_power(Reader::Outside).map(i128::from)
                     }
-                    Characteristic::BaseToughness => {
-                        obj.copiable_base_toughness(Reader::Outside).map(i128::from)
-                    }
+                    Characteristic::BaseToughness => obj
+                        .effective_base_toughness(Reader::Outside)
+                        .map(i128::from),
                     Characteristic::Intensity => Some(i128::from(obj.intensity)),
                     Characteristic::MarkedDamage => {
                         Some(i128::from(obj.damage_marked(Reader::Outside)))
@@ -2265,9 +2267,6 @@ pub(crate) trait ListEdit {
     fn retain(&mut self, keep: &[bool]);
     /// Inserts a copy of the element at `from` before the element at `at`.
     fn insert_copy(&mut self, at: usize, from: usize);
-    /// Inserts a clone of `element` before the element at `at`; `false` when the list holds
-    /// another type.
-    fn insert_element(&mut self, at: usize, element: &dyn std::any::Any) -> bool;
     /// The list as indices, for an order answer.
     fn indices(&mut self) -> Option<&mut Vec<usize>> {
         None
@@ -2299,13 +2298,6 @@ macro_rules! sequence_list_edit {
                 let copy = self[from].clone();
                 self.insert(at, copy);
             }
-
-            fn insert_element(&mut self, at: usize, element: &dyn std::any::Any) -> bool {
-                element
-                    .downcast_ref::<T>()
-                    .map(|element| self.insert(at, element.clone()))
-                    .is_some()
-            }
         }
     };
 }
@@ -2331,13 +2323,6 @@ impl ListEdit for Vec<usize> {
 
     fn insert_copy(&mut self, at: usize, from: usize) {
         self.insert(at, self[from]);
-    }
-
-    fn insert_element(&mut self, at: usize, element: &dyn std::any::Any) -> bool {
-        element
-            .downcast_ref::<usize>()
-            .map(|element| self.insert(at, *element))
-            .is_some()
     }
 
     fn indices(&mut self) -> Option<&mut Vec<usize>> {
@@ -5192,22 +5177,6 @@ impl<T: AdvanceOperands + Clone + 'static> ListEdit for PositionalWithdrawal<T> 
             .for_each(|later| *later += 1);
         self.positions.insert(at, position);
         ListEdit::insert_copy(&mut self.removed, at, from);
-    }
-
-    fn insert_element(&mut self, at: usize, element: &dyn std::any::Any) -> bool {
-        let Some(element) = element.downcast_ref::<T>() else {
-            return false;
-        };
-        let position = at
-            .checked_sub(1)
-            .and_then(|before| self.positions.get(before))
-            .map_or(0, |before| before + 1);
-        self.positions[at..]
-            .iter_mut()
-            .for_each(|later| *later += 1);
-        self.positions.insert(at, position);
-        self.removed.insert(at, element.clone());
-        true
     }
 }
 
@@ -9005,7 +8974,7 @@ pub struct CertifiedDelta {
     start_lengths: JournalLengths,
     settles: Settles,
     /// The life rates `repetition_budget` reads: a repetition's gain and the rise per later
-    /// repetition (a library-order law gives its second repetition's, with no rise).
+    /// repetition.
     budget: (ResourceVector, ResourceVector),
     stride: Stride,
 }
@@ -9056,18 +9025,17 @@ pub fn certify(
     normalize: impl Fn(&GameState) -> GameState,
     holder: PlayerId,
 ) -> Option<CertifiedDelta> {
-    // Each measured repetition's walk from its start: an end certifies nothing, and an
-    // occurrence certifies only through the library-order law.
+    // Each measured repetition's walk from its start: an end or an occurrence certifies nothing.
     let [s0, s1, s2] = frames;
     let walks = [
         measured_walk(s0, &slice_between(s0, s1)?),
         measured_walk(s1, &slice_between(s1, s2)?),
     ];
-    if walks.iter().any(|walk| walk.end.is_some()) {
+    if walks
+        .iter()
+        .any(|walk| walk.end.is_some() || !walk.occurrences.is_empty())
+    {
         return None;
-    }
-    if walks.iter().any(|walk| !walk.occurrences.is_empty()) {
-        return certify_library_order(frames, walks, holder);
     }
     match Measured::of(frames, &normalize, holder, Predictions::Enabled, |_| {}) {
         Some(measured) => measured.certified(frames, holder),
@@ -9250,24 +9218,11 @@ fn predicted_run(start: &GameState, slice: &RepetitionSlice) -> Option<(Vec<RunM
     Some((members, made))
 }
 
-/// A member's parts: its push, and its resolution block. An occurrence's resolution is its
-/// opening, through its removal, and its block, with the reset its resolution leaves for the next
-/// one; its batch's are the collection's deferral and withdrawal.
+/// A member's parts: its push, and its resolution block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
     Push,
     Block,
-    Opening,
-    Reset,
-    Defer,
-    Withdraw,
-}
-
-impl Part {
-    /// Whether the part is a batch's, not a member's or an occurrence's.
-    fn batch(self) -> bool {
-        matches!(self, Self::Defer | Self::Withdraw)
-    }
 }
 
 /// Where a slice's record sits: in the remainder, by remainder entry, or in member `j`'s part
@@ -9338,29 +9293,18 @@ impl Places {
 
 /// How a slice's parts are laid among its remainder's entries.
 #[derive(Debug, Clone, Copy)]
-enum Lay<'a> {
+enum Lay {
     /// CR 405.5, member j's push directly before member j − 1's, and blocks 2..m in order
     /// after member 1's, whose push lead and block end are the remainder entries `anchors` names.
     Run {
         anchors: (usize, usize),
         members: usize,
     },
-    /// Each batch by its own records (its moved cards, and its occurrences in queue order):
-    /// its deferral directly before the `ConsumeBeforePriority` that follows its cards' moves, its
-    /// withdrawal directly after the first priority pass after that, its pushes in queue order,
-    /// the last-queued occurrence's opening and block, then for each earlier one its opening, the
-    /// next one's reset and its block; the first-queued one's reset directly after the first
-    /// stack removal after that run.
-    Batches(&'a [LaidCards]),
 }
-
-/// A batch's moved cards, and its occurrences in queue order.
-type LaidCards = (Vec<ObjectId>, Vec<usize>);
 
 /// The remainder's entries `rest` with the parts laid by the authority `lay` names; `None` when a
 /// batch's places are not in `rest`.
-fn layout(rest: &[&ResolvedCommandJournalEntry], lay: Lay<'_>) -> Option<Vec<Item>> {
-    let command = |r: usize| rest.get(r).and_then(|entry| entry.command.as_ref());
+fn layout(rest: &[&ResolvedCommandJournalEntry], lay: Lay) -> Option<Vec<Item>> {
     let mut before: BTreeMap<usize, Vec<Item>> = BTreeMap::new();
     let mut after: BTreeMap<usize, Vec<Item>> = BTreeMap::new();
     match lay {
@@ -9377,49 +9321,6 @@ fn layout(rest: &[&ResolvedCommandJournalEntry], lay: Lay<'_>) -> Option<Vec<Ite
                 (1..members).map(|j| Item::Member(Part::Block, j)).collect(),
             );
         }
-        Lay::Batches(batches) => {
-            for (b, (cards, queue)) in batches.iter().enumerate() {
-                let moved = (0..rest.len()).rfind(|&r| {
-                    matches!(command(r), Some(ResolvedRulesCommand::ZoneChange(change))
-                        if change.from == Zone::Library && cards.contains(&change.object.object_id))
-                })?;
-                let consume = (moved..rest.len()).find(|&r| {
-                    matches!(command(r), Some(ResolvedRulesCommand::TriggerCollection(collection))
-                        if matches!(collection.collection, ResolvedTriggerCollection::ConsumeBeforePriority { .. }))
-                })?;
-                let defer_at = match consume.checked_sub(1) {
-                    Some(r) if command(r).is_none() => r,
-                    _ => consume,
-                };
-                let pass = (consume..rest.len()).find(|&r| priority_pass(rest[r]))?;
-                // The first-queued reset needs a removal after the run.
-                let removal = (pass..rest.len())
-                    .find(|&r| matches!(command(r), Some(ResolvedRulesCommand::StackRemoval(_))))?;
-                before
-                    .entry(defer_at)
-                    .or_default()
-                    .push(Item::Member(Part::Defer, b));
-                let run = after.entry(pass).or_default();
-                run.push(Item::Member(Part::Withdraw, b));
-                run.extend(queue.iter().map(|&j| Item::Member(Part::Push, j)));
-                let (&last, earlier) = queue.split_last()?;
-                run.extend([
-                    Item::Member(Part::Opening, last),
-                    Item::Member(Part::Block, last),
-                ]);
-                for (at, &j) in earlier.iter().enumerate().rev() {
-                    run.extend([
-                        Item::Member(Part::Opening, j),
-                        Item::Member(Part::Reset, queue[at + 1]),
-                        Item::Member(Part::Block, j),
-                    ]);
-                }
-                after
-                    .entry(removal)
-                    .or_default()
-                    .push(Item::Member(Part::Reset, queue[0]));
-            }
-        }
     }
     let mut items = Vec::with_capacity(rest.len());
     for r in 0..rest.len() {
@@ -9430,16 +9331,13 @@ fn layout(rest: &[&ResolvedCommandJournalEntry], lay: Lay<'_>) -> Option<Vec<Ite
     Some(items)
 }
 
-/// A slice partitioned into its remainder and its parts: a run's members (`Laid::of`), or a
-/// repetition's occurrences and batches (`Laid::of_occurrences`).
+/// A slice partitioned into its remainder and its parts: a run's members (`Laid::of`).
 #[derive(Debug, Clone)]
 struct Laid {
     members: Vec<RunMember>,
     places: Places,
     items: Vec<Item>,
     anchors: (usize, usize),
-    occurrences: Vec<LaidOccurrence>,
-    batches: Vec<LaidBatch>,
 }
 
 impl Laid {
@@ -9532,8 +9430,6 @@ impl Laid {
             },
             items,
             anchors,
-            occurrences: Vec::new(),
-            batches: Vec::new(),
         })
     }
 }
@@ -9794,13 +9690,13 @@ impl Law {
 /// a value no record draws, at its own record); one the repetition before the law's start carried
 /// moves to the same offset in the destination's predecessor window; an older one stays. A reading
 /// of a subject the parts move moves by what they add before it. `owner` is the template's member
-/// or occurrence (or batch, flagged) and the destination's it moves to (`None`: the remainder);
+/// and the destination's it moves to (`None`: the remainder);
 /// `sums` is each side's laid-before sums under the law; `cards` renames each library card the
 /// records name.
 struct Mover<'a> {
     law: &'a Law,
     sums: &'a [LaidSums; 2],
-    owner: Option<(bool, usize, usize)>,
+    owner: Option<(usize, usize)>,
     renamed: Option<(&'a MemberBinding, &'a MemberBinding)>,
     cards: &'a [(ObjectId, ObjectId)],
     /// Each identity a pool unit the records take by position names, to its successor's.
@@ -9823,13 +9719,13 @@ struct LaidSums {
 }
 
 impl LaidSums {
-    /// Each side's sums under `law`, side by side with `items` and `kinds`.
-    fn sides(law: &Law, items: [&[Item]; 2], kinds: [&[usize]; 2]) -> [Self; 2] {
-        [0, 1].map(|side| Self::of(&law.added, items[side], kinds[side]))
+    /// Each side's sums under `law`, side by side with `items`.
+    fn sides(law: &Law, items: [&[Item]; 2]) -> [Self; 2] {
+        [0, 1].map(|side| Self::of(&law.added, items[side]))
     }
 
     /// `items`' sums, each item adding its kind's addition.
-    fn of(added: &Additions, items: &[Item], kinds: &[usize]) -> Self {
+    fn of(added: &Additions, items: &[Item]) -> Self {
         #[cfg(feature = "test-support")]
         crate::game::perf_counters::record_laid_items_summed(items.len() as u64);
         let mut at = BTreeMap::new();
@@ -9837,7 +9733,7 @@ impl LaidSums {
             added.keys().map(|&(_, key)| (key, vec![0])).collect();
         for (index, item) in items.iter().enumerate() {
             at.entry(*item).or_insert(index);
-            let item = Self::kind(kinds, *item);
+            let item = Self::kind(*item);
             for (key, sums) in &mut sums {
                 sums.push(sums[index] + level(added, (item, *key)));
             }
@@ -9845,12 +9741,10 @@ impl LaidSums {
         Self { at, sums }
     }
 
-    /// The template item whose addition `item` adds: its owner's kind's part, a batch's the
-    /// collection's.
-    fn kind(kinds: &[usize], item: Item) -> Item {
+    /// The template item whose addition `item` adds: member 0's part.
+    fn kind(item: Item) -> Item {
         match item {
-            Item::Member(part, _) if part.batch() => Item::Member(part, 0),
-            Item::Member(part, j) => Item::Member(part, kinds.get(j).copied().unwrap_or(0)),
+            Item::Member(part, _) => Item::Member(part, 0),
             Item::Rest(r) => Item::Rest(r),
         }
     }
@@ -9868,9 +9762,7 @@ impl Mover<'_> {
     fn to(&self, place: Place) -> Option<Place> {
         match (place, self.owner) {
             (Place::Rest(r), _) => Some(Place::Rest(r)),
-            (Place::Member(part, from, offset), Some((batch, owner, to)))
-                if part.batch() == batch && from == owner =>
-            {
+            (Place::Member(part, from, offset), Some((owner, to))) if from == owner => {
                 Some(Place::Member(part, to, offset))
             }
             (Place::Member(..), _) => None,
@@ -10153,8 +10045,6 @@ struct Inserter<'a> {
     queued: BTreeMap<ObjectId, crate::game::triggers::TriggerPlacementKey>,
     answered: Vec<ObjectId>,
     prompt: Option<(Vec<PromptLabel>, Vec<PromptLabel>, Vec<ObjectId>)>,
-    /// Each laid batch's elements, in queue order.
-    batches: Vec<Vec<PendingTriggerContext>>,
 }
 
 impl Inserter<'_> {
@@ -10164,28 +10054,6 @@ impl Inserter<'_> {
             crate::game::triggers::trigger_placement_key(frame, row),
             row.pending.source_id,
         )
-    }
-
-    /// Lays batch `b`'s elements in place of those its part's list holds; a part's node opener
-    /// holds no list.
-    fn elements(&self, b: usize, entry: &mut ResolvedCommandJournalEntry) -> Option<()> {
-        if entry.command.is_none() {
-            return Some(());
-        }
-        let elements = self.batches.get(b)?;
-        let list = batch_list(entry)?;
-        let measured = list.element_count();
-        for element in elements {
-            if !list.insert_element(list.element_count(), element) {
-                return None;
-            }
-        }
-        let keep: Vec<bool> = (0..measured)
-            .map(|_| false)
-            .chain(elements.iter().map(|_| true))
-            .collect();
-        list.retain(&keep);
-        Some(())
     }
 
     fn record(&mut self, walk: impl FnOnce(&mut dyn FnMut(Operand<'_>))) -> bool {
@@ -10363,15 +10231,13 @@ impl Inserter<'_> {
     }
 }
 
-/// Measured records that a later repetition's parts are moved from: a run's member 2, or a
-/// library-order law's remainder, kind or collection, under the law and layout they were measured
-/// by.
+/// Measured records that a later repetition's parts are moved from: a run's member 2, under the
+/// law and layout they were measured by.
 #[derive(Debug, Clone)]
 struct Template {
     law: Law,
     laid: Laid,
-    /// The template's records (member 2's parts, or a library-order remainder's, kind's or
-    /// collection's), and their places.
+    /// The template's records (member 2's parts), and their places.
     records: RepetitionSlice,
     places: Places,
     stepped: Footprint,
@@ -10599,14 +10465,14 @@ impl Template {
         };
         let items = layout(&entries_of(remainder), lay)?;
         let template = &self.laid.members.get(1)?.binding;
-        let sums = LaidSums::sides(&self.law, [&self.laid.items, &items], [&[], &[]]);
+        let sums = LaidSums::sides(&self.law, [&self.laid.items, &items]);
         let mut parts = Vec::new();
         let mut members = vec![(bindings.first()?, first_entry)];
         for (j, binding) in bindings.iter().enumerate().skip(1) {
             let mover = Mover {
                 law: &self.law,
                 sums: &sums,
-                owner: Some((false, 1, j)),
+                owner: Some((1, j)),
                 renamed: Some((template, binding)),
                 cards: &[],
                 units: &[],
@@ -10630,7 +10496,6 @@ impl Template {
             queued: BTreeMap::new(),
             answered: Vec::new(),
             prompt: None,
-            batches: Vec::new(),
         };
         Self::lay(remainder, &parts, &sums[1].at, inserter).map(|(slice, _)| slice)
     }
@@ -10698,9 +10563,6 @@ impl Template {
             match *place {
                 Place::Rest(_) => {
                     inserted &= inserter.record(|f| entry.operands(&mut |o| f(o)));
-                }
-                Place::Member(part, b, _) if part.batch() => {
-                    inserted &= inserter.elements(b, Arc::make_mut(entry)).is_some();
                 }
                 Place::Member(..) => {}
             }
@@ -10790,8 +10652,6 @@ enum OccurrenceLaw {
         count: u64,
         factor: u64,
     },
-    /// The triggers that the cards a repetition moves out of a library fire, tallied.
-    LibraryOrder(LibraryOrder),
 }
 
 /// D4d: the members of the repetition starting at `frame`, bound from their sources as the
@@ -10882,14 +10742,14 @@ pub(crate) fn tally_members(
         serial: (0, 0),
         subjects: Vec::new(),
     };
-    let sums = LaidSums::sides(&law, [&items[..1], &items], [&[], &[]]);
+    let sums = LaidSums::sides(&law, [&items[..1], &items]);
     let mut tallied = RepetitionSlice::default();
     for (index, entry) in members.iter().enumerate() {
         let to = MemberBinding::of_entry(entry)?;
         let mover = Mover {
             law: &law,
             sums: &sums,
-            owner: Some((false, 1, index + 2)),
+            owner: Some((1, index + 2)),
             renamed: Some((&named, &to)),
             cards: &[],
             units: &[],
@@ -10950,11 +10810,7 @@ fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<Cert
         footprints: [template.start_footprint.clone(), Footprint::of(s1, 1)],
     };
     // Condition 2: member 1 of each slice binds whichever source the order resolves first.
-    let sums = LaidSums::sides(
-        &template.law,
-        [&template.laid.items, &laid.items],
-        [&[], &[]],
-    );
+    let sums = LaidSums::sides(&template.law, [&template.laid.items, &laid.items]);
     let mover = Mover {
         law: &template.law,
         sums: &sums,
@@ -11013,527 +10869,6 @@ fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<Cert
     })
 }
 
-/// One occurrence of a measured slice: its stack entry, kind and card, its push, removal and
-/// reset entries, and its batch.
-#[derive(Debug, Clone)]
-struct LaidOccurrence {
-    kind: OccurrenceKind,
-    card: ObjectId,
-    push: usize,
-    removal: usize,
-    reset: usize,
-    batch: usize,
-}
-
-/// CR 603.3b: one collection of a slice's occurrences: its deferral and withdrawal entries, and
-/// its occurrences in queue order.
-#[derive(Debug, Clone)]
-struct LaidBatch {
-    defer: usize,
-    withdraw: usize,
-    queue: Vec<usize>,
-}
-
-/// The card a trigger event moved.
-fn event_card(event: Option<&GameEvent>) -> Option<ObjectId> {
-    match event? {
-        GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
-        _ => None,
-    }
-}
-
-/// Whether a trigger of `source` with `definition`, fired by `card`'s move, is `kind`'s.
-fn fired_as(
-    kind: &OccurrenceKind,
-    card: ObjectId,
-    (source, definition, event): (ObjectId, Option<&TriggerDefinitionRef>, Option<&GameEvent>),
-) -> bool {
-    source == kind.source && definition == Some(&kind.definition) && event_card(event) == Some(card)
-}
-
-fn pushed_as(entry: &StackEntry, kind: &OccurrenceKind, card: ObjectId) -> bool {
-    match &entry.kind {
-        StackEntryKind::TriggeredAbility {
-            ability,
-            trigger_event,
-            ..
-        } => fired_as(
-            kind,
-            card,
-            (
-                entry.source_id,
-                ability.trigger_definition_ref.as_ref(),
-                trigger_event.as_ref(),
-            ),
-        ),
-        _ => false,
-    }
-}
-
-fn queued_as(context: &PendingTriggerContext, kind: &OccurrenceKind, card: ObjectId) -> bool {
-    let pending = &context.pending;
-    fired_as(
-        kind,
-        card,
-        (
-            pending.source_id,
-            pending.ability.trigger_definition_ref.as_ref(),
-            pending.trigger_event.as_ref(),
-        ),
-    )
-}
-
-/// The deferral's contexts and the withdrawal's elements a batch part carries.
-fn batch_list(entry: &mut ResolvedCommandJournalEntry) -> Option<&mut dyn ListEdit> {
-    match &mut entry.command {
-        Some(ResolvedRulesCommand::TriggerCollection(command)) => match &mut command.collection {
-            ResolvedTriggerCollection::DeferPending { contexts } => Some(contexts),
-            ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(withdrawal)) => {
-                Some(withdrawal)
-            }
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-impl Laid {
-    /// `slice`'s occurrences, each a card `walk` tallies whose trigger the repetition
-    /// pushed, laid by position: each batch's deferral and withdrawal, and each occurrence's push,
-    /// opening, block and reset. Each command goes with the journal entry before it, nodes with
-    /// their first journal entry, settle points with the entry before them; a node whose second
-    /// entry is a reset is opened at its first entry after it. `None` when a collection carries an
-    /// element its batch's occurrences do not own, a reset lies outside the slice, parts overlap, or the measured layout is not the authority's. With the slice in that
-    /// order, each reset referring only to itself and joining no node, and each of its entries'
-    /// index in `slice`.
-    fn of_occurrences(
-        slice: &RepetitionSlice,
-        start: &GameState,
-        walk: &PositionalWalk,
-    ) -> Option<(Self, RepetitionSlice, Vec<usize>)> {
-        let entries = &slice.entries;
-        let n = entries.len();
-        let command = |i: usize| entries.get(i).and_then(|entry| entry.command.as_ref());
-        let lead = |i: usize| match i.checked_sub(1) {
-            Some(before) if command(before).is_none() => before,
-            _ => i,
-        };
-        let removal_of = |entry: ObjectId| {
-            (0..n).find(|&i| {
-                matches!(command(i), Some(ResolvedRulesCommand::StackRemoval(removal))
-                    if removal.entry.id == entry)
-            })
-        };
-        let removals = |range: std::ops::Range<usize>| {
-            range.filter(|&i| matches!(command(i), Some(ResolvedRulesCommand::StackRemoval(_))))
-        };
-        // The deferred queue as the slice builds it: the deferral each context came from.
-        let mut queue: Vec<Option<usize>> = vec![None; start.deferred_triggers.len()];
-        let mut withdrawn: BTreeMap<usize, Vec<Option<usize>>> = BTreeMap::new();
-        let mut last_withdraw = None;
-        let mut unmatched: Vec<&Occurrence> = walk.occurrences.iter().collect();
-        let mut pushed: Vec<(usize, &Occurrence, usize, ObjectId)> = Vec::new();
-        for i in 0..n {
-            match command(i) {
-                Some(ResolvedRulesCommand::TriggerCollection(collection)) => {
-                    match &collection.collection {
-                        ResolvedTriggerCollection::DeferPending { contexts } => {
-                            queue.extend(contexts.iter().map(|_| Some(i)));
-                        }
-                        ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(
-                            withdrawal,
-                        )) => {
-                            let origins = (withdrawal.positions.iter())
-                                .map(|&position| queue.get(position).copied().flatten())
-                                .collect();
-                            for &position in withdrawal.positions.iter().rev() {
-                                if position < queue.len() {
-                                    queue.remove(position);
-                                }
-                            }
-                            withdrawn.insert(i, origins);
-                            last_withdraw = Some(i);
-                        }
-                        _ => {}
-                    }
-                }
-                Some(ResolvedRulesCommand::StackPush(push)) => {
-                    let found = (unmatched.iter()).position(|occurrence| {
-                        pushed_as(&push.entry, &occurrence.kind, occurrence.card)
-                    });
-                    if let Some(at) = found {
-                        pushed.push((i, unmatched.remove(at), last_withdraw?, push.entry.id));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if !unmatched.is_empty() {
-            return None;
-        }
-        let mut batches: Vec<LaidBatch> = Vec::new();
-        let mut occurrences = Vec::new();
-        for (j, &(push, occurrence, withdraw, entry)) in pushed.iter().enumerate() {
-            let batch = match batches.iter().position(|batch| batch.withdraw == withdraw) {
-                Some(batch) => batch,
-                None => {
-                    let defer = withdrawn.get(&withdraw)?.first().copied().flatten()?;
-                    batches.push(LaidBatch {
-                        defer,
-                        withdraw,
-                        queue: Vec::new(),
-                    });
-                    batches.len() - 1
-                }
-            };
-            batches[batch].queue.push(j);
-            let removal = removal_of(entry)?;
-            // Its resolution left "that much" set, so the next top-level resolution resets it.
-            let block_end = block_end(slice, removal)?;
-            let next = removals(block_end..n).next()?;
-            let reset = (next..n)
-                .find(|&i| matches!(command(i), Some(ResolvedRulesCommand::PromptTransition(_))))?;
-            if !matches!(command(reset), Some(ResolvedRulesCommand::PromptTransition(transition))
-                if transition.transition == ResolvedPromptTransition::TopLevelResolutionBegins)
-            {
-                return None;
-            }
-            occurrences.push(LaidOccurrence {
-                kind: occurrence.kind.clone(),
-                card: occurrence.card,
-                push,
-                removal,
-                reset,
-                batch,
-            });
-        }
-        // A batch's collection carries exactly its occurrences, from one deferral.
-        for batch in &batches {
-            let origins = withdrawn.get(&batch.withdraw)?;
-            let carried = |i: usize| match command(i) {
-                Some(ResolvedRulesCommand::TriggerCollection(collection)) => {
-                    match &collection.collection {
-                        ResolvedTriggerCollection::DeferPending { contexts } => {
-                            Some(contexts.clone())
-                        }
-                        ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(
-                            withdrawal,
-                        )) => Some(withdrawal.removed.clone()),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
-            let owned = |contexts: Vec<PendingTriggerContext>| {
-                contexts.len() == batch.queue.len()
-                    && contexts.iter().zip(&batch.queue).all(|(context, &j)| {
-                        let occurrence: &LaidOccurrence = &occurrences[j];
-                        queued_as(context, &occurrence.kind, occurrence.card)
-                    })
-            };
-            if origins.iter().any(|origin| *origin != Some(batch.defer))
-                || !owned(carried(batch.defer)?)
-                || !owned(carried(batch.withdraw)?)
-            {
-                return None;
-            }
-        }
-        let mut owned: Vec<Option<(Part, usize)>> = vec![None; n];
-        fn own(
-            owned: &mut [Option<(Part, usize)>],
-            part: Part,
-            j: usize,
-            range: std::ops::RangeInclusive<usize>,
-        ) -> Option<()> {
-            for i in range {
-                if owned[i].replace((part, j)).is_some() {
-                    return None;
-                }
-            }
-            Some(())
-        }
-        for (j, occurrence) in occurrences.iter().enumerate() {
-            own(
-                &mut owned,
-                Part::Reset,
-                j,
-                occurrence.reset..=occurrence.reset,
-            )?;
-        }
-        for (b, batch) in batches.iter().enumerate() {
-            own(&mut owned, Part::Defer, b, lead(batch.defer)..=batch.defer)?;
-            own(
-                &mut owned,
-                Part::Withdraw,
-                b,
-                lead(batch.withdraw)..=batch.withdraw,
-            )?;
-        }
-        for (j, occurrence) in occurrences.iter().enumerate() {
-            let previous = removals(0..occurrence.removal).next_back()?;
-            let opening = block_opening(slice, block_end(slice, previous)?, occurrence.removal)?;
-            own(
-                &mut owned,
-                Part::Push,
-                j,
-                lead(occurrence.push)..=occurrence.push,
-            )?;
-            own(
-                &mut owned,
-                Part::Opening,
-                j,
-                lead(opening)..=occurrence.removal,
-            )?;
-            let end = block_end(slice, occurrence.removal)?;
-            for slot in &mut owned[occurrence.removal + 1..=end] {
-                match slot {
-                    None => *slot = Some((Part::Block, j)),
-                    Some((Part::Reset, other)) if *other != j => {}
-                    Some(_) => return None,
-                }
-            }
-        }
-        let is_reset = |i: usize| matches!(owned[i], Some((Part::Reset, _)));
-        let index: BTreeMap<u64, usize> = (entries.iter().enumerate())
-            .map(|(i, entry)| (entry.ordinal.0, i))
-            .collect();
-        let mut canonical: Vec<usize> = (0..n).collect();
-        for node in &slice.nodes {
-            let journal: Vec<usize> = (node.journal_ordinals.iter())
-                .map(|ordinal| index.get(&ordinal.0).copied())
-                .collect::<Option<_>>()?;
-            if let [opener, second, later @ ..] = journal.as_slice() {
-                if is_reset(*second) && !is_reset(*opener) {
-                    if let Some(&next) = later.iter().find(|&&i| !is_reset(i)) {
-                        canonical.retain(|i| i != opener);
-                        let at = canonical.iter().position(|&i| i == next)?;
-                        canonical.insert(at, *opener);
-                    }
-                }
-            }
-        }
-        let floor = Allocator::CommandOrdinal.read(start);
-        let mut stripped = slice.clone();
-        let resets: Vec<u64> = (0..n)
-            .filter(|&i| is_reset(i))
-            .map(|i| entries[i].ordinal.0)
-            .collect();
-        for node in stripped.nodes.iter_mut() {
-            let opener = node.journal_ordinals.first().copied();
-            (node.journal_ordinals).retain(|o| Some(*o) == opener || !resets.contains(&o.0));
-        }
-        for i in (0..n).filter(|&i| is_reset(i)) {
-            let entry = Arc::make_mut(stripped.entries.get_mut(i)?);
-            let own = entry.ordinal.0;
-            entry.operands(&mut |operand| {
-                if let Operand::Id(Allocator::CommandOrdinal, value) = operand {
-                    if *value >= floor {
-                        *value = own;
-                    }
-                }
-            });
-        }
-        let mut places = vec![Place::Rest(0); n];
-        let mut offsets: BTreeMap<(Part, usize), usize> = BTreeMap::new();
-        let mut rest = 0;
-        for &i in &canonical {
-            places[i] = match owned[i] {
-                Some((part, j)) => {
-                    let offset = offsets.entry((part, j)).or_insert(0);
-                    *offset += 1;
-                    Place::Member(part, j, *offset - 1)
-                }
-                None => {
-                    rest += 1;
-                    Place::Rest(rest - 1)
-                }
-            };
-        }
-        let canonical_slice = reordered(&stripped, &canonical, floor)?;
-        let nodes = (canonical_slice.nodes.iter())
-            .map(|node| {
-                let at = node.journal_ordinals.first()?.0.checked_sub(floor)?;
-                Some(places[*canonical.get(usize::try_from(at).ok()?)?])
-            })
-            .collect::<Option<_>>()?;
-        let settles = (slice.settles.iter())
-            .map(|settle| Some(places[*index.get(&settle.0.checked_sub(1)?)?]))
-            .collect::<Option<_>>()?;
-        let reduced: Vec<&ResolvedCommandJournalEntry> = (canonical.iter())
-            .filter(|&&i| owned[i].is_none())
-            .map(|&i| entries[i].as_ref())
-            .collect();
-        let laid: Vec<LaidCards> = (batches.iter())
-            .map(|batch| {
-                let cards = batch.queue.iter().map(|&j| occurrences[j].card).collect();
-                (cards, batch.queue.clone())
-            })
-            .collect();
-        let items = layout(&reduced, Lay::Batches(&laid))?;
-        let mut measured: Vec<Item> = canonical.iter().map(|&i| places[i].item()).collect();
-        measured.dedup();
-        if measured != items {
-            return None;
-        }
-        let laid = Self {
-            members: Vec::new(),
-            places: Places {
-                entries: canonical.iter().map(|&i| places[i]).collect(),
-                nodes,
-                settles,
-            },
-            items,
-            anchors: (0, 0),
-            occurrences,
-            batches,
-        };
-        Some((laid, canonical_slice, canonical))
-    }
-
-    /// CR 603.3b: the context occurrence `j`'s batch deferral carries for it, at its queue
-    /// position in `slice`, the slice laid.
-    fn element(&self, slice: &RepetitionSlice, j: usize) -> Option<PendingTriggerContext> {
-        let batch = self.batches.get(self.occurrences.get(j)?.batch)?;
-        let position = batch.queue.iter().position(|&o| o == j)?;
-        let mut defer = (**slice.entries.get(batch.defer)?).clone();
-        (batch_list(&mut defer)?.element(position))
-            .downcast_ref::<PendingTriggerContext>()
-            .cloned()
-    }
-}
-
-/// `slice`'s entries in `order`, each command ordinal at or above `floor` renumbered to its
-/// entry's position from `floor`, and its nodes in their openers' order, each taking the slice's
-/// node ordinals in that order; `None` when one names no entry.
-fn reordered(slice: &RepetitionSlice, order: &[usize], floor: u64) -> Option<RepetitionSlice> {
-    let renamed: BTreeMap<u64, u64> = (order.iter().enumerate())
-        .map(|(k, &i)| Some((slice.entries.get(i)?.ordinal.0, floor + k as u64)))
-        .collect::<Option<_>>()?;
-    let mut named = true;
-    let mut moved = RepetitionSlice {
-        entries: order.iter().map(|&i| slice.entries[i].clone()).collect(),
-        nodes: slice.nodes.clone(),
-        produced: slice.produced.clone(),
-        spent: slice.spent.clone(),
-        settles: im::Vector::new(),
-    };
-    moved.operands(&mut |operand| {
-        if let Operand::Id(Allocator::CommandOrdinal, value) = operand {
-            if *value >= floor {
-                match renamed.get(value) {
-                    Some(next) => *value = *next,
-                    None => named = false,
-                }
-            }
-        }
-    });
-    // A settle point names the ordinal after its entry's.
-    for settle in &slice.settles {
-        let next = match settle.0.checked_sub(1) {
-            Some(entry) if entry >= floor => renamed.get(&entry)? + 1,
-            _ => settle.0,
-        };
-        moved.settles.push_back(ResolvedCommandOrdinal(next));
-    }
-    // A node's ordinal is drawn when its opener is journaled.
-    let mut ordinals: Vec<u64> = moved.nodes.iter().map(|node| node.ordinal.0).collect();
-    ordinals.sort_unstable();
-    let mut nodes: Vec<SettlementNode> = moved.nodes.iter().cloned().collect();
-    nodes.sort_by_key(|node| node.journal_ordinals.first().map(|ordinal| ordinal.0));
-    let renode: BTreeMap<u64, u64> = (nodes.iter().zip(ordinals))
-        .map(|(node, ordinal)| (node.ordinal.0, ordinal))
-        .collect();
-    moved.nodes = nodes.into_iter().collect();
-    moved.operands(&mut |operand| {
-        if let Operand::Id(Allocator::NodeOrdinal, value) = operand {
-            if let Some(next) = renode.get(value) {
-                *value = *next;
-            }
-        }
-    });
-    named.then_some(moved)
-}
-
-/// The canonical order undone on a laid slice whose entries are at `places`: each reset laid
-/// back after the opener of the node of the first prompt transition after it, joining that node
-/// second, and referring to the opener again.
-fn reopened(slice: &RepetitionSlice, places: &[Place]) -> Option<RepetitionSlice> {
-    let floor = slice.entries.iter().map(|entry| entry.ordinal.0).min()?;
-    let is_reset = |i: usize| matches!(places.get(i), Some(Place::Member(Part::Reset, ..)));
-    let entry = |i: usize| &slice.entries[i];
-    let mut order: Vec<usize> = (0..slice.entries.len()).collect();
-    let mut joins = Vec::new();
-    let mut at = 0;
-    while at < order.len() {
-        if is_reset(order[at]) {
-            let next = (at + 1..order.len()).find(|&k| {
-                !is_reset(order[k])
-                    && matches!(
-                        entry(order[k]).command,
-                        Some(ResolvedRulesCommand::PromptTransition(_))
-                    )
-            })?;
-            let RulesExecutionNodeRef::Proposal(opener) = entry(order[next]).node else {
-                return None;
-            };
-            let from = order.iter().position(|&i| entry(i).ordinal == opener)?;
-            joins.push((order[at], order[from]));
-            if from > at {
-                let opener = order.remove(from);
-                order.insert(at, opener);
-                at += 1;
-            }
-        }
-        at += 1;
-    }
-    let mut laid = reordered(slice, &order, floor)?;
-    let position: BTreeMap<usize, u64> = (order.iter().enumerate())
-        .map(|(k, &i)| (i, floor + k as u64))
-        .collect();
-    for (reset, opener) in joins {
-        let (reset, opener) = (position[&reset], position[&opener]);
-        let entry = Arc::make_mut(laid.entries.get_mut(usize::try_from(reset - floor).ok()?)?);
-        entry.operands(&mut |operand| {
-            if let Operand::Id(Allocator::CommandOrdinal, value) = operand {
-                if *value == reset {
-                    *value = opener;
-                }
-            }
-        });
-        entry.ordinal = ResolvedCommandOrdinal(reset);
-        let node = (laid.nodes.iter_mut())
-            .find(|node| node.journal_ordinals.first().map(|o| o.0) == Some(opener))?;
-        node.journal_ordinals
-            .insert(1, ResolvedCommandOrdinal(reset));
-    }
-    let mut settles: Vec<ResolvedCommandOrdinal> = laid.settles.iter().copied().collect();
-    settles.sort_unstable();
-    laid.settles = settles.into_iter().collect();
-    Some(laid)
-}
-
-/// The subjects whose readings the parts move by what they add: each balance, and each count
-/// but a sequence's length, that a reading of `slices` reads.
-fn read_subjects(slices: &[&RepetitionSlice]) -> Vec<ReadingSubject> {
-    let mut subjects = Vec::new();
-    for slice in slices {
-        (*slice).clone().operands(&mut |operand| {
-            if let Operand::Reading(
-                subject @ (ReadingSubject::Balance(..) | ReadingSubject::Count(_)),
-                _,
-            ) = operand
-            {
-                if !matches!(subject, ReadingSubject::Count(Count::Length(_)))
-                    && !subjects.contains(&subject)
-                {
-                    subjects.push(subject);
-                }
-            }
-        });
-    }
-    subjects
-}
-
 fn read_subject(subject: &ReadingSubject, state: &GameState) -> i128 {
     match subject {
         ReadingSubject::Balance(balance, held) => balance.read(state, *held),
@@ -11544,535 +10879,15 @@ fn read_subject(subject: &ReadingSubject, state: &GameState) -> i128 {
     .unwrap_or(0)
 }
 
-/// A `LibraryOrder` delta's templates: the second measured slice's remainder, which every
-/// repetition is moved from; each kind's; and the collection's, with its batch there. With the
-/// remainder's positional side and the strides of the remainder, of a batch and of each kind's
-/// occurrence (CR 603.2c + CR 732.1b).
-#[derive(Debug, Clone)]
-struct LibraryOrder {
-    remainder: Template,
-    kinds: Vec<KindTemplate>,
-    collection: (Template, usize),
-    side: TemplateSide,
-    rates: OccurrenceRates,
-    holder: PlayerId,
-}
-
-/// An occurrence kind's template: its first measured occurrence's parts, that occurrence and its
-/// card there, and the element its batch's collection carries for it.
-#[derive(Debug, Clone)]
-struct KindTemplate {
-    kind: OccurrenceKind,
-    template: Template,
-    owner: usize,
-    card: ObjectId,
-    element: PendingTriggerContext,
-}
-
-impl KindTemplate {
-    /// Binds `record`, cut from this template, to `card`, whose move out of its library
-    /// `remainder` holds.
-    fn bind(
-        &self,
-        record: &mut impl AdvanceOperands,
-        card: ObjectId,
-        remainder: &RepetitionSlice,
-    ) -> Option<()> {
-        // CR 603.2: the trigger event is the destination's own move of its card.
-        let moving = remainder
-            .entries
-            .iter()
-            .find_map(|entry| match &entry.command {
-                Some(ResolvedRulesCommand::ZoneChange(change))
-                    if change.from == Zone::Library && change.object.object_id == card =>
-                {
-                    Some(change.zone_change_record.clone())
-                }
-                _ => None,
-            })?;
-        record.operands(&mut |operand| match operand {
-            Operand::Object(id, _) if *id == self.card => *id = card,
-            Operand::CardSnapshotEnd(snapshot) if snapshot.object_id == card => {
-                *snapshot = moving.clone();
-            }
-            _ => {}
-        });
-        Some(())
-    }
-}
-
-/// Δ_r = R + b_r·C + Σ_k n_{r,k}·M_k per allocator, and the serial's constant steps.
-#[derive(Debug, Clone)]
-struct OccurrenceRates {
-    remainder: BTreeMap<Allocator, i128>,
-    collection: BTreeMap<Allocator, i128>,
-    kinds: Vec<BTreeMap<Allocator, i128>>,
-    serial: u64,
-}
-
-impl OccurrenceRates {
-    fn strides(&self, batches: usize, kinds: impl IntoIterator<Item = usize>) -> Option<Strides> {
-        let mut numeric = self.remainder.clone();
-        let mut add = |rates: &BTreeMap<Allocator, i128>, times: i128| {
-            for (allocator, rate) in rates {
-                *numeric.entry(*allocator).or_insert(0) += times * rate;
-            }
-        };
-        add(&self.collection, batches as i128);
-        for kind in kinds {
-            add(self.kinds.get(kind)?, 1);
-        }
-        Some(Strides {
-            numeric: numeric
-                .into_iter()
-                .map(|(allocator, stride)| Some((allocator, u64::try_from(stride).ok()?)))
-                .collect::<Option<_>>()?,
-            interaction_serial: self.serial,
-        })
-    }
-}
-
-impl LibraryOrder {
-    fn template(&self, kind: &OccurrenceKind) -> Option<usize> {
-        self.kinds
-            .iter()
-            .position(|template| template.kind == *kind)
-    }
-
-    /// Each occurrence's kind, of the slice `laid` lays.
-    fn kinds_of(&self, laid: &Laid) -> Option<Vec<usize>> {
-        (laid.occurrences.iter())
-            .map(|occurrence| self.template(&occurrence.kind))
-            .collect()
-    }
-
-    /// `reduce`'s inverse: `rest`'s records moved to `destination`, with a batch
-    /// laid for each collection of `walk`'s occurrences there and its occurrences laid by the
-    /// layout, each part its kind's or the collection's template moved by the operand rule and
-    /// bound to its card; and the strides the repetition moves the marks by.
-    fn expand(
-        &self,
-        rest: &Template,
-        walk: &PositionalWalk,
-        destination: &Destination<'_>,
-    ) -> Option<(RepetitionSlice, Strides)> {
-        let frame = destination.start;
-        let side = TemplateSide::from_parts(&rest.records, &rest.start);
-        let (successors, ..) = resolve_positions(&side.cards, &side.prefix, frame).ok()?;
-        let entries = entries_of(&rest.records);
-        let command = |r: usize| entries[r].command.as_ref();
-        // CR 603.3b: a mill's moved cards fire one collection; its contexts queue by the
-        // collection's placement key, ties in the mill's card order.
-        let mut occurrences: Vec<(usize, usize, usize, ObjectId, ObjectId)> = Vec::new();
-        for occurrence in &walk.occurrences {
-            let (card, _) = successors
-                .iter()
-                .find(|(_, next)| next.id == occurrence.card)?;
-            let moved = (0..entries.len()).find(|&r| {
-                matches!(command(r), Some(ResolvedRulesCommand::ZoneChange(change))
-                    if change.from == Zone::Library && change.object.object_id == card.id)
-            })?;
-            let consume = (moved..entries.len()).find(|&r| {
-                matches!(command(r), Some(ResolvedRulesCommand::TriggerCollection(collection))
-                    if matches!(collection.collection, ResolvedTriggerCollection::ConsumeBeforePriority { .. }))
-            })?;
-            let kind = self.template(&occurrence.kind)?;
-            occurrences.push((consume, moved, kind, card.id, occurrence.card));
-        }
-        occurrences.sort_by_key(|&(consume, moved, ..)| (consume, moved));
-        let mut batches: Vec<(usize, LaidCards)> = Vec::new();
-        for (j, &(consume, _, _, card, _)) in occurrences.iter().enumerate() {
-            match batches.iter_mut().find(|(at, _)| *at == consume) {
-                Some((_, (cards, queue))) => {
-                    cards.push(card);
-                    queue.push(j);
-                }
-                None => batches.push((consume, (vec![card], vec![j]))),
-            }
-        }
-        for (_, (_, queue)) in &mut batches {
-            let element = |j: usize| &self.kinds[occurrences[j].2].element;
-            queue.sort_by_key(|&j| Inserter::collected_key(frame, element(j)));
-        }
-        let laid: Vec<LaidCards> = batches.into_iter().map(|(_, batch)| batch).collect();
-        let items = layout(&entries, Lay::Batches(&laid))?;
-        let kinds: Vec<usize> = occurrences.iter().map(|occurrence| occurrence.2).collect();
-        let rest_kinds = self.kinds_of(&rest.laid)?;
-        let rest_sums =
-            LaidSums::sides(&rest.law, [&rest.laid.items, &items], [&rest_kinds, &kinds]);
-        let mover = Mover {
-            law: &rest.law,
-            sums: &rest_sums,
-            owner: None,
-            renamed: None,
-            cards: &[],
-            units: &[],
-            destination,
-        };
-        let remainder = rest.moved(&rest.records, &rest.places, &mover)?;
-        let occurring: BTreeSet<usize> = kinds.iter().copied().collect();
-        let kind_sums = (occurring.into_iter())
-            .map(|kind| {
-                let template = &self.kinds[kind].template;
-                let template_kinds = self.kinds_of(&template.laid)?;
-                let items = [&template.laid.items[..], &items];
-                let sums = LaidSums::sides(&template.law, items, [&template_kinds, &kinds]);
-                Some((kind, sums))
-            })
-            .collect::<Option<BTreeMap<_, _>>>()?;
-        let mut parts = Vec::new();
-        for (j, &(_, _, kind, _, card)) in occurrences.iter().enumerate() {
-            let template = &self.kinds[kind];
-            let mover = Mover {
-                law: &template.template.law,
-                sums: kind_sums.get(&kind)?,
-                owner: Some((false, template.owner, j)),
-                renamed: None,
-                cards: &[(template.card, card)],
-                units: &[],
-                destination,
-            };
-            let (mut moved, places) = template.template.part(&mover)?;
-            template.bind(&mut moved, card, &remainder)?;
-            parts.push((moved, places));
-        }
-        let (collection, batch) = &self.collection;
-        let collection_kinds = self.kinds_of(&collection.laid)?;
-        let collection_sums = LaidSums::sides(
-            &collection.law,
-            [&collection.laid.items, &items],
-            [&collection_kinds, &kinds],
-        );
-        for b in 0..laid.len() {
-            let mover = Mover {
-                law: &collection.law,
-                sums: &collection_sums,
-                owner: Some((true, *batch, b)),
-                renamed: None,
-                cards: &[],
-                units: &[],
-                destination,
-            };
-            parts.push(collection.part(&mover)?);
-        }
-        let mut elements = Vec::new();
-        for (_, queue) in &laid {
-            let mut batch = Vec::new();
-            for &j in queue {
-                let (_, _, kind, _, card) = occurrences[j];
-                let template = &self.kinds[kind];
-                let mut element = template.element.clone();
-                template.bind(&mut element, card, &remainder)?;
-                batch.push(element);
-            }
-            elements.push(batch);
-        }
-        let inserter = Inserter {
-            frame,
-            members: Vec::new(),
-            pushes: BTreeMap::new(),
-            queued: BTreeMap::new(),
-            answered: Vec::new(),
-            prompt: None,
-            batches: elements,
-        };
-        let (slice, places) = Template::lay(&remainder, &parts, &rest_sums[1].at, inserter)?;
-        Some((
-            reopened(&slice, &places)?,
-            self.rates.strides(laid.len(), kinds)?,
-        ))
-    }
-}
-
-/// Certifies `frames` as a library-order pair (CR 603.2c + CR 732.1b) from each measured
-/// repetition's walk. Each slice is laid by its occurrences; slice 1's remainder moved onto `s1`
-/// is slice 2's, offered values taken; both give one remainder stride R; and each slice is its
-/// remainder expanded over its own occurrences, and re-applied from its start with the law's
-/// strides reaches its end.
-fn certify_library_order(
-    frames: [&GameState; 3],
-    walks: [PositionalWalk; 2],
-    holder: PlayerId,
-) -> Option<CertifiedDelta> {
-    use strum::IntoEnumIterator;
-    let [s0, s1, s2] = frames;
-    if !frames.into_iter().all(offers_nothing) {
-        return None;
-    }
-    let slices = [slice_between(s0, s1)?, slice_between(s1, s2)?];
-    let laid: Vec<(Laid, RepetitionSlice, Vec<usize>)> = (0..2)
-        .map(|m| Laid::of_occurrences(&slices[m], frames[m], &walks[m]))
-        .collect::<Option<_>>()?;
-    let subjects = read_subjects(&[&laid[0].1, &laid[1].1]);
-    let measured: Vec<_> = (laid.iter().enumerate())
-        .map(|(m, (at, canonical, order))| {
-            drawn_and_added(
-                frames[m], &slices[m], canonical, order, &at.places, &subjects,
-            )
-        })
-        .collect::<Option<_>>()?;
-    // A kind's template is its first occurrence; the collection's, the first batch.
-    let mut kinds: Vec<(OccurrenceKind, usize, usize)> = Vec::new();
-    for (m, (at, ..)) in laid.iter().enumerate() {
-        for (j, occurrence) in at.occurrences.iter().enumerate() {
-            if !kinds.iter().any(|(kind, ..)| *kind == occurrence.kind) {
-                kinds.push((occurrence.kind.clone(), m, j));
-            }
-        }
-    }
-    let collection = laid.iter().position(|(at, ..)| !at.batches.is_empty())?;
-    // A kind's parts add what its template's do; a batch's, what the collection's do.
-    let mut parts = Additions::new();
-    for (k, (_, m, j)) in kinds.iter().enumerate() {
-        for (&(item, key), &by) in &measured[*m].1 {
-            if let Item::Member(part, owner) = item {
-                if !part.batch() && owner == *j {
-                    parts.insert((Item::Member(part, k), key), by);
-                }
-            }
-        }
-    }
-    for (&(item, key), &by) in &measured[collection].1 {
-        if matches!(item, Item::Member(part, 0) if part.batch()) {
-            parts.insert((item, key), by);
-        }
-    }
-    // An allocator no record names draws only inside a firing, so its rate is the firing's.
-    let named: BTreeSet<Allocator> = (measured.iter())
-        .flat_map(|(drawn, _)| drawn.keys())
-        .filter_map(|(key, _)| match key {
-            SeqKey::Alloc(allocator) => Some(*allocator),
-            SeqKey::Len(_) | SeqKey::Read(_) => None,
-        })
-        .collect();
-    let rate = |item: Item, allocator: Allocator| level(&parts, (item, SeqKey::Alloc(allocator)));
-    let mut kind_rates = Vec::new();
-    for (k, (kind, m, _)) in kinds.iter().enumerate() {
-        let start = frames[*m];
-        let source = start.objects.get(&kind.source)?;
-        let def = active_trigger_definitions(start, source)
-            .find(|active| active.definition_ref == kind.definition)?
-            .definition;
-        let fired = crate::analysis::resource::performed_firing(start, source, def)?;
-        let rates: BTreeMap<Allocator, i128> = Allocator::iter()
-            .map(|allocator| {
-                let by = match named.contains(&allocator) {
-                    true => [Part::Push, Part::Opening, Part::Block, Part::Reset]
-                        .into_iter()
-                        .map(|part| rate(Item::Member(part, k), allocator))
-                        .sum(),
-                    false => i128::from(allocator.read(&fired)) - i128::from(allocator.read(start)),
-                };
-                (allocator, by)
-            })
-            .collect();
-        kind_rates.push(rates);
-    }
-    let collection_rates: BTreeMap<Allocator, i128> = Allocator::iter()
-        .map(|allocator| {
-            let by = [Part::Defer, Part::Withdraw]
-                .into_iter()
-                .map(|part| rate(Item::Member(part, 0), allocator))
-                .sum();
-            (allocator, by)
-        })
-        .collect();
-    let kinds_in = |at: &Laid| -> Option<Vec<usize>> {
-        (at.occurrences.iter())
-            .map(|occurrence| kinds.iter().position(|(kind, ..)| *kind == occurrence.kind))
-            .collect()
-    };
-    let kinds_at = [kinds_in(&laid[0].0)?, kinds_in(&laid[1].0)?];
-    let remainder = |m: usize| -> BTreeMap<Allocator, i128> {
-        let batches = laid[m].0.batches.len() as i128;
-        Allocator::iter()
-            .map(|allocator| {
-                let mut by = i128::from(allocator.read(frames[m + 1]))
-                    - i128::from(allocator.read(frames[m]))
-                    - batches * collection_rates[&allocator];
-                for &kind in &kinds_at[m] {
-                    by -= kind_rates[kind][&allocator];
-                }
-                (allocator, by)
-            })
-            .collect()
-    };
-    let rates = remainder(0);
-    let steps = |[a, b]: [&GameState; 2]| {
-        serial_steps(&a.next_interaction_serial, &b.next_interaction_serial)
-    };
-    let serial = steps([s0, s1])?;
-    if remainder(1) != rates || steps([s1, s2])? != serial {
-        return None;
-    }
-    // Each slice's law: its own remainder's additions beside the templates'; the repetition
-    // before slice 2's carried slice 1's draws, the one before slice 1's the remainder stride R.
-    let starts = [levels(s0), levels(s1)];
-    let laws: Vec<Law> = (0..2)
-        .map(|m| {
-            let (drawn, added) = &measured[m];
-            let mut all = parts.clone();
-            all.extend((added.iter()).filter(|((item, _), _)| matches!(item, Item::Rest(_))));
-            let start = levels(frames[m]);
-            let carried = (start.keys())
-                .map(|&key| {
-                    let back = level(&starts[1], key) - level(&starts[0], key);
-                    let back = match (m, key) {
-                        (0, SeqKey::Alloc(allocator)) => rates[&allocator],
-                        // A sequence the repetition before `s0` grew by no more than it holds.
-                        (0, _) => back.clamp(0, level(&starts[0], key)),
-                        _ => back,
-                    };
-                    (key, back)
-                })
-                .collect();
-            Law {
-                start,
-                added: all,
-                carried,
-                drawn: drawn.clone(),
-                fit: BTreeMap::new(),
-                serial: (0, 0),
-                subjects: subjects.clone(),
-            }
-        })
-        .collect();
-    let template = |m: usize, keep: &dyn Fn(&Place) -> bool, records: Option<RepetitionSlice>| {
-        let (at, canonical, _) = &laid[m];
-        let records = records.unwrap_or_else(|| at.places.pick(canonical, keep));
-        let footprint = Footprint::of(frames[m], m as u32);
-        Template::of_part(
-            laws[m].clone(),
-            at.clone(),
-            records,
-            at.places.only(keep),
-            frames[m],
-            footprint,
-        )
-    };
-    let rest = |place: &Place| matches!(place, Place::Rest(_));
-    let rests = [
-        template(0, &rest, Some(reduce(&laid[0].1, &laid[0].0)?))?,
-        template(1, &rest, Some(reduce(&laid[1].1, &laid[1].0)?))?,
-    ];
-    // Slice 1's remainder moved onto `s1` is slice 2's.
-    let destination = Destination {
-        start: s1,
-        footprints: [Footprint::of(s0, 0), Footprint::of(s1, 1)],
-    };
-    let sums = LaidSums::sides(
-        &rests[0].law,
-        [&laid[0].0.items, &laid[1].0.items],
-        [&kinds_at[0], &kinds_at[1]],
-    );
-    let mover = Mover {
-        law: &rests[0].law,
-        sums: &sums,
-        owner: None,
-        renamed: None,
-        cards: &[],
-        units: &[],
-        destination: &destination,
-    };
-    let mut moved = rests[0].moved(&rests[0].records, &rests[0].places, &mover)?;
-    if !take_offered(&mut moved, &rests[1].records) || !position_eq(&moved, &rests[1].records) {
-        return None;
-    }
-    let mut templates = Vec::new();
-    for (kind, m, j) in &kinds {
-        let (at, ..) = &laid[*m];
-        let own = |place: &Place| matches!(place, Place::Member(part, owner, _) if !part.batch() && owner == j);
-        templates.push(KindTemplate {
-            kind: kind.clone(),
-            template: template(*m, &own, None)?,
-            owner: *j,
-            card: at.occurrences.get(*j)?.card,
-            element: at.element(&slices[*m], *j)?,
-        });
-    }
-    let batch = |place: &Place| matches!(place, Place::Member(part, 0, _) if part.batch());
-    let [first, second] = rests;
-    let law = LibraryOrder {
-        side: TemplateSide::from_parts(&second.records, s1),
-        remainder: second,
-        kinds: templates,
-        collection: (template(collection, &batch, None)?, 0),
-        rates: OccurrenceRates {
-            remainder: rates,
-            collection: collection_rates,
-            kinds: kind_rates,
-            serial,
-        },
-        holder,
-    };
-    // Each slice is its remainder expanded, and re-applied with the law's strides reaches its
-    // end. Its losses are walked repetition by repetition at the breakpoints, so no segment is
-    // measured.
-    let mut strides = None;
-    for (m, rest) in [&first, &law.remainder].into_iter().enumerate() {
-        let (start, end) = (frames[m], frames[m + 1]);
-        let destination = Destination {
-            start,
-            footprints: [rest.stepped.clone(), Footprint::of(start, m as u32)],
-        };
-        let (expanded, advanced) = law.expand(rest, &walks[m], &destination)?;
-        if !position_eq(&expanded, &slices[m]) {
-            return None;
-        }
-        let mut applied = start.clone();
-        crate::game::period_batch::apply_slice(&mut applied, &expanded).ok()?;
-        Marks::of(start).restore_advanced(&advanced, &mut applied)?;
-        if !repetition_states_equal(&applied, end) {
-            return None;
-        }
-        strides = Some(advanced);
-    }
-    let later = ResourceVector::period(s1, s2);
-    let still = ResourceVector::delta(&later, &later);
-    Some(CertifiedDelta {
-        start: Marks::of(s2),
-        start_lengths: JournalLengths::of(&s2.resolved_rules_journal),
-        settles: settles(frames, &slices[1], &strides?),
-        // A tallied repetition's rate is its own occurrences'; none rises from one to the next.
-        budget: (later, still),
-        stride: Stride::Occurrences(OccurrenceDelta {
-            remainder: law.remainder.records.clone(),
-            predecessor: Footprint::of(s1, 1),
-            law: OccurrenceLaw::LibraryOrder(law),
-        }),
-    })
-}
-
-impl OccurrenceDelta {
-    /// Whether the repetition from `frame` must be performed for what its walk tallies: its walk
-    /// ends there, or names an occurrence whose kind the law has no template for.
-    fn untallied(&self, frame: &GameState) -> bool {
-        match &self.law {
-            OccurrenceLaw::SelfMultiplying { .. } => false,
-            OccurrenceLaw::LibraryOrder(law) => {
-                let walk = positional_crossing(&law.side.cards, frame, 1, Crossings::Every);
-                walk.end.is_some()
-                    || (walk.occurrences.iter())
-                        .any(|occurrence| law.template(&occurrence.kind).is_none())
-            }
-        }
-    }
-}
-
-/// CR 603.2c + CR 732.1b: whether the repetition from `state` tallies an occurrence `delta` has
-/// no template for; the next measured window opens on that repetition, so it is measured there.
+/// CR 603.2c + CR 732.1b: whether the repetition from `state` tallies an occurrence; the next
+/// measured window opens on that repetition, so it is measured there.
 pub(crate) fn opens_window(delta: &CertifiedDelta, state: &GameState) -> bool {
-    let (cards, law) = match &delta.stride {
-        Stride::Steady { positional, .. } => (&positional[..], None),
-        Stride::Occurrences(OccurrenceDelta {
-            law: OccurrenceLaw::LibraryOrder(law),
-            ..
-        }) => (&law.side.cards[..], Some(law)),
+    let positional = match &delta.stride {
+        Stride::Steady { positional, .. } => positional,
         Stride::Grouped(_) | Stride::Occurrences(_) => return false,
     };
-    let walk = positional_crossing(cards, state, 1, Crossings::Every);
-    walk.end.is_none()
-        && (walk.occurrences.iter()).any(|o| law.is_none_or(|law| law.template(&o.kind).is_none()))
+    let walk = positional_crossing(positional, state, 1, Crossings::Every);
+    walk.end.is_none() && !walk.occurrences.is_empty()
 }
 
 /// The walk of the repetition from `start` to `end`, horizon 1: its end, and its occurrences'
@@ -13061,12 +11876,6 @@ pub(crate) fn foreign_breakpoint(
         Stride::Steady { .. } | Stride::Grouped(_) => ForeignCrossing::Unread,
         Stride::Occurrences(delta) => match &delta.law {
             OccurrenceLaw::SelfMultiplying { .. } => ForeignCrossing::Clear,
-            OccurrenceLaw::LibraryOrder(law) => {
-                let foreign = Crossings::Foreign(law.holder);
-                positional_crossing(&law.side.cards, frame, horizon, foreign)
-                    .end
-                    .map_or(ForeignCrossing::Clear, ForeignCrossing::At)
-            }
         },
     }
 }
@@ -13084,13 +11893,7 @@ pub fn first_breakpoint(delta: &CertifiedDelta, frame: &GameState, horizon: u32)
             segment,
             ..
         } => steady_breakpoint(positional, segment, frame, horizon, Crossings::Every),
-        // CR 704.3 + CR 704.5a: a tallied repetition's loss depends on what it moves, so a tallied
-        // stretch is walked repetition by repetition, as a grouped one is.
-        Stride::Grouped(_)
-        | Stride::Occurrences(OccurrenceDelta {
-            law: OccurrenceLaw::LibraryOrder(_),
-            ..
-        }) => grouped_walk(delta, &mut frame.clone(), horizon)
+        Stride::Grouped(_) => grouped_walk(delta, &mut frame.clone(), horizon)
             .unwrap_or_else(|(repetition, _)| Some(repetition)),
         Stride::Occurrences(OccurrenceDelta {
             law: OccurrenceLaw::SelfMultiplying { .. },
@@ -13132,11 +11935,7 @@ pub(crate) fn apply_to_breakpoint(
             law: OccurrenceLaw::SelfMultiplying { .. },
             ..
         }) => None,
-        Stride::Grouped(_)
-        | Stride::Occurrences(OccurrenceDelta {
-            law: OccurrenceLaw::LibraryOrder(_),
-            ..
-        }) => {
+        Stride::Grouped(_) => {
             let walked = grouped_walk(delta, state, horizon);
             let k = match walked {
                 Ok(breakpoint) => breakpoint.map_or(horizon, |breakpoint| breakpoint - 1),
@@ -13226,11 +12025,6 @@ fn grouped_walk(
 ) -> Result<Option<u32>, (u32, BatchRefusal)> {
     let mut advancing = delta.advancing();
     for repetition in 1..=horizon {
-        if let Stride::Occurrences(occurrences) = &delta.stride {
-            if occurrences.untallied(state) {
-                return Ok(Some(repetition));
-            }
-        }
         let start = state.clone();
         let mut loses = false;
         let stop = match crate::game::period_batch::apply_one(
@@ -13274,8 +12068,6 @@ impl CertifiedDelta {
             Stride::Grouped(_) => GrowthLeaf::Constant,
             Stride::Occurrences(delta) => match delta.law {
                 OccurrenceLaw::SelfMultiplying { .. } => GrowthLeaf::SelfMultiplying,
-                // Each tallied repetition's amounts are its own occurrences'.
-                OccurrenceLaw::LibraryOrder(_) => GrowthLeaf::Constant,
             },
         }
     }
@@ -13287,7 +12079,7 @@ impl CertifiedDelta {
                 law: OccurrenceLaw::SelfMultiplying { objects, .. },
                 ..
             }) => Some(*objects),
-            Stride::Steady { .. } | Stride::Grouped(_) | Stride::Occurrences(_) => None,
+            Stride::Steady { .. } | Stride::Grouped(_) => None,
         }
     }
 
@@ -13296,7 +12088,7 @@ impl CertifiedDelta {
     }
 
     /// The life rates `repetition_budget` reads: a repetition's gain and the rise per later
-    /// repetition (a library-order law gives its second repetition's, with no rise).
+    /// repetition.
     pub(crate) fn budget(&self) -> (&ResourceVector, &ResourceVector) {
         (&self.budget.0, &self.budget.1)
     }
@@ -13341,7 +12133,6 @@ impl CertifiedDelta {
                 delta,
                 run: match delta.law {
                     OccurrenceLaw::SelfMultiplying { count, .. } => count,
-                    OccurrenceLaw::LibraryOrder(_) => 0,
                 },
                 repetition: 2,
                 predecessor: delta.predecessor.clone(),
@@ -13489,27 +12280,6 @@ impl Advancing<'_> {
                         factor,
                         ..
                     } => (template, *anchors, leaf, *controller, *factor),
-                    // Repetition r + 1 is the remainder moved onto `frame` and expanded over
-                    // the occurrences its walk tallies there.
-                    OccurrenceLaw::LibraryOrder(law) => {
-                        let live = Footprint::of(frame, *repetition);
-                        resolve_positions(&law.side.cards, &law.side.prefix, frame)?;
-                        let walk = positional_crossing(&law.side.cards, frame, 1, Crossings::Every);
-                        if walk.end.is_some() {
-                            return Err(BatchRefusal::Position);
-                        }
-                        let destination = Destination {
-                            start: frame,
-                            footprints: [predecessor.clone(), live.clone()],
-                        };
-                        let (slice, next) = law
-                            .expand(&law.remainder, &walk, &destination)
-                            .ok_or(REFUSED)?;
-                        *strides = Some(next);
-                        *predecessor = live;
-                        *repetition += 1;
-                        return Ok(slice);
-                    }
                 };
                 *run = run.checked_mul(factor).ok_or(REFUSED)?;
                 let bindings = members(frame, leaf, controller, *run).ok_or(REFUSED)?;
@@ -13523,8 +12293,7 @@ impl Advancing<'_> {
                     members: bindings.len(),
                 };
                 let items = layout(&entries_of(&delta.remainder), lay).ok_or(REFUSED)?;
-                let sums =
-                    LaidSums::sides(&template.law, [&template.laid.items, &items], [&[], &[]]);
+                let sums = LaidSums::sides(&template.law, [&template.laid.items, &items]);
                 let mover = Mover {
                     law: &template.law,
                     sums: &sums,
@@ -14737,10 +13506,7 @@ mod tests {
             Member(Part::Push, 2),
             Member(Part::Push, 1),
             Rest(0),
-            Member(Part::Defer, 1),
             Rest(1),
-            Member(Part::Opening, 0),
-            Member(Part::Withdraw, 1),
             Member(Part::Block, 1),
             Member(Part::Block, 2),
         ];
@@ -14752,8 +13518,6 @@ mod tests {
             ((Member(Part::Push, 0), object), 1),
             ((Member(Part::Push, 1), object), 3),
             ((Member(Part::Block, 0), stack), -1),
-            ((Member(Part::Defer, 0), SeqKey::Read(0)), 5),
-            ((Member(Part::Withdraw, 0), object), 4),
         ]
         .into_iter()
         .collect();
@@ -14763,29 +13527,27 @@ mod tests {
             SeqKey::Read(0),
             SeqKey::Alloc(Allocator::Timestamp),
         ];
-        for (kinds, pinned) in [(&[][..], 8), (&[1, 0, 1][..], 10)] {
-            let sums = LaidSums::of(&added, &items, kinds);
-            let walk = |item: Item, key: SeqKey| {
-                let at = items.iter().position(|laid| *laid == item)?;
-                Some(
-                    items[..at]
-                        .iter()
-                        .map(|laid| level(&added, (LaidSums::kind(kinds, *laid), key)))
-                        .sum::<i128>(),
-                )
-            };
-            for item in items.iter().copied().chain([Rest(9)]) {
-                for key in keys {
-                    assert_eq!(sums.before(item, key), walk(item, key), "{item:?} {key:?}");
-                }
+        let sums = LaidSums::of(&added, &items);
+        let walk = |item: Item, key: SeqKey| {
+            let at = items.iter().position(|laid| *laid == item)?;
+            Some(
+                items[..at]
+                    .iter()
+                    .map(|laid| level(&added, (LaidSums::kind(*laid), key)))
+                    .sum::<i128>(),
+            )
+        };
+        for item in items.iter().copied().chain([Rest(9)]) {
+            for key in keys {
+                assert_eq!(sums.before(item, key), walk(item, key), "{item:?} {key:?}");
             }
-            assert_eq!(sums.before(Member(Part::Block, 2), object), Some(pinned));
-            assert_eq!(sums.before(Rest(9), object), None);
-            assert_eq!(
-                sums.before(Rest(1), SeqKey::Alloc(Allocator::Timestamp)),
-                Some(0)
-            );
         }
+        assert_eq!(sums.before(Member(Part::Block, 2), object), Some(4));
+        assert_eq!(sums.before(Rest(9), object), None);
+        assert_eq!(
+            sums.before(Rest(1), SeqKey::Alloc(Allocator::Timestamp)),
+            Some(0)
+        );
     }
 
     /// A multiplying segment repeats only where every watch's margins stay equal and no life
@@ -15068,6 +13830,30 @@ mod tests {
             Zone::Battlefield,
         );
         (state, bear)
+    }
+
+    /// CR 208.4b + CR 613.4a: a base P/T read sees a characteristic-defining ability's value, not
+    /// the printed one; with nothing setting it, both agree.
+    #[test]
+    fn a_base_characteristic_reads_the_effective_base() {
+        let (mut state, bear) = board();
+        let read = |state: &GameState, characteristic| {
+            Count::Characteristic(bear, characteristic).read(state)
+        };
+        let object = state.objects.get_mut(&bear).expect("the creature");
+        object.set_copiable_base_power(Some(2));
+        object.set_copiable_base_toughness(Some(2));
+        assert_eq!(read(&state, Characteristic::BasePower), Some(2));
+        assert_eq!(read(&state, Characteristic::BaseToughness), Some(2));
+
+        // Lhurgoyf's "*/1+*" with three creature cards in graveyards.
+        let object = state.objects.get_mut(&bear).expect("the creature");
+        object.set_copiable_base_power(Some(0));
+        object.set_copiable_base_toughness(Some(1));
+        object.set_layer_base_power(Some(3));
+        object.set_layer_base_toughness(Some(4));
+        assert_eq!(read(&state, Characteristic::BasePower), Some(3));
+        assert_eq!(read(&state, Characteristic::BaseToughness), Some(4));
     }
 
     fn rendered(value: &mut impl AdvanceOperands) -> Vec<String> {

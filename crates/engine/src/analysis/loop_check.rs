@@ -230,13 +230,16 @@ impl LoopCertificate {
 /// CR 732.2a: the fixed count an offer states its take performs, where declaring it is an answer
 /// the proposer can give — `None` for an offer whose `Fixed` suggestion is no such statement.
 ///
-/// Two offers state one. A BOUNDED offer
+/// Three offers state one. A BOUNDED offer
 /// ([`is_bounded`](crate::analysis::decision_template::ShortcutDecisionSchema::is_bounded))
 /// measured a CR 704 threshold, and its suggestion is the count its take drives. A LETHAL DRAIN STATED AT A
 /// FIXED COUNT — an offer whose certificate classifies a CR 704.5a / CR 704.5c drain but names no
 /// winner, because the crossing lies past what one take can drive — states the repetitions that
 /// do fit as its count, and that count is its whole promise: it measured no threshold, which is
 /// why the schema's `measured_repetition_bound` stays empty, and it crosses nothing.
+/// A DRAW OFFER NAMING A COUNT — an offer naming no winner whose certificate classifies no win —
+/// states the take it names, which stops where a card it shows its proposer or an outcome it
+/// draws leaves the rest unpredictable (CR 732.2a).
 /// The rules threshold and the offered count are separate answers, and this reads only the
 /// second.
 ///
@@ -254,7 +257,8 @@ pub fn offered_fixed_count(
         certificate.win_kind,
         Some(WinKind::LethalDamage | WinKind::PoisonLoss)
     );
-    (schema.is_bounded() || (predicted_winner.is_none() && lethal_drain)).then_some(count)
+    let draw = certificate.win_kind.is_none();
+    (schema.is_bounded() || (predicted_winner.is_none() && (lethal_drain || draw))).then_some(count)
 }
 
 /// CR 732.2a: whether an offer can take no positive count and proves no predictable outcome —
