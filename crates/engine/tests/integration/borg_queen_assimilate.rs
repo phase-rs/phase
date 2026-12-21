@@ -40,6 +40,7 @@
 //! lord buff is exactly the in-tree "artifacts become creatures" precedent.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::types::card_type::{CoreType, Supertype};
@@ -99,7 +100,7 @@ fn has_supertype(runner: &GameRunner, id: ObjectId, supertype: Supertype) -> boo
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -108,8 +109,9 @@ fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
 fn effective_pt(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let obj = &runner.state().objects[&id];
     (
-        obj.power.expect("creature has power"),
-        obj.toughness.expect("creature has toughness"),
+        obj.power(Reader::Outside).expect("creature has power"),
+        obj.toughness(Reader::Outside)
+            .expect("creature has toughness"),
     )
 }
 

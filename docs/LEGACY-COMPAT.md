@@ -30,13 +30,6 @@ maximum expression. A checkpoint containing a numeric Blight count resumes
 with that fixed amount. Fresh Oracle parsing supplies bounded X to newly
 created card definitions.
 
-### `LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4`
-
-- **Covers** saved Conspire offers and tap selections recorded under the generic `Other` payment origin. Restore recognizes the exact Conspire cost and gives it a separate payment record before the cast resumes.
-- **Added in** 0.134.0.
-- **Removal trigger** the compile-time tripwire fires after 0.148.x.
-- **Source** `crates/engine/src/game/casting_costs.rs:2812`.
-
 ### `LEGACY_TAP_COUNT_X_2026Q4`
 
 - **Covers:** numeric and tagged tap counts of `u32::MAX` in activated
@@ -79,7 +72,30 @@ created card definitions.
   (`_LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4`). Committed `.json.gz` dumps
   carry the old tags; rewrite them in place when the shim is removed.
 
+### `LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4`
+
+- **Covers:** the pre-typed `{"type":"AssignDamageFromToughness"}` unit tag,
+  read as `AssignDamageFrom { basis: Toughness }`; the legacy
+  `assigns_damage_from_toughness: true` object field, read as
+  `damage_assignment_basis: Some(Toughness)`. Frozen `.json.gz` saves and
+  scenarios carry the old tag/bool; committed integration-card fixtures were
+  regenerated to the typed form.
+- **Added in:** 0.147.0.
+- **Removal trigger:** the compile-time check fails after 0.161.x.
+- **Source:** `crates/phase-ast/src/types/ability.rs`
+  (`_LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4`) and
+  `crates/engine/src/game/game_object.rs` (`damage_assignment_basis_serde`).
+
 ## Removed shims
+
+### `LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4` — REMOVED after v0.149.0
+
+- **Covers:** saved Conspire offers and tap selections recorded under the
+  generic `Other` payment origin.
+- **Added in:** 0.135.0 (first released in v0.136.0).
+- **Removed after:** 0.149.0, whose release tripped the tripwire.
+  `restore_conspire_payment_origin`, its call in `finalize_persisted_restore`,
+  and the tripwire were deleted. No committed fixture carried the old form.
 
 ### `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4` — REMOVED after v0.141.0
 

@@ -22,6 +22,7 @@
 //!     counted-pick cardinality authority; the exile can't be paid in full
 //!     (CR 118.3), so the option is impossible and can't be chosen (CR 608.2d).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::{DebugAction, GameAction};
@@ -443,7 +444,7 @@ fn war_doctor_triggers_once_for_the_five_exiles() {
     runner.advance_until_stack_empty();
     assert_priority(&runner);
     let counters = runner.state().objects[&war_doctor]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Time)
         .copied();
     assert_eq!(

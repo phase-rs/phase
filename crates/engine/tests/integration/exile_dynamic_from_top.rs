@@ -276,6 +276,7 @@ cast those spells.";
     runner.state_mut().current_trigger_event = Some(GameEvent::PermanentSacrificed {
         object_id: sacrificed,
         player_id: P0,
+        incarnation: None,
     });
 
     let def = parse_effect_chain(RAKDOS_BODY, AbilityKind::Spell);

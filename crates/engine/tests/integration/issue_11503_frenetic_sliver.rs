@@ -32,6 +32,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
@@ -186,7 +187,7 @@ fn controller(runner: &GameRunner, object_id: ObjectId) -> PlayerId {
 }
 
 fn damage_marked(runner: &GameRunner, object_id: ObjectId) -> u32 {
-    runner.state().objects[&object_id].damage_marked
+    runner.state().objects[&object_id].damage_marked(Reader::Outside)
 }
 
 fn hand_size(runner: &GameRunner, player: PlayerId) -> usize {

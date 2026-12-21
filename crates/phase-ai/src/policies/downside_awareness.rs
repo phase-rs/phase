@@ -145,8 +145,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         id
     }
 

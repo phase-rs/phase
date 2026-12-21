@@ -30,6 +30,7 @@ use engine::game::game_object::AttachTarget;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, preview_interaction, submit_interaction,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -267,10 +268,11 @@ fn fires_of_mount_doom_etb_destroys_only_the_targets_equipment() {
         "Fires entered"
     );
     assert_eq!(
-        state.objects[&victim].damage_marked, 2,
+        state.objects[&victim].damage_marked(Reader::Outside),
+        2,
         "2 damage to the target"
     );
-    assert_eq!(state.objects[&other].damage_marked, 0);
+    assert_eq!(state.objects[&other].damage_marked(Reader::Outside), 0);
     assert_eq!(
         state.objects[&on_victim].zone,
         Zone::Graveyard,
@@ -552,7 +554,7 @@ fn light_of_judgment_offers_only_the_targets_equipment_and_destroys_the_choice()
     assert_eq!(ids, vec![b.eq_a], "only the target's Equipment is offered");
     assert_eq!((min, max), (0, Some(1)), "up to one");
     assert_eq!(
-        outcome.state().objects[&b.victim].damage_marked,
+        outcome.state().objects[&b.victim].damage_marked(Reader::Outside),
         6,
         "reach guard: the first sentence resolved before the choice (CR 608.2c)"
     );
@@ -592,7 +594,10 @@ fn light_of_judgment_choosing_none_destroys_nothing_and_unequipped_target_is_leg
     assert!(ids.is_empty(), "an unequipped target offers nothing");
     assert_eq!(max, Some(0), "CR 609.3: the achievable maximum is zero");
     choose(&mut b.runner, &[]);
-    assert_eq!(b.runner.state().objects[&b.victim].damage_marked, 6);
+    assert_eq!(
+        b.runner.state().objects[&b.victim].damage_marked(Reader::Outside),
+        6
+    );
 }
 
 /// R3 (CR 608.2d, ruling 1): the Equipment is chosen while the spell resolves,
@@ -626,7 +631,10 @@ fn light_of_judgment_illegal_target_destroys_nothing() {
         "no choice is raised, got {:?}",
         outcome.final_waiting_for()
     );
-    assert_eq!(outcome.state().objects[&b.victim].damage_marked, 0);
+    assert_eq!(
+        outcome.state().objects[&b.victim].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(outcome.zone_of(b.eq_a), Zone::Battlefield);
     assert_eq!(
         outcome.zone_of(b.spell),
@@ -711,7 +719,10 @@ fn turn_to_slag_destroys_all_equipment_on_the_target_only() {
         Zone::Battlefield,
         "an Aura is not Equipment"
     );
-    assert_eq!(outcome.state().objects[&b.victim].damage_marked, 5);
+    assert_eq!(
+        outcome.state().objects[&b.victim].damage_marked(Reader::Outside),
+        5
+    );
 }
 
 /// T9 (CR 608.2h): the referent was moved by a LEGAL earlier instruction of the
@@ -765,7 +776,10 @@ fn mixed_player_object_chain_reads_slot_one_and_illegal_later_slot_supplies_noth
     give_hexproof(commit.state_mut(), b.victim);
     let outcome = commit.resolve();
     outcome.assert_life_delta(P1, -1);
-    assert_eq!(outcome.state().objects[&b.victim].damage_marked, 0);
+    assert_eq!(
+        outcome.state().objects[&b.victim].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(
         outcome.zone_of(b.eq_a),
         Zone::Battlefield,
@@ -995,7 +1009,10 @@ fn fiery_annihilation_illegal_creature_exiles_nothing_and_installs_no_rider() {
         .commit();
     give_hexproof(commit.state_mut(), b.victim);
     let outcome = commit.resolve();
-    assert_eq!(outcome.state().objects[&b.victim].damage_marked, 0);
+    assert_eq!(
+        outcome.state().objects[&b.victim].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(outcome.zone_of(b.eq_a), Zone::Battlefield);
     assert_eq!(
         outcome.zone_of(b.spell),
@@ -1017,14 +1034,20 @@ fn fiery_annihilation_illegal_creature_exiles_nothing_and_installs_no_rider() {
 fn fiery_annihilation_rider_applies_to_any_death_this_turn_and_expires() {
     let mut b = loj_board(FIERY_ANNIHILATION, "Fiery Annihilation", 7);
     let outcome = b.runner.cast(b.spell).target_objects(&[b.victim]).resolve();
-    assert_eq!(outcome.state().objects[&b.victim].damage_marked, 5);
+    assert_eq!(
+        outcome.state().objects[&b.victim].damage_marked(Reader::Outside),
+        5
+    );
     kill(&mut b.runner, b.victim);
     assert_eq!(b.runner.state().objects[&b.victim].zone, Zone::Exile);
     assert_eq!(b.runner.state().objects[&b.eq_a].zone, Zone::Battlefield);
 
     let mut b = loj_board(FIERY_ANNIHILATION, "Fiery Annihilation", 7);
     let outcome = b.runner.cast(b.spell).target_objects(&[b.victim]).resolve();
-    assert_eq!(outcome.state().objects[&b.victim].damage_marked, 5);
+    assert_eq!(
+        outcome.state().objects[&b.victim].damage_marked(Reader::Outside),
+        5
+    );
     let next = b.runner.state().turn_number + 1;
     drive_to_turn(&mut b.runner, next);
     kill(&mut b.runner, b.victim);
@@ -1221,7 +1244,11 @@ fn copy_may_change_the_creature_when_its_equipment_target_is_already_illegal() {
         state.objects[&eq1].attached_to,
         Some(AttachTarget::Object(c))
     );
-    assert_eq!(state.objects[&a].damage_marked, 5, "the original hit A");
+    assert_eq!(
+        state.objects[&a].damage_marked(Reader::Outside),
+        5,
+        "the original hit A"
+    );
 }
 
 /// H1 (no Equipment target): a copy whose original chose no Equipment may
@@ -1243,7 +1270,7 @@ fn copy_without_an_equipment_target_changes_the_creature() {
     let state = board.runner.state();
     assert_eq!(state.objects[&b].zone, Zone::Exile);
     assert_eq!(state.objects[&eq2].zone, Zone::Battlefield, "not chosen");
-    assert_eq!(state.objects[&a].damage_marked, 5);
+    assert_eq!(state.objects[&a].damage_marked(Reader::Outside), 5);
 }
 
 /// H1 negative (CR 115.7d: new targets "must not cause any unchanged targets to
@@ -1280,8 +1307,12 @@ fn copy_may_not_change_the_creature_away_from_its_legal_equipment_target() {
     board.runner.advance_until_stack_empty();
     let state = board.runner.state();
     assert_eq!(state.objects[&eq1].zone, Zone::Exile, "the copy exiled it");
-    assert_eq!(state.objects[&a].damage_marked, 10, "both hit A");
-    assert_eq!(state.objects[&b].damage_marked, 0);
+    assert_eq!(
+        state.objects[&a].damage_marked(Reader::Outside),
+        10,
+        "both hit A"
+    );
+    assert_eq!(state.objects[&b].damage_marked(Reader::Outside), 0);
 }
 
 /// M1 (CR 707.10c + CR 115.7d + CR 115.7e): a copy may change its creature and
@@ -1354,7 +1385,8 @@ fn copy_may_change_the_creature_and_its_equipment_together() {
     );
     assert_eq!(state.objects[&eq3].zone, Zone::Battlefield);
     assert_eq!(
-        state.objects[&a].damage_marked, 5,
+        state.objects[&a].damage_marked(Reader::Outside),
+        5,
         "only the original hit A"
     );
 }
@@ -1477,7 +1509,7 @@ fn choose_new_targets_checks_the_edited_selection_as_a_whole() {
     assert_eq!(state.objects[&eq2].zone, Zone::Exile);
     assert_eq!(state.objects[&b].zone, Zone::Exile, "rider on B");
     assert_eq!(state.objects[&eq1].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&a].damage_marked, 0);
+    assert_eq!(state.objects[&a].damage_marked(Reader::Outside), 0);
 
     // (c) A kept, Equipment 1 -> Equipment 3 (also on A).
     let mut board = copy_board();
@@ -1513,7 +1545,7 @@ fn choose_new_targets_checks_the_edited_selection_as_a_whole() {
     let state = board.runner.state();
     assert_eq!(state.objects[&eq3].zone, Zone::Exile);
     assert_eq!(state.objects[&eq1].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&a].damage_marked, 5);
+    assert_eq!(state.objects[&a].damage_marked(Reader::Outside), 5);
 }
 
 /// RetargetChoice (CR 115.7d first clause): Equipment 1 was detached before
@@ -1632,7 +1664,7 @@ fn missing_or_stale_pin_names_no_referent() {
         .target_objects(&[control.victim])
         .resolve();
     assert_eq!(
-        outcome.state().objects[&control.victim].damage_marked,
+        outcome.state().objects[&control.victim].damage_marked(Reader::Outside),
         2,
         "positive guard: an intact pin deals the damage"
     );
@@ -1669,7 +1701,7 @@ fn missing_or_stale_pin_names_no_referent() {
         let outcome = commit.resolve();
         outcome.assert_life_delta(P1, -1);
         assert_eq!(
-            outcome.state().objects[&b.victim].damage_marked,
+            outcome.state().objects[&b.victim].damage_marked(Reader::Outside),
             if stale { 0 } else { 2 },
             "stale={stale}: a stale pin makes the node's own target illegal \
              (CR 608.2b); a missing pin leaves it legal and reaches the reader"
@@ -1778,7 +1810,10 @@ fn blinked_referent_is_illegal_and_supplies_no_attachments() {
     attach::attach_to(commit.state_mut(), b.eq_d, b.victim);
     let outcome = commit.resolve();
     outcome.assert_life_delta(P1, -1);
-    assert_eq!(outcome.state().objects[&b.victim].damage_marked, 0);
+    assert_eq!(
+        outcome.state().objects[&b.victim].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(outcome.zone_of(b.eq_d), Zone::Battlefield, "new attachment");
     assert_eq!(
         outcome.zone_of(b.eq_a),
@@ -1912,8 +1947,8 @@ fn power_toughness(runner: &mut GameRunner, id: ObjectId) -> (i32, i32) {
     engine::game::layers::evaluate_layers(state);
     let obj = &state.objects[&id];
     (
-        obj.power.unwrap_or_default(),
-        obj.toughness.unwrap_or_default(),
+        obj.power(Reader::Outside).unwrap_or_default(),
+        obj.toughness(Reader::Outside).unwrap_or_default(),
     )
 }
 
@@ -2228,7 +2263,11 @@ fn copy_may_change_the_creature_when_its_equipment_target_was_blinked() {
     board.runner.advance_until_stack_empty();
     let state = board.runner.state();
     assert_eq!(state.objects[&b].zone, Zone::Exile);
-    assert_eq!(state.objects[&a].damage_marked, 5, "the original hit A");
+    assert_eq!(
+        state.objects[&a].damage_marked(Reader::Outside),
+        5,
+        "the original hit A"
+    );
     assert_eq!(state.objects[&eq1].zone, Zone::Battlefield);
 }
 
@@ -2358,7 +2397,7 @@ fn controller_qualified_dependent_target_composes_with_the_referent() {
             .expect("announce the qualified Equipment");
         runner.advance_until_stack_empty();
         let state = runner.state();
-        assert_eq!(state.objects[&a].damage_marked, 5);
+        assert_eq!(state.objects[&a].damage_marked(Reader::Outside), 5);
         assert_eq!(state.objects[&offered].zone, Zone::Exile);
         assert_eq!(state.objects[&chosen].zone, Zone::Battlefield);
         assert_eq!(state.objects[&eq_b].zone, Zone::Battlefield);
@@ -2572,7 +2611,7 @@ fn choose_new_targets_offers_and_accepts_a_same_id_re_election_of_both_targets()
     assert_ne!(equipment_pin(&board.runner, fiery, eq1), 0, "re-pinned");
     board.runner.advance_until_stack_empty();
     let state = board.runner.state();
-    assert_eq!(state.objects[&a].damage_marked, 5);
+    assert_eq!(state.objects[&a].damage_marked(Reader::Outside), 5);
     assert_eq!(state.objects[&eq1].zone, Zone::Exile);
 }
 
@@ -3389,7 +3428,7 @@ fn keeping_a_blinked_creature_keeps_its_announced_pin() {
         );
         board.runner.advance_until_stack_empty();
         assert_eq!(
-            board.runner.state().objects[&a].damage_marked,
+            board.runner.state().objects[&a].damage_marked(Reader::Outside),
             if elected { 5 } else { 0 },
             "{action}: only an elected returned A is hit"
         );
@@ -3475,7 +3514,8 @@ fn forced_change_a_target_keeps_the_dependent_equipment_target_legal() {
     let (runner, a, eq1, spellskite) = spellskite_on_fiery(true);
     let state = runner.state();
     assert_eq!(
-        state.objects[&a].damage_marked, 5,
+        state.objects[&a].damage_marked(Reader::Outside),
+        5,
         "the creature target is unchanged"
     );
     assert_eq!(
@@ -3488,7 +3528,8 @@ fn forced_change_a_target_keeps_the_dependent_equipment_target_legal() {
     let (runner, a, eq1, spellskite) = spellskite_on_fiery(false);
     let state = runner.state();
     assert_eq!(
-        state.objects[&a].damage_marked, 0,
+        state.objects[&a].damage_marked(Reader::Outside),
+        0,
         "control: redirected away from A"
     );
     assert_eq!(
@@ -3570,7 +3611,7 @@ fn you_control_dependent_target_binds_the_caster_not_an_earlier_player_target() 
             "{player:?}: Mine exiled"
         );
         assert_eq!(state.objects[&theirs].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&a].damage_marked, 5);
+        assert_eq!(state.objects[&a].damage_marked(Reader::Outside), 5);
     }
 }
 
@@ -3677,7 +3718,11 @@ fn admitted_qualified_dependent_exile_target_binds_each_qualifier() {
                 for other in [mine, theirs, lent].into_iter().filter(|e| *e != chosen) {
                     assert_eq!(state.objects[&other].zone, Zone::Battlefield, "{label}");
                 }
-                assert_eq!(state.objects[&a].damage_marked, 5, "{label}");
+                assert_eq!(
+                    state.objects[&a].damage_marked(Reader::Outside),
+                    5,
+                    "{label}"
+                );
                 assert_eq!(state.objects[&a].zone, Zone::Battlefield, "{label}");
             }
         }
@@ -3982,7 +4027,11 @@ fn flat_qualified_or_offers_the_same_union_in_either_order() {
             {
                 assert_eq!(state.objects[&other].zone, Zone::Battlefield, "{label}");
             }
-            assert_eq!(state.objects[&a].damage_marked, 5, "{label}");
+            assert_eq!(
+                state.objects[&a].damage_marked(Reader::Outside),
+                5,
+                "{label}"
+            );
         }
     }
 }
@@ -4120,7 +4169,8 @@ fn unbindable_declared_slot_shapes_offer_no_candidates() {
                 );
             }
             assert_eq!(
-                state.objects[&a].damage_marked, 5,
+                state.objects[&a].damage_marked(Reader::Outside),
+                5,
                 "{label}: the damage applies"
             );
         }

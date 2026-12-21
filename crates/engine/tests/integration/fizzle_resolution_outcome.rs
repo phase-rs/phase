@@ -3,6 +3,7 @@
 //! CR 608.2n + CR 608.2p put publication after completion, not at a prompt.
 
 use engine::game::merge::MergeSide;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastCommit, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -770,11 +771,12 @@ fn station_reports_only_after_the_counter_replacement() {
     for (index, total) in totals.iter_mut().enumerate() {
         *r.state_mut() = checked_state(&saved);
         let done = r.act(GameAction::ChooseReplacement { index }).unwrap();
-        *total = r.state().objects[&ship].counters[&CounterType::Generic("charge".into())];
+        *total = r.state().objects[&ship].counters(Reader::Outside)
+            [&CounterType::Generic("charge".into())];
         let stationed = done.events.iter().position(|event| matches!(event, GameEvent::Stationed { spacecraft_id, creature_id, .. } if *spacecraft_id == ship && *creature_id == bear)).unwrap();
         assert!(reports(&done.events[..stationed], entry).is_empty());
         assert_eq!(reports(&done.events[stationed + 1..], entry), [Resolved]);
-        assert_eq!(r.state().objects[&bear].power, Some(2));
+        assert_eq!(r.state().objects[&bear].power(Reader::Outside), Some(2));
     }
     totals.sort_unstable();
     assert_eq!(totals, [5, 6]);
@@ -801,7 +803,7 @@ fn wrangle_checks_power_at_resolution_start_not_after_its_own_control_change() {
             .abilities
             .iter()
             .all(engine::game::ability_utils::ability_definition_supported));
-        assert_eq!(r.state().objects[&angel].power, Some(4));
+        assert_eq!(r.state().objects[&angel].power(Reader::Outside), Some(4));
         let mut cast = r.cast(wrangle).target_object(angel).commit();
         if grow_first {
             respond(&mut cast, growth, angel);
@@ -809,11 +811,17 @@ fn wrangle_checks_power_at_resolution_start_not_after_its_own_control_change() {
         let before = &cast.state().objects[&angel];
         assert_eq!(before.controller, P1);
         assert!(before.tapped);
-        assert_eq!(before.power, Some(if grow_first { 7 } else { 4 }));
+        assert_eq!(
+            before.power(Reader::Outside),
+            Some(if grow_first { 7 } else { 4 })
+        );
         let done = cast.resolve();
         let after = &done.state().objects[&angel];
         assert_eq!(after.controller, if grow_first { P1 } else { P0 });
-        assert_eq!(after.power, Some(if grow_first { 7 } else { 5 }));
+        assert_eq!(
+            after.power(Reader::Outside),
+            Some(if grow_first { 7 } else { 5 })
+        );
         assert_eq!(after.tapped, grow_first);
         assert_eq!(has_keyword(after, &Keyword::Haste), !grow_first);
         exit_then_report(
@@ -1266,7 +1274,10 @@ fn partial_and_zero_target_resolutions_remain_successful() {
     respond(&mut cast, bounce, first);
     let done = cast.resolve();
     assert_eq!(done.zone_of(first), Zone::Hand);
-    assert_eq!(done.state().objects[&second].damage_marked, 1);
+    assert_eq!(
+        done.state().objects[&second].damage_marked(Reader::Outside),
+        1
+    );
     exit_then_report(done.events(), forked, Zone::Graveyard, Resolved);
     for choose_target in [false, true] {
         let mut s = GameScenario::new();
@@ -1348,7 +1359,7 @@ fn activated_target_failure_and_flashback_departure_keep_their_own_identity() {
         if remove_target {
             assert_eq!(r.state().objects[&bear].zone, Zone::Hand);
         } else {
-            assert_eq!(r.state().objects[&bear].damage_marked, 1);
+            assert_eq!(r.state().objects[&bear].damage_marked(Reader::Outside), 1);
         }
     }
     let mut s = GameScenario::new();
@@ -1625,7 +1636,7 @@ fn resolution_free_cast_rider_reports_the_child_only_after_replaced_delivery() {
         parked.waiting_for,
         WaitingFor::ReplacementChoice { .. }
     ));
-    assert_eq!(r.state().objects[&target].damage_marked, 3);
+    assert_eq!(r.state().objects[&target].damage_marked(Reader::Outside), 3);
     assert!(reports(&parked.events, child).is_empty());
     assert!(reports(&parked.events, lower).is_empty());
     let mut replay = GameRunner::from_state(checked_state(r.state()));
@@ -1737,7 +1748,7 @@ fn public_resolve_all_cannot_count_or_publish_a_parked_terminal_delivery() {
         offered.waiting_for,
         WaitingFor::ReplacementChoice { .. }
     ));
-    assert_eq!(r.state().objects[&target].damage_marked, 3);
+    assert_eq!(r.state().objects[&target].damage_marked(Reader::Outside), 3);
     assert_eq!(r.state().objects[&bolt].zone, Zone::Stack);
     assert_eq!(r.state().stack.back().unwrap().id, lower);
     assert!(
@@ -3244,7 +3255,10 @@ fn vexing_sphinx_finishes_after_both_chosen_discards_are_replaced() {
     for _ in 0..2 {
         events.extend(r.act(GameAction::PassPriority).unwrap().events);
     }
-    assert_eq!(r.state().objects[&sphinx].counters[&CounterType::Age], 2);
+    assert_eq!(
+        r.state().objects[&sphinx].counters(Reader::Outside)[&CounterType::Age],
+        2
+    );
     assert!(
         matches!(&r.state().waiting_for, WaitingFor::UnlessPayment {player:P0, pending_effect,..} if pending_effect.source_id == sphinx)
     );
@@ -4008,7 +4022,7 @@ fn rotating_fireplace_reports_after_both_time_travel_choices() {
         matches!(&r.state().waiting_for,WaitingFor::TimeTravelChoice{player:P0,eligible,phase:TimeTravelPhase::Add} if eligible.contains(&target))
     );
     assert_eq!(
-        r.state().objects[&fireplace].counters[&CounterType::Time],
+        r.state().objects[&fireplace].counters(Reader::Outside)[&CounterType::Time],
         1
     );
     assert!(reports(&intermediate, id).is_empty());
@@ -4019,7 +4033,7 @@ fn rotating_fireplace_reports_after_both_time_travel_choices() {
         },
     );
     assert_eq!(
-        r.state().objects[&fireplace].counters[&CounterType::Time],
+        r.state().objects[&fireplace].counters(Reader::Outside)[&CounterType::Time],
         2
     );
     assert_eq!(reports(&answer, id), [Resolved]);
@@ -4089,7 +4103,7 @@ fn lulu_reports_after_proliferation_and_its_counter_replacement() {
         .position(|c| c.source_name == "Doubling Season")
         .unwrap();
     assert_eq!(
-        r.state().objects[&bear].counters[&CounterType::Plus1Plus1],
+        r.state().objects[&bear].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         1
     );
     assert!(reports(&selected, id).is_empty());
@@ -4100,7 +4114,7 @@ fn lulu_reports_after_proliferation_and_its_counter_replacement() {
         },
     );
     assert_eq!(
-        r.state().objects[&bear].counters[&CounterType::Plus1Plus1],
+        r.state().objects[&bear].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         4
     );
     let placed=answer.iter().position(|event| matches!(event,GameEvent::CounterAdded {object_id,counter_type:CounterType::Plus1Plus1,count:3,..} if *object_id==bear)).unwrap();

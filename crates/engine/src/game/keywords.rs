@@ -2545,6 +2545,7 @@ pub(in crate::game) fn priority_ninjutsu_announcements(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use crate::ai_support::legal_actions;
@@ -3929,8 +3930,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.tapped = true;
             obj.entered_battlefield_turn = Some(1); // no summoning sickness
         }
@@ -3954,8 +3955,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.keywords.push(Keyword::Ninjutsu(ManaCost::Cost {
                 generic: 1,
                 shards: vec![ManaCostShard::Blue],
@@ -4127,8 +4128,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&bear_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
         }
 
         {
@@ -4207,8 +4208,16 @@ mod tests {
             "ninja must be placed attacking after copy + ninjutsu placement complete"
         );
         let ninja = &state.objects[&ninja_id];
-        assert_eq!(ninja.power, Some(4), "ninja must copy Bear's power");
-        assert_eq!(ninja.toughness, Some(4), "ninja must copy Bear's toughness");
+        assert_eq!(
+            ninja.power(Reader::Outside),
+            Some(4),
+            "ninja must copy Bear's power"
+        );
+        assert_eq!(
+            ninja.toughness(Reader::Outside),
+            Some(4),
+            "ninja must copy Bear's toughness"
+        );
         assert!(
             ninja.card_types.subtypes.iter().any(|s| s == "Ninja"),
             "copy exception must retain Ninja subtype"
@@ -4755,10 +4764,10 @@ mod typed_protection_quality_tests {
         LKISnapshot {
             name: "Departed".to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller,
             owner: controller,
@@ -4769,7 +4778,7 @@ mod typed_protection_quality_tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,

@@ -3,6 +3,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/861
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -56,7 +57,7 @@ fn tree_of_perdition_exchanges_opponent_life_with_its_toughness() {
         "Tree of Perdition should remain on the battlefield"
     );
     assert_eq!(
-        runner.state().objects[&tree].toughness,
+        runner.state().objects[&tree].toughness(Reader::Outside),
         Some(25),
         "Tree of Perdition's toughness should become the opponent's former life total"
     );

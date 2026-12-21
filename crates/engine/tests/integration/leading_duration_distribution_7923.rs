@@ -51,6 +51,7 @@ use engine::ai_support::legal_actions;
 use engine::game::combat::{creature_cant_attack, AttackTarget};
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
@@ -1505,7 +1506,7 @@ fn revenge_of_the_hunted_recovers_lure_conjunct() {
     );
     let obj = &after.objects[&bear];
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(2), Some(2)),
         "CR 514.2: the +6/+6 expires too — all three end together"
     );

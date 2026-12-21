@@ -501,8 +501,8 @@ fn limited_command_zone_cost_reduction_with_chosen_name() {
         shards: vec![ManaCostShard::Green],
         generic: 1,
     };
-    bear_obj.power = Some(2);
-    bear_obj.toughness = Some(2);
+    bear_obj.set_power(Some(2));
+    bear_obj.set_toughness(Some(2));
 
     let mut runner = GameRunner::from_state(state);
 

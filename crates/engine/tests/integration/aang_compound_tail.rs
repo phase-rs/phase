@@ -5,6 +5,7 @@
 //! 9cf481fb0a2f50d431e45d57a112bc35b71f87fe9499627aae4a450eb5b828a9).
 //! Every ability below is freshly parsed; no archived ability tree is reused.
 
+use engine::game::object_reads::Reader;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -399,15 +400,15 @@ fn aang_accepts_full_upkeep_and_counters_source_before_damaging_both_opponents()
     assert_eq!(state.objects[&f.source].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&f.source]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&4)
     );
     // CR 122.1a: the four counters modify the actual 4/4 Avatar face.
     assert_eq!(
         (
-            state.objects[&f.source].power,
-            state.objects[&f.source].toughness
+            state.objects[&f.source].power(Reader::Outside),
+            state.objects[&f.source].toughness(Reader::Outside)
         ),
         (Some(8), Some(8))
     );
@@ -421,7 +422,7 @@ fn aang_accepts_full_upkeep_and_counters_source_before_damaging_both_opponents()
     );
     assert_eq!(state.players[0].hand.len() - hand_before, 4);
     for id in f.others {
-        assert!(state.objects[&id].counters.is_empty());
+        assert!(state.objects[&id].counters(Reader::Outside).is_empty());
     }
     let counter_index = events.iter().position(|event| matches!(event,
         GameEvent::CounterAdded { object_id, counter_type: CounterType::Plus1Plus1, count: 4, actor, instruction_lead: _ } if *object_id == f.source && *actor == P0
@@ -455,7 +456,9 @@ fn assert_no_payoffs(f: &UpkeepFixture, hand_before: usize, events: &[GameEvent]
     let state = f.runner.state();
     assert_eq!(state.objects[&f.source].name, MASTER);
     assert!(state.objects[&f.source].transformed);
-    assert!(state.objects[&f.source].counters.is_empty());
+    assert!(state.objects[&f.source]
+        .counters(Reader::Outside)
+        .is_empty());
     assert_eq!(state.players[0].hand.len(), hand_before);
     assert_eq!(
         state.players.iter().map(|p| p.life).collect::<Vec<_>>(),
@@ -466,7 +469,7 @@ fn assert_no_payoffs(f: &UpkeepFixture, hand_before: usize, events: &[GameEvent]
         GameEvent::CounterAdded { .. } | GameEvent::DamageDealt { .. }
     )));
     for id in f.others {
-        assert!(state.objects[&id].counters.is_empty());
+        assert!(state.objects[&id].counters(Reader::Outside).is_empty());
     }
 }
 
@@ -548,7 +551,9 @@ fn aang_stale_transform_auto_declines_after_a_response_changes_the_same_source()
             .collect::<Vec<_>>(),
         vec![20, 20, 20]
     );
-    assert!(f.runner.state().objects[&f.source].counters.is_empty());
+    assert!(f.runner.state().objects[&f.source]
+        .counters(Reader::Outside)
+        .is_empty());
     assert!(!events.iter().any(|e| matches!(
         e,
         GameEvent::CounterAdded { .. } | GameEvent::DamageDealt { .. }
@@ -647,7 +652,9 @@ fn counter_tail_failure_is_visible_in_full_activated_oracle_and_never_executes_a
         );
         assert_terminal_resolution(runner.state());
         assert_eq!(runner.state().objects[&source].zone, Zone::Battlefield);
-        assert!(runner.state().objects[&source].counters.is_empty());
+        assert!(runner.state().objects[&source]
+            .counters(Reader::Outside)
+            .is_empty());
         assert!(
             !events.iter().any(|event| matches!(event,
                 GameEvent::CounterAdded { object_id, .. } if *object_id == source
@@ -665,7 +672,7 @@ fn counter_tail_failure_is_visible_in_full_activated_oracle_and_never_executes_a
     let outcome = runner.activate(source, 0).resolve();
     assert_eq!(
         outcome.state().objects[&source]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
@@ -733,7 +740,7 @@ fn counter_dynamic_suffix_owners_bind_the_complete_production_instruction() {
         scenario.add_creature(P1, "Second opponent creature", 2, 2);
         let mut runner = scenario.build();
         runner.activate(source, 0).resolve();
-        assert_eq!(runner.state().objects[&source].counters.get(&CounterType::Plus1Plus1), Some(&expected), "{clause}");
+        assert_eq!(runner.state().objects[&source].counters(Reader::Outside).get(&CounterType::Plus1Plus1), Some(&expected), "{clause}");
     }
 }
 
@@ -777,7 +784,7 @@ fn source_counter_lists_keep_all_entries_on_source_without_damage() {
         assert!(build_target_slots(runner.state(), &resolved).expect("source list slots").is_empty());
         let outcome = runner.activate(source, 0).resolve();
         let state = outcome.state();
-        let counters = &state.objects[&source].counters;
+        let counters = state.objects[&source].counters(Reader::Outside);
         assert_eq!(counters.len(), kinds.len(), "{oracle}: {counters:?}");
         // CR 122.1b + CR 608.2c: every list member places its keyword counter on the source.
         for kind in kinds {
@@ -788,7 +795,7 @@ fn source_counter_lists_keep_all_entries_on_source_without_damage() {
             )), "{oracle}: {kind:?}, {:?}", outcome.events());
         }
         for bystander in [own_bystander, opposing_bystander] {
-            assert!(state.objects[&bystander].counters.is_empty(), "{oracle}");
+            assert!(state.objects[&bystander].counters(Reader::Outside).is_empty(), "{oracle}");
         }
         outcome.assert_life_delta(P0, 0);
         outcome.assert_life_delta(P1, 0);
@@ -870,7 +877,7 @@ fn source_counter_list_ignores_an_earlier_distinct_chosen_target() {
         "the earlier chosen target was actually used"
     );
     assert!(!state.objects[&source].tapped);
-    let counters = &state.objects[&source].counters;
+    let counters = state.objects[&source].counters(Reader::Outside);
     assert_eq!(counters.len(), 2, "{counters:?}");
     // CR 608.2c: the later explicit-source instruction does not inherit the tap recipient.
     for kind in [KeywordKind::Flying, KeywordKind::Vigilance] {
@@ -882,7 +889,7 @@ fn source_counter_list_ignores_an_earlier_distinct_chosen_target() {
         );
     }
     for other in [chosen, bystander] {
-        assert!(state.objects[&other].counters.is_empty());
+        assert!(state.objects[&other].counters(Reader::Outside).is_empty());
     }
     assert_terminal_resolution(state);
 }
@@ -928,8 +935,15 @@ fn chosen_counter_list_reuses_one_announced_recipient() {
     // CR 122.1 + CR 608.2c: both counters belong to that one chosen creature.
     outcome.assert_counters(chosen, CounterType::Plus1Plus1, 1);
     outcome.assert_counters(chosen, CounterType::Keyword(KeywordKind::Lifelink), 1);
-    assert_eq!(outcome.state().objects[&chosen].counters.len(), 2);
-    assert!(outcome.state().objects[&bystander].counters.is_empty());
+    assert_eq!(
+        outcome.state().objects[&chosen]
+            .counters(Reader::Outside)
+            .len(),
+        2
+    );
+    assert!(outcome.state().objects[&bystander]
+        .counters(Reader::Outside)
+        .is_empty());
     assert_terminal_resolution(outcome.state());
 }
 
@@ -1007,15 +1021,16 @@ fn source_pronoun_damage_executes_after_list_counters_for_each_grammar_axis() {
                 // CR 122.1b: both printed keyword counters are placed on this source.
                 for kind in [KeywordKind::Flying, KeywordKind::Vigilance] {
                     assert_eq!(
-                        obj.counters.get(&CounterType::Keyword(kind)),
+                        obj.counters(Reader::Outside)
+                            .get(&CounterType::Keyword(kind)),
                         Some(&1),
                         "{oracle}: {kind:?}, counters: {:?}, events: {events:?}",
-                        obj.counters
+                        obj.counters(Reader::Outside)
                     );
                     let counter_index = events.iter().position(|event| matches!(event,
                         GameEvent::CounterAdded { object_id, counter_type, count: 1, actor, instruction_lead: _ }
                             if *object_id == source && *counter_type == CounterType::Keyword(kind) && *actor == P0
-                    )).unwrap_or_else(|| panic!("{oracle}: missing {kind:?} placement, counters: {:?}, events: {events:?}", obj.counters));
+                    )).unwrap_or_else(|| panic!("{oracle}: missing {kind:?} placement, counters: {:?}, events: {events:?}", obj.counters(Reader::Outside)));
                     // CR 608.2c: both actual counter placements precede the damage instruction.
                     assert!(
                         counter_index < damage_index,

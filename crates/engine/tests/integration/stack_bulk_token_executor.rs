@@ -9,6 +9,7 @@
 
 use engine::ai_support::AiDecisionContract;
 use engine::game::engine::{apply, apply_verified_ai_priority_pass};
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
@@ -1107,8 +1108,8 @@ fn run_beside_a_completed_targeted_trigger() {
         let expected = BTreeMap::from([(
             (target_id, before.incarnation),
             vec![(
-                before.power.unwrap() + 1,
-                before.toughness.unwrap() + 1,
+                before.power(Reader::Outside).unwrap() + 1,
+                before.toughness(Reader::Outside).unwrap() + 1,
                 1,
                 1,
             )],
@@ -1117,12 +1118,12 @@ fn run_beside_a_completed_targeted_trigger() {
         assert_eq!(presented_readings(&reference.events), expected);
         assert_eq!(
             bulk.state.objects[&target_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
             before
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

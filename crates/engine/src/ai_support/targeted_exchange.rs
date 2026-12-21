@@ -1011,14 +1011,26 @@ mod tests {
 
         let opposing_source = add_creature(&mut state, PlayerId(1));
         let friendly_recipient = add_creature(&mut state, PlayerId(0));
-        state.objects.get_mut(&opposing_source).unwrap().power = Some(1);
-        state.objects.get_mut(&opposing_source).unwrap().toughness = Some(1);
-        state.objects.get_mut(&friendly_recipient).unwrap().power = Some(3);
+        state
+            .objects
+            .get_mut(&opposing_source)
+            .unwrap()
+            .set_power(Some(1));
+        state
+            .objects
+            .get_mut(&opposing_source)
+            .unwrap()
+            .set_toughness(Some(1));
         state
             .objects
             .get_mut(&friendly_recipient)
             .unwrap()
-            .toughness = Some(3);
+            .set_power(Some(3));
+        state
+            .objects
+            .get_mut(&friendly_recipient)
+            .unwrap()
+            .set_toughness(Some(3));
         let card_id = CardId(state.next_object_id);
         let spell = create_object(
             &mut state,
@@ -1562,6 +1574,9 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: Box::new(fight_def()),
@@ -1576,6 +1591,9 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: Box::new(benign_def()),

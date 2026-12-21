@@ -11,6 +11,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def_with_targets;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::triggers::process_triggers;
 use engine::game::{stack, zones};
@@ -53,7 +54,7 @@ fn add_enchantment(runner: &mut GameRunner, name: &str, saga: bool) -> ObjectId 
 
 fn lore(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)

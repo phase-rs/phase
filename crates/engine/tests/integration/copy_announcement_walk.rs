@@ -9,6 +9,7 @@
 //! Volcanic Offering, Baron Helmut Zemo).
 
 use engine::game::derived_views::ClientGameStateRef;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -413,7 +414,7 @@ fn volcanic_offering(copy: bool) {
     }
     resolve_entry(&mut r, entry);
     assert_eq!(
-        [c1, c2].map(|c| r.state().objects[&c].damage_marked),
+        [c1, c2].map(|c| r.state().objects[&c].damage_marked(Reader::Outside)),
         [7, 7]
     );
     assert!([l1, l2]
@@ -683,7 +684,7 @@ fn volcanic_offering_three_players(copy: bool) {
         .iter()
         .all(|l| r.state().objects[l].zone == Zone::Graveyard));
     assert_eq!(
-        [creature_p1, creature_p2].map(|c| r.state().objects[&c].damage_marked),
+        [creature_p1, creature_p2].map(|c| r.state().objects[&c].damage_marked(Reader::Outside)),
         [7, 7]
     );
     if let Some(mastery) = mastery {
@@ -952,7 +953,7 @@ fn assert_offering_resolved(
         "both announced lands are destroyed"
     );
     assert_eq!(
-        creatures.map(|c| r.state().objects[&c].damage_marked),
+        creatures.map(|c| r.state().objects[&c].damage_marked(Reader::Outside)),
         [7, 7]
     );
 }
@@ -1165,7 +1166,7 @@ fn a_prefix_pick_owned_by_the_departed_announcer_is_re_asked() {
             "{label}: the announced lands are destroyed"
         );
         assert_eq!(
-            creatures.map(|c| r.state().objects[&c].damage_marked),
+            creatures.map(|c| r.state().objects[&c].damage_marked(Reader::Outside)),
             [7, 7],
             "{label}"
         );
@@ -1290,7 +1291,7 @@ fn an_unannounceable_copy_after_a_departure_ceases_to_exist() {
         "Mastery resolves"
     );
     assert_eq!(
-        creatures.map(|c| r.state().objects[&c].damage_marked),
+        creatures.map(|c| r.state().objects[&c].damage_marked(Reader::Outside)),
         [0, 0]
     );
 }
@@ -1450,7 +1451,7 @@ fn an_aborted_copy_is_never_cast() {
         );
         assert_eq!(
             r.state().objects[&entity]
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),

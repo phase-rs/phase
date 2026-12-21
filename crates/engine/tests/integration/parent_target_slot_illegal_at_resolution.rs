@@ -8,6 +8,7 @@
 //! and attach (GainControl, Attach). Each target is made illegal by an
 //! opponent's instant cast in response.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, EffectKind};
 use engine::types::actions::GameAction;
@@ -58,12 +59,12 @@ fn controller(runner: &GameRunner, id: ObjectId) -> PlayerId {
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .power
+        .power(Reader::Outside)
         .expect("creature must have a power")
 }
 
 fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 /// A 2/10 creature you control, a 4/10 creature you don't control, Tail Swipe

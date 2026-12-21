@@ -62,6 +62,8 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../adapter/draft-adapter")>();
   return {
     ...original,
+    // draft-core's workspace operations: contract-faithful fakes.
+    ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
     // `function`, not an arrow: production calls `new DraftAdapter()`.
     DraftAdapter: vi.fn().mockImplementation(function () {
       return {

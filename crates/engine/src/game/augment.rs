@@ -1,5 +1,6 @@
 //! Augment runtime support for Unstable Host creatures.
 
+use crate::game::object_reads::Reader;
 use std::sync::Arc;
 
 use crate::game::merge::{install_merge_layer_effect, remove_merge_layer_effect};
@@ -367,8 +368,18 @@ fn merged_copiable_values(
         mana_cost: host_values.mana_cost,
         color,
         card_types,
-        power: Some(host_values.power.unwrap_or(0) + augment.base_power.unwrap_or(0)),
-        toughness: Some(host_values.toughness.unwrap_or(0) + augment.base_toughness.unwrap_or(0)),
+        power: Some(
+            host_values.power.unwrap_or(0)
+                + augment
+                    .copiable_base_power(Reader::Bookkeeping)
+                    .unwrap_or(0),
+        ),
+        toughness: Some(
+            host_values.toughness.unwrap_or(0)
+                + augment
+                    .copiable_base_toughness(Reader::Bookkeeping)
+                    .unwrap_or(0),
+        ),
         loyalty: host_values.loyalty,
         // CR 707.2: The merged object's copiable loyalty characteristic follows its host.
         printed_loyalty: host_values.printed_loyalty,

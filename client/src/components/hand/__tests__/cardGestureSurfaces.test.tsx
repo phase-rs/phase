@@ -138,7 +138,9 @@ vi.mock("../../../hooks/useEngineCardData.ts", async (importOriginal) => ({
 
 import { AdapterError, AdapterErrorCode, type CompanionInfo, type GameAction, type GameObject, type GameState } from "../../../adapter/types.ts";
 import { CARD_CARRY_REFAN_DURATION_S } from "../../../animation/cardCarry.ts";
+import { holdFlightVeil } from "../../../animation/presenters/flightVeilHold.ts";
 import { UNPLAYABLE_ROSE_EDGE, UNPLAYABLE_ROSE_MS } from "../../../animation/unplayableCard.ts";
+import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress.ts";
@@ -305,6 +307,7 @@ function seed(overrides: {
 
 beforeEach(() => {
   abandonPendingDispatches();
+  useAnimationStore.getState().clearQueue();
   dragDouble.handlers.clear();
   dragDouble.animate.mockClear();
   dragDouble.scope.current = null;
@@ -431,6 +434,24 @@ describe("hand card surface", () => {
     ));
   });
 
+  it("does not reorder while another seat's cast leaves a card out of the fan", async () => {
+    dragDouble.reducedMotion = true;
+    const { hand, cards } = setupFan();
+    const waiting = {
+      type: "TargetSelection", data: { player: 1, pending_cast: { object_id: cards[2] } },
+    } as never;
+    act(() => useGameStore.setState((s) => ({ waitingFor: waiting, gameState: { ...s.gameState!, waiting_for: waiting } })));
+    const card = hand.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${cards[0]}"]`)!;
+    await waitFor(() => expect(hand.querySelector(`[data-hand-card][data-object-id="${cards[2]}"]`)).toBeNull());
+    const sample = pan({ x: -370, y: 0 });
+    const handlers = handlersFor(card);
+    act(() => handlers.onDragStart(pointer("pointerdown"), sample));
+    act(() => handlers.onDrag(pointer("pointermove"), sample));
+    act(() => handlers.onDragEnd(new PointerEvent("pointerup", { pointerId: 1, clientX: 390, clientY: 500 }), sample));
+    await settle();
+    expect(adapter.submitAction).not.toHaveBeenCalled();
+  });
+
   it("clears the hand's dragging layer if the lifted card leaves the fan", async () => {
     const { hand, card, cards, state } = setupFan();
     act(() => handlersFor(card).onDragStart(pointer("pointerdown"), pan({ x: 0, y: 0 })));
@@ -450,6 +471,71 @@ describe("hand card surface", () => {
     await settle();
     expect(adapter.submitAction).not.toHaveBeenCalled();
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
+  it("lets a press that ends Lightning Bolt's cancelled return become a drag-to-cast", async () => {
+    const action: GameAction = { type: "CastSpell", data: { object_id: HAND_CARD, card_id: HAND_CARD, targets: [] } };
+    const card = setup({
+      card: gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Lightning Bolt").build(),
+      action,
+    });
+    let release!: () => void;
+    const complete = vi.fn(() => release());
+    act(() => { release = holdFlightVeil(HAND_CARD, { kind: "cancelled-cast-return", complete }); });
+    try {
+      expect(card).toHaveClass("opacity-0!");
+      fireEvent.pointerDown(card, contact);
+      expect(complete).toHaveBeenCalledOnce();
+      expect(card).not.toHaveClass("opacity-0!");
+
+      // Motion's pan callbacks for the same press, not another pointerdown.
+      const handlers = handlersFor(card);
+      const flick = pan({ x: 0, y: -120 });
+      act(() => handlers.onDragStart(pointer("pointerdown"), pan({ x: 0, y: 0 })));
+      act(() => handlers.onDrag(pointer("pointermove"), flick));
+      fireEvent.pointerUp(card, contact);
+      act(() => handlers.onDragEnd(pointer("pointerup"), flick));
+      fireEvent.click(card, { detail: 1 });
+      await settle();
+      expect(adapter.submitAction.mock.calls.map(([submitted]) => submitted)).toEqual([action]);
+    } finally {
+      act(release);
+    }
+  });
+
+  it("plays Lightning Bolt once from a click on its cancelled return and ends the flight", async () => {
+    const action: GameAction = { type: "CastSpell", data: { object_id: HAND_CARD, card_id: HAND_CARD, targets: [] } };
+    const card = setup({
+      card: gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Lightning Bolt").build(),
+      action,
+    });
+    let release!: () => void;
+    const complete = vi.fn(() => release());
+    act(() => { release = holdFlightVeil(HAND_CARD, { kind: "cancelled-cast-return", complete }); });
+    try {
+      expect(flightVeilCovers(useAnimationStore.getState(), HAND_CARD, "Hand")).toBe(true);
+      expect(card).toHaveClass("opacity-0!");
+      expect(card).not.toHaveStyle({ visibility: "hidden" });
+
+      // The first press ends the return; the fan's ordinary click gesture then
+      // selects the card and plays it on the double-click, dispatching once.
+      fireEvent.pointerDown(card, contact);
+      expect(complete).toHaveBeenCalledOnce();
+      expect(flightVeilCovers(useAnimationStore.getState(), HAND_CARD, "Hand")).toBe(false);
+      expect(card).not.toHaveClass("opacity-0!");
+      fireEvent.pointerUp(card, contact);
+      fireEvent.click(card, { detail: 1 });
+      await waitFor(() => expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD));
+      expect(adapter.submitAction).not.toHaveBeenCalled();
+      fireEvent.pointerDown(card, contact);
+      fireEvent.pointerUp(card, contact);
+      fireEvent.click(card, { detail: 2 });
+      fireEvent.doubleClick(card, { detail: 2 });
+      await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledExactlyOnceWith(action, 0));
+      expect(complete).toHaveBeenCalledOnce();
+    } finally {
+      act(release);
+    }
   });
 
   it("sends nothing for a short drag", async () => {
@@ -644,6 +730,71 @@ describe("hand card surface", () => {
       });
     }
   });
+
+  it.each([
+    ["touch", "mouse", "touch"],
+    ["mouse", "mouse", "other"],
+    [undefined, "touch", "touch"],
+  ] as const)(
+    "keeps the hand preview input for %s down and %s click during a refusal",
+    async (pointerType, clickType, recorded) => {
+      vi.useFakeTimers();
+      const { animationSpeedMultiplier, cardPreviewHoverDelayMs, cardPreviewMode } = usePreferencesStore.getState();
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0, cardPreviewHoverDelayMs: 0, cardPreviewMode: "follow" });
+      try {
+        const counterspell = gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Counterspell").build();
+        const delver = gameObjectFactory.creature(1, 1).withId(303).inHand().named("Delver of Secrets").build({
+          back_face: gameObjectFactory.creature(3, 2).named("Insectile Aberration").build(),
+        });
+        const state = gameStateFactory.withPlayers({ id: 0, hand: [HAND_CARD, 303] }, 1)
+          .withObjects(counterspell, delver).build();
+        seed({ state });
+        const { container } = render(<><PlayerHand /><GameCardPreview /></>);
+        const card = container.querySelector(`[data-hand-card][data-object-id="${HAND_CARD}"]`)!;
+        const other = container.querySelector(`[data-hand-card][data-object-id="303"]`)!;
+        dragDouble.scope.current = card;
+
+        drive(card, { x: 0, y: -120 });
+        await settle();
+        const matches = other.matches.bind(other);
+        vi.spyOn(other, "matches").mockImplementation((selector) => selector === ":hover" || matches(selector));
+        vi.spyOn(other, "getBoundingClientRect").mockReturnValue(new DOMRect(400, 600, 100, 140));
+        if (pointerType) {
+          fireEvent.pointerDown(other, { ...contact, pointerType });
+          fireEvent.pointerUp(other, { ...contact, pointerType });
+        }
+        // WebKit can report a finger's compatibility click as a mouse click.
+        fireEvent(other, new PointerEvent("click", { bubbles: true, cancelable: true, detail: 1, pointerType: clickType }));
+        expect(document.querySelector("[data-card-preview]")).toBeNull();
+        expect(useUiStore.getState().cardReturnPreviewOwners.size).toBeGreaterThan(0);
+
+        act(() => vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS));
+        expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 303, previewSticky: true, previewInput: recorded });
+        expect(document.querySelector("[data-card-preview] img")).toHaveAttribute("alt", "Delver of Secrets");
+        const flip = screen.queryByRole("button", { name: /Flip/ });
+        if (recorded === "touch") {
+          expect(flip).toBeInTheDocument();
+          fireEvent.mouseLeave(other, { relatedTarget: flip });
+          act(() => vi.advanceTimersByTime(60));
+          expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 303, previewInput: "touch" });
+          expect(flip).toBeInTheDocument();
+        } else {
+          expect(flip).not.toBeInTheDocument();
+          act(() => useUiStore.getState().dismissPreview());
+          fireEvent.mouseEnter(other);
+          expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 303, previewSticky: false });
+          fireEvent.mouseLeave(other, { relatedTarget: document.body });
+          act(() => vi.advanceTimersByTime(60));
+          expect(useUiStore.getState().inspectedObjectId).toBeNull();
+        }
+      } finally {
+        act(() => {
+          useUiStore.getState().dismissPreview();
+          usePreferencesStore.setState({ animationSpeedMultiplier, cardPreviewHoverDelayMs, cardPreviewMode });
+        });
+      }
+    },
+  );
 
   it("returns a sideways drag quietly and leaves hover enabled at motion speed zero", async () => {
     const { animationSpeedMultiplier, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
@@ -1087,6 +1238,21 @@ describe("wing card surface", () => {
     const { container } = render(<PlayerHand interactionDisabled={disabled} />);
     return container.querySelector(`[data-zone-fan-card][data-object-id="${WING_CARD}"]`)!;
   }
+
+  it("keeps a zone fan touch preview when the mouse leaves into its overlay", () => {
+    vi.useFakeTimers();
+    const wing = setup();
+    const touch = { ...contact, pointerType: "touch" };
+    fireEvent.pointerDown(wing, touch);
+    act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
+    fireEvent.pointerUp(wing, touch);
+    expect(useUiStore.getState().inspectedObjectId).toBe(WING_CARD);
+    const overlay = render(<div data-card-preview data-testid="overlay" />).getByTestId("overlay");
+    fireEvent.mouseLeave(wing, { relatedTarget: overlay });
+    act(() => vi.advanceTimersByTime(60));
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: WING_CARD, previewInput: "touch" });
+    act(() => useUiStore.getState().dismissPreview());
+  });
 
   it("does not cast on the click sequence belonging to a cancelled press", async () => {
     const wing = setup();

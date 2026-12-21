@@ -2,6 +2,8 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 /// <reference lib="es2024.promise" />
+import { GAME_Z } from "../src/constants/ui.ts";
+import { ARROW_HEAD_TIP_PROJECTION } from "../src/components/targeting/arrowVisuals.ts";
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectBandsFillPanel, expectCleanPanel, labelled, measureCornerPanel } from "./cornerPanelAudit.ts";
@@ -805,7 +807,8 @@ test("eight-seat crowded split keeps wrapped creatures and summary chrome growin
   const face = area.locator('[data-permanent-card="102"]');
   const summary = area.getByRole("button", { name: /^Open lands drawer/ });
   const measure = async () => ({
-    face: await face.evaluate(element => parseFloat(getComputedStyle(element).height)),
+    // The painted height: a seat zoom shrinks the face without changing its CSS height.
+    face: await face.evaluate(element => element.getBoundingClientRect().height),
     summary: (await summary.boundingBox())!,
     label: await summary.locator(":scope > span:first-child > span:first-child").evaluate(element => {
       let zoom = 1;
@@ -862,6 +865,205 @@ test("eight-seat split: every opponent header keeps main's size, 56px at 1080p a
   await expect.poll(heights).toEqual(Array.from({ length: 7 }, () => 112));
 });
 
+// Two Auras on a permanent of each side, with other permanents beside it. The fan opens when its host is selected.
+function fannedBoard() {
+  const state = boardState(2, false, undefined, 2);
+  const add = (object: ReturnType<typeof boardObject>) => {
+    state.objects[object.id] = object;
+    state.battlefield.push(object.id);
+  };
+  add(boardObject("darksteel citadel", 112, 1));
+  add(boardObject("serra angel", 801, 0));
+  add(boardObject("wurmcoil engine", 802, 0));
+  for (const id of [811, 812]) add(boardObject("pacifism", id, 0, "Battlefield", { attached_to: { type: "Object", data: 101 } }));
+  Object.assign(state.objects[101], { attachments: [811, 812] });
+  state.next_object_id = 900;
+  return state;
+}
+
+/** The room between a permanent's furthest paint (its own face, or its fan) and the next permanent in its row, in screen px. */
+const roomBesideFan = (page: Page, hostId: number) => page.evaluate((hostId) => {
+  const host = document.querySelector<HTMLElement>(`[data-permanent-card="${hostId}"]`)!;
+  const box = host.getBoundingClientRect();
+  const reach = Math.max(box.right, ...Array.from(host.querySelectorAll("[data-attach-peek]"), (peek) => peek.getBoundingClientRect().right));
+  const next = Array.from(host.closest("[data-battlefield-row]")!.querySelectorAll("[data-permanent-card]"))
+    .filter((card) => !host.contains(card) && !card.parentElement!.closest("[data-permanent-card]"))
+    .map((card) => ({ id: card.getAttribute("data-permanent-card"), rect: card.getBoundingClientRect() }))
+    .filter(({ rect }) => rect.left > box.left && rect.top < box.bottom && rect.bottom > box.top)
+    .sort((a, b) => a.rect.left - b.rect.left)[0];
+  if (!next) throw new Error(`Nothing beside permanent ${hostId}`);
+  // What a click just inside the next permanent's left edge lands on.
+  const hit = document.elementFromPoint(next.rect.left + 3, next.rect.top + next.rect.height / 2);
+  return {
+    room: next.rect.left - reach, fanned: reach - box.right,
+    takesItsClick: hit?.closest("[data-permanent-card]")?.getAttribute("data-permanent-card") === next.id,
+  };
+}, hostId);
+
+for (const display of ["art_crop", "full_card"] as const) {
+  for (const { side, hostId } of [{ side: "the viewer's creature", hostId: 101 }, { side: "the opponent's land", hostId: 111 }]) {
+    test(`4K ${display}: the Auras fanned out from ${side} stay clear of the next permanent`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width: 1920, height: 1080 });
+      await loadBoard(page, { seats: 2, display, restoredState: fannedBoard() });
+      const host = page.locator(`[data-permanent-card="${hostId}"]`);
+      await expect(host).toBeVisible({ timeout: 30_000 });
+      await host.click({ position: { x: 10, y: 20 } });
+      await page.mouse.move(0, 0);
+      await expect(host).toHaveAttribute("data-fan", "true");
+      await page.waitForTimeout(1500);
+      const small = await roomBesideFan(page, hostId);
+      expect(small.fanned).toBeGreaterThan(20);
+      expect(small.room).toBeGreaterThanOrEqual(0);
+      // The window grows and shrinks with the fan still open: the room follows the size the fan is painted at.
+      await page.setViewportSize({ width: 3840, height: 2160 });
+      await page.waitForTimeout(1500);
+      await expect(host).toHaveAttribute("data-fan", "true");
+      const large = await roomBesideFan(page, hostId);
+      await testInfo.attach("room", { body: JSON.stringify({ small, large }), contentType: "application/json" });
+      expect(large.fanned).toBeGreaterThan(small.fanned);
+      expect(large.room).toBeGreaterThanOrEqual(0);
+      expect(large.takesItsClick).toBe(true);
+      await page.setViewportSize({ width: 1920, height: 1080 });
+      await page.waitForTimeout(1500);
+      const again = await roomBesideFan(page, hostId);
+      expect(Math.abs(again.room - small.room)).toBeLessThan(1);
+      // The room alone would pass with a fan and a margin that both kept the 4K size.
+      expect(Math.abs(again.fanned - small.fanned)).toBeLessThan(1);
+    });
+  }
+}
+
+test("1080p to 4K and back: a full creature row makes room for the fan it paints, and no card leaves the row", async ({ page }) => {
+  const state = fannedBoard();
+  // Enough different creatures that the row's width, not its height, sets their size.
+  for (let index = 0; index < 8; index++) {
+    const id = 820 + index;
+    state.objects[id] = boardObject("grizzly bears", id, 0, "Battlefield", { counters: { P1P1: index + 1 } });
+    state.battlefield.push(id);
+  }
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 2, display: "art_crop", restoredState: state });
+  const host = page.locator('[data-permanent-card="101"]');
+  await expect(host).toBeVisible({ timeout: 30_000 });
+  const measure = () => host.evaluate((element) => {
+    const row = element.closest("[data-battlefield-row]")!;
+    const box = row.getBoundingClientRect();
+    const cards = Array.from(row.querySelectorAll("[data-permanent-card]"))
+      .filter((card) => !card.parentElement!.closest("[data-permanent-card]")).map((card) => card.getBoundingClientRect());
+    return {
+      cards: cards.length, width: element.getBoundingClientRect().width,
+      lines: new Set(cards.map((card) => Math.round(card.bottom))).size,
+      spill: Math.max(...cards.map((card) => Math.max(box.left - card.left, card.right - box.right))),
+    };
+  });
+  await page.waitForTimeout(1500);
+  const before = await measure();
+  expect(before).toMatchObject({ cards: 11, lines: 1 });
+  await host.click({ position: { x: 10, y: 20 } });
+  await page.mouse.move(0, 0);
+  await expect(host).toHaveAttribute("data-fan", "true");
+  await page.waitForTimeout(1500);
+  const small = await measure();
+  expect(small.width, "the row was full").toBeLessThan(before.width);
+  // The fan stays open while the window grows and shrinks: each time, the row sizes its cards for the fan as it is painted now.
+  for (const [width, height] of [[1920, 1080], [3840, 2160], [1920, 1080]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(1500);
+    await expect(host).toHaveAttribute("data-fan", "true");
+    const after = await measure();
+    expect(after.lines).toBe(1);
+    expect(after.spill).toBeLessThanOrEqual(0.5);
+    const beside = await roomBesideFan(page, 101);
+    expect(beside.room).toBeGreaterThanOrEqual(0);
+    expect(beside.takesItsClick).toBe(true);
+    if (width === 1920) expect(Math.abs(after.width - small.width), "the 1080p size").toBeLessThan(0.5);
+    else expect(after.width).toBeGreaterThan(small.width);
+  }
+});
+
+// Nightveil Specter attacked and connected, so it is tapped and holds the cards it exiled; two Pacifisms were then cast on it.
+// One exiled card peeks out less far than the open fan, and three peek out farther.
+for (const { side, seat, exiledIds } of [
+  { side: "the viewer's", seat: 0, exiledIds: [890] },
+  { side: "the opponent's", seat: 1, exiledIds: [890] },
+  { side: "the viewer's", seat: 0, exiledIds: [890, 891, 892] },
+  { side: "the opponent's", seat: 1, exiledIds: [890, 891, 892] },
+]) {
+  test(`4K: ${side} tapped Nightveil Specter keeps its fanned Auras and its exiled cards (${exiledIds.length}) in the row`, async ({ page }) => {
+    const state = boardState(2, false, undefined, 0);
+    const exiled = exiledIds.map((id) => boardObject("forest", id, 1 - seat, "Exile"));
+    const specter = boardObject("nightveil specter", 800, seat, "Battlefield", { tapped: true, attachments: [811, 812] });
+    const auras = [811, 812].map((id) => boardObject("pacifism", id, 0, "Battlefield", { attached_to: { type: "Object", data: 800 } }));
+    for (const object of [specter, ...auras, ...exiled]) state.objects[object.id] = object;
+    state.battlefield.push(800, 811, 812);
+    state.exile.push(...exiledIds);
+    Object.assign(state, { exile_links: exiledIds.map((exiled_id) => ({ exiled_id, source_id: 800, kind: "TrackedBySource" })), next_object_id: 900 });
+    await page.setViewportSize({ width: 3840, height: 2160 });
+    await loadBoard(page, { seats: 2, display: "art_crop", tapRotation: "classic", restoredState: state });
+    const host = page.locator('[data-permanent-card="800"]');
+    await expect(host).toHaveAttribute("data-tap-angle", "90", { timeout: 30_000 });
+    await expect(page.locator('[data-exile-ghost="890"]')).toBeVisible();
+    /** How far each paints below the turned card, and how much of the row is left below the lowest of them, in screen px. */
+    const below = () => host.evaluate((element) => {
+      const bottom = (target: Element) => target.getBoundingClientRect().bottom;
+      const face = bottom(element);
+      const fan = Math.max(face, ...Array.from(element.querySelectorAll("[data-attach-peek] [data-permanent-card]"), (card) => bottom(card))) - face;
+      const exiled = Math.max(...Array.from(element.querySelectorAll("[data-exile-ghost]"), (ghost) => bottom(ghost))) - face;
+      return { fan, exiled, spare: bottom(element.closest("[data-battlefield-row]")!) - face - Math.max(fan, exiled) };
+    });
+    await page.waitForTimeout(1500);
+    const closed = await below();
+    expect(closed.exiled).toBeGreaterThan(10);
+    expect(closed.spare).toBeGreaterThanOrEqual(0);
+    await host.click();
+    await page.mouse.move(0, 0);
+    await expect(host).toHaveAttribute("data-fan", "true");
+    await page.waitForTimeout(1500);
+    // Selecting the host opens its exiled cards too.
+    await expect(host.locator("[data-exile-ghost]")).toHaveCount(exiledIds.length);
+    const open = await below();
+    // The quarter turn swings the fan's sideways peek down, past one exiled card that peeks out below but not past three.
+    if (exiledIds.length === 1) expect(open.fan).toBeGreaterThan(open.exiled);
+    else expect(open.exiled).toBeGreaterThan(open.fan);
+    // The row keeps its room for the tap's swing below whichever paints lowest, as it did before the fan opened.
+    expect(open.spare).toBeGreaterThanOrEqual(closed.spare - 0.5);
+  });
+}
+
+for (const [width, height, scale] of [[1920, 1080, 1], [3840, 2160, 2]] as const) {
+  test(`${width}x${height}: a creature's attachment count stays between its smallest and largest size`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 2, display: "full_card", cardSize: "small", restoredState: fannedBoard() });
+    // It stands on the host while its Auras are fanned out.
+    const host = page.locator('[data-permanent-card="101"]');
+    await expect(host).toBeVisible({ timeout: 30_000 });
+    await host.click({ position: { x: 10, y: 20 } });
+    const count = page.getByRole("button", { name: "View Grizzly Bears's 2 attached cards", exact: true });
+    await expect(count).toBeVisible();
+    await expect.poll(async () => (await count.boundingBox())!.width).toBeGreaterThanOrEqual(20 * scale - 0.5);
+    expect((await count.boundingBox())!.width).toBeLessThanOrEqual(28 * scale + 0.5);
+    expect(await count.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(12 * scale - 0.1);
+  });
+}
+
+test("a pile's count keeps its size at 4K when the pile opens", async ({ page }) => {
+  const state = boardState(2);
+  for (const id of [801, 802]) {
+    state.objects[id] = boardObject("grizzly bears", id, 0);
+    state.battlefield.push(id);
+  }
+  state.next_object_id = 900;
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await loadBoard(page, { seats: 2, display: "art_crop", restoredState: state });
+  const area = page.getByTestId("player-area-0");
+  const closed = area.getByRole("button", { name: "Expand Grizzly Bears group", exact: true });
+  await expect(closed).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => (await closed.boundingBox())!.width).toBeCloseTo(40, 0);
+  await closed.click();
+  const open = area.getByRole("button", { name: "Collapse Grizzly Bears group", exact: true });
+  await expect.poll(async () => (await open.boundingBox())?.width ?? 0).toBeCloseTo(40, 0);
+});
+
 test("2 seats: action buttons and life plate grow with a 4K window", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, { seats: 2 });
@@ -896,6 +1098,14 @@ test.describe("tablet chrome hit areas", () => {
         const css = getComputedStyle(element);
         return Math.max(Math.abs(box.width - parseFloat(css.width)), Math.abs(box.height - parseFloat(css.height)));
       })).toBeLessThan(0.05);
+      // The seat takes its fitted size a moment after the cards mount: the baseline is where the card comes to rest.
+      let resting = "";
+      await expect.poll(async () => {
+        const now = JSON.stringify(await area.locator('[data-permanent-card="104"]').boundingBox());
+        const still = now === resting;
+        resting = now;
+        return still;
+      }, { intervals: [1_000] }).toBe(true);
       const before = await area.locator('[data-permanent-card="104"]').boundingBox();
       expect(before).not.toBeNull();
 
@@ -1126,7 +1336,7 @@ test("compact command dock: the fallback card name scales once, 9px at 1080p to 
   save.state.command_zone.push(900);
   save.state.next_object_id = Math.max(save.state.next_object_id, 901);
   await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"], restoredState: save });
-  const name = page.getByTestId("player-area-0").locator('[data-command-dock="player"] [data-testid="card-art-fallback"] [role="img"]').first();
+  const name = page.locator('[data-command-dock="player"] [data-testid="card-art-fallback"] [role="img"]').first();
   await expect(name).toBeVisible({ timeout: 30_000 });
   const lineHeight = async () => (await name.boundingBox())!.height;
   const base = await lineHeight();
@@ -1273,7 +1483,10 @@ test("a carried commander paints over the leader beside it", async ({ page }) =>
     dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
   });
   // The fixture seats a commander of its own, so take the first two leaders as the row draws them.
-  const frames = page.locator('[data-commander-cast-frame="900"]').locator("xpath=..").locator("[data-commander-cast-frame]");
+  // The leaders' row: the nearest ancestor holding both frames (in the rail's home each frame has
+  // its cost above it in a wrapper of its own).
+  const frames = page.locator('[data-commander-cast-frame="900"]')
+    .locator("xpath=ancestor::*[count(.//*[@data-commander-cast-frame]) >= 2][1]").locator("[data-commander-cast-frame]");
   const first = frames.first().locator("[data-command-card]");
   await first.hover();
   const from = (await first.boundingBox())!;
@@ -1292,7 +1505,7 @@ test("a carried commander paints over the leader beside it", async ({ page }) =>
 test("4K compact command dock keeps an emblem and two-digit commander damage separate", async ({ page }) => {
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"] });
-  const dock = page.getByTestId("player-area-0").locator('[data-command-dock="player"]');
+  const dock = page.locator('[data-command-dock="player"]');
   const emblem = dock.getByText("✦1", { exact: true });
   const damage = dock.getByText("10", { exact: true });
   await expect(emblem).toBeVisible();
@@ -2698,7 +2911,7 @@ for (const view of cornerViews) {
       ]));
     const expectSize = (m: Awaited<ReturnType<typeof measureCornerPanel>>, offers: number) => {
       const shown = Math.min(offers, view.offerRows);
-      // A 152px portrait rail stacks Pass turn over Resolve All, one more secondary row.
+      // A 152px portrait rail stacks End turn over Resolve all, one more secondary row.
       const stacked = view.portrait && (m.rows.find((row) => row.kind === "secondary")?.buttons.length ?? 0) > 1 ? view.secondary + view.gap : 0;
       const grow = view.grow ?? 1;
       const width = m.panel!.w / grow;
@@ -2732,17 +2945,17 @@ for (const view of cornerViews) {
       return measureCornerPanel(page);
     };
 
-    test("empty-stack window: Begin Combat over Pass turn, the fixed two-row size", async ({ page }) => {
+    test("empty-stack window: Go to Combat over End turn, the fixed two-row size", async ({ page }) => {
       const m = await load(page, { scene: "tapped" });
       expect(m.rows.map((row) => row.kind)).toEqual(["primary", "secondary"]);
       expectSize(m, 0);
       expectCleanPanel(m, { touch: view.touch });
     });
 
-    test("spell window with two offers: offers, Resolve, then Pass turn and Resolve All", async ({ page }) => {
+    test("spell window with two offers: offers, Resolve, then End turn and Resolve all", async ({ page }) => {
       const m = await load(page, { scene: "stack-creature", licidCount: 2 });
       expect(m.rows.map((row) => row.kind)).toEqual(["offers", "primary", "secondary"]);
-      expect(m.rows[2].buttons.map((b) => b.text)).toEqual(["Pass turn", "Resolve All"]);
+      expect(m.rows[2].buttons.map((b) => b.text)).toEqual(["End turn", "Resolve all"]);
       expect(m.rows[0].buttons.map((b) => b.text), "the whole offer name, with its dash").toEqual(["End Calming Licid's effect —", "End Convulsing Licid's effect —"]);
       expectSize(m, 2);
       expectCleanPanel(m, { touch: view.touch });
@@ -2822,9 +3035,9 @@ for (const view of cornerViews) {
         expect(offers.rows[0].buttons.map((b) => b.text)).toEqual(["Effekt von Calming Licid beenden —", "Effekt von Convulsing Licid beenden —"]);
         expectCleanPanel(offers, { touch: view.touch });
       });
-      test("German labels: Resolve, Resolve All and Pass turn", async ({ page }) => {
+      test("German labels: Resolve, Resolve all and End turn", async ({ page }) => {
         const spell = await load(page, { scene: "stack-creature", language: "de" });
-        expect(spell.rows[1].buttons.map((b) => b.text)).toEqual(["Zug abgeben", "Alles auflösen"]);
+        expect(spell.rows[1].buttons.map((b) => b.text)).toEqual(["Zug beenden", "Alles auflösen"]);
         expectCleanPanel(spell, { touch: view.touch });
       });
     }
@@ -3225,6 +3438,36 @@ async function expectArrowAtVisibleTarget(arrow: Locator, target: Locator) {
   }).toBeLessThan(0.75);
 }
 
+/** An attack arrow's visible tip (the path end plus the marker tip's projection along the end tangent) ends on the visible part of its target, or at most ARROW_ENDPOINT_GAP (6px at scale 1) short of it. */
+async function expectAttackArrowAtVisibleTarget(arrow: Locator, target: Locator) {
+  await expect(arrow).toBeVisible();
+  const targetId = await target.getAttribute("data-permanent-card");
+  await expect.poll(async () => {
+    const g = await targetGeometry(target);
+    const { x, y, left, right } = await arrow.evaluate((element, { id, tipProjection }) => {
+      if (!(element instanceof SVGPathElement)) throw new Error("Not an SVG arrow");
+      const length = element.getTotalLength();
+      const pathEnd = element.getPointAtLength(length);
+      const before = element.getPointAtLength(Math.max(0, length - 1));
+      const dx = pathEnd.x - before.x;
+      const dy = pathEnd.y - before.y;
+      const magnitude = Math.hypot(dx, dy) || 1;
+      const strokeWidth = Number.parseFloat(getComputedStyle(element).strokeWidth);
+      const projection = tipProjection * strokeWidth;
+      const box = document.querySelector(`[data-permanent-card="${id}"]`)!.getBoundingClientRect();
+      return {
+        x: pathEnd.x + (dx / magnitude) * projection,
+        y: pathEnd.y + (dy / magnitude) * projection,
+        left: box.left,
+        right: box.right,
+      };
+    }, { id: targetId, tipProjection: ARROW_HEAD_TIP_PROJECTION });
+    const top = Math.min(Math.max(g.top, g.bandTop), g.bandBottom);
+    const bottom = Math.max(Math.min(g.bottom, g.bandBottom), g.bandTop);
+    return Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom));
+  }).toBeLessThanOrEqual(6.75);
+}
+
 async function partiallyClipTarget(rows: Locator, targetId: number, edge: "top" | "bottom") {
   await rows.evaluate((element, { targetId, edge }) => {
     const target = element.querySelector(`[data-permanent-card="${targetId}"]`);
@@ -3280,23 +3523,23 @@ test("compact opponent: Bears attacking their controller's Siege track the visib
   const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
   const target = area.locator('[data-permanent-card="131"]');
   const arrows = page.locator('path[marker-end="url(#attack-arrow-head)"]');
-  await expect(arrows).toHaveCount(2); // Black underlay and red committed-attack path.
+  await expect(arrows).toHaveCount(1); // The committed-attack path; the dark under-stroke has no head.
   await expect(area.locator('[data-permanent-card="102"]')).toBeVisible();
   await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   await expect.poll(async () => {
     const g = await targetGeometry(target);
     return g.bandTop - g.bottom;
   }).toBeGreaterThan(1);
-  await expectArrowAtVisibleTarget(arrows.last(), target);
+  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
 
   await partiallyClipTarget(rows, 131, "top");
   const partial = await targetGeometry(target);
   expect(partial.visibleHeight).toBeGreaterThan(0);
   expect(partial.visibleHeight).toBeLessThan(partial.height);
   expect(Math.abs(partial.rawY - partial.y)).toBeGreaterThan(2);
-  await expectArrowAtVisibleTarget(arrows.last(), target);
+  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
   await rows.evaluate((element) => { element.scrollTop = 0; });
-  await expectArrowAtVisibleTarget(arrows.last(), target);
+  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
 });
 
 async function supportIsPainted(target: Locator) {
@@ -3656,7 +3899,14 @@ test.describe("host header target hit ownership", () => {
       await expect(target).not.toBeVisible();
       expect(await kick.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
       await page.touchscreen.tap(point.x, point.y);
-      await expect(page.getByRole("alertdialog", { name: /Kick/i })).toBeVisible();
+      const alert = page.getByRole("alertdialog", { name: /Kick/i });
+      await expect(alert).toBeVisible();
+      // A host can open Kick while a dialog is moved aside. Its backdrop
+      // must own taps even at the right-edge Restore position.
+      const overlay = alert.locator("..");
+      expect(await overlay.evaluate((el) => Number(getComputedStyle(el).zIndex))).toBeGreaterThan(GAME_Z.floatingOverlay);
+      await page.touchscreen.tap(820 - 30, 1180 / 2);
+      await expect(alert).toHaveCount(0);
       return;
     }
     await expect(target).toBeVisible();
@@ -3745,6 +3995,25 @@ for (const display of ["art_crop", "full_card"] as const) {
       });
     }
   }
+}
+
+for (const motion of ["normal", "reduced"] as const) {
+  test(`2 seats: an attacking face stays clear of the opposite creature name bar with ${motion} motion`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await loadBoard(page, { seats: 2, scene: "combat", withBattle: true, motion });
+    const attacker = page.getByTestId("player-area-1").locator('[data-permanent-card="102"]');
+    const defender = page.getByTestId("player-area-0").locator('[data-permanent-card="101"]');
+    await expect(attacker.locator("[data-attack-arrow]")).toBeVisible();
+    await expect.poll(async () => {
+      const a = (await attacker.boundingBox())!;
+      const d = (await defender.boundingBox())!;
+      return a.y + a.height - d.y;
+    }).toBeLessThanOrEqual(0.6);
+    for (const card of [attacker, defender]) {
+      const face = card.locator('[class*="h-[var(--card-h)]"]').first();
+      await expect.poll(() => face.evaluate(element => parseFloat(getComputedStyle(element).height))).toBe(150);
+    }
+  });
 }
 
 // The focused opponent's command dock sits under their piles, drawn at the inline dock's own size,
@@ -4307,6 +4576,31 @@ for (const { width, height, touch } of [
         half: document.querySelector('[data-play-surface="1"]')!.getBoundingClientRect().bottom,
       }));
       expect(Math.abs(bounds.half - bounds.bottom), "the dock stops at the bottom of the opponent's half").toBeLessThanOrEqual(1);
+      // The viewer's commander home stays out of the opponent's half; where its cost above the card
+      // would raise it there, the cost sits on the card's top area, inside the card and the outline.
+      const home = await page.evaluate(() => {
+        const rect = (el: Element | null) => el?.getBoundingClientRect() ?? null;
+        const outline = rect(document.querySelector(".commander-rail-tab"));
+        const half = rect(document.querySelector('[data-play-surface="1"]'))!;
+        const onCard = Array.from(document.querySelectorAll("[data-commander-home] [data-commander-cost-on-card] > .game-scaled-chrome"));
+        const inside = (inner: DOMRect, outer: DOMRect) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5
+          && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+        return {
+          shown: !!outline,
+          clearOfHalf: !outline || outline.left >= half.right || outline.right <= half.left || outline.top >= half.bottom - 0.5,
+          onCard: onCard.length,
+          pipsInside: onCard.every((pips) => {
+            const card = pips.closest("[data-commander-cast-frame]")!.getBoundingClientRect();
+            return inside(pips.getBoundingClientRect(), card) && !!outline && inside(pips.getBoundingClientRect(), outline);
+          }),
+        };
+      });
+      expect(home.clearOfHalf, "the commander's home stays out of the opponent's half").toBe(true);
+      if (height <= 520) {
+        expect(home.shown, "on a short screen the commander's outline is drawn").toBe(true);
+        expect(home.onCard, "on a short screen the cost sits on the card").toBeGreaterThan(0);
+        expect(home.pipsInside, "the cost on the card stays inside the card and its outline").toBe(true);
+      }
       if (width < 1280) {
         // The seat tabs give up the dock's width, so the badges are no wider than the card needs
         // (4.75rem, 76px here, when the card is narrower than that).

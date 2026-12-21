@@ -17,6 +17,7 @@
 //! `Elves you control` filter sees a base characteristic that survives layer
 //! evaluation.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
@@ -35,7 +36,7 @@ const CHAMBER_ORACLE: &str =
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

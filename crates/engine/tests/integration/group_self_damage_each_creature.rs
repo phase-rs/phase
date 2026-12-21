@@ -9,6 +9,7 @@
 //! CR 120.3: that damage is dealt to the creature itself.
 //! CR 208.1: the amount is that creature's own power, read at resolution.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
@@ -51,7 +52,7 @@ fn wave_of_reckoning_damages_each_creature_by_its_own_power() {
     runner.cast(wave).resolve();
 
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         2,
         "the 2/4 deals 2 damage to itself and survives"
     );
@@ -61,7 +62,7 @@ fn wave_of_reckoning_damages_each_creature_by_its_own_power() {
         "the 3/3 deals lethal damage to itself"
     );
     assert_eq!(
-        runner.state().objects[&pacifist].damage_marked,
+        runner.state().objects[&pacifist].damage_marked(Reader::Outside),
         0,
         "a 0-power creature deals no damage"
     );
@@ -90,8 +91,14 @@ fn self_damage_source_is_each_creature_lifelink() {
 
     runner.cast(blaze).resolve();
 
-    assert_eq!(runner.state().objects[&healer].damage_marked, 2);
-    assert_eq!(runner.state().objects[&plain].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&healer].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&plain].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(
         runner.life(P1),
         p1_before + 2,
@@ -127,7 +134,7 @@ fn the_akroan_war_chapter_three_damages_each_tapped_creature_by_its_own_power() 
         .objects
         .get_mut(&saga)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Lore, 2);
     {
         let state = runner.state_mut();
@@ -140,7 +147,7 @@ fn the_akroan_war_chapter_three_damages_each_tapped_creature_by_its_own_power() 
     runner.advance_to_phase(Phase::PreCombatMain);
     assert_eq!(
         runner.state().objects[&saga]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied(),
         Some(3),
@@ -166,18 +173,18 @@ fn the_akroan_war_chapter_three_damages_each_tapped_creature_by_its_own_power() 
     );
 
     assert_eq!(
-        runner.state().objects[&mine].damage_marked,
+        runner.state().objects[&mine].damage_marked(Reader::Outside),
         2,
         "the tapped 2/4 deals 2 damage to itself"
     );
     assert_eq!(
-        runner.state().objects[&theirs].damage_marked,
+        runner.state().objects[&theirs].damage_marked(Reader::Outside),
         3,
         "the opponent's tapped 3/5 deals 3 damage to itself"
     );
     assert_eq!(runner.state().objects[&theirs].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&idle].damage_marked,
+        runner.state().objects[&idle].damage_marked(Reader::Outside),
         0,
         "an untapped creature deals no damage to itself"
     );
@@ -214,7 +221,7 @@ fn self_damage_ability_round_trips_the_game_wire() {
     runner.cast(wave).resolve();
 
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         2,
         "the 2/4 deals 2 damage to itself and survives"
     );
@@ -224,7 +231,7 @@ fn self_damage_ability_round_trips_the_game_wire() {
         "the 3/3 deals lethal damage to itself"
     );
     assert_eq!(
-        runner.state().objects[&pacifist].damage_marked,
+        runner.state().objects[&pacifist].damage_marked(Reader::Outside),
         0,
         "a 0-power creature deals no damage"
     );

@@ -1,4 +1,5 @@
 use crate::game::filter;
+use crate::game::object_reads::Reader;
 use crate::game::quantity::{
     resolve_quantity_with_targets, resolve_quantity_with_targets_and_recipient,
 };
@@ -188,6 +189,8 @@ pub(crate) fn pump_all_affected_objects(
     let target_filter = crate::game::effects::resolved_object_filter(state, ability, target);
     // CR 107.3a + CR 601.2b: ability-context filter evaluation.
     let ctx = filter::FilterContext::from_ability(ability);
+    let last_created = filter::scan_last_created(state, &target_filter, &ctx);
+    let ctx = ctx.scoped_to_last_created(&last_created);
     // CR 702.26b: a phased-out permanent "is treated as though it does not
     // exist". CR 702.26e is the specific rule for this producer: a continuous
     // effect from a resolving spell/ability that modifies characteristics does
@@ -325,14 +328,14 @@ fn double_modifications(
         DoublePTMode::Toughness | DoublePTMode::PowerAndToughness
     );
     if add_power {
-        if let Some(p) = obj.power {
+        if let Some(p) = obj.power(Reader::Ability) {
             mods.push(ContinuousModification::AddPower {
                 value: p.saturating_mul(added_copies),
             });
         }
     }
     if add_toughness {
-        if let Some(t) = obj.toughness {
+        if let Some(t) = obj.toughness(Reader::Ability) {
             mods.push(ContinuousModification::AddToughness {
                 value: t.saturating_mul(added_copies),
             });
@@ -456,10 +459,10 @@ mod tests {
     ) -> ObjectId {
         let id = create_object(state, CardId(0), owner, name.to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.card_types.core_types.push(CoreType::Creature);
         id
     }
@@ -484,8 +487,8 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
         evaluate_layers(&mut state);
 
-        assert_eq!(state.objects[&obj_id].power, Some(5));
-        assert_eq!(state.objects[&obj_id].toughness, Some(5));
+        assert_eq!(state.objects[&obj_id].power(Reader::Outside), Some(5));
+        assert_eq!(state.objects[&obj_id].toughness(Reader::Outside), Some(5));
     }
 
     #[test]
@@ -508,8 +511,8 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
         evaluate_layers(&mut state);
 
-        assert_eq!(state.objects[&obj_id].power, Some(1));
-        assert_eq!(state.objects[&obj_id].toughness, Some(1));
+        assert_eq!(state.objects[&obj_id].power(Reader::Outside), Some(1));
+        assert_eq!(state.objects[&obj_id].toughness(Reader::Outside), Some(1));
     }
 
     #[test]
@@ -533,8 +536,8 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
         evaluate_layers(&mut state);
 
-        assert_eq!(state.objects[&obj_id].power, Some(2));
-        assert_eq!(state.objects[&obj_id].toughness, Some(2));
+        assert_eq!(state.objects[&obj_id].power(Reader::Outside), Some(2));
+        assert_eq!(state.objects[&obj_id].toughness(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -562,13 +565,13 @@ mod tests {
         resolve_all(&mut state, &ability, &mut events).unwrap();
         evaluate_layers(&mut state);
 
-        assert_eq!(state.objects[&bear1].power, Some(3));
-        assert_eq!(state.objects[&bear1].toughness, Some(3));
-        assert_eq!(state.objects[&bear2].power, Some(2));
-        assert_eq!(state.objects[&bear2].toughness, Some(2));
+        assert_eq!(state.objects[&bear1].power(Reader::Outside), Some(3));
+        assert_eq!(state.objects[&bear1].toughness(Reader::Outside), Some(3));
+        assert_eq!(state.objects[&bear2].power(Reader::Outside), Some(2));
+        assert_eq!(state.objects[&bear2].toughness(Reader::Outside), Some(2));
         // Opponent unchanged
-        assert_eq!(state.objects[&opp].power, Some(3));
-        assert_eq!(state.objects[&opp].toughness, Some(3));
+        assert_eq!(state.objects[&opp].power(Reader::Outside), Some(3));
+        assert_eq!(state.objects[&opp].toughness(Reader::Outside), Some(3));
     }
 
     /// CR 702.26b + CR 702.26e: a phased-out permanent "is treated as though it
@@ -635,13 +638,13 @@ mod tests {
         // once the layer system evaluates (see this module's FLUSH HAZARD note).
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&phased_in].power,
+            state.objects[&phased_in].power(Reader::Outside),
             Some(3),
             "non-vacuity: the phased-IN creature must actually be pumped, else the \
              exclusion above could pass on an empty population"
         );
         assert_eq!(
-            state.objects[&phased_out].power,
+            state.objects[&phased_out].power(Reader::Outside),
             Some(2),
             "CR 702.26b: the phased-out creature must be untouched by the pump"
         );
@@ -705,9 +708,13 @@ mod tests {
         let mut events = Vec::new();
         resolve_all(&mut state, &ability, &mut events).unwrap();
         evaluate_layers(&mut state);
-        assert_eq!(state.objects[&mine_a].power, Some(3));
-        assert_eq!(state.objects[&mine_b].power, Some(2));
-        assert_eq!(state.objects[&theirs].power, Some(3), "not pumped");
+        assert_eq!(state.objects[&mine_a].power(Reader::Outside), Some(3));
+        assert_eq!(state.objects[&mine_b].power(Reader::Outside), Some(2));
+        assert_eq!(
+            state.objects[&theirs].power(Reader::Outside),
+            Some(3),
+            "not pumped"
+        );
     }
 
     /// Issue #4727 (CR 611.2a): "Target creature and all other creatures with the
@@ -748,14 +755,17 @@ mod tests {
         evaluate_layers(&mut state);
 
         // Announced target is EXCLUDED from the mass debuff (Not{ParentTarget}).
-        assert_eq!(state.objects[&target].power, Some(5));
-        assert_eq!(state.objects[&target].toughness, Some(5));
+        assert_eq!(state.objects[&target].power(Reader::Outside), Some(5));
+        assert_eq!(state.objects[&target].toughness(Reader::Outside), Some(5));
         // Another creature sharing the name IS shrunk -3/-3.
-        assert_eq!(state.objects[&same_name].power, Some(2));
-        assert_eq!(state.objects[&same_name].toughness, Some(2));
+        assert_eq!(state.objects[&same_name].power(Reader::Outside), Some(2));
+        assert_eq!(
+            state.objects[&same_name].toughness(Reader::Outside),
+            Some(2)
+        );
         // Differently-named creature is unaffected.
-        assert_eq!(state.objects[&other].power, Some(5));
-        assert_eq!(state.objects[&other].toughness, Some(5));
+        assert_eq!(state.objects[&other].power(Reader::Outside), Some(5));
+        assert_eq!(state.objects[&other].toughness(Reader::Outside), Some(5));
     }
 
     /// Regression: Prowess-style abilities use `SelfRef` with an empty `targets` list.
@@ -780,8 +790,11 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
         evaluate_layers(&mut state);
 
-        assert_eq!(state.objects[&swiftspear].power, Some(2));
-        assert_eq!(state.objects[&swiftspear].toughness, Some(3));
+        assert_eq!(state.objects[&swiftspear].power(Reader::Outside), Some(2));
+        assert_eq!(
+            state.objects[&swiftspear].toughness(Reader::Outside),
+            Some(3)
+        );
     }
 
     /// CR 608.2c (issue #323 class): a chained `Pump { target: SelfRef }`
@@ -816,17 +829,17 @@ mod tests {
         evaluate_layers(&mut state);
 
         assert_eq!(
-            state.objects[&source].power,
+            state.objects[&source].power(Reader::Outside),
             Some(3),
             "SelfRef pump must apply to source even with propagated parent targets"
         );
-        assert_eq!(state.objects[&source].toughness, Some(3));
+        assert_eq!(state.objects[&source].toughness(Reader::Outside), Some(3));
         assert_eq!(
-            state.objects[&other].power,
+            state.objects[&other].power(Reader::Outside),
             Some(3),
             "propagated parent target must NOT be pumped by SelfRef sub-ability"
         );
-        assert_eq!(state.objects[&other].toughness, Some(3));
+        assert_eq!(state.objects[&other].toughness(Reader::Outside), Some(3));
     }
 
     /// CR 701.10c (issue #323 class): chained `DoublePT { target: SelfRef }`
@@ -854,13 +867,13 @@ mod tests {
         evaluate_layers(&mut state);
 
         assert_eq!(
-            state.objects[&source].power,
+            state.objects[&source].power(Reader::Outside),
             Some(4),
             "SelfRef double_pt must apply to source"
         );
-        assert_eq!(state.objects[&source].toughness, Some(4));
+        assert_eq!(state.objects[&source].toughness(Reader::Outside), Some(4));
         assert_eq!(
-            state.objects[&other].power,
+            state.objects[&other].power(Reader::Outside),
             Some(3),
             "propagated parent target must NOT be doubled"
         );
@@ -889,9 +902,13 @@ mod tests {
         resolve_double_pt(&mut state, &ability, &mut events).unwrap();
         evaluate_layers(&mut state);
 
-        assert_eq!(state.objects[&obj].power, Some(6), "double 3 power → 6");
         assert_eq!(
-            state.objects[&obj].toughness,
+            state.objects[&obj].power(Reader::Outside),
+            Some(6),
+            "double 3 power → 6"
+        );
+        assert_eq!(
+            state.objects[&obj].toughness(Reader::Outside),
             Some(6),
             "double 3 toughness → 6"
         );
@@ -920,9 +937,13 @@ mod tests {
         resolve_double_pt(&mut state, &ability, &mut events).unwrap();
         evaluate_layers(&mut state);
 
-        assert_eq!(state.objects[&obj].power, Some(9), "triple 3 power → 9");
         assert_eq!(
-            state.objects[&obj].toughness,
+            state.objects[&obj].power(Reader::Outside),
+            Some(9),
+            "triple 3 power → 9"
+        );
+        assert_eq!(
+            state.objects[&obj].toughness(Reader::Outside),
             Some(9),
             "triple 3 toughness → 9"
         );
@@ -950,9 +971,13 @@ mod tests {
         resolve_double_pt(&mut state, &ability, &mut events).unwrap();
         evaluate_layers(&mut state);
 
-        assert_eq!(state.objects[&obj].power, Some(12), "triple 4 power → 12");
         assert_eq!(
-            state.objects[&obj].toughness,
+            state.objects[&obj].power(Reader::Outside),
+            Some(12),
+            "triple 4 power → 12"
+        );
+        assert_eq!(
+            state.objects[&obj].toughness(Reader::Outside),
             Some(5),
             "power-only multiply must not change toughness"
         );
@@ -979,13 +1004,13 @@ mod tests {
 
         // First evaluation
         evaluate_layers(&mut state);
-        assert_eq!(state.objects[&obj_id].power, Some(5));
+        assert_eq!(state.objects[&obj_id].power(Reader::Outside), Some(5));
 
         // Trigger another layer recalculation — pump must persist
         state.layers_dirty.mark_full();
         evaluate_layers(&mut state);
-        assert_eq!(state.objects[&obj_id].power, Some(5));
-        assert_eq!(state.objects[&obj_id].toughness, Some(5));
+        assert_eq!(state.objects[&obj_id].power(Reader::Outside), Some(5));
+        assert_eq!(state.objects[&obj_id].toughness(Reader::Outside), Some(5));
     }
 
     /// CR 613.4b: `SetPowerDynamic`/`SetToughnessDynamic` apply at layer 7b
@@ -1006,7 +1031,7 @@ mod tests {
             .objects
             .get_mut(&b22)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         // Source = Biomass Mutation-like spell with X=3 paid.
@@ -1045,13 +1070,13 @@ mod tests {
         evaluate_layers(&mut state);
 
         // b22 had a +1/+1 counter: base becomes 3/3, counter adds 1 → 4/4.
-        assert_eq!(state.objects[&b22].power, Some(4));
-        assert_eq!(state.objects[&b22].toughness, Some(4));
+        assert_eq!(state.objects[&b22].power(Reader::Outside), Some(4));
+        assert_eq!(state.objects[&b22].toughness(Reader::Outside), Some(4));
         // b44 and b11 become 3/3 exactly.
-        assert_eq!(state.objects[&b44].power, Some(3));
-        assert_eq!(state.objects[&b44].toughness, Some(3));
-        assert_eq!(state.objects[&b11].power, Some(3));
-        assert_eq!(state.objects[&b11].toughness, Some(3));
+        assert_eq!(state.objects[&b44].power(Reader::Outside), Some(3));
+        assert_eq!(state.objects[&b44].toughness(Reader::Outside), Some(3));
+        assert_eq!(state.objects[&b11].power(Reader::Outside), Some(3));
+        assert_eq!(state.objects[&b11].toughness(Reader::Outside), Some(3));
     }
 
     /// Verify pump expires at end of turn cleanup.
@@ -1075,13 +1100,13 @@ mod tests {
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
         evaluate_layers(&mut state);
-        assert_eq!(state.objects[&obj_id].power, Some(5));
+        assert_eq!(state.objects[&obj_id].power(Reader::Outside), Some(5));
 
         // End of turn cleanup should remove the effect
         prune_end_of_turn_effects(&mut state);
         evaluate_layers(&mut state);
-        assert_eq!(state.objects[&obj_id].power, Some(2));
-        assert_eq!(state.objects[&obj_id].toughness, Some(2));
+        assert_eq!(state.objects[&obj_id].power(Reader::Outside), Some(2));
+        assert_eq!(state.objects[&obj_id].toughness(Reader::Outside), Some(2));
     }
 
     /// CR 608.2h + CR 613.4c (Mondassian Colony Ship / Shared Animosity class):
@@ -1130,11 +1155,11 @@ mod tests {
         evaluate_layers(&mut state);
 
         assert_eq!(
-            state.objects[&attacker].power,
+            state.objects[&attacker].power(Reader::Outside),
             Some(4),
             "attacker gains +2 from the 2 OTHER creatures its controller controls, not +3"
         );
-        assert_eq!(state.objects[&attacker].toughness, Some(4));
+        assert_eq!(state.objects[&attacker].toughness(Reader::Outside), Some(4));
     }
 
     /// Fix 2 regression: a dynamic pump whose count does NOT reference the pumped
@@ -1169,11 +1194,11 @@ mod tests {
         evaluate_layers(&mut state);
 
         assert_eq!(
-            state.objects[&target].power,
+            state.objects[&target].power(Reader::Outside),
             Some(5),
             "no \"other\": all 3 creatures you control counted, self included"
         );
-        assert_eq!(state.objects[&target].toughness, Some(2));
+        assert_eq!(state.objects[&target].toughness(Reader::Outside), Some(2));
     }
 
     /// CR 608.2h + CR 613.4c (Shared Animosity class via `Effect::PumpAll`):
@@ -1224,15 +1249,27 @@ mod tests {
         evaluate_layers(&mut state);
 
         // Each recipient excludes itself → counts the 2 others → +2/+2.
-        assert_eq!(state.objects[&c1].power, Some(4), "C1 base 2 +2 others");
-        assert_eq!(state.objects[&c1].toughness, Some(4));
-        assert_eq!(state.objects[&c2].power, Some(5), "C2 base 3 +2 others");
-        assert_eq!(state.objects[&c2].toughness, Some(5));
-        assert_eq!(state.objects[&c3].power, Some(6), "C3 base 4 +2 others");
-        assert_eq!(state.objects[&c3].toughness, Some(6));
+        assert_eq!(
+            state.objects[&c1].power(Reader::Outside),
+            Some(4),
+            "C1 base 2 +2 others"
+        );
+        assert_eq!(state.objects[&c1].toughness(Reader::Outside), Some(4));
+        assert_eq!(
+            state.objects[&c2].power(Reader::Outside),
+            Some(5),
+            "C2 base 3 +2 others"
+        );
+        assert_eq!(state.objects[&c2].toughness(Reader::Outside), Some(5));
+        assert_eq!(
+            state.objects[&c3].power(Reader::Outside),
+            Some(6),
+            "C3 base 4 +2 others"
+        );
+        assert_eq!(state.objects[&c3].toughness(Reader::Outside), Some(6));
         // Opponent creature untouched.
-        assert_eq!(state.objects[&opp].power, Some(3));
-        assert_eq!(state.objects[&opp].toughness, Some(3));
+        assert_eq!(state.objects[&opp].power(Reader::Outside), Some(3));
+        assert_eq!(state.objects[&opp].toughness(Reader::Outside), Some(3));
     }
 
     /// CR 611.2b: a "for as long as" pump whose condition is false as the
@@ -1275,7 +1312,7 @@ mod tests {
         evaluate_layers(&mut state);
 
         assert!(state.transient_continuous_effects.is_empty());
-        assert_eq!(state.objects[&bear].power, Some(2));
+        assert_eq!(state.objects[&bear].power(Reader::Outside), Some(2));
 
         resolve(
             &mut state,
@@ -1292,6 +1329,6 @@ mod tests {
         evaluate_layers(&mut state);
 
         assert_eq!(state.transient_continuous_effects.len(), 2);
-        assert_eq!(state.objects[&bear].power, Some(4));
+        assert_eq!(state.objects[&bear].power(Reader::Outside), Some(4));
     }
 }

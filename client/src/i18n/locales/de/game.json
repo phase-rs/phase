@@ -5,6 +5,9 @@
     "bottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter der Bibliothek ihres Besitzers.",
     "mulliganBottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter deiner Bibliothek."
   },
+  "animation": {
+    "hiddenCard": "Verdeckte Karte"
+  },
   "priorZoneChoices": {
     "heading": "Bisherige Entscheidungen",
     "declined": "Verzichtet",
@@ -256,12 +259,10 @@
     "resolveAll": "Alles auflösen",
     "resolveAllTooltip": "Gib die Priorität weiter ab, während sich der Stapel auflöst. Eine erforderliche Wahl oder ein Stopp kann es unterbrechen.",
     "priorityTooltip": "Priorität abgeben. Wenn der Stapel leer ist, rückt dies durch das aktuelle Prioritätsfenster vor. Tastenkürzel: Leertaste.",
-    "pass": "Zug abgeben",
-    "stopPassing": "Abgeben stoppen",
-    "passHint": "Priorität abgeben",
-    "spaceKey": "Leertaste",
-    "passToEndTooltip": "Bis zum Endschritt automatisch abgeben, sofern keine Wahl, kein Stopp oder die volle Kontrolle unterbricht. Tastenkürzel: Eingabe.",
-    "autoPassing": "Automatisch bis zum Endschritt abgeben...",
+    "endTurn": "Zug beenden",
+    "stopPassing": "Nicht passen",
+    "passToEndTooltip": "Gib die Priorität weiter ab, bis dieser Zug endet, sofern keine Wahl, kein Stopp und keine volle Kontrolle unterbrechen. Wirkt ein anderer Spieler einen Zauberspruch oder aktiviert eine Fähigkeit, die keine Manafähigkeit ist, erhältst du Priorität; bei „Weniger Stopps“ nur, wenn du darauf antworten kannst. Tastenkürzel: Eingabe.",
+    "passing": "Passe…",
     "resolvingStack": "Stapel wird aufgelöst..."
   },
   "cardReport": {
@@ -734,6 +735,9 @@
     "exileLower": "Exil",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Keine Karten in {{zone}}",
+    "noFilterMatches": "Keine Karten passen zu diesem Filter",
+    "organizeGraveyard": "Friedhof ordnen",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} von {{count}})",
     "castFromZone": "Aus {{zone}} wirken: {{name}}",
     "activateFromZone": "Aus {{zone}} aktivieren: {{name}}",
     "viewCount": "{{count}} ansehen",
@@ -876,6 +880,7 @@
     "assignRemainingTo_other": "Die verbleibenden {{count}} Schaden {{target}} zuteilen"
   },
   "cardTextReference": {
+    "disclosure": "Offizielle Übersetzung",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -911,7 +916,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} Mana",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} Farben",
+    "paidColorsSpent_one": "{{count}} Farbe",
+    "paidColorsSpent_few": "{{count}} Farben",
+    "paidColorsSpent_many": "{{count}} Farben",
+    "paidColorsSpent_other": "{{count}} Farben",
     "paidKicked": "verstärkt",
     "paidKickedTimes": "verstärkt ×{{count}}",
     "paidAdditionalCost": "Zusatzkosten",
@@ -1331,7 +1339,9 @@
         "commander": "deinen Kommandeur",
         "notOwnedByCaster": "Zaubersprüche, die du nicht besitzt",
         "noAbilities": "Zaubersprüche ohne Fähigkeiten",
-        "withoutXInManaCost": "Zaubersprüche ohne {X} in ihren Manakosten"
+        "withoutXInManaCost": "Zaubersprüche ohne {X} in ihren Manakosten",
+        "noncreature": "Nicht-Kreatur-Zaubersprüche",
+        "kicked": "gekickte Zaubersprüche"
       },
       "impossible": "Dieses Mana kann nicht ausgegeben werden.",
       "convokePayment": "Nur für diese Einberufen-Zahlung.",
@@ -1593,6 +1603,8 @@
       "destinationTop": "oben auf deine Bibliothek",
       "destinationBattlefield": "auf das Schlachtfeld",
       "destinationHand": "auf deine Hand",
+      "titleGraveyardOrder": "Reihenfolge für deinen Friedhof",
+      "hintGraveyardOrder": "Ordne diese Karten von unten nach oben.",
       "titleSplit": "Die übrigen Karten aufteilen",
       "subtitleSplit_one": "Ordne die Karten an: {{count}} kommt oben auf deine Bibliothek, die übrigen {{remaining}} kommen nach unten",
       "subtitleSplit_other": "Ordne die Karten an: {{count}} kommen oben auf deine Bibliothek, die übrigen {{remaining}} kommen nach unten",
@@ -1923,6 +1935,8 @@
       "titleConnive_one": "Tricksen — Wirf eine Karte ab",
       "titleConnive_other": "Tricksen — Wirf {{count}} Karten ab",
       "titleUpTo": "Wirf bis zu {{count}} Karten ab",
+      "titleMin_one": "Wirf mindestens {{count}} Karte ab",
+      "titleMin_other": "Wirf mindestens {{count}} Karten ab",
       "titleExact_one": "Wirf eine Karte ab",
       "titleExact_other": "Wirf {{count}} Karten ab",
       "titleWard": "Schutz — Wirf eine Karte ab",
@@ -1935,6 +1949,8 @@
       },
       "subtitleUpTo_one": "Wähle bis zu {{count}} Karte zum Abwerfen",
       "subtitleUpTo_other": "Wähle bis zu {{count}} Karten zum Abwerfen",
+      "subtitleMin_one": "Wähle mindestens {{count}} Karte zum Abwerfen",
+      "subtitleMin_other": "Wähle mindestens {{count}} Karten zum Abwerfen",
       "subtitleUnless": "Wähle {{count}} Karten oder 1 passende Karte zum Abwerfen",
       "subtitleExact_one": "Wähle {{count}} Karte zum Abwerfen",
       "subtitleExact_other": "Wähle {{count}} Karten zum Abwerfen",
@@ -2205,6 +2221,7 @@
     "additionalCollectEvidence": "+ Beweise sammeln {{amount}}",
     "additionalDiscard": "+ Eine Karte abwerfen",
     "additionalTapCreatures": "+ Kreaturen tappen",
+    "additionalUntapCreatures": "+ Kreaturen enttappen",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2243,12 +2260,47 @@
     "attachments": "Mit {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Nachwuchs-Kosten von {{cost}} bezahlen?",
+      "pay": "Nachwuchs bezahlen",
+      "without": "Ohne Nachwuchs fortfahren"
+    },
+    "buyback": {
+      "question": "Rückkaufkosten von {{cost}} bezahlen?",
+      "pay": "Rückkauf bezahlen",
+      "without": "Ohne Rückkauf fortfahren"
+    },
+    "kicker": {
+      "question": "Bonus {{cost}} bezahlen?",
+      "multi": "Multibonus {{cost}} bezahlen?",
+      "kick": "Bonus wählen",
+      "damage_one": "Bei Verrechnung {{count}} Schadenspunkt zufügen",
+      "damage_few": "Bei Verrechnung {{count}} Schadenspunkte zufügen",
+      "damage_many": "Bei Verrechnung {{count}} Schadenspunkte zufügen",
+      "damage_other": "Bei Verrechnung {{count}} Schadenspunkte zufügen",
+      "without": "Ohne Bonus fortfahren",
+      "choose": "Bonus {{cost}} wählen",
+      "skip": "Diesen Bonus überspringen",
+      "too": "Auch den Bonus {{cost}} wählen",
+      "keep": "Nur den Bonus {{cost}} behalten",
+      "once": "Bonus einmal wählen",
+      "more_one": "Bonus erneut wählen (insgesamt {{count}})",
+      "more_few": "Bonus erneut wählen (insgesamt {{count}})",
+      "more_many": "Bonus erneut wählen (insgesamt {{count}})",
+      "more_other": "Bonus erneut wählen (insgesamt {{count}})",
+      "stop_one": "Bei {{count}} aufhören",
+      "stop_few": "Bei {{count}} aufhören",
+      "stop_many": "Bei {{count}} aufhören",
+      "stop_other": "Bei {{count}} aufhören"
+    },
     "replicate": {
       "title": "Reproduktion bezahlen?",
       "again": "Reproduktion erneut bezahlen? ({{times}}× bezahlt)",
       "decline": "Fertig",
       "tapSubtype": "Tappe einen ungetappten {{subtype}}, den du kontrollierst",
+      "untapSubtype": "Enttappe eine getappte {{subtype}}, die du kontrollierst",
       "tapCreature": "Tappe eine ungetappte Kreatur",
+      "untapCreature": "Enttappe eine getappte Kreatur",
       "payEnergy": "Bezahle {{amount}} Energie"
     },
     "gift": {
@@ -2577,6 +2629,69 @@
   "choiceModal": {
     "holdForFullCard": "Gedrückt halten, um die ganze Karte zu sehen"
   },
+  "entryPayment": {
+    "payToEnter": "{{amount}} Lebenspunkte bezahlen, damit {{name}} ungetappt ins Spiel kommt?",
+    "payQuestion": "{{amount}} Lebenspunkte bezahlen?",
+    "discardToEnter": "Ein Land abwerfen, damit {{name}} ins Spiel kommt?",
+    "discardQuestion": "Ein Land für {{name}} abwerfen?",
+    "pay": "{{amount}} Lebenspunkte bezahlen",
+    "decline": "Nicht bezahlen",
+    "tapped": "{{action}} · kommt getappt ins Spiel",
+    "untapped": "{{action}} · kommt ungetappt ins Spiel",
+    "change": "Lebenspunkte: {{before}} → {{after}}",
+    "unchanged": "Lebenspunkte bleiben bei {{before}}",
+    "discard": "Ein Land abwerfen",
+    "graveyard": "{{name}} auf den Friedhof legen",
+    "keep": "Kein Land abwerfen"
+  },
+  "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Die oberste {{count}} Karte ansehen",
+      "lookAtTop_few": "Die obersten {{count}} Karten ansehen",
+      "lookAtTop_many": "Die obersten {{count}} Karten ansehen",
+      "lookAtTop_other": "Die obersten {{count}} Karten ansehen",
+      "lookAtTopPlayer_one": "Die oberste {{count}} Karte der Bibliothek von {{player}} ansehen",
+      "lookAtTopPlayer_few": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen",
+      "lookAtTopPlayer_many": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen",
+      "lookAtTopPlayer_other": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen"
+    },
+    "shuffleQuestion": "Deine Bibliothek mischen?",
+    "shufflePlayerQuestion": "Die Bibliothek von {{player}} mischen?",
+    "keepOrder": "Reihenfolge beibehalten",
+    "shuffle": "Bibliothek mischen",
+    "shufflePlayer": "Bibliothek von {{player}} mischen",
+    "alwaysShuffle": "Immer mischen",
+    "alwaysShufflePlayer": "Bibliothek von {{player}} immer mischen",
+    "neverShuffle": "Nie mischen",
+    "dontDraw": "Nicht ziehen",
+    "neverDraw": "Nie ziehen",
+    "alwaysAccept": "Immer annehmen",
+    "alwaysDecline": "Immer ablehnen",
+    "draw_one": "Eine Karte ziehen",
+    "drawQuestion_one": "Eine Karte ziehen?",
+    "draw_few": "{{count}} Karten ziehen",
+    "drawQuestion_few": "{{count}} Karten ziehen?",
+    "draw_many": "{{count}} Karten ziehen",
+    "drawQuestion_many": "{{count}} Karten ziehen?",
+    "draw_other": "{{count}} Karten ziehen",
+    "drawQuestion_other": "{{count}} Karten ziehen?",
+    "drawPlayer_one": "{{player}} eine Karte ziehen lassen",
+    "drawPlayerQuestion_one": "{{player}} eine Karte ziehen lassen?",
+    "drawPlayer_few": "{{player}} {{count}} Karten ziehen lassen",
+    "drawPlayerQuestion_few": "{{player}} {{count}} Karten ziehen lassen?",
+    "drawPlayer_many": "{{player}} {{count}} Karten ziehen lassen",
+    "drawPlayerQuestion_many": "{{player}} {{count}} Karten ziehen lassen?",
+    "drawPlayer_other": "{{player}} {{count}} Karten ziehen lassen",
+    "drawPlayerQuestion_other": "{{player}} {{count}} Karten ziehen lassen?",
+    "alwaysDraw_one": "Immer ziehen",
+    "alwaysDraw_few": "Immer {{count}} Karten ziehen",
+    "alwaysDraw_many": "Immer {{count}} Karten ziehen",
+    "alwaysDraw_other": "Immer {{count}} Karten ziehen",
+    "alwaysDrawPlayer_one": "{{player}} immer eine Karte ziehen lassen",
+    "alwaysDrawPlayer_few": "{{player}} immer {{count}} Karten ziehen lassen",
+    "alwaysDrawPlayer_many": "{{player}} immer {{count}} Karten ziehen lassen",
+    "alwaysDrawPlayer_other": "{{player}} immer {{count}} Karten ziehen lassen"
+  },
   "optionalEffect": {
     "sourceFallback": "Effekt",
     "title": "{{name}} - Optionaler Effekt",
@@ -2718,6 +2833,13 @@
     "keep": "Behalten"
   },
   "separatePiles": {
+    "faceDown": "Verdeckt",
+    "faceUp": "Offen",
+    "chooseFaceDown": "Verdeckten Stapel wählen",
+    "chooseFaceUp": "Offenen Stapel wählen",
+    "partitionLibrarySubtitle": "Teile die Karten in zwei Stapel. {{chooser}} wählt einen aus.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Ein Gegner",
     "chooserName": "Spieler {{number}}",
     "partitionTitle": "In zwei Stapel aufteilen",
     "partitionSubtitle": "Teile deine Kreaturen in zwei Stapel auf. {{chooser}} wird einen wählen.",
@@ -2799,7 +2921,21 @@
   "advance": {
     "resolve": "Auflösen",
     "passPriority": "Priorität abgeben",
-    "toNextTurn": "Nächster Zug"
+    "toNextTurn": "Zum nächsten Zug",
+    "goTo": {
+      "Untap": "Zum Enttappen",
+      "Upkeep": "Zur Versorgung",
+      "Draw": "Zum Ziehen",
+      "PreCombatMain": "Zur Hauptphase 1",
+      "BeginCombat": "Zum Kampf",
+      "DeclareAttackers": "Zu den Angreifern",
+      "DeclareBlockers": "Zu den Blockern",
+      "CombatDamage": "Zum Schaden",
+      "EndCombat": "Zum Kampfende",
+      "PostCombatMain": "Zur Hauptphase 2",
+      "End": "Zum Endschritt",
+      "Cleanup": "Zum Aufräumen"
+    }
   },
   "outsideGame": {
     "fromExile": "Aus dem Exil",
@@ -2931,7 +3067,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.",

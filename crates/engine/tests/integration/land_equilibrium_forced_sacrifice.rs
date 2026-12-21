@@ -33,6 +33,7 @@
 
 use engine::game::effects::change_zone;
 use engine::game::engine::apply_as_current;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -543,7 +544,7 @@ fn devour_post_replacement_continuation_still_resolves() {
     // The chained PutCounter continuation ran: devour-1 of one creature = one +1/+1.
     assert_eq!(
         state.objects[&devourer]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1),

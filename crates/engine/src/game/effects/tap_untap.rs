@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use crate::game::replacement::{self, ReplacementResult};
@@ -280,6 +281,41 @@ pub(crate) fn process_one_tap(
     }
 }
 
+/// CR 122.1d + CR 701.26b: Apply an allowed untap transition to one permanent.
+/// Shared by effect-driven untaps (`process_one_untap`) and the cost untap
+/// action (`restrictions::untap_permanent_for_cost`) so stun-counter
+/// replacement and the `PermanentUntapped` event stay single-authority.
+/// CR 122.1d: "If a permanent with a stun counter on it would become untapped,
+/// instead remove a stun counter from it." CR 101.2 keeps the permanent tapped
+/// when counter removal is prohibited.
+pub(crate) fn apply_untap_transition(
+    state: &mut GameState,
+    object_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let has_stun = state
+        .objects
+        .get(&object_id)
+        .ok_or(EffectError::ObjectNotFound(object_id))?
+        .counters(Reader::Rule)
+        .contains_key(&CounterType::Stun);
+    if has_stun {
+        if !super::counters::counter_removal_blocked(state, object_id, &CounterType::Stun) {
+            super::counters::apply_counter_removal(state, object_id, CounterType::Stun, 1, events);
+        }
+    } else if crate::game::object_state::resolve_and_apply_object_edit(
+        state,
+        object_id,
+        ResolvedObjectStatus::Tapped,
+        false,
+    )
+    .map_err(|_| EffectError::ObjectNotFound(object_id))?
+    {
+        events.push(GameEvent::PermanentUntapped { object_id });
+    }
+    Ok(())
+}
+
 pub(crate) fn process_one_untap(
     state: &mut GameState,
     object_id: ObjectId,
@@ -293,41 +329,7 @@ pub(crate) fn process_one_untap(
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => {
             if let ProposedEvent::Untap { object_id, .. } = event {
-                let has_stun = state
-                    .objects
-                    .get(&object_id)
-                    .ok_or(EffectError::ObjectNotFound(object_id))?
-                    .counters
-                    .contains_key(&CounterType::Stun);
-                // CR 122.1d: any attempted untap, including an effect-driven
-                // untap, removes one stun counter instead. CR 101.2 keeps the
-                // permanent tapped when counter removal is prohibited.
-                if has_stun {
-                    if !super::counters::counter_removal_blocked(
-                        state,
-                        object_id,
-                        &CounterType::Stun,
-                    ) {
-                        super::counters::apply_counter_removal(
-                            state,
-                            object_id,
-                            CounterType::Stun,
-                            1,
-                            events,
-                        );
-                    }
-                } else {
-                    if crate::game::object_state::resolve_and_apply_object_edit(
-                        state,
-                        object_id,
-                        ResolvedObjectStatus::Tapped,
-                        false,
-                    )
-                    .map_err(|_| EffectError::ObjectNotFound(object_id))?
-                    {
-                        events.push(GameEvent::PermanentUntapped { object_id });
-                    }
-                }
+                apply_untap_transition(state, object_id, events)?;
             }
             Ok(TapUntapOutcome::Complete)
         }
@@ -472,8 +474,10 @@ fn mass_tap_state_selection(
     target: &TargetFilter,
 ) -> Vec<ObjectId> {
     let effective_filter = crate::game::effects::resolved_object_filter(state, ability, target);
-    // CR 107.3a + CR 601.2b: ability-context filter evaluation.
+    // CR 107.3a + CR 601.2b + CR 608.2h: bind created-token membership once per scan.
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    let last_created = crate::game::filter::scan_last_created(state, &effective_filter, &ctx);
+    let ctx = ctx.scoped_to_last_created(&last_created);
     state
         .battlefield
         .iter()
@@ -1098,7 +1102,9 @@ mod tests {
         );
         let object = state.objects.get_mut(&faerie).unwrap();
         object.tapped = true;
-        object.counters.insert(CounterType::Stun, 2);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 2);
         let duration_id = install_stun_duration(&mut state, faerie);
         let mut events = Vec::new();
 
@@ -1125,7 +1131,9 @@ mod tests {
 
         assert!(state.objects[&faerie].tapped);
         assert_eq!(
-            state.objects[&faerie].counters.get(&CounterType::Stun),
+            state.objects[&faerie]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1)
         );
         assert!(events.iter().any(|event| matches!(event, GameEvent::CounterRemoved { object_id, counter_type: CounterType::Stun, count: 1, .. } if *object_id == faerie)));
@@ -1185,7 +1193,7 @@ mod tests {
             .objects
             .get_mut(&faerie)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         let duration_id = install_stun_duration(&mut state, faerie);
         assert!(
@@ -1199,7 +1207,9 @@ mod tests {
         let mut events = Vec::new();
         resolve_set_tap_state(&mut state, &make_untap_ability(faerie), &mut events).unwrap();
         assert_eq!(
-            state.objects[&faerie].counters.get(&CounterType::Stun),
+            state.objects[&faerie]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1)
         );
         assert!(
@@ -1232,13 +1242,15 @@ mod tests {
             .objects
             .get_mut(&faerie)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         let duration_id = install_stun_duration(&mut state, faerie);
         let mut events = Vec::new();
         resolve_set_tap_state(&mut state, &make_untap_ability(faerie), &mut events).unwrap();
         assert_eq!(
-            state.objects[&faerie].counters.get(&CounterType::Stun),
+            state.objects[&faerie]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             None
         );
         assert_eq!(state.resolved_rules_journal.entries().iter().filter(|entry| matches!(&entry.command,

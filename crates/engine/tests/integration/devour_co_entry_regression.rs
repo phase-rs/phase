@@ -16,6 +16,7 @@ use engine::game::effects::change_zone::resolve;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::effects::sacrifice;
 use engine::game::engine::apply_as_current;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -518,7 +519,7 @@ fn select_devour(runner: &mut GameRunner, cards: Vec<ObjectId>) {
 
 fn elder_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1691,7 +1692,10 @@ fn replenish_humility_preserves_resident_graveyard_lookback() {
         for id in [eidolon, konrad] {
             let obj = &r.state().objects[&id];
             assert_eq!(obj.zone, Zone::Battlefield);
-            assert_eq!((obj.power, obj.toughness), (Some(1), Some(1)));
+            assert_eq!(
+                (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+                (Some(1), Some(1))
+            );
             assert!(obj.trigger_definitions.is_empty());
         }
         assert_eq!(r.state().objects[&humility].zone, Zone::Battlefield);

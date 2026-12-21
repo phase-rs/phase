@@ -169,8 +169,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&attacker).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(6);
-        obj.toughness = Some(6);
+        obj.set_power(Some(6));
+        obj.set_toughness(Some(6));
         obj.keywords.push(engine::types::keywords::Keyword::Flying);
 
         state
@@ -188,8 +188,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&spell).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
 
         let config = AiConfig::default();
         let decision = AiDecisionContext {

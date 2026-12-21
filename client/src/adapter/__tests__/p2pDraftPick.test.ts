@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { P2PDraftHost, type DraftHostEvent } from "../p2p-draft-host";
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 /**
  * U13b — the plural pick channel. Every test here drives the real host seam

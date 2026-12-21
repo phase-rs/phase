@@ -38,13 +38,13 @@ import {
   cedhSeatProblem,
   pickAiSeatDecks,
   resolveBracketDrawBase,
-  resolveEffectiveAiRandomPool,
   type CedhSeatProblem,
 } from "../../services/aiRandomPool";
 import {
   summarizePoolSelection,
   withCatalogSavedNames,
 } from "../../services/randomPoolSelection";
+import { useAiRandomPoolPreview } from "../../hooks/useAiRandomPoolPreview";
 import { usePoolFolderIndex } from "../../hooks/usePoolFolderIndex";
 import { CEDH_DIFFICULTY } from "../../services/cedhLock";
 import { AI_DECK_RANDOM, usePreferencesStore, type AiDeckSelection } from "../../stores/preferencesStore";
@@ -549,31 +549,10 @@ export function HostSetup({
   // nothing), then the archetype + coverage soft preferences (falling back to
   // the curated pool) — resolved through the shared authority so the seat
   // pickers preview what Random seats can actually draw.
-  const aiRandomPool = useMemo(
-    () =>
-      resolveEffectiveAiRandomPool(
-        withCatalogSavedNames(aiDeckCatalog.candidates),
-        {
-          bracketFilter: aiBracketFilter,
-          cedhMode: hostCedh,
-          selectedFormat: formatConfig.format,
-          poolSelection: aiPoolSelection,
-          archetypeFilter: aiArchetypeFilter,
-          coverageFloor: aiCoverageFloor,
-        },
-        poolFolderIndex,
-      ),
-    [
-      aiDeckCatalog.candidates,
-      aiBracketFilter,
-      hostCedh,
-      formatConfig.format,
-      aiPoolSelection,
-      aiArchetypeFilter,
-      aiCoverageFloor,
-      poolFolderIndex,
-    ],
-  );
+  const aiRandomPool = useAiRandomPoolPreview(aiDeckCatalog.candidates, {
+    selectedFormat: formatConfig.format,
+    cedhMode: hostCedh,
+  });
   // The tree lists the full legal catalog (the curation is format-global),
   // but reports playable counts against the draw base — the same base
   // `pickAiSeatDecks` draws from — so a selection the bracket filter empties

@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../draft-adapter", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../draft-adapter")>()),
+  // draft-core's workspace operations: contract-faithful fakes.
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
   DraftAdapter: vi.fn().mockImplementation(function () {
     return {};
   }),

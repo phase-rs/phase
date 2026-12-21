@@ -367,7 +367,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
         return [];
       }));
     // A control can be disabled or relabelled for a moment after the board loads: read once all four that act are there.
-    const acting = [/^Priority control/, /^Manual$/, /^View full hand/, /^Pass turn$/];
+    const acting = [/^Priority control/, /^Manual$/, /^View full hand/, /^End turn$/];
     let shared = await readShared();
     await expect.poll(async () => {
       shared = await readShared();
@@ -378,7 +378,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
 
     // And they act: a real tap at the shared point of each control opens or switches what it should.
     const at = (pattern: RegExp) => shared.find((entry) => pattern.test(entry.name))!;
-    const mode = at(/^Priority control/), manual = at(/^Manual$/), drawer = at(/^View full hand/), pass = at(/^Pass turn$/);
+    const mode = at(/^Priority control/), manual = at(/^Manual$/), drawer = at(/^View full hand/), pass = at(/^End turn$/);
     const modeChip = page.getByRole("button", { name: /^Priority control/ });
     await page.touchscreen.tap(mode.x, mode.y);
     await expect(modeChip).toHaveAttribute("aria-expanded", "true");
@@ -389,7 +389,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
     await page.touchscreen.tap(manual.x, manual.y);
     await expect.poll(() => manualButton.getAttribute("aria-pressed")).not.toBe(before);
     await page.touchscreen.tap(pass.x, pass.y);
-    await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "End turn", exact: true })).toHaveCount(0);
     await page.touchscreen.tap(drawer.x, drawer.y);
     await expect(page.getByText("Hand (12)", { exact: true })).toBeVisible();
   });
@@ -431,5 +431,23 @@ for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, t
       await press();
       await expect(page.locator("body")).toHaveAttribute("data-pressed", "card");
     });
+
+    if (!touch) {
+      test("the slim HUD plate takes nothing while gated, and works again after", async ({ page }) => {
+        await loadBoard(page, 7);
+        const grid = page.locator("[data-board-grid]");
+        const plate = page.locator("[data-board-grid] [data-player-bar-slot] [data-hud-plate]");
+        const box = (await plate.boundingBox())!;
+        const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        const takesPointer = () => page.evaluate(({ x, y }) =>
+          Boolean(document.elementFromPoint(x, y)?.closest("[data-hud-plate]")), at);
+
+        expect(await takesPointer()).toBe(true);
+        await grid.evaluate((element, classes) => element.classList.add(...classes), RECONNECT_GATE);
+        expect(await takesPointer()).toBe(false);
+        await grid.evaluate((element, classes) => element.classList.remove(...classes), RECONNECT_GATE);
+        expect(await takesPointer()).toBe(true);
+      });
+    }
   });
 }

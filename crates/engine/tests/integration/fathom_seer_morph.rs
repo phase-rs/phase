@@ -5,6 +5,7 @@
 //! "Morph—Return two Islands you control to their owner's hand.
 //! When this creature is turned face up, draw two cards."
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
@@ -99,8 +100,14 @@ fn fathom_seer_cast_face_down_and_turn_face_up_paying_islands() {
     // Verify it is on the battlefield and face down
     assert_eq!(runner.state().objects[&seer].zone, Zone::Battlefield);
     assert!(runner.state().objects[&seer].face_down);
-    assert_eq!(runner.state().objects[&seer].power, Some(2));
-    assert_eq!(runner.state().objects[&seer].toughness, Some(2));
+    assert_eq!(
+        runner.state().objects[&seer].power(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(
+        runner.state().objects[&seer].toughness(Reader::Outside),
+        Some(2)
+    );
 
     // 2. Turn face up
     let res = runner.act(GameAction::TurnFaceUp {
@@ -145,8 +152,14 @@ fn fathom_seer_cast_face_down_and_turn_face_up_paying_islands() {
     // Verify Fathom Seer is face up
     assert!(!runner.state().objects[&seer].face_down);
     assert_eq!(runner.state().objects[&seer].name, "Fathom Seer");
-    assert_eq!(runner.state().objects[&seer].power, Some(1));
-    assert_eq!(runner.state().objects[&seer].toughness, Some(3));
+    assert_eq!(
+        runner.state().objects[&seer].power(Reader::Outside),
+        Some(1)
+    );
+    assert_eq!(
+        runner.state().objects[&seer].toughness(Reader::Outside),
+        Some(3)
+    );
 
     // Resolve the turn face-up trigger ("draw two cards")
     let hand_before = runner.state().players[0].hand.len();
@@ -405,7 +418,10 @@ fn gathan_raiders_turn_face_up_discard_cost() {
     );
     assert_eq!(runner.state().objects[&discard_card].zone, Zone::Graveyard);
     assert!(!runner.state().objects[&raiders].face_down);
-    assert_eq!(runner.state().objects[&raiders].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&raiders].power(Reader::Outside),
+        Some(3)
+    );
 }
 
 // CR 702.37e + CR 701.20a + CR 701.20b: Reveal as turn-face-up cost
@@ -1354,12 +1370,17 @@ fn turn_face_up_sacrifice_cost_preserves_delivery_children_until_drain() {
         "must emit exactly one PermanentSacrificed when first mountain moves, got {:?}",
         sac_events1
     );
-    assert_eq!(
-        sac_events1[0],
-        &engine::types::events::GameEvent::PermanentSacrificed {
-            object_id: mountain1,
-            player_id: P0,
-        }
+    assert!(
+        matches!(
+            sac_events1[0],
+            engine::types::events::GameEvent::PermanentSacrificed {
+                object_id,
+                player_id: P0,
+                incarnation: Some(_),
+            } if *object_id == mountain1
+        ),
+        "{:?}",
+        sac_events1[0]
     );
 
     // First mountain moved to graveyard; its delivery tail paused on NamedChoice (not clobbered by replacement_choice)
@@ -1436,12 +1457,17 @@ fn turn_face_up_sacrifice_cost_preserves_delivery_children_until_drain() {
         "must emit exactly one PermanentSacrificed when second mountain moves, got {:?}",
         sac_events2
     );
-    assert_eq!(
-        sac_events2[0],
-        &engine::types::events::GameEvent::PermanentSacrificed {
-            object_id: mountain2,
-            player_id: P0,
-        }
+    assert!(
+        matches!(
+            sac_events2[0],
+            engine::types::events::GameEvent::PermanentSacrificed {
+                object_id,
+                player_id: P0,
+                incarnation: Some(_),
+            } if *object_id == mountain2
+        ),
+        "{:?}",
+        sac_events2[0]
     );
 
     // Second mountain moved to graveyard; its delivery tail paused on second NamedChoice

@@ -18,6 +18,7 @@
 //!   (c) Doom's Time Platform itself stays on the battlefield.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -105,7 +106,11 @@ fn dooms_time_platform_exiles_graveyard_card_with_two_time_counters() {
     // (b) It carries exactly two time counters (CR 702.62a). Pre-fix this is 0
     // (the placement was dropped) — and the card would not even be a legal
     // target — so this assertion flips when the fix is reverted.
-    let time = card.counters.get(&CounterType::Time).copied().unwrap_or(0);
+    let time = card
+        .counters(Reader::Outside)
+        .get(&CounterType::Time)
+        .copied()
+        .unwrap_or(0);
     assert_eq!(
         time, 2,
         "CR 702.62a: the exiled card must enter with two time counters, got {time}",

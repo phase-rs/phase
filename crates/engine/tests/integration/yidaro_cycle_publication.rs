@@ -3,6 +3,7 @@ use engine::ai_support::legal_actions_full;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::keywords::object_has_effective_keyword_kind;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
@@ -517,7 +518,13 @@ fn assert_drakes(runner: &GameRunner, count: usize) {
     assert_eq!(drakes.len(), count);
     for drake in drakes {
         assert_eq!(drake.controller, P0);
-        assert_eq!((drake.power, drake.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (
+                drake.power(Reader::Outside),
+                drake.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
         assert_eq!(drake.effective_colors(), [ManaColor::Blue]);
         assert!(drake.keywords.contains(&Keyword::Flying));
     }
@@ -718,8 +725,8 @@ fn v4_stack_side_boast() {
                     && object.is_token
                     && object.controller == P0
                     && object.name == "Human Warrior"
-                    && object.power == Some(1)
-                    && object.toughness == Some(1)
+                    && object.power(Reader::Outside) == Some(1)
+                    && object.toughness(Reader::Outside) == Some(1)
                     && object.effective_colors() == [ManaColor::White]
                     && object
                         .card_types

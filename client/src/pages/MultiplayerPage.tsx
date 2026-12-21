@@ -40,6 +40,7 @@ import { parseRoomCode, stripPeerIdPrefix } from "../network/connection";
 import { evaluateDeckCompatibility } from "../services/deckCompatibility";
 import type { ParsedDeck } from "../services/deckParser";
 import { captureLaunchDeck, submitParsedDeck, type LaunchDeckSnapshot } from "../services/deckSubmission";
+import { launchAiGame } from "../services/aiGameLaunch";
 import { bracketToEngineTier } from "../types/bracketEstimate";
 import type { ActionableBotLink, BotLink, HostSeed, LiveCheck, MultiplayerView } from "./multiplayerPageState";
 import {
@@ -719,23 +720,15 @@ function MultiplayerPageContent({
             deckName: seat.deckName,
           }));
           const headDifficulty = aiSeats[0]?.difficulty ?? "Medium";
-          const gameId = crypto.randomUUID();
           clearWsSession();
           const pileName = action.settings.pile ? pileSourceParam(action.settings.pile) : null;
-          saveActiveGame({
-            id: gameId,
-            mode: "ai",
-            difficulty: headDifficulty,
-            aiSeats,
-            formatConfig: action.settings.formatConfig,
-            pile: pileName ?? undefined,
-          });
-          useGameStore.setState({ gameId });
           const pileParam = pileName ? `&pile=${encodeURIComponent(pileName)}` : "";
-          navigate(
-            `/game/${gameId}?mode=ai&difficulty=${headDifficulty}&format=${action.settings.formatConfig.format}&players=${action.settings.formatConfig.max_players}&match=${action.settings.matchType.toLowerCase()}&source=multiplayer${pileParam}`,
-            { state: { launchDeck, freshAiGameId: gameId } },
-          );
+          launchAiGame(navigate, {
+            formatConfig: action.settings.formatConfig,
+            resume: { difficulty: headDifficulty, aiSeats, pile: pileName ?? undefined },
+            query: `difficulty=${headDifficulty}&format=${action.settings.formatConfig.format}&players=${action.settings.formatConfig.max_players}&match=${action.settings.matchType.toLowerCase()}&source=multiplayer${pileParam}`,
+            launchDeck,
+          });
           return true;
         }
         const deck = await prepareHostDeck(action.settings, launchDeck);

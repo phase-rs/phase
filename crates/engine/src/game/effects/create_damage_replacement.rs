@@ -645,6 +645,7 @@ pub(crate) fn redirect_recipient_is_legal(state: &GameState, recipient: &TargetR
 mod tests {
     use super::*;
     use crate::game::effects::deal_damage;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         DamageModification, DamageTargetFilter, DamageTargetPlayerScope, RedirectionLifetime,
@@ -870,7 +871,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects[&victim].damage_marked, 0,
+            state.objects[&victim].damage_marked(Reader::Outside),
+            0,
             "CR 614.9: the damage is still redirected after the pass"
         );
         assert_eq!(state.players[0].life, 16);
@@ -992,7 +994,7 @@ mod tests {
             state.players[0].life, 18,
             "the second event is NOT redirected"
         );
-        assert_eq!(state.objects[&victim].damage_marked, 2);
+        assert_eq!(state.objects[&victim].damage_marked(Reader::Outside), 2);
     }
 
     /// CR 614.9: A redirection one-shot redirects the recipient (here to the
@@ -1050,7 +1052,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&victim).unwrap().damage_marked,
+            state
+                .objects
+                .get(&victim)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             0,
             "redirected damage must not land on the original creature"
         );
@@ -1152,12 +1158,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&en_kor).unwrap().damage_marked,
+            state
+                .objects
+                .get(&en_kor)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             2,
             "only one damage is redirected away from the en-Kor creature"
         );
         assert_eq!(
-            state.objects.get(&chosen).unwrap().damage_marked,
+            state
+                .objects
+                .get(&chosen)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             1,
             "the chosen creature receives exactly the redirected damage"
         );
@@ -1264,7 +1278,14 @@ mod tests {
             state.players[0].life, life_before,
             "damage to the controller must move, not land"
         );
-        assert_eq!(state.objects.get(&chosen).unwrap().damage_marked, 3);
+        assert_eq!(
+            state
+                .objects
+                .get(&chosen)
+                .unwrap()
+                .damage_marked(Reader::Outside),
+            3
+        );
 
         // Event 2: damage aimed at ANOTHER creature you control. This is the
         // conjunct's permanent leg AND the second use of a shield that a
@@ -1280,12 +1301,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&bystander).unwrap().damage_marked,
+            state
+                .objects
+                .get(&bystander)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             0,
             "the \"creatures you control\" victim leg must be protected too"
         );
         assert_eq!(
-            state.objects.get(&chosen).unwrap().damage_marked,
+            state
+                .objects
+                .get(&chosen)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             7,
             "a CR 611.2a continuous redirection re-fires for every event in its window"
         );
@@ -1305,9 +1334,20 @@ mod tests {
             &mut events,
         )
         .unwrap();
-        assert_eq!(state.objects.get(&enemy).unwrap().damage_marked, 5);
         assert_eq!(
-            state.objects.get(&chosen).unwrap().damage_marked,
+            state
+                .objects
+                .get(&enemy)
+                .unwrap()
+                .damage_marked(Reader::Outside),
+            5
+        );
+        assert_eq!(
+            state
+                .objects
+                .get(&chosen)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             7,
             "an opponent's creature must not be redirected onto the chosen creature"
         );
@@ -1326,7 +1366,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&chosen).unwrap().damage_marked,
+            state
+                .objects
+                .get(&chosen)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             9,
             "self-directed damage is marked exactly once — not 11 (re-entry), not 7 (deleted)"
         );
@@ -1488,7 +1532,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&victim).unwrap().damage_marked,
+            state
+                .objects
+                .get(&victim)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             5,
             "illegal recipient → damage stays on the original victim"
         );
@@ -1554,8 +1602,8 @@ mod tests {
             &mut events,
         )
         .unwrap();
-        assert_eq!(state.objects[&protected].damage_marked, 2);
-        assert_eq!(state.objects[&source].damage_marked, 0);
+        assert_eq!(state.objects[&protected].damage_marked(Reader::Outside), 2);
+        assert_eq!(state.objects[&source].damage_marked(Reader::Outside), 0);
     }
 
     /// CR 614.9 + CR 609.7b: an illegal destination leaves both the
@@ -1606,7 +1654,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            state.objects.get(&en_kor).unwrap().damage_marked,
+            state
+                .objects
+                .get(&en_kor)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             3,
             "illegal redirect target means no damage is redirected or lost"
         );
@@ -1758,7 +1810,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&victim).unwrap().damage_marked,
+            state
+                .objects
+                .get(&victim)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             0,
             "chosen-source damage must be redirected away from the victim"
         );
@@ -1847,7 +1903,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&victim).unwrap().damage_marked,
+            state
+                .objects
+                .get(&victim)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             3,
             "non-chosen-source damage must NOT be redirected"
         );
@@ -1910,7 +1970,11 @@ mod tests {
             "opponent must not take the redirected combat damage"
         );
         assert_eq!(
-            state.objects.get(&redirect_dest).unwrap().damage_marked,
+            state
+                .objects
+                .get(&redirect_dest)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             3,
             "redirected combat damage must land on the chosen creature"
         );
@@ -2038,7 +2102,14 @@ mod tests {
             &mut events,
         )
         .unwrap();
-        assert_eq!(state.objects.get(&victim).unwrap().damage_marked, 0);
+        assert_eq!(
+            state
+                .objects
+                .get(&victim)
+                .unwrap()
+                .damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(state.players[0].life, 17);
     }
 
@@ -2130,7 +2201,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&bystander).unwrap().damage_marked,
+            state
+                .objects
+                .get(&bystander)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             2,
             "damage to a non-targeted creature must NOT be redirected"
         );
@@ -2152,7 +2227,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects.get(&protected).unwrap().damage_marked,
+            state
+                .objects
+                .get(&protected)
+                .unwrap()
+                .damage_marked(Reader::Outside),
             0,
             "damage to the targeted creature must be redirected away"
         );
@@ -2258,7 +2337,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(state.players[0].life, 17);
-        assert_eq!(state.objects[&redirect_dest].damage_marked, 0);
+        assert_eq!(
+            state.objects[&redirect_dest].damage_marked(Reader::Outside),
+            0
+        );
 
         // Negative: damage to the redirect creature itself stays on it.
         deal_damage::apply_damage_to_target(
@@ -2270,7 +2352,10 @@ mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        assert_eq!(state.objects[&redirect_dest].damage_marked, 1);
+        assert_eq!(
+            state.objects[&redirect_dest].damage_marked(Reader::Outside),
+            1
+        );
         assert!(
             !state.pending_damage_replacements[0].is_consumed,
             "neither negative event may spend the one-shot"
@@ -2290,7 +2375,10 @@ mod tests {
             state.players[1].life, 19,
             "CR 614.9: the chosen player's damage is redirected"
         );
-        assert_eq!(state.objects[&redirect_dest].damage_marked, 3);
+        assert_eq!(
+            state.objects[&redirect_dest].damage_marked(Reader::Outside),
+            3
+        );
     }
 
     /// CR 614.9 (`TargetRef::Object` original recipient): with targets
@@ -2336,8 +2424,11 @@ mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        assert_eq!(state.objects[&bystander].damage_marked, 2);
-        assert_eq!(state.objects[&redirect_dest].damage_marked, 0);
+        assert_eq!(state.objects[&bystander].damage_marked(Reader::Outside), 2);
+        assert_eq!(
+            state.objects[&redirect_dest].damage_marked(Reader::Outside),
+            0
+        );
 
         deal_damage::apply_damage_to_target(
             &mut state,
@@ -2348,7 +2439,10 @@ mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        assert_eq!(state.objects[&protected].damage_marked, 1);
-        assert_eq!(state.objects[&redirect_dest].damage_marked, 2);
+        assert_eq!(state.objects[&protected].damage_marked(Reader::Outside), 1);
+        assert_eq!(
+            state.objects[&redirect_dest].damage_marked(Reader::Outside),
+            2
+        );
     }
 }

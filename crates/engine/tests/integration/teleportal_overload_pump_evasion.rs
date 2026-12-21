@@ -24,6 +24,7 @@
 
 use super::rules::{GameScenario, Phase, P0, P1};
 use engine::game::combat::{has_cant_be_blocked_static, AttackTarget};
+use engine::game::object_reads::Reader;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -70,7 +71,7 @@ fn teleportal_normal_cast_pumps_one_and_wall_blocks_decoy() {
     runner.advance_until_stack_empty();
     assert!(runner.state().stack.is_empty(), "the spell must resolve");
     assert_eq!(
-        runner.state().objects[&bears].power,
+        runner.state().objects[&bears].power(Reader::Outside),
         Some(3),
         "the bears are pumped"
     );
@@ -198,7 +199,7 @@ fn teleportal_overload_pumps_board_and_evasion_reaches_later_creature() {
 
     // The pump half lands on the creature already controlled (CR 608.2c).
     assert_eq!(
-        runner.state().objects[&bears].power,
+        runner.state().objects[&bears].power(Reader::Outside),
         Some(3),
         "the bears are pumped"
     );
@@ -213,7 +214,7 @@ fn teleportal_overload_pumps_board_and_evasion_reaches_later_creature() {
         "the goblin enters"
     );
     assert_eq!(
-        runner.state().objects[&goblin].power,
+        runner.state().objects[&goblin].power(Reader::Outside),
         Some(1),
         "the later creature keeps its original power"
     );

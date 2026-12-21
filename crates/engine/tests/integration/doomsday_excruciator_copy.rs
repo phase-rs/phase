@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
@@ -182,8 +183,8 @@ fn superior_spider_man_copies_doomsday_excruciator_in_graveyard() {
     // Check Superior Spider-Man's characteristics (CR 707.9b: name overridden, 4/4, Spider Human Hero)
     let spidey_obj = &state.objects[&spidey];
     assert_eq!(spidey_obj.name, "Superior Spider-Man");
-    assert_eq!(spidey_obj.power, Some(4));
-    assert_eq!(spidey_obj.toughness, Some(4));
+    assert_eq!(spidey_obj.power(Reader::Outside), Some(4));
+    assert_eq!(spidey_obj.toughness(Reader::Outside), Some(4));
 }
 
 /// CR 608.2c + CR 109.5: Jace, Reality Sculptor ("Exile all but the bottom card

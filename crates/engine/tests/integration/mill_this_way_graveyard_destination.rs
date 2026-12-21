@@ -12,6 +12,7 @@
 //! Oracle text below is verbatim from Scryfall `cards/named`.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, PtValue, QuantityExpr, TargetFilter};
@@ -413,8 +414,8 @@ fn song_cast_and_attack(count: usize, intervening_confession: bool) {
     let pumped = 2 + count as i32;
     assert_eq!(
         [a, b, spectator].map(|id| (
-            runner.state().objects[&id].power,
-            runner.state().objects[&id].toughness
+            runner.state().objects[&id].power(Reader::Outside),
+            runner.state().objects[&id].toughness(Reader::Outside)
         )),
         [
             (Some(pumped), Some(2)),
@@ -431,14 +432,14 @@ fn song_cast_and_attack(count: usize, intervening_confession: bool) {
     assert_eq!(runner.state().stack.len(), 1);
     runner.advance_until_stack_empty();
     assert_eq!(
-        runner.state().objects[&a].power,
+        runner.state().objects[&a].power(Reader::Outside),
         Some(pumped + count as i32)
     );
     finish_song_combat(&mut runner, Phase::Upkeep);
     assert_eq!(runner.state().active_player, P1);
     assert!(runner.state().delayed_triggers.is_empty());
     assert_eq!(
-        [a, b, spectator].map(|id| runner.state().objects[&id].power),
+        [a, b, spectator].map(|id| runner.state().objects[&id].power(Reader::Outside)),
         [Some(2); 3]
     );
 }
@@ -547,7 +548,10 @@ fn song_of_blood_milling_an_empty_library_keeps_zero_after_an_earlier_publicatio
     assert_eq!(runner.state().stack.len(), 1);
     runner.advance_until_stack_empty();
     assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().objects[&attacker].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&attacker].power(Reader::Outside),
+        Some(2)
+    );
 }
 
 /// CR 616.1: The affected player orders the two count replacements. A mill of

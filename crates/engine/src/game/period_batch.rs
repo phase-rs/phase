@@ -642,6 +642,15 @@ impl Drop for TallyingOccurrences {
     }
 }
 
+/// Runs `f` with a fresh tally in the held guard's settle mode, restoring the held tally after.
+pub(crate) fn with_tally_set_aside<R>(f: impl FnOnce() -> R) -> R {
+    let fresh = TALLY.with(|tally| {
+        (tally.borrow().as_ref()).map(|(settles, _)| (*settles, OccurrenceTally::Idle))
+    });
+    let _held = TallyingOccurrences(TALLY.with(|tally| tally.replace(fresh)));
+    f()
+}
+
 /// The held guard's settle mode and run state, or `None` outside the guard.
 pub(crate) fn with_tally<R>(read: impl FnOnce(&mut (Settles, OccurrenceTally)) -> R) -> Option<R> {
     TALLY.with(|tally| tally.borrow_mut().as_mut().map(read))
@@ -697,6 +706,11 @@ struct Performing<'p, 'a> {
     observe: Option<Observer<'p>>,
     reads: Reads,
     started: Option<RepetitionStart>,
+    /// Whether the performance may apply repetitions in closed form at all.
+    may_batch: bool,
+    /// CR 401.2: whether the last performed repetition showed its holder a card hidden from them
+    /// at its start; read only where the performance may batch.
+    revealed: bool,
 }
 
 impl Performing<'_, '_> {
@@ -729,9 +743,17 @@ impl Performing<'_, '_> {
                 });
             }
         }
+        let hidden = self
+            .may_batch
+            .then(|| crate::game::visibility::hidden_from(state, self.repetition.holder()));
         self.last = self
             .repetition
             .perform_one(state, index, &mut self.last_events);
+        if let Some(hidden) = hidden {
+            self.revealed =
+                !crate::game::visibility::shown(state, self.repetition.holder(), &hidden)
+                    .is_empty();
+        }
         if self.last.performed() {
             if let Some(record) = self.record.as_deref_mut() {
                 record.push(GameEvent::ShortcutRepetition {
@@ -918,12 +940,16 @@ pub(crate) fn perform_observed<'p>(
         observe,
         reads: Reads::Frames,
         started: None,
+        // CR 500.7 + CR 500.8: a period that crosses into a later combat or turn is performed.
+        may_batch: match (repetition.reach(), schedule) {
+            (PeriodReach::InStep, Schedule::Measured) => true,
+            (PeriodReach::Combat | PeriodReach::ExtraTurn, _) | (_, Schedule::EveryRepetition) => {
+                false
+            }
+        },
+        revealed: false,
     };
-    // CR 500.7 + CR 500.8: a period that crosses into a later combat or turn is performed.
-    let mut batching = match (repetition.reach(), schedule) {
-        (PeriodReach::InStep, Schedule::Measured) => true,
-        (PeriodReach::Combat | PeriodReach::ExtraTurn, _) | (_, Schedule::EveryRepetition) => false,
-    };
+    let mut batching = run.may_batch;
     // CR 732.2a: the random loop's measured repetitions, grouped by their draws, across segments.
     let mut groups = Groups::default();
     let mut last: Option<Predecessor> = None;
@@ -937,8 +963,14 @@ pub(crate) fn perform_observed<'p>(
             || near_boundary(run.count.repetitions)
             || performs_every_repetition()
         {
+            let revealed_before = run.revealed;
             if !run.one_after(state, &mut last) {
                 break;
+            }
+            // CR 732.1b + CR 401.2: once a repetition shows its holder nothing after one that
+            // did, the repetitions are again determined without performing them.
+            if !batching && run.may_batch && revealed_before && !run.revealed {
+                batching = true;
             }
             continue;
         }

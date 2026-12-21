@@ -470,6 +470,7 @@ fn is_unmodified_chain_discard(ability: &ResolvedAbility) -> bool {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: _,
         }
     ) && !ability.optional
         && ability.optional_for.is_none()

@@ -15,6 +15,7 @@ use engine::game::casting::{
     base_auto_cast_option, current_casting_variant_choice_options, default_cast_election,
     same_cast_option_but_instance, spell_objects_available_to_cast,
 };
+use engine::game::effects::deal_damage::CombatDamageForecast;
 use engine::game::effects::matches_player_scope;
 use engine::game::filter::player_matches_target_filter_in_state;
 use engine::game::game_object::GameObject;
@@ -29,7 +30,7 @@ use engine::game::targeting::{extract_player_from_event, player_is_legal_target}
 use engine::game::{extract_mana_leg, max_x_value};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CostCategory, Effect, PlayerFilter, QuantityExpr,
-    QuantityRef, ResolvedAbility, TargetFilter,
+    QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -288,7 +289,7 @@ impl PricedSource {
 /// Price every engine-issued cast and activation in `issued` that can take
 /// life from `opponent`.
 pub(super) fn reach_sources(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     ai_player: PlayerId,
     opponent: PlayerId,
     issued: &[GameAction],
@@ -298,14 +299,14 @@ pub(super) fn reach_sources(
     for action in issued {
         match action {
             GameAction::CastSpell { object_id, .. } if casts_seen.insert(*object_id) => {
-                sources.extend(cast_source(state, ai_player, opponent, action, *object_id));
+                sources.extend(cast_source(damage, ai_player, opponent, action, *object_id));
             }
             GameAction::ActivateAbility {
                 source_id,
                 ability_index,
                 ..
             } => push_activation_sources(
-                state,
+                damage,
                 ai_player,
                 opponent,
                 action,
@@ -350,11 +351,12 @@ pub(super) fn mana_capacity(state: &GameState, ai_player: PlayerId) -> u32 {
 /// them life. Only the reducer's settlement reads those, so this gate decides
 /// only whether that settlement is worth simulating.
 pub(super) fn holds_reach(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     ai_player: PlayerId,
     opponent: PlayerId,
     priced: &[ReachSource],
 ) -> bool {
+    let state = damage.original();
     if !priced.is_empty() {
         return true;
     }
@@ -370,7 +372,7 @@ pub(super) fn holds_reach(
             _ => None,
         };
         entry.ability().is_some_and(|ability| {
-            resolved_reaches(state, ai_player, opponent, ability, trigger_event)
+            resolved_reaches(damage, ai_player, opponent, ability, trigger_event)
         })
     }) {
         return true;
@@ -389,22 +391,22 @@ pub(super) fn holds_reach(
         .chain(on_stack)
         .filter(|object_id| seen.insert(*object_id))
         .filter_map(|object_id| state.objects.get(&object_id))
-        .any(|object| object_reaches(state, ai_player, opponent, object))
+        .any(|object| object_reaches(damage, ai_player, opponent, object))
 }
 
 /// Whether anything `object` can do — its spell, any mode of it, or one of its
 /// activated abilities — can take life from `opponent`, whatever the amount.
 pub(super) fn object_reaches(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     ai_player: PlayerId,
     opponent: PlayerId,
     object: &GameObject,
 ) -> bool {
-    let reaches = |ability: &AbilityDefinition| {
+    let mut reaches = |ability: &AbilityDefinition| {
         let mut nodes = Vec::new();
         definition_tree(ability, &mut nodes);
         chain_loss(
-            state,
+            damage,
             ai_player,
             opponent,
             object.id,
@@ -413,7 +415,7 @@ pub(super) fn object_reaches(
         )
         .reaches
     };
-    modal_spell_mode_ability_refs(object).any(reaches)
+    modal_spell_mode_ability_refs(object).any(&mut reaches)
         || object.abilities.iter().any(|ability| {
             ability.kind == AbilityKind::Activated && !is_mana_ability(ability) && reaches(ability)
         })
@@ -430,14 +432,15 @@ fn is_repeatable(ability: &AbilityDefinition) -> bool {
 /// Price an issued cast: a burn spell directly, or a permanent whose own
 /// activated ability deals the damage once it resolves.
 fn cast_source(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     ai_player: PlayerId,
     opponent: PlayerId,
     action: &GameAction,
     object_id: ObjectId,
 ) -> Option<ReachSource> {
+    let state = damage.original();
     let object = state.objects.get(&object_id)?;
-    if let Some(spell) = spell_reach(state, ai_player, opponent, object) {
+    if let Some(spell) = spell_reach(damage, ai_player, opponent, object) {
         let order = if spell.loss.opponent.per_x > 0 {
             StepOrder::ScalesWithX
         } else if is_instant_speed(state, object) {
@@ -461,7 +464,7 @@ fn cast_source(
         });
     }
 
-    let follow_up = permanent_follow_up(state, ai_player, opponent, object)?;
+    let follow_up = permanent_follow_up(damage, ai_player, opponent, object)?;
     let order = if is_instant_speed(state, object) {
         StepOrder::InstantSpeed
     } else {
@@ -499,7 +502,7 @@ fn cast_source(
 /// be paid again as long as mana lasts, so it is offered once per remaining
 /// activation the search's loop guard would still admit this turn.
 fn push_activation_sources(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     ai_player: PlayerId,
     opponent: PlayerId,
     action: &GameAction,
@@ -507,6 +510,7 @@ fn push_activation_sources(
     ability_index: usize,
     sources: &mut Vec<ReachSource>,
 ) {
+    let state = damage.original();
     let Some(object) = state.objects.get(&source_id) else {
         return;
     };
@@ -516,7 +520,7 @@ fn push_activation_sources(
     if is_mana_ability(ability) {
         return;
     }
-    let loss = ability_loss(state, ai_player, opponent, object, ability);
+    let loss = ability_loss(damage, ai_player, opponent, object, ability);
     if loss.opponent.is_zero() {
         return;
     }
@@ -566,7 +570,7 @@ struct SpellReach {
 /// priced by its single most damaging mode (CR 700.2a); one that must choose
 /// more than one mode is left to ordinary scoring.
 fn spell_reach(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     ai_player: PlayerId,
     opponent: PlayerId,
     object: &GameObject,
@@ -579,7 +583,7 @@ fn spell_reach(
             let [ability] = modes[..] else {
                 return None;
             };
-            let loss = ability_loss(state, ai_player, opponent, object, ability);
+            let loss = ability_loss(damage, ai_player, opponent, object, ability);
             (!loss.opponent.is_zero()).then(|| SpellReach {
                 loss,
                 mode: None,
@@ -592,7 +596,7 @@ fn spell_reach(
             .map(|(index, ability)| {
                 (
                     index,
-                    ability_loss(state, ai_player, opponent, object, ability),
+                    ability_loss(damage, ai_player, opponent, object, ability),
                 )
             })
             .filter(|(_, loss)| !loss.opponent.is_zero())
@@ -628,11 +632,12 @@ struct FollowUp {
 /// permanent itself: mana, tapping it, sacrificing it, or loyalty. A creature
 /// that must tap needs haste (CR 302.6).
 fn permanent_follow_up(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     ai_player: PlayerId,
     opponent: PlayerId,
     object: &GameObject,
 ) -> Option<FollowUp> {
+    let state = damage.original();
     // CR 110.4: only a permanent card stays around to activate afterwards.
     let core = &object.card_types.core_types;
     if core
@@ -663,7 +668,7 @@ fn permanent_follow_up(
         })
         .map(|(ability_index, ability)| FollowUp {
             ability_index,
-            loss: ability_loss(state, ai_player, opponent, object, ability),
+            loss: ability_loss(damage, ai_player, opponent, object, ability),
             mana: activation_mana(ability),
         })
         .filter(|follow_up| !follow_up.loss.opponent.is_zero())
@@ -728,14 +733,14 @@ struct ChainNode<'a> {
 /// Life each side loses when `ability` (and its unconditional sub-ability
 /// chain) resolves with `opponent` chosen for its player target.
 fn ability_loss(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     ai_player: PlayerId,
     opponent: PlayerId,
     source: &GameObject,
     ability: &AbilityDefinition,
 ) -> LifeLoss {
     let nodes = successors(Some(ability), |node| node.sub_ability.as_deref()).map(definition_node);
-    chain_loss(state, ai_player, opponent, source.id, None, nodes).loss
+    chain_loss(damage, ai_player, opponent, source.id, None, nodes).loss
 }
 
 fn definition_node(node: &AbilityDefinition) -> ChainNode<'_> {
@@ -779,7 +784,7 @@ fn resolved_tree<'a>(node: &'a ResolvedAbility, out: &mut Vec<ChainNode<'a>>) {
 /// Whether a spell or ability already on the stack can take life from
 /// `opponent` when it resolves (CR 608.2).
 pub(super) fn resolved_reaches(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     ai_player: PlayerId,
     opponent: PlayerId,
     ability: &ResolvedAbility,
@@ -788,7 +793,7 @@ pub(super) fn resolved_reaches(
     let mut nodes = Vec::new();
     resolved_tree(ability, &mut nodes);
     chain_loss(
-        state,
+        damage,
         ai_player,
         opponent,
         ability.source_id,
@@ -808,19 +813,22 @@ pub(super) fn resolved_reaches(
 /// other than the source, a context it cannot resolve — is not counted, but
 /// the instruction still marks the chain as reaching the opponent.
 fn chain_loss<'a>(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     ai_player: PlayerId,
     opponent: PlayerId,
     source_id: ObjectId,
     trigger_event: Option<&GameEvent>,
     nodes: impl Iterator<Item = ChainNode<'a>>,
 ) -> ChainLoss {
-    // CR 702.16e: protection prevents damage from a source with the stated
-    // quality. CR 120.3b + CR 702.90b: damage from an infect source gives
-    // poison counters instead of costing life.
-    let damage_lands = || {
+    let state = damage.original();
+    // CR 120.3a + CR 120.3b: each recipient can take a different damage result.
+    // An exhausted probe cannot establish opponent life loss. Retain possible
+    // self-damage when pricing a line whose controller must survive.
+    // CR 702.16e: protection prevents damage from a source with the stated quality.
+    let damage_reaches_opponent = |damage: &mut CombatDamageForecast<'_>| {
         !player_protection_from(state, opponent, Some(source_id))
-            && !object_has_effective_keyword_kind(state, source_id, KeywordKind::Infect)
+            && damage.results_in_counters(source_id, &TargetRef::Player(opponent), None)
+                == Some(false)
     };
     // CR 702.15b: damage from a lifelink source gains its controller life.
     let lifelink = object_has_effective_keyword_kind(state, source_id, KeywordKind::Lifelink);
@@ -867,7 +875,7 @@ fn chain_loss<'a>(
                 target,
                 damage_source: None,
                 ..
-            } if damage_lands() && targetable(target) => {
+            } if damage_reaches_opponent(damage) && targetable(target) => {
                 reaches = true;
                 if lifelink {
                     loss.controller_gain = Gain::Unread;
@@ -914,7 +922,8 @@ fn chain_loss<'a>(
                 damage_source: None,
                 ..
             } => {
-                let hits_opponent = in_scope(player_filter, opponent) && damage_lands();
+                let hits_opponent =
+                    in_scope(player_filter, opponent) && damage_reaches_opponent(damage);
                 let hits_controller = in_scope(player_filter, ai_player);
                 reaches |= hits_opponent;
                 if lifelink && (hits_opponent || hits_controller) {
@@ -924,7 +933,13 @@ fn chain_loss<'a>(
                     if hits_opponent {
                         loss.opponent = loss.opponent.plus(amount);
                     }
-                    if hits_controller {
+                    if hits_controller
+                        && damage.results_in_counters(
+                            source_id,
+                            &TargetRef::Player(ai_player),
+                            None,
+                        ) != Some(true)
+                    {
                         loss.controller = loss.controller.plus(amount);
                     }
                 }
@@ -1189,7 +1204,7 @@ Partner (You can have two commanders if both have partner.)";
             );
 
             assert!(
-                holds_reach(runner.state(), P0, P1, &[]),
+                holds_reach(&mut CombatDamageForecast::new(runner.state()), P0, P1, &[]),
                 "non-self Ingris DamageEachPlayer must remain reachable despite P1's protection from Red"
             );
             let pending = runner.state().stack[0]
@@ -1198,7 +1213,7 @@ Partner (You can have two commanders if both have partner.)";
             let mut nodes = Vec::new();
             resolved_tree(pending, &mut nodes);
             let result = chain_loss(
-                runner.state(),
+                &mut CombatDamageForecast::new(runner.state()),
                 P0,
                 P1,
                 pending.source_id,
@@ -1276,13 +1291,13 @@ Partner (You can have two commanders if both have partner.)";
                 .expect("Guttersnipe trigger carries resolved ability");
 
             assert!(
-                !holds_reach(runner.state(), P0, P1, &[]),
+                !holds_reach(&mut CombatDamageForecast::new(runner.state()), P0, P1, &[]),
                 "control: self-sourced Guttersnipe DamageEachPlayer is blocked by protection from Red"
             );
             let mut nodes = Vec::new();
             resolved_tree(pending, &mut nodes);
             let result = chain_loss(
-                runner.state(),
+                &mut CombatDamageForecast::new(runner.state()),
                 P0,
                 P1,
                 pending.source_id,
@@ -1366,11 +1381,16 @@ Partner (You can have two commanders if both have partner.)";
         let three_player = drive_to_kediss_stack_trigger(3, 71);
         assert_eq!(three_player.state().stack.len(), 1);
         assert!(
-            holds_reach(three_player.state(), P0, P2, &[]),
+            holds_reach(
+                &mut CombatDamageForecast::new(three_player.state()),
+                P0,
+                P2,
+                &[]
+            ),
             "Kediss pending trigger from combat damage to P1 must reach other opponent P2"
         );
         assert!(
-            !holds_reach(three_player.state(), P0, P1, &[]),
+            !holds_reach(&mut CombatDamageForecast::new(three_player.state()), P0, P1, &[]),
             "Kediss pending trigger from combat damage to P1 must NOT claim reach on triggering opponent P1"
         );
 
@@ -1378,7 +1398,12 @@ Partner (You can have two commanders if both have partner.)";
         let two_player = drive_to_kediss_stack_trigger(2, 72);
         assert_eq!(two_player.state().stack.len(), 1);
         assert!(
-            !holds_reach(two_player.state(), P0, P1, &[]),
+            !holds_reach(
+                &mut CombatDamageForecast::new(two_player.state()),
+                P0,
+                P1,
+                &[]
+            ),
             "Kediss pending trigger in 2-player duel has empty OpponentOtherThanTriggering scope"
         );
     }

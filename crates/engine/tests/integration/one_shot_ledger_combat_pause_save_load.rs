@@ -17,6 +17,7 @@
 //!
 //! Oracle texts are verbatim (Scryfall / MTGJSON AtomicCards).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{DamageModification, TargetRef};
 use engine::types::actions::GameAction;
@@ -426,7 +427,10 @@ fn drive(save_load: bool) -> Outcome {
     );
     for blocker in [fixture.a, fixture.b] {
         assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
-        assert_eq!(runner.state().objects[&blocker].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&blocker].damage_marked(Reader::Outside),
+            0
+        );
     }
     // Per (shield, recipient) aggregates: A 2, B 2, P1 4.
     assert!(
@@ -617,7 +621,7 @@ fn drive_matt_example(save_load: bool) -> Outcome {
         "portion 1's 1 doubled before the pause"
     );
     assert_eq!(
-        runner.state().objects[&fixture.b].damage_marked,
+        runner.state().objects[&fixture.b].damage_marked(Reader::Outside),
         0,
         "portion 2 was prevented after doubling"
     );

@@ -17,6 +17,7 @@
 
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::ability::{ChoiceType, ChosenAttribute};
 use engine::types::actions::GameAction;
@@ -40,8 +41,9 @@ fn effective_pt(runner: &mut GameRunner, id: ObjectId) -> (i32, i32) {
     evaluate_layers(runner.state_mut());
     let obj = &runner.state().objects[&id];
     (
-        obj.power.expect("creature has power"),
-        obj.toughness.expect("creature has toughness"),
+        obj.power(Reader::Outside).expect("creature has power"),
+        obj.toughness(Reader::Outside)
+            .expect("creature has toughness"),
     )
 }
 
@@ -351,10 +353,10 @@ fn add_human_after_build(runner: &mut GameRunner, player: PlayerId, name: &str) 
     obj.card_types.core_types = vec![CoreType::Creature];
     obj.card_types.subtypes = vec!["Human".to_string()];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
     id
 }
 

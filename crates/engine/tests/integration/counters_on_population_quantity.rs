@@ -17,6 +17,7 @@ use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
 use engine::game::derived::derive_display_state;
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
@@ -73,7 +74,7 @@ fn set_pool(runner: &mut GameRunner, player: PlayerId, types: &[ManaType]) {
 
 fn counters(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(kind)
         .copied()
         .unwrap_or(0)
@@ -85,14 +86,17 @@ fn add_counters(runner: &mut GameRunner, id: ObjectId, kind: CounterType, n: u32
         .objects
         .get_mut(&id)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .entry(kind)
         .or_insert(0) += n;
 }
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let obj = &runner.state().objects[&id];
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn hand_len(runner: &GameRunner, player: PlayerId) -> usize {

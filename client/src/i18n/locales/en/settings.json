@@ -565,5 +565,47 @@
       "unreachable": "Could not reach the endpoint. Check the URL, and that the provider allows browser requests.",
       "oversized": "The endpoint returned far more data than a chat completion."
     }
+  },
+  "deckBuilder": {
+    "saveFailed": "Could not save the layout.",
+    "title": "Deck builder",
+    "wideLayout": "Desktop and tablet layout",
+    "phoneLayout": "Phone layout",
+    "layouts": {
+      "rail": {
+        "label": "Deck rail",
+        "description": "The Pool fills the screen; the Deck is a narrow column on the right."
+      },
+      "boards": {
+        "label": "Boards",
+        "description": "The Deck spans the width above a smaller Pool you can fold away."
+      },
+      "columns": {
+        "label": "Columns",
+        "description": "The Pool is one scrolling row of cards above the full-width Deck."
+      },
+      "stacks": {
+        "label": "Stacks",
+        "description": "Mana-value stacks of creatures and other spells, lands in a side rail, the Pool in a tray."
+      },
+      "list": {
+        "label": "List",
+        "description": "The Pool fills the screen; the Deck is a text list on the right."
+      },
+      "inspector": {
+        "label": "Inspector",
+        "description": "Filters on the left, the Pool in the middle, the hovered card and the Deck on the right."
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "Tabs",
+        "description": "Switch between Pool and Deck lists."
+      },
+      "drawer": {
+        "label": "Drawer",
+        "description": "The Pool as a card grid, with the Deck in a drawer along the bottom."
+      }
+    }
   }
 }

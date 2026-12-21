@@ -1,11 +1,11 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { CARD_HOVER_EXEMPT_ATTRIBUTE, elementInCardHover } from "../../utils/cardHoverProbe.ts";
+import { CARD_HOVER_EXEMPT_ATTRIBUTE, elementInCardHover, elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import {
   useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
 } from "react";
 import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
 
-import { AnimatePresence, motion, useIsPresent } from "framer-motion";
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
@@ -14,6 +14,7 @@ import { UnimplementedMechanicsBadge } from "../card/UnimplementedMechanicsBadge
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useLocalizedCardContent } from "../../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../card/CardTextReference.tsx";
@@ -33,12 +34,14 @@ import { StackCallout } from "./StackCallout.tsx";
 import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
-  stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
-  stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCornerBadgeTopPx, stackCornerBadgeLineHeightPx,
+  stackNameTagMaxWidthStyle, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
+  stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCornerBadgeStyle,
   stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, stackSpellTargetsLeftPx, stackSpellTargetsRightInsetPx, stackToggleClearRightPx, STACK_NAME_TAG_LEFT_PX,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
+import { CastingBadge } from "./CastingBadge.tsx";
+import { ControllerNamePill } from "./ControllerNamePill.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { YieldMuteIcon } from "./YieldMuteIcon.tsx";
@@ -139,7 +142,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const { t } = useTranslation(["game", "common"]);
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
-  const lastPointerType = useRef<string | null>(null);
+  const click = useClickPointerType();
   const calloutOpenAtPointerDown = useRef(false);
   /** Set by a touch or pen press, spent by the focus that press gives the card. */
   const touchFocusPending = useRef(false);
@@ -163,16 +166,16 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   );
   const inspectObject = useUiStore((s) => s.inspectObject);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
-  // A spell's stack entry id is its object id, so a card flight veils the
-  // entry by that id.
-  const flightHidden = useFlightVeil(entry.id);
-
   // Live while the entry is on the stack. It is not once it has left (its own exit plays under
   // the pointer, beside entries still there) or once the stack has emptied (it leaves with the
   // panel, whose exit its own presence never sees). A card that is not live is inert: nothing
   // reaches it, focus leaves it, and it closes the preview it opened.
-  const isPresent = useIsPresent();
   const panelLeaving = useContext(StackPanelLeavingContext);
+  // A spell's stack entry id is its object id, so a card flight veils the
+  // entry by that id. The row leaves with its panel too, and its veil stays
+  // latched through that exit.
+  const flightHidden = useFlightVeil(entry.id, "Stack", panelLeaving);
+  const isPresent = useIsPresent();
   const isLive = isPresent && !panelLeaving;
   const isLiveRef = useRef(isLive);
   const askCalloutRef = useRef(onAskCallout);
@@ -192,9 +195,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   }, [inspectObject, entry.source_id, previewOwner]);
   // A long press, or a click while a card's release is still being decided, is a deliberate
   // request: it waits out a refusal instead of being dropped.
-  const openStickyPreview = useCallback(() => {
+  const openStickyPreview = useCallback((pointerType?: string) => {
     if (!isLiveRef.current) return;
-    inspectObjectSticky(entry.source_id, undefined, "cursor", undefined, "stack", previewOwner);
+    inspectObjectSticky(entry.source_id, undefined, "cursor", undefined, "stack", previewOwner, pointerType);
   }, [inspectObjectSticky, entry.source_id, previewOwner]);
   // Every other close this entry makes (the pointer leaving its card, focus leaving it, a menu
   // of its bubble opening) closes only a preview it still owns: the stack's latest request,
@@ -268,10 +271,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       if (pending !== null) clearTimeout(pending);
       pending = null;
     };
-    const setOnSurface = (on: boolean) => {
+    const setOnSurface = (on: boolean, relatedTarget: EventTarget | null = null) => {
       if (on === onSurface) return;
       onSurface = on;
       cancelPending();
+      if (useUiStore.getState().retainTouchPreview(previewOwner, on || elementInCardPreview(relatedTarget))) return;
       if (!on) {
         closeOwnPreview(true);
         return;
@@ -301,7 +305,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       if (overPointerType === "touch" || overPointerType === "pen") return;
       setOnSurface(event.target instanceof Element && elementInCardHover(event.target));
     };
-    const leave = () => setOnSurface(false);
+    const leave = (event: MouseEvent) => setOnSurface(false, event.relatedTarget);
     cancelHoverRest.current = cancelPending;
     card.addEventListener("pointerover", pointerOver);
     card.addEventListener("mouseover", over);
@@ -314,7 +318,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       card.removeEventListener("mouseover", over);
       card.removeEventListener("mouseleave", leave);
     };
-  }, [isMobile, isLive, closeOwnPreview, openPreview]);
+  }, [isMobile, isLive, closeOwnPreview, openPreview, previewOwner]);
 
   const priorityYields = useGameStore((s) => s.gameState?.priority_yields);
   // CR 117.3d: a triggered ability can be pre-committed to auto-pass priority via
@@ -325,10 +329,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const {
     handlers: { onPointerDown: onLongPressPointerDown, ...longPressHandlers },
     firedRef: longPressFired,
-  } = useLongPress(() => {
+  } = useLongPress((pointerType) => {
     // A hold that began before the entry left the stack (or the stack emptied) opens nothing.
     if (!isLiveRef.current) return;
-    openStickyPreview();
+    openStickyPreview(pointerType);
     hoverReported.current = true;
     onHoverChange?.(true);
   });
@@ -383,6 +387,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       : sourceObj?.mana_cost;
   const isTriggered = entry.kind.type === "TriggeredAbility";
   const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  const reduced = useReducedMotion();
+  const instantArrival = isSpell && (animationSpeed <= 0 || reduced);
   // CR 400.7 + CR 704.5d: the card identity an `AllCopies` yield matches on.
   // Prefer the engine-stamped `source_card_id` (set on triggered abilities so it
   // survives the source ceasing — a token that left the battlefield is gone from
@@ -480,7 +486,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
 
   const accessibleEntryName =
     [displaySourceName, isSpell ? "" : abilityLabel].filter(Boolean).join(", ") || t("stack.title");
-  const performEntryAction = () => {
+  // `pointerType` is the input of the click that activated the card; keyboard activation has none.
+  const performEntryAction = (pointerType?: string) => {
     if (isValidTarget) {
       dispatchAction({ type: "ChooseTarget", data: { target: { Object: choiceObjectId } } });
     } else if (
@@ -488,26 +495,27 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       useUiStore.getState().cardGestureHoldOwners.size > 0
     ) {
       // A click made while a refusal holds previews back, or a card's release is still being
-      // decided, is a request, not a hover: it waits.
-      openStickyPreview();
+      // decided, is a request, not a hover: it waits, keeping the input that asked for it.
+      openStickyPreview(pointerType);
     } else {
       openPreview();
     }
   };
-  const handleClick = () => {
+  const handleClick = (event: React.MouseEvent) => {
+    const pointerType = click.takePointerType(event);
     touchFocusPending.current = false;
     if (longPressFired.current) { longPressFired.current = false; return; }
     // A mouse click on a card already focused (Escape leaves focus there) fires no focus or
     // hover, so the click itself asks for the bubble again, as a tap does.
     onAskCallout?.();
-    if (lastPointerType.current === "touch" || lastPointerType.current === "pen") {
+    if (pointerType === "touch" || pointerType === "pen") {
       onTap?.();
       // A tap on an ability whose bubble is shut (a covered row's visible strip, say) opens
       // its bubble; the next tap inspects it, and a long press still inspects at once.
       // Choosing it as a target is never held back.
       if (tapOpensCalloutOnly()) return;
     }
-    performEntryAction();
+    performEntryAction(pointerType);
   };
   // Escape shuts this entry's bubble, from its card or from inside the bubble (focus goes
   // back to the card). An open menu or dialog of the bubble takes Escape for itself.
@@ -740,11 +748,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     paddingBlock: 0,
     paddingInline: stackNameTagPadXPx(cardSize.height),
   };
-  const cornerBadgeStyle = {
-    top: stackCornerBadgeTopPx(cardSize.width, cardSize.height),
-    fontSize: stackChipFontPx(cardSize.height),
-    lineHeight: `${stackCornerBadgeLineHeightPx(cardSize.width, cardSize.height)}px`,
-  };
+  const cornerBadgeStyle = stackCornerBadgeStyle(cardSize.width, cardSize.height);
   // The Next badge's bottom edge (its line plus 2px padding above and below).
   // The bolt tab peeking from an ability card's board-side edge (the mock-up's 18x26 tab).
   const toggleBox = stackCalloutToggleBox(cardSize, isTop, calloutSide);
@@ -852,52 +856,24 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           left: nameTagLeft,
           top: stackNameTagHitTopPx(cardSize.height),
           maxWidth: nameRowClearRight === STACK_NAME_TAG_LEFT_PX
-            ? `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%)`
-            : `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%, ${nameRowMaxWidth})`,
+            ? stackNameTagMaxWidthStyle(cardSize.height)
+            : stackNameTagMaxWidthStyle(cardSize.height, nameRowMaxWidth),
         }),
         height: stackNameTagHitHeightPx(cardSize.height),
         minWidth: stackNameTagHitHeightPx(cardSize.height),
         paddingTop: stackNameTagPillOffsetPx(cardSize.height),
       }}
     >
-        <span
-          data-testid="stack-controller-name-pill"
-          className="block max-w-full truncate rounded-full text-center font-bold text-black shadow group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-1 group-focus-visible:outline-white"
-          style={{
-            height: stackNameTagPillHeightPx(cardSize.height),
-            minWidth: stackNameTagPillHeightPx(cardSize.height),
-            paddingInline: stackNameTagPadXPx(cardSize.height),
-            fontSize: stackNameTagFontPx(cardSize.height),
-            lineHeight: `${stackNameTagPillHeightPx(cardSize.height)}px`,
-            backgroundColor: seatColor,
-          }}
-        >
-          {/* A small person glyph marks the pill as the player who controls the entry, not a target. */}
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="mr-0.5 inline-block"
-            style={{ width: stackNameTagFontPx(cardSize.height), height: stackNameTagFontPx(cardSize.height), verticalAlign: "-0.12em" }}
-          >
-            <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
-            <circle cx="12" cy="7" r="4" />
-          </svg>
-          {controllerName}
-        </span>
+      <ControllerNamePill cardSize={cardSize} seatColor={seatColor} name={controllerName} />
     </button>
   );
 
   return (
     <motion.div
       layout
-      initial={flightHidden ? false : { opacity: 0, x: 30, scale: 0.9 }}
+      initial={flightHidden || instantArrival ? false : { opacity: 0, x: 30, scale: 0.9 }}
       animate={{ opacity: 1, x: 0, scale: 1 }}
-      exit={{ opacity: 0, x: 30, scale: 0.9 }}
+      exit={flightHidden || instantArrival ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, x: 30, scale: 0.9 }}
       transition={
         // A triggered ability arrives a beat after the tag on its card.
         isTriggered
@@ -918,6 +894,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       inert={!isLive}
       aria-hidden={isLive ? undefined : true}
       data-stack-entry={entry.id}
+      data-stack-departing={isLive ? undefined : ""}
       data-object-id={entry.id}
       data-grouped-ids={groupedObjectIds && groupedObjectIds.length > 1 ? groupedObjectIds.join(" ") : undefined}
       // A card leaving the stack is no longer one the preview may stay open for.
@@ -927,6 +904,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       aria-label={accessibleEntryName}
       aria-describedby={showCallout ? calloutId : undefined}
       className="relative cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+      {...click.handlers}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       onFocus={handleEntryFocus}
@@ -958,7 +936,6 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       }}
       {...longPressHandlers}
       onPointerDown={(event) => {
-        lastPointerType.current = event.pointerType;
         // Read before the tap's emulated mouse events, which open the bubble on hover screens.
         calloutOpenAtPointerDown.current = calloutOpen;
         touchFocusPending.current = event.pointerType === "touch" || event.pointerType === "pen";
@@ -1036,9 +1013,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       {/* Badge: "Casting..." for pending spells, "Next" for top of stack. It sits 8px above the
           card; on a small card its line height tightens so it never reaches the printed cost. */}
       {isPending ? (
-        <span className={`absolute -right-1 animate-pulse rounded-full bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md${badgePassThrough}`} style={cornerBadgeStyle}>
-          {t("stack.casting")}
-        </span>
+        <CastingBadge cardSize={cardSize} passThrough={badgePassThrough} />
       ) : isTop && (
         <span data-testid="stack-next-badge" className={`absolute -right-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md${badgePassThrough}`} style={cornerBadgeStyle}>
           {t("stack.next")}

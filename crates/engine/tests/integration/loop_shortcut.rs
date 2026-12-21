@@ -18,6 +18,7 @@ use engine::analysis::resource::{
     ChargeBound, LoopDetectCost, PeriodSignature, PeriodicDelta, ResourceAxis, SignatureScope,
 };
 use engine::game::engine::{apply, shorten_refusal, EngineError, ShortcutEvidence, ShortenRefusal};
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{
     take_cost_records, take_cost_snapshot, TakeCostCounters, TakeCostRecord,
 };
@@ -832,7 +833,7 @@ fn printed_harnessed_lightning_pays_its_minted_energy_prompt_at_the_tally_limit(
         "the payment lands the tally exactly on its stored limit"
     );
     assert_eq!(
-        runner.state().objects[&ogre].damage_marked,
+        runner.state().objects[&ogre].damage_marked(Reader::Outside),
         4,
         "Harnessed Lightning deals the amount paid"
     );
@@ -1009,7 +1010,7 @@ fn check_predecessor_energy_save(mut predecessor: serde_json::Value, ogre: Objec
         u32::MAX
     );
     assert_eq!(
-        restored.state().objects[&ogre].damage_marked,
+        restored.state().objects[&ogre].damage_marked(Reader::Outside),
         4,
         "the restored prompt continues to Harnessed Lightning's damage"
     );
@@ -5508,11 +5509,7 @@ pub(crate) fn restore_dump(json: &str) -> GameState {
 /// flag and in its match config.
 #[test]
 fn a_legacy_on_save_loads_as_interactive() {
-    let json = gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    ));
-    let mut envelope: serde_json::Value =
-        serde_json::from_str(&json).expect("dump envelope parses as JSON");
+    let mut envelope = engine::types::game_state::dellian_loop_test_scenario();
     let state = &mut envelope["gameState"];
     state["loop_detection"] = serde_json::json!({ "type": "On" });
     state["match_config"]["loop_detection"] = serde_json::json!({ "type": "On" });
@@ -5530,12 +5527,7 @@ fn a_legacy_on_save_loads_as_interactive() {
 
 /// The migrated dellian dump's `gameState`, as a raw `serde_json::Value`.
 fn dellian_game_state_value() -> serde_json::Value {
-    let json = gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    ));
-    let envelope: serde_json::Value =
-        serde_json::from_str(&json).expect("dump envelope parses as JSON");
-    envelope["gameState"].clone()
+    engine::types::game_state::dellian_loop_test_scenario()["gameState"].take()
 }
 
 /// R0c — the migrated fixture decodes through BOTH decoders, and an un-migrated one
@@ -11047,6 +11039,13 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
         pc.delta.life.remove(&P1);
         pc
     };
+    // The statement describes no repetition, so the twin holds repetition 1 and only the
+    // departure comparison decides it.
+    let restored = |pc: PeriodicDelta| ShortcutProposal {
+        period: serde_json::from_value(serde_json::json!({ "items": [], "stated_until": 1 }))
+            .expect("a period stated until repetition 1"),
+        ..restored_proposal(&certificate, proposer, 1, blind(pc))
+    };
 
     // ⓐ TWO seats one repetition from their threshold; only one of them is in the signature.
     let mut both = state.clone();
@@ -11062,11 +11061,7 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
         "REACH-GUARD: both seats are ALIVE going in, so the refusal below is about a departure \
          that really happens rather than one that could not"
     );
-    accept_restored_proposal(
-        &mut both,
-        proposer,
-        restored_proposal(&certificate, proposer, 1, blind(published.clone())),
-    );
+    accept_restored_proposal(&mut both, proposer, restored(published.clone()));
     assert_eq!(
         seat_lives(&both),
         before,
@@ -11090,11 +11085,7 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
     for (seat, life) in [(P1, 36), (P2, 1)] {
         one.players.iter_mut().find(|p| p.id == seat).unwrap().life = life;
     }
-    accept_restored_proposal(
-        &mut one,
-        proposer,
-        restored_proposal(&certificate, proposer, 1, blind(published)),
-    );
+    accept_restored_proposal(&mut one, proposer, restored(published));
     assert_eq!(
         eliminated_seats(&one),
         vec![P2],
@@ -13022,9 +13013,8 @@ fn waiting_kind(waiting: &WaitingFor) -> String {
 }
 
 fn drive_cost_leg(mode: LoopDetectionMode, beats: usize) -> CostLeg {
-    let mut state = restore_dump(&gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    )));
+    let scenario = engine::types::game_state::dellian_loop_test_scenario();
+    let mut state = restore_dump(&scenario.to_string());
     state.loop_detection = mode;
     let pin = engine_live_opponents(&state, P0).first().copied();
 
@@ -13656,8 +13646,8 @@ fn object_growth_self_damage_recast_is_counted() {
             .find(|id| capture.start.objects[id].name == "Test Drain Engine")
             .expect("reach: the engine is on the battlefield");
         assert_eq!(
-            capture.end.objects[&drain_engine].damage_marked,
-            capture.start.objects[&drain_engine].damage_marked + 1,
+            capture.end.objects[&drain_engine].damage_marked(Reader::Outside),
+            capture.start.objects[&drain_engine].damage_marked(Reader::Outside) + 1,
             "reach: the engine marks its own damage each repetition"
         );
         let slice = engine::analysis::repetition_delta::slice_between(&capture.start, &capture.end)
@@ -14645,9 +14635,9 @@ fn bare_p2_refused_at_7(
         let _every = engine::game::period_batch::PerformEveryRepetition::enter();
         with_entries(|| submit_shorten(&mut every, 7))
     };
-    assert_eq!(entries, 49);
+    assert_eq!(entries, 98);
     let (refused, entries) = with_entries(|| submit_shorten(state, 7));
-    assert_eq!(entries, 14);
+    assert_eq!(entries, 28);
     assert_eq!(refused, performed);
     refused
 }

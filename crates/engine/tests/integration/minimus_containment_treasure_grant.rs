@@ -62,10 +62,10 @@ fn minimus_containment_makes_host_a_treasure_with_granted_mana_ability() {
         aura_obj.card_types.core_types = vec![CoreType::Enchantment];
         aura_obj.card_types.subtypes = vec!["Aura".to_string()];
         aura_obj.base_card_types = aura_obj.card_types.clone();
-        aura_obj.power = None;
-        aura_obj.toughness = None;
-        aura_obj.base_power = None;
-        aura_obj.base_toughness = None;
+        aura_obj.set_power(None);
+        aura_obj.set_toughness(None);
+        aura_obj.set_copiable_base_power(None);
+        aura_obj.set_copiable_base_toughness(None);
         aura_obj.attached_to = Some(AttachTarget::Object(host));
         aura_obj.static_definitions.push(grant.clone());
         Arc::make_mut(&mut aura_obj.base_static_definitions).push(grant);

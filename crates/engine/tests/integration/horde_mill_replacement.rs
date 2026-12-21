@@ -311,10 +311,10 @@ fn horde_redirect_advanced_mill_pause_defers_then_phases_out_on_resume() {
         obj.card_types.supertypes.push(Supertype::Legendary);
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
     stock_library(&mut state, HORDE, 9);
     for (description, name) in [

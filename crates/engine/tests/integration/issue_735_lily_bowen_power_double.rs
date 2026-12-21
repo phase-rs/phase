@@ -23,6 +23,7 @@
 //!   - CR 503: the beginning-of-upkeep trigger is put on the stack during the
 //!     upkeep step.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::triggers::process_triggers;
 use engine::types::counter::CounterType;
@@ -34,7 +35,7 @@ const LILY_ORACLE: &str = "Vigilance\nLily Bowen enters with two +1/+1 counters 
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

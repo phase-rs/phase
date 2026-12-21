@@ -18,6 +18,7 @@
 //! exile link is the production one.
 
 use engine::game::casting::spell_objects_available_to_cast;
+use engine::game::object_reads::Reader;
 use engine::game::planeswalker::can_activate_loyalty_ability;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -378,7 +379,7 @@ fn choose_chapter_one(runner: &mut GameRunner, cards: &[ObjectId]) {
 
 fn lore(runner: &GameRunner, saga: ObjectId) -> u32 {
     runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)
@@ -1464,7 +1465,7 @@ fn a_linked_card_with_no_mana_cost_retains_the_alternative_when_its_source_is_sa
         let (grantor, fodder) = ids.expect("the creatures are on the battlefield");
         assert_eq!(runner.state().objects[&grantor].name, "Warped Space");
         assert_eq!(
-            runner.state().objects[&grantor].power,
+            runner.state().objects[&grantor].power(Reader::Outside),
             Some(6),
             "Opalescence uses the unlocked right door's printed {{4}}{{R}}{{R}}"
         );
@@ -2284,7 +2285,10 @@ fn a_linked_kicker_cast_locks_its_floor_before_replacement_ordering_sacrifices()
                 ids = Some((trinisphere, target, forests));
             });
         let (trinisphere, target, forests) = ids.unwrap();
-        assert_eq!(runner.state().objects[&trinisphere].power, Some(3));
+        assert_eq!(
+            runner.state().objects[&trinisphere].power(Reader::Outside),
+            Some(3)
+        );
         assert!(!runner.state().objects[&trinisphere].tapped);
         runner
             .act(GameAction::SelectCards {

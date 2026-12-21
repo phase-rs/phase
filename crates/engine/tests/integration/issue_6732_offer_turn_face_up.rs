@@ -13,6 +13,7 @@
 //! Coral Trickster (morph `{U}`) and thirty untapped Islands, and `legalActions`
 //! held six casts, four land plays and a pass.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
 use engine::types::ability::{
@@ -552,7 +553,7 @@ fn an_interactive_turn_up_replacement_keeps_its_choice_live() {
             "CR 708.11: the turn-up itself is not prevented by the pending choice"
         );
         assert_eq!(
-            obj.counters.get(&CounterType::Plus1Plus1),
+            obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
             None,
             "no counters land before the order is chosen"
         );
@@ -579,7 +580,7 @@ fn an_interactive_turn_up_replacement_keeps_its_choice_live() {
              after the interposed choice"
         );
         runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -751,7 +752,7 @@ fn a_resumed_payment_still_surfaces_the_turn_up_replacement_choice() {
         );
 
         runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)

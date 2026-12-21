@@ -1,4 +1,5 @@
 use super::*;
+use crate::game::object_reads::Reader;
 use std::sync::Arc;
 
 use crate::ai_support::AiDecisionContract;
@@ -79,10 +80,10 @@ fn add_untapped_creature(state: &mut GameState, controller: PlayerId, card_id: u
     let object = state.objects.get_mut(&object_id).unwrap();
     object.card_types.core_types.push(CoreType::Creature);
     object.base_card_types = object.card_types.clone();
-    object.base_power = Some(2);
-    object.power = object.base_power;
-    object.base_toughness = Some(2);
-    object.toughness = object.base_toughness;
+    object.set_copiable_base_power(Some(2));
+    object.set_power(object.copiable_base_power(Reader::Outside));
+    object.set_copiable_base_toughness(Some(2));
+    object.set_toughness(object.copiable_base_toughness(Reader::Outside));
     object.summoning_sick = false;
     object_id
 }
@@ -577,7 +578,7 @@ fn push_simple_stack_entry(state: &mut GameState, id: u64, controller: PlayerId)
         controller,
         kind: StackEntryKind::KeywordAction {
             action: KeywordAction::Crew {
-                vehicle_id: ObjectId(id),
+                source: ObjectIncarnationRef::of(ObjectId(id), 0),
                 paid_creature_ids: Vec::new(),
             },
         },
@@ -725,10 +726,10 @@ fn add_prodigal_pyromancer(state: &mut GameState, controller: PlayerId) -> Objec
     object.card_types.subtypes.push("Human".to_string());
     object.card_types.subtypes.push("Wizard".to_string());
     object.base_card_types = object.card_types.clone();
-    object.base_power = Some(1);
-    object.power = object.base_power;
-    object.base_toughness = Some(1);
-    object.toughness = object.base_toughness;
+    object.set_copiable_base_power(Some(1));
+    object.set_power(object.copiable_base_power(Reader::Outside));
+    object.set_copiable_base_toughness(Some(1));
+    object.set_toughness(object.copiable_base_toughness(Reader::Outside));
     object.summoning_sick = false;
     object.abilities = Arc::new(parsed.abilities);
     object.base_abilities = Arc::clone(&object.abilities);
@@ -3428,7 +3429,7 @@ fn emit_resolution_halt_settles_priority_and_emits_event() {
             controller: PlayerId(0),
             kind: StackEntryKind::KeywordAction {
                 action: KeywordAction::Crew {
-                    vehicle_id: ObjectId(entry_id),
+                    source: ObjectIncarnationRef::of(ObjectId(entry_id), 0),
                     paid_creature_ids: Vec::new(),
                 },
             },

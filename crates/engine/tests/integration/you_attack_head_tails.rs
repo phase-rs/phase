@@ -14,6 +14,7 @@
 //! that fix and is retired: the exported face carries no `confirmed_misparse`
 //! marker and reports supported.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeMap;
 
 use engine::database::CardDatabase;
@@ -193,7 +194,7 @@ fn sol_attacking_alone_does_not_trigger_teamwork() {
     );
     assert_eq!(
         r.state().objects[&bears]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

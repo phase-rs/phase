@@ -565,5 +565,47 @@
       "unreachable": "Der Endpunkt war nicht erreichbar. Prüfe die URL und ob der Anbieter Browser-Anfragen zulässt.",
       "oversized": "Der Endpunkt hat weit mehr Daten zurückgegeben, als eine Chat-Antwort umfasst."
     }
+  },
+  "deckBuilder": {
+    "saveFailed": "Das Layout konnte nicht gespeichert werden.",
+    "title": "Deckbau",
+    "wideLayout": "Layout für Desktop und Tablet",
+    "phoneLayout": "Layout für Smartphones",
+    "layouts": {
+      "rail": {
+        "label": "Deck-Leiste",
+        "description": "Der Kartenpool füllt den Bildschirm; das Deck ist eine schmale Spalte rechts."
+      },
+      "boards": {
+        "label": "Boards",
+        "description": "Das Deck nimmt die volle Breite ein, darunter ein kleinerer, einklappbarer Kartenpool."
+      },
+      "columns": {
+        "label": "Spalten",
+        "description": "Der Kartenpool ist eine scrollbare Kartenreihe über dem Deck in voller Breite."
+      },
+      "stacks": {
+        "label": "Stapel",
+        "description": "Manawert-Stapel aus Kreaturen und anderen Zaubern, Länder in einer Seitenleiste, der Pool in einer Ablage."
+      },
+      "list": {
+        "label": "Liste",
+        "description": "Der Kartenpool füllt den Bildschirm; das Deck ist eine Textliste rechts."
+      },
+      "inspector": {
+        "label": "Inspektor",
+        "description": "Filter links, der Pool in der Mitte, die angezeigte Karte und das Deck rechts."
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "Tabs",
+        "description": "Zwischen Kartenpool- und Deckliste wechseln."
+      },
+      "drawer": {
+        "label": "Schublade",
+        "description": "Der Kartenpool als Kartenraster, das Deck in einer Schublade unten."
+      }
+    }
   }
 }

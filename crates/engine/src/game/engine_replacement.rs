@@ -2423,11 +2423,8 @@ fn handle_replacement_choice_inner(
     let parked_damage_owner = parked_damage.and_then(|(_, _, owner)| owner);
     // CR 400.6: capture child admissions only for the exact owner selected
     // above, before continuation consumes its parked boundary.
-    let outer_destructions = staged_consult_owner.map(|_| {
-        state
-            .replacement_destructions
-            .replace(crate::types::game_state::ReplacementDestructionConsult::default())
-    });
+    let outer_destructions =
+        staged_consult_owner.map(|_| state.replacement_destructions.replace(Box::default()));
     // CR 616.1 + CR 615.5: an answer a parked damage batch awaits is one of its original
     // choices, so the chosen replacement's action or rider waits with the batch's held work.
     let (result, viewed_choice) = if impossible_parked_draw {
@@ -2768,19 +2765,21 @@ fn handle_replacement_choice_inner(
                             // Emit this exactly once, after the move completes,
                             // so sacrifice triggers see its real event rather
                             // than a generic ZoneChanged surrogate.
-                            events.push(GameEvent::PermanentSacrificed {
+                            events.push(GameEvent::permanent_sacrificed(
+                                state,
                                 object_id,
-                                player_id: provenance.player_id,
-                            });
+                                provenance.player_id,
+                            ));
                         }
                     }
                     if let Some(provenance) = parked_destroy_provenance {
                         if provenance.object_id == object_id {
                             // CR 701.8a: terminal delivery owns the one report.
-                            events.push(GameEvent::CreatureDestroyed {
+                            events.push(GameEvent::creature_destroyed(
+                                state,
                                 object_id,
-                                source_id: provenance.source_id,
-                            });
+                                provenance.source_id,
+                            ));
                         }
                     }
                     // CR 701.9a + CR 616.1: a discard move that paused for
@@ -2953,13 +2952,22 @@ fn handle_replacement_choice_inner(
                                 })
                                 .and_then(|post| post.damage_delivery_owner);
                             let start = events.len();
-                            effects::counters::apply_counter_addition(
+                            let receipt = effects::counters::commit_counter_placement(
                                 state,
                                 actor,
                                 object_id,
                                 counter_type,
                                 count,
                                 events,
+                            );
+                            let referent_set = state
+                                .active_counter_additions()
+                                .and_then(|queue| queue.completion.as_ref())
+                                .and_then(|completion| completion.proliferate_referent_set());
+                            effects::counters::publish_proliferate_receipt(
+                                state,
+                                referent_set,
+                                receipt,
                             );
                             return_damage_result_events(state, owner, events, start);
                         }
@@ -3146,7 +3154,7 @@ fn handle_replacement_choice_inner(
                         }
                     }
                 }
-                // CR 701.37a: Explore accepted after replacement choice — the
+                // CR 701.44a: Explore accepted after replacement choice — the
                 // explore resolver handles the actual explore logic; this is a no-op here.
                 ProposedEvent::Explore { .. } => {}
                 // CR 701.50a + CR 616.1: Connive surviving as an `Execute`
@@ -3168,12 +3176,23 @@ fn handle_replacement_choice_inner(
                     );
                 }
                 // CR 701.34a: Proliferate accepted after replacement choice.
-                proliferate @ ProposedEvent::Proliferate { .. } => {
-                    crate::game::effects::proliferate::apply_proliferate_after_replacement(
+                ProposedEvent::Proliferate {
+                    player_id,
+                    source_id,
+                    referent_set,
+                    count,
+                    ..
+                } => {
+                    if !effects::proliferate::drive_proliferate_actions(
                         state,
-                        proliferate,
+                        player_id,
+                        source_id,
+                        referent_set,
+                        count,
                         events,
-                    );
+                    ) {
+                        return Ok(state.waiting_for.clone());
+                    }
                 }
                 // CR 701.17a: Mill accepted after replacement choice — delegate
                 // to the shared helper so count clamping and library movement
@@ -3834,10 +3853,11 @@ fn handle_replacement_choice_inner(
                 if parked_zone_change_object_id == Some(provenance.object_id) {
                     // Compatibility: an inner prevention after outer approval
                     // has the same report as synchronous inner prevention.
-                    events.push(GameEvent::CreatureDestroyed {
-                        object_id: provenance.object_id,
-                        source_id: provenance.source_id,
-                    });
+                    events.push(GameEvent::creature_destroyed(
+                        state,
+                        provenance.object_id,
+                        provenance.source_id,
+                    ));
                 }
             }
             // CR 120.3f + CR 120.4b + CR 120.4c + CR 614.6: a prevented poison
@@ -6818,6 +6838,7 @@ pub(crate) fn is_entry_event_of(event: &GameEvent, source_id: ObjectId) -> bool 
         | GameEvent::LandPlayed { object_id, .. } => *object_id == source_id,
         GameEvent::Attached { attachment_id, .. } => *attachment_id == source_id,
         GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::ExtraTurnCreated { .. }
@@ -6843,6 +6864,7 @@ pub(crate) fn is_entry_event_of(event: &GameEvent, source_id: ObjectId) -> bool 
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::PlayerLost { .. }
@@ -6866,6 +6888,8 @@ pub(crate) fn is_entry_event_of(event: &GameEvent, source_id: ObjectId) -> bool 
         | GameEvent::DamageDealt { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::ObjectIntensified { .. }
@@ -6987,6 +7011,7 @@ fn parked_event_holds(parked: &GameEvent, event: &GameEvent) -> bool {
                     && parked_record.turn_zone_change_index == record.turn_zone_change_index
         ),
         GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::ExtraTurnCreated { .. }
@@ -7012,6 +7037,7 @@ fn parked_event_holds(parked: &GameEvent, event: &GameEvent) -> bool {
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::PlayerLost { .. }
@@ -7036,6 +7062,8 @@ fn parked_event_holds(parked: &GameEvent, event: &GameEvent) -> bool {
         | GameEvent::DamageDealt { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::ObjectIntensified { .. }
@@ -7435,6 +7463,7 @@ fn parked_entry_is_of_incarnation(event: &GameEvent, entrant: ObjectIncarnationR
                 entry_record_is_of_incarnation(record, entrant.incarnation)
             }
             GameEvent::GameStarted
+            | GameEvent::LibraryPileDisclosed(_)
             | GameEvent::HiddenSearchViewed { .. }
             | GameEvent::TurnStarted { .. }
             | GameEvent::ExtraTurnCreated { .. }
@@ -7459,6 +7488,7 @@ fn parked_entry_is_of_incarnation(event: &GameEvent, entrant: ObjectIncarnationR
             | GameEvent::CreatureExerted { .. }
             | GameEvent::CreatureEnlisted { .. }
             | GameEvent::ArmyAmassed { .. }
+            | GameEvent::Explored { .. }
             | GameEvent::Foretold { .. }
             | GameEvent::BecameForetold { .. }
             | GameEvent::PlayerLost { .. }
@@ -7483,6 +7513,8 @@ fn parked_entry_is_of_incarnation(event: &GameEvent, entrant: ObjectIncarnationR
             | GameEvent::DamageDealt { .. }
             | GameEvent::DamagePrevented { .. }
             | GameEvent::SpellCountered { .. }
+            // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+            | GameEvent::SpellCastCancelled { .. }
             | GameEvent::CounterAdded { .. }
             | GameEvent::SagaChapterAbilityResolved { .. }
             | GameEvent::ObjectIntensified { .. }
@@ -7919,6 +7951,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
                 ..
             } if *parked_id == object_id => Some((record.owner, record.arrival.controller)),
             GameEvent::GameStarted
+            | GameEvent::LibraryPileDisclosed(_)
             | GameEvent::HiddenSearchViewed { .. }
             | GameEvent::TurnStarted { .. }
             | GameEvent::ExtraTurnCreated { .. }
@@ -7944,6 +7977,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
             | GameEvent::CreatureExerted { .. }
             | GameEvent::CreatureEnlisted { .. }
             | GameEvent::ArmyAmassed { .. }
+            | GameEvent::Explored { .. }
             | GameEvent::Foretold { .. }
             | GameEvent::BecameForetold { .. }
             | GameEvent::PlayerLost { .. }
@@ -7968,6 +8002,8 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
             | GameEvent::DamageDealt { .. }
             | GameEvent::DamagePrevented { .. }
             | GameEvent::SpellCountered { .. }
+            // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+            | GameEvent::SpellCastCancelled { .. }
             | GameEvent::CounterAdded { .. }
             | GameEvent::SagaChapterAbilityResolved { .. }
             | GameEvent::ObjectIntensified { .. }
@@ -8088,6 +8124,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
                 .map(|obj| (obj.owner, obj.controller))
         }),
         GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::ExtraTurnCreated { .. }
@@ -8112,6 +8149,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::PlayerLost { .. }
@@ -8135,6 +8173,8 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
         | GameEvent::DamageDealt { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::ObjectIntensified { .. }
@@ -8758,6 +8798,12 @@ pub(super) fn resolve_post_replacement_chain(
     // enclosing instruction's settled discard is still the antecedent of
     // that instruction's later clauses, including after a child prompt.
     let settled_discard = state.settled_discards_this_way.take();
+    // CR 608.2c + CR 614.6: the substitute's own top-level reset must not erase
+    // the enclosing PutAtLibraryPosition instruction's saved library-arrival
+    // result. For example, replacing Clash of Elements' damage with Crumbling
+    // Sanctuary's card exiles resolves a substitute chain; the final sentence
+    // still asks whether the earlier top move itself put the card in a library.
+    let enclosing_put_at_library_position_arrived = state.last_put_at_library_position_arrived;
     // CR 608.2c + CR 614.6: the substitute's own top-level reset clears the
     // enclosing chain's tracked set, but that set ("cards exiled this way") is
     // still the antecedent of the enclosing instruction's later clauses: Hex
@@ -8768,6 +8814,7 @@ pub(super) fn resolve_post_replacement_chain(
     let enclosing_modal_instruction = state.resolving_modal_instruction;
     let _ = effects::resolve_ability_chain(state, resolved, events, 0);
     state.settled_discards_this_way = settled_discard;
+    state.last_put_at_library_position_arrived = enclosing_put_at_library_position_arrived;
 
     match &state.waiting_for {
         WaitingFor::Priority { .. } => {
@@ -8915,6 +8962,12 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
     let adopts = source.is_some_and(|entrant| entrant_entry_is_pending(state, entrant))
         && as_enters_roll_chain_mut(state).is_some();
     let (continuation, dispatch) = state.begin_post_replacement_dispatch()?;
+    if let Some(Some(capture)) = state.staged_library_shuffle_captures.iter_mut().next_back() {
+        if capture.rider_frame == Some(dispatch.frame()) && capture.rider_dispatch.is_none() {
+            capture.rider_dispatch = Some(dispatch);
+            capture.rider_applied.clone_from(&replacement_applied);
+        }
+    }
     if let Some(amount) = scope.amount {
         state.last_effect_count = Some(amount);
     }
@@ -8976,6 +9029,11 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
             ),
         })
     };
+    if let Some(Some(capture)) = state.staged_library_shuffle_captures.iter_mut().next_back() {
+        if capture.rider_dispatch == Some(dispatch) {
+            capture.rider_dispatch = None;
+        }
+    }
     // CR 614.12a + CR 616.1g: classify by what OWNS the outstanding prompt, never
     // by whether the two-deep positional accessor can currently see this frame.
     // The predecessor asked `active_post_replacement_drains()`, which returns None
@@ -9475,6 +9533,7 @@ pub(super) fn apply_etb_counters(
                         // CR 614.16: entering-with-counters placements are
                         // replacement-driven entry modifications.
                         cause: CounterCause::ReplacementOrPrevention,
+                        ability_tag: None,
                     }
                 })
                 .collect();
@@ -9885,6 +9944,7 @@ pub(super) fn resume_pending_liminal_token_entry(
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use std::collections::HashSet;
 
     use super::super::game_object::GameObject;
@@ -10467,7 +10527,7 @@ mod tests {
         assert!(state.players[0].graveyard.contains(&draw));
         assert_eq!(
             state.objects[&conniver]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -10617,6 +10677,7 @@ mod tests {
                 // Emulated effect placement under test (untagged def:
                 // unobservable, but semantically an effect event).
                 cause: CounterCause::ResolvingEffect,
+                ability_tag: None,
             },
             count: 2,
             applied: std::collections::HashSet::new(),
@@ -10634,7 +10695,7 @@ mod tests {
         apply_as_current(&mut state, GameAction::ChooseReplacement { index: 0 }).expect("accept");
 
         let counters_on_target = *state.objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -10801,7 +10862,9 @@ mod tests {
             "the chosen ordering's last-applied untap write must win on the resumed entry"
         );
         assert_eq!(
-            *obj.counters.get(&CounterType::Plus1Plus1).unwrap_or(&0),
+            *obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .unwrap_or(&0),
             1,
             "resumed entry must receive the EntersWithAdditionalCounters static \
              (CR 614.1c) — the divergent resume copy dropped the statics snapshot"
@@ -10894,8 +10957,16 @@ mod tests {
             "entrant must be on the battlefield"
         );
         // CR 613.4b: base power/toughness set to 7/7.
-        assert_eq!(obj.power, Some(7), "entrant power must be set to 7");
-        assert_eq!(obj.toughness, Some(7), "entrant toughness must be set to 7");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            Some(7),
+            "entrant power must be set to 7"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(7),
+            "entrant toughness must be set to 7"
+        );
         // CR 613.1d: Creature type added.
         assert!(
             obj.card_types.core_types.contains(&CoreType::Creature),
@@ -10919,7 +10990,7 @@ mod tests {
         evaluate_layers(&mut state);
         let obj = &state.objects[&entrant];
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(7),
             "CR 208.2b: 7/7 must persist after the host leaves"
         );
@@ -10952,10 +11023,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&entrant).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         let mut events = Vec::new();
@@ -10972,12 +11043,12 @@ mod tests {
         evaluate_layers(&mut state);
         let obj = &state.objects[&entrant];
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(2),
             "non-historic creature power must be unchanged"
         );
         assert_eq!(
-            obj.toughness,
+            obj.toughness(Reader::Outside),
             Some(2),
             "non-historic creature toughness must be unchanged"
         );
@@ -11017,7 +11088,7 @@ mod tests {
         evaluate_layers(&mut state);
         let obj = &state.objects[&preexisting];
         assert_ne!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(7),
             "a pre-existing artifact must not be animated into a 7/7"
         );
@@ -11365,7 +11436,8 @@ mod tests {
         let mut events = Vec::new();
         let _ = apply_damage_after_replacement(&mut state, &_ctx, damage_event, false, &mut events);
         assert_eq!(
-            state.objects[&target].damage_marked, 0,
+            state.objects[&target].damage_marked(Reader::Outside),
+            0,
             "zero-amount damage event applies zero damage"
         );
     }
@@ -11802,8 +11874,8 @@ mod tests {
         let token = &state.objects[&token_id];
         assert!(token.is_token, "created object must be marked as a token");
         assert_eq!(token.name, "Soldier");
-        assert_eq!(token.power, Some(2));
-        assert_eq!(token.toughness, Some(2));
+        assert_eq!(token.power(Reader::Outside), Some(2));
+        assert_eq!(token.toughness(Reader::Outside), Some(2));
         assert!(token.card_types.core_types.contains(&CoreType::Creature));
         assert!(token.card_types.subtypes.iter().any(|s| s == "Soldier"));
         assert_eq!(token.color, vec![ManaColor::White]);
@@ -12564,7 +12636,7 @@ mod tests {
             .objects
             .get_mut(&marked_exile)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("takeover".to_string()), 1);
         let unmarked_exile = make_creature(&mut state, 2, Zone::Exile);
         let bf_creature = make_creature(&mut state, 3, Zone::Battlefield);
@@ -12812,10 +12884,10 @@ mod tests {
         // These creatures must survive the public answer's state-based actions.
         for id in [shield, damage_source, recipient] {
             let object = initial.objects.get_mut(&id).unwrap();
-            object.power = Some(2);
-            object.toughness = Some(2);
-            object.base_power = Some(2);
-            object.base_toughness = Some(2);
+            object.set_power(Some(2));
+            object.set_toughness(Some(2));
+            object.set_copiable_base_power(Some(2));
+            object.set_copiable_base_toughness(Some(2));
             object.base_card_types = object.card_types.clone();
         }
         let scry_card = create_object(
@@ -12902,7 +12974,9 @@ mod tests {
                 Some(crate::types::game_state::DrainStatus::Paused)
             ));
             assert!(
-                state.objects[&recipient].counters.is_empty(),
+                state.objects[&recipient]
+                    .counters(Reader::Outside)
+                    .is_empty(),
                 "tail must wait for answer"
             );
             assert!(state.players[1].hand.is_empty());
@@ -12918,12 +12992,14 @@ mod tests {
             // and source controller until every instruction has completed.
             assert_eq!(
                 state.objects[&recipient]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1),
                 Some(&3)
             );
-            assert!(state.objects[&shield].counters.is_empty());
-            assert!(state.objects[&damage_source].counters.is_empty());
+            assert!(state.objects[&shield].counters(Reader::Outside).is_empty());
+            assert!(state.objects[&damage_source]
+                .counters(Reader::Outside)
+                .is_empty());
             assert_eq!(state.players[1].hand.len(), 1);
             assert!(state.players[0].hand.is_empty());
             assert_eq!(answer.events.iter().filter(|event| matches!(event,
@@ -12939,7 +13015,7 @@ mod tests {
             assert_eq!(state.players[1].hand.len(), 1, "tail must not run twice");
             assert_eq!(
                 state.objects[&recipient]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1),
                 Some(&3)
             );
@@ -13469,10 +13545,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&bear).unwrap();
             obj.base_name = "Bear".to_string();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // Callidus Assassin enters via an Optional `Moved` replacement that
@@ -13507,10 +13583,10 @@ mod tests {
             obj.base_name = "Callidus Assassin".to_string();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(3);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(3));
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.replacement_definitions.push(
                 ReplacementDefinition::new(ReplacementEvent::Moved)
                     // CR 614.12: A replacement on a card entering the
@@ -14362,10 +14438,10 @@ mod tests {
             obj.base_name = "Denry Klin, Editor in Chief".to_string();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.replacement_definitions.push(repl);
         }
 
@@ -14449,7 +14525,7 @@ mod tests {
             "watcher trigger must not fire before the counter choice (deferred entry)"
         );
         assert!(
-            state.objects[&denry].counters.is_empty(),
+            state.objects[&denry].counters(Reader::Outside).is_empty(),
             "no counter is present before the choice is made"
         );
         state.waiting_for = waiting.unwrap();
@@ -14474,7 +14550,7 @@ mod tests {
 
         // index 1 → first strike: exactly one first strike counter, nothing else.
         let (state, denry) = drive_denry_choice(1);
-        let counters = &state.objects[&denry].counters;
+        let counters = state.objects[&denry].counters(Reader::Outside);
         assert_eq!(
             counters.get(&CounterType::Keyword(KeywordKind::FirstStrike)),
             Some(&1),
@@ -14505,7 +14581,7 @@ mod tests {
 
         // index 0 → +1/+1: different counter, proving a real choice.
         let (state0, denry0) = drive_denry_choice(0);
-        let counters0 = &state0.objects[&denry0].counters;
+        let counters0 = state0.objects[&denry0].counters(Reader::Outside);
         assert_eq!(
             counters0.get(&CounterType::Plus1Plus1),
             Some(&1),
@@ -15373,7 +15449,7 @@ mod tests {
                 runner.state().waiting_for
             );
             let counters = runner.state().objects[&source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0);
@@ -15493,10 +15569,10 @@ mod entry_continuation_release_tests {
         obj.controller = controller;
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         let mut events = Vec::new();
         record_and_emit_entry_from_no_zone(state, id, &mut events).expect("entered");
         let entry = events

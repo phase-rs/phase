@@ -21,6 +21,7 @@
 //! - A spell's later instruction runs once, behind its remaining recipients, whichever
 //!   replacement answer reaches it.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use engine::game::combat::AttackTarget;
@@ -453,7 +454,7 @@ fn combat_events(
 
 fn counters(runner: &GameRunner, id: ObjectId, counter: &CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(counter)
         .copied()
         .unwrap_or(0)
@@ -464,7 +465,7 @@ fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
 }
 
 fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 fn zone(runner: &GameRunner, id: ObjectId) -> Zone {

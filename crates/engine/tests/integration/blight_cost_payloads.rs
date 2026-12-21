@@ -3,6 +3,7 @@ use engine::database::CardDatabase;
 use engine::game::effects::attach::attach_to;
 use engine::game::engine::apply;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{printed_ref_from_face, rehydrate_game_from_card_db};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityCost, AdditionalCost, BlightCount};
@@ -37,7 +38,7 @@ fn mana(kinds: &[ManaType]) -> Vec<ManaUnit> {
 
 fn minus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Minus1Minus1)
         .copied()
         .unwrap_or(0)
@@ -326,8 +327,14 @@ fn soul_immolation_locks_derived_cap_separately_from_recipient() {
                 WaitingFor::Priority { .. }
             ));
             assert_eq!((runner.life(P1), runner.life(P2)), (15, 15));
-            assert_eq!(runner.state().objects[&first].damage_marked, 5);
-            assert_eq!(runner.state().objects[&second].damage_marked, 5);
+            assert_eq!(
+                runner.state().objects[&first].damage_marked(Reader::Outside),
+                5
+            );
+            assert_eq!(
+                runner.state().objects[&second].damage_marked(Reader::Outside),
+                5
+            );
         }
     }
 }
@@ -885,7 +892,7 @@ fn auntie_ward_spell_and_ability_settle_exactly_one_stack_object() {
                 assert_eq!(runner.life(P1), if pay { 19 } else { 20 });
                 assert_eq!(runner.life(P2), 18);
                 assert_eq!(
-                    runner.state().objects[&auntie].damage_marked,
+                    runner.state().objects[&auntie].damage_marked(Reader::Outside),
                     if pay {
                         if ability {
                             1
@@ -997,7 +1004,9 @@ fn auntie_ward_clears_both_payment_pauses_when_the_payer_departs() {
             .state()
             .objects
             .get(&recipient)
-            .is_none_or(|object| !object.counters.contains_key(&CounterType::Minus1Minus1)));
+            .is_none_or(|object| !object
+                .counters(Reader::Outside)
+                .contains_key(&CounterType::Minus1Minus1)));
     }
 }
 

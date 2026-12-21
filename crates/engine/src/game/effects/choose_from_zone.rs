@@ -1146,7 +1146,13 @@ impl PerPlayerSpec {
                 })
                 .map(|reference| reference.object_id)
                 .collect();
-            return retain_matching_candidates(state, ability, candidates, self.filter.as_ref());
+            // CR 608.2c: "that player" is the iterated player, as in `pool`.
+            return retain_matching_candidates(
+                state,
+                &ability.scoped_to_player(owner),
+                candidates,
+                self.filter.as_ref(),
+            );
         }
         let mut cards = self.pool(state, ability, owner, iteration.tracked_pool);
         if matches!(self.chooser, ZoneChoiceChooser::Each(choice)
@@ -1170,6 +1176,13 @@ impl PerPlayerSpec {
         if self.count == 0 {
             return Vec::new();
         }
+        // CR 608.2c: within one iterated player's pool, "that player" is that player:
+        // the pool's filter, and any population it ranks against ("a creature with the
+        // greatest power among creatures that player controls" — Highcliff Felidar),
+        // reads `ControllerRef::ScopedPlayer` as `owner`. "You" stays the controller
+        // (CR 109.5).
+        let reader = ability.scoped_to_player(owner);
+        let ability = &reader;
         if self.zone_owner == ZoneOwner::AllOwners && self.zone == Zone::Battlefield {
             return retain_matching_candidates(
                 state,
@@ -2912,7 +2925,8 @@ fn object_ids_in_player_zone(state: &GameState, player: PlayerId, zone: Zone) ->
 
 /// CR 608.2c-e: Resolve the `Chooser` enum to an actual `PlayerId`.
 /// For `Opponent`, first checks ability targets for a pre-targeted opponent player
-/// (handles "target opponent chooses"), then falls back to the first opponent in APNAP order.
+/// (definitions exported before "target opponent chooses" lowered to a
+/// `DeclaredPlayer` chooser), then falls back to the first opponent in APNAP order.
 fn resolve_chooser(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -3093,6 +3107,7 @@ fn assign_distinct_categories(card_options: &[Vec<usize>], used: &mut [bool], id
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{Chooser, TypeFilter, TypedFilter};
     use crate::types::counter::CounterType;
@@ -3253,7 +3268,8 @@ mod tests {
             // (the printed face), so the suspended card must carry Suspend there.
             obj.keywords.push(suspend_kw.clone());
             obj.base_keywords.push(suspend_kw);
-            obj.counters.insert(CounterType::Time, time_counters);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Time, time_counters);
             obj.card_types.core_types.push(CoreType::Sorcery);
             obj.base_card_types.core_types.push(CoreType::Sorcery);
 
@@ -3328,7 +3344,7 @@ mod tests {
         // and proves the §D rebinding put the counters on the chosen card, not Amy.
         assert_eq!(
             runner.state().objects[&suspended]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -3337,7 +3353,7 @@ mod tests {
         );
         assert_eq!(
             runner.state().objects[&amy]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -3377,7 +3393,7 @@ mod tests {
         // (CR 702.62a free-cast on last-counter removal is existing behavior).
         assert_eq!(
             runner.state().objects[&suspended]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),

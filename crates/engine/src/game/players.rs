@@ -206,7 +206,20 @@ pub(crate) fn substitute_chooser_election_with_preference(
     object: &StackEntry,
     preference: SubstituteChooserPreference,
 ) -> SubstituteChooserElection {
-    let controller = super::stack::resolving_object_controller(state, object);
+    substitute_chooser_election_for_controller(
+        state,
+        super::stack::resolving_object_controller(state, object),
+        preference,
+        is_alive,
+    )
+}
+
+pub(crate) fn substitute_chooser_election_for_controller(
+    state: &GameState,
+    controller: PlayerId,
+    preference: SubstituteChooserPreference,
+    eligible: fn(&GameState, PlayerId) -> bool,
+) -> SubstituteChooserElection {
     let elector = if is_alive(state, controller) {
         controller
     } else {
@@ -214,7 +227,7 @@ pub(crate) fn substitute_chooser_election_with_preference(
     };
     let mut candidates: Vec<_> = apnap_order(state)
         .into_iter()
-        .filter(|&player| is_alive(state, player))
+        .filter(|&player| eligible(state, player))
         .collect();
     if matches!(
         preference,

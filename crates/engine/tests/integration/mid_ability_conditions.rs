@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, TargetRef};
@@ -84,7 +85,7 @@ fn assert_tezzeret_payoff(runner: &GameRunner, target: ObjectId, counters: u32) 
     assert!(!object.tapped, "the untap instruction resolved");
     assert_eq!(
         object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

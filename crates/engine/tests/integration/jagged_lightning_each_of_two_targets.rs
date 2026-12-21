@@ -17,6 +17,7 @@
 //! CR 115.4: a bare-plural "two targets" may be creatures, players,
 //! planeswalkers, or battles.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::EngineError;
 use engine::types::ability::TargetRef;
@@ -44,7 +45,7 @@ fn add_mana(runner: &mut GameRunner, ty: ManaType, count: usize) {
 }
 
 fn damage_on(outcome: &engine::game::scenario::CastOutcome, id: ObjectId) -> u32 {
-    outcome.state().objects[&id].damage_marked
+    outcome.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 /// T1 — HEADLINE, revert-proof. Three 3/3s on the battlefield; Jagged Lightning

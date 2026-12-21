@@ -1,16 +1,21 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
+import type { GameAction, GameObject, GameState, TargetRef, WaitingFor } from "../../../adapter/types.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildGameState,
+  buildPendingCast,
   buildPlayers,
   buildPriorityWaitingFor,
+  buildTargetSelectionProgress,
+  buildTargetSelectionSlot,
+  buildTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
 import { DialogAttachmentCard } from "../DialogAttachmentCard.tsx";
 
@@ -356,5 +361,100 @@ describe("DialogAttachmentCard activation confirmation", () => {
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(CURSE_TAP);
       expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
     }
+  });
+});
+
+describe("DialogAttachmentCard target choice seat gate", () => {
+  // Lightning Bolt: "Lightning Bolt deals 3 damage to any target." Seat 1 is
+  // choosing targets in a 3-player game; the Aura is the legal target.
+  function targetSelectionWaitingFor(player: number): WaitingFor {
+    const legal: TargetRef[] = [{ Object: CURSE_ID }];
+    return buildTargetSelectionWaitingFor({
+      data: {
+        player,
+        pending_cast: buildPendingCast({
+          ability: { targets: [], description: "Lightning Bolt deals 3 damage to any target." },
+        }),
+        target_slots: [buildTargetSelectionSlot({ legal_targets: legal })],
+        selection: buildTargetSelectionProgress({ current_legal_targets: legal }),
+      },
+    });
+  }
+
+  function seedTargetChoice({ seat, spectate = false }: { seat: number; spectate?: boolean }) {
+    const curse = makeCurse([{ effect: { type: "Tap" } }]);
+    const waitingFor = targetSelectionWaitingFor(1);
+    const gameState = buildGameState({
+      players: buildPlayers([{ id: 0, life: 40 }, { id: 1, life: 40 }, { id: 2, life: 40 }]),
+      seat_order: [0, 1, 2],
+      eliminated_players: [],
+      objects: buildObjectMap(curse),
+      battlefield: [CURSE_ID],
+      waiting_for: waitingFor,
+    });
+    useGameStore.setState({
+      gameMode: spectate ? "spectate" : "online",
+      gameState,
+      waitingFor,
+      legalActions: [],
+      legalActionsByObject: {},
+      viewerInteraction: null,
+    });
+    useMultiplayerStore.setState({ activePlayerId: seat, isSpectator: spectate });
+    useUiStore.setState({ pendingAbilityChoice: null });
+    const onDismiss = vi.fn();
+    const result = render(
+      <DialogAttachmentCard objectId={CURSE_ID} widthPx={200} onDismiss={onDismiss} />,
+    );
+    return { onDismiss, ...result };
+  }
+
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(hover: hover)" || query === "(any-hover: hover)",
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+    vi.mocked(dispatchAction).mockReset();
+    vi.mocked(dispatchAction).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+    useUiStore.setState({ pendingAbilityChoice: null });
+  });
+
+  it("glows and dispatches a target click for seat 1, the seat choosing targets", () => {
+    const { onDismiss } = seedTargetChoice({ seat: 1 });
+
+    const card = interactiveCard();
+    expect(card).not.toBeNull();
+    expect(card).toHaveClass("ring-lime-300");
+    expect(screen.getByText("Target")).toBeInTheDocument();
+
+    fireEvent.click(card!);
+    expect(dispatchAction).toHaveBeenCalledWith({
+      type: "ChooseTarget",
+      data: { target: { Object: CURSE_ID } },
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { label: "seat 0", seat: 0, spectate: false },
+    { label: "seat 2", seat: 2, spectate: false },
+    { label: "a spectator", seat: 0, spectate: true },
+  ])("shows no target glow or click affordance to $label while seat 1 chooses targets", ({ seat, spectate }) => {
+    const { container } = seedTargetChoice({ seat, spectate });
+
+    expect(interactiveCard()).toBeNull();
+    expect(screen.queryByText("Target")).toBeNull();
+    expect(container.querySelector(".ring-lime-300")).toBeNull();
   });
 });

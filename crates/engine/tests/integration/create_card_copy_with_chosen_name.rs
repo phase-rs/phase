@@ -25,6 +25,7 @@
 //! before a player would receive priority, CR 704.3), and if it is not cast the
 //! next SBA check removes it rather than leaving a stray object behind.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -578,7 +579,7 @@ fn add_war_doctor(scenario: &mut GameScenario) -> ObjectId {
 
 fn time_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Time)
         .copied()
         .unwrap_or(0)

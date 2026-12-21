@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import type { GameState, PassDestination, StackRunPause, WaitingFor } from "../../../adapter/types";
 import { canSubmitBlockDraft } from "../../../game/choiceDraft";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
+import { useAnimationStore } from "../../../stores/animationStore";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerDraftStore } from "../../../stores/multiplayerDraftStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
@@ -146,7 +147,7 @@ describe("ActionButton", () => {
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Block with None" })).toBeInTheDocument();
-    expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByText("Passing…")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
   });
 
@@ -165,8 +166,102 @@ describe("ActionButton", () => {
 
     expect(screen.getByRole("button", { name: "Attack with All" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Attack with None" })).toBeInTheDocument();
-    expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByText("Passing…")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
+  });
+
+  // The confirmation is its own action: a fast second click of a double click lands on words the player has not read and
+  // sends nothing, while a new press on the confirmation sends the empty declaration.
+  it("a double click on Attack with None arms it and sends nothing; the next press declares no attackers", () => {
+    const waitingFor = attackerPrompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase: "DeclareAttackers", active_player: 0 }, waitingFor });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    render(<ActionButton />);
+    const press = (name: string, detail: number) => {
+      const button = screen.getByRole("button", { name });
+      fireEvent.pointerDown(button);
+      fireEvent.click(button, { detail });
+    };
+    press("Attack with None", 1);
+    press("Tap Again: Attack with None", 2);
+    expect(dispatchAction).not.toHaveBeenCalled();
+    press("Tap Again: Attack with None", 1);
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareAttackers", data: { attacks: [] } });
+  });
+
+  it("a double click on Block with None arms it and sends nothing; the next press declares no blockers", () => {
+    const waitingFor = blockerPrompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase: "DeclareBlockers", active_player: 1 }, waitingFor });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    render(<ActionButton />);
+    const press = (name: string, detail: number) => {
+      const button = screen.getByRole("button", { name });
+      fireEvent.pointerDown(button);
+      fireEvent.click(button, { detail });
+    };
+    press("Block with None", 1);
+    press("Tap Again: Block with None", 2);
+    expect(dispatchAction).not.toHaveBeenCalled();
+    press("Tap Again: Block with None", 1);
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [] } });
+  });
+
+  it("drops keyboard presses on Attack with None while its confirmation is still fading in", () => {
+    const waitingFor = attackerPrompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase: "DeclareAttackers", active_player: 0 }, waitingFor, legalActions: [] });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    vi.mocked(dispatchAction).mockClear();
+    render(<ActionButton />);
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }), { detail: 0 });
+    const fade = (progress: number) => {
+      const label = screen.getByRole("button", { name: "Tap Again: Attack with None" })
+        .querySelector<HTMLElement>("[data-corner-label]")!;
+      Object.assign(label, { getAnimations: () => [{
+        playState: "running",
+        effect: {
+          getComputedTiming: () => ({ progress }),
+          getKeyframes: () => [{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }],
+        },
+      }] });
+    };
+    press("Attack with None");
+    expect(screen.getByRole("button", { name: "Tap Again: Attack with None" })).toBeInTheDocument();
+    fade(0.25);
+    press("Tap Again: Attack with None");
+    press("Tap Again: Attack with None");
+    expect(dispatchAction).not.toHaveBeenCalled();
+    fade(0.5);
+    press("Tap Again: Attack with None");
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareAttackers", data: { attacks: [] } });
+  });
+
+  it("drops keyboard presses on Block with None while its confirmation is still fading in", () => {
+    const waitingFor = blockerPrompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase: "DeclareBlockers", active_player: 1 }, waitingFor, legalActions: [] });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    vi.mocked(dispatchAction).mockClear();
+    render(<ActionButton />);
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }), { detail: 0 });
+    const fade = (progress: number) => {
+      const label = screen.getByRole("button", { name: "Tap Again: Block with None" })
+        .querySelector<HTMLElement>("[data-corner-label]")!;
+      Object.assign(label, { getAnimations: () => [{
+        playState: "running",
+        effect: {
+          getComputedTiming: () => ({ progress }),
+          getKeyframes: () => [{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }],
+        },
+      }] });
+    };
+    press("Block with None");
+    expect(screen.getByRole("button", { name: "Tap Again: Block with None" })).toBeInTheDocument();
+    fade(0.25);
+    press("Tap Again: Block with None");
+    press("Tap Again: Block with None");
+    expect(dispatchAction).not.toHaveBeenCalled();
+    fade(0.5);
+    press("Tap Again: Block with None");
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [] } });
   });
 
   it("shows resolve when turn decision controller differs from priority player (issue #1218)", () => {
@@ -226,7 +321,7 @@ describe("ActionButton", () => {
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Resolve All" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Resolve all" })).toBeEnabled();
   });
 
   it("starts the same engine consent transaction for local hotseat", () => {
@@ -244,7 +339,7 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Resolve All/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Resolve all/ }));
     expect(vi.mocked(dispatchResolveAll)).toHaveBeenLastCalledWith(0);
   });
 
@@ -263,7 +358,7 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Resolve All/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Resolve all/ }));
     expect(vi.mocked(dispatchResolveAll)).toHaveBeenLastCalledWith(0);
   });
 
@@ -282,7 +377,7 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Resolve All/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Resolve all/ }));
     expect(vi.mocked(dispatchResolveAll)).toHaveBeenLastCalledWith(0);
   });
 
@@ -302,7 +397,7 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Resolve All/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Resolve all/ }));
     expect(vi.mocked(dispatchResolveAll)).toHaveBeenLastCalledWith(0);
   });
 
@@ -322,7 +417,7 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Resolve All/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Resolve all/ }));
     expect(vi.mocked(dispatchResolveAll)).toHaveBeenLastCalledWith(0);
   });
 
@@ -368,7 +463,7 @@ describe("ActionButton", () => {
 
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Resolve" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Resolve All" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Resolve all" })).not.toBeInTheDocument();
   });
 
   // The viewer's own Resolve All overlay with priority on `priorityHolder`.
@@ -408,7 +503,7 @@ describe("ActionButton", () => {
     expect(resolve).not.toBeNull();
     expect(resolve).toBeEnabled();
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: /^Resolve All/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Resolve all/ })).toBeNull();
     fireEvent.click(resolve as HTMLElement);
     expect(vi.mocked(dispatchAction)).toHaveBeenLastCalledWith({ type: "PassPriority" });
   });
@@ -552,12 +647,16 @@ describe("ActionButton", () => {
     expect(all.closest(".corner-action-secondary")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Attack with None" }).closest(".corner-action-secondary")).toBeNull();
     fireEvent.click(all, { detail: 1 });
-    // The same spot now holds Clear Attackers; a second click there cannot declare.
+    // The same spot now holds Clear Attackers: the second click neither declares nor undoes the first.
     const clear = screen.getByRole("button", { name: "Clear Attackers" });
     expect(clear.closest(".corner-action-secondary")).not.toBeNull();
     fireEvent.click(clear, { detail: 2 });
     expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /^Confirm Attackers/ }).closest(".corner-action-secondary")).toBeNull();
+    // A separate click there does clear them.
+    fireEvent.click(clear, { detail: 1 });
     expect(screen.queryByRole("button", { name: /^Confirm Attackers/ })).toBeNull();
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
   });
 
   it("puts the primary control first in tab order, then every secondary one, whatever the layout draws", () => {
@@ -1023,8 +1122,8 @@ describe("ActionButton", () => {
         }));
       }
       render(<ActionButton />);
-      const primary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve" : "Begin Combat" });
-      const secondary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve All" : "Pass turn" });
+      const primary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve" : "Go to Combat" });
+      const secondary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve all" : "End turn" });
       expect(primary).not.toHaveClass("priority-attention-glow");
 
       act(() => usePriorityAttentionStore.getState().publish({ cue: "announced", chimeCount: 1 }));
@@ -1086,6 +1185,142 @@ describe("ActionButton", () => {
       expect(resolve).toBeEnabled();
       fireEvent.click(resolve);
       expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });
+    });
+  });
+
+  describe("turning corner motion off", () => {
+    function fakeAnimations() {
+      const created: { cancel: Mock }[] = [];
+      const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(() => {
+        const cancel = vi.fn();
+        created.push({ cancel });
+        return {
+          playState: "running",
+          cancel,
+          finished: new Promise<Animation>(() => {}),
+          effect: {
+            getComputedTiming: () => ({ progress: 0.75 }),
+            getKeyframes: () => [{ opacity: 0 }, { opacity: 1 }],
+          },
+        } as unknown as Animation;
+      });
+      return { animate, created };
+    }
+
+    it("cancels running entries and reveals when speed turns off without a button change", () => {
+      const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+      const pace = useAnimationStore.getState().pace;
+      const { animate, created } = fakeAnimations();
+      try {
+        useAnimationStore.setState({ pace: null });
+        usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+        const waitingFor = priorityPrompt();
+        const base = createGameState(waitingFor);
+        useGameStore.setState({
+          gameState: { ...base, phase: "PreCombatMain", active_player: 0, auto_pass: {}, stack: [] },
+          waitingFor,
+          legalActions: [],
+        });
+        render(<ActionButton />);
+        created.length = 0;
+        act(() => {
+          useGameStore.setState((state) => ({
+            gameState: { ...state.gameState!, stack: [spellStackEntry()] },
+          }));
+        });
+        expect(created.length).toBeGreaterThan(0);
+        expect(created.every(({ cancel }) => cancel.mock.calls.length === 0)).toBe(true);
+        act(() => {
+          usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+        });
+        expect(created.every(({ cancel }) => cancel.mock.calls.length > 0)).toBe(true);
+      } finally {
+        animate.mockRestore();
+        usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+        useAnimationStore.setState({ pace });
+      }
+    });
+
+    it("drops fading pictures and stops their motion when speed turns off without a button change", () => {
+      const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+      const pace = useAnimationStore.getState().pace;
+      const { animate, created } = fakeAnimations();
+      try {
+        useAnimationStore.setState({ pace: null });
+        usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+        const waitingFor = priorityPrompt();
+        const base = createGameState(waitingFor);
+        useGameStore.setState({
+          gameState: { ...base, phase: "PreCombatMain", active_player: 0, auto_pass: {}, stack: [spellStackEntry()] },
+          waitingFor,
+          legalActions: [],
+        });
+        render(<ActionButton />);
+        created.length = 0;
+        act(() => {
+          useGameStore.setState((state) => ({
+            gameState: { ...state.gameState!, stack: [] },
+          }));
+        });
+        expect(created.length).toBeGreaterThan(0);
+        expect(document.querySelector(".corner-action-fading")).not.toBeNull();
+        expect(created.every(({ cancel }) => cancel.mock.calls.length === 0)).toBe(true);
+        act(() => {
+          usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+        });
+        expect(document.querySelector(".corner-action-fading")).toBeNull();
+        expect(created.every(({ cancel }) => cancel.mock.calls.length > 0)).toBe(true);
+      } finally {
+        animate.mockRestore();
+        usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+        useAnimationStore.setState({ pace });
+      }
+    });
+
+    it("drops fading pictures and stops their motion when the system turns on reduced motion", () => {
+      const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+      const pace = useAnimationStore.getState().pace;
+      const { animate, created } = fakeAnimations();
+      const original = window.matchMedia;
+      let reduced = false;
+      const listeners = new Set<() => void>();
+      window.matchMedia = ((query: string) => ({
+        get matches() { return reduced && query.includes("reduce"); },
+        media: query,
+        addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+        removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+      })) as unknown as typeof window.matchMedia;
+      try {
+        useAnimationStore.setState({ pace: null });
+        usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+        const waitingFor = priorityPrompt();
+        const base = createGameState(waitingFor);
+        useGameStore.setState({
+          gameState: { ...base, phase: "PreCombatMain", active_player: 0, auto_pass: {}, stack: [spellStackEntry()] },
+          waitingFor,
+          legalActions: [],
+        });
+        render(<ActionButton />);
+        created.length = 0;
+        act(() => {
+          useGameStore.setState((state) => ({
+            gameState: { ...state.gameState!, stack: [] },
+          }));
+        });
+        expect(document.querySelector(".corner-action-fading")).not.toBeNull();
+        expect(created.every(({ cancel }) => cancel.mock.calls.length === 0)).toBe(true);
+        act(() => {
+          reduced = true;
+          for (const listener of listeners) listener();
+        });
+        expect(document.querySelector(".corner-action-fading")).toBeNull();
+        expect(created.every(({ cancel }) => cancel.mock.calls.length > 0)).toBe(true);
+      } finally {
+        window.matchMedia = original;
+        animate.mockRestore();
+        usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+        useAnimationStore.setState({ pace });
+      }
     });
   });
 });

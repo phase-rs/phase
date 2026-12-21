@@ -2,6 +2,7 @@
 //! Dinosaurs you control, and must not affect damage to other permanents or players.
 
 use engine::game::effects::deal_damage;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     Effect, FilterProp, PreventionAmount, QuantityExpr, ResolvedAbility, ShieldKind, TargetFilter,
@@ -75,7 +76,7 @@ fn temple_altisaur_prevents_all_but_one_to_other_dinosaurs_you_control() {
     .expect("damage to allied dinosaur resolves");
 
     assert_eq!(
-        runner.state().objects[&ally_dino].damage_marked,
+        runner.state().objects[&ally_dino].damage_marked(Reader::Outside),
         1,
         "5 damage to another dinosaur must be reduced to 1"
     );
@@ -110,7 +111,7 @@ fn temple_altisaur_prevents_all_but_one_to_other_dinosaurs_you_control() {
     )
     .expect("damage to Temple Altisaur itself resolves");
     assert_eq!(
-        runner.state().objects[&temple].damage_marked,
+        runner.state().objects[&temple].damage_marked(Reader::Outside),
         5,
         "Temple Altisaur must not prevent damage dealt to itself (\"another\")"
     );

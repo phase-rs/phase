@@ -9,6 +9,8 @@ vi.mock("../draft-adapter", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../draft-adapter")>();
   return {
     ...actual,
+    // draft-core's workspace operations: contract-faithful fakes.
+    ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
     DraftAdapter: vi.fn().mockImplementation(function () {
       return {};
     }),

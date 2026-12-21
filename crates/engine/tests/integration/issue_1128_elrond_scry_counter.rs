@@ -25,6 +25,7 @@
 //! TWO scries with different look counts in ONE resolution and proves the two
 //! queued triggers expose DIFFERENT target-slot limits.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
@@ -42,7 +43,7 @@ fn p1p1_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .expect("object still present")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

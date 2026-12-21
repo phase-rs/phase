@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Unblocked attack previews publish life loss for each attack target. Older clients and peers require the previous scalar player projection."
+}

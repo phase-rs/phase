@@ -541,7 +541,7 @@ pub fn parse_count_expr(
         {
             let lower = rest.to_lowercase();
             if let Some(description) = strip_where_x_is_clause(&lower) {
-                if let Some(binding) = nom_quantity::bind_where_x_player_population(
+                if let Some(binding) = nom_quantity::bind_where_x_player_quantity(
                     description,
                     &super::oracle_ir::context::PlayerAntecedents::default(),
                 ) {
@@ -661,7 +661,7 @@ fn parse_count_expr_prefix(
             // outside an actually-paid-X cost — a silent no-op (issue #720).
             if let Some(description) = strip_where_x_is_clause(rest_lower) {
                 let binding = super::oracle_effect::lower::WhereXBinding::bare(Some(description));
-                let resolved = match binding.resolve_player_population(description) {
+                let resolved = match binding.resolve_player_quantity(description) {
                     Some(bound) => Some(bound?),
                     None => parse_cda_quantity(description),
                 };
@@ -1183,7 +1183,7 @@ fn bind_where_x_count_slot(
     let player_antecedents = ctx.player_antecedents();
     let player_binding = WhereXBinding::new(Some(quantity), &player_antecedents);
     let owner_rung;
-    let (x, binding) = match player_binding.resolve_player_population(quantity) {
+    let (x, binding) = match player_binding.resolve_player_quantity(quantity) {
         Some(bound) => (bound.ok()?, player_binding),
         None => {
             owner_rung = PlayerAntecedents::characteristic_owner_only(ctx);

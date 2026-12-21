@@ -10,6 +10,7 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::parser::oracle_effect::parse_effect_chain;
@@ -142,11 +143,14 @@ fn phabine_pumps_once_per_nonland_card_not_per_citizen() {
         "reach guard: two land cards revealed create two Citizens"
     );
     assert_eq!(
-        runner.state().objects[&phabine].power,
+        runner.state().objects[&phabine].power(Reader::Outside),
         Some(4),
         "one nonland card was revealed this way — Phabine gets +1/+1, not +3/+3"
     );
-    assert_eq!(runner.state().objects[&phabine].toughness, Some(7));
+    assert_eq!(
+        runner.state().objects[&phabine].toughness(Reader::Outside),
+        Some(7)
+    );
 }
 
 /// Verbatim Oracle text (Scryfall `cards/named?exact=Kamachal, Ship's Mascot`).

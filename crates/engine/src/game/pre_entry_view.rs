@@ -271,6 +271,7 @@ impl Drop for PreEntryRulesView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::scenario::{GameScenario, P0};
     use crate::types::events::GameEvent;
     use crate::types::player::PlayerId;
@@ -374,11 +375,11 @@ mod tests {
                 .objects
                 .get_mut(&resident)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Plus1Plus1, 3);
             let changed = PreEntryRulesView::of_roll(state, roller).unwrap();
             assert_eq!(
-                changed.board().objects[&resident].counters
+                changed.board().objects[&resident].counters(Reader::Outside)
                     [&crate::types::counter::CounterType::Plus1Plus1],
                 3
             );

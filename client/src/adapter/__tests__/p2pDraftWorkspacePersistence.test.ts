@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { projectWorkspaceMainDeck } from "../../components/draft/workspace/workspaceProjection";
 import type {
   ActiveDraftPointerTxn,
   loadDraftGuestCapability,
@@ -23,6 +24,8 @@ const persistenceMocks = vi.hoisted(() => ({
 
 vi.mock("../../services/draftPersistence", () => persistenceMocks);
 vi.mock("../draft-adapter", async (importOriginal) => ({
+  // draft-core's workspace operations: contract-faithful fakes.
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
   draftViewPresentation: (await importOriginal<typeof import("../draft-adapter")>()).draftViewPresentation,
   isSharedStackDistribution: (await importOriginal<typeof import("../draft-adapter")>()).isSharedStackDistribution,
   DraftAdapter: vi.fn().mockImplementation(function () {
@@ -73,6 +76,8 @@ function view(...instanceIds: string[]): DraftPlayerView {
     launch_capability: "None",
     commanders_required: 0,
     distribution: "PickAndPass",
+    // Required at the decoder as every engine view publishes it (empty here).
+    addable_cards: [],
     pool: instanceIds.map(card),
   } as unknown as DraftPlayerView;
 }
@@ -625,8 +630,8 @@ describe("P2P draft workspace persistence", () => {
       {
         kept: { zone: "sideboard", row: 1, column: 4, order: 7 },
         collision: { zone: "deck", row: 0, column: 0, order: 3 },
-        missing: { zone: "deck", row: 0, column: 0, order: 4 },
-        virtual: { zone: "deck", row: 0, column: 0, order: 5 },
+        missing: { zone: "sideboard", row: 0, column: 0, order: 0 },
+        virtual: { zone: "deck", row: 0, column: 0, order: 4 },
       },
       [{ instanceId: "virtual", name: "Island" }],
     ));
@@ -653,10 +658,33 @@ describe("P2P draft workspace persistence", () => {
     importedView.resolve(view("fresh"));
     await expect(restore).resolves.toBeDefined();
     expect(host.getHostWorkspaceState()?.placements).toEqual({
-      fresh: { zone: "deck", row: 0, column: 0, order: 0 },
+      fresh: { zone: "sideboard", row: 0, column: 0, order: 0 },
     });
     expect(host.getHostWorkspaceState()?.recordedSortLayouts).toEqual(recordedSortLayouts);
     expect(privateHost.perSeatWorkspaceSnapshots.has(1)).toBe(true);
+    expect(privateHost.persistSession).toHaveBeenCalledOnce();
+  });
+
+  it("repairs a retained Pool grant without moving its same-name physical copy", async () => {
+    const host = makeHost();
+    const privateHost = host as unknown as PrivateHost;
+    const piper = "The Prismatic Piper";
+    const initial = view("drafted");
+    const imported = {
+      ...initial,
+      pool: initial.pool.map((card) => ({ ...card, name: piper })),
+      grantable_commander_fillers: [{ card_name: piper, max_copies: 2 }],
+    };
+    privateHost.adapter = { importSession: vi.fn(async () => imported), getViewForSeat: vi.fn() };
+    privateHost.persistSession = vi.fn();
+    privateHost.recoverSettlementOutbox = vi.fn(async () => {});
+    const drafted = { zone: "sideboard", row: 1, column: 3, order: 7 } as const;
+    const kept = { zone: "deck", row: 0, column: 0, order: 0 } as const;
+
+    await host.restoreFromPersisted(persisted({ 0: workspace({
+      drafted, displaced: { ...drafted, order: 8 }, kept,
+    }, [{ instanceId: "displaced", name: piper }, { instanceId: "kept", name: piper }]) }));
+    expect(host.getHostWorkspaceState()).toEqual(workspace({ drafted, kept }, [{ instanceId: "kept", name: piper }]));
     expect(privateHost.persistSession).toHaveBeenCalledOnce();
   });
 
@@ -861,6 +889,9 @@ describe("P2P draft workspace persistence", () => {
       getViewForSeat: vi.fn(async () => view("card")),
     };
     privateHost.persistSessionStrict = vi.fn(async () => {});
+    await host.updateHostWorkspace(initial);
+    expect(host.getHostWorkspaceState()).toEqual(initial);
+    expect(projectWorkspaceMainDeck(initial, view("card").pool)).toEqual([]);
     await privateHost.handleGuestMessage(1, {
       type: "draft_workspace_update",
       workspaceState: initial,
@@ -870,7 +901,7 @@ describe("P2P draft workspace persistence", () => {
       workspaceState: state,
     });
     await privateHost.mutationQueue;
-    expect(privateHost.persistSessionStrict).toHaveBeenCalledTimes(2);
+    expect(privateHost.persistSessionStrict).toHaveBeenCalledTimes(3);
     privateHost.draftStarted = true;
     privateHost.seatTokens.set(1, "seat-1-token");
     privateHost.disconnectedSeats.set(1, { disconnectedAt: 0, timer: null });
@@ -901,6 +932,7 @@ describe("P2P draft workspace persistence", () => {
     await conn.receiveRaw(await encodeDraftWireMessage(message));
     await initialized;
     await expect(restored.promise).resolves.toEqual(state);
+    expect(projectWorkspaceMainDeck((await restored.promise)!, view("card").pool)).toEqual([]);
     guest.dispose();
   });
 

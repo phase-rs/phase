@@ -241,7 +241,7 @@ for (const { width, height } of PHONES) {
           await expectReach44(page.locator("button:has([data-opponent-tab-name])"));
         }
         // The pass controls grow to 44px high on a phone (36px in portrait and 28px in landscape before).
-        for (const name of [/^Begin Combat/, /^Pass turn/]) {
+        for (const name of [/^Go to Combat/, /^End turn/]) {
           const button = page.getByRole("button", { name }).first();
           await expect(button).toBeVisible();
           expect((await button.boundingBox())!.height, `${name} is 44px high`).toBeGreaterThanOrEqual(44);
@@ -580,6 +580,24 @@ for (const { width, height } of PHONES) {
         expect(await stolenTaps(page)).toEqual([]);
       });
     }
+
+    test("on the target screen a tap on the phase button just above the choices opens its sheet and picks no target", async ({ page }) => {
+      await openScene(page, "target", 4);
+      await settled(page);
+      const chip = page.getByRole("button", { name: /^Current phase:/ }).filter({ visible: true }).first();
+      const box = (await chip.boundingBox())!;
+      // The lowest point of the chip's face that no choice's face lies over (on a phone on its side
+      // a choice's face already lies over the chip's foot, as on main): where a choice's tap area
+      // would grow over it.
+      const y = await page.evaluate(({ x, top, bottom }) => Math.min(bottom, ...Array.from(
+        document.querySelectorAll("[data-board-choice-actions] > button"), (choice) => choice.getBoundingClientRect(),
+      ).filter((face) => face.left <= x && face.right >= x && face.top > top && face.top < bottom).map((face) => face.top)) - 1,
+      { x: box.x + box.width / 2, top: box.y, bottom: box.y + box.height });
+      await page.touchscreen.tap(box.x + box.width / 2, y);
+      await expect(chip).toHaveAttribute("aria-expanded", "true");
+      // Still choosing: no target was picked.
+      await expect(page.locator("[data-board-choice-actions] > button").first()).toBeVisible();
+    });
 
     test("a dialog's Close button is not covered by its move-out-of-the-way tab", async ({ page }) => {
       await openScene(page, "cost", 2);

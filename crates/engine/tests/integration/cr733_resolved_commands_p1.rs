@@ -21,10 +21,10 @@ fn make_artifact(runner: &mut GameRunner, id: ObjectId) {
     let object = runner.state_mut().objects.get_mut(&id).unwrap();
     object.card_types.core_types = vec![CoreType::Artifact];
     object.base_card_types = object.card_types.clone();
-    object.power = None;
-    object.toughness = None;
-    object.base_power = None;
-    object.base_toughness = None;
+    object.set_power(None);
+    object.set_toughness(None);
+    object.set_copiable_base_power(None);
+    object.set_copiable_base_toughness(None);
 }
 
 /// P1 must observe the engine's real mana-ability path, not a hand-built

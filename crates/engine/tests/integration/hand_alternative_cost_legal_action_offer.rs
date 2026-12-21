@@ -12,6 +12,7 @@
 //! never consult `legal_actions`, so they could not see this gap.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -154,7 +155,7 @@ fn balemurk_with_only_the_impending_cost_is_offered_and_cast_for_it() {
     assert_eq!(state.objects[&balemurk].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&balemurk]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(5),
@@ -318,7 +319,7 @@ fn mistmoors_with_four_plains_is_cast_for_impending_and_makes_two_insects() {
     assert_eq!(state.objects[&mistmoors].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&mistmoors]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(4)
@@ -466,7 +467,13 @@ fn granted_blitz_and_impending_menu_keeps_the_printed_cost_cast() {
 
     let object = &runner.state().objects[&balemurk];
     assert_eq!(object.zone, Zone::Battlefield);
-    assert_eq!(object.counters.get(&CounterType::Time).copied(), None);
+    assert_eq!(
+        object
+            .counters(Reader::Outside)
+            .get(&CounterType::Time)
+            .copied(),
+        None
+    );
     assert!(is_creature(&runner, balemurk));
     assert!(
         !object.keywords.iter().any(|k| matches!(k, Keyword::Haste)),
@@ -497,7 +504,7 @@ fn granted_blitz_and_impending_menu_drops_the_unaffordable_printed_cost() {
     assert_eq!(variant, CastingVariant::Impending);
     assert_eq!(
         runner.state().objects[&balemurk]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(5)
@@ -523,7 +530,10 @@ fn arcane_proxy_with_only_the_prototype_cost_is_offered_and_prototyped() {
     let obj = &state.objects[&proxy];
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(obj.prototype_form.is_some(), "cast prototyped");
-    assert_eq!((obj.power, obj.toughness), (Some(2), Some(1)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(2), Some(1))
+    );
     assert_eq!(pool_total(&runner), 0);
 }
 
@@ -761,7 +771,10 @@ fn synthetic_awaken_with_only_the_awaken_cost_is_offered_and_awakens() {
     let awakened = runner.state().objects.values().any(|o| {
         o.zone == Zone::Battlefield
             && o.card_types.core_types.contains(&CoreType::Land)
-            && o.counters.get(&CounterType::Plus1Plus1).copied() == Some(3)
+            && o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                == Some(3)
     });
     assert!(
         awakened,

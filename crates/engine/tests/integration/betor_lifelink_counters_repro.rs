@@ -31,6 +31,7 @@
 //!   - CR 601.2c: each effect in a chained ability is assigned its own targets.
 
 use super::rules::{run_combat, GameScenario, Phase, WaitingFor, Zone, P0, P1};
+use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -65,7 +66,7 @@ fn p1p1_counters(runner: &super::rules::GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .expect("object still present")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -289,7 +290,7 @@ fn betor_put_counter_does_not_leak_into_second_trigger_slot() {
     assert_eq!(
         returned
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

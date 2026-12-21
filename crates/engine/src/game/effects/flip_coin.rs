@@ -1125,10 +1125,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(1);
-        obj.toughness = Some(3);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(3);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(3));
         obj.back_face = Some(BackFaceData {
             is_swap_snapshot: false,
             trigger_printed_origins: Vec::new(),

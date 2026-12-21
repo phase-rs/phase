@@ -21,6 +21,7 @@
 //! The separate resource module reuses a completed live game's six terminal
 //! projections; land-only completion is not a representative combat workload.
 
+use engine::game::object_reads::Reader;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -3272,8 +3273,10 @@ fn socket_hosted_json_pings_keep_the_listing_alive() {
                                         &app.game_spectators,
                                         &app.sessions,
                                         &app.tournament_hosting,
+                                        &app.game_db,
                                         &sweep,
                                         routes,
+                                        &crate::SysEnv,
                                     )
                                     .await;
                                     assert!(
@@ -5586,7 +5589,7 @@ mod oversized_publication {
             .objects
             .values()
             .find(|object| object.name == SMAUG)
-            .map(|object| u64::from(object.damage_marked))
+            .map(|object| u64::from(object.damage_marked(Reader::Outside)))
             .unwrap()
     }
 
@@ -7635,14 +7638,15 @@ mod oversized_publication {
                     "reach guard: the rekeyed payment is live for its payer: {restored_payment_id:?}"
                 );
 
-                // Only the opponent returns; the payer stays away.
-                let mut p1 = table.connect(P1).await;
+                // Only the opponent returns; the payer stays away. The lapse
+                // is read from the session: on a loaded runner the deadline
+                // can pass before this reconnect, whose bootstrap is
+                // `GameStarted`, so no `StateUpdate` would ever report it.
+                let _p1 = table.connect(P1).await;
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
-                    loop {
-                        let update = until_type(&mut p1, "StateUpdate").await;
-                        if update["data"]["state"]["say_payment"].is_null() {
-                            break;
-                        }
+                    while session_read(&table, |session| session.state.say_payment.is_some()).await
+                    {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
                     }
                 })
                 .await;
@@ -8934,7 +8938,10 @@ fn pt_publication_keeps_rules_through_native_frames() {
                     events.extend(result.events);
                     logs.extend(result.log_entries);
                 }
-                assert_eq!(runner.state().objects[&bear].power, Some(5));
+                assert_eq!(
+                    runner.state().objects[&bear].power(Reader::Outside),
+                    Some(5)
+                );
                 session.state = runner.state().clone();
                 session.state_revision += 1;
                 let source = super::StateUpdateSource {

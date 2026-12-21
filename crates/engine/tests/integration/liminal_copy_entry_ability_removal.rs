@@ -18,6 +18,7 @@
 //! settles at the completion boundary. The paused Clone Legion rows also run through the
 //! engine's save/restore pipeline at every prompt, and must settle exactly as they do live.
 
+use engine::game::object_reads::Reader;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::support::shared_card_db;
@@ -268,7 +269,7 @@ fn the_token(runner: &GameRunner, name: &str) -> ObjectId {
 
 fn counters_of(runner: &GameRunner, id: ObjectId, counter: &CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(counter)
         .copied()
         .unwrap_or(0)
@@ -284,7 +285,7 @@ fn mining() -> CounterType {
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let obj = &runner.state().objects[&id];
-    (obj.power, obj.toughness)
+    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
 }
 
 /// The completion boundary: priority, an empty stack, nothing parked.
@@ -808,9 +809,13 @@ fn row_outcome(runner: &GameRunner, answered: Answered) -> RowOutcome {
         .map(|obj| TokenOutcome {
             id: obj.id,
             name: obj.name.clone(),
-            counters: obj.counters.iter().map(|(k, v)| (k.clone(), *v)).collect(),
-            power: obj.power,
-            toughness: obj.toughness,
+            counters: obj
+                .counters(Reader::Outside)
+                .iter()
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
+            power: obj.power(Reader::Outside),
+            toughness: obj.toughness(Reader::Outside),
             chosen: obj.chosen_attributes.clone(),
         })
         .collect();
@@ -3080,7 +3085,7 @@ fn gargantuan_copy_of_canker(carry: PauseCarry) -> RowOutcome {
     // CR 607.2d + CR 614.12a: the linked counter quantity uses the opponent
     // chosen by the acquired as-enters ability, before the copy enters.
     assert_eq!(
-        copy.counters
+        copy.counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0),
@@ -3167,7 +3172,7 @@ fn banner_linked_entry_population(carry: PauseCarry, resident_bear: bool) -> Row
     );
     assert_eq!(
         banner
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("fellowship".to_string()))
             .copied()
             .unwrap_or(0),
@@ -3287,7 +3292,7 @@ fn gargantuan_canker_counter_order(
             .chosen_attributes
             .contains(&ChosenAttribute::Player(P1)));
         assert_eq!(
-            copy.counters
+            copy.counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),

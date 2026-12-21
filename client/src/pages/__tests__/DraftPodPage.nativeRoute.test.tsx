@@ -21,6 +21,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const recorded = vi.hoisted(() => ({ adapters: [] as unknown[] }));
 
+// The draft engine's workspace policy and analysis, as contract-faithful
+// fakes: the native adapter prepares the policy before it attaches.
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../adapter/server-draft-adapter", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../adapter/server-draft-adapter")>();
   class RecordedServerDraftAdapter extends actual.ServerDraftAdapter {
@@ -1009,6 +1015,9 @@ describe("a between-rounds deck edit", () => {
     push(ws, roundComplete());
     await renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Edit Deck" }));
+    // Pool-first: the drafted card starts in the Pool; the deck holds it once moved.
+    act(() => store().setWorkspacePlacement(ALPHA.instance_id, { zone: "deck", row: 0, column: 0, order: 0 }));
+    expect(store().workspaceState?.placements[ALPHA.instance_id]?.zone).toBe("deck");
     fireEvent.click(await screen.findByRole("button", { name: "Submit Deck" }));
     fireEvent.click(await screen.findByRole("button", { name: "Confirm Submission" }));
   }

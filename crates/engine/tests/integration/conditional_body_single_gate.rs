@@ -26,6 +26,7 @@
 //! returned permanent's empty counter map.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::Effect;
@@ -66,7 +67,7 @@ fn ability_index_where(
 
 fn counter_count(state: &GameState, object: ObjectId, kind: &CounterType) -> u32 {
     state.objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(kind)
         .copied()
         .unwrap_or(0)
@@ -144,9 +145,13 @@ fn hostel_third_soul_counter_removes_counters_transforms_and_untaps() {
             "the third soul counter must transform Hostile Hostel"
         );
         assert_eq!(object.name, "Creeping Inn");
-        assert_eq!(object.power, Some(3), "the back face's printed power");
         assert_eq!(
-            object.toughness,
+            object.power(Reader::Outside),
+            Some(3),
+            "the back face's printed power"
+        );
+        assert_eq!(
+            object.toughness(Reader::Outside),
             Some(7),
             "the back face's printed toughness"
         );

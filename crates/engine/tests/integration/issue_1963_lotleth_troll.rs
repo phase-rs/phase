@@ -1,6 +1,7 @@
 //! Issue #1963 — Lotleth Troll's activated ability cost must only accept creature
 //! cards from hand, not any card type.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle_cost::parse_oracle_cost;
 use engine::types::ability::{
@@ -114,7 +115,7 @@ fn lotleth_discard_creature_puts_counter_on_troll() {
             .objects
             .get(&troll_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

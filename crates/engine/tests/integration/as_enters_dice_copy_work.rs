@@ -1,5 +1,6 @@
 //! Work bounds for real Second Harvest copy deliveries (CR 603.6d + CR 614.12).
 
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
@@ -124,7 +125,7 @@ fn growing_second_harvest_batches_share_the_pre_entry_state_allocation() {
                 resets, count,
                 "the resident's printed trigger resets counters after each roll"
             );
-            assert!(state.objects[&id].counters[&CounterType::Plus1Plus1] > 0);
+            assert!(state.objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1] > 0);
         }
         if pauses_on_tie {
             assert!(

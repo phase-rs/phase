@@ -2,6 +2,7 @@
 //! applies to the new value as soon as an action changes it.
 
 use engine::game::dungeon::{is_bottommost, room_count, DungeonId, DungeonProgress};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -89,13 +90,22 @@ fn mycosynth_fiend_grows_once_the_ichor_rats_trigger_resolves() {
         .id();
     let rats = add_ichor_rats(&mut scenario);
     let mut runner = scenario.build();
-    assert_eq!(runner.state().objects[&fiend].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&fiend].power(Reader::Outside),
+        Some(2)
+    );
 
     cast_and_settle(&mut runner, rats, None);
 
     assert_eq!(poison(&runner), [1, 1]);
     let fiend = &runner.state().objects[&fiend];
-    assert_eq!((fiend.power, fiend.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            fiend.power(Reader::Outside),
+            fiend.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
 }
 
 /// CR 122.1 + CR 613.4c: Kalemne, Disciple of Iroas ("Kalemne gets +1/+1 for each experience
@@ -117,7 +127,10 @@ fn kalemne_grows_once_its_experience_trigger_resolves() {
         .id();
     scenario.with_mana_pool(P0, mana(ManaType::Green, 5));
     let mut runner = scenario.build();
-    assert_eq!(runner.state().objects[&kalemne].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&kalemne].power(Reader::Outside),
+        Some(3)
+    );
 
     cast_and_settle(&mut runner, gigantosaurus, None);
 
@@ -129,7 +142,10 @@ fn kalemne_grows_once_its_experience_trigger_resolves() {
         runner.state().players[0].player_counter(&PlayerCounterKind::Experience),
         1
     );
-    assert_eq!(runner.state().objects[&kalemne].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&kalemne].power(Reader::Outside),
+        Some(4)
+    );
 }
 
 /// CR 702.179d + CR 702.179e: Gastal Raider ("Max speed — This creature gets +1/+1 and has
@@ -148,7 +164,10 @@ fn gastal_raider_has_max_speed_once_speed_reaches_four() {
     engine::game::layers::flush_layers(runner.state_mut());
     let before = &runner.state().objects[&raider];
     assert_eq!(
-        (before.power, before.has_keyword(&Keyword::Menace)),
+        (
+            before.power(Reader::Outside),
+            before.has_keyword(&Keyword::Menace)
+        ),
         (Some(2), false)
     );
 
@@ -158,7 +177,10 @@ fn gastal_raider_has_max_speed_once_speed_reaches_four() {
     assert_eq!(runner.state().players[0].speed, Some(4));
     let raider = &runner.state().objects[&raider];
     assert_eq!(
-        (raider.power, raider.has_keyword(&Keyword::Menace)),
+        (
+            raider.power(Reader::Outside),
+            raider.has_keyword(&Keyword::Menace)
+        ),
         (Some(3), true)
     );
 }
@@ -188,7 +210,10 @@ fn cloister_gargoyle_has_its_bonus_once_an_sba_completes_the_dungeon() {
     );
     engine::game::layers::mark_layers_full(runner.state_mut());
     engine::game::layers::flush_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&gargoyle].power, Some(0));
+    assert_eq!(
+        runner.state().objects[&gargoyle].power(Reader::Outside),
+        Some(0)
+    );
 
     runner
         .act(GameAction::PassPriority)
@@ -204,7 +229,10 @@ fn cloister_gargoyle_has_its_bonus_once_an_sba_completes_the_dungeon() {
         .contains(&dungeon));
     let gargoyle = &runner.state().objects[&gargoyle];
     assert_eq!(
-        (gargoyle.power, gargoyle.has_keyword(&Keyword::Flying)),
+        (
+            gargoyle.power(Reader::Outside),
+            gargoyle.has_keyword(&Keyword::Flying)
+        ),
         (Some(3), true)
     );
 }

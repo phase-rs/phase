@@ -3658,7 +3658,7 @@ mod tests {
             "Negative power source".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&source).unwrap().power = Some(-3);
+        state.objects.get_mut(&source).unwrap().set_power(Some(-3));
         let ability = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
         let source_power = || QuantityExpr::Ref {
             qty: QuantityRef::Power {
@@ -3736,14 +3736,14 @@ mod tests {
                 "Dynamic filter source".to_string(),
                 Zone::Battlefield,
             );
-            state.objects.get_mut(&source).unwrap().power = Some(-3);
+            state.objects.get_mut(&source).unwrap().set_power(Some(-3));
             let spell = add_card_to_hand(&mut state, PlayerId(0), CardId(8_021));
             {
                 let object = state.objects.get_mut(&spell).unwrap();
                 object.card_types.core_types = vec![CoreType::Creature];
                 object.base_card_types = object.card_types.clone();
-                object.power = Some(-3);
-                object.base_power = Some(-3);
+                object.set_power(Some(-3));
+                object.set_copiable_base_power(Some(-3));
             }
             let source_power = || QuantityExpr::Ref {
                 qty: QuantityRef::Power {
@@ -3817,7 +3817,11 @@ mod tests {
             // A positive mutation would make a live counter threshold 5; a
             // more-negative mutation would make a live P/T threshold -5. The
             // same paused policy must survive either hostile change.
-            state.objects.get_mut(&source).unwrap().power = Some(changed_source_power);
+            state
+                .objects
+                .get_mut(&source)
+                .unwrap()
+                .set_power(Some(changed_source_power));
             apply_as_current(&mut state, GameAction::SelectCards { cards: vec![spell] })
                 .expect("the frozen private policy must accept its selected spell after resume");
             assert_eq!(state.objects[&spell].zone, Zone::Stack);
@@ -3838,7 +3842,7 @@ mod tests {
             "Filter Source".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&source).unwrap().power = Some(4);
+        state.objects.get_mut(&source).unwrap().set_power(Some(4));
         let ability = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
         let tracked_id = TrackedSetId(17);
         let filter = TargetFilter::And {
@@ -4137,8 +4141,8 @@ mod tests {
             let object = state.objects.get_mut(&source).unwrap();
             object.card_types.core_types.push(CoreType::Creature);
             object.base_card_types = object.card_types.clone();
-            object.power = Some(4);
-            object.base_power = Some(4);
+            object.set_power(Some(4));
+            object.set_copiable_base_power(Some(4));
         }
         let spell = add_spell_mdfc(&mut state, Zone::Library);
         let parsed = crate::parser::oracle::parse_oracle_text(

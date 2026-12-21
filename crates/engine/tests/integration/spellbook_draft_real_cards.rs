@@ -46,6 +46,7 @@
 //! exile riders are read literally (CR 608.2c, instructions in the order
 //! written): the card is drafted into hand, then exiled from hand.
 
+use engine::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -899,11 +900,11 @@ fn spellbook_counter_ordering_finishes_after_restore_before_the_entry_receipt() 
         assert!(result.events.iter().any(|event| matches!(
             event,
             GameEvent::ZoneChanged { object_id, from: None, record, .. }
-                if *object_id == id && record.power == Some(if double_first { 5 } else { 6 })
+                if *object_id == id && record.power.read(Reader::Outside) == Some(if double_first { 5 } else { 6 })
         )));
         assert_eq!(
             runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1000,7 +1001,7 @@ fn blood_age_muster_random_entry_keeps_the_written_tail_behind_riot() {
         if rhythm_owner == Some(P0) {
             assert_eq!(
                 runner.state().objects[&id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -1381,7 +1382,7 @@ fn the_war_doctor_counts_the_drafted_cards_exile() {
     drive_until(&mut runner, settled);
     assert_eq!(
         runner.state().objects[&doctor]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied()
             .unwrap_or(0),
@@ -1424,7 +1425,10 @@ fn tibalt_plus_one_drafts_exiles_and_casts_the_card() {
     let tibalt = scenario.add_real_card(P0, "Tibalt, Wicked Tormentor", Zone::Battlefield, db);
     let mut runner = build(scenario, db);
     assert_real_spellbook(&runner, tibalt, &TIBALT_WICKED_TORMENTOR_SPELLBOOK);
-    assert_eq!(runner.state().objects[&tibalt].loyalty, Some(3));
+    assert_eq!(
+        runner.state().objects[&tibalt].loyalty(Reader::Outside),
+        Some(3)
+    );
 
     let outcome = runner.activate(tibalt, 0).resolve();
     assert!(
@@ -1450,7 +1454,7 @@ fn tibalt_plus_one_drafts_exiles_and_casts_the_card() {
     let state = runner.state();
     assert!(settled(state), "{:?}", state.waiting_for);
     assert_eq!(
-        state.objects[&tibalt].loyalty,
+        state.objects[&tibalt].loyalty(Reader::Outside),
         Some(4),
         "CR 606.4: +1 loyalty"
     );

@@ -1,6 +1,8 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use crate::game::arithmetic::{i64_to_u32_saturating, u32_to_i32_saturating};
 use crate::game::combat::AttackTarget;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::functioning_abilities::{
@@ -18,8 +20,8 @@ use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::statics::{
     CombatAloneAction, CombatAloneRequirement, CostPaymentProhibition, CrewAction,
-    CrewContributionKind, DefendingPlayerAnchorPolarity, ProhibitionScope, StaticMode,
-    StaticModeKind,
+    CrewContributionKind, DefendingPlayerAnchorPolarity, ProhibitionScope, RuleModExemptionAction,
+    StaticMode, StaticModeKind,
 };
 use crate::types::zones::Zone;
 
@@ -271,9 +273,24 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
     // via player_has_cant_win(). Per CR 104.2a, the last-player-standing case
     // is not blocked by this static and is enforced by elimination::check_game_over.
     registry.insert(StaticMode::CantWinTheGame, handle_rule_mod);
-    // CR 704.5j: LegendRuleDoesntApply — affected permanents are excluded from
-    // the legend-rule SBA. Runtime enforcement is in sba.rs::legend_rule_exempt().
-    registry.insert(StaticMode::LegendRuleDoesntApply, handle_rule_mod);
+    // CR 704.5j: RuleModExemption { action: LegendRule } — affected permanents
+    // are excluded from the legend-rule SBA. Runtime enforcement is in
+    // sba.rs::legend_rule_exempt() / check_legend_rule().
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        },
+        handle_rule_mod,
+    );
+    // CR 704.5i: RuleModExemption { action: ZeroLoyalty } — affected
+    // planeswalkers are excluded from the zero-loyalty SBA. Runtime enforcement
+    // is in sba.rs::check_zero_loyalty().
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLoyalty,
+        },
+        handle_rule_mod,
+    );
     // CR 702.179e: Card-specific rule modification allowing speed to exceed 4.
     registry.insert(StaticMode::SpeedCanIncreaseBeyondFour, handle_rule_mod);
     // CR 609.4b: "You may spend mana as though it were mana of any color."
@@ -2974,16 +2991,41 @@ pub fn object_has_cant_crew(state: &GameState, object_id: ObjectId) -> bool {
 /// though its power were N greater" adds N. Multiple deltas accumulate. The
 /// result is clamped to 0, matching the plain `power.unwrap_or(0).max(0)` it
 /// replaces.
+///
+/// This is the i32 reading for crew/saddle thresholds, the crew prompt and AI;
+/// Station reads the exact value (`object_crew_power_contribution_exact`).
 pub fn object_crew_power_contribution(
     state: &GameState,
     object_id: ObjectId,
     action: CrewAction,
 ) -> i32 {
+    u32_to_i32_saturating(object_crew_power_contribution_exact(
+        state, object_id, action,
+    ))
+}
+
+/// CR 702.184a + CR 702.184c: the exact number a creature contributes to a
+/// crew, saddle or station action — its power, or the characteristic a
+/// static ability names, plus every delta — floored at 0.
+///
+/// For Station the floor matches the rules: the value is the number of charge
+/// counters an effect puts, and CR 107.1b says "If a calculation that would
+/// determine the result of an effect yields a negative number, zero is used
+/// instead." For Crew and Saddle the floor is existing engine behaviour that
+/// departs from the rules: CR 702.122a and CR 702.171a compare the total power
+/// of the tapped creatures, and CR 107.1b says "If a calculation or comparison
+/// needs to use a negative value, it does so," so a negative-power creature
+/// lowers that signed total.
+pub(crate) fn object_crew_power_contribution_exact(
+    state: &GameState,
+    object_id: ObjectId,
+    action: CrewAction,
+) -> u32 {
     let Some(obj) = state.objects.get(&object_id) else {
         return 0;
     };
-    let mut base = obj.power.unwrap_or(0);
-    let mut delta = 0;
+    let mut base = i64::from(obj.power(Reader::Keyword).unwrap_or(0));
+    let mut delta = 0i64;
     for def in super::functioning_abilities::active_static_definitions(state, obj) {
         if let StaticMode::CrewContribution { kind, actions } = &def.mode {
             if !actions.contains(&action) {
@@ -2991,13 +3033,15 @@ pub fn object_crew_power_contribution(
             }
             match kind {
                 CrewContributionKind::ToughnessInsteadOfPower => {
-                    base = obj.toughness.unwrap_or(0);
+                    base = i64::from(obj.toughness(Reader::Keyword).unwrap_or(0));
                 }
-                CrewContributionKind::PowerDelta { delta: d } => delta += *d,
+                CrewContributionKind::PowerDelta { delta: d } => {
+                    delta = delta.saturating_add(i64::from(*d));
+                }
             }
         }
     }
-    (base + delta).max(0)
+    i64_to_u32_saturating(base.saturating_add(delta))
 }
 
 /// Check if a static ability named `name` applies to a specific object
@@ -3353,6 +3397,95 @@ mod tests {
 
     fn setup() -> GameState {
         GameState::new_two_player(42)
+    }
+
+    /// CR 704.5j / CR 704.5i: the static registry must register both concrete
+    /// `RuleModExemption` actions under the shared rule-modification handler,
+    /// each reporting its preserved legacy display name.
+    #[test]
+    fn rule_mod_exemption_registry_registers_both_actions() {
+        let registry = build_static_registry();
+        let state = setup();
+        for (action, legacy_name) in [
+            (RuleModExemptionAction::LegendRule, "LegendRuleDoesntApply"),
+            (
+                RuleModExemptionAction::ZeroLoyalty,
+                "ZeroLoyaltyGraveyardExemption",
+            ),
+        ] {
+            let mode = StaticMode::RuleModExemption { action };
+            let handler = registry
+                .get(&mode)
+                .unwrap_or_else(|| panic!("missing registry entry for {legacy_name}"));
+            assert_eq!(
+                handler(&state, &mode, ObjectId(1)),
+                vec![StaticEffect::RuleModification {
+                    mode: legacy_name.to_string(),
+                }]
+            );
+        }
+    }
+
+    /// CR 704.5j / CR 704.5i: committed fixtures stored the legacy bare-string
+    /// mode names; both the top-level `StaticDefinition.mode` (Mirror Gallery)
+    /// and the nested `GenericEffect` definition and `AddStaticMode`
+    /// modification (Hall of Echoes) must load as the unified action.
+    #[test]
+    fn committed_fixture_loads_legacy_rule_mod_exemption_names() {
+        use crate::types::ability::{ContinuousModification, Effect};
+
+        let db = crate::test_support::shared_card_db();
+        let legend_mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        };
+
+        let gallery = db
+            .get_face_by_name("Mirror Gallery")
+            .expect("Mirror Gallery is in the committed integration fixture");
+        let gallery_def = gallery
+            .static_abilities
+            .iter()
+            .find(|def| def.mode == legend_mode)
+            .expect("Mirror Gallery's legacy mode must load as unified LegendRule");
+        assert!(gallery_def.affected.is_none());
+
+        let hall = db
+            .get_face_by_name("Hall of Echoes")
+            .expect("Hall of Echoes is in the committed integration fixture");
+        let mut saw_nested_definition = false;
+        let mut saw_add_static_mode = false;
+        for ability in &hall.abilities {
+            let Some(sub) = ability.sub_ability.as_deref() else {
+                continue;
+            };
+            let Effect::GenericEffect {
+                static_abilities, ..
+            } = sub.effect.as_ref()
+            else {
+                continue;
+            };
+            for def in static_abilities {
+                if def.mode == legend_mode {
+                    saw_nested_definition = true;
+                }
+                for modification in &def.modifications {
+                    if matches!(
+                        modification,
+                        ContinuousModification::AddStaticMode { mode } if *mode == legend_mode
+                    ) {
+                        saw_add_static_mode = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            saw_nested_definition,
+            "Hall of Echoes nested static definition must load as unified LegendRule"
+        );
+        assert!(
+            saw_add_static_mode,
+            "Hall of Echoes AddStaticMode modification must load as unified LegendRule"
+        );
     }
 
     // ===== ROW B — the polarity-typed deferral rule, BEHAVIOURAL half =====
@@ -5297,5 +5430,73 @@ mod tests {
             token,
             PlayerId(0),
         ));
+    }
+
+    /// CR 702.184a + CR 702.184c: Stoic Star-Captain ("Each creature you
+    /// control crews Vehicles and stations permanents as though its power were
+    /// 2 greater.") on a creature with power `i32::MAX`: the exact station
+    /// contribution is i32::MAX + 2, and the i32 reading saturates. Station
+    /// ruling: "If the tapped creature has negative power, no charge counters
+    /// are put onto or removed from the permanent with station."
+    #[test]
+    fn station_contribution_exact_past_i32_and_floored_at_zero() {
+        let mut state = setup();
+        let creature_with_power = |state: &mut GameState, player: PlayerId, power: i32| {
+            let id = create_object(
+                state,
+                CardId(1),
+                player,
+                "Stoic Star-Captain".to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(3));
+            obj.set_copiable_base_power(Some(power));
+            obj.set_copiable_base_toughness(Some(3));
+            id
+        };
+        let captain = creature_with_power(&mut state, PlayerId(0), i32::MAX);
+        let modifier = parse_static_line(
+            "Each creature you control crews Vehicles and stations permanents as though its power were 2 greater.",
+        )
+        .expect("Stoic Star-Captain's static must parse");
+        {
+            // Push into both definition lists before the layers flush, so the
+            // reseed keeps the static.
+            let obj = state.objects.get_mut(&captain).unwrap();
+            obj.static_definitions.push(modifier.clone());
+            std::sync::Arc::make_mut(&mut obj.base_static_definitions).push(modifier);
+        }
+        // P1's creature is not "a creature you control" for P0's Captain, so
+        // it has no delta.
+        let negative = creature_with_power(&mut state, PlayerId(1), -3);
+        crate::game::layers::evaluate_layers(&mut state);
+        assert_eq!(
+            state.objects[&captain].power(Reader::Outside),
+            Some(i32::MAX),
+            "reach guard: the layers keep the base power"
+        );
+
+        assert_eq!(
+            object_crew_power_contribution_exact(&state, captain, CrewAction::Station),
+            2_147_483_649
+        );
+        assert_eq!(
+            object_crew_power_contribution(&state, captain, CrewAction::Station),
+            i32::MAX
+        );
+
+        assert_eq!(state.objects[&negative].power(Reader::Outside), Some(-3));
+        assert_eq!(
+            object_crew_power_contribution_exact(&state, negative, CrewAction::Station),
+            0
+        );
+        assert_eq!(
+            object_crew_power_contribution(&state, negative, CrewAction::Station),
+            0
+        );
     }
 }

@@ -72,6 +72,11 @@ export function captureLaunchDeck(name: string | null, sleeveDeckName = name) {
   };
 }
 
+/** An imported list launched without saving: no library name, bracket or combo declaration. */
+export function captureParsedLaunchDeck(parsedDeck: ParsedDeck): LaunchDeckSnapshot {
+  return { ...captureLaunchDeck(null), parsedDeck };
+}
+
 export type LaunchDeckSnapshot = ReturnType<typeof captureLaunchDeck>;
 
 const CARD_SECTIONS = [
