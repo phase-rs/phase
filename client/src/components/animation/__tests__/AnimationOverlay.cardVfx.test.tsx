@@ -1163,14 +1163,21 @@ describe("commit-owned cast and arrival", () => {
     layer.supported = false;
     classic.render = true;
     useUiStore.setState({ mobileHandOpen: false });
-    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+    // CR 702.34: Think Twice ({1}{U} Instant, "Draw a card. Flashback {2}{U}")
+    // cast with flashback from the graveyard, then cancelled before it resolves.
+    const flashback = { Flashback: { type: "Mana", data: { type: "Cost", shards: ["Blue"], generic: 2 } } };
+    const thinkTwice = gameObjectFactory.withId(X)
+      .named("Think Twice")
+      .instant()
+      .withCost(["Blue"], 1)
+      .params({ keywords: [flashback], base_keywords: [flashback] });
     const cancelled = {
       type: "SpellCastCancelled",
       data: { player_id: 0, object_id: X, returned_to: "Graveyard" },
     } as const;
     const { container } = render(<div />);
     mountAnchor(container, "data-stack-entry", X, 40, 270);
-    seed(cancelled, bolt.params({ zone: "Stack" }).build(), bolt.params({ zone: "Graveyard" }).build());
+    seed(cancelled, thinkTwice.params({ zone: "Stack" }).build(), thinkTwice.params({ zone: "Graveyard" }).build());
     renderOverlay();
     commitPresentedState([cancelled]);
 

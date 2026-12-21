@@ -85,7 +85,21 @@ function states(): { pre: GameState; post: GameState } {
   return { pre, post };
 }
 
+// happy-dom's DOMMatrix rejects the relative-length transforms framer-motion
+// writes while the drawer slides (`y: "100%"`), and a flight's `nodeLinear`
+// parses every ancestor's computed transform. Geometry comes from mocked rects
+// here, so identity is enough for every transform.
+class IdentityMatrix {
+  a = 1; b = 0; c = 0; d = 1; e = 0; f = 0;
+  m41 = 0; m42 = 0;
+  scale(_x?: number, _y?: number) { return this; }
+  rotate(_angle?: number) { return this; }
+  multiply(_other: unknown) { return this; }
+}
+
 beforeEach(() => {
+  vi.stubGlobal("DOMMatrixReadOnly", IdentityMatrix);
+  vi.stubGlobal("DOMMatrix", IdentityMatrix);
   vi.useFakeTimers();
   useAnimationStore.getState().clearQueue();
   useUiStore.setState(useUiStore.getInitialState());
@@ -311,7 +325,19 @@ describe("hand input during a cancelled cast return", () => {
     entry.getBoundingClientRect = () => new DOMRect(620, 160, 100, 140);
     Object.defineProperty(entry, "offsetWidth", { value: 100 });
     Object.defineProperty(entry, "offsetHeight", { value: 140 });
-    document.body.append(entry);
+    // The opponent's hand row is the return flight's destination; without it
+    // the flight has no aim and completes on its first frame.
+    const row = document.createElement("div");
+    row.setAttribute("data-opponent-hand", "1");
+    Object.defineProperty(row, "offsetWidth", { value: 600 });
+    row.getBoundingClientRect = () => new DOMRect(0, 0, 600, 120);
+    const handCard = document.createElement("div");
+    handCard.setAttribute("data-opponent-hand-card", String(BOLT));
+    Object.defineProperty(handCard, "offsetWidth", { value: 63 });
+    Object.defineProperty(handCard, "offsetHeight", { value: 88 });
+    handCard.getBoundingClientRect = () => new DOMRect(250, 20, 63, 88);
+    row.append(handCard);
+    document.body.append(entry, row);
 
     useUiStore.setState({ mobileHandOpen: false });
     useGameStore.setState({ gameMode: "local", gameState: pre, waitingFor: pre.waiting_for, lastCommittedSeq: 0 });

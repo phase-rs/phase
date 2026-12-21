@@ -93,7 +93,21 @@ function states(): { pre: GameState; post: GameState } {
   return { pre, post };
 }
 
+// happy-dom's DOMMatrix rejects the relative-length transforms framer-motion
+// writes while the drawer slides (`y: "100%"`), and a flight's `nodeLinear`
+// parses every ancestor's computed transform. Geometry comes from mocked rects
+// here, so identity is enough for every transform.
+class IdentityMatrix {
+  a = 1; b = 0; c = 0; d = 1; e = 0; f = 0;
+  m41 = 0; m42 = 0;
+  scale(_x?: number, _y?: number) { return this; }
+  rotate(_angle?: number) { return this; }
+  multiply(_other: unknown) { return this; }
+}
+
 beforeEach(() => {
+  vi.stubGlobal("DOMMatrixReadOnly", IdentityMatrix);
+  vi.stubGlobal("DOMMatrix", IdentityMatrix);
   vi.useFakeTimers();
   useAnimationStore.getState().clearQueue();
   useUiStore.setState(useUiStore.getInitialState());
