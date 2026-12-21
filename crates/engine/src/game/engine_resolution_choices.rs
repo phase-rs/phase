@@ -13723,7 +13723,7 @@ fn bind_standard_search_selection(
         let targets = search_selection_targets(chain, player, chosen);
         chain.set_unpinned_targets(targets.clone());
         propagate_targets_through_search_shuffle(chain, &targets);
-        // CR 608.2c + CR 701.23a: the found set replaced the object binding; the tail's "that player" is the searched player.
+        // CR 608.2c + CR 701.23a: the found set replaced the object binding; the search's own run reads "that player" as the searched player.
         if let Some(owner) = searched_zone_owner {
             effects::latch_searched_player_readers(chain, owner);
         }

@@ -4,6 +4,11 @@
 //! separate the active player, the caster and the searched player, so "that
 //! player" must be the player whose zones the search examined, and
 //! released-checkpoint restores of a paused search resume with the same player.
+//! A commandeered Green Sun's Zenith (owner P1, controller P0) checks that the
+//! search handoff binds only the search's own readers: its terminal "Shuffle ~
+//! into its owner's library" keeps reading Zenith's owner, live and from an
+//! emulated v0.124.0 checkpoint whose parser lowered that reader to the
+//! parent-owner relation.
 //!
 //! https://github.com/phase-rs/phase/issues/3280
 
@@ -13,7 +18,10 @@ use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::engine::{apply, EngineError};
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{Effect, EffectKind, ResolvedAbility, TargetFilter, TargetRef};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{
+    Effect, EffectKind, LibraryShuffleMode, ResolvedAbility, TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::format::FormatConfig;
@@ -25,6 +33,8 @@ use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const OWNER_AXIS_ALL_CARDS_NAME_HATE_ORACLE: &str = "Choose target card in a graveyard. Search its owner's graveyard, hand, and library for all cards with the same name as that card and exile them. Then that player shuffles.";
 const SURGICAL_EXTRACTION: &str = "({B/P} can be paid with either {B} or 2 life.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.";
@@ -496,27 +506,34 @@ fn tail_readers(node: &ResolvedAbility) -> Vec<TargetFilter> {
         .collect()
 }
 
-/// CR 608.2c: Emulate a v0.146.0 SearchChoice checkpoint: restore the parked
-/// tail's readers to the released object-relative `reader` (the only
-/// difference between the released and current Surgical Extraction chains),
-/// then capture and restore through the same trusted envelope
+/// Capture `runner`'s game and restore it through the same trusted envelope
 /// (`PersistedGameState`) that `serialize_trusted_game_state` writes and
 /// `prepare_restored_game_state` reads.
-fn restore_released_checkpoint(runner: &mut GameRunner, reader: TargetFilter, readers: usize) {
+fn roundtrip_trusted_checkpoint(runner: &mut GameRunner) {
     let state = runner.state_mut();
-    let frame = state
-        .active_ability_continuation_frame_mut()
-        .expect("the search parks its tail");
-    assert_eq!(
-        rewrite_tail_readers(&mut frame.pending.chain, &reader),
-        readers
-    );
     state.capture_rng_word_pos();
     let wire = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
     *runner.state_mut() = serde_json::from_value::<PersistedGameState>(wire)
         .expect("a released SearchChoice checkpoint decodes")
         .into_game_state()
         .expect("a released SearchChoice checkpoint restores");
+}
+
+/// CR 608.2c: Emulate a v0.146.0 SearchChoice checkpoint: restore the parked
+/// tail's readers to the released object-relative `reader` (the only
+/// difference between the released and current Surgical Extraction chains),
+/// then roundtrip the game through the trusted envelope
+/// ([`roundtrip_trusted_checkpoint`]).
+fn restore_released_checkpoint(runner: &mut GameRunner, reader: TargetFilter, readers: usize) {
+    let frame = runner
+        .state_mut()
+        .active_ability_continuation_frame_mut()
+        .expect("the search parks its tail");
+    assert_eq!(
+        rewrite_tail_readers(&mut frame.pending.chain, &reader),
+        readers
+    );
+    roundtrip_trusted_checkpoint(runner);
     let restored = runner
         .state()
         .active_ability_continuation()
@@ -1481,4 +1498,299 @@ fn the_end_released_checkpoint_zero_cards_shuffles_the_searched_controller() {
         Zone::Library
     );
     assert_resolution_finished(&the_end.runner, the_end.spell, P1);
+}
+
+/// CR 400.3 + CR 701.24a: v0.124.0's parser left this move per-object (the
+/// move shuffles its owner's library) and lowered the following shuffle to the
+/// parent-owner relation; v0.145.0 lowers them to `TerminalShuffle` and
+/// `Owner`. These are the two differences in Green Sun's Zenith's chain that
+/// the released `with_shuffle_sub_ability` source shows. The earlier nodes
+/// (the found-card delivery and its controller shuffle) are assumed equal;
+/// there is no v0.124.0 card-data fixture. Rewrites every move of the source
+/// into its owner's library on the `sub_ability` spine of `node` and returns
+/// how many it rewrote.
+fn lower_self_move_as_released(node: &mut ResolvedAbility) -> usize {
+    let mut lowered = 0;
+    let mut cursor = Some(node);
+    while let Some(node) = cursor {
+        if let Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            owner_library: true,
+            library_shuffle,
+            ..
+        } = &mut node.effect
+        {
+            if let Some(Effect::Shuffle { target }) =
+                node.sub_ability.as_deref_mut().map(|sub| &mut sub.effect)
+            {
+                if *target == TargetFilter::Owner {
+                    *library_shuffle = LibraryShuffleMode::PerObject;
+                    *target = TargetFilter::ParentTargetOwner;
+                    lowered += 1;
+                }
+            }
+        }
+        cursor = node.sub_ability.as_deref_mut();
+    }
+    lowered
+}
+
+/// Green Sun's Zenith cast by its owner P1 with X=1 and commandeered by P0,
+/// paused at P0's search. Both libraries hold a Llanowar Elves, so the offer
+/// shows whose library is searched.
+struct CommandeeredZenith {
+    runner: GameRunner,
+    zenith: ObjectId,
+    p0_elves: ObjectId,
+    p1_elves: ObjectId,
+}
+
+impl CommandeeredZenith {
+    fn cast_to_search_choice() -> Self {
+        let db = shared_card_db().expect("integration card fixture must load");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let zenith = scenario.add_real_card(P1, "Green Sun's Zenith", Zone::Hand, db);
+        let p1_elves = scenario.add_real_card(P1, "Llanowar Elves", Zone::Library, db);
+        scenario.add_real_card(P1, "Forest", Zone::Library, db);
+        let commandeer = scenario.add_real_card(P0, "Commandeer", Zone::Hand, db);
+        let p0_elves = scenario.add_real_card(P0, "Llanowar Elves", Zone::Library, db);
+        scenario.add_real_card(P0, "Forest", Zone::Library, db);
+        scenario.with_mana_pool(P1, floating_mana(2, ManaType::Green)); // {X}{G}, X=1.
+        scenario.with_mana_pool(P0, floating_mana(7, ManaType::Blue)); // {5}{U}{U}.
+        let mut runner = scenario.build();
+        // CR 307.1: P1 casts the sorcery in its own main phase with an empty stack.
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+        // CR 107.3a: "the controller of that spell or ability chooses and
+        // announces the value of X as part of casting the spell or activating
+        // the ability."
+        runner.cast(zenith).x(1).commit();
+        assert_eq!(runner.state().objects[&zenith].zone, Zone::Stack);
+        runner.act(GameAction::PassPriority).expect("P1 passes");
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        runner.cast(commandeer).target_object(zenith).commit();
+        for _ in 0..16 {
+            if runner.state().objects[&commandeer].zone != Zone::Stack
+                && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            {
+                break;
+            }
+            match runner.state().waiting_for.clone() {
+                WaitingFor::Priority { .. } => {
+                    runner.act(GameAction::PassPriority).expect("pass priority");
+                }
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    runner
+                        .act(GameAction::DecideOptionalEffect { accept: false })
+                        .expect("decline Commandeer's new-target option");
+                }
+                ref other => panic!("unexpected Commandeer prompt: {other:?}"),
+            }
+        }
+        // Reach guards: Commandeer resolved, and P0 controls P1's Zenith.
+        let state = runner.state();
+        assert!(state.players[0].graveyard.contains(&commandeer));
+        assert_eq!(state.objects[&zenith].zone, Zone::Stack);
+        assert_eq!(state.objects[&zenith].owner, P1);
+        assert_eq!(state.objects[&zenith].controller, P0);
+        pass_until_resolution_stops(&mut runner);
+
+        // CR 608.2c + CR 701.23a: the controller P0 searches its own library;
+        // P1's Elves are not offered.
+        let WaitingFor::SearchChoice {
+            player: P0,
+            cards,
+            up_to,
+            allows_partial_find,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected P0 to search: {:?}", runner.state().waiting_for);
+        };
+        assert!(cards.contains(&p0_elves), "{cards:?}");
+        assert!(!cards.contains(&p1_elves), "{cards:?}");
+        // CR 701.23b: the stated-quality search may find nothing.
+        assert!(*up_to || *allows_partial_find);
+        assert_eq!(persisted_searched_zone_owner(&runner, P0), Some(P0));
+        Self {
+            runner,
+            zenith,
+            p0_elves,
+            p1_elves,
+        }
+    }
+
+    /// The parked continuation's Shuffle/Draw readers.
+    fn parked_readers(&self) -> Vec<TargetFilter> {
+        tail_readers(
+            &self
+                .runner
+                .state()
+                .active_ability_continuation()
+                .expect("the search parks its tail")
+                .chain,
+        )
+    }
+
+    /// Lower the parked chain's self-move as v0.124.0 did
+    /// ([`lower_self_move_as_released`]).
+    fn lower_as_released(&mut self) {
+        let frame = self
+            .runner
+            .state_mut()
+            .active_ability_continuation_frame_mut()
+            .expect("the search parks its tail");
+        assert_eq!(lower_self_move_as_released(&mut frame.pending.chain), 1);
+    }
+
+    /// Submit P0's empty selection with the parked chain's readers pinned to
+    /// `[Controller, terminal_reader]`, assert the finished resolution, and
+    /// return the shuffled libraries with their event indices and the index
+    /// of Zenith's move into a library.
+    fn submit_empty_selection(
+        &mut self,
+        terminal_reader: TargetFilter,
+    ) -> (Vec<(usize, PlayerId)>, usize) {
+        assert_eq!(
+            self.parked_readers(),
+            vec![TargetFilter::Controller, terminal_reader]
+        );
+        let mut events = self
+            .runner
+            .act(GameAction::SelectCards { cards: vec![] })
+            .expect("P0 submits an empty selection")
+            .events;
+        if !self.runner.state().stack.is_empty() {
+            events.extend(pass_until_resolution_stops(&mut self.runner));
+        }
+        let zenith_move = events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        to: Zone::Library,
+                        ..
+                    } if *object_id == self.zenith
+                )
+            })
+            .unwrap_or_else(|| panic!("Zenith moves to a library: {events:?}"));
+        // CR 108.3 + CR 400.3: Zenith goes to its owner P1's library.
+        let state = self.runner.state();
+        assert_eq!(state.objects[&self.zenith].zone, Zone::Library);
+        assert!(state.players[1].library.contains(&self.zenith));
+        assert!(!state.players[0].library.contains(&self.zenith));
+        assert!(state
+            .players
+            .iter()
+            .all(|player| !player.graveyard.contains(&self.zenith)));
+        // Nothing was found: both Elves stay in their owners' libraries.
+        assert!(state.players[0].library.contains(&self.p0_elves));
+        assert!(state.players[1].library.contains(&self.p1_elves));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged {
+                to: Zone::Battlefield,
+                ..
+            }
+        )));
+        assert!(state.stack.is_empty());
+        assert!(state.resolution_stack.is_empty());
+        assert!(state.active_library_searches.is_empty());
+        assert!(state.active_search_decision_controls.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        (shuffle_events(&events), zenith_move)
+    }
+}
+
+/// CR 608.2c + CR 701.24a + CR 400.3: in a resumed released chain, P0's
+/// searched library is shuffled exactly once, before Zenith moves; after the
+/// move only P1's library is shuffled, at least once, and the resolution's
+/// last shuffle names P1. (A released chain's per-object self-move shuffles
+/// P1's library too; how often P1's library is shuffled is not asserted.)
+fn assert_released_zenith_shuffles(shuffles: &[(usize, PlayerId)], zenith_move: usize) {
+    let p0: Vec<_> = shuffles.iter().filter(|(_, lib)| *lib == P0).collect();
+    assert!(
+        matches!(p0.as_slice(), [(at, _)] if *at < zenith_move),
+        "expected one shuffle of P0's searched library, before Zenith's move at {zenith_move}: {shuffles:?}"
+    );
+    let after: Vec<_> = shuffles
+        .iter()
+        .filter(|(at, _)| *at > zenith_move)
+        .collect();
+    assert!(
+        !after.is_empty() && after.iter().all(|(_, lib)| *lib == P1),
+        "expected only P1's library shuffled after Zenith's move at {zenith_move}: {shuffles:?}"
+    );
+    assert!(
+        matches!(shuffles.last(), Some((_, P1))),
+        "expected the last shuffle to name P1's library: {shuffles:?}"
+    );
+}
+
+/// Live Green Sun's Zenith with the current lowering, commandeered:
+/// CR 608.2c + CR 701.23b, P0 searches its own library and finds nothing;
+/// CR 701.24a, P0's searched library is shuffled once; CR 108.3 +
+/// CR 400.3 + CR 701.24c, Zenith goes into its owner P1's library, which is
+/// shuffled. Ruling (2016-06-08): "That opponent then shuffles Green Sun's
+/// Zenith into your library."
+#[test]
+fn green_suns_zenith_commandeered_zero_card_choice_shuffles_the_searched_library_then_the_owners() {
+    let mut zenith = CommandeeredZenith::cast_to_search_choice();
+    let (shuffles, zenith_move) = zenith.submit_empty_selection(TargetFilter::Owner);
+    assert!(
+        matches!(shuffles.as_slice(), [(i, P0), (j, P1)] if *i < zenith_move && zenith_move < *j),
+        "expected P0's searched library then P1's, around Zenith's move at {zenith_move}: {shuffles:?}"
+    );
+}
+
+/// An emulated v0.124.0 SearchChoice checkpoint of the same game (the
+/// released lowering of Zenith's self-move and terminal shuffle, roundtripped
+/// through the trusted envelope): CR 608.2c + CR 701.23b, P0 searches and
+/// finds nothing; CR 701.24a, P0's searched library is shuffled once;
+/// CR 108.3 + CR 400.3 + CR 701.24c, the terminal shuffle is directed to
+/// Zenith's owner P1's library. Ruling (2016-06-08): "That opponent then
+/// shuffles Green Sun's Zenith into your library."
+#[test]
+fn green_suns_zenith_released_checkpoint_zero_cards_shuffles_the_searched_library_then_the_owners()
+{
+    let mut zenith = CommandeeredZenith::cast_to_search_choice();
+    zenith.lower_as_released();
+    roundtrip_trusted_checkpoint(&mut zenith.runner);
+    // The restored prompt and decision control still name P0's own search.
+    let WaitingFor::SearchChoice {
+        player: P0, cards, ..
+    } = &zenith.runner.state().waiting_for
+    else {
+        panic!("{:?}", zenith.runner.state().waiting_for);
+    };
+    assert!(cards.contains(&zenith.p0_elves), "{cards:?}");
+    assert!(!cards.contains(&zenith.p1_elves), "{cards:?}");
+    assert_eq!(persisted_searched_zone_owner(&zenith.runner, P0), Some(P0));
+    let (shuffles, zenith_move) = zenith.submit_empty_selection(TargetFilter::ParentTargetOwner);
+    assert_released_zenith_shuffles(&shuffles, zenith_move);
+}
+
+/// The released lowering without a save: the fresh pause reaches the same
+/// search handoff. CR 608.2c + CR 701.23b, P0 finds nothing; CR 701.24a, P0's
+/// searched library is shuffled once; CR 108.3 + CR 400.3 + CR 701.24c, the
+/// terminal shuffle is directed to Zenith's owner P1's library. Ruling
+/// (2016-06-08): "That opponent then shuffles Green Sun's Zenith into your
+/// library."
+#[test]
+fn green_suns_zenith_released_lowering_without_a_save_shuffles_the_searched_library_then_the_owners(
+) {
+    let mut zenith = CommandeeredZenith::cast_to_search_choice();
+    zenith.lower_as_released();
+    let (shuffles, zenith_move) = zenith.submit_empty_selection(TargetFilter::ParentTargetOwner);
+    assert_released_zenith_shuffles(&shuffles, zenith_move);
 }
