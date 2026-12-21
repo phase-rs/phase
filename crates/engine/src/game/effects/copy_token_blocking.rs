@@ -1,12 +1,13 @@
 use crate::game::filter::{matches_target_filter, FilterContext};
-use crate::game::{combat, targeting};
+use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::targeting;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter,
     TokenAttackDestination,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::zones::Zone;
 
 /// CR 509.1g + CR 506.3e + CR 707.2: Resolve `Effect::CopyTokenBlockingAttacker`.
@@ -75,21 +76,39 @@ pub fn resolve(
         };
         let copy_ability =
             ResolvedAbility::new(copy_effect, vec![], ability.source_id, ability.controller);
-        crate::game::effects::token_copy::resolve(state, &copy_ability, events)?;
+        // CR 509.4 + CR 614.1a + CR 614.6: pin the attacker each copy enters
+        // blocking. The pin rides the copy spec through the replacement
+        // pipeline, so a creation that pauses on an optional replacement still
+        // places its block when token entry happens.
+        let Some(blocking_attacker) = state
+            .objects
+            .get(&attacker_id)
+            .map(ObjectIncarnationRef::from_object)
+        else {
+            continue;
+        };
+        crate::game::effects::token_copy::resolve_blocking(
+            state,
+            &copy_ability,
+            blocking_attacker,
+            events,
+        )?;
 
         // CR 506.3a + CR 707.2: an animated attacker's copy may be a noncreature.
-        // Track every created token for the delayed exile even if it can't block.
-        // CR 506.3e + CR 509.1g: eligible copies block their own original.
-        for token_id in state.last_created_token_ids.clone() {
-            all_created.push(token_id);
-            combat::place_blocking(state, token_id, attacker_id, events);
-        }
+        // Track every created token for the delayed exile even if it can't block;
+        // eligible copies already enter blocking their original through the pin.
+        all_created.extend(state.last_created_token_ids.iter().copied());
     }
 
     // CR 603.7c + CR 701.36a: republish the full created-token set so a composed
     // "exile those tokens at end of combat" delayed trigger snapshots all copies
     // via `TargetFilter::LastCreated` rather than just the last loop iteration's.
-    state.last_created_token_ids = all_created;
+    // A paused creation publishes its ids when it resumes; a completed effect
+    // that created nothing must still clear a stale ledger from an earlier
+    // effect so "those tokens" cannot bind them.
+    if !super::waits_for_resolution_choice(&state.waiting_for) || !all_created.is_empty() {
+        state.last_created_token_ids = all_created;
+    }
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::CopyTokenOf,

@@ -392,6 +392,28 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    resolve_with_blocking_attacker(state, ability, None, events)
+}
+
+/// CR 509.4 + CR 614.1a + CR 614.6: [`resolve`] for a copy instruction whose
+/// copies enter blocking `blocking_attacker` (Mirror Match). The pin rides each
+/// [`CopyTokenSpec::blocking_attacker`] so token entry places the block even
+/// when creation pauses on an optional replacement first.
+pub(crate) fn resolve_blocking(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    blocking_attacker: ObjectIncarnationRef,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    resolve_with_blocking_attacker(state, ability, Some(blocking_attacker), events)
+}
+
+fn resolve_with_blocking_attacker(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    blocking_attacker: Option<ObjectIncarnationRef>,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
     // Extract the owner filter from the effect; the entry state (and the
     // per-source count) resolves through the shared `CopyEntryState::resolve`
     // so an in-event substitute reads the same values.
@@ -416,7 +438,12 @@ pub fn resolve(
 
     // Steps 1–2 (copy-source resolution + spec build) are the shared
     // `resolve_copy_token_specs`, also read by the in-event token substitutes.
-    let specs = resolve_copy_token_specs(state, ability, entry)?;
+    let mut specs = resolve_copy_token_specs(state, ability, entry)?;
+    if let Some(attacker) = blocking_attacker {
+        for spec in &mut specs {
+            spec.blocking_attacker = Some(attacker);
+        }
+    }
 
     // CR 609.3 + CR 101.3: "Do as much as possible" — when the copy source
     // resolves empty, `CopyTokenOf` is a clean zero-token no-op rather than an

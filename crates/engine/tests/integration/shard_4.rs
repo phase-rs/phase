@@ -435,6 +435,7 @@ mod mimeoplasm_interactive_exile;
 mod minimus_containment_treasure_grant;
 mod mirkwood_nurturer;
 mod mirror_march_copy_token_exile;
+mod mirror_match_blocking_copy_replacement_pause;
 mod mirror_strike_redirect;
 mod misleading_signpost_reselect_attack_target;
 mod mistcaller_enter_wasnt_cast_exile;
