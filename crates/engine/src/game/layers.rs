@@ -154,7 +154,10 @@ impl LayerZoneObjectCache {
 /// exactly that comparison) and `TargetFilter::SpecificObject { id }` to
 /// `object_id == id`. Neither variant carries a `FilterProp`, a zone marker or
 /// a controller clause that could admit a second object.
-fn filter_names_single_object(filter: &TargetFilter, source_id: ObjectId) -> Option<ObjectId> {
+pub(super) fn filter_names_single_object(
+    filter: &TargetFilter,
+    source_id: ObjectId,
+) -> Option<ObjectId> {
     match filter {
         TargetFilter::SelfRef => Some(source_id),
         TargetFilter::SpecificObject { id } => Some(*id),

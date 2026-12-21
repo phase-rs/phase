@@ -3,9 +3,10 @@ use crate::database::synthesis::KeywordTriggerInstaller;
 use crate::database::CardDatabase;
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    AbilityDefinition, ChoiceType, ConjureSource, CopiableValues, Effect, PtValue, QuantityExpr,
-    ReplacementCondition, ReplacementDefinition, ReplacementMode, RestrictionExpiry,
-    StaticDefinition, TargetFilter, TriggerDefinition, TriggerDefinitionOccurrenceRef,
+    AbilityDefinition, ChoiceType, ConjureSource, ContinuousModification, CopiableValues, Effect,
+    PtValue, QuantityExpr, ReplacementCondition, ReplacementDefinition, ReplacementMode,
+    RestrictionExpiry, StaticDefinition, TargetFilter, TriggerDefinition,
+    TriggerDefinitionOccurrenceRef,
 };
 // `VoteSubject` is NOT re-imported here: `mod tests`'s only use of it
 // (`crate::types::ability::VoteSubject::Named`) is fully qualified, so a gated
@@ -28,11 +29,12 @@ use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use super::game_object::{BackFaceData, GameObject};
+use super::layers::{filter_names_single_object, transient_effect_is_live};
 use super::morph::apply_face_down_creature_characteristics;
 use super::public_state::{
     bump_state_revision, finalize_public_state, mark_public_state_all_dirty,
@@ -2067,29 +2069,119 @@ fn collect_meld_effects_from_ability<'a>(
     }
 }
 
-/// Re-apply printed faces from `db` to every object that carries a `printed_ref`.
+fn restore_missing_back_face_layout(
+    back_face: &mut BackFaceData,
+    db: &CardDatabase,
+    card_face: &CardFace,
+) {
+    if back_face.layout_kind.is_some() {
+        return;
+    }
+    back_face.layout_kind = db
+        .get_by_name(&card_face.name)
+        .and_then(|rules| match &rules.layout {
+            CardLayout::Adventure(..) => Some(LayoutKind::Adventure),
+            CardLayout::Transform(..) => Some(LayoutKind::Transform),
+            CardLayout::Modal(..) => Some(LayoutKind::Modal),
+            CardLayout::Meld(..) => Some(LayoutKind::Meld),
+            CardLayout::Omen(..) => Some(LayoutKind::Omen),
+            // CR 710.1b: restore the flip tag to keep the stored alternative
+            // half out of the double-faced paths.
+            CardLayout::Flip(..) => Some(LayoutKind::Flip),
+            // CR 722.2b + CR 722.2c: the prepare spell is a copiable alternative
+            // of one card. Its tag keeps it out of the double-faced paths.
+            CardLayout::Prepare(..) => Some(LayoutKind::Prepare),
+            _ => None,
+        })
+        .or_else(|| {
+            // Export-loaded databases have no CardRules.
+            card_face
+                .scryfall_oracle_id
+                .as_deref()
+                .and_then(|id| db.get_layout_kind(id))
+        });
+}
+
+fn populate_specialize_faces(obj: &mut GameObject, db: &CardDatabase, card_face: &CardFace) {
+    if obj.specialize_faces.is_none() {
+        if let Some(CardLayout::Specialize(_, variants)) =
+            db.get_by_name(&card_face.name).map(|rules| &rules.layout)
+        {
+            obj.specialize_faces =
+                Some(super::specialize::specialize_faces_from_variants(variants));
+        }
+    }
+}
+
+/// Refresh printed faces, or only native metadata for a saved Layer-1 copy.
 /// Does not finalize public state or flush layers.
 fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) -> (bool, bool) {
     let object_ids: Vec<_> = state.objects.keys().copied().collect();
     let mut refreshed_ids = Vec::new();
     let mut changed_any = false;
     let mut changed_battlefield = false;
+    let copied_ids: HashSet<_> = state
+        .transient_continuous_effects
+        .iter()
+        .filter(|effect| {
+            effect.modifications.iter().any(|modification| {
+                matches!(modification, ContinuousModification::CopyValues { .. })
+            }) && transient_effect_is_live(state, effect)
+        })
+        .filter_map(|effect| filter_names_single_object(&effect.affected, effect.source_id))
+        .collect();
 
     for object_id in object_ids {
-        let Some(printed_ref) = state
-            .objects
-            .get(&object_id)
-            .and_then(|obj| obj.printed_ref.clone())
-        else {
+        let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-
-        let Some(card_face) = db.get_face_by_printed_ref(&printed_ref).cloned() else {
-            continue;
-        };
-
-        let object = &state.objects[&object_id];
         let zone = object.zone;
+        // Equal printed refs use the normal refresh; there is no different face to protect.
+        // CR 613.2a: otherwise live effects restore copy and merge overlays.
+        // CR 702.26f: an expired copy can stay frozen in the live fields until phase-in.
+        if (object.base_printed_ref.is_none() || object.printed_ref != object.base_printed_ref)
+            && (copied_ids.contains(&object_id)
+                || (object.base_printed_ref.is_some() && object.is_phased_out_permanent()))
+        {
+            changed_battlefield |= zone == Zone::Battlefield;
+            // CR 111.3: token art does not identify the token's stored faces.
+            if !object.component_is_represented_by_a_card() {
+                continue;
+            }
+            let Some(card_face) = object
+                .base_printed_ref
+                .as_ref()
+                .and_then(|identity| db.get_face_by_printed_ref(identity))
+            else {
+                continue;
+            };
+            let obj = state
+                .objects
+                .get_mut(&object_id)
+                .expect("id from live keys");
+            if let Some(back_face) = obj.back_face.as_mut() {
+                restore_missing_back_face_layout(back_face, db, card_face);
+            } else if !obj.is_face_down_component() {
+                // CR 701.27a + CR 708.2a: recover the other face, not a face-down stash.
+                obj.back_face = back_face_for_card_face_with_printed_ref(
+                    db,
+                    card_face,
+                    obj.base_printed_ref.as_ref(),
+                );
+            }
+            populate_specialize_faces(obj, db, card_face);
+            changed_any = true;
+            continue;
+        }
+
+        let Some(printed_ref) = object.printed_ref.as_ref() else {
+            continue;
+        };
+
+        let Some(card_face) = db.get_face_by_printed_ref(printed_ref).cloned() else {
+            continue;
+        };
+
         let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
         // CR 112.1 + CR 611.2c: the paid rules modification belongs to this
         // actual spell, including its parked resolving carrier, until Stack exit.
@@ -2175,30 +2267,8 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 // reference names whatever the token copies (Encouraging Aviator under
                 // Mirrorweave), so inferring from it would make a double-faced token
                 // single-faced.
-                if !obj.is_token && back_face.layout_kind.is_none() {
-                    back_face.layout_kind = db
-                        .get_by_name(&card_face.name)
-                        .and_then(|rules| match &rules.layout {
-                            CardLayout::Adventure(..) => Some(LayoutKind::Adventure),
-                            CardLayout::Transform(..) => Some(LayoutKind::Transform),
-                            CardLayout::Modal(..) => Some(LayoutKind::Modal),
-                            CardLayout::Meld(..) => Some(LayoutKind::Meld),
-                            CardLayout::Omen(..) => Some(LayoutKind::Omen),
-                            // CR 710.1b: restore the flip tag so a reloaded
-                            // flip permanent's stashed alternative face stays
-                            // excluded from the double-faced paths.
-                            CardLayout::Flip(..) => Some(LayoutKind::Flip),
-                            // CR 722.2b + CR 722.2c: a preparation card's prepare spell is a stored alternative of one card, so its face keeps the `Prepare` tag (a single-faced alternative, not a double face).
-                            CardLayout::Prepare(..) => Some(LayoutKind::Prepare),
-                            _ => None,
-                        })
-                        .or_else(|| {
-                            // Fallback for export-loaded databases where `cards` is empty.
-                            card_face
-                                .scryfall_oracle_id
-                                .as_deref()
-                                .and_then(|id| db.get_layout_kind(id))
-                        });
+                if !obj.is_token {
+                    restore_missing_back_face_layout(back_face, db, &card_face);
                 }
             }
 
@@ -2227,15 +2297,7 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 continue;
             }
 
-            // Digital-only Specialize: load all specialized faces for runtime choice.
-            if obj.specialize_faces.is_none() {
-                if let Some(rules) = db.get_by_name(&card_face.name) {
-                    if let CardLayout::Specialize(_, variants) = &rules.layout {
-                        obj.specialize_faces =
-                            Some(super::specialize::specialize_faces_from_variants(variants));
-                    }
-                }
-            }
+            populate_specialize_faces(obj, db, &card_face);
 
             populate_back_face_if_dfc(obj, db, &card_face);
             if let Some(prohibition) = cast_prohibition {

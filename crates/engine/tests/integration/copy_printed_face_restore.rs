@@ -2,6 +2,7 @@ use std::sync::{Arc, LazyLock};
 
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::GameObject;
+use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
     install_card_db, printed_ref_from_face, rehydrate_game_from_card_db_with_finalization,
@@ -9,10 +10,11 @@ use engine::game::printed_cards::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
+use engine::types::ability::{ContinuousModification, TargetFilter, TargetRef};
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::game_state::{
-    PersistedGameState, PersistedRestoreFinalization, ReplacementChoiceKind, WaitingFor,
+    CastingVariant, PersistedGameState, PersistedRestoreFinalization, ReplacementChoiceKind,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -53,7 +55,42 @@ fn save(runner: &GameRunner) -> Value {
     serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap()
 }
 
-fn reload_copy(saved: Value, recipient: ObjectId, base: &str, live: &str) -> GameRunner {
+#[derive(PartialEq, Eq)]
+enum CopySaveFormat {
+    Stamped,
+    PreStamp,
+}
+
+fn reload_copy(
+    mut saved: Value,
+    recipient: ObjectId,
+    base: &str,
+    live: &str,
+    format: CopySaveFormat,
+) -> GameRunner {
+    if format == CopySaveFormat::PreStamp {
+        saved
+            .as_object_mut()
+            .unwrap()
+            .remove("block_history_format");
+        let board = &mut saved["state"];
+        board["resolution_state_version"] = Value::from(3);
+        for object in board["objects"].as_object_mut().unwrap().values_mut() {
+            object.as_object_mut().unwrap().remove("layer1_copy_effect");
+        }
+        // v0.97.0 persisted the same per-recipient CopyValues effect and
+        // flat display fields, but had no token_art field in the effect.
+        for effect in board["transient_continuous_effects"]
+            .as_array_mut()
+            .unwrap()
+        {
+            for modification in effect["modifications"].as_array_mut().unwrap() {
+                if modification["type"] == "CopyValues" {
+                    modification.as_object_mut().unwrap().remove("token_art");
+                }
+            }
+        }
+    }
     let state = serde_json::from_str::<PersistedGameState>(&saved.to_string())
         .expect("JSON save decodes")
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
@@ -61,13 +98,35 @@ fn reload_copy(saved: Value, recipient: ObjectId, base: &str, live: &str) -> Gam
         .finalize_after_rehydration(|state| {
             let object = &state.objects[&recipient];
             assert_eq!(object.zone, Zone::Battlefield);
-            assert!(object.layer1_copy_effect.is_some(), "saved copy is active");
+            assert_eq!(
+                object.layer1_copy_effect.is_some(),
+                format == CopySaveFormat::Stamped,
+                "copy stamp presence before rehydration"
+            );
             assert_face(object, live);
             assert_eq!(object.base_name, base, "saved base precedes rehydration");
             assert_eq!(
                 object.base_printed_ref,
                 printed_ref_from_face(db().get_face_by_name(base).unwrap()),
                 "saved base art precedes rehydration"
+            );
+            if format == CopySaveFormat::PreStamp {
+                assert_ne!(
+                    object.base_printed_ref, object.printed_ref,
+                    "legacy copy shows another printed face"
+                );
+            }
+            assert!(
+                state.transient_continuous_effects.iter().any(|effect| {
+                    matches!(effect.affected, TargetFilter::SpecificObject { id } if id == recipient)
+                        && effect.modifications.iter().any(|modification| {
+                            matches!(modification,
+                                ContinuousModification::CopyValues { values, display }
+                                    if values.name == live && display.printed_ref == object.printed_ref
+                            )
+                        })
+                }),
+                "saved copy effect targets the recipient and carries the live face"
             );
             state
                 .format_config
@@ -168,9 +227,15 @@ fn mirrorweave_reload_keeps_landfall_until_bears_revert_at_cleanup() {
     scenario.add_real_card(P1, "Forest", Zone::Library, db());
     let mut control = build(scenario);
     mirrorweave(&mut control, weave, lynx);
-    let restored = reload_copy(save(&control), bears, BEARS, LYNX);
+    let saved = save(&control);
+    let restored = reload_copy(saved.clone(), bears, BEARS, LYNX, CopySaveFormat::Stamped);
+    let legacy = reload_copy(saved, bears, BEARS, LYNX, CopySaveFormat::PreStamp);
 
-    for (branch, mut runner) in [("no reload", control), ("reloaded", restored)] {
+    for (branch, mut runner) in [
+        ("no reload", control),
+        ("reloaded", restored),
+        ("pre-stamp reload", legacy),
+    ] {
         // CR 707.2: the live copy has the Lynx's rules text as well as its name and P/T.
         assert_face(&runner.state().objects[&bears], LYNX);
         assert_pt(&runner.state().objects[&bears], 0, 1);
@@ -201,6 +266,94 @@ fn mirrorweave_reload_keeps_landfall_until_bears_revert_at_cleanup() {
         assert_pt(&runner.state().objects[&lynx], 2, 3);
         assert_pt(&runner.state().objects[&bears], 2, 2);
     }
+}
+
+#[test]
+fn mirrorweave_same_face_reload_refreshes_printed_landfall() {
+    let mut scenario = scenario_at(Phase::PostCombatMain, 4);
+    let donor = scenario.add_real_card(P0, LYNX, Zone::Battlefield, db());
+    let recipient = scenario.add_real_card(P0, LYNX, Zone::Battlefield, db());
+    let weave = scenario.add_real_card(P0, "Mirrorweave", Zone::Hand, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db());
+    scenario.add_real_card(P1, "Forest", Zone::Library, db());
+    let mut control = build(scenario);
+    mirrorweave(&mut control, weave, donor);
+    let object = &control.state().objects[&recipient];
+    assert_eq!(object.base_printed_ref, object.printed_ref);
+
+    let mut saved = save(&control);
+    let recipient_key = recipient.0.to_string();
+    let triggers = saved["state"]["objects"][recipient_key.as_str()]["base_trigger_definitions"]
+        .as_array_mut()
+        .expect("control save includes the Lynx's printed triggers");
+    assert!(!triggers.is_empty());
+    triggers.clear();
+
+    let mut restored = reload_copy(saved, recipient, LYNX, LYNX, CopySaveFormat::Stamped);
+    opponent_upkeep(&mut restored);
+    // CR 514.2: the copy has expired, so the recipient uses its printed abilities.
+    assert!(restored.state().objects[&recipient]
+        .layer1_copy_effect
+        .is_none());
+
+    next_own_main(&mut restored);
+    play_forest(&mut restored, forest);
+    restored.advance_until_stack_empty();
+    assert_settled(&restored);
+    // CR 603.6a: both Lynxes trigger when the land enters.
+    assert_pt(&restored.state().objects[&donor], 2, 3);
+    assert_pt(&restored.state().objects[&recipient], 2, 3);
+}
+
+#[test]
+fn mirrorweave_reload_after_phased_out_copy_expires() {
+    let mut scenario = scenario_at(Phase::PostCombatMain, 5);
+    let bears = scenario.add_real_card(P0, BEARS, Zone::Battlefield, db());
+    let lynx = scenario.add_real_card(P0, LYNX, Zone::Battlefield, db());
+    let weave = scenario.add_real_card(P0, "Mirrorweave", Zone::Hand, db());
+    let slip = scenario.add_real_card(P0, "Slip Out the Back", Zone::Hand, db());
+    scenario.add_real_card(P0, "Forest", Zone::Library, db());
+    scenario.add_real_card(P1, "Forest", Zone::Library, db());
+    let mut runner = build(scenario);
+    mirrorweave(&mut runner, weave, lynx);
+    runner
+        .cast(slip)
+        .target_object(bears)
+        .resolve()
+        .assert_zone(&[slip], Zone::Graveyard);
+    assert_settled(&runner);
+    opponent_upkeep(&mut runner);
+
+    // CR 702.26f: Mirrorweave has expired, but the phased-out Bears still show the Lynx.
+    assert!(runner.state().transient_continuous_effects.is_empty());
+    let object = &runner.state().objects[&bears];
+    assert!(object.is_phased_out_permanent());
+    assert_face(object, LYNX);
+
+    let state = serde_json::from_str::<PersistedGameState>(&save(&runner).to_string())
+        .unwrap()
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .unwrap()
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                db(),
+                CardDbRehydrationFinalization::Defer,
+            );
+            install_card_db(state, Arc::clone(db()));
+            Ok(())
+        })
+        .unwrap();
+    assert!(state.objects[&bears].is_phased_out_permanent());
+    assert_face(&state.objects[&bears], LYNX);
+
+    let mut restored = GameRunner::from_state(state);
+    next_own_main(&mut restored);
+    // CR 702.26a + CR 702.26d: it phases in at untap with Slip's counter.
+    let object = &restored.state().objects[&bears];
+    assert!(object.is_phased_in_permanent());
+    assert_face(object, BEARS);
+    assert_pt(object, 3, 3);
 }
 
 fn cast_clone_as(
@@ -265,10 +418,16 @@ fn clone_reload_bounces_as_clone_and_can_choose_a_new_copy() {
     let bounce = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db());
     let mut control = build(scenario);
     cast_clone_as(&mut control, clone, lynx, bears, lynx);
-    let restored = reload_copy(save(&control), clone, CLONE, LYNX);
+    let saved = save(&control);
+    let restored = reload_copy(saved.clone(), clone, CLONE, LYNX, CopySaveFormat::Stamped);
+    let legacy = reload_copy(saved, clone, CLONE, LYNX, CopySaveFormat::PreStamp);
     let clone_face = db().get_face_by_name(CLONE).unwrap();
 
-    for (branch, mut runner) in [("no reload", control), ("reloaded", restored)] {
+    for (branch, mut runner) in [
+        ("no reload", control),
+        ("reloaded", restored),
+        ("pre-stamp reload", legacy),
+    ] {
         assert_face(&runner.state().objects[&clone], LYNX);
         runner
             .cast(bounce)
@@ -318,7 +477,7 @@ fn mirrorweave_reload_preserves_lynx_token_rules_and_art_after_cleanup() {
     assert_face(&control.state().objects[&token], LYNX);
     let lynx_art = control.state().objects[&token].printed_ref.clone();
     mirrorweave(&mut control, weave, bears);
-    let restored = reload_copy(save(&control), token, LYNX, BEARS);
+    let restored = reload_copy(save(&control), token, LYNX, BEARS, CopySaveFormat::Stamped);
 
     for (branch, mut runner) in [("no reload", control), ("reloaded", restored)] {
         assert_face(&runner.state().objects[&token], BEARS);
@@ -344,18 +503,119 @@ fn mirrorweave_reload_preserves_lynx_token_rules_and_art_after_cleanup() {
 }
 
 #[test]
-fn mirrorweave_legacy_delver_reload_recovers_its_missing_transform_face() {
+fn mutate_pre_stamp_reload_splits_into_the_original_cards() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_mana_pool(
+        P0,
+        [
+            ManaType::Green,
+            ManaType::Green,
+            ManaType::Blue,
+            ManaType::Blue,
+        ]
+        .into_iter()
+        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let bears = scenario.add_real_card(P0, BEARS, Zone::Battlefield, db());
+    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let bounce = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db());
+    let mut runner = build(scenario);
+    runner
+        .cast(gemrazer)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(bears)
+        .commit();
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::MutateMergeChoice { player: P0, merging_id, target_id }
+            if merging_id == gemrazer && target_id == bears
+    ));
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        })
+        .unwrap();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+
+    let mut restored = reload_copy(
+        save(&runner),
+        bears,
+        BEARS,
+        "Gemrazer",
+        CopySaveFormat::PreStamp,
+    );
+    // CR 702.140e: the pile still has Gemrazer on top.
+    assert_face(&restored.state().objects[&bears], "Gemrazer");
+    assert_pt(&restored.state().objects[&bears], 4, 4);
+    // CR 730.3: Unsummon returns each component as its own card.
+    restored
+        .cast(bounce)
+        .target_object(bears)
+        .resolve()
+        .assert_zone(&[bears, gemrazer], Zone::Hand);
+    assert_settled(&restored);
+    assert_face(&restored.state().objects[&bears], BEARS);
+    assert_face(&restored.state().objects[&gemrazer], "Gemrazer");
+}
+
+#[test]
+fn mirrorweave_pre_stamp_reload_reverts_to_delver_from_its_other_face() {
     let mut scenario = scenario_at(Phase::End, 4);
     let donor = scenario.add_real_card(P0, DELVER, Zone::Battlefield, db());
+    let recipient = scenario.add_real_card(P1, DELVER, Zone::Battlefield, db());
+    let opt = scenario.add_real_card(P1, "Opt", Zone::Library, db());
+    let weave = scenario.add_real_card(P0, "Mirrorweave", Zone::Hand, db());
+    let mut runner = build(scenario);
+    runner
+        .act(GameAction::Transform { object_id: donor })
+        .unwrap();
+    assert_face(&runner.state().objects[&donor], ABERRATION);
+    assert_eq!(
+        runner.state().objects[&donor]
+            .printed_ref
+            .as_ref()
+            .unwrap()
+            .oracle_id,
+        runner.state().objects[&recipient]
+            .printed_ref
+            .as_ref()
+            .unwrap()
+            .oracle_id,
+    );
+    mirrorweave(&mut runner, weave, donor);
+
+    let mut restored = reload_copy(
+        save(&runner),
+        recipient,
+        DELVER,
+        ABERRATION,
+        CopySaveFormat::PreStamp,
+    );
+    assert_face(&restored.state().objects[&recipient], ABERRATION);
+    assert_delver_upkeep_after_copy(&mut restored, recipient, opt, "pre-stamp reload");
+}
+
+#[test]
+fn mirrorweave_legacy_delver_reload_recovers_its_missing_transform_face() {
+    for copied_face in [DELVER, LYNX] {
+        assert_delver_recovers_missing_transform_face(copied_face);
+    }
+}
+
+fn assert_delver_recovers_missing_transform_face(copied_face: &str) {
+    let mut scenario = scenario_at(Phase::End, 4);
+    let donor = scenario.add_real_card(P0, copied_face, Zone::Battlefield, db());
     let recipient = scenario.add_real_card(P1, DELVER, Zone::Battlefield, db());
     let opt = scenario.add_real_card(P1, "Opt", Zone::Library, db());
     let weave = scenario.add_real_card(P0, "Mirrorweave", Zone::Hand, db());
     let mut control = build(scenario);
     mirrorweave(&mut control, weave, donor);
 
-    // A same-face donor isolates the missing-face repair from the wrong-base bug.
-    // Omit only the recipient's stored other face, as in the old save. The
-    // no-reload control keeps the face installed during ordinary card loading.
+    // Omit only the recipient's stored other face; the control keeps it.
     let mut saved = save(&control);
     let recipient_key = recipient.0.to_string();
     let removed = saved["state"]["objects"][recipient_key.as_str()]
@@ -364,35 +624,51 @@ fn mirrorweave_legacy_delver_reload_recovers_its_missing_transform_face() {
         .remove("back_face")
         .expect("current save includes Delver's other face");
     assert_eq!(removed["name"], ABERRATION);
-    let restored = reload_copy(saved, recipient, DELVER, DELVER);
+    let restored = reload_copy(
+        saved,
+        recipient,
+        DELVER,
+        copied_face,
+        CopySaveFormat::Stamped,
+    );
 
     for (branch, mut runner) in [("no reload", control), ("reloaded", restored)] {
-        opponent_upkeep(&mut runner);
-        assert!(runner.state().objects[&recipient]
-            .layer1_copy_effect
-            .is_none());
-        assert_eq!(runner.state().stack.len(), 1);
-        assert_eq!(runner.state().stack[0].source_id, recipient);
-        assert_eq!(runner.state().players[1].library[0], opt);
-        runner.pass_both_players();
-        // CR 608.2d + CR 701.27a: accept Delver's reveal, then transform on the instant.
-        assert!(
-            matches!(runner.state().waiting_for,
-                WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == recipient
-            ),
-            "{branch}: Delver must offer to reveal Opt"
-        );
-        runner
-            .act(GameAction::DecideOptionalEffect { accept: true })
-            .unwrap();
-        assert_settled(&runner);
-        let object = &runner.state().objects[&recipient];
-        assert_eq!(
-            object.name, ABERRATION,
-            "{branch}: Delver transforms after cleanup"
-        );
-        assert!(object.transformed);
-        assert_face(object, ABERRATION);
-        assert_pt(object, 3, 2);
+        assert_face(&runner.state().objects[&recipient], copied_face);
+        assert_delver_upkeep_after_copy(&mut runner, recipient, opt, branch);
     }
+}
+
+fn assert_delver_upkeep_after_copy(
+    runner: &mut GameRunner,
+    recipient: ObjectId,
+    opt: ObjectId,
+    branch: &str,
+) {
+    opponent_upkeep(runner);
+    let object = &runner.state().objects[&recipient];
+    assert_face(object, DELVER);
+    assert!(object.layer1_copy_effect.is_none());
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, recipient);
+    assert_eq!(runner.state().players[1].library[0], opt);
+    runner.pass_both_players();
+    // CR 608.2d + CR 701.27a: accept Delver's reveal, then transform on the instant.
+    assert!(
+        matches!(runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == recipient
+        ),
+        "{branch}: Delver must offer to reveal Opt"
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert_settled(runner);
+    let object = &runner.state().objects[&recipient];
+    assert_eq!(
+        object.name, ABERRATION,
+        "{branch}: Delver transforms after cleanup"
+    );
+    assert!(object.transformed);
+    assert_face(object, ABERRATION);
+    assert_pt(object, 3, 2);
 }
