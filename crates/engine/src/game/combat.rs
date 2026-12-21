@@ -1873,17 +1873,9 @@ fn entry_blocking_attacker_is_live(
     let Some((target, _)) = active_attack_target(state, info) else {
         return false;
     };
-    match target {
-        AttackTarget::Player(player) => player == blocker_controller,
-        AttackTarget::Planeswalker(id) => state
-            .objects
-            .get(&id)
-            .is_some_and(|object| object.controller == blocker_controller),
-        AttackTarget::Battle(id) => state
-            .objects
-            .get(&id)
-            .is_some_and(|object| object.protector() == Some(blocker_controller)),
-    }
+    // CR 508.5: the attacked player, the planeswalker's controller or the
+    // battle's protector.
+    defending_player_for_target(state, target) == Some(blocker_controller)
 }
 
 /// CR 509.4 + CR 506.3e: the live attackers a creature put onto the
