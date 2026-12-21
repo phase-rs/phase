@@ -6623,8 +6623,9 @@ impl ResolutionStack {
 /// Version 27 decides every entry replacement of a multi-member battlefield
 /// batch in staged approval, against the pre-entry board and the life totals
 /// from before the batch's first choice. Earlier writers delivered those
-/// members one at a time; their paused batches with an entrant still to
-/// deliver are refused (`refuse_legacy_unstaged_battlefield_batches`).
+/// members one at a time; their paused batches whose remaining entrants a
+/// conditional replacement could decide are refused
+/// (`refuse_legacy_unstaged_battlefield_batches`).
 pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 27;
 
 /// The last writer that delivered a multi-member battlefield batch one member
@@ -8650,23 +8651,26 @@ const LEGACY_COORDINATED_REVEAL_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_COOR
 const LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH: This saved game paused while several cards were entering the battlefield at the same time, and an earlier version decided their entries one card at a time. The board and life totals those entries must be decided against cannot be recovered from this save.";
 
 /// CR 614.12 + CR 614.12a + CR 110.1: refuse an older writer's paused
-/// unstaged battlefield batch that still has an entrant to deliver while
-/// another member of the same simultaneous entry has entered or is paused.
+/// unstaged battlefield batch whose remaining entries cannot be decided
+/// correctly from the save.
 ///
 /// Writers up to `LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION`
 /// delivered such a batch one member at a time: each later member's entry
 /// replacements were checked after the earlier members had entered, after
 /// their life payments (Breeding Pool) and after their post-entry effects
 /// (Land Equilibrium's sacrifice). The save records neither the board nor the
-/// life totals from before the cards entered together, and resuming would
-/// keep checking later members against a board and life totals that earlier
-/// members already changed (Hinterland Harbor, Lakeside Shack). Those entries
-/// cannot be decided correctly from the save, so it is refused at load.
+/// life totals from before the cards entered together. A conditional entry
+/// replacement on a member still to deliver (Hinterland Harbor, Lakeside
+/// Shack, or Land Equilibrium itself) would be checked against a board and
+/// life totals that earlier members already changed, and a member that needs
+/// the pre-entry board (Devour, counts of other permanents, Clone) cannot get
+/// it when the save captured none. Such a save is refused at load.
 ///
-/// A batch with at most one battlefield entrant, or whose battlefield
-/// entrants have all been delivered, resumes unchanged: no remaining entry
-/// decision depends on a co-entrant. Staged batches already decide every
-/// member before delivery and are not affected.
+/// Every other pause resumes unchanged: a lone entrant, a batch whose
+/// entrants have all been delivered, or remaining entrants whose entry no
+/// conditional replacement can decide and whose pre-entry board the save
+/// already carries (a Devour cohort). Staged batches decide every member
+/// before delivery and are not affected.
 fn refuse_legacy_unstaged_battlefield_batches(state: &GameState) -> Result<(), String> {
     for frame in state.resolution_stack.frames.iter() {
         let ResolutionFrame::BatchDelivery(batch) = frame else {
@@ -8696,33 +8700,66 @@ fn refuse_legacy_unstaged_battlefield_batches(state: &GameState) -> Result<(), S
                 _ => None,
             })
             .collect();
-        let paused_entrant = batch.paused_current.as_ref().filter(|paused| {
-            paused.terminal_completion.is_none()
-                && matches!(
-                    paused.expected_event,
-                    ProposedEvent::ZoneChange {
-                        to: Zone::Battlefield,
-                        ..
-                    }
-                )
-        });
+        let paused_entrant = batch
+            .paused_current
+            .as_ref()
+            .filter(|paused| {
+                paused.terminal_completion.is_none()
+                    && matches!(
+                        paused.expected_event,
+                        ProposedEvent::ZoneChange {
+                            to: Zone::Battlefield,
+                            ..
+                        }
+                    )
+            })
+            .map(|paused| paused.member.object_id);
         if let Some(paused) = paused_entrant {
-            entered.remove(&paused.member.object_id);
+            entered.remove(&paused);
         }
-        let undelivered_entrants = if batch.requests.is_empty() {
+        let suffix_entrants: Vec<ObjectId> = if batch.requests.is_empty() {
             if batch.destination == Zone::Battlefield {
-                batch.remaining.len()
+                batch.remaining.clone()
             } else {
-                0
+                Vec::new()
             }
         } else {
             batch
                 .requests
                 .iter()
                 .filter(|request| request.destination == Zone::Battlefield)
-                .count()
-        } + usize::from(paused_entrant.is_some());
-        if undelivered_entrants > 0 && entered.len() + undelivered_entrants >= 2 {
+                .map(|request| request.object_id)
+                .collect()
+        };
+        let undelivered: Vec<ObjectId> =
+            paused_entrant.into_iter().chain(suffix_entrants).collect();
+        if undelivered.is_empty() || entered.len() + undelivered.len() < 2 {
+            continue;
+        }
+        // CR 614.12: a conditional replacement that could modify how a
+        // remaining member enters — its own (check lands, Lakeside Shack) or
+        // another permanent's (Land Equilibrium).
+        let has_conditional_entry_replacement = |id: &ObjectId| {
+            state.objects.get(id).is_some_and(|object| {
+                object.replacement_definitions.iter_all().any(|def| {
+                    matches!(
+                        def.event,
+                        crate::types::replacements::ReplacementEvent::Moved
+                    ) && def.condition.is_some()
+                })
+            })
+        };
+        let conditional_entry = undelivered
+            .iter()
+            .chain(state.battlefield.iter())
+            .any(has_conditional_entry_replacement);
+        // CR 614.12 + CR 614.13a: a remaining member that reads the pre-entry
+        // board, from a save that never captured it.
+        let missing_pre_entry_board = batch.pre_entry_battlefield.is_none()
+            && undelivered.iter().any(|id| {
+                crate::game::engine_replacement::object_needs_pre_entry_battlefield(state, *id)
+            });
+        if conditional_entry || missing_pre_entry_board {
             return Err(LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESTORE_ERROR.to_string());
         }
     }
