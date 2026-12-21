@@ -16494,6 +16494,65 @@ fn condition_tests_scoped_player(condition: &AbilityCondition) -> bool {
     }
 }
 
+/// CR 608.2c + CR 109.5: whether a `player_scope` life-loss head is gated on a
+/// fact about the whole table rather than about the player being iterated ("If
+/// you control a Vampire, each opponent loses 2 life and you gain 2 life"). The
+/// fan-out driver settles such a gate once, before any seat acts: the "if"
+/// covers the whole clause, including the unscoped instructions that
+/// `split_player_scope_chain` detaches, and a "this way" ledger must not be
+/// re-read between seats.
+///
+/// Deliberately a closed list: any other effect or condition shape keeps the
+/// per-seat evaluation.
+fn scope_gate_is_table_wide(ability: &ResolvedAbility) -> bool {
+    if ability.player_scope.is_none()
+        || !matches!(ability.effect, Effect::LoseLife { target: None, .. })
+    {
+        return false;
+    }
+    let Some(condition) = ability.condition.as_ref() else {
+        return false;
+    };
+    if condition_references_scoped_player(condition) {
+        return false;
+    }
+    match condition {
+        AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref { qty },
+            rhs: QuantityExpr::Fixed { .. },
+            ..
+        } => match qty {
+            QuantityRef::ObjectCount { .. } => true,
+            QuantityRef::PropertyAggregate(aggregate) => {
+                matches!(aggregate.source(), CardTypeSetSource::Objects { .. })
+            }
+            QuantityRef::ZoneCardCount { scope, .. } => {
+                *scope != crate::types::ability::CountScope::ScopedPlayer
+            }
+            QuantityRef::CountersOn { scope, .. } => *scope == ObjectScope::Source,
+            _ => false,
+        },
+        AbilityCondition::ZoneChangedThisWay {
+            arrival_controller: None,
+            ..
+        } => !node_references_scoped_player(ability),
+        _ => false,
+    }
+}
+
+/// CR 608.2c: `ability` with its settled-true table-wide gate
+/// ([`scope_gate_is_table_wide`]) removed, including the copies repeated on its
+/// continuation steps, and with the branch that can no longer run dropped.
+/// Boxed to stay out of `resolve_chain_body`'s recursive frame.
+#[inline(never)]
+fn settled_table_gate(ability: &ResolvedAbility) -> Box<ResolvedAbility> {
+    let shared = settle_shared_continuation_gate(ability);
+    rebound_ability(shared.as_ref().unwrap_or(ability), |settled| {
+        settled.condition = None;
+        settled.else_ability = None;
+    })
+}
+
 /// CR 608.2c + CR 109.5: which seat, if any, a settled-discard reader scopes
 /// to. A clause bound to a `player_scope` seat narrows to that seat only when
 /// the printed clause itself asks about that player (`node_references_scoped_player`,
@@ -32957,6 +33016,18 @@ fn resolve_chain_body(
         return drive_repeat_for_outermost(state, ability, events, depth, payment_choice);
     }
 
+    // CR 608.2c: a table-wide gate on the whole clause is checked once, before
+    // the fan-out and its split. True: the seats and the detached tail run
+    // ungated. False: no fan-out; the false-condition path below resolves the
+    // clause once for its controller.
+    let table_gate = ability
+        .condition
+        .as_ref()
+        .filter(|_| scope_gate_is_table_wide(ability))
+        .map(|condition| evaluate_condition(condition, state, ability));
+    let settled_gate = (table_gate == Some(true)).then(|| settled_table_gate(ability));
+    let ability = settled_gate.as_deref().unwrap_or(ability);
+
     // CR 608.2: player_scope iteration — when an ability has player_scope set,
     // execute the scoped instruction once per matching player. Runtime keeps
     // the scoped player as the acting `controller` for legacy effect handlers
@@ -32972,10 +33043,11 @@ fn resolve_chain_body(
     // self-iterating APNAP effect — it seeds its own per-player continuation and
     // must receive `player_scope` intact rather than being fanned out here.
     let driver_scope = ability.player_scope.as_ref().filter(|_| {
-        !matches!(
-            ability.effect,
-            Effect::ChooseAndSacrificeRest { .. } | Effect::EachPlayerCopyChosen { .. }
-        )
+        table_gate != Some(false)
+            && !matches!(
+                ability.effect,
+                Effect::ChooseAndSacrificeRest { .. } | Effect::EachPlayerCopyChosen { .. }
+            )
     });
     if let Some(scope) = driver_scope {
         let scoped_events_before = events.len();

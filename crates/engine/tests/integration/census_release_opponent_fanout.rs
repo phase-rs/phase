@@ -164,6 +164,12 @@ fn unholy_annex(demon_controller: Option<PlayerId>) -> GameRunner {
     settle(&mut r);
     r.advance_to_end_step();
     settle(&mut r);
+    // With a Demon out, the first advance stops at declare attackers.
+    if r.state().phase != Phase::End {
+        r.advance_to_end_step();
+        settle(&mut r);
+    }
+    assert_eq!(r.state().phase, Phase::End);
     r
 }
 
@@ -323,4 +329,61 @@ fn diregraf_scavenger_exiling_a_creature_card_drains_each_opponent_once() {
     settle(&mut r);
     assert_eq!(zone(&r, bears), Zone::Exile);
     assert_eq!(lives(&r), [22, 18, 18]);
+}
+
+/// Each opponent is judged by their own hand, so this gate stays per seat.
+#[test]
+fn tinybones_drains_only_the_empty_handed_opponent() {
+    let mut s = table();
+    let tinybones = card(&mut s, P0, "Tinybones, Trinket Thief", Zone::Battlefield);
+    s.with_cards_in_hand(P2, &["Held"]);
+    let mut r = s.build();
+    r.act(GameAction::ActivateAbility {
+        source_id: tinybones,
+        ability_index: 0,
+        payment_mode: Default::default(),
+    })
+    .expect("activate the drain");
+    settle(&mut r);
+    assert_eq!(lives(&r), [20, 10, 20]);
+}
+
+/// Activate Vohar's loot and discard `discarded` at the paused choice.
+fn vohar_discarding(discarded: &str) -> GameRunner {
+    let mut s = table();
+    let vohar = card(&mut s, P0, "Vohar, Vodalian Desecrator", Zone::Battlefield);
+    let pick = card(&mut s, P0, discarded, Zone::Hand);
+    let mut r = s.build();
+    r.act(GameAction::ActivateAbility {
+        source_id: vohar,
+        ability_index: 0,
+        payment_mode: Default::default(),
+    })
+    .expect("activate the loot");
+    while matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+        && !r.state().stack.is_empty()
+    {
+        r.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::DiscardChoice { .. }
+    ));
+    r.act(GameAction::SelectCards { cards: vec![pick] })
+        .expect("discard the chosen card");
+    settle(&mut r);
+    assert_eq!(zone(&r, pick), Zone::Graveyard);
+    r
+}
+
+#[test]
+fn vohar_discarding_a_land_changes_no_life() {
+    let r = vohar_discarding("Island");
+    assert_eq!(lives(&r), [20, 20, 20]);
+}
+
+#[test]
+fn vohar_discarding_an_instant_drains_each_opponent_and_gains_once() {
+    let r = vohar_discarding("Shock");
+    assert_eq!(lives(&r), [21, 19, 19]);
 }
