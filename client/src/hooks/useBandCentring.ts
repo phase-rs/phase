@@ -57,9 +57,10 @@ export function useBandCentring(active: boolean): void {
         widgetMoves.disconnect();
         watchedRail = rail;
         watchedPiles = piles;
-        if (rail) widgetMoves.observe(rail, { attributes: true, attributeFilter: ["style"] });
-        if (piles) widgetMoves.observe(piles, { attributes: true, attributeFilter: ["style"] });
+        if (rail) widgetMoves.observe(rail, { attributes: true, attributeFilter: ["style", "data-widget-dragging"] });
+        if (piles) widgetMoves.observe(piles, { attributes: true, attributeFilter: ["style", "data-widget-dragging"] });
       }
+      if (rail?.hasAttribute("data-widget-dragging") || piles?.hasAttribute("data-widget-dragging")) return;
       if (!slot) {
         root.style.removeProperty("--band-centre-shift");
         return;

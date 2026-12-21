@@ -1387,10 +1387,15 @@ for (const [width, hasTouch] of [[1366, false], [1024, true]] as const) {
               box.left >= Math.max(bounds.left, 0) - 0.5 && box.right <= Math.min(bounds.right, innerWidth) + 0.5 &&
               fitsVertically;
           };
-          const takesPointer = (node: Element | undefined) => {
+          const takesPointer = (node: Element | undefined, peeks = false) => {
             if (!node) return false;
             const box = node.getBoundingClientRect();
-            return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+            const centreX = box.left + box.width / 2;
+            const centreY = box.top + box.height / 2;
+            // A middle rail may overlap the band when neither pocket fits. Containment still applies.
+            if (side === "middle" && rail &&
+                centreX >= rail.left && centreX <= rail.right && centreY >= rail.top && centreY <= rail.bottom) return true;
+            return node.contains(document.elementFromPoint(centreX, peeks ? box.top + 6 : centreY));
           };
           if (rail) {
             const distance = side === "left" ? rail.left - bounds.left : side === "right" ? bounds.right - rail.right :
@@ -1404,10 +1409,54 @@ for (const [width, hasTouch] of [[1366, false], [1024, true]] as const) {
             if (!inside(card, true)) problems.push(`Hand card ${index + 1} outside board or viewport`);
           });
           if (!strip || !inside(strip)) problems.push("Bar strip missing or outside board or viewport");
-          if (!takesPointer(cards[Math.floor(cards.length / 2)])) problems.push("Middle hand card misses the pointer");
+          if (!takesPointer(cards[Math.floor(cards.length / 2)], true)) problems.push("Middle hand card misses the pointer");
           if (!takesPointer(button)) problems.push("Bar button misses the pointer");
           return problems;
         }, side)).toEqual([]);
+      });
+    }
+
+    if (width === 1366) {
+      test("with the log open, the band waits for the rail to drop before centring", async ({ page }) => {
+        await loadBoard(page, 2, "art_crop");
+        await openLog(page);
+        const rail = page.locator("[data-flex-zone='actionRail']");
+        const board = page.locator("[data-game-board-column]");
+        await page.keyboard.press("Control+Shift+L");
+        await expect.poll(() => page.locator('[data-flex-splitter="top"]').isVisible()).toBe(true);
+        const column = (await board.boundingBox())!;
+        const dock = (await rail.boundingBox())!;
+        const at = { x: dock.x + dock.width / 2, y: dock.y + dock.height - 6 };
+        const middle = column.x + column.width / 2;
+        const paintedLeft = () => rail.evaluate((element) => element.getBoundingClientRect().left);
+        const shift = () => page.evaluate(() => document.documentElement.style.getPropertyValue("--band-centre-shift"));
+        await expect.poll(shift).not.toBe("");
+        const initialShift = await shift();
+
+        await page.mouse.move(at.x, at.y);
+        await page.mouse.down();
+        let railLeft = dock.x;
+        for (let step = 1; step <= 20; step++) {
+          await page.mouse.move(at.x + (middle - at.x) * step / 20, at.y);
+          await expect.poll(paintedLeft, `rail moves on step ${step}`).toBeLessThan(railLeft);
+          railLeft = await paintedLeft();
+          expect(await shift(), `band shift on step ${step}`).toBe(initialShift);
+        }
+        await page.mouse.up();
+
+        await expect.poll(() => rail.getAttribute("data-widget-dragging")).toBeNull();
+        await expect.poll(() => board.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          const cards = Array.from(element.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]"));
+          const strip = element.querySelector("[data-player-bar-slot] [data-two-mains]")?.getBoundingClientRect();
+          const insideHorizontally = (box: DOMRect) =>
+            box.width > 0 && box.left >= bounds.left - 0.5 && box.right <= bounds.right + 0.5;
+          return {
+            hand: cards.length === 6 && cards.every((card) => insideHorizontally(card.getBoundingClientRect())),
+            strip: !!strip && insideHorizontally(strip) && strip.height > 0 &&
+              strip.top >= bounds.top - 0.5 && strip.bottom <= bounds.bottom + 0.5,
+          };
+        })).toEqual({ hand: true, strip: true });
       });
     }
   });
