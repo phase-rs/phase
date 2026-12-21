@@ -7631,7 +7631,7 @@ pub(crate) fn can_inherit_parent_targets(sub: &ResolvedAbility) -> bool {
 /// Whether a resolved sub-ability owns a resolution-time zone choice; see
 /// [`effect_owns_resolution_zone_choice`], the single authority shared with the
 /// parser's cross-choice antecedent binder.
-pub(crate) fn has_resolution_owned_zone_choice(sub: &ResolvedAbility) -> bool {
+fn has_resolution_owned_zone_choice(sub: &ResolvedAbility) -> bool {
     effect_owns_resolution_zone_choice(&sub.effect, sub.target_choice_timing)
 }
 

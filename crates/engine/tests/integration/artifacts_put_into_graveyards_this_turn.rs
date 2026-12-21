@@ -148,6 +148,22 @@ fn cast_rampage(runner: &mut GameRunner, rampage: ObjectId, answer: Answer) -> P
     settle(runner, answer)
 }
 
+/// Advance to the end step (declaring no attackers on the way) and settle it,
+/// so any "at the beginning of the next end step" delayed trigger resolves
+/// (CR 603.7a + CR 603.7c).
+fn advance_to_end_step_and_settle(runner: &mut GameRunner) {
+    runner.advance_to_end_step();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { .. }
+    ) {
+        runner.declare_attackers(&[]).expect("no attack");
+        runner.advance_to_end_step();
+    }
+    assert_eq!(runner.state().phase, Phase::End);
+    settle(runner, Answer::Decline);
+}
+
 /// P1 needs a library: Chromatic Star's "When this artifact is put into a
 /// graveyard from the battlefield, draw a card." must not deck P1.
 fn opponent_library(scenario: &mut GameScenario) {
@@ -403,16 +419,7 @@ fn rampage_puts_one_exiled_creature_with_haste_and_returns_it() {
     );
     assert_eq!(zone(&runner, mountain), Zone::Exile);
 
-    runner.advance_to_end_step();
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::DeclareAttackers { .. }
-    ) {
-        runner.declare_attackers(&[]).expect("no attack");
-        runner.advance_to_end_step();
-    }
-    assert_eq!(runner.state().phase, Phase::End);
-    settle(&mut runner, Answer::Decline);
+    advance_to_end_step_and_settle(&mut runner);
     assert_eq!(
         zone(&runner, bears),
         Zone::Hand,
@@ -423,7 +430,8 @@ fn rampage_puts_one_exiled_creature_with_haste_and_returns_it() {
     assert_eq!(zone(&runner, mountain), Zone::Exile);
 }
 
-/// A5: declining the optional put moves nothing out of exile.
+/// A5: declining the optional put moves nothing out of exile, and the next end
+/// step returns nothing to hand.
 #[test]
 fn rampage_decline_puts_nothing() {
     let RampageBoard {
@@ -444,10 +452,21 @@ fn rampage_decline_puts_nothing() {
         assert_eq!(zone(&runner, card), Zone::Exile, "all three stay exiled");
     }
     assert!(runner.state().stack.is_empty());
+
+    advance_to_end_step_and_settle(&mut runner);
+    for card in [elves, mountain, bears] {
+        assert_eq!(
+            zone(&runner, card),
+            Zone::Exile,
+            "nothing exiled returns at the next end step"
+        );
+        assert!(!runner.state().players[0].hand.contains(&card));
+    }
 }
 
 /// A6: with no creature card among the exiled cards there is nothing to
-/// choose, so no prompt is raised and the chain completes (CR 608.2d).
+/// choose, so no prompt is raised and the chain completes (CR 608.2d); the
+/// next end step returns nothing to hand.
 #[test]
 fn rampage_with_no_exiled_creature_offers_nothing() {
     let db = shared_card_db().expect("card database");
@@ -475,6 +494,14 @@ fn rampage_with_no_exiled_creature_offers_nothing() {
         WaitingFor::Priority { .. }
     ));
     assert!(runner.state().stack.is_empty());
+
+    advance_to_end_step_and_settle(&mut runner);
+    assert_eq!(
+        zone(&runner, mountain),
+        Zone::Exile,
+        "the exiled Mountain does not return at the next end step"
+    );
+    assert!(!runner.state().players[0].hand.contains(&mountain));
 }
 
 /// S1: Structural Assault deals damage equal to the number of artifacts put
