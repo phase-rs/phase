@@ -57,6 +57,55 @@ pub(crate) fn looked_at_controller_library_cards(
         .collect()
 }
 
+/// CR 400.7j + CR 608.2g: "the discarded card" names the public arrival
+/// of this discard. Both the offer and the cast must use that exact card.
+/// An empty binding bars fallback to another card from the chain.
+pub(super) fn bind_discarded_cast(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Box<ResolvedAbility>> {
+    use crate::game::game_object::ObjectIncarnationRefExt;
+    use crate::types::identifiers::{ObjectIncarnationRef, TrackedSetId};
+
+    let Effect::CastFromZone {
+        target:
+            TargetFilter::TrackedSetFiltered {
+                id: TrackedSetId(0),
+                filter,
+                caused_by: Some(ThisWayCause::Discarded),
+            },
+        driver,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    if !driver.is_during_resolution()
+        || !is_free_immediate_cast(&ability.effect)
+        || **filter != TargetFilter::Any
+    {
+        return None;
+    }
+
+    // CR 400.2 + CR 400.7: even a revealed library is hidden. Check the
+    // successor of the hand departure so a later move invalidates the cast.
+    let card = super::settled_discard_departure(state).and_then(|record| {
+        let arrival = record.recorded_zone_change_successor()?;
+        let object = state.objects.get(&arrival.object_id)?;
+        (object.zone == record.to_zone
+            && !object.face_down
+            && ObjectIncarnationRef::from_object(object) == arrival)
+            .then_some(TargetRef::Object(arrival.object_id))
+    });
+    Some(super::rebound_ability(ability, |bound| {
+        *bound
+            .effect
+            .target_filter_mut()
+            .expect("CastFromZone filter") = TargetFilter::ParentTarget;
+        bound.set_unpinned_targets(card.into_iter().collect());
+    }))
+}
+
 /// CR 608.2c + CR 115.1: Bind a tracked-set cast anaphor ("you may cast the
 /// exiled cards this turn") from the published set ITSELF, not from
 /// `ability.targets`.
@@ -813,6 +862,8 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    let discarded = bind_discarded_cast(state, ability);
+    let ability = discarded.as_deref().unwrap_or(ability);
     let (
         target_filter,
         without_paying,
@@ -912,7 +963,9 @@ pub fn resolve(
     // Mirrors the existing "No targets resolved — nothing to cast" exit below,
     // including its `EffectKind::CastFromZone` literal, so both no-op paths emit
     // the same event.
-    if ability.pinned_object_targets_all_stale(state) {
+    if (discarded.is_some() && target_ids.is_empty())
+        || ability.pinned_object_targets_all_stale(state)
+    {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::CastFromZone,
             source_id: ability.source_id,
