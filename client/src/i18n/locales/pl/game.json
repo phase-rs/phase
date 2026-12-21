@@ -916,7 +916,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} many",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} kolorów",
+    "paidColorsSpent_one": "{{count}} kolor",
+    "paidColorsSpent_few": "{{count}} kolory",
+    "paidColorsSpent_many": "{{count}} kolorów",
+    "paidColorsSpent_other": "{{count}} koloru",
     "paidKicked": "kicker",
     "paidKickedTimes": "kicker ×{{count}}",
     "paidAdditionalCost": "dodatkowy koszt",
@@ -2257,6 +2260,11 @@
     "attachments": "Z: {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Zapłacić koszt potomstwa {{cost}}?",
+      "pay": "Zapłać za potomstwo",
+      "without": "Kontynuuj bez potomstwa"
+    },
     "buyback": {
       "question": "Zapłacić koszt wykupu {{cost}}?",
       "pay": "Zapłać za wykup",

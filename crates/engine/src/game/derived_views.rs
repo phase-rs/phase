@@ -61,7 +61,7 @@ use crate::types::game_state::{
     DepartedStackSpell, GameState, MemberOrderPurpose, PayCostKind, PendingManaAbility, StackEntry,
     StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
 };
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::interaction::{InteractionId, InteractionSubmission};
 use crate::types::keywords::{Keyword, KeywordKind};
 use crate::types::layers::Layer;
@@ -835,11 +835,19 @@ pub enum KickerFamily {
     },
 }
 
+/// CR 601.2b: fixed one-shot additions announced during casting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FixedCostKeyword {
+    Buyback,
+    Offspring,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceQuestion {
-    /// CR 702.27a + CR 601.2b: the fixed addition declared at this prompt.
-    PayBuyback {
+    /// CR 601.2b: announce this addition before payment.
+    PayKeywordCost {
+        keyword: FixedCostKeyword,
         cost: ManaCost,
     },
     /// CR 702.33a: the offered addition, before determining the total cost.
@@ -1034,7 +1042,7 @@ fn choice_default(
     outcomes: &[ChoiceOutcomeView; 2],
 ) -> Option<AutoMayChoice> {
     match question {
-        ChoiceQuestion::PayBuyback { .. }
+        ChoiceQuestion::PayKeywordCost { .. }
         | ChoiceQuestion::PayKicker { .. }
         | ChoiceQuestion::Generic { .. }
         | ChoiceQuestion::PayLifeForEntry { .. } => None,
@@ -1260,22 +1268,46 @@ fn optional_cost_presentation(
 
     let interaction_id = super::interaction::single_prompt_id_for_viewer(state, *player, viewer);
     let (question, outcomes) = if let AdditionalCost::Optional { cost: operand, .. } = offer {
-        let cost = super::casting_costs::buyback_declaration(state)?;
-        // Unlike kicker, the unkeyed price itself does not disclose a keyword.
+        use super::casting_costs;
         let (_, seen, printed) = visible_face?;
-        if *origin != AdditionalCostOrigin::Other
-            || gift_kind.is_some()
+        if gift_kind.is_some()
             || seen
                 .base_printed_ref
                 .as_ref()
                 .is_some_and(|base| base != printed)
-            || !super::casting_costs::unique_buyback(&seen.keywords, operand)
             || !super::interaction::valid_single_prompt_binding(state, interaction_id.as_ref())
         {
             return None;
         }
+        let (keyword, cost) = match origin {
+            AdditionalCostOrigin::Other => {
+                let price = casting_costs::buyback_declaration(state)?;
+                casting_costs::unique_buyback(&seen.keywords, operand).then_some(())?;
+                (FixedCostKeyword::Buyback, price)
+            }
+            AdditionalCostOrigin::Offspring => {
+                let price = casting_costs::offspring_declaration(state)?;
+                if visible.additional_cost_prompt != pending_cast.additional_cost_prompt
+                    || visible.additional_cost_queue.first()
+                        != pending_cast.additional_cost_queue.first()
+                    || !casting_costs::unique_offspring(&seen.keywords, &price)
+                {
+                    return None;
+                }
+                (FixedCostKeyword::Offspring, price)
+            }
+            AdditionalCostOrigin::Kicker
+            | AdditionalCostOrigin::Casualty
+            | AdditionalCostOrigin::Squad
+            | AdditionalCostOrigin::Replicate
+            | AdditionalCostOrigin::Conspire
+            | AdditionalCostOrigin::Bargain
+            | AdditionalCostOrigin::Teamwork
+            | AdditionalCostOrigin::Gift
+            | AdditionalCostOrigin::Printed => return None,
+        };
         (
-            ChoiceQuestion::PayBuyback { cost },
+            ChoiceQuestion::PayKeywordCost { keyword, cost },
             [
                 outcome(AutoMayChoice::Accept, ChoiceOutcomeLabel::Accept),
                 outcome(AutoMayChoice::Decline, ChoiceOutcomeLabel::Decline),
@@ -1630,6 +1662,17 @@ fn typed_choice(
     }
 }
 
+/// The viewing player's own applied Un-card touch: the permanent incarnation
+/// they touched and the board revision the engine began applying it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnTouchView {
+    pub target: ObjectIncarnationRef,
+    /// The board's revision when the engine began applying the touch. It
+    /// equals the revision the player pressed on unless something changed the
+    /// board in between, and then the press is refused.
+    pub from_revision: u64,
+}
+
 /// Engine-authored projections used by the display layer. Keep this struct
 /// small — every field becomes mandatory payload on every state snapshot
 /// the client receives. Add a new field only when the frontend would
@@ -1730,6 +1773,11 @@ pub struct DerivedViews {
     /// occurrence/count, never contents. Fresh-engine restores may lower the value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_revision: Option<u64>,
+    /// The viewing player's own applied Un-card touch, present only while the
+    /// board is still at the revision that touch produced. Absent for every
+    /// other viewer and spectator, and whenever no touch receipt is current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_touch: Option<OwnTouchView>,
     /// Viewer-visible object ids in each player's shared exile pile. This is
     /// projected after face-down visibility filtering so the client can anchor
     /// rejection feedback without reimplementing private-information rules.
@@ -3961,6 +4009,39 @@ fn mana_values(state: &GameState) -> BTreeMap<ObjectId, u32> {
         .collect()
 }
 
+/// The viewer's own touch receipt, if it is still current and visible to them.
+///
+/// - Only the authenticated actor receives it: the receipt discloses who
+///   touched what, and that is private to the toucher.
+/// - Only while the authoritative board is still at the revision the touch
+///   produced: any later action (a laugh, a pass, a repair, a takeback bump)
+///   moved the board past the decision the touch opened, so the receipt must
+///   not match a later decision.
+/// - Only while the viewer's filtered board still names the touched
+///   incarnation: a hidden or replaced object cannot be the card the player
+///   pressed.
+fn own_touch_view(
+    authority: &GameState,
+    filtered: &GameState,
+    viewer: Option<PlayerId>,
+) -> Option<OwnTouchView> {
+    let viewer = viewer?;
+    let receipt = authority.touch_receipt.as_ref()?;
+    if receipt.actor != viewer || receipt.at_revision != authority.state_revision {
+        return None;
+    }
+    filtered
+        .objects
+        .get(&receipt.target.object_id)
+        .filter(|object| {
+            object.incarnation == receipt.target.incarnation && object.zone == Zone::Battlefield
+        })
+        .map(|_| OwnTouchView {
+            target: receipt.target,
+            from_revision: receipt.from_revision,
+        })
+}
+
 fn delivered_prompt_identity(filtered_state: &GameState) -> serde_json::Result<CanonicalDigest> {
     let projected = crate::game::visibility::project_paid_cast_cleanup_authority(filtered_state);
     let mut prompt = crate::types::display_only::rules_projection(&projected.waiting_for)?;
@@ -4068,6 +4149,10 @@ pub fn derive_filtered_views(
     }
     views.waiting_for_identity = delivered_prompt_identity(filtered_state).ok();
     views.state_revision = Some(authoritative_state.state_revision);
+    // Presentation receipt: only the actor who touched, only while the board
+    // is still at the revision the touch produced, and only if the viewer's
+    // filtered board still names that exact incarnation.
+    views.own_touch = own_touch_view(authoritative_state, filtered_state, viewer);
     // Presentation identity: read from the authoritative state (never `filtered_state`, whose
     // in-process clone zeroes the count); the same value for every viewer and spectator.
     // CR 708.5: a viewer who is shown ordinary priority while another seat announces a

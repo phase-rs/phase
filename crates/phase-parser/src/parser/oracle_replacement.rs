@@ -8839,7 +8839,13 @@ pub(crate) fn parse_damage_history_source(input: &str) -> Option<(&str, TargetFi
             tag::<_, _, OracleError<'_>>("this creature"),
         ),
         value(TargetFilter::SelfRef, tag("~")),
-        value(TargetFilter::AttachedTo, tag("enchanted creature")),
+        // CR 301.5a + CR 303.4b: the creature an Equipment / Aura is attached
+        // to, read when the condition is checked — not when the damage was
+        // dealt (Scythe of the Wretched / Unscythe, Killer of Kings rulings).
+        value(
+            TargetFilter::AttachedTo,
+            alt((tag("enchanted creature"), tag("equipped creature"))),
+        ),
         value(
             TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
             alt((
