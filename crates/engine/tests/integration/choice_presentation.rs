@@ -3976,3 +3976,4 @@ fn selvala_equal_power_does_not_offer_a_draw() {
 
 mod buyback;
 mod kicker;
+mod offspring;

@@ -22,7 +22,7 @@ fn mana_cost(c: &str) -> AbilityCost {
     AbilityCost::Mana { cost: price(c) }
 }
 
-fn optional(c: &str) -> AdditionalCost {
+pub(super) fn optional(c: &str) -> AdditionalCost {
     AdditionalCost::Optional {
         cost: mana_cost(c),
         repeatability: Repeat::Once,
@@ -75,6 +75,12 @@ pub(super) fn presented(r: &GameRunner, id: ObjectId, c: &str) -> Value {
     assert!(matches!(entry.kind, StackEntryKind::Spell {
         ability:None, actual_mana_spent:0, card_id, casting_variant
     } if card_id==p.card_id && casting_variant==p.casting_variant));
+    keyword_view(r, id, c, "Buyback")
+}
+
+pub(super) fn keyword_view(r: &GameRunner, id: ObjectId, c: &str, keyword: &str) -> Value {
+    let state = r.state();
+    let obj = &state.objects[&id];
     let before = checkpoint(state);
     let seats = authorized_submitters(state);
     let [seat] = seats.as_slice() else {
@@ -82,8 +88,16 @@ pub(super) fn presented(r: &GameRunner, id: ObjectId, c: &str) -> Value {
     };
     let seat = *seat;
     let view = choice(r, seat);
-    let filtered = filter_state_for_viewer(state, seat);
-    assert_eq!(view, project(state, &filtered, seat));
+    for viewer in state.players.iter().map(|p| Some(p.id)).chain([None]) {
+        let filtered = filter_state_for_viewer(state, viewer.unwrap_or(P0));
+        let frame =
+            serde_json::to_value(ClientGameStateRef::wrap_filtered(state, &filtered, viewer))
+                .unwrap();
+        assert_eq!(
+            frame["derived"].get("choice_presentation"),
+            (viewer == Some(seat)).then_some(&view)
+        );
+    }
     let outcomes = ["Accept", "Decline"].map(|kind| {
         json!({
             "answer":{"type":kind}, "label":{"type":kind},
@@ -91,7 +105,7 @@ pub(super) fn presented(r: &GameRunner, id: ObjectId, c: &str) -> Value {
         })
     });
     let mut expected = json!({
-        "question":{"type":"PayBuyback","cost":price(c)},
+        "question":{"type":"PayKeywordCost","keyword":keyword,"cost":price(c)},
         "source":{"name":obj.name,"object_id":id},
         "trigger_events":[], "done_steps":[], "later_steps":[],
         "default_answer":null, "outcomes":outcomes
@@ -106,7 +120,7 @@ pub(super) fn presented(r: &GameRunner, id: ObjectId, c: &str) -> Value {
     view["interaction_id"].clone()
 }
 
-fn project(state: &GameState, filtered: &GameState, seat: PlayerId) -> Value {
+pub(super) fn project(state: &GameState, filtered: &GameState, seat: PlayerId) -> Value {
     serde_json::to_value(ClientGameStateRef::wrap_filtered(
         state,
         filtered,
@@ -116,8 +130,8 @@ fn project(state: &GameState, filtered: &GameState, seat: PlayerId) -> Value {
         .clone()
 }
 
-fn withheld(state: &GameState) {
-    let before = state.waiting_for.clone();
+pub(super) fn withheld(state: &GameState) {
+    let before = checkpoint(state);
     for seat in state.players.iter().map(|p| Some(p.id)).chain([None]) {
         assert!(wire(state, seat)["derived"]
             .get("choice_presentation")
@@ -127,10 +141,10 @@ fn withheld(state: &GameState) {
             .unwrap();
         assert!(frame["derived"].get("choice_presentation").is_none());
     }
-    assert_eq!(before, state.waiting_for);
+    assert_eq!(before, checkpoint(state));
 }
 
-fn pending(state: &mut GameState) -> &mut PendingCast {
+pub(super) fn pending(state: &mut GameState) -> &mut PendingCast {
     let WaitingFor::OptionalCostChoice { pending_cast, .. } = &mut state.waiting_for else {
         panic!()
     };
@@ -228,7 +242,7 @@ fn draw_offer() {
             assert!(p.ability.targets.is_empty() && p.casting_permission_index.is_none());
             assert_eq!(p.alternative_cost_election, Election::Undecided);
             assert_eq!(presented(&r, id, "{5}").is_string(), bound);
-            assert_buyback_answers(&r);
+            assert_binary_answers(&r);
             assert!(r.state().objects[&id].casting_permissions.is_empty());
             let mut broken = r.state().clone();
             pending(&mut broken).casting_permission_index = Some(CastingPermissionIndex(0));
@@ -272,7 +286,7 @@ fn foretold_four_branches() {
             assert_eq!(p.additional_cost_flow, Some(optional("{5}")));
             answer(&mut r, alt);
             presented(&r, id, "{5}");
-            assert_buyback_answers(&r);
+            assert_binary_answers(&r);
             assert_eq!(
                 offer(&r, id).1.alternative_cost_election,
                 if alt == 0 {
@@ -306,7 +320,10 @@ fn foretold_four_branches() {
 fn provisional_announcement() {
     let (r, id, bears) = targeted(BOUNCE, "CCCCUU");
     presented(&r, id, "{3}");
-    let ability = offer(&r, id).1.ability.clone();
+    check_announcement(&r, id, bears);
+}
+pub(super) fn check_announcement(r: &GameRunner, id: ObjectId, bears: ObjectId) {
+    let ability = offer(r, id).1.ability.clone();
     for change in 0..13 {
         let mut state = r.state().clone();
         let e = &mut state.stack[0];
@@ -395,8 +412,11 @@ fn unusable_occurrence() {
 fn filtered_binding() {
     let (r, id, _) = targeted(BOUNCE, "CCCCUU");
     presented(&r, id, "{3}");
+    check_filtered(&r, id, keyword("{4}"));
+}
+pub(super) fn check_filtered(r: &GameRunner, id: ObjectId, wrong: Keyword) {
     let state = r.state();
-    let mut expected = choice(&r, P0);
+    let mut expected = choice(r, P0);
     for change in 0..24 {
         let mut filtered = filter_state_for_viewer(state, P0);
         assert_eq!(project(state, &filtered, P0), expected);
@@ -441,7 +461,7 @@ fn filtered_binding() {
             }
             19 => o.printed_ref = None,
             20 => o.keywords.clear(),
-            21 => o.keywords = vec![keyword("{4}")],
+            21 => o.keywords = vec![wrong.clone()],
             22 => o.base_printed_ref.as_mut().unwrap().face_name.clear(),
             _ => {
                 o.base_printed_ref = None;
@@ -450,7 +470,16 @@ fn filtered_binding() {
                 continue;
             }
         }
-        assert!(project(state, &filtered, P0).is_null(), "filtered {change}");
+        let frame = serde_json::to_value(ClientGameStateRef::wrap_filtered(
+            state,
+            &filtered,
+            Some(P0),
+        ))
+        .unwrap();
+        assert!(
+            frame["derived"].get("choice_presentation").is_none(),
+            "filtered {change}"
+        );
     }
 }
 
@@ -848,7 +877,7 @@ fn capture_buyback_frames() {
     .unwrap();
 }
 
-fn assert_buyback_answers(r: &GameRunner) {
+pub(super) fn assert_binary_answers(r: &GameRunner) {
     for actions in [
         engine::ai_support::legal_actions(r.state()),
         engine::ai_support::candidate_actions(r.state())
@@ -876,7 +905,7 @@ fn binary_buyback() {
         let (mut r, id, bears) = targeted(BOUNCE, "CCCCUU");
         let first = presented(&r, id, "{3}");
         let before = checkpoint(r.state());
-        assert_buyback_answers(&r);
+        assert_binary_answers(&r);
         for index in [2, usize::MAX] {
             assert!(matches!(
                 r.act(GameAction::DecideOptionalCost { index }),
@@ -1117,7 +1146,14 @@ fn occupied_slots() {
     pay_cards(&mut r, &[bears]);
     finished(&r, id, &[], 1);
     assert_eq!(zone(&r, bears), Zone::Graveyard);
-    queued_and_printed("Finch Formation", "CCCCCU", Origin::Offspring, 3, 3);
+    queued_and_printed(
+        "Finch Formation",
+        "CCCCCU",
+        Origin::Offspring,
+        3,
+        3,
+        Some("{3}"),
+    );
 }
 
 #[test]
@@ -1156,7 +1192,14 @@ fn repeat_reload() {
                 answer(&mut r, 1);
             }
             target_if_needed(&mut r, fodder);
-            finished(&r, id, &[], base + if i == 0 { extra } else { 0 });
+            let ability = finished(&r, id, &[], base + if i == 0 { extra } else { 0 });
+            if origin == Origin::Replicate {
+                assert_eq!(ability.unwrap().targets, [TargetRef::Object(fodder)]);
+            }
+            assert_eq!(
+                r.state().objects[&id].additional_cost_payments,
+                &[Payment::new(origin, 1)][..1 - i]
+            );
         }
     }
 }

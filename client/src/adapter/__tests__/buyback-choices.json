@@ -36,7 +36,8 @@
               "shards": [],
               "type": "Cost"
             },
-            "type": "PayBuyback"
+            "keyword": "Buyback",
+            "type": "PayKeywordCost"
           },
           "source": {
             "name": "Capsize",
@@ -109,7 +110,8 @@
               "shards": [],
               "type": "Cost"
             },
-            "type": "PayBuyback"
+            "keyword": "Buyback",
+            "type": "PayKeywordCost"
           },
           "source": {
             "name": "Capsize",
@@ -183,7 +185,8 @@
               "shards": [],
               "type": "Cost"
             },
-            "type": "PayBuyback"
+            "keyword": "Buyback",
+            "type": "PayKeywordCost"
           },
           "source": {
             "name": "Whispers of the Muse",
@@ -291,7 +294,8 @@
               ],
               "type": "Cost"
             },
-            "type": "PayBuyback"
+            "keyword": "Buyback",
+            "type": "PayKeywordCost"
           },
           "source": {
             "name": "Mind Games",
@@ -471,7 +475,8 @@
               "shards": [],
               "type": "Cost"
             },
-            "type": "PayBuyback"
+            "keyword": "Buyback",
+            "type": "PayKeywordCost"
           },
           "source": {
             "name": "Whispers of the Muse",

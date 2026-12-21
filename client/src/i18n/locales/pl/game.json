@@ -2257,6 +2257,11 @@
     "attachments": "Z: {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Zapłacić koszt potomstwa {{cost}}?",
+      "pay": "Zapłać za potomstwo",
+      "without": "Kontynuuj bez potomstwa"
+    },
     "buyback": {
       "question": "Zapłacić koszt wykupu {{cost}}?",
       "pay": "Zapłać za wykup",

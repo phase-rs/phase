@@ -2304,6 +2304,11 @@
     "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "支付繁衍费用{{cost}}？",
+      "pay": "支付繁衍费用",
+      "without": "不支付繁衍费用并继续"
+    },
     "buyback": {
       "question": "支付购回费用{{cost}}？",
       "pay": "支付购回费用",
