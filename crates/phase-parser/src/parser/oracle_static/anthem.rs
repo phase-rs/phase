@@ -37,7 +37,7 @@ pub(crate) fn parse_typed_you_control(
             // get/has predicates, `parse_subject_additive_type_static` for
             // are/is predicates) instead of treating the second conjunct as
             // unparsed predicate noise that `parse_continuous_gets_has`'s lenient
-            // `parse_additive_type_clause_modifications` fallback can scan past
+            // `parse_additive_type_clause` fallback can scan past
             // and silently drop.
             if tag::<_, _, OracleError<'_>>("and ")
                 .parse(after_prefix.trim_start())

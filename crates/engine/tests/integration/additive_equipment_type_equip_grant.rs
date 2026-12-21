@@ -20,6 +20,12 @@
 //!   tapped Treasure token." / "Treasures you control are Equipment in addition
 //!   to their other types and have "Equipped creature gets +2/+0," equip Pirate
 //!   {1}, and equip {3}."
+//! - **The Covert Blue Mage** {2}{U}, Legendary Creature — Human Rogue 1/1:
+//!   "If The Covert Blue Mage is your commander, your starting deck can contain
+//!   any number of cards beyond the maximum deck size. (For example, your deck
+//!   can be 120 cards.)" / "When The Covert Blue Mage enters, create a
+//!   colorless Equipment artifact token named Covert Sunglasses. It has
+//!   "Equipped creature can't be blocked" and equip {2}{W/U}."
 //!
 //! Before the fix the "and equip {N}" conjunct after a quoted grant was
 //! dropped: `strip_quoted_segments` blanked the quote and left "and equip {2}"
@@ -36,6 +42,7 @@
 use engine::ai_support::legal_actions;
 use engine::database::CardDatabase;
 use engine::game::casting::activated_ability_definitions;
+use engine::game::combat::has_cant_be_blocked_static;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
@@ -61,6 +68,9 @@ Doctor's companion (You can have two commanders if the other is the Doctor.)";
 
 const GEMCUTTER_BUCCANEER: &str = "Whenever this creature or another Pirate you control enters, create a tapped Treasure token.\n\
 Treasures you control are Equipment in addition to their other types and have \"Equipped creature gets +2/+0,\" equip Pirate {1}, and equip {3}.";
+
+const THE_COVERT_BLUE_MAGE: &str = "If The Covert Blue Mage is your commander, your starting deck can contain any number of cards beyond the maximum deck size. (For example, your deck can be 120 cards.)\n\
+When The Covert Blue Mage enters, create a colorless Equipment artifact token named Covert Sunglasses. It has \"Equipped creature can't be blocked\" and equip {2}{W/U}.";
 
 /// CR 111.10g: a Blood token's ability, for the opponent's Blood board object.
 const BLOOD_TOKEN: &str = "{1}, {T}, Discard a card, Sacrifice this token: Draw a card.";
@@ -155,6 +165,38 @@ fn offers_activation(runner: &GameRunner, source: ObjectId, index: usize) -> boo
                 if *source_id == source && *ability_index == index
         )
     })
+}
+
+/// Drive the real turn structure (CR 500.1) from P0's current turn to P0's
+/// next upkeep (CR 503.1), declaring no attackers in each combat (CR 508.1).
+fn advance_to_own_next_upkeep(runner: &mut GameRunner) {
+    let start_turn = runner.state().turn_number;
+    for _ in 0..16 {
+        let state = runner.state();
+        if state.phase == Phase::Upkeep
+            && state.active_player == P0
+            && state.turn_number > start_turn
+        {
+            return;
+        }
+        if matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+            runner.declare_attackers(&[]).expect("declare no attackers");
+            continue;
+        }
+        let next = if state.phase == Phase::Upkeep {
+            Phase::Draw
+        } else {
+            Phase::Upkeep
+        };
+        runner.advance_to_phase(next);
+    }
+    panic!(
+        "P0's next upkeep was not reached: {:?} turn {} active {:?} waiting {:?}",
+        runner.state().phase,
+        runner.state().turn_number,
+        runner.state().active_player,
+        runner.state().waiting_for
+    );
 }
 
 fn assert_settled(runner: &GameRunner) {
@@ -295,15 +337,29 @@ fn arterial_alchemy_blood_becomes_equipment_with_equip() {
 }
 
 /// Acceptance 2: equip {2} is offered only at sorcery speed (CR 702.6a + CR
-/// 602.5d), targets only a creature you control, and gives +2/+0.
+/// 602.5d: during your main phase while the stack is empty), targets only a
+/// creature you control, and gives +2/+0. Both windows that fail the sorcery
+/// timing are reached through public actions: P0's next upkeep, and P0's main
+/// phase with Disenchant on the stack.
 #[test]
 fn arterial_alchemy_equip_is_sorcery_speed_and_pumps() {
-    let Some((mut runner, _alchemy, bear, opponent_bear)) = alchemy_board(|scenario, db| {
-        // A card in hand lets the Blood's own ability be paid, so the
-        // instant-speed paired positive below is reachable.
-        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
-        scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db)
-    }) else {
+    let Some((mut runner, _alchemy, bear, (opponent_bear, disenchant, opponent_ring))) =
+        alchemy_board(|scenario, db| {
+            // A card in hand lets the Blood's own ability be paid, so the
+            // instant-speed paired positives below are reachable.
+            scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+            // Library cards for the draw steps on the way to P0's next upkeep.
+            for player in [P0, P1] {
+                for _ in 0..2 {
+                    scenario.add_real_card(player, "Grizzly Bears", Zone::Library, db);
+                }
+            }
+            let disenchant = scenario.add_real_card(P0, "Disenchant", Zone::Hand, db);
+            let opponent_ring = scenario.add_real_card(P1, "Sol Ring", Zone::Battlefield, db);
+            let opponent_bear = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+            (opponent_bear, disenchant, opponent_ring)
+        })
+    else {
         return;
     };
     let blood = only_blood(&runner);
@@ -313,11 +369,12 @@ fn arterial_alchemy_equip_is_sorcery_speed_and_pumps() {
     let draw = *draw_indices(&runner, blood)
         .first()
         .expect("the Blood keeps its draw ability");
-    add_mana(&mut runner, P0, &[ManaType::Colorless, ManaType::Colorless]);
 
-    // Negative window: P0's upkeep. CR 602.5d: equip is activated only as a
-    // sorcery.
-    runner.state_mut().phase = Phase::Upkeep;
+    // Negative window 1: P0's next upkeep, reached through the turn structure.
+    // CR 602.5d: equip is activated only as a sorcery.
+    advance_to_own_next_upkeep(&mut runner);
+    assert_settled(&runner);
+    add_mana(&mut runner, P0, &[ManaType::Colorless, ManaType::Colorless]);
     assert!(
         !offers_activation(&runner, blood, equip),
         "equip must not be offered during upkeep"
@@ -338,9 +395,43 @@ fn arterial_alchemy_equip_is_sorcery_speed_and_pumps() {
         "activating equip during upkeep must be rejected"
     );
 
+    // Negative window 2: P0's main phase with Disenchant on the stack. CR
+    // 602.5d + CR 307.1: a sorcery-speed ability needs an empty stack too.
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P0);
+    add_mana(&mut runner, P0, &[ManaType::White, ManaType::Colorless]);
+    runner
+        .cast(disenchant)
+        .target_object(opponent_ring)
+        .commit();
+    assert_eq!(runner.state().objects[&disenchant].zone, Zone::Stack);
+    add_mana(&mut runner, P0, &[ManaType::Colorless, ManaType::Colorless]);
+    assert!(
+        !offers_activation(&runner, blood, equip),
+        "equip must not be offered while a spell is on the stack"
+    );
+    // Paired positive: the Blood's own ability is offered in the same window.
+    assert!(
+        offers_activation(&runner, blood, draw),
+        "the Blood's draw ability must be offered while a spell is on the stack"
+    );
+    assert!(
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: blood,
+                ability_index: equip,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .is_err(),
+        "activating equip while a spell is on the stack must be rejected"
+    );
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&opponent_ring].zone, Zone::Graveyard);
+
     // Main phase with an empty stack: equip is offered, and only P0's
     // creature is a legal target ("target creature you control").
-    runner.state_mut().phase = Phase::PreCombatMain;
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
     assert!(offers_activation(&runner, blood, equip));
     equip_checking_targets(&mut runner, blood, equip, bear, &[opponent_bear]);
 
@@ -583,4 +674,84 @@ fn gemcutter_buccaneer_treasure_has_two_equips() {
     equip_checking_targets(&mut runner, treasure, generic_equip, bear, &[]);
     assert_eq!(power_toughness(&runner, bear), (Some(4), Some(2)));
     assert_eq!(power_toughness(&runner, gemcutter), (Some(1), Some(3)));
+}
+
+/// The Covert Blue Mage: its enters trigger creates Covert Sunglasses, whose
+/// token definition carries the "It has ... and equip {2}{W/U}" grant. The
+/// token's equip costs {2}{W/U} (CR 702.6a), it targets only a creature P0
+/// controls, and the equipped creature can't be blocked (CR
+/// 509.1b) while the opponent's creature still can.
+#[test]
+fn covert_blue_mage_sunglasses_token_has_equip() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mage = scenario
+        .add_creature_to_hand_from_oracle(P0, "The Covert Blue Mage", 1, 1, THE_COVERT_BLUE_MAGE)
+        .as_legendary()
+        .with_subtypes(vec!["Human", "Rogue"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 2,
+        })
+        .id();
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let opponent_bear = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    add_mana(
+        &mut runner,
+        P0,
+        &[ManaType::Blue, ManaType::Colorless, ManaType::Colorless],
+    );
+    runner.cast(mage).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&mage].zone, Zone::Battlefield);
+
+    let sunglasses: Vec<ObjectId> = tokens_with_subtype(&runner, P0, "Equipment")
+        .into_iter()
+        .filter(|id| runner.state().objects[id].name == "Covert Sunglasses")
+        .collect();
+    assert_eq!(
+        sunglasses.len(),
+        1,
+        "the enters trigger created Covert Sunglasses"
+    );
+    let sunglasses = sunglasses[0];
+    // CR 702.6a: the granted equip reaches the token with its {2}{W/U} cost.
+    let equips = equip_indices(&runner, sunglasses);
+    assert!(!equips.is_empty(), "Covert Sunglasses has an equip ability");
+    for (index, ability) in activated_ability_definitions(runner.state(), sunglasses) {
+        if equips.contains(&index) {
+            assert_eq!(
+                ability.cost,
+                Some(AbilityCost::Mana {
+                    cost: ManaCost::Cost {
+                        shards: vec![ManaCostShard::WhiteBlue],
+                        generic: 2,
+                    },
+                }),
+                "equip costs {{2}}{{W/U}}"
+            );
+        }
+    }
+    // Before the equip, neither Bears is unblockable.
+    assert!(!has_cant_be_blocked_static(runner.state(), bear));
+    assert!(!has_cant_be_blocked_static(runner.state(), opponent_bear));
+
+    add_mana(
+        &mut runner,
+        P0,
+        &[ManaType::White, ManaType::Colorless, ManaType::Colorless],
+    );
+    assert!(offers_activation(&runner, sunglasses, equips[0]));
+    equip_checking_targets(&mut runner, sunglasses, equips[0], bear, &[opponent_bear]);
+    assert_eq!(mana_left(&runner, P0), 0, "equip {{2}}{{W/U}} was paid");
+
+    // CR 509.1b: the equipped creature can't be blocked; the opponent's
+    // creature is unaffected.
+    assert!(has_cant_be_blocked_static(runner.state(), bear));
+    assert!(!has_cant_be_blocked_static(runner.state(), opponent_bear));
 }

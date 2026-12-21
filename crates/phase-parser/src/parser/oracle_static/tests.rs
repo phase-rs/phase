@@ -17030,7 +17030,7 @@ fn split_keyword_list_non_protection_and() {
     );
 }
 
-/// CR 113.3 + CR 702.6a: a quoted grant followed by a bare keyword ("have
+/// CR 113.2c + CR 702.6a: a quoted grant followed by a bare keyword ("have
 /// "Equipped creature gets +2/+0" and equip {2}") reaches the list with the
 /// quote blanked and its trailing "and" leading the list (Arterial Alchemy,
 /// Armed with Proof). The list splitter peels that one connector.

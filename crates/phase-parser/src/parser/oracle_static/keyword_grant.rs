@@ -2276,7 +2276,7 @@ pub(crate) fn split_keyword_list(text: &str) -> Vec<Cow<'_, str>> {
     // like "has first strike, trample, haste, and \"Whenever...\""— the connector
     // `, and` is dropped but the comma after the last bare keyword remains.
     let text = text.trim().trim_end_matches(['.', ',']).trim();
-    // CR 113.3 + CR 702.6a: a quoted ability followed by a bare keyword ("have
+    // CR 113.2c + CR 702.6a: a quoted ability followed by a bare keyword ("have
     // "Equipped creature gets +2/+0" and equip {2}") reaches here with the quote
     // blanked by `strip_quoted_segments` and its trailing connector leading the
     // list. No keyword begins with "and", so a leading "and" only joins the
