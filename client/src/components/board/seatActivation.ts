@@ -106,6 +106,8 @@ interface LivePress {
   button: number;
   /** The board revision this press began on, for matching its own touch receipt. */
   revision: number | undefined;
+  /** A press carries once. A second touch's receipt starts from a later revision and is refused by that alone; this states the
+   *  rule directly instead of leaving it to follow from how revisions move. */
   ownTouchCarried: boolean;
 }
 

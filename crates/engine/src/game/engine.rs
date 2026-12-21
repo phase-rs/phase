@@ -3936,8 +3936,8 @@ fn finish_action_boundary_with_lifecycle(
 ///   never publishes;
 /// - the auto-pass loop must not have advanced, because its passes and
 ///   resolutions happened after the touch the player saw;
-/// - the events must hold no pass and no stack resolution, which means the
-///   touch's snapshot carried other progress beside the touch itself.
+/// - the events must hold no pass and no stack resolution: either one means
+///   the game moved on beside the touch itself.
 fn boundary_touch_receipt(
     before: &GameState,
     after: &GameState,
