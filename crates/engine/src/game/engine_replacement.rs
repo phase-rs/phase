@@ -420,6 +420,7 @@ fn simultaneous_token_clause_is_ready(state: &GameState) -> bool {
     // + no-pending conjuncts above; kept as defense in depth).
     if super::replacement::pending_entry_named_choice_is_live(state)
         || super::replacement::pending_entry_payment_is_live(state)
+        || super::replacement::pending_entry_copy_choice_is_live(state)
     {
         return false;
     }
@@ -2789,7 +2790,16 @@ fn handle_replacement_choice_inner(
                     if let Some(frame_id) = discard_frame {
                         effects::discard::hand_off_recruit_discard_result(state, frame_id);
                     }
-                    enters_battlefield = to == Zone::Battlefield;
+                    // CR 303.4g + CR 614.17d: an approved battlefield entry can
+                    // still settle off the battlefield (an unhosted Aura staying in
+                    // its zone or going from stack to graveyard/exile, or a
+                    // "can't enter" static). Only an entrant that actually landed
+                    // on the battlefield receives battlefield-entry epilogue work.
+                    enters_battlefield = to == Zone::Battlefield
+                        && state
+                            .objects
+                            .get(&object_id)
+                            .is_some_and(|obj| obj.zone == Zone::Battlefield);
                     zone_change_object_id = Some(object_id);
                     // CR 305.1 + CR 603.2: a played land whose pre-entry
                     // shock/payment choice (`ReplacementResult::NeedsChoice`)
@@ -4590,6 +4600,104 @@ pub(super) fn handle_entry_named_choice(
     handle_replacement_choice(state, 0, events)
 }
 
+/// CR 614.12a + CR 707.5 + CR 303.4g: answer path for a pre-entry
+/// enter-as-a-copy choice on a card's battlefield `ZoneChange`. Computes the
+/// donor's copiable values on the pre-event board and rides them on the
+/// proposed event's `enter_as_copy` payload so CR 616.1f rediscovery and the
+/// pre-delivery Aura host consult (`zone_pipeline::consult_aura_host_post_replace`)
+/// judge the realized copy before any battlefield entry occurs.
+fn handle_entry_copy_choice(
+    state: &mut GameState,
+    source_id: ObjectId,
+    player: PlayerId,
+    target_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let (rid, co_entrants) = {
+        let pending = state
+            .pending_replacement
+            .as_ref()
+            .expect("a live pre-entry copy choice owns the pending replacement");
+        let rid = pending.candidates[0];
+        let co_entrants = match &pending.proposed {
+            ProposedEvent::ZoneChange { co_entrants, .. } => co_entrants.clone(),
+            _ => None,
+        };
+        (rid, co_entrants)
+    };
+    let (duration, additional_modifications) =
+        match super::replacement::entry_copy_replacement_effect(state, rid)
+            .map(|def| def.effect.as_ref())
+        {
+            Some(Effect::BecomeCopy {
+                duration,
+                additional_modifications,
+                ..
+            }) => (duration.clone(), additional_modifications.clone()),
+            _ => (None, Vec::new()),
+        };
+    // CR 707.5 + CR 707.9f: if the chosen donor vanished before the answer
+    // arrived, the copy replacement cannot apply — the card enters uncopied
+    // with none of the copy's exception counters or "if you do" riders.
+    let resolved_copy = match super::replacement::pre_event_copy_source_for_entry(
+        state,
+        source_id,
+        target_id,
+        co_entrants.as_deref(),
+    ) {
+        Some(source) => Some((source.values, source.display, Some(source.incarnation))),
+        None => state.objects.get(&target_id).and_then(|target| {
+            let values = super::layers::compute_current_copiable_values(state, target_id)?;
+            Some((
+                values,
+                target.display_identity(),
+                Some(ObjectIncarnationRef::from_object(target)),
+            ))
+        }),
+    };
+    let pending = state
+        .pending_replacement
+        .as_mut()
+        .expect("a live pre-entry copy choice owns the pending replacement");
+    pending.pin_delivery_boundary();
+    if let Some((values, display, donor)) = resolved_copy {
+        let copy = crate::types::proposed_event::CopyTokenSpec {
+            blocking_attacker: None,
+            values: Box::new(values),
+            display,
+            extra_keywords: Vec::new(),
+            additional_modifications,
+            tapped: false,
+            enters_attacking: false,
+            attack_request: Default::default(),
+            sacrifice_at: duration,
+            source_id,
+            controller: player,
+            donor,
+            double_faced: None,
+        };
+        if let ProposedEvent::ZoneChange {
+            enter_as_copy,
+            enter_with_counters,
+            with_entry_effect,
+            ..
+        } = &mut pending.proposed
+        {
+            super::replacement::retarget_intrinsic_entry_counters_to_copy(
+                enter_with_counters,
+                &copy,
+                crate::types::proposed_event::EntrantAbilities::of(with_entry_effect.as_deref()),
+            );
+            *enter_as_copy = Some(Box::new(copy));
+        }
+    }
+    // Mark before re-entering the ordinary handler so the copy choice is not
+    // raised again while that handler applies this replacement's modifiers
+    // (e.g. Vesuva / Echoing Deeps enter-tapped).
+    pending.proposed.mark_applied(rid);
+    handle_replacement_choice(state, 0, events)
+}
+
 /// CR 614.12a + CR 118.11 + CR 119.4: Answer path for an as-enters life
 /// payment (Phyrexian Processor class). Pays via the shared life-cost
 /// authority, latches the SUBMITTED amount as `ChosenAttribute::Number`
@@ -5678,7 +5786,11 @@ fn apply_copy_target_choice(
         // route a future variant into that tail, where `copy_effect_for_source`
         // returns `None` and the `unwrap_or_else` fabricates a `BecomeCopy` that
         // transforms the source.
-        CopyTargetPurpose::BecomeCopy => {}
+        CopyTargetPurpose::BecomeCopy => {
+            if super::replacement::pending_entry_copy_choice_is_live(state) {
+                return handle_entry_copy_choice(state, source_id, player, target_id, events);
+            }
+        }
     }
 
     if state.liminal_entries.contains_key(&source_id) {
@@ -6346,6 +6458,18 @@ pub(crate) fn resume_copy_target_choice_entry(
         state.finish_active_paused_post_replacement_dispatch();
         return Ok(CopyEntryResumption::Completed);
     }
+    // CR 608.3 + CR 614.12a: if a permanent spell entering as a copy paused at
+    // `apply_etb_counters` before its SpellResolution frame was retired, finish
+    // that frame now that `CounterAdditions` has been popped and exposed it.
+    if state
+        .active_spell_resolution()
+        .is_some_and(|ctx| ctx.object_id == entrant.object_id)
+    {
+        let ctx = state
+            .take_active_spell_resolution()
+            .expect("matching spell-resolution frame was checked above");
+        apply_pending_spell_resolution(state, &ctx, events);
+    }
     use crate::types::game_state::CopyEntryResumeStage;
     let waiting_for = match resume_stage {
         CopyEntryResumeStage::BeforeCounters(plan) => {
@@ -6475,29 +6599,294 @@ fn surface_copy_entry_pause(
     waiting_for
 }
 
-/// CR 303.4g + CR 614.12a + CR 707.5: deny the entry of a copied Aura with
-/// no legal host on the pre-event board. The entrant's deferred entry events
-/// are discarded unpublished (no ETB observer or granted trigger fires) and
-/// the object remains in its current zone (CR 303.4g). The entry ZoneChanged
-/// event is removed, the object is reverted to its pre-move zone and incarnation,
-/// and the paused delivery is marked as Remained.
-fn deny_unhosted_copied_aura_entry(
+/// Park `source_id`'s battlefield-entry events from `delivery_events` without
+/// discarding any already-parked sibling occurrence (such as a played land's
+/// `LandPlayed` event for City of Traitors).
+fn park_delivered_copy_entry_events(
+    state: &mut GameState,
+    source_id: ObjectId,
+    delivery_events: &[GameEvent],
+) {
+    for event in delivery_events {
+        if is_entry_event_of(event, source_id) {
+            park_pending_entry(state, event.clone());
+        }
+    }
+}
+
+/// CR 614.12 + CR 707.5: outcome of checking a delivered `enter_as_copy` card's
+/// copied self-entry replacements before counters are placed.
+pub(crate) enum DeliveredCopyPreCounterOutcome {
+    /// No linked pre-counter choice paused; fold `copied_counters` into the
+    /// single coalesced ETB counter placement.
+    Continue {
+        copied_counters: Vec<(crate::types::counter::CounterType, u32)>,
+        /// Whether the realized copy also carries a post-counter choice or
+        /// payment that must run if `apply_etb_counters` pauses.
+        has_post_counter_work: bool,
+    },
+    /// A linked "as ~ enters, choose …" replacement paused; `state.waiting_for`
+    /// is installed and the entry event is parked for replay.
+    Paused(PlayerId),
+}
+
+/// CR 608.3 + CR 614.12a: a permanent spell that entered the battlefield as a
+/// copy retires its `SpellResolution` frame before any copied as-enters choice
+/// or counter placement can pause, matching the pre-pause retirement order so
+/// cast provenance is stamped once and concession never finds a buried
+/// `SpellResolution` frame beneath `CounterAdditions` or `PostReplacement`.
+pub(crate) fn retire_spell_resolution_for_delivered_copy(
     state: &mut GameState,
     source_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) {
-    // Take parked entries first so they don't replay.
-    let _ = take_parked_entries_of(state, source_id);
     if state
-        .entering_aura_authority
-        .as_ref()
-        .is_some_and(|authority| authority.aura_id == source_id)
+        .active_spell_resolution()
+        .is_some_and(|ctx| ctx.object_id == source_id)
     {
-        state.entering_aura_authority = None;
+        let ctx = state
+            .take_active_spell_resolution()
+            .expect("matching spell-resolution frame was checked above");
+        apply_pending_spell_resolution(state, &ctx, events);
     }
-    // CR 303.4g: revert the entry so the Aura never entered the battlefield.
-    // This restores the object to its origin zone with its original incarnation.
-    let _ = crate::game::zone_pipeline::revert_copied_aura_entry(state, source_id, events);
+}
+
+/// CR 614.12 + CR 707.5: surface a delivered copy's interactive choice or
+/// payment while parking its entry event BEFORE `surface_copy_entry_pause`
+/// (so `bind_copied_choice_entrant` sees the parked entrant and installs the
+/// `PostReplacement` owner). If `producer` completes inline without pausing,
+/// the parked entry is truncated back out.
+fn try_surface_delivered_copy_pause(
+    state: &mut GameState,
+    source_id: ObjectId,
+    delivery_start: usize,
+    post_actions: &[PendingCounterPostAction],
+    events: &mut Vec<GameEvent>,
+    producer: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> Option<WaitingFor>,
+) -> Option<PlayerId> {
+    let prior_park_len = state.deferred_entry_events.len();
+    park_delivered_copy_entry_events(state, source_id, &events[delivery_start..]);
+    if let Some(waiting_for) = surface_copy_entry_pause(state, source_id, post_actions, |state| {
+        producer(state, events)
+    }) {
+        let player = waiting_for.acting_player().unwrap_or(state.active_player);
+        state.set_waiting_for(waiting_for);
+        return Some(player);
+    }
+    state.deferred_entry_events.truncate(prior_park_len);
+    None
+}
+
+/// CR 614.12 + CR 707.5 + CR 607.2d: check a delivered card copy's acquired
+/// self-entry replacements (as-enters roll, linked as-enters choice, enter
+/// tapped, enters-with counters) before the delivery's coalesced counter step.
+pub(crate) fn prepare_delivered_copy_entry_before_counters(
+    state: &mut GameState,
+    source_id: ObjectId,
+    held_exceptions: &[crate::types::ability::ContinuousModification],
+    delivery_start: usize,
+    events: &mut Vec<GameEvent>,
+) -> DeliveredCopyPreCounterOutcome {
+    // CR 614.12 + CR 707.5: evaluate on `copy_entry_board` rather than live
+    // state so a co-entering ability remover (e.g. Humility delivered earlier
+    // in the same simultaneous batch) does not hide the copy's self-entry
+    // replacements.
+    let Some((rolls, choice, linked, modifiers, has_post_counter_work)) = ({
+        let board = super::replacement::copy_entry_board(state, source_id);
+        let has_replacements = board
+            .objects
+            .get(&source_id)
+            .is_some_and(|obj| !obj.replacement_definitions.is_empty());
+        if !has_replacements {
+            None
+        } else {
+            let rolls = board.objects.get(&source_id).is_some_and(|entrant| {
+                entrant
+                    .replacement_definitions
+                    .iter_all()
+                    .any(super::replacement::replacement_rolls_as_it_enters)
+            });
+            let choice =
+                super::replacement::current_self_enter_replacement_choice(&board, source_id);
+            let linked = choice.is_some()
+                && super::replacement::copy_entry_counters_read_choice(&board, source_id);
+            let modifiers = if linked {
+                None
+            } else {
+                Some(
+                    super::replacement::current_self_enter_replacement_modifiers(&board, source_id),
+                )
+            };
+            let has_post_counter_work = choice.is_some()
+                || board.objects.get(&source_id).is_some_and(|entrant| {
+                    entrant
+                        .replacement_definitions
+                        .iter_all()
+                        .any(super::replacement::as_enters_payment_shape_pub)
+                });
+            Some((rolls, choice, linked, modifiers, has_post_counter_work))
+        }
+    }) else {
+        return DeliveredCopyPreCounterOutcome::Continue {
+            copied_counters: Vec::new(),
+            has_post_counter_work: false,
+        };
+    };
+    if rolls {
+        effects::record_runtime_unimplemented(state, source_id, "copied_as_enters_roll");
+    }
+    if let Some(choice) = choice
+        .as_ref()
+        .filter(|_| linked)
+        .cloned()
+        .map(super::replacement::copy_entry_choice_without_linked_counters)
+    {
+        if let Some(entrant) = state
+            .objects
+            .get(&source_id)
+            .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+        {
+            let pending_counters = crate::types::game_state::CopyEntryPendingCounters {
+                exceptions: Some(held_exceptions.to_vec()),
+                replay_entry_events: EntryEventReplay::Required,
+            };
+            let post_actions = vec![PendingCounterPostAction::FinishCopyTargetChoiceEntry {
+                entrant,
+                resume_stage: crate::types::game_state::CopyEntryResumeStage::BeforeCounters(
+                    Box::new(pending_counters),
+                ),
+            }];
+            if let Some(player) = try_surface_delivered_copy_pause(
+                state,
+                source_id,
+                delivery_start,
+                &post_actions,
+                events,
+                |state, events| {
+                    apply_post_replacement_effect(
+                        state,
+                        &choice,
+                        ContinuationSubjects::affected_only(Some(source_id)),
+                        None,
+                        Some(&ReplacementEvent::Moved),
+                        HashSet::new(),
+                        events,
+                    )
+                },
+            ) {
+                return DeliveredCopyPreCounterOutcome::Paused(player);
+            }
+        }
+        return DeliveredCopyPreCounterOutcome::Continue {
+            copied_counters: Vec::new(),
+            has_post_counter_work: false,
+        };
+    }
+    let modifiers = modifiers.expect("unlinked copy entry computed modifiers");
+    if let Some(tapped) = modifiers.enter_tapped {
+        if state.objects.contains_key(&source_id) {
+            crate::game::object_state::resolve_and_apply_object_edit(
+                state,
+                source_id,
+                crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+                tapped,
+            )
+            .expect("a present entering copy accepts its entry tap state");
+        }
+    }
+    DeliveredCopyPreCounterOutcome::Continue {
+        copied_counters: modifiers.counters,
+        has_post_counter_work,
+    }
+}
+
+/// CR 614.12 + CR 707.5: park a delivered card copy's entry event and register
+/// its `FinishCopyTargetChoiceEntry` completion whenever `apply_etb_counters`
+/// pauses (e.g. Hardened Scales + Branching Evolution ordering), so conceding
+/// abandons the pending entry and answering replays ETB observers (and any
+/// owed post-counter copied choice or payment).
+pub(crate) fn park_delivered_copy_counter_pause(
+    state: &mut GameState,
+    source_id: ObjectId,
+    has_post_counter_work: bool,
+    delivery_events: &[GameEvent],
+) {
+    let Some(entrant) = state
+        .objects
+        .get(&source_id)
+        .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+    else {
+        return;
+    };
+    park_delivered_copy_entry_events(state, source_id, delivery_events);
+    let resume_stage = if has_post_counter_work {
+        crate::types::game_state::CopyEntryResumeStage::ChoiceOwedAfterCounters
+    } else {
+        crate::types::game_state::CopyEntryResumeStage::ReplacementsSettled
+    };
+    super::effects::counters::append_pending_counter_post_actions(
+        state,
+        vec![PendingCounterPostAction::FinishCopyTargetChoiceEntry {
+            entrant,
+            resume_stage,
+        }],
+    );
+}
+
+/// CR 614.12 + CR 707.5: surface an unlinked copied as-enters choice (e.g.
+/// Spark Double copying Painter's Servant) or copied entry payment (e.g.
+/// Clone copying Minion of the Wastes) after a delivered card copy's counters
+/// finish inline.
+pub(crate) fn surface_delivered_copy_post_counter_choices(
+    state: &mut GameState,
+    source_id: ObjectId,
+    delivery_start: usize,
+    events: &mut Vec<GameEvent>,
+) -> Option<PlayerId> {
+    let (has_replacements, choice) = {
+        let board = super::replacement::copy_entry_board(state, source_id);
+        let has_replacements = board
+            .objects
+            .get(&source_id)
+            .is_some_and(|obj| !obj.replacement_definitions.is_empty());
+        let choice = has_replacements
+            .then(|| super::replacement::current_self_enter_replacement_choice(&board, source_id))
+            .flatten();
+        (has_replacements, choice)
+    };
+    if !has_replacements {
+        return None;
+    }
+    if let Some(choice) = choice {
+        if let Some(player) = try_surface_delivered_copy_pause(
+            state,
+            source_id,
+            delivery_start,
+            &[],
+            events,
+            |state, events| {
+                apply_post_replacement_effect(
+                    state,
+                    &choice,
+                    ContinuationSubjects::affected_only(Some(source_id)),
+                    None,
+                    Some(&ReplacementEvent::Moved),
+                    HashSet::new(),
+                    events,
+                )
+            },
+        ) {
+            return Some(player);
+        }
+    }
+    try_surface_delivered_copy_pause(
+        state,
+        source_id,
+        delivery_start,
+        &[],
+        events,
+        |state, events| super::replacement::surface_copied_entry_payment(state, source_id, events),
+    )
 }
 
 fn finish_copy_target_choice_entry_after_counters(
@@ -6547,42 +6936,6 @@ fn finish_copy_target_choice_entry_after_counters(
         {
             return Ok(Some(waiting_for));
         }
-    }
-
-    // CR 303.4f + CR 614.12 + CR 707.5: a stored card entrant realized as a
-    // copy (Copy Enchantment becoming an Aura) has its hosts decided here —
-    // on the pre-event board with the realized Aura projected onto it
-    // (`entering_aura_hosts_paused_copy`) — BEFORE its deferred entry events
-    // publish below. With no legal host the entry does not happen
-    // (CR 303.4g): the deferred entry is discarded unpublished and the object
-    // returns to its origin zone, so no ETB observer or granted trigger fires
-    // for a permanent that never entered. Token copies keep their own
-    // pre-creation consults (`effects::token` / `effects::token_copy`), and
-    // liminal entrants keep the paused-entry read after their entry flush.
-    let copied_aura_hosts = (replay_entry_events == EntryEventReplay::Required
-        && !state.liminal_entries.contains_key(&source_id)
-        && state
-            .objects
-            .get(&source_id)
-            .is_some_and(|obj| !obj.is_token && obj.layer1_copy_effect.is_some()))
-    .then(|| crate::game::zone_pipeline::entering_aura_hosts_paused_copy(state, source_id));
-    if matches!(
-        &copied_aura_hosts,
-        Some(crate::game::zone_pipeline::EnteringAuraHosts::Hosts {
-            legal_targets, ..
-        }) if legal_targets.is_empty()
-    ) {
-        deny_unhosted_copied_aura_entry(state, source_id, events);
-        // Retire the answered copy choice, mirroring the replay-complete path
-        // below, before draining the enclosing batch.
-        state.finish_active_paused_post_replacement_dispatch();
-        if state.active_batch_delivery().is_some() {
-            crate::game::zone_pipeline::drain_pending_batch_deliveries(state, events);
-            if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-                return Ok(Some(state.waiting_for.clone()));
-            }
-        }
-        return Ok(None);
     }
 
     // CR 400.7 + CR 403.3 + CR 614.12a: the copy is realized and every mandatory as-enters
@@ -6661,14 +7014,7 @@ fn finish_copy_target_choice_entry_after_counters(
     // a multi-host Aura with a token continuation), but "no card does this today"
     // is not a property the engine should depend on.
     let child_stack_start = state.resolution_stack.capture_child_boundary();
-    // CR 303.4f: a copied card Aura acts on the hosts decided before its
-    // entry published (above); every other entrant decides here as before.
-    let copied_aura_attachment = copied_aura_hosts.map(|hosts| {
-        crate::game::zone_pipeline::apply_entering_aura_hosts(state, source_id, hosts, events)
-    });
-    match copied_aura_attachment.unwrap_or_else(|| {
-        crate::game::zone_pipeline::resolve_entering_aura_attachment(state, source_id, events)
-    }) {
+    match crate::game::zone_pipeline::resolve_entering_aura_attachment(state, source_id, events) {
         // CR 303.4g on this route: a copied CARD Aura with no legal host was
         // already denied before its entry published (above), so `NoLegalHost`
         // here is reachable only where that pre-replay decide does not run —
@@ -13797,16 +14143,18 @@ mod tests {
             valid_targets.contains(&bear),
             "opponent's Bear must be a valid copy target"
         );
+        // CR 614.12a + CR 707.5: the copy target choice is made before the
+        // permanent enters the battlefield, so Callidus is still on the stack
+        // and no battlefield entry has been published or deferred yet.
         assert_eq!(
-            state.deferred_entry_events.len(),
-            1,
-            "Callidus's battlefield-entry ZoneChanged must be deferred for replay"
+            state.objects[&callidus].zone,
+            Zone::Stack,
+            "Callidus must still be on the stack while choosing a copy target"
         );
-        assert!(matches!(
-            state.deferred_entry_events[0].event,
-            GameEvent::ZoneChanged { object_id, to, .. }
-                if object_id == callidus && to == Zone::Battlefield
-        ));
+        assert!(
+            state.deferred_entry_events.is_empty(),
+            "no battlefield entry may be published or deferred before the copy target is chosen"
+        );
 
         // ── Pick Bear as the copy target ───────────────────────────────────
         apply_as_current(
@@ -14180,16 +14528,22 @@ mod tests {
         );
     }
 
-    /// CR 303.4g + CR 704.5m: With NO legal host on the battlefield, the copied
-    /// Aura stays unattached (the engine's post-entry equivalent of "it doesn't
-    /// enter") and is moved to its owner's graveyard by the unattached-Aura SBA.
+    /// CR 303.4g + CR 707.5: With NO legal host on the battlefield, a
+    /// stack-origin Copy Enchantment becoming an Aura never enters the
+    /// battlefield — it is put directly from the stack into its owner's
+    /// graveyard instead of entering (no battlefield entry, no SBA needed).
     #[test]
-    fn copy_enchantment_becomes_aura_copy_with_no_host_dies_to_sba() {
+    fn copy_enchantment_becomes_aura_copy_with_no_host_goes_directly_to_graveyard() {
         let (mut state, copy_ench, _aura, _hosts) = drive_copy_enchantment_of_aura(0);
+        assert_eq!(
+            state.objects[&copy_ench].zone,
+            Zone::Stack,
+            "CR 614.12a: Copy Enchantment must remain on the stack during CopyTargetChoice"
+        );
 
         // The only battlefield permanent is the Aura source itself (an
         // Enchantment, not a creature), so "Enchant creature" has no legal host.
-        apply_as_current(
+        let result = apply_as_current(
             &mut state,
             GameAction::ChooseTarget {
                 target: Some(crate::types::ability::TargetRef::Object(_aura)),
@@ -14198,20 +14552,35 @@ mod tests {
         .expect("pick the Aura as the copy source");
 
         assert!(
-            state.objects[&copy_ench].attached_to.is_none(),
-            "with no legal host the copied Aura must stay unattached"
-        );
-
-        let mut events = Vec::new();
-        crate::game::sba::check_state_based_actions(&mut state, &mut events);
-        assert!(
             !state.battlefield.contains(&copy_ench),
-            "CR 704.5m: an unattached Aura copy must be moved off the battlefield by SBA"
+            "CR 303.4g: an unhostable copied Aura must never enter the battlefield"
         );
         assert_eq!(
             state.objects[&copy_ench].zone,
             Zone::Graveyard,
-            "CR 303.4g: the unattached Aura copy goes to its owner's graveyard"
+            "CR 303.4g: a stack-origin copied Aura with no legal host goes straight to its owner's graveyard"
+        );
+        assert!(
+            !result.events.iter().any(|event| matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. }
+                    if *object_id == copy_ench
+            )),
+            "CR 303.4g + CR 707.5: denied copy must publish zero battlefield entries: {:?}",
+            result.events
+        );
+        assert!(
+            result.events.iter().any(|event| matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Stack),
+                    to: Zone::Graveyard,
+                    ..
+                } if *object_id == copy_ench
+            )),
+            "CR 303.4g: stack-origin denied copy must move directly Stack -> Graveyard: {:?}",
+            result.events
         );
     }
 

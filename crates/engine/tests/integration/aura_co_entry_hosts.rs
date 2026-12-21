@@ -2279,6 +2279,10 @@ const SPLENDID_RECLAMATION: &str =
     "Return all land cards from your graveyard to the battlefield tapped.";
 const CARTOUCHE_OF_KNOWLEDGE: &str =
     "Enchant creature you control\nWhen this Aura enters, draw a card.\nEnchanted creature gets +1/+1 and has flying.";
+const CHAINED_TO_THE_ROCKS: &str =
+    "Enchant Mountain you control\nWhen this Aura enters, exile target creature an opponent controls until this Aura leaves the battlefield.";
+const REST_IN_PEACE: &str =
+    "When this enchantment enters, exile all graveyards.\nIf a card or token would be put into a graveyard from anywhere, exile it instead.";
 const MYCOSYNTH_LATTICE: &str = "All permanents are artifacts in addition to their other types.\nAll cards that aren't on the battlefield, spells, and permanents are colorless.\nPlayers may spend mana as though it were mana of any color.";
 const OPEN_THE_VAULTS: &str = "Return all artifact and enchantment cards from all graveyards to the battlefield under their owners' control. (Auras with nothing to enchant remain in graveyards.)";
 const BLACK_KNIGHT: &str = "First strike\nProtection from white";
@@ -2388,6 +2392,10 @@ fn a_copied_aura_with_no_legal_host_never_enters() {
         .from_oracle_text(COPY_ENCHANTMENT)
         .id();
     let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    // Seed P0's library so Cartouche's draw trigger (controlled by P0 as the
+    // entering copy's controller, CR 603.3a) would actually draw a card if the
+    // copy ever entered.
+    scenario.add_card_to_library_top(P0, "Island");
     let mut runner = scenario.build();
     runner
         .state_mut()
@@ -2437,53 +2445,124 @@ fn a_copied_aura_with_no_legal_host_never_enters() {
         copier_incarnation, 0,
         "copier must retain its original graveyard incarnation (no entry/departure)"
     );
-    // The delivery published the (parked) entry event in the pausing action's
-    // stream — every paused copy entry does, and its parked copy times the
-    // trigger collection — but the deny publishes no departure and no trigger:
-    // the copy never entered (CR 707.5), so nothing leaves either.
-    let copier_departures: Vec<_> = log
+    // CR 303.4g + CR 707.5: the copy choice stayed pending before delivery, so
+    // Copy Enchantment never changed zones at all (zero entries, zero departures).
+    let copier_moves: Vec<_> = log
         .events
         .iter()
-        .filter(|event| {
-            matches!(
-                event,
-                GameEvent::ZoneChanged {
-                    object_id,
-                    from: Some(Zone::Battlefield),
-                    ..
-                } if *object_id == copier
-            )
-        })
+        .filter(|event| matches!(event, GameEvent::ZoneChanged { object_id, .. } if *object_id == copier))
         .collect();
     assert!(
-        copier_departures.is_empty(),
-        "copier must have no departure event (its entry never published): {copier_departures:?}"
+        copier_moves.is_empty(),
+        "CR 303.4g: denied graveyard-origin copy must publish zero zone changes: {copier_moves:?}"
     );
-    // No Cartouche draw trigger fired.
-    let draw_events: Vec<_> = log
+    // Fang's simultaneous entry record must not list the denied copier.
+    for event in &log.events {
+        if let GameEvent::ZoneChanged {
+            object_id,
+            to: Zone::Battlefield,
+            record,
+            ..
+        } = event
+        {
+            if *object_id == fang {
+                assert!(
+                    !record.co_entered.contains(&copier),
+                    "CR 303.4g: Fang's co_entered must not include denied copier: {:?}",
+                    record.co_entered
+                );
+            }
+        }
+    }
+    // CR 603.3a: P0 controls the entering copy; with P0's library seeded, zero
+    // P0 draws proves Cartouche's ETB draw trigger never fired.
+    let p0_draws: Vec<_> = log
         .events
         .iter()
-        .filter(|event| {
-            matches!(
-                event,
-                GameEvent::CardDrawn { player_id, .. } if *player_id == P1
-            )
-        })
+        .filter(|event| matches!(event, GameEvent::CardDrawn { player_id, .. } if *player_id == P0))
         .collect();
     assert!(
-        draw_events.is_empty(),
-        "Cartouche's draw trigger must not fire (no entry): {draw_events:?}"
+        p0_draws.is_empty(),
+        "Cartouche's draw trigger must not fire for P0 (no entry): {p0_draws:?}"
     );
     assert_eq!(
         runner.state().players[0].hand.len(),
         hand_before - 1,
-        "CR 707.5: no entry published, so Cartouche's draw never triggers"
+        "CR 707.5: no entry published, so Cartouche's draw never triggers for P0"
+    );
+}
+
+/// Positive control for F2: when P0 DOES control a legal creature host,
+/// Copy Enchantment copying opponent's Cartouche of Knowledge enters attached
+/// to P0's creature and triggers Cartouche's draw for P0 (consuming the seeded
+/// library card and increasing P0's hand size).
+#[test]
+fn a_copied_aura_with_a_legal_host_triggers_its_controllers_draw() {
+    let mut scenario = scenario();
+    let my_creature = scenario.add_creature(P0, "My Bear", 2, 2).id();
+    let opp_creature = scenario.add_creature(P1, "Opponent Bear", 2, 2).id();
+    let cartouche = scenario
+        .add_enchantment_from_oracle(P1, "Cartouche of Knowledge", CARTOUCHE_OF_KNOWLEDGE)
+        .from_oracle_text_with_keywords(&["Enchant"], CARTOUCHE_OF_KNOWLEDGE)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let copier = scenario
+        .add_spell_to_hand(P0, "Copy Enchantment", false)
+        .as_enchantment()
+        .from_oracle_text(COPY_ENCHANTMENT)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    scenario.add_card_to_library_top(P0, "Island");
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&cartouche)
+        .unwrap()
+        .attached_to = Some(engine::game::game_object::AttachTarget::Object(
+        opp_creature,
+    ));
+    let hand_before = runner.state().players[0].hand.len();
+
+    let log = cast_and_drive(
+        &mut runner,
+        copier,
+        &Answers {
+            host: &|_: ObjectId, offered: &[TargetRef]| {
+                panic!("sole legal host auto-attaches: {offered:?}")
+            },
+            replacement_first: &["Copy Enchantment"],
+            copy_source: &|_: ObjectId, offered: &[ObjectId]| {
+                assert_eq!(offered, &[cartouche]);
+                cartouche
+            },
+            color: "White",
+        },
+    );
+
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, copier), Zone::Battlefield);
+    assert_eq!(host(&runner, copier), Some(TargetRef::Object(my_creature)));
+    let p0_draws: Vec<_> = log
+        .events
+        .iter()
+        .filter(|event| matches!(event, GameEvent::CardDrawn { player_id, .. } if *player_id == P0))
+        .collect();
+    assert_eq!(
+        p0_draws.len(),
+        1,
+        "CR 603.3a: accepted Cartouche copy must draw 1 card for P0: {p0_draws:?}"
+    );
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before,
+        "casting copier (-1) and drawing from Cartouche (+1) restores P0's hand size"
     );
 }
 
 /// CR 303.4g (stack origin): a CAST Copy Enchantment becoming an Aura with
-/// no legal host leaves the battlefield for its owner's graveyard — the
-/// stack clause of CR 303.4g — with no entry published and no Cartouche draw.
+/// no legal host goes directly from the stack to its owner's graveyard with
+/// zero battlefield entries across both actions and zero P0 draws.
 #[test]
 fn a_cast_copied_aura_with_no_legal_host_goes_to_the_graveyard() {
     let mut scenario = scenario();
@@ -2499,6 +2578,9 @@ fn a_cast_copied_aura_with_no_legal_host_goes_to_the_graveyard() {
         .from_oracle_text(COPY_ENCHANTMENT)
         .with_mana_cost(ManaCost::zero())
         .id();
+    // Seed P0's library so Cartouche's draw trigger (controlled by P0) would
+    // actually draw if an entry were published.
+    scenario.add_card_to_library_top(P0, "Island");
     let mut runner = scenario.build();
     runner
         .state_mut()
@@ -2542,7 +2624,7 @@ fn a_cast_copied_aura_with_no_legal_host_goes_to_the_graveyard() {
     assert_eq!(
         runner.state().objects[&copier].name,
         "Copy Enchantment",
-        "CR 400.7: the realized copy characteristics revert with the denied entry"
+        "CR 400.7: Copy Enchantment keeps its printed identity in the graveyard"
     );
     let battlefield_entries: Vec<_> = log
         .events
@@ -2550,24 +2632,171 @@ fn a_cast_copied_aura_with_no_legal_host_goes_to_the_graveyard() {
         .filter(|event| {
             matches!(
                 event,
-                GameEvent::ZoneChanged { object_id, record, .. }
-                    if *object_id == copier && record.to_zone == Zone::Battlefield
+                GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. }
+                    if *object_id == copier
             )
         })
         .collect();
-    // Exactly one battlefield-entry publication (the parked delivery event
-    // every paused copy entry emits); the deny adds no departure and fires
-    // no entry trigger (asserted via the hand size below).
-    assert_eq!(
-        battlefield_entries.len(),
-        1,
-        "CR 707.5: the parked entry publication is the only one: {battlefield_entries:?}"
+    assert!(
+        battlefield_entries.is_empty(),
+        "CR 303.4g + CR 707.5: denied copy must publish zero battlefield entries: {battlefield_entries:?}"
+    );
+    assert!(
+        log.events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Stack),
+                to: Zone::Graveyard,
+                ..
+            } if *object_id == copier
+        )),
+        "CR 303.4g: stack-origin denied copy must move directly Stack -> Graveyard: {:?}",
+        log.events
+    );
+    let p0_draws: Vec<_> = log
+        .events
+        .iter()
+        .filter(|event| matches!(event, GameEvent::CardDrawn { player_id, .. } if *player_id == P0))
+        .collect();
+    assert!(
+        p0_draws.is_empty(),
+        "CR 707.5 + CR 603.3a: no entry published, so Cartouche's draw never triggers for P0: {p0_draws:?}"
     );
     assert_eq!(
         runner.state().players[0].hand.len(),
         hand_before - 1,
-        "CR 707.5: no entry published, so Cartouche's draw never triggers"
+        "CR 707.5: no entry published, so P0's hand size only decreases by the cast spell"
     );
+}
+
+/// F1 (Review 7 witness): CR 303.4g + CR 614.1a + CR 707.5 — opponent controls
+/// Chained to the Rocks ("Enchant Mountain you control") on their Mountain; P0
+/// controls only an Island and casts Copy Enchantment choosing Chained to the
+/// Rocks. Without Rest in Peace the spell moves directly Stack -> Graveyard;
+/// with Rest in Peace its graveyard replacement sends the spell directly
+/// Stack -> Exile. Neither route publishes any battlefield entry.
+#[test]
+fn a_cast_copied_aura_with_no_legal_host_respects_graveyard_replacement() {
+    for with_rest_in_peace in [false, true] {
+        let mut scenario = scenario();
+        let _my_island = scenario.add_basic_land(P0, ManaColor::Blue);
+        let opp_mountain = scenario.add_basic_land(P1, ManaColor::Red);
+        let chained = scenario
+            .add_enchantment_from_oracle(P1, "Chained to the Rocks", CHAINED_TO_THE_ROCKS)
+            .from_oracle_text_with_keywords(&["Enchant"], CHAINED_TO_THE_ROCKS)
+            .with_subtypes(vec!["Aura"])
+            .id();
+        if with_rest_in_peace {
+            scenario.add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE);
+        }
+        let copier = scenario
+            .add_spell_to_hand(P0, "Copy Enchantment", false)
+            .as_enchantment()
+            .from_oracle_text(COPY_ENCHANTMENT)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&chained)
+            .unwrap()
+            .attached_to = Some(engine::game::game_object::AttachTarget::Object(
+            opp_mountain,
+        ));
+
+        let log = cast_and_drive(
+            &mut runner,
+            copier,
+            &Answers {
+                host: &|_: ObjectId, offered: &[TargetRef]| {
+                    panic!("no legal host, so no host prompt: {offered:?}")
+                },
+                replacement_first: &["Copy Enchantment"],
+                copy_source: &|_: ObjectId, offered: &[ObjectId]| {
+                    assert!(
+                        offered.contains(&chained),
+                        "Chained to the Rocks must be offered as a copy source: {offered:?}"
+                    );
+                    chained
+                },
+                color: "White",
+            },
+        );
+
+        assert_eq!(
+            log.copy_prompts.len(),
+            1,
+            "with_rest_in_peace={with_rest_in_peace}: CopyTargetChoice must surface exactly once: {:?}",
+            log.copy_prompts
+        );
+        assert!(log.host_prompts.is_empty(), "no host was ever offered");
+        assert!(log.attached(copier).is_empty());
+        assert_settled(&runner);
+
+        let expected_zone = if with_rest_in_peace {
+            Zone::Exile
+        } else {
+            Zone::Graveyard
+        };
+        assert_eq!(
+            zone(&runner, copier),
+            expected_zone,
+            "with_rest_in_peace={with_rest_in_peace}: CR 303.4g + CR 614.1a destination"
+        );
+        assert_eq!(
+            runner.state().objects[&copier].name,
+            "Copy Enchantment",
+            "with_rest_in_peace={with_rest_in_peace}: printed name preserved"
+        );
+        let battlefield_entries: Vec<_> = log
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. }
+                        if *object_id == copier
+                )
+            })
+            .collect();
+        assert!(
+            battlefield_entries.is_empty(),
+            "with_rest_in_peace={with_rest_in_peace}: zero battlefield entries across all actions: {battlefield_entries:?}"
+        );
+        let battlefield_departures: Vec<_> = log
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(Zone::Battlefield),
+                        ..
+                    } if *object_id == copier
+                )
+            })
+            .collect();
+        assert!(
+            battlefield_departures.is_empty(),
+            "with_rest_in_peace={with_rest_in_peace}: zero battlefield departures: {battlefield_departures:?}"
+        );
+        assert!(
+            log.events.iter().any(|event| matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Stack),
+                    to,
+                    ..
+                } if *object_id == copier && *to == expected_zone
+            )),
+            "with_rest_in_peace={with_rest_in_peace}: must move directly Stack -> {expected_zone:?}: {:?}",
+            log.events
+        );
+    }
 }
 
 /// F3: CR 614.12 + CR 702.16c — the realized copy of white Holy Strength is

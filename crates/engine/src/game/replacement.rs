@@ -1767,6 +1767,9 @@ pub fn replacement_choice_waiting_for(player: PlayerId, state: &GameState) -> Wa
     // prompt on its parked creation. Without this every caller that renders
     // after `NeedsChoice` would clobber the branch or copy-source choice with
     // a degenerate zero-option ordering prompt.
+    if pending_entry_copy_choice_is_live(state) {
+        return state.waiting_for.clone();
+    }
     if pending_token_substitute_prompt_is_live(state) {
         return state.waiting_for.clone();
     }
@@ -16400,26 +16403,18 @@ fn entry_copy_donor_board<'a>(
         )
         .unwrap_or(std::borrow::Cow::Borrowed(state));
     }
-    // CR 614.12a: the announced members of the group delivering `entrant`
-    // come from the inline delivery publication or, once the entry is paused,
-    // from the parked logical owner — the same authority the paused Aura
-    // board rebuilds from (`zone_pipeline::paused_entry_aura_board`).
-    let co_entrants = if !state.active_simultaneous_announced_members.is_empty() {
-        crate::types::proposed_event::CoEntrants::for_entrant(
-            state.active_simultaneous_announced_members.as_slice(),
-            entrant,
-        )
-    } else {
-        state
-            .resolution_stack
-            .paused_owner_group_of(entrant)
-            .and_then(|group| {
-                crate::types::proposed_event::CoEntrants::for_entrant(
-                    group.announced_members(),
-                    entrant,
-                )
-            })
-    };
+    // CR 614.12a: when no explicit `CoEntrants` was passed, fall back to the
+    // parked logical owner — the same authority `zone_pipeline::paused_entry_aura_board`
+    // rebuilds from.
+    let co_entrants = state
+        .resolution_stack
+        .paused_owner_group_of(entrant)
+        .and_then(|group| {
+            crate::types::proposed_event::CoEntrants::for_entrant(
+                group.announced_members(),
+                entrant,
+            )
+        });
     super::filter::BattlefieldEntrantProjection::pre_event_board(state, co_entrants.as_deref())
         .unwrap_or(std::borrow::Cow::Borrowed(state))
 }
@@ -16455,7 +16450,16 @@ pub(super) fn pre_event_copy_source(
     entrant: ObjectId,
     donor_id: ObjectId,
 ) -> Option<crate::game::effects::token_copy::CopySource> {
-    let board = entry_copy_donor_board(state, entrant, None, None);
+    pre_event_copy_source_for_entry(state, entrant, donor_id, None)
+}
+
+pub(super) fn pre_event_copy_source_for_entry(
+    state: &GameState,
+    entrant: ObjectId,
+    donor_id: ObjectId,
+    event_co_entrants: Option<&crate::types::proposed_event::CoEntrants>,
+) -> Option<crate::game::effects::token_copy::CopySource> {
+    let board = entry_copy_donor_board(state, entrant, event_co_entrants, None);
     if matches!(board, std::borrow::Cow::Borrowed(_)) {
         return None;
     }
@@ -17485,10 +17489,24 @@ fn apply_replacement_with(
                     }
                     // CR 615.5 + CR 615.10: the batch binds an accepted
                     // optional rider here, once the joint amount is known.
+                    // CR 614.12a + CR 707.5: an accepted optional enter-as-copy
+                    // replacement that paused pre-delivery likewise binds its
+                    // post-copy rider ("If you do, it gains haste") here once
+                    // the copy choice has been answered.
                     (ReplacementBranch::Execute, mode)
                         if !batched_combat_shield
                             && (matches!(mode, ReplacementMode::Mandatory)
-                                || grouped_prevention) =>
+                                || grouped_prevention
+                                || (as_enters_copy_shape(repl_def)
+                                    && matches!(
+                                        &proposed,
+                                        ProposedEvent::ZoneChange {
+                                            object_id,
+                                            to: Zone::Battlefield,
+                                            ..
+                                        } if *object_id == rid.source
+                                            && proposed.already_applied(&rid)
+                                    ))) =>
                     {
                         // CR 615.5: Damage prevention follow-ups (e.g. Phyrexian
                         // Hydra's "Put a -1/-1 counter on ~ for each 1 damage
@@ -17771,14 +17789,63 @@ fn apply_replacement_with(
                                 if *entry_ref == rid.source
                             )))
                 });
-                let post_effect = post_effect.filter(|_| {
-                    !(matches!(
-                        proposed,
-                        ProposedEvent::CreateToken { .. }
-                            | ProposedEvent::ZoneChange { .. }
-                            | ProposedEvent::OutsideGameCardEntry { .. }
-                    ) && entry_copy.is_some())
-                });
+                let post_effect = if as_enters_copy_shape(repl_def)
+                    && matches!(
+                        &proposed,
+                        ProposedEvent::ZoneChange {
+                            object_id,
+                            to: Zone::Battlefield,
+                            ..
+                        } if *object_id == rid.source && proposed.already_applied(&rid)
+                    ) {
+                    // CR 614.12a + CR 707.5: the copy step itself was already
+                    // resolved pre-delivery. Retain only its post-copy rider
+                    // (`sub_ability`, e.g. The Fourteenth Doctor's "If you do,
+                    // it gains haste") when a copy actually applied; if the
+                    // donor vanished before answering (`enter_as_copy: None`),
+                    // neither `BecomeCopy` nor its "if you do" rider runs.
+                    if matches!(
+                        &proposed,
+                        ProposedEvent::ZoneChange {
+                            enter_as_copy: Some(_),
+                            ..
+                        }
+                    ) {
+                        post_effect.and_then(|cont| match cont {
+                            PostReplacementContinuation::Template(def) => {
+                                let copy_node = EventModifiers::first_non_modifier_ability(Some(&def))
+                                    .unwrap_or(&def);
+                                let mut rider = copy_node.sub_ability.as_deref()?.clone();
+                                if rider.condition.as_ref().is_some_and(
+                                    crate::types::ability::AbilityCondition::is_optional_effect_performed,
+                                ) {
+                                    rider.condition = None;
+                                }
+                                Some(PostReplacementContinuation::Template(Box::new(rider)))
+                            }
+                            PostReplacementContinuation::Resolved(resolved) => {
+                                let mut rider = resolved.sub_ability.as_deref()?.clone();
+                                if rider.condition.as_ref().is_some_and(
+                                    crate::types::ability::AbilityCondition::is_optional_effect_performed,
+                                ) {
+                                    rider.condition = None;
+                                }
+                                Some(PostReplacementContinuation::Resolved(Box::new(rider)))
+                            }
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    post_effect.filter(|_| {
+                        !(matches!(
+                            proposed,
+                            ProposedEvent::CreateToken { .. }
+                                | ProposedEvent::ZoneChange { .. }
+                                | ProposedEvent::OutsideGameCardEntry { .. }
+                        ) && entry_copy.is_some())
+                    })
+                };
                 let mut modifiers = event_modifiers_for_ability(
                     ability,
                     state,
@@ -20919,11 +20986,230 @@ pub(crate) fn pending_entry_named_choice_is_live(state: &GameState) -> bool {
         && as_enters_choice_for_entry(state, &pending.proposed, *rid).is_some()
 }
 
+/// CR 614.12a + CR 707.5: a self-scoped enter-as-a-copy replacement whose
+/// copy target is chosen by a player before the permanent enters (Clone,
+/// Copy Enchantment, Vesuva, Echoing Deeps, Spark Double, Callidus Assassin,
+/// Mockingbird, Phyrexian Metamorph). Predetermined copy sources
+/// (`SpecificObject`, `ExiledCardByIndex`) do not prompt here.
+fn as_enters_copy_shape(repl_def: &ReplacementDefinition) -> bool {
+    if repl_def.event != ReplacementEvent::Moved
+        || repl_def.destination_zone != Some(Zone::Battlefield)
+        || repl_def.valid_card != Some(TargetFilter::SelfRef)
+    {
+        return false;
+    }
+    let Some(real_work) = EventModifiers::first_non_modifier_ability(repl_def.execute.as_deref())
+    else {
+        return false;
+    };
+    matches!(
+        &*real_work.effect,
+        Effect::BecomeCopy { target, .. }
+            if !matches!(
+                target,
+                TargetFilter::SpecificObject { .. } | TargetFilter::ExiledCardByIndex { .. }
+            )
+    )
+}
+
+/// CR 614.12a + CR 707.5: the interactive `BecomeCopy` replacement for a
+/// card's battlefield entry, when `rid` is that entrant's own copy replacement
+/// and the entrant is not using a liminal entry flow (tokens / meld).
+fn as_enters_copy_for_entry<'a>(
+    state: &'a GameState,
+    proposed: &ProposedEvent,
+    rid: ReplacementId,
+) -> Option<&'a AbilityDefinition> {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        to: Zone::Battlefield,
+        ..
+    } = proposed
+    else {
+        return None;
+    };
+    if rid.source != *object_id || state.liminal_entries.contains_key(object_id) {
+        return None;
+    }
+    let def = replacement_definition_for_id(state, rid)?;
+    if !as_enters_copy_shape(def) {
+        return None;
+    }
+    EventModifiers::first_non_modifier_ability(def.execute.as_deref())
+}
+
+/// Read the `BecomeCopy` execute ability of a parked pre-entry copy replacement.
+pub(super) fn entry_copy_replacement_effect(
+    state: &GameState,
+    rid: ReplacementId,
+) -> Option<&AbilityDefinition> {
+    let def = replacement_definition_for_id(state, rid)?;
+    EventModifiers::first_non_modifier_ability(def.execute.as_deref())
+        .filter(|real| matches!(&*real.effect, Effect::BecomeCopy { .. }))
+}
+
+struct AsEntersCopyChoice {
+    player: PlayerId,
+    source_id: ObjectId,
+    valid_targets: Vec<ObjectId>,
+    max_mana_value: Option<u32>,
+}
+
+fn as_enters_copy_choice(
+    state: &GameState,
+    proposed: &ProposedEvent,
+    rid: ReplacementId,
+) -> Option<AsEntersCopyChoice> {
+    as_enters_copy_choice_on_entry_board(state, proposed, rid, None)
+}
+
+/// CR 614.12a + CR 707.5: an unanswered, possible pre-entry copy choice for a
+/// card's battlefield `ZoneChange`. Returns `None` when `rid` is not one, is
+/// already applied, or has no legal copy donor on the pre-event board
+/// (CR 609.3 — then it applies without copying).
+fn as_enters_copy_choice_on_entry_board(
+    state: &GameState,
+    proposed: &ProposedEvent,
+    rid: ReplacementId,
+    entry_board: Option<&GameState>,
+) -> Option<AsEntersCopyChoice> {
+    if proposed.already_applied(&rid) {
+        return None;
+    }
+    let real_work = as_enters_copy_for_entry(state, proposed, rid)?;
+    let Effect::BecomeCopy { target, .. } = &*real_work.effect else {
+        return None;
+    };
+    let ProposedEvent::ZoneChange {
+        object_id,
+        co_entrants,
+        controller_override,
+        ..
+    } = proposed
+    else {
+        return None;
+    };
+    let entrant = state.entering_or_live_object(*object_id)?;
+    let player = controller_override.unwrap_or_else(|| replacement_source_player(entrant));
+    let max_mana_value = crate::ai_support::copy_target_mana_value_ceiling(
+        entrant.mana_spent_to_cast_amount,
+        real_work,
+    );
+    let valid_targets = find_entry_copy_targets_on_entry_board(
+        state,
+        target,
+        *object_id,
+        player,
+        max_mana_value,
+        co_entrants.as_deref(),
+        entry_board,
+    );
+    if valid_targets.is_empty() {
+        return None;
+    }
+    Some(AsEntersCopyChoice {
+        player,
+        source_id: *object_id,
+        valid_targets,
+        max_mana_value,
+    })
+}
+
+/// CR 614.12a + CR 707.5: raise the pre-entry `CopyTargetChoice` for the
+/// parked card entry before battlefield delivery. The answer resumes through
+/// `engine_replacement::handle_entry_copy_choice` so Aura host legality
+/// (`consult_aura_host_post_replace`) decides `Remained` /
+/// `UnhostedOwnersGraveyard` before any battlefield entry occurs (CR 303.4g).
+fn raise_as_enters_copy_choice(
+    state: &mut GameState,
+    choice: AsEntersCopyChoice,
+) -> ReplacementResult {
+    let AsEntersCopyChoice {
+        player,
+        source_id,
+        valid_targets,
+        max_mana_value,
+    } = choice;
+    state.set_waiting_for(WaitingFor::CopyTargetChoice {
+        player,
+        source_id,
+        valid_targets,
+        max_mana_value,
+        purpose: CopyTargetPurpose::BecomeCopy,
+    });
+    ReplacementResult::NeedsChoice(player)
+}
+
+/// CR 614.12a + CR 707.5: park a card's battlefield entry on its own
+/// enter-as-a-copy choice inside `pipeline_loop`, before delivery.
+fn park_as_enters_copy_choice(
+    state: &mut GameState,
+    proposed: ProposedEvent,
+    depth: u16,
+    rid: ReplacementId,
+    choice: AsEntersCopyChoice,
+) -> ReplacementResult {
+    state.pending_replacement = Some(PendingReplacement {
+        damage_delivery_owner: None,
+        settled_damage_guards: Vec::new(),
+        proposed,
+        sacrifice_provenance: None,
+        destroy_provenance: None,
+        candidates: vec![rid],
+        search_found_candidates: Vec::new(),
+        ordering_peers: Vec::new(),
+        depth,
+        is_optional: false,
+        choice_player: None,
+        exile_controller: None,
+        exile_duration: None,
+        exile_tracking: crate::types::game_state::ZoneDeliveryExileTracking::None,
+        excess_recipient: None,
+        lifelink_bonus: 0,
+        source_incarnation: None,
+        may_cost_paid: false,
+        may_cost_remaining: None,
+        delivery_boundary: None,
+        unrepresentable_life_change: state.ingress_life_policy(),
+        token_substitute: None,
+    });
+    raise_as_enters_copy_choice(state, choice)
+}
+
+/// CR 614.12a + CR 707.5: whether `state.waiting_for` is the live pre-entry
+/// `CopyTargetChoice` of a parked card battlefield entry.
+pub(crate) fn pending_entry_copy_choice_is_live(state: &GameState) -> bool {
+    let WaitingFor::CopyTargetChoice {
+        source_id,
+        purpose: CopyTargetPurpose::BecomeCopy,
+        ..
+    } = &state.waiting_for
+    else {
+        return false;
+    };
+    let Some(pending) = state.pending_replacement.as_ref() else {
+        return false;
+    };
+    if pending.is_optional || pending.token_substitute.is_some() {
+        return false;
+    }
+    let [rid] = pending.candidates.as_slice() else {
+        return false;
+    };
+    rid.source == *source_id
+        && !pending.proposed.already_applied(rid)
+        && as_enters_copy_for_entry(state, &pending.proposed, *rid).is_some()
+}
+
 /// CR 614.1c + CR 614.12a: the shape whose life payment is made before the
 /// permanent enters: a mandatory `Moved` self-replacement whose execute is a
 /// single any-amount `PayLife` cost (no follow-up chain, no condition).
 /// Mirrors `as_enters_choice_type`; the payment answer rides the event's
 /// `enter_with_choices` exactly like a pre-entry choice.
+pub(super) fn as_enters_payment_shape_pub(def: &ReplacementDefinition) -> bool {
+    as_enters_payment_shape(def)
+}
+
 fn as_enters_payment_shape(def: &ReplacementDefinition) -> bool {
     if def.event != ReplacementEvent::Moved
         || !matches!(def.mode, ReplacementMode::Mandatory)
@@ -22284,6 +22570,13 @@ fn pipeline_loop(
             if let Some(choice) = as_enters_named_choice(state, &proposed, rid) {
                 return park_as_enters_named_choice(state, proposed, depth, rid, choice, events);
             }
+            // CR 614.12a + CR 707.5: an enter-as-a-copy choice is made before the
+            // permanent enters so Aura host legality decides before delivery.
+            if let Some(copy_choice) =
+                as_enters_copy_choice_on_entry_board(state, &proposed, rid, discovery_board)
+            {
+                return park_as_enters_copy_choice(state, proposed, depth, rid, copy_choice);
+            }
             // CR 614.12a: an as-enters life payment is made before the
             // permanent enters (determined-0 auto-commits inline via the
             // funnel and falls through to the ordinary apply below).
@@ -22358,6 +22651,13 @@ fn pipeline_loop(
             // CR 614.12a: an as-enters choice is made before the permanent enters.
             if let Some(choice) = as_enters_named_choice(state, &proposed, rid) {
                 return park_as_enters_named_choice(state, proposed, depth, rid, choice, events);
+            }
+            // CR 614.12a + CR 707.5: an enter-as-a-copy choice is made before the
+            // permanent enters so Aura host legality decides before delivery.
+            if let Some(copy_choice) =
+                as_enters_copy_choice_on_entry_board(state, &proposed, rid, discovery_board)
+            {
+                return park_as_enters_copy_choice(state, proposed, depth, rid, copy_choice);
             }
             // CR 614.12a: an as-enters life payment is made before the
             // permanent enters (determined-0 auto-commits inline via the
@@ -25014,6 +25314,18 @@ fn continue_replacement_impl(
                 );
             }
         }
+        // CR 614.12a + CR 707.5: an accepted optional enter-as-a-copy
+        // replacement chooses its copy donor before the permanent enters, so
+        // CR 616.1f rediscovery and the pre-delivery Aura host consult judge
+        // the realized copy before any battlefield entry occurs (CR 303.4g).
+        if chosen_index == 0 && paid_may_cost {
+            if let Some(copy_choice) = as_enters_copy_choice(state, &proposed, rid) {
+                pending.candidates = vec![rid];
+                pending.is_optional = false;
+                state.pending_replacement = Some(pending);
+                return raise_as_enters_copy_choice(state, copy_choice);
+            }
+        }
 
         let accept = chosen_index == 0 && paid_may_cost;
         let folds_discard_placement = discard_library_placement(
@@ -25331,7 +25643,10 @@ fn continue_replacement_impl(
     // selects its turn to apply; it does not silently accept its "may" branch.
     // Re-park it through the same optional seam used for a lone candidate, then
     // re-scan the modified event so the other candidates remain available.
-    if replacement_is_optional(state, rid) {
+    // CR 614.12a: an optional replacement whose pre-entry sub-choice (e.g.
+    // `CopyTargetChoice`) was already answered marked `rid` applied on the
+    // event before resuming here; skip re-offering accept/decline and apply it.
+    if replacement_is_optional(state, rid) && !pending.proposed.already_applied(&rid) {
         state.replacement_auto_choice_tail = None;
         let Some(affected) = replacement_choice_player(state, &pending.proposed, rid) else {
             let actor = pending
@@ -25403,6 +25718,14 @@ fn apply_chosen_mandatory_replacement(
         pending.is_optional = false;
         state.pending_replacement = Some(pending);
         return raise_as_enters_named_choice(state, rid.source, choice, events);
+    }
+    // CR 614.12a + CR 707.5: accepting or ordering an enter-as-a-copy
+    // replacement chooses the copy source now, before the permanent enters.
+    if let Some(copy_choice) = as_enters_copy_choice(state, &proposed, rid) {
+        pending.candidates = vec![rid];
+        pending.is_optional = false;
+        state.pending_replacement = Some(pending);
+        return raise_as_enters_copy_choice(state, copy_choice);
     }
     // CR 614.12a: choosing an as-enters payment's turn to apply makes its
     // payment now, before the permanent enters (determined-0 auto-commits
@@ -25594,6 +25917,18 @@ pub(crate) fn held_entry_prompt_is_current(
                 terms_max > 0 && payer == *player && terms_max == *max
             })
         }
+        WaitingFor::CopyTargetChoice {
+            player,
+            source_id,
+            valid_targets,
+            max_mana_value,
+            purpose: CopyTargetPurpose::BecomeCopy,
+        } => as_enters_copy_choice(state, &pending.proposed, *rid).is_some_and(|choice| {
+            choice.player == *player
+                && choice.source_id == *source_id
+                && choice.valid_targets == *valid_targets
+                && choice.max_mana_value == *max_mana_value
+        }),
         _ => false,
     }
 }

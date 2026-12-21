@@ -890,7 +890,7 @@ fn assert_clone_prompt(
     runner: &GameRunner,
     stack_pin: ObjectIncarnationRef,
     donor: ObjectIncarnationRef,
-) -> ObjectIncarnationRef {
+) {
     let WaitingFor::CopyTargetChoice {
         player,
         source_id,
@@ -911,7 +911,11 @@ fn assert_clone_prompt(
         valid_targets.contains(&donor.object_id),
         "{valid_targets:?}"
     );
-    assert_entry_incarnation(runner, stack_pin, Zone::Stack)
+    // CR 614.12a + CR 707.5: the copy choice resolves before Clone leaves the
+    // stack and enters the battlefield.
+    let object = &runner.state().objects[&stack_pin.object_id];
+    assert_eq!(object.zone, Zone::Stack);
+    assert_eq!(object.incarnation, stack_pin.incarnation);
 }
 
 #[test]
@@ -970,7 +974,7 @@ fn clone_uses_its_own_escape_payment_after_restoring_the_copy_choice() {
         runner
             .act(GameAction::ChooseReplacement { index: 0 })
             .unwrap();
-        let battlefield_pin = assert_clone_prompt(&runner, stack_pin, donor_pin);
+        assert_clone_prompt(&runner, stack_pin, donor_pin);
         assert_resolving_spell(&runner, stack_pin, paid);
         assert_eq!(
             runner.state().objects[&clone].cast_origin_zone(),
@@ -978,10 +982,7 @@ fn clone_uses_its_own_escape_payment_after_restoring_the_copy_choice() {
         );
 
         let mut runner = checked_reload(&runner, stack_pin);
-        assert_eq!(
-            assert_clone_prompt(&runner, stack_pin, donor_pin),
-            battlefield_pin
-        );
+        assert_clone_prompt(&runner, stack_pin, donor_pin);
         assert_resolving_spell(&runner, stack_pin, paid);
         assert_eq!(
             runner.state().objects[&clone].cast_origin_zone(),
@@ -992,10 +993,8 @@ fn clone_uses_its_own_escape_payment_after_restoring_the_copy_choice() {
                 target: Some(TargetRef::Object(donor)),
             })
             .expect("Clone must copy the offered Polukranos");
-        assert_eq!(
-            assert_entry_counters(&runner, stack_pin, Zone::Stack, if escape { 12 } else { 6 }),
-            battlefield_pin
-        );
+        let _battlefield_pin =
+            assert_entry_counters(&runner, stack_pin, Zone::Stack, if escape { 12 } else { 6 });
         let copy = &runner.state().objects[&clone];
         assert_eq!(copy.name, POLUKRANOS_NAME);
         assert_eq!((copy.owner, copy.controller), (P0, P0));
