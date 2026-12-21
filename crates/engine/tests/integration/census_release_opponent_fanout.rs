@@ -1,0 +1,225 @@
+//! Runtime witnesses for `wrong_player` census rows whose clause is an
+//! "each opponent ..." instruction. Three seats, so an instruction that fans out
+//! once per opponent cannot hide behind a single opponent.
+//!
+//! CR 109.5: "you" on an object is its controller, never the player the
+//! instruction is currently being performed for.
+
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+const P2: PlayerId = PlayerId(2);
+
+fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    s.add_real_card(
+        player,
+        name,
+        zone,
+        shared_card_db().expect("printed fixture"),
+    )
+}
+
+fn table() -> GameScenario {
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let mana = [
+        ManaType::White,
+        ManaType::Blue,
+        ManaType::Black,
+        ManaType::Red,
+        ManaType::Green,
+        ManaType::Colorless,
+    ]
+    .into_iter()
+    .flat_map(|kind| (0..12).map(move |_| ManaUnit::new(kind, ObjectId(0), false, vec![])))
+    .collect();
+    s.with_mana_pool(P0, mana);
+    for player in [P0, P1, P2] {
+        s.with_library_top(player, &["Top Card", "Second Card"]);
+    }
+    s
+}
+
+/// Resolve everything on the stack. Every offered pick must belong to the player
+/// making it (CR 701.21a: a player sacrifices a permanent they control).
+fn settle(r: &mut GameRunner) {
+    for _ in 0..200 {
+        match r.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if r.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => {
+                r.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::EffectZoneChoice {
+                player,
+                cards,
+                count,
+                ..
+            } => {
+                for id in cards.iter() {
+                    assert_eq!(r.state().objects[id].controller, player);
+                }
+                let cards = cards.iter().take(count).copied().collect();
+                r.act(GameAction::SelectCards { cards })
+                    .expect("offered cards are a legal pick");
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    panic!("stack never settled: {:?}", r.state().waiting_for);
+}
+
+fn zone(r: &GameRunner, id: ObjectId) -> Zone {
+    r.state().objects[&id].zone
+}
+
+fn lives(r: &GameRunner) -> [i32; 3] {
+    [r.life(P0), r.life(P1), r.life(P2)]
+}
+
+fn hands(r: &GameRunner) -> [usize; 3] {
+    [0, 1, 2].map(|seat| r.state().players[seat].hand.len())
+}
+
+fn cast(r: &mut GameRunner, spell: ObjectId) {
+    r.cast(spell).resolve();
+    settle(r);
+}
+
+fn arterial_flow(vampire_controller: PlayerId) -> GameRunner {
+    let mut s = table();
+    card(
+        &mut s,
+        vampire_controller,
+        "Vampire Nighthawk",
+        Zone::Battlefield,
+    );
+    let flow = card(&mut s, P0, "Arterial Flow", Zone::Hand);
+    s.with_cards_in_hand(P0, &["Held A", "Held B"]);
+    s.with_cards_in_hand(P1, &["One A", "One B", "One C"]);
+    s.with_cards_in_hand(P2, &["Two A", "Two B", "Two C"]);
+    let mut r = s.build();
+    cast(&mut r, flow);
+    r
+}
+
+#[test]
+fn arterial_flow_drains_each_opponent_and_gains_once_for_the_caster() {
+    let r = arterial_flow(P0);
+    assert_eq!(hands(&r), [2, 1, 1]);
+    assert_eq!(lives(&r), [22, 18, 18]);
+}
+
+#[test]
+fn arterial_flow_ignores_an_opponents_vampire() {
+    let r = arterial_flow(P1);
+    assert_eq!(hands(&r), [2, 1, 1]);
+    assert_eq!(lives(&r), [20, 20, 20]);
+}
+
+fn unholy_annex(demon_controller: Option<PlayerId>) -> GameRunner {
+    let mut s = table();
+    if let Some(player) = demon_controller {
+        card(&mut s, player, "Abyssal Persecutor", Zone::Battlefield);
+    }
+    let annex = card(&mut s, P0, "Unholy Annex", Zone::Hand);
+    let mut r = s.build();
+    cast(&mut r, annex);
+    r.advance_to_end_step();
+    settle(&mut r);
+    r
+}
+
+#[test]
+fn unholy_annex_without_a_demon_costs_only_its_controller() {
+    let r = unholy_annex(None);
+    assert_eq!(hands(&r), [1, 0, 0]);
+    assert_eq!(lives(&r), [18, 20, 20]);
+}
+
+#[test]
+fn unholy_annex_with_a_demon_drains_each_opponent_and_gains_once() {
+    let r = unholy_annex(Some(P0));
+    assert_eq!(hands(&r), [1, 0, 0]);
+    assert_eq!(lives(&r), [22, 18, 18]);
+}
+
+#[test]
+fn unholy_annex_ignores_an_opponents_demon() {
+    let r = unholy_annex(Some(P1));
+    assert_eq!(lives(&r), [18, 20, 20]);
+}
+
+struct Board {
+    mine: ObjectId,
+    one_small: ObjectId,
+    one_big: ObjectId,
+    two_small: ObjectId,
+    two_big: ObjectId,
+}
+
+/// The opponents' greatest creatures differ, so a maximum taken across the
+/// table would spare one opponent's creature.
+fn board(s: &mut GameScenario) -> Board {
+    Board {
+        mine: card(s, P0, "Colossal Dreadmaw", Zone::Battlefield),
+        one_small: card(s, P1, "Grizzly Bears", Zone::Battlefield),
+        one_big: card(s, P1, "Craw Wurm", Zone::Battlefield),
+        two_small: card(s, P2, "Savannah Lions", Zone::Battlefield),
+        two_big: card(s, P2, "Hill Giant", Zone::Battlefield),
+    }
+}
+
+fn assert_each_opponent_lost_the_big_one(r: &GameRunner, b: &Board) {
+    assert_eq!(zone(r, b.one_big), Zone::Graveyard);
+    assert_eq!(zone(r, b.two_big), Zone::Graveyard);
+    assert_eq!(zone(r, b.one_small), Zone::Battlefield);
+    assert_eq!(zone(r, b.two_small), Zone::Battlefield);
+    assert_eq!(zone(r, b.mine), Zone::Battlefield);
+}
+
+#[test]
+fn flare_of_malice_takes_each_opponents_own_greatest_mana_value() {
+    let mut s = table();
+    let b = board(&mut s);
+    let flare = card(&mut s, P0, "Flare of Malice", Zone::Hand);
+    let mut r = s.build();
+    cast(&mut r, flare);
+    assert_each_opponent_lost_the_big_one(&r, &b);
+}
+
+#[test]
+fn crackling_doom_takes_each_opponents_own_greatest_power() {
+    let mut s = table();
+    let b = board(&mut s);
+    let doom = card(&mut s, P0, "Crackling Doom", Zone::Hand);
+    let mut r = s.build();
+    cast(&mut r, doom);
+    assert_eq!(lives(&r), [20, 18, 18]);
+    assert_each_opponent_lost_the_big_one(&r, &b);
+}
+
+#[test]
+fn origin_of_black_widow_makes_each_opponent_sacrifice_their_own() {
+    let mut s = table();
+    let b = board(&mut s);
+    let saga = card(&mut s, P0, "Origin of Black Widow", Zone::Hand);
+    let mut r = s.build();
+    cast(&mut r, saga);
+    let graveyard = |ids: [ObjectId; 2]| {
+        ids.iter()
+            .filter(|id| zone(&r, **id) == Zone::Graveyard)
+            .count()
+    };
+    assert_eq!(graveyard([b.one_small, b.one_big]), 1);
+    assert_eq!(graveyard([b.two_small, b.two_big]), 1);
+    assert_eq!(zone(&r, b.mine), Zone::Battlefield);
+}
