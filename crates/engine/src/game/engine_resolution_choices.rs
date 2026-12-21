@@ -1239,8 +1239,9 @@ pub(crate) fn settle_entry_blocking_choice_after_departure(
         .get(&object_id)
         .filter(|object| object.zone == Zone::Battlefield)
         .map(|object| object.controller)
+        .filter(|controller| super::players::is_alive(state, *controller))
     else {
-        // The unrecorded entrant ceased with its owner (CR 800.4a): retire
+        // The unrecorded entrant ceased with its owner or controller (CR 800.4a): retire
         // every queued finalizer/continuation for that object explicitly
         // (CR 800.4b: its departed creator's remaining tokens are not made)
         // instead of resuming work against a missing object. Then resume the
@@ -1250,14 +1251,6 @@ pub(crate) fn settle_entry_blocking_choice_after_departure(
         resume_instructions_after_departure(state, events)?;
         return Ok(DepartureSettlement::Settled);
     };
-    if !super::players::is_alive(state, controller) {
-        // CR 800.4a: a departed controller's entrant is removed with them, so this
-        // is the same retirement as a missing entrant, never a prompt left open.
-        super::effects::token::retire_vanished_token_entry_continuation(state, object_id);
-        set_priority(state, super::engine::living_priority_seat(state));
-        resume_instructions_after_departure(state, events)?;
-        return Ok(DepartureSettlement::Settled);
-    }
     // The entrant's current controller chooses (CR 109.5); if it survives,
     // recompute live candidates and either force/clear or re-offer the prompt.
     if super::combat::choose_entry_blocking_attacker_or_enter(state, object_id, controller, events)
