@@ -1276,6 +1276,59 @@ test.describe("coarse pointer", () => {
   });
 });
 
+test("a keyboard-opened drawer marker list stays in the modal and paints above it", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 4, { display: "art_crop", crowded: true });
+  const launcher = page.getByTestId("player-area-1").getByRole("button", { name: "Open creatures drawer (89 creatures)" });
+  const drawer = page.getByRole("dialog", { name: "Creatures (89)" });
+  const name = "Keywords of Serra Angel";
+  const trigger = drawer.getByRole("button", { name, exact: true });
+  const list = drawer.getByRole("dialog", { name, exact: true });
+  const close = list.getByRole("button", { name: "Close", exact: true });
+
+  for (const viewport of [{ width: 1366, height: 768 }, { width: 844, height: 390 }]) {
+    await test.step(`${viewport.width}×${viewport.height}`, async () => {
+      await page.setViewportSize(viewport);
+      await launcher.press("Enter");
+      await expect(drawer).toHaveAttribute("aria-modal", "true");
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      await expect(list).toBeFocused();
+      await expect(list.getByRole("list").getByText("Flying", { exact: true })).toBeVisible();
+      await expect.poll(() => list.evaluate(element => {
+        const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
+        const inset = 8;
+        const points = [
+          [left + width / 2, top + height / 2],
+          [left + inset, top + inset], [right - inset, top + inset],
+          [left + inset, bottom - inset], [right - inset, bottom - inset],
+        ];
+        return {
+          inWindow: width > 2 * inset && height > 2 * inset
+            && left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight,
+          extendsPastDrawer: right > element.closest('[aria-modal="true"]')!.getBoundingClientRect().right,
+          topmost: points.every(([x, y]) => element.contains(document.elementFromPoint(x, y))),
+        };
+      })).toEqual({ inWindow: true, extendsPastDrawer: true, topmost: true });
+
+      await page.keyboard.press("Tab");
+      await expect(close).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(trigger).toBeFocused();
+      await expect(list).toHaveCount(0);
+
+      await page.keyboard.press("Enter");
+      await expect(list).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(list).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await expect(drawer).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(drawer).toHaveCount(0);
+    });
+  }
+});
+
 test("a mixed pile and fan paint the whole affected count on desktop and landscape phone", async ({ page }) => {
   const fanId = 330;
   await page.setViewportSize({ width: 1366, height: 768 });

@@ -71,13 +71,18 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
   const activePress = useRef<number | null>(null);
   const [hover, setHover] = useState(false);
   const [pinned, setPinned] = useState(false);
+  const [modal, setModal] = useState<HTMLElement | null>(null);
   const [position, setPosition] = useState({ left: 8, top: 8, maxWidth: 352, maxHeight: 448, transform: "" });
   const open = !inputGated && (hover || pinned);
   const liveRects = useLiveElementRects(new Map(
     open && trigger.current ? [["trigger", [trigger.current]]] : [],
   ));
   const liveAnchor = liveRects.get("trigger");
-  const pin = useCallback(() => setPinned(true), []);
+  const captureModal = useCallback(() => {
+    if (!panel.current) setModal(trigger.current?.closest<HTMLElement>('[aria-modal="true"]') ?? null);
+  }, []);
+  const showHover = () => { captureModal(); setHover(true); };
+  const pin = useCallback(() => { captureModal(); setPinned(true); }, [captureModal]);
   const { handlers, firedRef, cancel: cancelPress } = useLongPress(pin);
   const cancelClose = useCallback(() => {
     window.clearTimeout(closeTimer.current);
@@ -101,7 +106,7 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
     origin.windowBlurred = false;
     if (origin.restoring || activePress.current !== null || origin.mouseDown) return;
     if (!windowRefocus) origin.keyboard = true;
-    if (origin.keyboard) setHover(true);
+    if (origin.keyboard) showHover();
   };
   const leaveFocus = (event: FocusEvent<HTMLElement>) => {
     const next = event.relatedTarget;
@@ -176,7 +181,7 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
         + (parseFloat(style.borderBottomWidth) || 0);
       const rootFontSize = parseFloat(getComputedStyle(document.documentElement).fontSize);
       const height = Math.min(viewportHeight, naturalHeight, PANEL_MAX_HEIGHT_REM * rootFontSize);
-      const left = Math.max(leftEdge, Math.min(anchor.left, right - width));
+      let left = Math.max(leftEdge, Math.min(anchor.left, right - width));
       const above = Math.min(bottom, anchor.top - 8);
       const below = Math.max(topEdge, anchor.top + anchor.height + 8);
       const roomAbove = above - topEdge;
@@ -185,7 +190,13 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
       const constrained = !fitsAbove && roomBelow + PLACEMENT_TOLERANCE_PX < height;
       const useAbove = fitsAbove || (constrained && roomAbove >= roomBelow);
       const maxHeight = constrained ? Math.max(0, useAbove ? roomAbove : roomBelow) : viewportHeight;
-      const top = useAbove ? (constrained ? above : above - height) : below;
+      let top = useAbove ? (constrained ? above : above - height) : below;
+      if (modal) {
+        // The drawer's backdrop filter makes its padding box the fixed containing block.
+        const frame = modal.getBoundingClientRect();
+        left -= frame.left + modal.clientLeft;
+        top -= frame.top + modal.clientTop;
+      }
       const transform = constrained && useAbove ? "translateY(-100%)" : "";
       setPosition((previous) => previous.left === left && previous.top === top && previous.maxWidth === maxWidth && previous.maxHeight === maxHeight && previous.transform === transform ? previous : { left, top, maxWidth, maxHeight, transform });
     };
@@ -203,7 +214,7 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
       window.visualViewport?.removeEventListener("scroll", place);
       observer?.disconnect();
     };
-  }, [open, details, liveAnchor]);
+  }, [open, details, liveAnchor, modal]);
 
   return (
     <>
@@ -220,7 +231,7 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
         aria-describedby={open && !pinned ? descriptionId : undefined}
         className={`${TRIGGER_CLASS} ${kind === "statuses" ? STATUS_SLOP_CLASS : ""} ${className ?? ""}`}
         style={style}
-        onPointerEnter={(event) => { if (!inputGated && event.pointerType !== "touch") { cancelClose(); setHover(true); } }}
+        onPointerEnter={(event) => { if (!inputGated && event.pointerType !== "touch") { cancelClose(); showHover(); } }}
         onPointerDown={(event) => {
           event.stopPropagation();
           if (!inputGated) {
@@ -252,6 +263,7 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
         onClick={(event) => {
           event.stopPropagation();
           if (firedRef.current) { firedRef.current = false; return; }
+          captureModal();
           setHover(false);
           setPinned((previous) => !previous);
         }}
@@ -280,7 +292,16 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
           onClick={(event) => event.stopPropagation()}
           onDoubleClick={(event) => event.stopPropagation()}
           onContextMenu={blockContextMenu}
-          onKeyDown={(event) => { if (event.key !== "Escape") event.stopPropagation(); }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") event.stopPropagation();
+            // Forward Tab from the list reaches its Close button. At either end,
+            // resume at the marker rather than tabbing out of the drawer.
+            if (modal && event.key === "Tab" && (event.shiftKey || event.target !== event.currentTarget)) {
+              event.preventDefault();
+              restoreTriggerFocus();
+              dismiss();
+            }
+          }}
           onBlur={leaveFocus}
         >
           <div id={descriptionId}>
@@ -290,7 +311,7 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
             </div>
             {details}
           </div>
-        </div>, document.body,
+        </div>, modal ?? document.body,
       )}
     </>
   );

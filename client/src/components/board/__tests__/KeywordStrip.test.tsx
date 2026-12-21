@@ -422,13 +422,14 @@ describe("KeywordStrip", () => {
     expect(screen.getByRole("dialog")).toBeVisible();
   });
 
-  it("focuses a keyboard-pinned list and keeps it open when its text is touched", () => {
+  it("focuses a keyboard-pinned board list in document.body and keeps it open when its text is touched", () => {
     render(<KeywordStrip cardName={cardName} keywords={["Flying", "Reach", "Trample", "Haste"]} baseKeywords={[]} badgeSize="16px" />);
     const trigger = screen.getByRole("button", { name: markerName });
     expect(within(trigger).getByText("+2")).toBeInTheDocument();
     fireEvent.keyDown(trigger, { key: "Enter" });
     fireEvent.click(trigger);
     const panel = screen.getByRole("dialog");
+    expect(panel.parentElement).toBe(document.body);
     expect(panel).toHaveFocus();
     fireEvent.blur(trigger, { relatedTarget: null });
     fireEvent.pointerDown(within(panel).getByText("Flying"));
