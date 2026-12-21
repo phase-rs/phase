@@ -1562,33 +1562,39 @@ fn renounce_sacrifice_effect_returns_self_damaged_host_host_first() {
 
 const SIMIAN_SLING: &str = "Equipped creature gets +1/+1.\nWhenever this creature or equipped creature becomes blocked, it deals 1 damage to defending player.\nReconfigure {2} ({2}: Attach to target creature you control; or unattach from a creature. Reconfigure only as a sorcery. While attached, this isn't a creature.)";
 const SILVERQUILL: &str = "Flying, vigilance\nEach instant and sorcery spell you cast has casualty 1. (As you cast that spell, you may sacrifice a creature with power 1 or greater. When you do, copy the spell and you may choose new targets for the copy.)";
-const SYDRI: &str = "{U}: Target noncreature artifact becomes an artifact creature with power and toughness each equal to its mana value until end of turn.";
 const AKKI: &str = "Whenever a nontoken modified creature you control dies, create a 1/1 colorless Spirit creature token. (Equipment, Auras you control, and counters are modifications.)";
 
-/// Review 6 F1 (CR 603.10a + CR 700.9 + CR 601.2h): a spell's separate
-/// sacrifice payments each depart as their own group. Casualty sacrifices an
-/// attached creature-Equipment first; Kaervek's Spite's own cost then
-/// sacrifices the host, which is no longer modified (CR 700.9), so Akki must
-/// make no Spirit. The look-back snapshot of the second payment must be taken
-/// after the first payment, not once before both.
+/// Review 7 F1 (CR 603.10a + CR 700.9 + CR 601.2h + CR 702.151a): a spell's
+/// separate sacrifice payments each snapshot and depart as their own group.
+/// Reconfigure Simian Sling onto Silverquill, the Disputant; cast Kaervek's
+/// Spite and sacrifice Silverquill for casualty (leaving Simian Sling
+/// unattached), then sacrifice the remaining permanents (including Simian
+/// Sling) for Spite's own additional cost. Silverquill was modified when it
+/// died (CR 700.9), so Akki Ember-Keeper creates a Spirit token; Simian Sling
+/// departed in the later payment after Silverquill was already gone, so its
+/// departure record must carry `attached_to == None`.
 #[test]
-fn second_sacrifice_payment_does_not_see_equipment_the_first_one_removed() {
+fn second_sacrifice_payment_does_not_see_attachment_first_payment_severed() {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
-    s.add_creature_from_oracle(P0, "Akki Ember-Keeper", 2, 1, AKKI);
-    let host = s
-        .add_creature_from_oracle(P0, "Silverquill, the Disputant", 4, 4, SILVERQUILL)
+    let akki = s
+        .add_creature_from_oracle(P0, "Akki Ember-Keeper", 2, 1, AKKI)
         .id();
-    let sydri = s
-        .add_creature_from_oracle(P0, "Sydri, Galvanic Genius", 2, 2, SYDRI)
+    let host = s
+        .add_creature(P0, "Silverquill, the Disputant", 4, 4)
+        .as_legendary()
+        .with_subtypes(vec!["Elder", "Dragon"])
+        .from_oracle_text_with_keywords(&["Flying", "Vigilance"], SILVERQUILL)
         .id();
     let sling = s
-        .add_artifact_from_oracle(P0, "Simian Sling", SIMIAN_SLING)
-        .with_subtypes(vec!["Equipment"])
+        .add_creature(P0, "Simian Sling", 1, 1)
+        .as_artifact_creature()
+        .with_subtypes(vec!["Equipment", "Monkey"])
         .with_mana_cost(ManaCost::Cost {
             shards: vec![ManaCostShard::Red],
             generic: 0,
         })
+        .from_oracle_text_with_keywords(&["Reconfigure"], SIMIAN_SLING)
         .id();
     let spite = s
         .add_spell_to_hand_from_oracle(P0, "Kaervek's Spite", true, KAERVEKS_SPITE)
@@ -1598,51 +1604,29 @@ fn second_sacrifice_payment_does_not_see_equipment_the_first_one_removed() {
         })
         .id();
     let mut runner = s.build();
-    // Sydri animates the Sling first. The attachment is then set up directly so
-    // the cast reaches both sacrifice payments without a state-based-action
-    // pass between them (CR 704.3 runs only when a player would receive
-    // priority), which is the board the review describes.
-    runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
-        ManaType::Blue,
-        ObjectId(0),
-        false,
-        vec![],
-    ));
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: sydri,
-            ability_index: 0,
-            payment_mode: Default::default(),
-        })
-        .expect("activate Sydri");
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::TargetSelection { .. }
-    ) {
-        runner
-            .act(GameAction::SelectTargets {
-                targets: vec![engine::types::ability::TargetRef::Object(sling)],
-            })
-            .expect("target the Sling");
-    }
-    runner.advance_until_stack_empty();
-    engine::game::effects::attach::attach_to(runner.state_mut(), sling, host);
-    {
-        // Re-apply Sydri's result after the attachment so the Sling is an
-        // attached creature at the moment the cast begins.
-        let object = runner.state_mut().objects.get_mut(&sling).unwrap();
-        object.card_types.core_types.push(CoreType::Creature);
-    }
-    // Reach guard: the Sling is an attached creature before the cast.
+
+    // Reach guard + public Reconfigure activation (CR 702.151a + CR 702.151b):
+    // attach Simian Sling to Silverquill through its real Reconfigure ability.
+    activate_equip(&mut runner, sling, host, 2);
     assert_eq!(
         runner.state().objects[&sling].attached_to,
-        Some(AttachTarget::Object(host))
+        Some(AttachTarget::Object(host)),
+        "reach guard: Reconfigure attached Simian Sling to Silverquill"
     );
-    assert!(runner.state().objects[&sling]
-        .card_types
-        .core_types
-        .contains(&CoreType::Creature));
+    assert!(
+        !runner.state().objects[&sling]
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature),
+        "CR 702.151b: while attached, Simian Sling is not a creature"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority resumed cleanly after Reconfigure resolved"
+    );
+
     let spirits_before = spirit_tokens(&runner);
+    let life_before = runner.state().players[1].life;
 
     for _ in 0..3 {
         runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
@@ -1661,7 +1645,10 @@ fn second_sacrifice_payment_does_not_see_equipment_the_first_one_removed() {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("cast Kaervek's Spite");
-    for _ in 0..12 {
+
+    let mut paid_casualty = false;
+    let mut paid_spite_cost = false;
+    for _ in 0..16 {
         match runner.state().waiting_for.clone() {
             WaitingFor::TargetSelection { .. } => {
                 runner
@@ -1673,7 +1660,7 @@ fn second_sacrifice_payment_does_not_see_equipment_the_first_one_removed() {
             WaitingFor::OptionalCostChoice { .. } => {
                 runner
                     .act(GameAction::DecideOptionalCost { index: 0 })
-                    .expect("pay casualty");
+                    .expect("pay casualty 1");
             }
             WaitingFor::PayCost {
                 kind: PayCostKind::Sacrifice,
@@ -1681,12 +1668,25 @@ fn second_sacrifice_payment_does_not_see_equipment_the_first_one_removed() {
                 count,
                 ..
             } => {
-                // Casualty's single creature is the Sling; Spite's cost takes
-                // every remaining permanent.
-                let cards = if count == 1 { vec![sling] } else { choices };
-                runner
-                    .act(GameAction::SelectCards { cards })
-                    .expect("sacrifice");
+                if count == 1 {
+                    assert!(
+                        choices.contains(&host),
+                        "reach guard: Silverquill is legal for casualty 1, choices={choices:?}"
+                    );
+                    paid_casualty = true;
+                    runner
+                        .act(GameAction::SelectCards { cards: vec![host] })
+                        .expect("sacrifice Silverquill for casualty");
+                } else {
+                    assert!(
+                        choices.contains(&sling) && choices.contains(&akki),
+                        "reach guard: Spite's cost sacrifices remaining permanents, choices={choices:?}"
+                    );
+                    paid_spite_cost = true;
+                    runner
+                        .act(GameAction::SelectCards { cards: choices })
+                        .expect("sacrifice remaining permanents for Kaervek's Spite");
+                }
             }
             WaitingFor::ManaPayment { .. } => {
                 runner.act(GameAction::PassPriority).expect("pay mana");
@@ -1696,21 +1696,70 @@ fn second_sacrifice_payment_does_not_see_equipment_the_first_one_removed() {
     }
     runner.advance_until_stack_empty();
 
+    assert!(
+        paid_casualty && paid_spite_cost,
+        "reach guard: cast must prompt for both sacrifice payments (casualty={paid_casualty}, spite={paid_spite_cost})"
+    );
     let state = runner.state();
-    assert_eq!(
-        state.objects[&sling].zone,
-        Zone::Graveyard,
-        "casualty sacrificed the Sling"
+    assert!(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected full resolution back to Priority, got stack={} waiting_for={:?}",
+        state.stack.len(),
+        state.waiting_for
     );
     assert_eq!(
         state.objects[&host].zone,
         Zone::Graveyard,
-        "Spite sacrificed the host"
+        "casualty sacrificed Silverquill"
+    );
+    assert_eq!(
+        state.objects[&sling].zone,
+        Zone::Graveyard,
+        "Spite's cost sacrificed Simian Sling"
+    );
+    assert_eq!(
+        state.objects[&akki].zone,
+        Zone::Graveyard,
+        "Spite's cost sacrificed Akki Ember-Keeper"
+    );
+    assert_eq!(
+        state.players[1].life,
+        life_before - 5,
+        "Kaervek's Spite resolved for 5 life loss (Silverquill left during cost payment before CR 601.2i, so its static casualty grant does not trigger a copy)"
+    );
+
+    // Positive control (CR 700.9): Silverquill was equipped by Simian Sling
+    // when casualty sacrificed it, so Akki Ember-Keeper created one Spirit.
+    let host_departure = state
+        .zone_changes_this_turn
+        .iter()
+        .find(|r| r.object_id == host && r.from_zone == Some(Zone::Battlefield))
+        .expect("Silverquill battlefield departure record must exist");
+    assert!(
+        host_departure.attachments.iter().any(|a| a.object_id == sling),
+        "CR 603.10a: Silverquill's departure record reflects Simian Sling attached when casualty sacrificed it"
     );
     assert_eq!(
         spirit_tokens(&runner),
-        spirits_before,
-        "CR 700.9: the host had no Equipment left when it died, so Akki makes no Spirit"
+        spirits_before + 1,
+        "CR 700.9 positive control: Silverquill was modified when casualty sacrificed it, so Akki makes a Spirit"
+    );
+
+    // Primary assertion (CR 601.2h + CR 603.10a): Simian Sling left in the
+    // second sacrifice payment after Silverquill had already departed and
+    // severed the attachment, so its departure record must have no host.
+    let sling_departure = state
+        .zone_changes_this_turn
+        .iter()
+        .find(|r| r.object_id == sling && r.from_zone == Some(Zone::Battlefield))
+        .expect("Simian Sling battlefield departure record must exist");
+    assert!(
+        host_departure.turn_zone_change_index < sling_departure.turn_zone_change_index,
+        "Silverquill departed in casualty payment before Simian Sling departed in Spite's cost"
+    );
+    assert_eq!(
+        sling_departure.attached_to, None,
+        "CR 601.2h + CR 603.10a: Simian Sling left in the second payment after Silverquill was gone, so its departure record must not name Silverquill"
     );
 }
 
