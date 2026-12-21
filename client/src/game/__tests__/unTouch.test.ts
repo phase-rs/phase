@@ -39,11 +39,13 @@ describe("Un-card touch pointer boundary", () => {
   let card: HTMLElement;
   let elsewhere: HTMLElement;
   let release: () => void;
+  let overScreenX = 200;
 
   beforeEach(() => {
     dispatched.length = 0;
     reported.length = 0;
     dispatchImpl = () => Promise.resolve({ status: "applied" });
+    overScreenX = 200;
     card = document.createElement("div");
     card.setAttribute("data-permanent-card", "1");
     card.setAttribute(UN_TOUCH_ATTRIBUTE, "1");
@@ -60,7 +62,9 @@ describe("Un-card touch pointer boundary", () => {
   });
 
   function over(target: Element, pointerId: number) {
-    target.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId, pointerType: "mouse" }));
+    const init = { bubbles: true, pointerId, pointerType: "mouse", screenX: (overScreenX += 1), screenY: 300 };
+    target.dispatchEvent(new PointerEvent("pointerover", init));
+    target.dispatchEvent(new PointerEvent("pointermove", init));
   }
 
   function capturedMove(pointerId: number) {
@@ -167,27 +171,27 @@ describe("Un-card touch pointer boundary", () => {
     Object.defineProperty(document, "elementFromPoint", { value: () => under, configurable: true });
 
     // Pointer enters the badge outboard: clientX = 90 (left of card at 100)
-    badge.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 90, clientY: 200 }));
+    badge.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 90, clientY: 200, screenX: 90, screenY: 200 }));
     expect(dispatched).toEqual([]);
 
     // Zero-button move still outboard
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 95, clientY: 200 }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 95, clientY: 200, screenX: 95, screenY: 200 }));
     expect(dispatched).toEqual([]);
 
     // Zero-button move crosses inboard: clientX = 110 (one touch)
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 110, clientY: 200 }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 110, clientY: 200, screenX: 110, screenY: 200 }));
     expect(dispatched).toEqual([touchAction]);
 
     // Zero-button move within inboard area preserves touch
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 150, clientY: 200 }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 150, clientY: 200, screenX: 150, screenY: 200 }));
     expect(dispatched).toHaveLength(1);
 
     // Zero-button move outboard clears touch
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 90, clientY: 200 }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 90, clientY: 200, screenX: 90, screenY: 200 }));
     expect(dispatched).toHaveLength(1);
 
     // Zero-button move back inboard sends a new touch
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 110, clientY: 200 }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 110, clientY: 200, screenX: 110, screenY: 200 }));
     expect(dispatched).toEqual([touchAction, touchAction]);
   });
 
@@ -260,46 +264,46 @@ describe("Un-card touch pointer boundary", () => {
 
     // Route 1 (hovering uncaptured pointer):
     // Pointer enters the badge overhang: outboard point lies outside the fractional face
-    badge.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY }));
+    badge.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY, screenX: outboardX, screenY: outboardY }));
     expect(dispatched).toEqual([]);
 
     // Zero-button move still outboard sends zero touches
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: outboardX, clientY: outboardY }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: outboardX, clientY: outboardY, screenX: outboardX, screenY: outboardY }));
     expect(dispatched).toEqual([]);
 
     // Zero-button move crosses onto the rotated card face: clientX = inboardX, clientY = inboardY (one touch)
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: inboardX, clientY: inboardY }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY }));
     expect(dispatched).toEqual([touchAction]);
 
     // Zero-button move to host face center (200, 250) preserves touch
     under = card;
-    card.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250 }));
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 200, clientY: 250 }));
+    card.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250, screenX: 200, screenY: 250 }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 200, clientY: 250, screenX: 200, screenY: 250 }));
     expect(dispatched).toHaveLength(1);
 
     // Moving back to badge inboard preserves touch
     under = badge;
-    badge.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY }));
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: inboardX, clientY: inboardY }));
+    badge.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY }));
     expect(dispatched).toHaveLength(1);
 
     // Zero-button move outboard to overhang clears touch
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: outboardX, clientY: outboardY }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: outboardX, clientY: outboardY, screenX: outboardX, screenY: outboardY }));
     expect(dispatched).toHaveLength(1);
 
     // Zero-button move back inboard sends a new touch
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: inboardX, clientY: inboardY }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY }));
     expect(dispatched).toEqual([touchAction, touchAction]);
 
     // Moving away to elsewhere ends touch
     under = elsewhere;
-    elsewhere.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 500 }));
-    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 500, clientY: 500 }));
+    elsewhere.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 500, screenX: 500, screenY: 500 }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, buttons: 0, pointerType: "mouse", clientX: 500, clientY: 500, screenX: 500, screenY: 500 }));
     expect(dispatched).toHaveLength(2);
 
     // Re-entering host face sends a third touch
     under = card;
-    card.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250 }));
+    card.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250, screenX: 200, screenY: 250 }));
     expect(dispatched).toEqual([touchAction, touchAction, touchAction]);
 
     // Route 2 (captured touch pointer):
@@ -513,6 +517,123 @@ describe("Un-card touch pointer boundary", () => {
       held.hold.remove();
       moveTo(card, 1);
       expect(dispatched, "the contact touches the card when the cover goes").toEqual([touchAction]);
+    });
+  });
+
+  describe("a still mouse touches nothing new", () => {
+    const added: Element[] = [];
+
+    afterEach(() => {
+      for (const node of added.splice(0)) node.remove();
+    });
+
+    function addCard(objectId: number): HTMLElement {
+      const other = document.createElement("div");
+      other.setAttribute("data-permanent-card", String(objectId));
+      other.setAttribute(UN_TOUCH_ATTRIBUTE, String(objectId));
+      added.push(other);
+      document.body.append(other);
+      return other;
+    }
+
+    function touchOf(objectId: number): GameAction {
+      return {
+        type: "UnAction",
+        data: { action: { type: "TouchObject", data: { target: { object_id: objectId, incarnation: 0 } } } },
+      };
+    }
+
+    function fire(
+      type: "pointerover" | "pointermove" | "pointerdown",
+      target: Element,
+      pointerId: number,
+      screenX: number,
+      screenY: number,
+      pointerType = "mouse",
+    ) {
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId, pointerType, screenX, screenY }));
+    }
+
+    it("ignores another card put under the still mouse by the page", () => {
+      const other = addCard(2);
+      fire("pointerover", card, 1, 100, 100);
+      fire("pointermove", card, 1, 100, 100);
+      expect(dispatched).toEqual([touchAction]);
+
+      fire("pointerover", other, 1, 100, 100);
+      fire("pointermove", other, 1, 100, 100);
+      expect(dispatched).toEqual([touchAction]);
+    });
+
+    it("touches the new card once when the mouse moves one pixel on it", () => {
+      const other = addCard(2);
+      fire("pointerover", card, 1, 100, 100);
+      fire("pointermove", card, 1, 100, 100);
+      fire("pointerover", other, 1, 100, 100);
+      fire("pointermove", other, 1, 100, 100);
+      expect(dispatched).toEqual([touchAction]);
+
+      fire("pointermove", other, 1, 101, 100);
+      expect(dispatched).toEqual([touchAction, touchOf(2)]);
+
+      fire("pointermove", other, 1, 102, 100);
+      expect(dispatched).toEqual([touchAction, touchOf(2)]);
+    });
+
+    it("touches the new card once on a press at the still point", () => {
+      const other = addCard(2);
+      fire("pointerover", card, 1, 100, 100);
+      fire("pointermove", card, 1, 100, 100);
+      fire("pointerover", other, 1, 100, 100);
+      fire("pointermove", other, 1, 100, 100);
+      expect(dispatched).toEqual([touchAction]);
+
+      fire("pointerdown", other, 1, 100, 100);
+      expect(dispatched).toEqual([touchAction, touchOf(2)]);
+
+      fire("pointermove", other, 1, 100, 100);
+      expect(dispatched).toEqual([touchAction, touchOf(2)]);
+    });
+
+    it("keeps one touch when another element covers and uncovers the card", () => {
+      fire("pointerover", card, 1, 100, 100);
+      fire("pointermove", card, 1, 100, 100);
+      expect(dispatched).toEqual([touchAction]);
+
+      const cover = document.createElement("div");
+      added.push(cover);
+      document.body.append(cover);
+      fire("pointerover", cover, 1, 100, 100);
+      fire("pointermove", cover, 1, 100, 100);
+
+      cover.remove();
+      fire("pointerover", card, 1, 100, 100);
+      fire("pointermove", card, 1, 100, 100);
+      expect(dispatched).toEqual([touchAction]);
+
+      fire("pointermove", card, 1, 101, 100);
+      expect(dispatched).toEqual([touchAction]);
+    });
+
+    it("waits for the first motion when tracking starts under a still mouse", () => {
+      fire("pointerover", elsewhere, 1, 100, 100);
+      expect(dispatched).toEqual([]);
+
+      fire("pointerover", card, 1, 100, 100);
+      expect(dispatched).toEqual([]);
+
+      fire("pointermove", card, 1, 100, 100);
+      expect(dispatched).toEqual([touchAction]);
+    });
+
+    it.each(["touch", "pen"] as const)("still sends today's touches for a %s when the page moves", (pointerType) => {
+      const other = addCard(2);
+      fire("pointerover", card, 1, 100, 100, pointerType);
+      expect(dispatched).toEqual([touchAction]);
+
+      fire("pointerover", other, 1, 100, 100, pointerType);
+      fire("pointermove", other, 1, 100, 100, pointerType);
+      expect(dispatched).toEqual([touchAction, touchOf(2)]);
     });
   });
 });

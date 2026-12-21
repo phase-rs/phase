@@ -36,11 +36,42 @@ const PERMANENT_CARD_ATTRIBUTE = "data-permanent-card";
 /** The touchable object each pointer is currently over, if any. */
 const overByPointer = new Map<number, ObjectIncarnationRef | null>();
 
+interface ScreenPoint {
+  screenX: number;
+  screenY: number;
+}
+
+/**
+ * The last screen point seen for each mouse pointer that has proved motion.
+ * Kept in screen coordinates because they follow the player's hand: moving the
+ * window changes the pointer's client point while the hand stays still.
+ */
+const mousePointByPointer = new Map<number, ScreenPoint>();
+
+/** The element under the pointer at this event. */
+function elementAt(event: PointerEvent): Element | null {
+  const hit = document.elementFromPoint?.(event.clientX, event.clientY);
+  if (hit) return hit;
+  return event.target instanceof Element ? event.target : null;
+}
+
+/** Records a mouse event's screen point unless the hit is a seat's still picture. */
+function rememberMousePoint(event: PointerEvent, element: Element | null | undefined): void {
+  if (element instanceof Element && element.closest("[data-seat-hold]") != null) return;
+  mousePointByPointer.set(event.pointerId, { screenX: event.screenX, screenY: event.screenY });
+}
+
+/** Whether `event` is a mouse event at the screen point already remembered for its pointer. */
+function isSameMousePoint(event: PointerEvent): boolean {
+  const point = mousePointByPointer.get(event.pointerId);
+  return point !== undefined && point.screenX === event.screenX && point.screenY === event.screenY;
+}
+
 /**
  * Pointer `pointerId` is now over touchable `target` (or over none). Entering
  * a touchable object is one touch; staying on it is not another. A press on
  * that exact card can continue through its own applied touch's decision
- * change.
+ * change. A mouse event that proves no motion never reaches here.
  */
 function pointerOverTouchable(pointerId: number, target: ObjectIncarnationRef | null): void {
   const current = overByPointer.get(pointerId) ?? null;
@@ -165,17 +196,20 @@ function pointerOverHit(
 }
 
 /**
- * Every pointer crossing into an element — a mouse moving, or a finger landing
- * — reports the card it is now on. Both routes below resolve that card through
- * `pointerOverHit`, so one entry is never counted twice.
+ * A finger landing, or a mouse that has proved motion, reports the card it is
+ * now on through `pointerOverHit`, so one entry is never counted twice. A mouse
+ * pointerover at its remembered screen point is the page moving under a still
+ * mouse and changes nothing. Before any point is known, a mouse pointerover
+ * proves no motion either: it does nothing and is not remembered.
  */
 function onPointerOver(event: PointerEvent): void {
-  pointerOverHit(
-    event.pointerId,
-    event.target as Element | null,
-    event.clientX,
-    event.clientY,
-  );
+  const element = event.target as Element | null;
+  if (event.pointerType === "mouse") {
+    if (!mousePointByPointer.has(event.pointerId)) return;
+    if (isSameMousePoint(event)) return;
+    rememberMousePoint(event, element);
+  }
+  pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
 }
 
 /**
@@ -186,12 +220,29 @@ function onPointerOver(event: PointerEvent): void {
  * - A pressed pointer may be captured — by `useLongPress` on the card it went
  *   down on, or implicitly by the browser for a finger — and reports crossings
  *   only against the capturing element.
+ * - A mouse move at its remembered screen point is the page moving under a
+ *   still mouse, so it changes nothing.
  * Both routes hit-test pointer moves against the card boundary.
  */
 function onPointerMove(event: PointerEvent): void {
-  const element =
-    document.elementFromPoint?.(event.clientX, event.clientY) ??
-    (event.target as Element | null);
+  const element = elementAt(event);
+  if (event.pointerType === "mouse") {
+    if (isSameMousePoint(event)) return;
+    rememberMousePoint(event, element);
+  }
+  pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
+}
+
+/**
+ * A mouse press resolves the card at the press, whatever screen point was
+ * remembered, and remembers that point: pressing is the player's own action,
+ * not the page moving. Pressing the card already entered is not a second
+ * touch; a press on a different card that slid under the pointer is its first.
+ */
+function onPointerDown(event: PointerEvent): void {
+  if (event.pointerType !== "mouse") return;
+  const element = elementAt(event);
+  rememberMousePoint(event, element);
   pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
 }
 
@@ -209,6 +260,7 @@ function onPointerEnd(event: PointerEvent): void {
 const listeners: [string, (event: PointerEvent) => void][] = [
   ["pointerover", onPointerOver],
   ["pointermove", onPointerMove],
+  ["pointerdown", onPointerDown],
   ["pointerout", onPointerOut],
   ["pointerup", onPointerEnd],
   ["pointercancel", onPointerEnd],
@@ -246,5 +298,6 @@ export function retainTouchTracking(): () => void {
     consumedEnd?.abort();
     consumedEnd = undefined;
     overByPointer.clear();
+    mousePointByPointer.clear();
   };
 }
