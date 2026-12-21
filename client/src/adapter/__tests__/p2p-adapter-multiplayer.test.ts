@@ -18,7 +18,10 @@ import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { useContestStore } from "../../stores/contestStore";
 import { useGameStore } from "../../stores/gameStore";
-import { gameStateFactory } from "../../test/factories/gameStateFactory";
+import { buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { trackSeatActivations } from "../../components/board/seatActivation";
+import { dispatchActionWithOutcome } from "../../game/dispatch";
+import { retainTouchTracking, UN_TOUCH_ATTRIBUTE, UN_TOUCH_INCARNATION_ATTRIBUTE } from "../../game/unTouch";
 import { P2PGuestAdapter, P2PHostAdapter, playerSlotsFromSeatView, type P2PAdapterEvent } from "../p2p-adapter";
 import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type EngineSnapshot, type FormatConfig, type GameAction, type GameEvent, type GameLogEntry, type GameState, type PersistedGameState, type WaitingFor, type RestoredGameStateResult, type TakebackReply, type TakebackVote } from "../types";
 import { PROTOCOL_VERSION, type WsAdapterEvent } from "../ws-adapter";
@@ -4476,7 +4479,6 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     });
 
     it("through dispatch reads and accepts the AI's board, and reports the host's pass as superseded by it", async () => {
-      const { dispatchActionWithOutcome } = await import("../../game/dispatch");
       const adapter = await startedHost();
       aiHoldsPriorityOnce();
       useGameStore.setState({
@@ -9144,6 +9146,332 @@ describe("P2P teammates projection retention", () => {
     expect(updateSnapshot.state.derived?.teammates).toEqual(teammates);
     expect(isTeammateSeat(updateSnapshot.state, 0, 1)).toBe(true);
     adapter.dispose();
+  });
+});
+
+describe("P2P own-touch receipt retention", () => {
+  const receipt = { target: { object_id: 7, incarnation: 0 }, from_revision: 10 };
+
+  it("retains own_touch on the host read", async () => {
+    const priorGetState = mocks.getState.getMockImplementation();
+    const { adapter } = makeHost(2);
+    try {
+      await adapter.initialize();
+      const state = {
+        ...remoteState("host-touch"),
+        derived: { state_revision: 11, own_touch: receipt },
+      } as unknown as GameState;
+      mocks.getState.mockResolvedValue(state as never);
+      expect((await adapter.getState()).derived?.own_touch).toEqual(receipt);
+    } finally {
+      if (priorGetState) mocks.getState.mockImplementation(priorGetState);
+      adapter.dispose();
+    }
+  });
+
+  it("retains own_touch on the guest across game_setup and state_update", async () => {
+    const { peer } = createFakePeer();
+    const conn = new FakeDataConnection();
+    const adapter = new P2PGuestAdapter(
+      { player: { main_deck: [], sideboard: [] } },
+      peer as unknown as Peer,
+      "host-peer",
+      conn as unknown as DataConnection,
+    );
+    const emitted = vi.fn();
+    adapter.onEvent(emitted);
+    await adapter.initialize();
+
+    const setupState = {
+      ...remoteState("setup"),
+      derived: { state_revision: 11, own_touch: receipt },
+    } as unknown as GameState;
+    await conn.simulateData({
+      type: "game_setup",
+      wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+      revision: 1,
+      assignedPlayerId: 1,
+      playerToken: "seat-token",
+      state: setupState,
+      events: [],
+      legalActions: [],
+      autoPassRecommended: false,
+      manaPaymentShortcutActions: [],
+    });
+    await adapter.initializeGame();
+    expect((await adapter.getState()).derived?.own_touch).toEqual(receipt);
+
+    const updateReceipt = { target: { object_id: 9, incarnation: 1 }, from_revision: 20 };
+    const updateState = {
+      ...remoteState("update"),
+      derived: { state_revision: 21, own_touch: updateReceipt },
+    } as unknown as GameState;
+    await conn.simulateData({
+      type: "state_update",
+      revision: 2,
+      state: updateState,
+      events: [],
+      logEntries: [],
+      legalActions: [],
+      autoPassRecommended: false,
+      manaPaymentShortcutActions: [],
+    });
+    const stateChanged = emitted.mock.calls.filter(
+      ([event]) => event.type === "stateChanged",
+    );
+    expect(stateChanged).toHaveLength(1);
+    expect(stateChanged[0][0].snapshot.state.derived?.own_touch).toEqual(updateReceipt);
+    adapter.dispose();
+  });
+});
+
+/**
+ * The mocked boards stand for the engine's authoritative boards; the engine's
+ * own proof of the touch receipt and a guest's laugh crossing it is the
+ * integration test `crates/engine/tests/integration/touch_receipt.rs`.
+ */
+describe("P2P host touch receipt and a guest laugh", () => {
+  const TOUCH_TARGET = { object_id: 7, incarnation: 0 };
+  const TOUCH_RECEIPT = { target: TOUCH_TARGET, from_revision: 10 };
+  const TOUCH_TRIGGER = buildStackEntry({ id: 2, source_id: 7 });
+  const laughAction = {
+    type: "UnAction",
+    data: { action: { type: "PerformTell", data: { tell: { type: "Physical", data: "Laugh" } } } },
+  } as GameAction;
+
+  function board(
+    label: string,
+    revision: number,
+    window: number,
+    ownTouch?: typeof TOUCH_RECEIPT,
+    offers: unknown[] = [],
+    stack: unknown[] = [],
+  ): GameState {
+    const base = gameStateFactory.withPlayers(0, 1).priority(0).onTurn(2).build();
+    return {
+      ...base,
+      phase: "PreCombatMain",
+      marker: label,
+      stack,
+      derived: {
+        ...base.derived,
+        waiting_for_identity: "priority",
+        priority_window_identity: window,
+        state_revision: revision,
+        ...(ownTouch ? { own_touch: ownTouch } : {}),
+      },
+      un_actions: {
+        enabled_players: [0, 1],
+        gotcha_offers: offers as never,
+        touchable: [TOUCH_TARGET],
+      },
+    } as unknown as GameState;
+  }
+
+  function unActionType(action: unknown): string | undefined {
+    if (typeof action !== "object" || action === null) return undefined;
+    if (!("type" in action) || action.type !== "UnAction") return undefined;
+    if (!("data" in action) || typeof action.data !== "object" || action.data === null) {
+      return undefined;
+    }
+    const data = action.data;
+    if (!("action" in data) || typeof data.action !== "object" || data.action === null) {
+      return undefined;
+    }
+    const inner = data.action;
+    return "type" in inner && typeof inner.type === "string" ? inner.type : undefined;
+  }
+
+  async function runFixture(withLaugh: boolean): Promise<void> {
+    const before = board("before", 10, 0);
+    const touched = board("touch", 11, 1, TOUCH_RECEIPT, [], [TOUCH_TRIGGER]);
+    const laughed = board(
+      "laugh",
+      12,
+      1,
+      undefined,
+      [{ id: 1, player: 0, source: TOUCH_TARGET, returns: TOUCH_TARGET }],
+      [TOUCH_TRIGGER],
+    );
+    let current: GameState = before;
+    const log: string[] = [];
+
+    const { adapter, emitConnection } = makeHost(2);
+    await adapter.initialize();
+    const guest = await joinGuest(emitConnection, {
+      type: "guest_deck",
+      deckData: { player: { main_deck: [], sideboard: [] } },
+    });
+    await adapter.initializeGame();
+    await flushPromises(10);
+
+    const priorGetState = mocks.getState.getMockImplementation();
+    const priorGetSnapshot = mocks.getSnapshot.getMockImplementation();
+    const priorViewerSnapshot = mocks.getViewerSnapshot.getMockImplementation();
+    const priorSubmitAction = mocks.submitAction.getMockImplementation();
+    mocks.getState.mockImplementation(async () => current as never);
+    mocks.getViewerSnapshot.mockImplementation(async () => ({
+      state: current as never,
+      actions: [],
+      autoPassRecommended: false,
+    }));
+    // Log the snapshot read dispatch makes, not the host adapter's internal
+    // reads while it broadcasts.
+    let dispatchReading = false;
+    const readSnapshot = adapter.getSnapshot.bind(adapter);
+    adapter.getSnapshot = async () => {
+      dispatchReading = true;
+      try {
+        return await readSnapshot();
+      } finally {
+        dispatchReading = false;
+      }
+    };
+    mocks.getSnapshot.mockImplementation(async () => {
+      if (dispatchReading) log.push("host read");
+      return {
+        state: current as never,
+        legalResult: { actions: [], autoPassRecommended: false },
+        seq: 1,
+      };
+    });
+    mocks.submitAction.mockImplementation(async (...args: unknown[]) => {
+      const [action, actor] = args;
+      const actionType = unActionType(action);
+      if (actionType === "TouchObject") {
+        current = touched;
+        log.push("touch applied");
+        if (withLaugh) {
+          // A real guest action frame, applied while the host's touch
+          // submitAction is in flight and before dispatch reads the board.
+          await guest.simulateData({
+            type: "action",
+            senderPlayerId: 1,
+            action: laughAction,
+          });
+        }
+        return {
+          events: [{ type: "ObjectTouched", data: { player: actor, object_id: 7 } }],
+          log_entries: [],
+        } as never;
+      }
+      if (actionType === "PerformTell") {
+        current = laughed;
+        log.push("laugh applied");
+        return {
+          events: [{ type: "UnTellPerformed", data: { player: actor } }],
+          log_entries: [],
+        } as never;
+      }
+      return { events: [], log_entries: [] } as never;
+    });
+
+    const seat = document.createElement("div");
+    seat.dataset.playSurface = "a";
+    const content = document.createElement("div");
+    const card = document.createElement("div");
+    card.dataset.permanentCard = "7";
+    card.dataset.objectIncarnation = "0";
+    card.setAttribute(UN_TOUCH_ATTRIBUTE, "7");
+    card.setAttribute(UN_TOUCH_INCARNATION_ATTRIBUTE, "0");
+    const control = document.createElement("button");
+    card.appendChild(control);
+    content.appendChild(card);
+    seat.appendChild(content);
+    document.body.appendChild(seat);
+    const tracker = trackSeatActivations(content);
+    const releaseTouchTracking = retainTouchTracking();
+    let clicks = 0;
+    control.addEventListener("click", () => { clicks += 1; });
+    useGameStore.setState({
+      adapter,
+      gameMode: "p2p-host",
+      gameId: null,
+      gameState: before,
+      waitingFor: before.waiting_for,
+      viewerInteraction: null,
+      gameSessionGeneration: 1,
+      pendingUndoId: null,
+      rewindCount: 0,
+      lastCommittedSeq: 0,
+      events: [],
+    } as never);
+    const boardsAfterPress: GameState[] = [];
+    let resolveBoard!: (state: GameState) => void;
+    const boardCommitted = new Promise<GameState>((resolve) => {
+      resolveBoard = resolve;
+    });
+    const unsubscribeBoard = useGameStore.subscribe((state, previous) => {
+      if (!state.gameState || state.gameState === previous.gameState) return;
+      boardsAfterPress.push(state.gameState);
+      resolveBoard(state.gameState);
+    });
+
+    try {
+      expect(control.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, pointerId: 50, pointerType: "touch",
+      }))).toBe(true);
+      card.dispatchEvent(new PointerEvent("pointerover", {
+        bubbles: true, pointerId: 50, pointerType: "touch",
+      }));
+      await boardCommitted;
+      await flushPromises(10);
+
+      const firstBoard = boardsAfterPress[0];
+      expect(firstBoard).toBeDefined();
+      if (withLaugh) {
+        expect(log).toEqual(["touch applied", "laugh applied", "host read"]);
+        expect(firstBoard).toBe(laughed);
+        expect(firstBoard.stack).toEqual([TOUCH_TRIGGER]);
+        expect(firstBoard.un_actions?.gotcha_offers).toHaveLength(1);
+        expect(firstBoard.derived?.priority_window_identity).toBe(
+          touched.derived?.priority_window_identity,
+        );
+        expect(firstBoard.derived?.state_revision).toBeGreaterThan(
+          touched.derived?.state_revision ?? Number.MAX_SAFE_INTEGER,
+        );
+        expect(firstBoard.derived?.own_touch).toBeUndefined();
+        expect(control.dispatchEvent(new PointerEvent("pointerup", {
+          bubbles: true, cancelable: true, pointerId: 50, pointerType: "touch",
+        }))).toBe(false);
+        expect(control.dispatchEvent(new MouseEvent("click", {
+          bubbles: true, cancelable: true, detail: 1,
+        }))).toBe(false);
+        expect(clicks).toBe(0);
+      } else {
+        expect(log).toEqual(["touch applied", "host read"]);
+        expect(firstBoard).toBe(touched);
+        expect(firstBoard.stack).toEqual([TOUCH_TRIGGER]);
+        expect(firstBoard.derived?.own_touch).toEqual(TOUCH_RECEIPT);
+        expect(control.dispatchEvent(new PointerEvent("pointerup", {
+          bubbles: true, cancelable: true, pointerId: 50, pointerType: "touch",
+        }))).toBe(true);
+        expect(control.dispatchEvent(new MouseEvent("click", {
+          bubbles: true, cancelable: true, detail: 1,
+        }))).toBe(true);
+        expect(clicks).toBe(1);
+      }
+    } finally {
+      unsubscribeBoard();
+      window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 50 }));
+      if (priorGetState) mocks.getState.mockImplementation(priorGetState);
+      if (priorGetSnapshot) mocks.getSnapshot.mockImplementation(priorGetSnapshot);
+      if (priorViewerSnapshot) mocks.getViewerSnapshot.mockImplementation(priorViewerSnapshot);
+      if (priorSubmitAction) mocks.submitAction.mockImplementation(priorSubmitAction);
+      releaseTouchTracking();
+      tracker.dispose();
+      seat.remove();
+      adapter.dispose();
+    }
+  }
+
+  it("accepts the clean press after its touch publishes the receipt", async () => {
+    await runFixture(false);
+  });
+
+  it("refuses the same press after a guest laugh withdraws the receipt", async () => {
+    await runFixture(false);
+    await runFixture(true);
   });
 });
 

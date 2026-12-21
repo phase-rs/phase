@@ -5138,6 +5138,64 @@ mod viewer_priority_tests {
     use engine::types::phase::Phase;
 
     #[test]
+    fn viewer_snapshot_publishes_own_touch_only_to_the_touch_actor() {
+        use engine::game::engine::apply;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::actions::GameAction;
+        use engine::types::identifiers::ObjectIncarnationRef;
+        use engine::types::un_actions::UnAction;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bile = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Vile Bile",
+                2,
+                2,
+                "Whenever a player's skin or fingernail touches this creature, that player loses 2 life.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        for seat in [P0, P1] {
+            apply(
+                runner.state_mut(),
+                seat,
+                GameAction::UnAction {
+                    action: UnAction::SetEnabled { enabled: true },
+                },
+            )
+            .expect("opt in");
+        }
+        let incarnation = runner.state().objects[&bile].incarnation;
+        let pressed_revision = runner.state().state_revision;
+        apply(
+            runner.state_mut(),
+            P0,
+            GameAction::UnAction {
+                action: UnAction::TouchObject {
+                    target: ObjectIncarnationRef::of(bile, incarnation),
+                },
+            },
+        )
+        .expect("the touch applies");
+
+        let state = runner.state();
+        let filtered_p0 = filter_state_for_viewer(state, P0);
+        let p0 = serde_json::to_value(viewer_snapshot(state, &filtered_p0, P0))
+            .expect("viewer snapshot serializes");
+        let own = &p0["state"]["derived"]["own_touch"];
+        assert_eq!(own["target"]["object_id"], bile.0);
+        assert_eq!(own["target"]["incarnation"], incarnation);
+        assert_eq!(own["from_revision"], pressed_revision);
+
+        let filtered_p1 = filter_state_for_viewer(state, P1);
+        let p1 = serde_json::to_value(viewer_snapshot(state, &filtered_p1, P1))
+            .expect("viewer snapshot serializes");
+        assert!(p1["state"]["derived"].get("own_touch").is_none());
+    }
+
+    #[test]
     fn viewer_result_routes_turn_control_recommendation_only_to_controller() {
         let controller = PlayerId(0);
         let controlled = PlayerId(1);

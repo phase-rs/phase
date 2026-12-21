@@ -1,6 +1,6 @@
 import type { GameAction, ObjectIncarnationRef } from "../adapter/types.ts";
 import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
-import { noteOwnTouch } from "../components/board/seatActivation.ts";
+import { carryOwnTouch } from "../components/board/seatActivation.ts";
 import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
 /**
@@ -38,9 +38,9 @@ const overByPointer = new Map<number, ObjectIncarnationRef | null>();
 
 /**
  * Pointer `pointerId` is now over touchable `target` (or over none). Entering
- * a touchable object is one touch; staying on it is not another. The target
- * travels with the outcome so only a press on that exact card can continue
- * through its own touch's decision change.
+ * a touchable object is one touch; staying on it is not another. A press on
+ * that exact card can continue through its own applied touch's decision
+ * change.
  */
 function pointerOverTouchable(pointerId: number, target: ObjectIncarnationRef | null): void {
   const current = overByPointer.get(pointerId) ?? null;
@@ -51,9 +51,8 @@ function pointerOverTouchable(pointerId: number, target: ObjectIncarnationRef | 
     type: "UnAction",
     data: { action: { type: "TouchObject", data: { target } } },
   };
-  const note = noteOwnTouch(pointerId, target);
   void dispatchActionWithOutcome(action).then((outcome) => {
-    note(outcome.status === "applied");
+    if (outcome.status === "applied") carryOwnTouch(pointerId, target);
     if (outcome.status === "refused") reportActionError(outcome.error, action);
   });
 }

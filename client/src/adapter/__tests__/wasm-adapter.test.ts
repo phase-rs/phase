@@ -2029,6 +2029,30 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     expect(result.state.derived?.teammates).toEqual(teammates);
   });
 
+  it("carries own_touch unchanged through the worker and main-thread boundaries", async () => {
+    const rawState = buildGameState({ turn_number: 6, phase: "PreCombatMain" });
+    const ownTouch = { target: { object_id: 7, incarnation: 0 }, from_revision: 10 };
+    const snapshot = {
+      state: { state: rawState, derived: { state_revision: 11, own_touch: ownTouch } },
+      actions: [],
+      autoPassRecommended: false,
+      events: viewerTransitionEvents,
+    };
+    mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValue(snapshot);
+    const adapter = new WasmAdapter();
+    await adapter.initialize();
+
+    const worker = await adapter.getViewerTransitionSnapshot(0, viewerTransitionEvents);
+    expect(worker.state.derived?.own_touch).toEqual(ownTouch);
+
+    getViewerTransitionSnapshotJs.mockReturnValue(snapshot);
+    mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    const fallback = new WasmAdapter();
+    await fallback.initialize();
+    const mainThread = await fallback.getViewerTransitionSnapshot(0, viewerTransitionEvents);
+    expect(mainThread.state.derived?.own_touch).toEqual(ownTouch);
+  });
+
   it("uses the same typed boundary on the main-thread fallback", async () => {
     const rawState = buildGameState({ turn_number: 5, phase: "PostCombatMain" });
     getViewerTransitionSnapshotJs.mockReturnValue({

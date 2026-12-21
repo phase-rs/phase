@@ -30,7 +30,7 @@ use crate::types::game_state::{
     ResolveAllConsentParticipant, ResolveAllConsentRun, ResolveAllPrioritySnapshot, RetargetScope,
     RetargetSlotAddress, SettleWitness, StackEntry, StackEntryKind, StackResolutionAutoPassOverlay,
     StackResolutionBudget, StackResolutionEntryFence, StackResolutionPolicy,
-    StackResolutionSession, TurnBoundary, UntapStepProgress, WaitingFor,
+    StackResolutionSession, TouchReceipt, TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{CardId, DelayedTriggerOrigin, ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchType;
@@ -1505,6 +1505,9 @@ struct RawActionApplication {
     /// may have to give back or consume once its announcement settles (see
     /// [`settle_interruption_after_announcement`]).
     interruption_settle: Option<PlayerId>,
+    /// The authenticated submitter and target of an Un-card touch, carried so
+    /// the terminal boundary can stamp its presentation receipt.
+    touch_submission: Option<(PlayerId, ObjectIncarnationRef)>,
 }
 
 /// Receipt-relevant observations from one prospective action. The lifecycle
@@ -1683,6 +1686,12 @@ fn apply_action_boundary_core(
     let is_actor_scoped_preference = action.is_actor_scoped_preference();
     let publishes_window_on_progress_only = matches!(&action, GameAction::SetAutoPass { .. });
     let carries_answer_receipts = carries_answer_receipts(&action);
+    let touch_submission = match &action {
+        GameAction::UnAction {
+            action: crate::types::un_actions::UnAction::TouchObject { target },
+        } => Some((authenticated_actor, *target)),
+        _ => None,
+    };
     let suppress_auto_pass_once = recovered_stale_priority_pass
         || matches!(
             &action,
@@ -1743,6 +1752,7 @@ fn apply_action_boundary_core(
             committed_departure: None,
             follow_up_failure: None,
             interruption_settle: None,
+            touch_submission,
         });
     }
     // CR 117.5 + CR 603.3b: constructing and ordering triggers comes before
@@ -1963,6 +1973,7 @@ fn apply_action_boundary_core(
             committed_departure: None,
             follow_up_failure: None,
             interruption_settle: None,
+            touch_submission,
         });
     }
     if let Some((mirror_action, mirror_actor)) = mirror_source {
@@ -2177,6 +2188,7 @@ fn apply_action_boundary_core(
         committed_departure,
         follow_up_failure,
         interruption_settle,
+        touch_submission,
     })
 }
 
@@ -3609,6 +3621,7 @@ fn finish_action_boundary_with_lifecycle(
         committed_departure,
         follow_up_failure,
         interruption_settle,
+        touch_submission,
     } = raw;
     let interaction_handoff = || InteractionHandoff {
         previous_waiting: previous_interaction_waiting.clone(),
@@ -3897,7 +3910,81 @@ fn finish_action_boundary_with_lifecycle(
         lifecycle.commit_into_parent();
         None
     };
+    // Stamp the presentation receipt last, only on this success path: an error
+    // either restores the boundary snapshot, whose receipt still describes that
+    // board, or publishes a departure that bumps the revision, which withdraws
+    // it.
+    state.touch_receipt = boundary_touch_receipt(
+        &boundary_snapshot,
+        state,
+        touch_submission,
+        result.disposition.is_applied(),
+        auto_pass_advanced,
+        &result.events,
+    );
     Ok((result, lifecycle_facts))
+}
+
+/// The touch receipt this boundary may publish, if it is the clean touch the
+/// client is waiting to carry a press through. Every condition is a way a
+/// later or earlier change could otherwise match the player's press:
+///
+/// - the action must be an applied touch (a reversed or refused action is not
+///   the touch the player pressed);
+/// - it must have begun and ended at ordinary Priority with the same holder,
+///   so a touch parked under another decision, or one that moved priority,
+///   never publishes;
+/// - the auto-pass loop must not have advanced, because its passes and
+///   resolutions happened after the touch the player saw;
+/// - the events must hold no pass and no stack resolution, which means the
+///   touch's snapshot carried other progress beside the touch itself.
+fn boundary_touch_receipt(
+    before: &GameState,
+    after: &GameState,
+    submission: Option<(PlayerId, ObjectIncarnationRef)>,
+    applied: bool,
+    auto_pass_advanced: bool,
+    events: &[GameEvent],
+) -> Option<TouchReceipt> {
+    let (actor, target) = submission?;
+    if !applied || auto_pass_advanced {
+        return None;
+    }
+    let WaitingFor::Priority {
+        player: before_holder,
+    } = before.waiting_for
+    else {
+        return None;
+    };
+    let WaitingFor::Priority {
+        player: after_holder,
+    } = after.waiting_for
+    else {
+        return None;
+    };
+    if before_holder != after_holder {
+        return None;
+    }
+    if events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::PriorityPassed { .. } | GameEvent::StackResolved { .. }
+        )
+    }) {
+        return None;
+    }
+    // A touch is not a tell. If the touch's own boundary opened a Gotcha
+    // offer (a queued tell announced here), the snapshot carries a prompt
+    // besides the touch, so the press must not be carried through it.
+    if after.un_actions.gotcha_offers != before.un_actions.gotcha_offers {
+        return None;
+    }
+    Some(TouchReceipt {
+        actor,
+        target,
+        from_revision: before.state_revision,
+        at_revision: after.state_revision,
+    })
 }
 
 thread_local! {

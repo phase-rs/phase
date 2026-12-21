@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GameEvent, GameState, StackEntry } from "../../../adapter/types.ts";
 import { type GameStore, useGameStore } from "../../../stores/gameStore.ts";
-import { buildStackEntry, gameStateFactory, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
-import { noteOwnTouch, trackSeatActivations } from "../seatActivation.ts";
+import { buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { carryOwnTouch, trackSeatActivations } from "../seatActivation.ts";
 
 function makeSeat(id: string) {
   const seat = document.createElement("div");
@@ -23,38 +23,54 @@ interface DecisionOptions {
   phase?: GameState["phase"];
   viewerInteraction?: GameStore["viewerInteraction"];
   events?: GameEvent[];
+  revision?: number | undefined;
+  ownTouch?: OwnTouch | null;
+}
+
+interface OwnTouch {
+  target: { object_id: number; incarnation: number };
+  from_revision: number;
 }
 
 const DECISION_IDENTITY = "decision";
 const TOUCHED_ID = 2;
 const TOUCH_TARGET = { object_id: TOUCHED_ID, incarnation: 0 };
+const TOUCH_RECEIPT: OwnTouch = { target: TOUCH_TARGET, from_revision: 10 };
 const EXISTING = buildStackEntry({ id: 1, source_id: 1 });
 const BASE_STACK = [EXISTING];
 const TOUCH_TRIGGER = buildStackEntry({ id: 2, source_id: TOUCHED_ID });
 const SECOND_TOUCH_TRIGGER = buildStackEntry({ id: 3, source_id: TOUCHED_ID });
 const TOUCH_STACK = [EXISTING, TOUCH_TRIGGER];
-const OBJECT_TOUCHED: GameEvent = { type: "ObjectTouched", data: { player: 0, object_id: TOUCHED_ID } };
-const PRIORITY_PASSED: GameEvent = { type: "PriorityPassed", data: { player_id: 0 } };
-const STACK_RESOLVED: GameEvent = { type: "StackResolved", data: { object_id: 1 } };
 
-function decisionState({
-  identity = DECISION_IDENTITY,
-  window = 0,
-  stack = BASE_STACK,
-  turn = 1,
-  phase = "PreCombatMain",
-}: DecisionOptions = {}): GameState {
+function decisionState(
+  options: DecisionOptions,
+  defaults: { revision: number; ownTouch: OwnTouch | null },
+): GameState {
+  const {
+    identity = DECISION_IDENTITY,
+    window = 0,
+    stack = BASE_STACK,
+    turn = 1,
+    phase = "PreCombatMain",
+  } = options;
   const state = gameStateFactory.withPlayers(0, 1).priority(0).onTurn(turn).build();
   const derived: NonNullable<GameState["derived"]> = {
     ...state.derived,
     waiting_for_identity: identity,
   };
   if (window !== null) derived.priority_window_identity = window;
+  const revision = "revision" in options ? options.revision : defaults.revision;
+  if (revision !== undefined) derived.state_revision = revision;
+  const ownTouch = "ownTouch" in options ? options.ownTouch : defaults.ownTouch;
+  if (ownTouch) derived.own_touch = ownTouch;
   return { ...state, phase, stack, derived };
 }
 
 function installDecision(options: DecisionOptions = {}): void {
-  const state = decisionState({ window: 0, stack: BASE_STACK, ...options });
+  const state = decisionState(
+    { window: 0, stack: BASE_STACK, ...options },
+    { revision: 10, ownTouch: null },
+  );
   useGameStore.setState({
     gameState: state,
     waitingFor: state.waiting_for,
@@ -62,22 +78,28 @@ function installDecision(options: DecisionOptions = {}): void {
     gameSessionGeneration: 1,
     pendingUndoId: null,
     rewindCount: 0,
-    events: options.events ?? [OBJECT_TOUCHED],
+    events: options.events ?? [],
   });
 }
 
 function changeDecision(options: DecisionOptions = {}): void {
-  const state = decisionState({ window: 1, stack: TOUCH_STACK, ...options });
+  const state = decisionState(
+    {
+      window: 1,
+      stack: TOUCH_STACK,
+      revision: 11,
+      ownTouch: TOUCH_RECEIPT,
+      ...options,
+    },
+    { revision: 11, ownTouch: TOUCH_RECEIPT },
+  );
   useGameStore.setState({
     gameState: state,
     waitingFor: state.waiting_for,
     viewerInteraction: options.viewerInteraction ?? null,
-    events: options.events ?? [OBJECT_TOUCHED],
+    events: options.events ?? [],
   });
 }
-
-const VIEWER_CAN_SUBMIT = { ...recommendedPassView("priority"), canSubmit: true };
-const VIEWER_CANNOT_SUBMIT = { ...recommendedPassView("priority"), canSubmit: false };
 
 function cardSeat(id: string, cardId = String(TOUCHED_ID), incarnation = "0") {
   const seat = document.createElement("div");
@@ -221,105 +243,137 @@ describe("seatActivation own touch", () => {
     if (original) useGameStore.setState(original, true);
   });
 
-  it("carries a press across the decision change its own touch caused: lift and click land", () => {
+  function cleanCarry(pointerId: number): void {
+    installDecision();
+    const { control } = cardSeat("clean");
+    let clicks = 0;
+    control.addEventListener("click", () => { clicks += 1; });
+    expect(pointer(control, "pointerdown", pointerId)).toBe(true);
+    changeDecision();
+    carryOwnTouch(pointerId, TOUCH_TARGET);
+    expect(pointer(control, "pointerup", pointerId)).toBe(true);
+    expect(clickControl(control)).toBe(true);
+    expect(clicks).toBe(1);
+  }
+
+  function expectPressRefused(
+    control: Element,
+    pointerId: number,
+    clicks: () => number,
+    liftTarget: Element = control,
+    clickTarget: Element = control,
+  ): void {
+    expect(pointer(liftTarget, "pointerup", pointerId)).toBe(false);
+    expect(clickControl(clickTarget)).toBe(false);
+    expect(clicks()).toBe(0);
+  }
+
+  it("carries a press across the decision change its own applied touch caused: lift and click land", () => {
     installDecision();
     const { control } = cardSeat("a");
     let clicks = 0;
     control.addEventListener("click", () => { clicks += 1; });
     expect(pointer(control, "pointerdown", 21)).toBe(true);
-    const touch = noteOwnTouch(21, TOUCH_TARGET);
     changeDecision();
-    touch(true);
+    carryOwnTouch(21, TOUCH_TARGET);
     expect(pointer(control, "pointerup", 21)).toBe(true);
     expect(clickControl(control)).toBe(true);
     expect(clicks).toBe(1);
   });
 
   it("refuses a press when another change alone replaced its decision", () => {
+    cleanCarry(100);
     installDecision();
     const { control } = cardSeat("a");
     let clicks = 0;
     control.addEventListener("click", () => { clicks += 1; });
-    pointer(control, "pointerdown", 22);
+    expect(pointer(control, "pointerdown", 22)).toBe(true);
     changeDecision();
-    expect(pointer(control, "pointerup", 22)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
+    expectPressRefused(control, 22, () => clicks);
   });
 
-  it.each(["own first", "other first"] as const)(
-    "refuses a press when its own touch and another change both replaced the decision (%s)",
-    (order) => {
-      installDecision();
-      const { control } = cardSeat("a");
-      let clicks = 0;
-      control.addEventListener("click", () => { clicks += 1; });
-      pointer(control, "pointerdown", 23);
-      const touch = noteOwnTouch(23, TOUCH_TARGET);
-      if (order === "own first") {
-        changeDecision();
-        changeDecision({ identity: "elsewhere" });
-      } else {
-        changeDecision({ identity: "elsewhere" });
-        changeDecision();
-      }
-      touch(true);
-      expect(pointer(control, "pointerup", 23)).toBe(false);
-      expect(clickControl(control)).toBe(false);
-      expect(clicks).toBe(0);
-    },
-  );
-
-  it("refuses a press when another pointer's touch replaced the decision", () => {
+  it("refuses a press when the receipt is absent", () => {
+    cleanCarry(100);
     installDecision();
     const { control } = cardSeat("a");
     let clicks = 0;
     control.addEventListener("click", () => { clicks += 1; });
-    pointer(control, "pointerdown", 24);
-    const touch = noteOwnTouch(25, TOUCH_TARGET);
-    changeDecision();
-    touch(true);
-    expect(pointer(control, "pointerup", 24)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
+    expect(pointer(control, "pointerdown", 23)).toBe(true);
+    changeDecision({ ownTouch: null });
+    carryOwnTouch(23, TOUCH_TARGET);
+    expectPressRefused(control, 23, () => clicks);
   });
 
-  it("refuses a press when the engine refused its touch and an unrelated change replaced the decision", () => {
+  const wrongReceiptCases: Array<[string, OwnTouch]> = [
+    ["wrong object id", { target: { object_id: 99, incarnation: 0 }, from_revision: 10 }],
+    ["wrong incarnation", { target: { object_id: TOUCHED_ID, incarnation: 1 }, from_revision: 10 }],
+    ["wrong from_revision", { target: TOUCH_TARGET, from_revision: 9 }],
+  ];
+  it.each(wrongReceiptCases)("refuses a press when the receipt has %s", (_name, ownTouch) => {
+    cleanCarry(100);
     installDecision();
     const { control } = cardSeat("a");
     let clicks = 0;
     control.addEventListener("click", () => { clicks += 1; });
-    pointer(control, "pointerdown", 26);
-    const touch = noteOwnTouch(26, TOUCH_TARGET);
+    expect(pointer(control, "pointerdown", 24)).toBe(true);
+    changeDecision({ ownTouch });
+    carryOwnTouch(24, TOUCH_TARGET);
+    expectPressRefused(control, 24, () => clicks);
+  });
+
+  const missingRevisionCases: Array<[
+    string,
+    number | undefined,
+    { target: { object_id: number; incarnation: number }; from_revision: number | undefined } | null,
+  ]> = [
+    ["revision missing at pointerdown and no receipt", undefined, null],
+    ["revision missing at pointerdown with a receipt that lacks from_revision", undefined, { target: TOUCH_TARGET, from_revision: undefined }],
+    ["revision missing at pointerdown", undefined, TOUCH_RECEIPT],
+    ["receipt from_revision missing", 10, { target: TOUCH_TARGET, from_revision: undefined }],
+  ];
+  it.each(missingRevisionCases)("never matches missing revisions (%s)", (_name, revision, ownTouch) => {
+    cleanCarry(100);
+    installDecision({ revision });
+    const { control } = cardSeat("a");
+    let clicks = 0;
+    control.addEventListener("click", () => { clicks += 1; });
+    expect(pointer(control, "pointerdown", 25)).toBe(true);
+    changeDecision({ ownTouch: ownTouch as OwnTouch | null });
+    carryOwnTouch(25, TOUCH_TARGET);
+    expectPressRefused(control, 25, () => clicks);
+  });
+
+  it("refuses a press when another pointer's touch carries", () => {
+    cleanCarry(100);
+    installDecision();
+    const { control } = cardSeat("a");
+    let clicks = 0;
+    control.addEventListener("click", () => { clicks += 1; });
+    expect(pointer(control, "pointerdown", 27)).toBe(true);
     changeDecision();
-    touch(false);
-    expect(pointer(control, "pointerup", 26)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
+    carryOwnTouch(28, TOUCH_TARGET);
+    expectPressRefused(control, 27, () => clicks);
   });
 
   it.each(["leaves", "incarnation"] as const)(
-    "refuses a press carried by its own touch when the card changes too (%s)",
+    "refuses a press when the pressed card %s",
     (change) => {
+      cleanCarry(100);
       installDecision();
       const { content, card, control } = cardSeat("a");
       let clicks = 0;
       control.addEventListener("click", () => { clicks += 1; });
-      pointer(control, "pointerdown", 27);
-      const touch = noteOwnTouch(27, TOUCH_TARGET);
+      expect(pointer(control, "pointerdown", 29)).toBe(true);
       changeDecision();
       if (change === "leaves") {
         card.remove();
-        touch(true);
-        expect(pointer(content, "pointerup", 27)).toBe(false);
-        expect(clickControl(content)).toBe(false);
+        carryOwnTouch(29, TOUCH_TARGET);
+        expectPressRefused(control, 29, () => clicks, content, content);
       } else {
         card.dataset.objectIncarnation = "1";
-        touch(true);
-        expect(pointer(control, "pointerup", 27)).toBe(false);
-        expect(clickControl(control)).toBe(false);
+        carryOwnTouch(29, TOUCH_TARGET);
+        expectPressRefused(control, 29, () => clicks);
       }
-      expect(clicks).toBe(0);
     },
   );
 
@@ -328,187 +382,58 @@ describe("seatActivation own touch", () => {
     const { control } = cardSeat("a");
     let clicks = 0;
     control.addEventListener("click", () => { clicks += 1; });
-    const touch = noteOwnTouch(28, TOUCH_TARGET);
-    expect(pointer(control, "pointerdown", 28)).toBe(true);
-    changeDecision();
-    touch(true);
-    expect(pointer(control, "pointerup", 28)).toBe(true);
-    expect(clickControl(control)).toBe(true);
-    expect(clicks).toBe(1);
-  });
-
-  const refused: Array<[string, DecisionOptions | undefined, DecisionOptions | undefined]> = [
-    ["window +2 in one transition", undefined, { window: 2 }],
-    ["prompt identity changed", undefined, { identity: "other" }],
-    ["phase changed", undefined, { phase: "BeginCombat" }],
-    ["turn changed", undefined, { turn: 2 }],
-    ["an entry that was on the stack is gone", { stack: [EXISTING, TOUCH_TRIGGER] }, { window: 1, stack: [EXISTING] }],
-    ["the window number is missing before", { window: null }, undefined],
-    ["the window number is missing after", undefined, { window: null }],
-    ["the viewer can no longer submit", { viewerInteraction: VIEWER_CAN_SUBMIT }, { viewerInteraction: VIEWER_CANNOT_SUBMIT }],
-  ];
-  it.each(refused)("refuses a press when %s", (_name, before, after) => {
-    installDecision(before);
-    const { control } = cardSeat("a");
-    let clicks = 0;
-    control.addEventListener("click", () => { clicks += 1; });
-    expect(pointer(control, "pointerdown", 29)).toBe(true);
-    const touch = noteOwnTouch(29, TOUCH_TARGET);
-    changeDecision(after);
-    touch(true);
-    expect(pointer(control, "pointerup", 29)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
-  });
-
-  it("carries a press when the touch adds its trigger on top of the existing stack in the next window", () => {
-    installDecision({ stack: BASE_STACK });
-    const { control } = cardSeat("a");
-    let clicks = 0;
-    control.addEventListener("click", () => { clicks += 1; });
     expect(pointer(control, "pointerdown", 30)).toBe(true);
-    const touch = noteOwnTouch(30, TOUCH_TARGET);
-    changeDecision({ window: 1, stack: [EXISTING, TOUCH_TRIGGER] });
-    touch(true);
+    changeDecision();
+    carryOwnTouch(30, TOUCH_TARGET);
     expect(pointer(control, "pointerup", 30)).toBe(true);
     expect(clickControl(control)).toBe(true);
     expect(clicks).toBe(1);
   });
 
-  it("refuses a press when the touch's snapshot also passed priority and resolved the stack", () => {
-    installDecision({ stack: BASE_STACK });
-    const { control } = cardSeat("a");
+  it("refuses a press on another card pressed by a touch of the pressed pointer's other target", () => {
+    cleanCarry(100);
+    installDecision();
+    const { control } = cardSeat("a", "1");
     let clicks = 0;
     control.addEventListener("click", () => { clicks += 1; });
     expect(pointer(control, "pointerdown", 31)).toBe(true);
-    const touch = noteOwnTouch(31, TOUCH_TARGET);
-    changeDecision({
-      window: 1,
-      stack: BASE_STACK,
-      events: [OBJECT_TOUCHED, PRIORITY_PASSED, STACK_RESOLVED],
-    });
-    touch(true);
-    expect(pointer(control, "pointerup", 31)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
+    changeDecision();
+    carryOwnTouch(31, TOUCH_TARGET);
+    expectPressRefused(control, 31, () => clicks);
   });
 
-  it("refuses a press when the touch's snapshot also passed priority", () => {
+  it("carries only the first of two clean touches during one press", () => {
+    cleanCarry(100);
     installDecision();
-    const { control } = cardSeat("a");
-    let clicks = 0;
-    control.addEventListener("click", () => { clicks += 1; });
-    expect(pointer(control, "pointerdown", 32)).toBe(true);
-    const touch = noteOwnTouch(32, TOUCH_TARGET);
-    changeDecision({ events: [OBJECT_TOUCHED, PRIORITY_PASSED] });
-    touch(true);
-    expect(pointer(control, "pointerup", 32)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
-  });
-
-  it("refuses a press when the stack gained an entry from another source beside the touch's trigger", () => {
-    installDecision();
-    const otherSource = buildStackEntry({ id: 4, source_id: 3 });
     const { control } = cardSeat("a");
     let clicks = 0;
     control.addEventListener("click", () => { clicks += 1; });
     expect(pointer(control, "pointerdown", 33)).toBe(true);
-    const touch = noteOwnTouch(33, TOUCH_TARGET);
-    changeDecision({ stack: [EXISTING, TOUCH_TRIGGER, otherSource] });
-    touch(true);
-    expect(pointer(control, "pointerup", 33)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
+    changeDecision();
+    carryOwnTouch(33, TOUCH_TARGET);
+    const extra: DecisionOptions = {
+      window: 2,
+      revision: 12,
+      ownTouch: { target: TOUCH_TARGET, from_revision: 11 },
+      stack: [EXISTING, TOUCH_TRIGGER, SECOND_TOUCH_TRIGGER],
+    };
+    changeDecision(extra);
+    carryOwnTouch(33, TOUCH_TARGET);
+    expectPressRefused(control, 33, () => clicks);
   });
 
-  it.each([
-    ["no touch event", [] as GameEvent[]],
-    ["a touch of another object", [{ type: "ObjectTouched", data: { player: 0, object_id: 3 } } as GameEvent]],
-  ])("refuses a press when the snapshot carries %s", (_name, events) => {
+  it("refuses a press when the touch names the same card id at another incarnation", () => {
+    cleanCarry(100);
     installDecision();
     const { control } = cardSeat("a");
     let clicks = 0;
     control.addEventListener("click", () => { clicks += 1; });
     expect(pointer(control, "pointerdown", 34)).toBe(true);
-    const touch = noteOwnTouch(34, TOUCH_TARGET);
-    changeDecision({ events });
-    touch(true);
-    expect(pointer(control, "pointerup", 34)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
-  });
-
-  it("refuses a press on another card carried by a touch of the pressed pointer's other target", () => {
-    installDecision();
-    const { control } = cardSeat("a", "1");
-    let clicks = 0;
-    control.addEventListener("click", () => { clicks += 1; });
-    expect(pointer(control, "pointerdown", 35)).toBe(true);
-    const touch = noteOwnTouch(35, TOUCH_TARGET);
-    changeDecision();
-    touch(true);
-    expect(pointer(control, "pointerup", 35)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
-  });
-
-  it("refuses a hover's touch applied after a press began on another card", () => {
-    installDecision();
-    const { control } = cardSeat("a", "1");
-    let clicks = 0;
-    control.addEventListener("click", () => { clicks += 1; });
-    const touch = noteOwnTouch(36, TOUCH_TARGET);
-    expect(pointer(control, "pointerdown", 36)).toBe(true);
-    changeDecision();
-    touch(true);
-    expect(pointer(control, "pointerup", 36)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
-  });
-
-  it("carries only the first of two clean touches during one press", () => {
-    installDecision();
-    const { control } = cardSeat("a");
-    let clicks = 0;
-    control.addEventListener("click", () => { clicks += 1; });
-    expect(pointer(control, "pointerdown", 37)).toBe(true);
-    const first = noteOwnTouch(37, TOUCH_TARGET);
-    changeDecision({ window: 1, stack: TOUCH_STACK });
-    first(true);
-    const second = noteOwnTouch(37, TOUCH_TARGET);
-    changeDecision({ window: 2, stack: [EXISTING, TOUCH_TRIGGER, SECOND_TOUCH_TRIGGER] });
-    second(true);
-    expect(pointer(control, "pointerup", 37)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
-  });
-
-  it("refuses a press when the touch names the same card id at another incarnation", () => {
-    installDecision();
-    const { control } = cardSeat("a");
-    let clicks = 0;
-    control.addEventListener("click", () => { clicks += 1; });
-    expect(pointer(control, "pointerdown", 38)).toBe(true);
-    const touch = noteOwnTouch(38, { object_id: TOUCHED_ID, incarnation: 1 });
-    changeDecision();
-    touch(true);
-    expect(pointer(control, "pointerup", 38)).toBe(false);
-    expect(clickControl(control)).toBe(false);
-    expect(clicks).toBe(0);
-  });
-
-  it("carries a press when the touch puts two triggers of the pressed card on the stack", () => {
-    installDecision();
-    const { control } = cardSeat("a");
-    let clicks = 0;
-    control.addEventListener("click", () => { clicks += 1; });
-    expect(pointer(control, "pointerdown", 39)).toBe(true);
-    const touch = noteOwnTouch(39, TOUCH_TARGET);
-    changeDecision({ window: 1, stack: [EXISTING, TOUCH_TRIGGER, SECOND_TOUCH_TRIGGER] });
-    touch(true);
-    expect(pointer(control, "pointerup", 39)).toBe(true);
-    expect(clickControl(control)).toBe(true);
-    expect(clicks).toBe(1);
+    const moved = { object_id: TOUCHED_ID, incarnation: 1 };
+    changeDecision({
+      ownTouch: { target: moved, from_revision: 10 },
+    });
+    carryOwnTouch(34, moved);
+    expectPressRefused(control, 34, () => clicks);
   });
 });
