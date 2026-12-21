@@ -661,6 +661,7 @@ pub(crate) fn prevention_rider_choice_rank(
                     counter_type,
                     count,
                     cause,
+                    ability_tag,
                 } = addition
                 else {
                     continue;
@@ -674,6 +675,8 @@ pub(crate) fn prevention_rider_choice_rank(
                                 object_id,
                                 counter_type,
                                 cause,
+                                // CR 702.43a: the probe mirrors the resolver's placement, keyword origin included.
+                                ability_tag,
                             },
                             count,
                             applied: Default::default(),
@@ -804,6 +807,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
         coin_branches: _, // CR 705.1 + CR 601.2c: announced outcome carriers, classified by chain_offers_choice
         // ---- choice-bearing: folded into the verdict below ----
         optional,
+        printed_clause: _,
         accepted_counter_placement: _, // records an answered choice
         optional_player: _, // selects the optional actor; `optional` already records the choice
         optional_for,
@@ -1816,6 +1820,7 @@ mod tests {
                         object_id: victim,
                         counter_type: CounterType::Plus1Plus1,
                         cause: CounterCause::Other,
+                        ability_tag: None,
                     },
                     count,
                     applied: Default::default(),

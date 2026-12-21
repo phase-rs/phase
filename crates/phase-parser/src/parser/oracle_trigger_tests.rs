@@ -37,7 +37,7 @@ use crate::types::phase::{PhaseGroup, TurnSegment};
 use crate::types::player::PlayerCounterKind;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::statics::{CastFrequency, CausingObject, StaticMode, TriggerCause};
-use crate::types::triggers::CausedAbilitySource;
+use crate::types::triggers::{CausedAbilitySource, ExploredCard};
 use crate::types::zones::Zone;
 
 /// CR 109.4 + CR 122.1: Aku Djinn's mass counter instruction applies to the
@@ -8746,33 +8746,129 @@ fn exploit_real_cards_preserve_actor_victim_and_payoff_target_roles() {
     ));
 }
 
+/// Wildgrowth Walker's current Oracle text, verbatim.
 #[test]
 fn trigger_creature_you_control_explores() {
     let def = parse_trigger_line(
-            "Whenever a creature you control explores, put a +1/+1 counter on Wildgrowth Walker and you gain 3 life.",
+            "Whenever a creature you control explores, put a +1/+1 counter on this creature and you gain 3 life.",
             "Wildgrowth Walker",
         );
-    assert_eq!(def.mode, TriggerMode::Explored);
-    assert!(def.valid_card.is_some());
+    assert_eq!(def.mode, TriggerMode::Explored { revealed: None });
+    assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You)
+        ))
+    );
 }
 
+/// A deliberately synthetic probe: no printed card has "Whenever this creature
+/// explores" (census: every `^Whenever .*explores` line in
+/// `client/public/card-data.json`, via
+/// `python3 -c 'import json,re; d=json.load(open("client/public/card-data.json")); [print(n,"::",l) for n,c in d.items() for l in (c.get("oracle_text") or "").split("\n") if re.search(r"^whenever .*explores", l, re.I)]'`).
+/// The self subject is not explore-specific: the explore arm copies whatever
+/// the shared trigger-subject parser returns, the path printed self-subject
+/// triggers on sibling keyword actions take (Renegade Krasis, "Whenever this
+/// creature evolves, put a +1/+1 counter on each other creature you control
+/// with a +1/+1 counter on it.", tested as `trigger_evolves_self`). This pins
+/// that `Explored` composes with that shared subject; it adds no parser
+/// behavior. The nearest printed explore observer is Wildgrowth Walker, whose
+/// "a creature you control" subject includes itself.
 #[test]
 fn trigger_self_explores() {
     let def = parse_trigger_line("Whenever this creature explores, draw a card.", "Test Card");
-    assert_eq!(def.mode, TriggerMode::Explored);
+    assert_eq!(def.mode, TriggerMode::Explored { revealed: None });
     assert_eq!(def.valid_card, Some(TargetFilter::SelfRef));
 }
 
+/// CR 701.44a + CR 701.44b: Nicanzil, Current Conductor's two triggers qualify
+/// the explore by the branch its revealed card took; the subject stays "a
+/// creature you control" and both bodies keep their effects.
 #[test]
-fn trigger_explores_card_quality_remains_unknown() {
-    let def = parse_trigger_line(
+fn trigger_explores_card_quality_qualifies_the_reveal() {
+    let creature_you_control = Some(TargetFilter::Typed(
+        TypedFilter::creature().controller(ControllerRef::You),
+    ));
+
+    let land = parse_trigger_line(
             "Whenever a creature you control explores a land card, you may put a land card from your hand onto the battlefield tapped.",
             "Nicanzil, Current Conductor",
         );
+    assert_eq!(
+        land.mode,
+        TriggerMode::Explored {
+            revealed: Some(ExploredCard::Land)
+        }
+    );
+    assert_eq!(land.valid_card, creature_you_control);
+    let land_execute = land.execute.as_deref().expect("land trigger execute");
+    assert_no_unimplemented(land_execute);
     assert!(
-        matches!(def.mode, TriggerMode::Unknown(_)),
-        "explore-card-quality trigger needs event payload support, got {:?}",
-        def.mode
+        matches!(land_execute.effect.as_ref(), Effect::ChangeZone { .. }),
+        "land trigger body must stay a ChangeZone, got {:?}",
+        land_execute.effect
+    );
+
+    let nonland = parse_trigger_line(
+        "Whenever a creature you control explores a nonland card, put a +1/+1 counter on Nicanzil.",
+        "Nicanzil, Current Conductor",
+    );
+    assert_eq!(
+        nonland.mode,
+        TriggerMode::Explored {
+            revealed: Some(ExploredCard::Nonland)
+        }
+    );
+    assert_eq!(nonland.valid_card, creature_you_control);
+    let nonland_execute = nonland.execute.as_deref().expect("nonland trigger execute");
+    assert_no_unimplemented(nonland_execute);
+    let Effect::PutCounter {
+        counter_type,
+        target,
+        ..
+    } = nonland_execute.effect.as_ref()
+    else {
+        panic!(
+            "nonland trigger body must parse to PutCounter, got {:?}",
+            nonland_execute.effect
+        );
+    };
+    assert_eq!(*counter_type, CounterType::Plus1Plus1);
+    assert_eq!(*target, TargetFilter::SelfRef);
+}
+
+/// CR 701.44a splits an explore only into "a land card" and otherwise, so any
+/// other card quality must fail closed (stay Unknown) rather than be accepted
+/// with its qualifier dropped. The probe is unprinted: Nicanzil, Current
+/// Conductor is its nearest printed analogue and the only printed card that
+/// qualifies an explore, and no printed card qualifies one by any other
+/// quality (census: every `^Whenever .*explores` line in
+/// `client/public/card-data.json`, as in `trigger_self_explores`).
+#[test]
+fn trigger_explores_other_card_quality_stays_unknown() {
+    // Reach-guard: Nicanzil's printed land line, the same sentence shape with a
+    // CR 701.44a quality, parses.
+    let land = parse_trigger_line(
+        "Whenever a creature you control explores a land card, you may put a land card from your hand onto the battlefield tapped.",
+        "Nicanzil, Current Conductor",
+    );
+    assert_eq!(
+        land.mode,
+        TriggerMode::Explored {
+            revealed: Some(ExploredCard::Land)
+        }
+    );
+
+    let creature = parse_trigger_line(
+        "Whenever a creature you control explores a creature card, draw a card.",
+        "Test Card",
+    );
+    assert_eq!(
+        creature.mode,
+        TriggerMode::Unknown(
+            "Whenever a creature you control explores a creature card".to_string()
+        ),
+        "an explore qualified by a non-CR-701.44a quality must fail closed with its clause intact"
     );
 }
 
@@ -20787,6 +20883,7 @@ fn trigger_unless_you_tap_untapped_creature() {
         AbilityCost::TapCreatures {
             requirement,
             filter,
+            ..
         } => {
             assert_eq!(requirement.fixed_count(), Some(1));
             let is_creature = match filter {
@@ -20823,10 +20920,7 @@ fn trigger_unless_you_tap_untapped_permanent() {
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
     match &unless_pay.cost {
-        AbilityCost::TapCreatures {
-            requirement,
-            filter: _,
-        } => {
+        AbilityCost::TapCreatures { requirement, .. } => {
             assert_eq!(requirement.fixed_count(), Some(1));
         }
         other => panic!("cost should be TapCreatures, got {:?}", other),
@@ -20849,6 +20943,7 @@ fn trigger_unless_you_tap_two_untapped_creatures() {
         AbilityCost::TapCreatures {
             requirement,
             filter,
+            ..
         } => {
             assert_eq!(requirement.fixed_count(), Some(2));
             let has_creature = match filter {
@@ -24447,6 +24542,7 @@ fn kitt_kanto_reflexive_tap_two_cost_targets_active_player_creature() {
                 AbilityCost::TapCreatures {
                     requirement,
                     filter,
+                    ..
                 },
             payer,
             ..
@@ -29148,6 +29244,178 @@ fn trigger_put_into_your_graveyard_no_origin() {
             TypedFilter::default().controller(ControllerRef::You)
         ))
     );
+}
+
+/// SHAPE — CR 603.2: the event window and the trigger limit are independent.
+#[test]
+fn crawling_infestation_keeps_the_turn_window_and_trigger_limit() {
+    let def = parse_trigger_line(
+        "Whenever one or more creature cards are put into your graveyard from anywhere during your turn, create a 1/1 green Insect creature token. This ability triggers only once each turn.",
+        "Crawling Infestation",
+    );
+    assert_eq!(def.mode, TriggerMode::ChangesZoneAll);
+    assert!(def.batched);
+    assert_eq!(def.trigger_zones, [Zone::Battlefield]);
+    assert_eq!(def.destination, Some(Zone::Graveyard));
+    // CR 603.6c: “from anywhere” must not become a leaves-the-battlefield trigger.
+    assert_eq!(def.origin, None);
+    assert!(def.origin_zones.is_empty());
+    assert!(def.zone_change_clauses.is_empty());
+    assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature()
+                .with_type(TypeFilter::Card)
+                .properties(vec![FilterProp::Owned {
+                    controller: ControllerRef::You,
+                }])
+        ))
+    );
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+    assert_eq!(
+        def.constraint,
+        Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
+    );
+    assert_eq!(def.zone_change_occurrence, None);
+    let execute = def.execute.expect("token effect");
+    assert!(matches!(execute.effect.as_ref(), Effect::Token { .. }));
+}
+
+/// SHAPE — CR 603.2c + CR 603.2d: a ceiling on firings is independent of
+/// a qualifier on the event. The real-card tests also exercise both under Teysa.
+#[test]
+fn grouped_graveyard_arrivals_keep_explicit_limits_separate_from_event_qualifiers() {
+    for (name, paragraph) in [
+        ("Sefris of the Hidden Ways", "Whenever one or more creature cards are put into your graveyard from anywhere, venture into the dungeon. This ability triggers only once each turn. (To venture into the dungeon, enter the first room or advance to the next room.)"),
+        ("Sand Scout", "Whenever one or more land cards are put into your graveyard from anywhere, create a 1/1 red, green, and white Sand Warrior creature token. This ability triggers only once each turn."),
+    ] {
+        let triggers = parse_trigger_lines(paragraph, name);
+        assert_eq!(triggers.len(), 1);
+        assert_eq!(triggers[0].mode, TriggerMode::ChangesZoneAll);
+        assert_eq!(triggers[0].condition, None);
+        assert_eq!(triggers[0].zone_change_occurrence, None);
+        assert_eq!(triggers[0].constraint, Some(TriggerConstraint::MaxTimesPerTurn { max: 1 }));
+        let effect = triggers[0].execute.as_ref().unwrap().effect.as_ref();
+        assert!(matches!((name, effect),
+            ("Sefris of the Hidden Ways", Effect::VentureIntoDungeon)
+            | ("Sand Scout", Effect::Token { .. })
+        ));
+    }
+    let sensation = parse_trigger_lines("Whenever one or more land cards are put into your graveyard from anywhere for the first time each turn, create a 1/1 green Insect creature token.", "Crawling Sensation");
+    assert_eq!(sensation.len(), 1);
+    assert_eq!(sensation[0].mode, TriggerMode::ChangesZoneAll);
+    assert_eq!(sensation[0].condition, None);
+    let land = assert_owner_scoped(&sensation[0].valid_card, ControllerRef::You);
+    assert_eq!(land.type_filters, [TypeFilter::Land, TypeFilter::Card]);
+    assert!(matches!(
+        sensation[0].execute.as_ref().unwrap().effect.as_ref(),
+        Effect::Token { .. }
+    ));
+    let mut wire = serde_json::to_value(&sensation[0]).unwrap();
+    assert_eq!(wire["zone_change_occurrence"], "FirstEachTurn");
+    assert_eq!(sensation[0].constraint, None);
+    let omitted = crate::parser::audit_projection::omit_definition_descriptions(&mut wire);
+    assert!(omitted
+        .iter()
+        .any(|entry| entry.json_pointer == "/description"));
+    let stripped: TriggerDefinition = serde_json::from_value(wire).unwrap();
+    assert_eq!(stripped.description, None);
+    assert_eq!(
+        stripped.zone_change_occurrence,
+        Some(ZoneChangeOccurrence::FirstEachTurn)
+    );
+    assert_eq!(stripped.constraint, None);
+
+    // SHAPE — No printed card combines Sensation's first event with
+    // Infestation's turn window and firing ceiling (CR 603.1 + CR 603.2).
+    let combined = parse_trigger_line(
+        "Whenever one or more land cards are put into your graveyard from anywhere for the first time each turn during your turn, create a 1/1 green Insect creature token. This ability triggers only once each turn.",
+        "Test",
+    );
+    assert_eq!(combined.mode, TriggerMode::ChangesZoneAll);
+    assert_eq!(combined.valid_card, sensation[0].valid_card);
+    assert_eq!(
+        combined.zone_change_occurrence,
+        stripped.zone_change_occurrence
+    );
+    assert_eq!(
+        combined.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller
+        }))
+    );
+    assert_eq!(
+        combined.constraint,
+        Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
+    );
+    assert!(matches!(
+        combined.execute.unwrap().effect.as_ref(),
+        Effect::Token { .. }
+    ));
+    // SHAPE — No printed card combines Hedge Shredder’s library origin with Crawling Sensation’s first land event (CR 603.1).
+    let named = parse_trigger_line(
+        "Whenever one or more land cards are put into your graveyard from your library for the first time each turn, create a 1/1 green Insect creature token.",
+        "Test",
+    );
+    assert!(matches!(named.mode, TriggerMode::Unknown(_)));
+    assert_eq!(named.zone_change_occurrence, None);
+
+    let moonshadow = parse_trigger_lines("Whenever one or more permanent cards are put into your graveyard from anywhere while this creature has a -1/-1 counter on it, remove a -1/-1 counter from this creature.", "Moonshadow");
+    assert_eq!(moonshadow[0].mode, TriggerMode::ChangesZoneAll);
+    assert!(matches!(
+        moonshadow[0].condition,
+        Some(TriggerCondition::EventTime { .. })
+    ));
+    assert_eq!(moonshadow[0].constraint, None);
+}
+
+/// SHAPE — no printed ability combines these two events under one limit.
+/// Sand Scout supplies the graveyard arrival and Morbid Opportunist the death event.
+/// Both print the same ceiling. A mixed split must remain entirely unsupported.
+#[test]
+fn grouped_graveyard_split_requires_one_shared_firing_limit() {
+    let land = "one or more land cards are put into your graveyard from anywhere";
+    let creature = "one or more creature cards are put into your graveyard from anywhere";
+    let death = "one or more creatures die";
+    let parse = |condition: &str| {
+        parse_trigger_lines(
+            &format!(
+                "Whenever {condition}, draw a card. This ability triggers only once each turn."
+            ),
+            "Test",
+        )
+    };
+    for head in [land, creature, death] {
+        let single = parse(head);
+        assert_eq!(single.len(), 1);
+        assert!(!matches!(single[0].mode, TriggerMode::Unknown(_)));
+        assert!(single[0].execute.is_some());
+    }
+    for (a, b) in [(land, death), (death, land)] {
+        let mixed = parse(&format!("{a} and whenever {b}"));
+        assert_eq!(mixed.len(), 2);
+        for half in mixed {
+            assert!(matches!(half.mode, TriggerMode::Unknown(_)));
+            assert_eq!(half.execute, None);
+            assert_eq!(half.constraint, None);
+            assert_eq!(half.limit_leader_offset, None);
+        }
+    }
+    let shared = parse(&format!("{land} and whenever {creature}"));
+    assert_eq!(leader_offsets(&shared), [None, Some(1)]);
+    for half in shared {
+        assert_eq!(half.mode, TriggerMode::ChangesZoneAll);
+        assert_eq!(
+            half.constraint,
+            Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
+        );
+        assert!(half.execute.is_some());
+    }
 }
 
 #[test]
@@ -36506,6 +36774,125 @@ fn first_time_during_each_opponent_turn_sets_per_opponent_constraint() {
     assert_eq!(
         def.constraint,
         Some(TriggerConstraint::OncePerOpponentPerTurn)
+    );
+}
+
+/// CR 603.2 + CR 109.5 + CR 603.4: Tale of Katara and Toph's granted trigger keeps its
+/// "for the first time during each of your turns" qualifier: an own-turn gate in the
+/// constraint slot plus the tapped object's first-tap history as an event-time
+/// condition (never rechecked on resolution).
+#[test]
+fn tale_of_katara_and_toph_granted_first_tap_each_own_turn() {
+    let parsed = parse_oracle_text(
+        "Creatures you control have \"Whenever this creature becomes tapped for the first time during each of your turns, put a +1/+1 counter on it.\"",
+        "Tale of Katara and Toph",
+        &[],
+        &["Enchantment".into()],
+        &[],
+    );
+    let [grant] = parsed.statics.as_slice() else {
+        panic!("expected the static grant, got {:?}", parsed.statics);
+    };
+    let [ContinuousModification::GrantTrigger { trigger }] = grant.modifications.as_slice() else {
+        panic!("expected a granted trigger, got {grant:?}");
+    };
+    assert_eq!(trigger.mode, TriggerMode::Taps);
+    assert_eq!(trigger.valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        trigger.constraint,
+        Some(TriggerConstraint::OnlyDuringYourTurn)
+    );
+    assert_eq!(
+        trigger.condition,
+        Some(TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::FirstTimeObjectTappedThisTurn),
+        })
+    );
+    let execute = trigger.execute.as_deref().expect("granted trigger effect");
+    assert_eq!(
+        *execute.effect,
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        }
+    );
+}
+
+/// The own-turn qualifier leaves its siblings alone: "for the first time each turn"
+/// (Attended Healer) keeps its firing limit, and "during each of their turns"
+/// (Valgavoth) keeps its per-opponent limit, neither gaining a condition.
+#[test]
+fn first_time_own_turn_leaves_each_turn_and_their_turns_unchanged() {
+    let healer = parse_trigger_line(
+        "Whenever you gain life for the first time each turn, create a 1/1 white Cat creature token.",
+        "Attended Healer",
+    );
+    assert_eq!(healer.mode, TriggerMode::LifeGained);
+    assert_eq!(
+        healer.constraint,
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering
+        })
+    );
+    assert_eq!(healer.condition, None);
+
+    let valgavoth = parse_trigger_line(
+        "Whenever an opponent loses life for the first time during each of their turns, put a +1/+1 counter on Valgavoth and draw a card.",
+        "Valgavoth, Harrower of Souls",
+    );
+    assert_eq!(valgavoth.mode, TriggerMode::LifeLost);
+    assert_eq!(
+        valgavoth.constraint,
+        Some(TriggerConstraint::OncePerOpponentPerTurn)
+    );
+    assert_eq!(valgavoth.condition, None);
+    // Reach guard: the printed short name "Valgavoth" is a self-reference.
+    let execute = valgavoth.execute.as_deref().expect("Valgavoth's effect");
+    assert!(
+        matches!(
+            &*execute.effect,
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "the counter goes on Valgavoth itself, got {:?}",
+        execute.effect
+    );
+}
+
+/// Coverage honesty: no first-life-gain history exists, so Cat Collector's
+/// "for the first time during each of your turns" is a strict failure instead of a
+/// trigger that drops the qualifier and fires on every life gain. Ajani's
+/// Pridemate's printed "Whenever you gain life" is the positive control.
+#[test]
+fn first_time_own_turn_without_history_is_strict_failure() {
+    let fenced = parse_trigger_line(
+        "Whenever you gain life for the first time during each of your turns, create a 1/1 white Cat creature token.",
+        "Cat Collector",
+    );
+    assert!(
+        matches!(fenced.mode, TriggerMode::Unknown(_)),
+        "an unsupported own-turn first-time event must not parse as a live trigger, got {:?}",
+        fenced.mode
+    );
+    // Reach guard: a printed unqualified life-gain head (Ajani's Pridemate) is a
+    // live life-gain trigger, so the strict failure comes from the qualifier's
+    // lowering, not from the head.
+    let unqualified = parse_trigger_line(
+        "Whenever you gain life, put a +1/+1 counter on this creature.",
+        "Ajani's Pridemate",
+    );
+    assert_eq!(unqualified.mode, TriggerMode::LifeGained);
+    let execute = unqualified.execute.as_deref().expect("Pridemate's effect");
+    assert_eq!(
+        *execute.effect,
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        }
     );
 }
 
@@ -44158,6 +44545,7 @@ fn card_parking_hand_reveal_is_a_chosen_object_boundary_for_the_event_source_lif
     // (iv) Predicate units: the new arm keys on card-parking, not on "is a
     // RevealHand".
     let reveal = |card_filter: TargetFilter, choice_optional: bool| Effect::RevealHand {
+        choice_count: None,
         target: TargetFilter::Controller,
         card_filter,
         count: None,
@@ -52703,4 +53091,166 @@ fn marchesa_since_your_last_turn_does_not_lower_to_damage_last_turn() {
         "Marchesa's \"since your last turn\" upkeep clause must fail closed as Effect::Unimplemented {{ name: \"unparsed_condition\" }} rather than lowering to an unconditional draw, got {:?}",
         execute.effect
     );
+}
+
+/// CR 601.2: Danitha, Sword of Hope's cast trigger is the disjunction of an
+/// Equipment spell and a spell that targets a creature you control. The
+/// article-led second leg ("or a spell that ...") used to be dropped, narrowing
+/// the trigger to Equipment spells only.
+#[test]
+fn danitha_sword_of_hope_cast_trigger_disjoins_equipment_and_creature_targeting_spells() {
+    let def = parse_trigger_line(
+        "Whenever you cast an Equipment spell or a spell that targets a creature you control, draw a card. This ability triggers only once each turn.",
+        "Danitha, Sword of Hope",
+    );
+    assert_eq!(def.mode, TriggerMode::SpellCast);
+    assert_eq!(def.valid_target, Some(TargetFilter::Controller));
+    assert_eq!(
+        def.constraint,
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        })
+    );
+    let valid_card = def
+        .valid_card
+        .expect("Danitha's trigger must scope the cast spell");
+    let TargetFilter::Or { filters } = &valid_card else {
+        panic!("expected Or[Equipment spell, creature-targeting spell], got {valid_card:?}");
+    };
+    let [equipment_leg, target_leg] = filters.as_slice() else {
+        panic!("expected exactly two spell-quality legs, got {filters:?}");
+    };
+    assert_eq!(
+        equipment_leg,
+        &TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Subtype("Equipment".to_string())],
+            controller: None,
+            properties: vec![],
+        }),
+        "left leg must be an untargeted Equipment spell filter with no target predicate"
+    );
+    assert_eq!(
+        target_leg,
+        &TargetFilter::Typed(TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::Targets {
+                filter: Box::new(TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Creature],
+                    controller: Some(ControllerRef::You),
+                    properties: vec![],
+                })),
+            }],
+        }),
+        "right leg must be a spell that targets a creature you control"
+    );
+    let execute = def.execute.expect("Danitha trigger must draw a card");
+    assert!(matches!(*execute.effect, Effect::Draw { .. }));
+}
+
+/// CR 601.2: Runescale Stormbrood's cast trigger is the sibling article-led
+/// spell-quality disjunction "noncreature spell or a Dragon spell".
+#[test]
+fn runescale_stormbrood_cast_trigger_disjoins_noncreature_and_dragon_spells() {
+    let def = parse_trigger_line(
+        "Whenever you cast a noncreature spell or a Dragon spell, this creature gets +2/+0 until end of turn.",
+        "Runescale Stormbrood",
+    );
+    assert_eq!(def.mode, TriggerMode::SpellCast);
+    assert_eq!(def.valid_target, Some(TargetFilter::Controller));
+    let valid_card = def
+        .valid_card
+        .expect("Runescale Stormbrood's trigger must scope the cast spell");
+    let TargetFilter::Or { filters } = &valid_card else {
+        panic!("expected Or[noncreature spell, Dragon spell], got {valid_card:?}");
+    };
+    let [noncreature_leg, dragon_leg] = filters.as_slice() else {
+        panic!("expected exactly two spell-quality legs, got {filters:?}");
+    };
+    assert_eq!(
+        noncreature_leg,
+        &TargetFilter::Typed(TypedFilter {
+            type_filters: vec![
+                TypeFilter::Card,
+                TypeFilter::Non(Box::new(TypeFilter::Creature)),
+            ],
+            controller: None,
+            properties: vec![],
+        }),
+        "left leg must be a noncreature spell filter"
+    );
+    assert_eq!(
+        dragon_leg,
+        &TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Subtype("Dragon".to_string())],
+            controller: None,
+            properties: vec![],
+        }),
+        "right leg must be a Dragon spell filter"
+    );
+}
+
+/// CR 601.2 + CR 115.9b: A property-level `or` inside a relative clause is not
+/// a top-level spell-quality disjunction. Fin Fang Foom's "instant or sorcery
+/// spell that targets an artifact or land" must keep "artifact or land" inside
+/// the `Targets` predicate rather than splitting it into a `Land` spell leg.
+#[test]
+fn spell_quality_disjunction_does_not_split_property_or_inside_relative_clause() {
+    let text = "instant or sorcery spell that targets an artifact or land";
+    // Positive reach guard: the shared type-phrase parser consumes the whole
+    // phrase and keeps the property-level or inside Targets(artifact or land).
+    let (filter, rest) = parse_type_phrase_folding(text);
+    assert!(
+        rest.trim().is_empty(),
+        "Fin Fang Foom's relative clause must parse completely: remainder={rest:?}"
+    );
+    let targets_artifact_or_land = |prop: &FilterProp| {
+        matches!(
+            prop,
+            FilterProp::Targets { filter }
+                if matches!(filter.as_ref(), TargetFilter::Or { filters }
+                    if filters.iter().any(|leg| matches!(leg, TargetFilter::Typed(TypedFilter { type_filters, .. })
+                        if type_filters.contains(&TypeFilter::Artifact)))
+                    && filters.iter().any(|leg| matches!(leg, TargetFilter::Typed(TypedFilter { type_filters, .. })
+                        if type_filters.contains(&TypeFilter::Land))))
+        )
+    };
+    assert!(
+        filter_contains_filter_prop(&filter, &targets_artifact_or_land),
+        "Fin Fang Foom's Targets predicate must hold artifact or land, got {filter:?}"
+    );
+    assert!(
+        super::parse_spell_quality_disjunction(text).is_none(),
+        "property-level or inside a relative clause must stay in parse_type_phrase_folding"
+    );
+
+    // The installed trigger restricts both spell types: an unrestricted sorcery
+    // leg would copy an untargeted Divination.
+    let def = parse_trigger_line(
+        "Whenever you cast an instant or sorcery spell that targets an artifact or land, copy that spell. You may choose new targets for the copy. Put two +1/+1 counters on Fin Fang Foom.",
+        "Fin Fang Foom",
+    );
+    let valid_card = def
+        .valid_card
+        .expect("Fin Fang Foom's trigger must scope the cast spell");
+    let TargetFilter::Or { filters } = &valid_card else {
+        panic!("expected Or[instant, sorcery], got {valid_card:?}");
+    };
+    let [instant_leg, sorcery_leg] = filters.as_slice() else {
+        panic!("expected exactly the instant and sorcery legs, got {filters:?}");
+    };
+    for (leg, spell_type) in [
+        (instant_leg, TypeFilter::Instant),
+        (sorcery_leg, TypeFilter::Sorcery),
+    ] {
+        assert!(
+            matches!(leg, TargetFilter::Typed(TypedFilter { type_filters, .. })
+                if type_filters.contains(&spell_type)),
+            "expected the {spell_type:?} leg, got {leg:?}"
+        );
+        assert!(
+            filter_contains_filter_prop(leg, &targets_artifact_or_land),
+            "the {spell_type:?} leg must keep the artifact-or-land target restriction, got {leg:?}"
+        );
+    }
 }

@@ -95,7 +95,8 @@ use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
     parse_comparator_prefix, parse_count_expr, parse_count_head, parse_mana_symbols, parse_ordinal,
     parse_rounding_suffix_only, rewrite_quantity_expr_rounding, split_around,
-    starts_with_possessive, strip_possessive, CountHead, CountWord, TextPair,
+    starts_with_possessive, strip_possessive, strip_where_x_is_clause, CountHead, CountWord,
+    TextPair,
 };
 
 fn parse_extra_turn(input: &str) -> OracleResult<'_, QuantityExpr> {
@@ -3727,6 +3728,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             cost: AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::total_power_at_least(power),
                 filter: target,
+                direction: TapStateChange::Tap,
             },
             scale: None,
             payer: TargetFilter::Controller,
@@ -5582,7 +5584,7 @@ pub(super) fn parse_hand_reveal_ast(
     // This function only handles hand-related reveals.
 
     if nom_primitives::scan_contains(lower, "hand") {
-        let (target, card_filter, cardinality) =
+        let (target, card_filter, cardinality, choice_count) =
             parse_hand_reveal_target_and_card_filter(after_reveal_lower, ctx);
         // CR 701.20a: a counted reveal ("X cards from their hand", "a card at
         // random from their hand") reveals that many cards, not the whole hand.
@@ -5608,6 +5610,7 @@ pub(super) fn parse_hand_reveal_ast(
             target,
             card_filter,
             cardinality,
+            choice_count,
         });
     }
 
@@ -5678,7 +5681,12 @@ fn parse_reveal_hand_owner(input: &str) -> OracleResult<'_, TargetFilter> {
 fn parse_hand_reveal_target_and_card_filter(
     after_reveal_lower: &str,
     ctx: &mut ParseContext,
-) -> (TargetFilter, TargetFilter, ObjectSelectionCardinality) {
+) -> (
+    TargetFilter,
+    TargetFilter,
+    ObjectSelectionCardinality,
+    Option<QuantityExpr>,
+) {
     if let Ok((_, target)) = all_consuming(terminated(parse_subject_hand_owner, opt(tag("."))))
         .parse(after_reveal_lower.trim())
     {
@@ -5686,6 +5694,7 @@ fn parse_hand_reveal_target_and_card_filter(
             target,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     }
 
@@ -5708,10 +5717,14 @@ fn parse_hand_reveal_target_and_card_filter(
                     .is_ok();
 
             if chooses_card_from_it {
+                // CR 608.2c + CR 608.2d: a trailing "for each <quantity>" sets
+                // how many cards are chosen; the card filter is read without it.
+                let (choose, choice_count) = super::split_reveal_choice_for_each(choose, ctx);
                 return (
                     target,
                     super::parse_choose_filter(choose, ctx),
                     ObjectSelectionCardinality::SINGLE,
+                    choice_count,
                 );
             }
         }
@@ -5756,13 +5769,13 @@ fn parse_hand_reveal_target_and_card_filter(
             alt((tag::<_, _, OracleError<'_>>(noun_in), tag(noun_from))),
         )
         .parse(after_quantifier) else {
-            return (TargetFilter::Any, TargetFilter::None, cardinality);
+            return (TargetFilter::Any, TargetFilter::None, cardinality, None);
         };
         let target = parse_hand_possessive_target(hand_phrase)
             .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
             .unwrap_or(TargetFilter::Any);
         if descriptor.trim().is_empty() {
-            return (target, TargetFilter::Any, cardinality);
+            return (target, TargetFilter::Any, cardinality, None);
         }
         let singular = format!("{} card", descriptor.trim());
         let (filter, rem) =
@@ -5770,9 +5783,9 @@ fn parse_hand_reveal_target_and_card_filter(
         if rem.trim().is_empty()
             && matches!(filter, TargetFilter::Typed(_) | TargetFilter::Or { .. })
         {
-            return (target, filter, cardinality);
+            return (target, filter, cardinality, None);
         }
-        return (target, TargetFilter::None, cardinality);
+        return (target, TargetFilter::None, cardinality, None);
     }
 
     // CR 701.20a: "reveal a card from your hand" / "reveal an [type] card from ..."
@@ -5783,6 +5796,7 @@ fn parse_hand_reveal_target_and_card_filter(
             TargetFilter::Any,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     };
     if let Ok((hand_phrase, _)) = tag::<_, _, OracleError<'_>>("card from ").parse(after_article) {
@@ -5793,6 +5807,7 @@ fn parse_hand_reveal_target_and_card_filter(
             target,
             TargetFilter::Any,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     }
     let Ok((hand_phrase, descriptor)) = terminated(
@@ -5804,6 +5819,7 @@ fn parse_hand_reveal_target_and_card_filter(
             TargetFilter::Any,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     };
     let target = parse_hand_possessive_target(hand_phrase)
@@ -5813,12 +5829,13 @@ fn parse_hand_reveal_target_and_card_filter(
     let (filter, rem) =
         parse_type_phrase_folding_with_ctx(&singular, &mut ctx.clone_player_antecedents());
     if rem.trim().is_empty() && matches!(filter, TargetFilter::Typed(_)) {
-        (target, filter, ObjectSelectionCardinality::SINGLE)
+        (target, filter, ObjectSelectionCardinality::SINGLE, None)
     } else {
         (
             target,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         )
     }
 }
@@ -5830,6 +5847,7 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
             count,
             random,
         } => Effect::RevealHand {
+            choice_count: None,
             target,
             card_filter: TargetFilter::None,
             count,
@@ -5846,7 +5864,9 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
             target,
             card_filter,
             cardinality,
+            choice_count,
         } => Effect::RevealHand {
+            choice_count,
             target,
             card_filter,
             count: None,
@@ -5862,6 +5882,7 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
             target,
             selection,
         } => Effect::RevealHand {
+            choice_count: None,
             target,
             card_filter: TargetFilter::None,
             count: Some(count),
@@ -8883,6 +8904,7 @@ pub(super) fn lower_choose_ast(ast: ChooseImperativeAst) -> Effect {
             card_filter,
             choice_optional,
         } => Effect::RevealHand {
+            choice_count: None,
             target: TargetFilter::Any,
             card_filter,
             count: None,
@@ -10015,10 +10037,14 @@ fn parse_that_player_attach_recipient(input: &str) -> OracleResult<'_, ()> {
 ///   Geargrabber). Their parent is a `GainControl`, so CR 400.7j never applies
 ///   and there is no moved card for "it" to name.
 /// * **A chain whose parent MOVES the card to the battlefield** (Sword of the
-///   Meek, Auriok Survivors) — "it" names the moved card under CR 400.7j, so
-///   `ParentTarget` is NOT correct there. It is rewritten to `SelfRef` after
+///   Meek, Auriok Survivors) — "it" names the moved card under CR 400.7j.
+///   Sword of the Meek ("return this card … then attach it to that creature")
+///   collapses to equal operands, so its anaphor is rewritten to `SelfRef` after
 ///   lowering by `lower::rebind_attach_attachment_to_forwarded_source_if_anaphor_names_moved_card`,
-///   because only that pass can see the parent effect. Nothing changes in this
+///   because only that pass can see the parent effect. Auriok Survivors'
+///   self-hosted attach ("attach it to this creature") keeps the `ParentTarget`
+///   attachment — the return's chosen target, which CR 400.7j lets the effect
+///   find — and its `SelfRef` host, with no forward. Nothing changes in this
 ///   function.
 /// * **The Equipment-ETB class** (Embercleave — "When this Equipment enters,
 ///   attach **it** to target creature you control") — intentionally left at
@@ -19184,11 +19210,26 @@ fn try_parse_roll_n_dice(lower: &str) -> Option<ImperativeFamilyAst> {
     // CR 706.1: The remainder must be only the plural/singular die noun
     // (possibly with trailing punctuation) — a wider clause means this isn't a
     // bare multi-dice roll, so fall through to higher-level chain parsing.
+    //
+    // CR 107.3 + CR 608.2h: the one exception is a trailing "where X is …"
+    // binder on an `X` count ("Roll X six-sided dice, where X is the number of
+    // Bobbleheads you control"). The sentence-level binder rewrites the `X`
+    // count from that description (as for "flip X coins, where X is …"), so
+    // the roll owns only the die grammar here. A binder on a fixed count
+    // binds nothing and still falls through.
     let rest_after_sides = rest_after_sides
         .trim_start()
         .trim_end_matches(['.', ',', ';'])
         .trim();
-    if !rest_after_sides.is_empty() {
+    let count_is_x = matches!(
+        &expr,
+        QuantityExpr::Ref {
+            qty: QuantityRef::Variable { name },
+        } if name.eq_ignore_ascii_case("x")
+    );
+    if !rest_after_sides.is_empty()
+        && !(count_is_x && strip_where_x_is_clause(rest_after_sides).is_some())
+    {
         return None;
     }
 
@@ -33413,6 +33454,251 @@ mod tests {
             }
             other => panic!("expected RollDie, got {other:?}"),
         }
+    }
+
+    /// CR 107.3 + CR 608.2h + CR 706.1: a trailing "where X is …" binder on an
+    /// `X` dice count leaves the die grammar to the roll; the sentence binder
+    /// owns the description. A binder on a fixed count, or any other tail,
+    /// still falls through.
+    #[test]
+    fn roll_x_dice_accepts_where_x_binder_tail() {
+        use crate::types::ability::{QuantityExpr, QuantityRef};
+        let x_count = QuantityExpr::Ref {
+            qty: QuantityRef::Variable {
+                name: "X".to_string(),
+            },
+        };
+        assert_eq!(
+            super::try_parse_roll_n_dice(
+                "roll x six-sided dice, where x is the number of bobbleheads you control"
+            ),
+            Some(ImperativeFamilyAst::RollDie {
+                count: x_count,
+                sides: 6,
+                modifier: None,
+            })
+        );
+        assert_eq!(
+            super::try_parse_roll_n_dice(
+                "roll two six-sided dice, where x is the number of bobbleheads you control"
+            ),
+            None
+        );
+        assert_eq!(
+            super::try_parse_roll_n_dice("roll x six-sided dice and lose 2 life"),
+            None
+        );
+        assert!(super::try_parse_roll_n_dice("roll two six-sided dice").is_some());
+    }
+
+    /// An unparseable "where X is" description never yields a zero-dice roll:
+    /// the binder surfaces as an honest `Unimplemented`.
+    #[test]
+    fn roll_x_dice_unbindable_where_x_stays_unimplemented() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Roll X six-sided dice, where X is the airspeed velocity of an unladen swallow.",
+            "Test Card",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        assert!(matches!(
+            &*parsed.abilities[0].effect,
+            Effect::Unimplemented { name, .. } if name == "where_x_binding"
+        ));
+    }
+
+    const LUCK_BOBBLEHEAD: &str = "{T}: Add one mana of any color.\n{1}, {T}: Roll X six-sided dice, where X is the number of Bobbleheads you control. Create a tapped Treasure token for each even result. If you rolled 6 exactly seven times, you win the game.";
+    const CLOWN_CAR: &str = "When this Vehicle enters, roll X six-sided dice. For each odd result, create a 1/1 white Clown Robot artifact creature token. For each even result, put a +1/+1 counter on this Vehicle.\nCrew 2";
+    const ATTEMPTED_MURDER: &str = "Choose target creature. Roll X six-sided dice. For each even result, put two -1/-1 counters on that creature. For each odd result, create a 1/2 blue Bird creature token with flying named Storm Crow.";
+
+    fn parse_card(
+        text: &str,
+        name: &str,
+        types: &[&str],
+        subtypes: &[&str],
+    ) -> crate::parser::oracle::ParsedAbilities {
+        let owned = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        crate::parser::oracle::parse_oracle_text(text, name, &[], &owned(types), &owned(subtypes))
+    }
+
+    /// Reach guard for the swallow audit (P4): with no `Unimplemented` node
+    /// anywhere, `check_swallowed_clauses` runs over the whole card, so an
+    /// empty swallow list is not vacuous.
+    fn assert_fully_parsed_without_swallows(parsed: &crate::parser::oracle::ParsedAbilities) {
+        fn has_unimplemented(value: &serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::Object(map) => {
+                    map.get("type").is_some_and(|ty| ty == "Unimplemented")
+                        || map.values().any(has_unimplemented)
+                }
+                serde_json::Value::Array(items) => items.iter().any(has_unimplemented),
+                _ => false,
+            }
+        }
+        let json = serde_json::to_value(parsed).expect("serialize parsed card");
+        assert!(
+            !has_unimplemented(&json),
+            "unexpected Unimplemented: {json}"
+        );
+        assert!(
+            !parsed.parse_warnings.iter().any(|w| matches!(
+                w,
+                crate::parser::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause { .. }
+            )),
+            "unexpected swallowed clause: {:?}",
+            parsed.parse_warnings
+        );
+    }
+
+    fn die_count(
+        filter: crate::types::ability::DieResultFilter,
+    ) -> crate::types::ability::QuantityExpr {
+        crate::types::ability::QuantityExpr::Ref {
+            qty: crate::types::ability::QuantityRef::DieResultCount { filter },
+        }
+    }
+
+    /// CR 706.1 + CR 706.4 + CR 107.3: Luck Bobblehead's activated ability
+    /// rolls one die per Bobblehead you control, creates a tapped Treasure per
+    /// even result, and wins only on exactly seven 6s.
+    #[test]
+    fn luck_bobblehead_parses_roll_treasures_and_gated_win() {
+        use crate::types::ability::{
+            AbilityCondition, Comparator, ControllerRef, DieResultFilter, Parity, QuantityExpr,
+            QuantityRef, TargetFilter, TypeFilter, TypedFilter,
+        };
+        let parsed = parse_card(
+            LUCK_BOBBLEHEAD,
+            "Luck Bobblehead",
+            &["Artifact"],
+            &["Bobblehead"],
+        );
+        assert_fully_parsed_without_swallows(&parsed);
+        let roll = &parsed.abilities[1];
+        assert_eq!(
+            *roll.effect,
+            Effect::RollDie {
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::new(TypeFilter::Subtype("Bobblehead".to_string()))
+                                .controller(ControllerRef::You)
+                        ),
+                    },
+                },
+                sides: 6,
+                results: vec![],
+                modifier: None,
+            }
+        );
+        let treasure = roll.sub_ability.as_deref().expect("treasure clause");
+        match &*treasure.effect {
+            Effect::Token {
+                name,
+                tapped,
+                count,
+                ..
+            } => {
+                assert_eq!(name, "Treasure");
+                assert!(*tapped);
+                assert_eq!(*count, die_count(DieResultFilter::Parity(Parity::Even)));
+            }
+            other => panic!("expected Treasure Token, got {other:?}"),
+        }
+        let win = treasure.sub_ability.as_deref().expect("win clause");
+        assert!(matches!(&*win.effect, Effect::WinTheGame { .. }));
+        assert_eq!(
+            win.condition,
+            Some(AbilityCondition::QuantityCheck {
+                lhs: die_count(DieResultFilter::Exact(vec![6])),
+                comparator: Comparator::EQ,
+                rhs: QuantityExpr::Fixed { value: 7 },
+            })
+        );
+    }
+
+    /// CR 706.4 + CR 122.6: Clown Car's ETB roll creates all its Clown Robots
+    /// in one creation (one per odd result) and puts its +1/+1 counters in one
+    /// placement (one per even result): no per-result loop.
+    #[test]
+    fn clown_car_parses_for_each_odd_and_even_result() {
+        use crate::types::ability::{DieResultFilter, Parity};
+        let parsed = parse_card(CLOWN_CAR, "Clown Car", &["Artifact"], &["Vehicle"]);
+        assert_fully_parsed_without_swallows(&parsed);
+        let roll = parsed.triggers[0].execute.as_deref().expect("trigger body");
+        assert!(matches!(&*roll.effect, Effect::RollDie { sides: 6, .. }));
+        let robots = roll.sub_ability.as_deref().expect("robot clause");
+        match &*robots.effect {
+            Effect::Token { name, count, .. } => {
+                assert_eq!(name, "Clown Robot");
+                assert_eq!(*count, die_count(DieResultFilter::Parity(Parity::Odd)));
+            }
+            other => panic!("expected Clown Robot Token, got {other:?}"),
+        }
+        assert_eq!(robots.repeat_for, None);
+        let counters = robots.sub_ability.as_deref().expect("counter clause");
+        match &*counters.effect {
+            Effect::PutCounter {
+                counter_type,
+                count,
+                ..
+            } => {
+                assert_eq!(
+                    *counter_type,
+                    crate::types::counter::CounterType::Plus1Plus1
+                );
+                assert_eq!(*count, die_count(DieResultFilter::Parity(Parity::Even)));
+            }
+            other => panic!("expected PutCounter, got {other:?}"),
+        }
+        assert_eq!(counters.repeat_for, None);
+    }
+
+    /// CR 706.4 + CR 122.6: Attempted Murder puts two -1/-1 counters per even
+    /// result in one placement and creates one Storm Crow per odd result in one
+    /// creation.
+    #[test]
+    fn attempted_murder_parses_for_each_even_and_odd_result() {
+        use crate::types::ability::{DieResultFilter, Parity, QuantityExpr};
+        let parsed = parse_card(ATTEMPTED_MURDER, "Attempted Murder", &["Sorcery"], &[]);
+        assert_fully_parsed_without_swallows(&parsed);
+        let roll = parsed.abilities[0]
+            .sub_ability
+            .as_deref()
+            .expect("roll clause");
+        assert!(matches!(&*roll.effect, Effect::RollDie { sides: 6, .. }));
+        let counters = roll.sub_ability.as_deref().expect("counter clause");
+        match &*counters.effect {
+            Effect::PutCounter {
+                counter_type,
+                count,
+                ..
+            } => {
+                assert_eq!(
+                    *counter_type,
+                    crate::types::counter::CounterType::Minus1Minus1
+                );
+                assert_eq!(
+                    *count,
+                    QuantityExpr::Multiply {
+                        factor: 2,
+                        inner: Box::new(die_count(DieResultFilter::Parity(Parity::Even))),
+                    }
+                );
+            }
+            other => panic!("expected PutCounter, got {other:?}"),
+        }
+        assert_eq!(counters.repeat_for, None);
+        let crows = counters.sub_ability.as_deref().expect("crow clause");
+        match &*crows.effect {
+            Effect::Token { name, count, .. } => {
+                assert_eq!(name, "Storm Crow");
+                assert_eq!(*count, die_count(DieResultFilter::Parity(Parity::Odd)));
+            }
+            other => panic!("expected Storm Crow Token, got {other:?}"),
+        }
+        assert_eq!(crows.repeat_for, None);
     }
 
     /// CR 706.2: open-ended upper bound "N+" parses to (min=N, max=u8::MAX) so

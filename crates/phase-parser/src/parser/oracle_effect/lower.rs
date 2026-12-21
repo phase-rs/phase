@@ -35,14 +35,16 @@ use super::super::oracle_target::{
     parse_block_history_clause, parse_controller_predicate_leaves,
     parse_except_for_qualified_subset, parse_target, parse_target_with_ctx,
     parse_target_with_syntax, parse_that_clause_suffix, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, TargetSyntax,
+    parse_type_phrase_folding_with_ctx, parse_word_bounded, TargetSyntax,
 };
 use super::super::oracle_util::{
     parse_comparator_prefix, parse_count_expr, parse_count_expr_combinator, strip_after, TextPair,
 };
 use super::gap_diagnosis::clause_gap_unimplemented;
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{HeadWindowProbe, ParseContext, PlayerAntecedents};
+use crate::parser::oracle_ir::context::{
+    DamageRecipientBinding, HeadWindowProbe, ParseContext, PlayerAntecedents,
+};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::{
     AcceptingPlayerBinding, ClauseIr, EffectChainIr, RepeatCount,
@@ -6842,6 +6844,13 @@ pub(crate) fn strip_for_each_prefix(text: &str) -> (Option<RepeatCount>, String)
 pub(crate) fn strip_for_each_prefix_with_difference(
     text: &str,
 ) -> (Option<RepeatCount>, Option<QuantityExpr>, String) {
+    // CR 608.2c + CR 109.5: reserve the prepositional thresholded/filtered decline
+    // tail ("For each opponent who didn't discard two nonland cards this way, ...")
+    // for the decline dispatcher. The generic for-each peel would otherwise split
+    // it at the comma and misread the relative clause as a TrackedSetSize count.
+    if strip_for_each_scope_who_didnt_verb_filter_this_way(text).is_some() {
+        return (None, None, text.to_string());
+    }
     let (repeat_for, difference, rest) = peel_for_each_prefix_count(text);
     (
         repeat_for.map(RepeatCount::for_each_prefix),
@@ -8284,45 +8293,122 @@ pub(super) fn strip_each_scope_who_does_subject(text: &str) -> Option<(PlayerFil
     .map(|(scope, rest)| (scope, rest.to_string()))
 }
 
-/// CR 701.9a + CR 608.2c + CR 109.5: Strip a leading "each <scope> who
-/// didn't / did not <verb> a [filter] [this way], <body>" subject-only
-/// mandatory-FILTERED decline-tail. Returns the player scope, the filter the
-/// scoped player's own zone change failed to match, and the body text.
+/// Parsed shared result of a per-player mandatory-filtered decline tail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FilteredDeclineTail {
+    pub scope: PlayerFilter,
+    pub verb: FilteredDeclineVerb,
+    pub required_count: u32,
+    pub filter: TargetFilter,
+    pub body: String,
+}
+
+/// Action verb of a per-player mandatory-filtered decline tail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FilteredDeclineVerb {
+    Discard,
+    Sacrifice,
+}
+
+/// CR 608.2c + CR 608.2e + CR 109.5 + CR 701.9a + CR 701.9c + CR 701.21a:
+/// Shared relative-clause tail of a per-player mandatory-filtered past-tense
+/// decline tail: `didn't / did not <discard|sacrifice> <count> <filter>
+/// [this way], <body>`.
+///
+/// CR 608.2c: the clause follows the preceding discard/sacrifice instruction
+/// and its `this way` (or implicit anaphor) names what that instruction moved.
+/// CR 608.2e: players make their choices in APNAP order, then the action is
+/// processed simultaneously. CR 109.5: the body's "you" is the player who
+/// activated the ability, or the controller of the spell or trigger.
+/// CR 701.9a: discard moves a card from hand to graveyard; CR 701.9c: a card
+/// discarded into a hidden zone unrevealed has undefined characteristics.
+/// CR 701.21a: sacrifice moves a permanent from battlefield to graveyard.
+///
+/// Count is a threshold: the positive gate is `count >= required_count`, so its
+/// negation fires when fewer than `required_count` qualifying objects moved.
+/// Threshold counts > 1 are accepted only for `discard`
+/// (`FilteredTrackedSetSize { caused_by: Some(Discarded) }` reads the settled
+/// discard receipt). Count-1 `discard`/`sacrifice` keep the existing
+/// `ZoneChangedThisWay` gate. Thresholded sacrifice is rejected and not claimed
+/// because the engine has no per-seat sacrifice receipt; count-1 sacrifice
+/// siblings (Only Blood Ends Your Nightmares, Distract the Hydra) remain valid.
+/// The body guard rejects a `this turn` window, a leaked second `this way`,
+/// and `or`/`and` coordinations; a missing body declines. An unrecognized empty
+/// typed filter (e.g. "those creatures") is rejected rather than treated as
+/// unconstrained.
+fn parse_filtered_decline_relative_tail(
+    i: &str,
+) -> OracleResult<'_, (FilteredDeclineVerb, u32, TargetFilter)> {
+    let (i, _) = alt((tag("didn't "), tag("did not "))).parse(i)?;
+    let (i, verb) = alt((
+        value(FilteredDeclineVerb::Discard, tag("discard ")),
+        value(FilteredDeclineVerb::Sacrifice, tag("sacrifice ")),
+    ))
+    .parse(i)?;
+    let (i, required_count) = terminated(
+        verify(nom_primitives::parse_number, |n| *n >= 1),
+        multispace1,
+    )
+    .parse(i)?;
+    if matches!(verb, FilteredDeclineVerb::Sacrifice) && required_count > 1 {
+        return Err(oracle_err(i));
+    }
+    let (filter, after_filter) = parse_type_phrase_folding(i);
+    let empty_typed = matches!(
+        &filter,
+        TargetFilter::Typed(tf)
+            if tf.type_filters.is_empty() && tf.controller.is_none() && tf.properties.is_empty()
+    );
+    if matches!(filter, TargetFilter::Any) || empty_typed {
+        return Err(oracle_err(i));
+    }
+    let (i, _) = opt(preceded(multispace0, tag("this way"))).parse(after_filter)?;
+    let (i, _) = preceded(opt(tag(",")), opt(multispace1)).parse(i)?;
+    let (_, _) = not(alt((
+        tag("this turn"),
+        tag("this way"),
+        tag("or "),
+        tag("and "),
+    )))
+    .parse(i)?;
+    if i.is_empty() {
+        return Err(oracle_err(i));
+    }
+    Ok((i, (verb, required_count, filter)))
+}
+
+/// CR 608.2c + CR 608.2e + CR 109.5 + CR 701.9a + CR 701.9c + CR 701.21a:
+/// Strip a leading "each <scope> who didn't / did not <verb> <count> <filter>
+/// [this way], <body>" subject-only mandatory-FILTERED decline-tail.
 ///
 /// Sibling of `strip_each_scope_who_cant_subject` (mandatory-IMPOSSIBLE: the
 /// action couldn't happen at all) and `strip_each_scope_who_doesnt_subject`
 /// (OPTIONAL-decline): this fills the mandatory-FILTERED cell, where the
 /// scoped player's mandatory action always happens but the body only cares
-/// whether the moved object matched a filter (Kroxa, Titan of Death's Hunger:
+/// whether the moved objects matched a filter (Kroxa, Titan of Death's Hunger:
 /// "each opponent discards a card, then each opponent who didn't discard a
-/// nonland card this way loses 3 life"). The gate reads
-/// `ZoneChangedThisWay { filter }` (CR 608.2c) rather than a pass/fail signal
-/// — an opponent who discarded nothing (empty hand) still "didn't discard a
-/// nonland card", matching the official ruling that Kroxa's life loss still
-/// applies to an opponent with no cards in hand.
+/// nonland card this way loses 3 life"; Strongarm Tactics: "each player who
+/// didn't discard a creature card this way loses 4 life"; Only Blood Ends Your
+/// Nightmares: "each opponent who didn't sacrifice a creature discards two
+/// cards"; Distract the Hydra: "each player who didn't sacrifice a creature
+/// loses 3 life").
 ///
-/// "This way" may be implicit: Only Blood Ends Your Nightmares prints "each
-/// opponent sacrifices a creature of their choice. Then each opponent who
-/// didn't sacrifice a creature discards two cards." Distract the Hydra's
-/// third sentence ("Each player who didn't sacrifice a creature loses 3
-/// life.") is the same no-anaphor shape. The body guard rejects the adjacent
-/// grammar the anaphor used to exclude: a trailing "this turn" window, a
-/// leaked second "this way", and "or"/"and" coordinations (Osseous
-/// Sticktwister's disjunctive tail stays out); a missing body declines.
+/// "This way" may be implicit (Only Blood, Distract). The body guard rejects a
+/// trailing "this turn" window, a leaked second "this way", and "or"/"and"
+/// coordinations (Osseous Sticktwister's disjunctive tail stays out); a missing
+/// body declines.
 ///
-/// Verb covers "discard" and "sacrifice" — the only verbs this exact "who didn't <verb>
-/// a [filter]" relative-clause construction is verified against
-/// (Kroxa, Titan of Death's Hunger — opponent scope, nonland filter; and
-/// Strongarm Tactics — all-players scope, creature filter: "Each player
-/// discards a card. Then each player who didn't discard a creature card
-/// this way loses 4 life."). `ZoneChangedThisWay` itself is verb-agnostic
-/// (it reads `last_zone_changed_ids`, which sacrifice/exile populate
-/// identically to discard), so the `alt()` admits sacrifice as well,
-/// for Only Blood Ends Your Nightmares; exile stays deferred until a
-/// card prints that construction.
+/// Count is a threshold (positive gate `count >= required_count`, negated to
+/// fewer than `required_count`): count-1 `discard`/`sacrifice` keep the exact
+/// existing `Not { ZoneChangedThisWay { filter } }` shape, and threshold counts
+/// above 1 are accepted only for `discard` (lowered to `Not { QuantityCheck {
+/// FilteredTrackedSetSize { caused_by: Some(Discarded) } >= required_count }
+/// }`). Thresholded sacrifice is rejected and not claimed because the engine
+/// has no per-seat sacrifice receipt; count-1 sacrifice siblings keep
+/// `ZoneChangedThisWay`.
 pub(super) fn strip_each_scope_who_didnt_verb_filter_this_way_subject(
     text: &str,
-) -> Option<(PlayerFilter, TargetFilter, String)> {
+) -> Option<FilteredDeclineTail> {
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
@@ -8337,28 +8423,65 @@ pub(super) fn strip_each_scope_who_didnt_verb_filter_this_way_subject(
             value(PlayerFilter::All, tag("each player who ")),
         ))
         .parse(i)?;
-        let (i, _) = alt((tag("didn't "), tag("did not "))).parse(i)?;
-        let (i, _) = alt((tag("discard "), tag("sacrifice "))).parse(i)?;
-        let (i, _) = alt((tag("a "), tag("an "))).parse(i)?;
-        let (filter, after_filter) = parse_type_phrase_folding(i);
-        if matches!(filter, TargetFilter::Any) {
-            return Err(oracle_err(i));
-        }
-        let (i, _) = opt(preceded(multispace0, tag("this way"))).parse(after_filter)?;
-        let (i, _) = preceded(opt(tag(",")), opt(multispace1)).parse(i)?;
-        let (_, _) = not(alt((
-            tag("this turn"),
-            tag("this way"),
-            tag("or "),
-            tag("and "),
-        )))
-        .parse(i)?;
-        if i.is_empty() {
-            return Err(oracle_err(i));
-        }
-        Ok((i, (scope, filter)))
+        let (i, (verb, required_count, filter)) = parse_filtered_decline_relative_tail(i)?;
+        Ok((i, (scope, verb, required_count, filter)))
     })
-    .map(|((scope, filter), rest)| (scope, filter, rest.to_string()))
+    .map(
+        |((scope, verb, required_count, filter), rest)| FilteredDeclineTail {
+            scope,
+            verb,
+            required_count,
+            filter,
+            body: rest.to_string(),
+        },
+    )
+}
+
+/// CR 608.2c + CR 608.2e + CR 109.5 + CR 701.9a + CR 701.9c + CR 701.21a:
+/// Strip a sentence-leading prepositional per-player mandatory-FILTERED
+/// past-tense decline tail: "For each <scope> who didn't / did not <verb>
+/// <count> <filter> [this way], <body>" (Garruk, Veiled Butcher −3:
+/// "For each opponent who didn't discard two nonland cards this way, you draw
+/// a card.").
+///
+/// Count is a threshold carried per qualifying player, never a per-card
+/// iteration. Threshold counts > 1 are accepted only for `discard`
+/// (`FilteredTrackedSetSize { caused_by: Some(Discarded) }` reads the settled
+/// discard receipt). Thresholded sacrifice is rejected and not claimed because
+/// the engine has no per-seat sacrifice receipt; count-1 sacrifice siblings
+/// (Only Blood Ends Your Nightmares, Distract the Hydra) keep
+/// `ZoneChangedThisWay`. This helper is reserved before the generic `for each`
+/// peel in `strip_for_each_prefix_with_difference` so the clause reaches the
+/// decline dispatcher verbatim.
+pub(super) fn strip_for_each_scope_who_didnt_verb_filter_this_way(
+    text: &str,
+) -> Option<FilteredDeclineTail> {
+    let lower = text.to_lowercase();
+    nom_on_lower(text, &lower, |i| {
+        let (i, scope) = alt((
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("for each other player who "),
+            ),
+            value(PlayerFilter::Opponent, tag("for each opponent who ")),
+            value(PlayerFilter::All, tag("for each player who ")),
+        ))
+        .parse(i)?;
+        let (i, (verb, required_count, filter)) = parse_filtered_decline_relative_tail(i)?;
+        Ok((i, (scope, verb, required_count, filter)))
+    })
+    .map(
+        |((scope, verb, required_count, filter), rest)| FilteredDeclineTail {
+            scope,
+            verb,
+            required_count,
+            filter,
+            body: rest.to_string(),
+        },
+    )
 }
 
 /// CR 608.2e + CR 608.2c + CR 101.3: Strip a leading "For each opponent who
@@ -11354,6 +11477,19 @@ struct BattlefieldRiders {
     enters_attacking: bool,
 }
 
+/// CR 712.14a: either adverb puts a double-faced card onto the battlefield
+/// back face up. The older mana-value term is not an entry instruction.
+pub(super) fn parse_back_face_entry_adverb(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        |i| parse_word_bounded(i, "transformed"),
+        terminated(
+            |i| parse_word_bounded(i, "converted"),
+            not(tag(" mana cost")),
+        ),
+    ))
+    .parse(input)
+}
+
 /// Match a single battlefield-entry rider, preceded by an optional connector
 /// (" and" / ","). The connector + rider are matched atomically: if no rider
 /// follows the connector the `preceded` fails and consumes nothing (including
@@ -11373,7 +11509,10 @@ fn parse_one_battlefield_rider(input: &str) -> OracleResult<'_, BattlefieldRider
                 BattlefieldRider::Tapped,
                 terminated(tag(" tapped"), not(satisfy(|c: char| c.is_alphanumeric()))),
             ),
-            value(BattlefieldRider::Transformed, tag(" transformed")),
+            value(
+                BattlefieldRider::Transformed,
+                preceded(tag(" "), parse_back_face_entry_adverb),
+            ),
             value(BattlefieldRider::Attacking, tag(" attacking")),
         )),
     )
@@ -11417,7 +11556,6 @@ pub(super) fn strip_return_destination_ext(text: &str) -> (&str, Option<ReturnDe
 type ReturnDestinationPattern = (
     &'static str,
     Zone,
-    bool,
     Option<ControlClausePossessor>,
     bool,
     bool,
@@ -11427,9 +11565,9 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     text: &str,
 ) -> (&str, Option<ReturnDestination>, &str) {
     let lower = text.to_lowercase();
-    // Ordered longest-first to avoid partial matches. "transformed" variants must
-    // come before their non-transformed counterparts. Tuples: (phrase, zone,
-    // transformed, control, enter_tapped, enters_attacking) CR 110.2a: the `control`
+    // CR 712.14a: back-face entry ("transformed" / "converted") is parsed by the
+    // shared rider grammar below, never by table rows. Tuples: (phrase, zone,
+    // control, enter_tapped, enters_attacking) CR 110.2a: the `control`
     // column is the parser-table carrier for whatever control clause the row's phrase
     // already spells out — `Some(You)` for "under your control", `Some(Owner)` for
     // every "under <its|their|his|her> owner('s|s') control" spelling (CR 110.2,
@@ -11440,70 +11578,10 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     // forms the table never enumerated. Ordered longest-first; compound patterns must
     // precede their shorter substrings.
     let patterns: &[ReturnDestinationPattern] = &[
-        // Tapped + transformed + owner's control (compound, longest)
-        (
-            " to the battlefield tapped and transformed under its owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            true,
-            false,
-        ),
-        // Transformed + your control
-        (
-            " to the battlefield transformed under your control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::You),
-            false,
-            false,
-        ),
-        // Transformed + owner's control variants
-        (
-            " to the battlefield transformed under their owners' control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed under its owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed under his owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed under her owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed",
-            Zone::Battlefield,
-            true,
-            None,
-            false,
-            false,
-        ),
         // CR 508.4: Tapped and attacking (must precede shorter "tapped" variants)
         (
             " to the battlefield tapped and attacking",
             Zone::Battlefield,
-            false,
             None,
             true,
             true,
@@ -11511,7 +11589,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield tapped and attacking",
             Zone::Battlefield,
-            false,
             None,
             true,
             true,
@@ -11520,7 +11597,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield attacking",
             Zone::Battlefield,
-            false,
             None,
             false,
             true,
@@ -11528,7 +11604,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield attacking",
             Zone::Battlefield,
-            false,
             None,
             false,
             true,
@@ -11537,7 +11612,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped under their owners' control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             true,
             false,
@@ -11545,7 +11619,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped under its owner's control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             true,
             false,
@@ -11553,7 +11626,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped under your control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::You),
             true,
             false,
@@ -11562,7 +11634,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield under their owners' control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             false,
             false,
@@ -11570,7 +11641,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield under its owner's control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             false,
             false,
@@ -11579,7 +11649,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield under your control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::You),
             false,
             false,
@@ -11588,24 +11657,15 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped",
             Zone::Battlefield,
-            false,
             None,
             true,
             false,
         ),
-        (
-            " to the battlefield",
-            Zone::Battlefield,
-            false,
-            None,
-            false,
-            false,
-        ),
+        (" to the battlefield", Zone::Battlefield, None, false, false),
         // "onto" variants
         (
             " onto the battlefield under your control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::You),
             false,
             false,
@@ -11613,7 +11673,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield tapped",
             Zone::Battlefield,
-            false,
             None,
             true,
             false,
@@ -11621,43 +11680,20 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield",
             Zone::Battlefield,
-            false,
             None,
             false,
             false,
         ),
         // Hand destinations
-        (
-            " to its owner's hand",
-            Zone::Hand,
-            false,
-            None,
-            false,
-            false,
-        ),
-        (
-            " to their owner's hand",
-            Zone::Hand,
-            false,
-            None,
-            false,
-            false,
-        ),
-        (
-            " to their owners' hands",
-            Zone::Hand,
-            false,
-            None,
-            false,
-            false,
-        ),
-        (" to their hand", Zone::Hand, false, None, false, false),
-        (" to your hand", Zone::Hand, false, None, false, false),
+        (" to its owner's hand", Zone::Hand, None, false, false),
+        (" to their owner's hand", Zone::Hand, None, false, false),
+        (" to their owners' hands", Zone::Hand, None, false, false),
+        (" to their hand", Zone::Hand, None, false, false),
+        (" to your hand", Zone::Hand, None, false, false),
         // Graveyard destinations
         (
             " to its owner's graveyard",
             Zone::Graveyard,
-            false,
             None,
             false,
             false,
@@ -11665,7 +11701,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to their owner's graveyard",
             Zone::Graveyard,
-            false,
             None,
             false,
             false,
@@ -11673,28 +11708,13 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to their owners' graveyards",
             Zone::Graveyard,
-            false,
             None,
             false,
             false,
         ),
-        (
-            " to your graveyard",
-            Zone::Graveyard,
-            false,
-            None,
-            false,
-            false,
-        ),
+        (" to your graveyard", Zone::Graveyard, None, false, false),
         // Command-zone destinations
-        (
-            " to the command zone",
-            Zone::Command,
-            false,
-            None,
-            false,
-            false,
-        ),
+        (" to the command zone", Zone::Command, None, false, false),
         // NOTE: Library destinations ("to the top/bottom of owner's library") are
         // intentionally NOT handled here. They require PutAtLibraryPosition (positional
         // placement without shuffling), not ChangeZone (which auto-shuffles).
@@ -11707,7 +11727,7 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     // " face down" present and recording the rider. Rather than cross-product
     // every control/tapped row with a face-down twin, we try each row a second
     // time with " face down" spliced in right after "the battlefield".
-    for (phrase, zone, transformed, row_control, enter_tapped, enters_attacking) in patterns {
+    for (phrase, zone, row_control, enter_tapped, enters_attacking) in patterns {
         // Prefer the face-down variant (" to the battlefield face down ...") when
         // the text carries it; otherwise fall back to the plain destination row.
         let face_down_phrase = phrase
@@ -11729,7 +11749,7 @@ pub(super) fn strip_return_destination_ext_with_remainder(
             // order-independent riders the table left behind (Missy's "... under
             // your control face down and tapped").
             let mut face_down = face_down;
-            let mut transformed = *transformed;
+            let mut transformed = false;
             let mut enter_tapped = *enter_tapped;
             let mut enters_attacking = *enters_attacking;
             // Byte offset (into both `lower` and `text`) just past the consumed
@@ -11896,8 +11916,13 @@ fn parse_leading_battlefield_return_destination(
     .parse(input)?;
     // (transformed, enter_tapped, enters_attacking)
     let (input, modifier) = alt((
-        value((true, true, false), tag(" tapped and transformed")),
-        value((true, false, false), tag(" transformed")),
+        map(
+            preceded(
+                tag(" "),
+                terminated(opt(tag("tapped and ")), parse_back_face_entry_adverb),
+            ),
+            |tapped| (true, tapped.is_some(), false),
+        ),
         value((false, true, true), tag(" tapped and attacking")),
         value((false, true, false), tag(" tapped")),
         value((false, false, false), tag("")),
@@ -12609,6 +12634,29 @@ fn rebind_dead_event_player_damage_recipient(
     }
 }
 
+/// CR 608.2c: In a resolving spell or ability's instruction chain, a singular
+/// object demonstrative ("that permanent", "that creature") names the unique
+/// earlier instruction's declared target slot when one matches. This outranks
+/// the trigger-event binding, which cannot see the chain's earlier targets
+/// ("... loses all abilities until end of turn. Target creature you control
+/// deals damage equal to its power to that permanent."). Returns `None` when
+/// the phrase is not such an anaphor or the chain registry has no unique match;
+/// coordinated recipients ("that permanent or player") are declined by
+/// `parse_damage_recipient_slot_anaphor`.
+fn resolve_chain_declared_slot_damage_recipient<'a>(
+    recipient_text: &'a str,
+    ctx: &ParseContext,
+) -> Option<(TargetFilter, &'a str)> {
+    if ctx.damage_recipient_binding != DamageRecipientBinding::PreferDeclaredSlot {
+        return None;
+    }
+    let lower = recipient_text.to_lowercase();
+    let (slot, remainder) = nom_on_lower(recipient_text, &lower, |input| {
+        super::parse_damage_recipient_slot_anaphor(input, ctx)
+    })?;
+    Some((TargetFilter::ParentTargetSlot { index: slot }, remainder))
+}
+
 pub(super) fn try_parse_damage_with_remainder<'a>(
     text: &'a str,
     lower: &'a str,
@@ -12866,6 +12914,19 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                             excess: None,
                         },
                         "",
+                    ));
+                } else if let Some((target, slot_rem)) =
+                    resolve_chain_declared_slot_damage_recipient(target_phrase, ctx)
+                {
+                    let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
+                    return Some((
+                        Effect::DealDamage {
+                            amount: qty,
+                            target,
+                            damage_source: None,
+                            excess: None,
+                        },
+                        slot_rem,
                     ));
                 } else if let Some((target, ecr_rem)) =
                     parse_damage_event_target_recipient(target_phrase, ctx)
@@ -13184,6 +13245,21 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         ));
     }
 
+    // CR 608.2c: A chain-local singular demonstrative names its unique earlier
+    // declared target slot, outranking the trigger-event reference below.
+    if let Some((target, slot_rem)) = resolve_chain_declared_slot_damage_recipient(after_to, ctx) {
+        let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
+        return Some((
+            Effect::DealDamage {
+                amount,
+                target,
+                damage_source: None,
+                excess: None,
+            },
+            slot_rem,
+        ));
+    }
+
     // CR 608.2k: Check for event-context references before standard target parsing.
     if let Some((target, ecr_rem)) = parse_event_context_ref_with_ctx(after_to, ctx) {
         let (target, ecr_rem) = refine_damage_target_remainder(target, ecr_rem);
@@ -13320,15 +13396,18 @@ fn try_parse_each_source_power_damage<'a>(
 
     // CR 115.1: The shared recipient is a single targeted object ("target
     // creature an opponent controls" / "target creature you don't control").
-    // Event-context refs first (mirrors the single-source path), then the
-    // general target parser.
-    let (target, rem) =
-        if let Some((target, ecr_rem)) = parse_event_context_ref_with_ctx(recipient_text, ctx) {
-            refine_damage_target_remainder(target, ecr_rem)
-        } else {
-            let (target, rem) = parse_target_with_ctx(recipient_text, ctx);
-            refine_damage_target_remainder(target, rem)
-        };
+    // A chain-local declared slot first, then event-context refs (mirrors the
+    // single-source path), then the general target parser.
+    let (target, rem) = if let Some((target, slot_rem)) =
+        resolve_chain_declared_slot_damage_recipient(recipient_text, ctx)
+    {
+        refine_damage_target_remainder(target, slot_rem)
+    } else if let Some((target, ecr_rem)) = parse_event_context_ref_with_ctx(recipient_text, ctx) {
+        refine_damage_target_remainder(target, ecr_rem)
+    } else {
+        let (target, rem) = parse_target_with_ctx(recipient_text, ctx);
+        refine_damage_target_remainder(target, rem)
+    };
     let rem = trim_dangling_target_word(rem);
 
     Some((
@@ -13741,6 +13820,13 @@ pub(super) fn compute_sentence_where_x(chunks: &[ClauseChunk]) -> Vec<Option<Str
 /// among them" grammar it was added for; fixing it means teaching the chunk
 /// splitter about subject changes inside a coordinated predicate, which is a
 /// change to the splitter rather than to this binding.
+///
+/// Only the sentence HEAD is read here. A mid-sentence conjunct headed by its
+/// own window (", and until your next turn, …" — Perch Protection) is cut off
+/// by the chunk splitter and scoped in `assemble_effect_chain_with_provenance`,
+/// which lets that window take over for the predicates it heads (CR 611.2a). No
+/// printed card follows such a conjunct with a coordinated cast permission, so
+/// this pass does not track it.
 pub(super) fn compute_sentence_leading_duration(chunks: &[ClauseChunk]) -> Vec<Option<Duration>> {
     let mut out = vec![None; chunks.len()];
     let mut group_start = 0usize;
@@ -15688,7 +15774,7 @@ fn apply_where_x_continuous_modification(
         // Granted object-hosted replacement: no where-X / anaphoric magnitude.
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -15857,7 +15943,7 @@ fn rebind_target_anaphor_continuous_modification(
         // Granted object-hosted replacement: no where-X / anaphoric magnitude.
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController

@@ -1,3 +1,5 @@
+mod printed_clause;
+use crate::types::ability::PrintedProducer;
 use std::{borrow::Cow, num::NonZeroU8, ops::ControlFlow};
 
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
@@ -93,8 +95,8 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::parsed_clause;
 use super::oracle_ir::context::{
-    ChainPriorPublishers, ParseContext, PrintedActivationBody, ResolvedChainRoot,
-    SpellAnaphorBinding,
+    sole_single_object_cost_binding, ChainPriorPublishers, ParseContext, PrintedActivationBody,
+    ResolvedChainRoot, SpellAnaphorBinding,
 };
 use super::oracle_ir::diagnostic::ClauseGapKind;
 use super::oracle_ir::diagnostic::OracleDiagnostic;
@@ -153,7 +155,8 @@ use super::oracle_static::{
     parse_flashback_trailing_self_spell_cost_reduction, parse_spells_alternative_cost,
     parse_static_line, parse_static_line_multi, try_parse_exclusive_own_cast_permission,
     try_parse_graveyard_keyword_grant_clause, try_parse_graveyard_keyword_grant_static,
-    try_parse_top_of_library_cast_permission, GrantedCastKeywordKind,
+    try_parse_parenthesized_own_cast_zone_rule, try_parse_top_of_library_cast_permission,
+    GrantedCastKeywordKind,
 };
 use super::oracle_target::LinkedExileReturnHost;
 use super::oracle_trigger::{
@@ -2601,6 +2604,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -5138,6 +5142,7 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
         .iter()
         .any(|item| matches!(item.node, OracleNodeIr::Modal(_)));
     let mut history_provenance = Vec::new();
+    let mut printed_candidates = Vec::new();
     let mut host_reference_candidates = HostReferenceCandidates::default();
     for item in &ir.items {
         match &item.node {
@@ -5153,6 +5158,16 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
                     }
                 }));
                 if !owns_modal_modes {
+                    if def.kind == AbilityKind::Spell {
+                        printed_candidates.extend(printed_clause::Candidate::capture(
+                            ir,
+                            item,
+                            PrintedProducer::Spell(printed_ability_slot),
+                            &ability_ir.body.clauses,
+                            &def,
+                            None,
+                        ));
+                    }
                     host_reference_candidates.abilities.push((
                         item.id,
                         crate::parser::oracle_effect::PrintedTargetWord::from_clauses(
@@ -5223,6 +5238,16 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
                 // their targets.
                 if let TriggerNodeIr::Parsed(trigger_ir) = trigger_node {
                     if let Some(TriggerBody::EffectChain(chain_ir)) = &trigger_ir.body {
+                        if let Some(root) = def.execute.as_deref() {
+                            printed_candidates.extend(printed_clause::Candidate::capture(
+                                ir,
+                                item,
+                                PrintedProducer::Trigger(result.triggers.len()),
+                                &chain_ir.clauses,
+                                root,
+                                Some(&def),
+                            ));
+                        }
                         host_reference_candidates.triggers.push((
                             item.id,
                             crate::parser::oracle_effect::PrintedTargetWord::from_clauses(
@@ -5443,6 +5468,9 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
         &ability_ids,
         &trigger_ids,
     );
+    for candidate in printed_candidates {
+        candidate.publish(&mut result, &ability_ids, &trigger_ids);
+    }
     demote_refused_granter_names(&mut result, ir, &tracks);
 
     // The doc IR's diagnostics channel is the single source of parse warnings.
@@ -7416,6 +7444,22 @@ fn parse_normalized_oracle_ir(
             } else {
                 lines[i].trim()
             };
+        // CR 601.3 + CR 113.6f: "(Cast only from your graveyard. Then exile it.)"
+        // (Dark Tutor) is a face's only statement of its own cast-zone rule — its
+        // spell type has no Comprehensive Rules entry — so it is read before
+        // `strip_reminder_text` erases it. It lowers like Haakon's exclusive
+        // permission below: the face's own permission plus its zone restriction.
+        if let Some((permission, restriction)) =
+            try_parse_parenthesized_own_cast_zone_rule(dispatch_line)
+        {
+            emitter.static_ir_at(
+                item_line,
+                StaticIr::from_definition(dispatch_line, permission),
+            );
+            emitter.casting_restriction_at(item_line, restriction);
+            i += 1;
+            continue;
+        }
         let line = strip_reminder_text(dispatch_line);
         let ability_cant_be_copied = x_annotation_marks_ability_uncopyable(&line);
         let min_x_value = x_annotation_min_value(&line);
@@ -7723,6 +7767,7 @@ fn parse_normalized_oracle_ir(
                 if let Some(cost) = parse_kicker_additional_cost_line(&line, &lower) {
                     merge_kicker_additional_cost(&mut result.additional_cost, cost);
                     additional_cost_line.get_or_insert(item_line);
+                    emit_kicker_x_floor(&mut emitter, item_line, min_x_value);
                 }
                 for __item in extracted {
                     emitter.keyword_at(item_line, __item);
@@ -9630,6 +9675,7 @@ fn parse_normalized_oracle_ir(
             if let Some(cost) = parse_kicker_additional_cost_line(&line, &lower) {
                 merge_kicker_additional_cost(&mut result.additional_cost, cost);
                 additional_cost_line.get_or_insert(item_line);
+                emit_kicker_x_floor(&mut emitter, item_line, min_x_value);
                 recorded = true;
             }
             if let Some(kw) = parse_router_keyword_fragment(&lower) {
@@ -9824,7 +9870,7 @@ fn parse_normalized_oracle_ir(
             // parsing would mis-parse "Each opponent separates ..." as
             // Unimplemented{separate} followed by a stray Sacrifice
             // sub-ability with a `repeat_for` rider.
-            let mut ability_ir = if let Some(pile) =
+            let mut ability_ir = if let Some((pile, tail)) =
                 crate::parser::oracle_separate_piles::parse_separate_into_piles_ir(
                     parse_line,
                     AbilityKind::Spell,
@@ -9832,7 +9878,15 @@ fn parse_normalized_oracle_ir(
                 ) {
                 AbilityIr {
                     source_text: parse_line.to_string(),
-                    body: pile.effect_chain(AbilityKind::Spell),
+                    body: if tail.is_empty() {
+                        pile.effect_chain(AbilityKind::Spell)
+                    } else {
+                        crate::parser::oracle_effect::parse_effect_chain_ir_ability_root(
+                            parse_line,
+                            AbilityKind::Spell,
+                            &mut ctx,
+                        )
+                    },
                     shell: AbilityShellIr::default(),
                     die_results: vec![],
                     root_transforms: vec![],
@@ -10543,9 +10597,16 @@ fn parse_activated_ability_ir(
     // "the discarded card" / "the sacrificed creature" name a cost-paid object
     // only when this ability's one slot-binding payment discards / sacrifices.
     // Restored beside the exile zone.
-    let prev_cost_components = std::mem::replace(
-        &mut ctx.current_ability_cost_components,
-        cost.component_categories(),
+    let cost_components = cost.component_categories();
+    let single_object_cost_binding = sole_single_object_cost_binding(&cost);
+    let prev_cost_components =
+        std::mem::replace(&mut ctx.current_ability_cost_components, cost_components);
+    // CR 608.2k + CR 701.26b: expose the singular-object untap signal beside
+    // the component categories so "that land" lowers only when runtime capture
+    // can bind one snapshot. Restored beside the components.
+    let prev_single_object_cost_binding = std::mem::replace(
+        &mut ctx.current_ability_single_object_cost_binding,
+        single_object_cost_binding,
     );
     // CR 707.9a: thread the activated-ability index so "except it has this
     // ability" inside the effect body resolves to RetainPrintedAbilityFromSource.
@@ -10561,6 +10622,7 @@ fn parse_activated_ability_ir(
 
     ctx.current_ability_exile_cost_zone = prev_exile_zone;
     ctx.current_ability_cost_components = prev_cost_components;
+    ctx.current_ability_single_object_cost_binding = prev_single_object_cost_binding;
     ctx.current_ability_index = prev_ability_index;
     let lowered_for_activation_zone = lower_ability_ir(&ir);
     // Three-authority precedence for the activation zone. The ORDER IS A RULES
@@ -10897,6 +10959,7 @@ fn stays_on_resolution_line(def: &AbilityDefinition) -> bool {
         linked_exile_role: _,
         face_down_in_exile: _,
         granting_object: _,
+        printed_clause: _,
         grant_chain: _,
     } = def;
     condition
@@ -11933,7 +11996,7 @@ fn resolve_guards_in_continuous_mod(modification: &mut ContinuousModification) {
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -12971,7 +13034,7 @@ fn demote_lifetimes_in_modification(modification: &mut ContinuousModification) {
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -13596,7 +13659,7 @@ pub fn render_modification_descriptions(
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -15309,6 +15372,18 @@ fn x_annotation_min_value(line: &str) -> u32 {
     }
 }
 
+/// CR 601.2b + CR 107.3a: a kicker line's "X can't be 0." ("Kicker {X}. X can't be
+/// 0.", Thieving Skydiver) floors the X announced for the kicker. The line is
+/// consumed as a keyword plus an additional cost and a permanent spell has no
+/// spell node to carry the floor, so it rides the object as
+/// `CastingRestriction::MinimumX`. Only the kicker consumers call this: a Suspend
+/// X annotation bounds the X of the suspend special action (CR 107.3d + CR 116.2f).
+fn emit_kicker_x_floor(emitter: &mut DocEmitter<'_>, line: usize, min_x_value: u32) {
+    if min_x_value > 0 {
+        emitter.casting_restriction_at(line, CastingRestriction::MinimumX { value: min_x_value });
+    }
+}
+
 /// Primary nom-based dispatcher for Oracle text lines.
 ///
 /// Lower an `OracleNodeIr::Unsupported` residual to the definition it stands for.
@@ -15697,6 +15772,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(failure()),
@@ -15713,6 +15791,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(clean()),
@@ -15789,6 +15870,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(clean()),
@@ -15860,6 +15944,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             },
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: payload("chosen"),

@@ -113,7 +113,6 @@ const NUMERIC_MAP_ROUND_TRIP_OWNERS: &[NumericRoundTripOwner] = &[
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::prepaid_mulligan_bottoms", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::loyalty_abilities_activated_this_turn", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::extra_loyalty_activations_this_turn", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
-    NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::object_tap_count_this_turn", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::object_counter_placement_count_this_turn", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::cards_exiled_with_source_this_turn", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::first_card_drawn_this_turn", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
@@ -311,7 +310,6 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         "prepaid_mulligan_bottoms",
         "loyalty_abilities_activated_this_turn",
         "extra_loyalty_activations_this_turn",
-        "object_tap_count_this_turn",
         "object_counter_placement_count_this_turn",
         "cards_exiled_with_source_this_turn",
         "first_card_drawn_this_turn",
@@ -499,6 +497,13 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             "im::HashMap",
             "with=\"tuple_key_map\"",
         ),
+        // CR 400.7: the tap tally is keyed by object incarnation and names its
+        // own `"<id>#<incarnation>"` string-key adapter.
+        (
+            "object_tap_count_this_turn",
+            "HashMap",
+            "with=\"object_incarnation_tally_map\"",
+        ),
     ] {
         add_spec(
             &mut specs,
@@ -552,6 +557,8 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         ("PublicStateDirty", "dirty_players", "HashSet"),
         ("TriggerIndex", "by_key", "im::HashMap"),
         ("ReplacementIndex", "by_event", "im::HashMap"),
+        // A lexical capture held only while one staged member delivers.
+        ("StagedLibraryShuffleCapture", "rider_applied", "HashSet"),
     ] {
         add_spec(
             &mut specs,
@@ -1473,7 +1480,7 @@ fn serde_hash_owner_census_is_exhaustive_and_every_canonical_owner_names_its_ada
 
     assert_eq!(
         NUMERIC_MAP_ROUND_TRIP_OWNERS.len(),
-        67,
+        66,
         "the reviewed numeric-map owner matrix must remain exact"
     );
     for group in [
@@ -2093,7 +2100,10 @@ fn build_all_direct_numeric_maps_state() -> GameState {
     state.loyalty_abilities_activated_this_turn =
         HashMap::from([(PlayerId(0), 1), (PlayerId(1), 2)]);
     state.extra_loyalty_activations_this_turn = HashMap::from([(PlayerId(0), 2), (PlayerId(1), 3)]);
-    state.object_tap_count_this_turn = HashMap::from([(ObjectId(1), 1), (ObjectId(2), 2)]);
+    state.object_tap_count_this_turn = HashMap::from([
+        (ObjectIncarnationRef::of(ObjectId(1), 1), 1),
+        (ObjectIncarnationRef::of(ObjectId(2), 3), 2),
+    ]);
     state.object_counter_placement_count_this_turn =
         HashMap::from([(ObjectId(1), 3), (ObjectId(2), 4)]);
     state.cards_exiled_with_source_this_turn = HashMap::from([

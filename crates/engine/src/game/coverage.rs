@@ -33,18 +33,19 @@ use crate::types::ability::{
     ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult, CoinFlipRun,
     CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
     ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
-    CounterSourceRider, DamageSource, DelayedTriggerCondition, DelayedTriggerLifetime,
-    DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect, EffectOutcomeSignal,
-    EffectScope, FilterProp, ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition,
-    LibraryShuffleMode, ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
-    ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
-    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, PreventionApplicationScope,
-    ProhibitedActivity, ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr,
-    QuantityRef, ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection,
-    SharedQuality, SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption,
-    SpellCastingOptionKind, SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition,
-    StaticDefinition, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
-    TypeFilter, TypedFilter, ZoneRef,
+    CounterSourceRider, DamageAssignmentBasis, DamageSource, DelayedTriggerCondition,
+    DelayedTriggerLifetime, DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect,
+    EffectOutcomeSignal, EffectScope, FilterProp, ForEachCategoryAction, GameRestriction,
+    LetterQuery, LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet,
+    NumberQuality, ObjectProperty, ObjectScope, ObjectSelectionCardinality,
+    ObjectSelectionEligibility, Parity, ParsedCondition, PerpetualModification, PlayerFilter,
+    PlayerRelation, PlayerScope, PreventionApplicationScope, ProhibitedActivity,
+    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
+    SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
+    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
+    TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
+    ZoneChangeOccurrence, ZoneRef,
 };
 use crate::types::ability::{
     CastFromZoneDriver, ChosenColorBy, ChosenCreatureTypeBy, LingeringCastBudget,
@@ -59,7 +60,9 @@ use crate::types::keywords::{protection_card_type_is_satisfiable, Keyword, Prote
 use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
-use crate::types::statics::{CostModifyMode, CostReductionReach, StaticMode};
+use crate::types::statics::{
+    CostModifyMode, CostReductionReach, RuleModExemptionAction, StaticMode,
+};
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::{EtbTapState, Zone};
 use nom::branch::alt;
@@ -87,6 +90,9 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
         // marked damage from permanents matching an active such static's
         // `affected` filter. Not registry-keyed (mirrors the marker cluster).
         StaticMode::DamageNotRemovedDuringCleanup
+            // CR 609.4 + CR 120.3d: damage resolution and forecasts read the
+            // keyword and recipient scope through damage_results_in_counters.
+            | StaticMode::DamageAsThoughSourceHad { .. }
             // CR 701.60a + CR 701.60d: nullary marker static — runtime
             // enforcement is the suspect resolver's `can_become_suspected` gate
             // (effects/suspect.rs), which refuses to designate a permanent
@@ -2191,6 +2197,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             format!("# of counter kinds among {}", fmt_target(filter))
         }
         QuantityRef::VoteCount { choice_index } => format!("# of votes for choice {choice_index}"),
+        QuantityRef::DieResultCount { filter } => format!("# of die results matching {filter:?}"),
         QuantityRef::InstructionResultAmount { producer } => {
             format!("instruction result amount {producer:?}")
         }
@@ -2956,6 +2963,14 @@ fn fmt_stated_duration(cond: &DelayedTriggerCondition) -> &'static str {
         Some(DelayedTriggerLifetime::ThisTurn | DelayedTriggerLifetime::Reflexive) => " this turn",
         Some(DelayedTriggerLifetime::Persistent) | None => "",
     }
+}
+
+fn fmt_phase_set(phases: &[Phase]) -> String {
+    phases
+        .iter()
+        .map(fmt_phase)
+        .collect::<Vec<_>>()
+        .join(" or ")
 }
 
 fn fmt_phase(p: &Phase) -> &'static str {
@@ -4120,6 +4135,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             count,
             selection,
             cardinality,
+            choice_count,
             ..
         } => {
             d.push(("player".into(), fmt_target(target)));
@@ -4132,7 +4148,9 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             if selection.is_random() {
                 d.push(("selection".into(), "random".into()));
             }
-            if *cardinality == ObjectSelectionCardinality::AnyNumber {
+            if let Some(c) = choice_count {
+                d.push(("choice count".into(), fmt_quantity(c)));
+            } else if *cardinality == ObjectSelectionCardinality::AnyNumber {
                 d.push(("cardinality".into(), "any number".into()));
             }
         }
@@ -5310,6 +5328,9 @@ fn trigger_details(trig: &TriggerDefinition) -> Vec<(String, String)> {
     if let Some(ordinal) = trig.attack_declaration_ordinal {
         d.push(("attack declaration ordinal".into(), ordinal.to_string()));
     }
+    if trig.zone_change_occurrence == Some(ZoneChangeOccurrence::FirstEachTurn) {
+        d.push(("zone change occurrence".into(), "first each turn".into()));
+    }
     // CR 509.3e: the blocker-count threshold decides whether a becomes-blocked
     // trigger fires at all, so it belongs in the parse-diff signature.
     if let Some(threshold) = &trig.blocker_count {
@@ -5712,14 +5733,8 @@ fn fmt_trigger_condition(
             format!("defending player controls no {}", fmt_target(filter))
         }
         TC::TributeNotPaid => "tribute was not paid".into(),
-        TC::CastDuringPhase { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("cast during {}", parts.join(" or "))
-        }
-        TC::CurrentPhaseIs { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("during {}", parts.join(" or "))
-        }
+        TC::CastDuringPhase { phases } => format!("cast during {}", fmt_phase_set(phases)),
+        TC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         TC::CastTimingPermission { .. } => "cast with timing permission".into(),
         TC::ManaColorSpent { color, minimum } => {
             format!("{}+ {} spent", minimum, fmt_mana_color_full(&color.color()))
@@ -6037,6 +6052,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::UnlessPay { .. } => "unless a cost is paid".into(),
         SC::Unrecognized { .. } => "unrecognized".into(),
         SC::DuringYourTurn => "during your turn".into(),
+        SC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         SC::DuringOpponentsTurn => "during an opponent's turn".into(),
         SC::SharesColorWithMostCommonColorAmongPermanents => {
             "shares a color with the most common color among all permanents".into()
@@ -6194,7 +6210,10 @@ fn fmt_modification(m: &crate::types::ability::ContinuousModification) -> String
         ContinuousModification::AddStaticMode { mode } => format!("{mode}"),
         ContinuousModification::GrantStaticAbility { .. } => "grant static ability".into(),
         ContinuousModification::SwitchPowerToughness => "switch P/T".into(),
-        ContinuousModification::AssignDamageFromToughness => "damage from toughness".into(),
+        ContinuousModification::AssignDamageFrom { basis } => match basis {
+            DamageAssignmentBasis::Toughness => "damage from toughness".into(),
+            DamageAssignmentBasis::PositivePower => "damage from positive power".into(),
+        },
         ContinuousModification::AssignDamageAsThoughUnblocked => {
             "damage as though unblocked".into()
         }
@@ -12809,6 +12828,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => Handled,
     }
 }
@@ -12891,6 +12911,9 @@ fn condition_feature(cond: &AbilityCondition) -> (&'static str, FeatureSupport) 
             EffectOutcomeSignal::RevealUntilMatched => ("EffectOutcomeRevealUntilMatched", Handled),
             EffectOutcomeSignal::RepeatDirectiveReached => {
                 ("EffectOutcomeRepeatDirectiveReached", Handled)
+            }
+            EffectOutcomeSignal::PutAtLibraryPositionArrived => {
+                ("EffectOutcomePutAtLibraryPositionArrived", Handled)
             }
         },
         AbilityCondition::EventOutcomeWon => ("EventOutcomeWon", Handled),
@@ -13299,6 +13322,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         }
         QuantityRef::DistinctCounterKindsAmong { .. } => ("DistinctCounterKindsAmong", Handled),
         QuantityRef::VoteCount { .. } => ("VoteCount", Handled),
+        QuantityRef::DieResultCount { .. } => ("DieResultCount", Handled),
         QuantityRef::PreviousEffectAmount { .. } => ("PreviousEffectAmount", Handled),
         QuantityRef::InstructionResultAmount { .. } => ("InstructionResultAmount", Handled),
         QuantityRef::PreviousEffectCount => ("PreviousEffectCount", Handled),
@@ -13535,6 +13559,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         }
         StaticCondition::ClassLevelGE { .. } => ("ClassLevelGE", Handled),
         StaticCondition::DuringYourTurn => ("DuringYourTurn", Handled),
+        StaticCondition::CurrentPhaseIs { .. } => ("CurrentPhaseIs", Handled),
         StaticCondition::FirstCombatPhaseOfTurn => ("FirstCombatPhaseOfTurn", Handled),
         StaticCondition::DuringOpponentsTurn => ("DuringOpponentsTurn", Handled),
         StaticCondition::DayNightIs { .. } => ("DayNightIs", Handled),
@@ -15062,10 +15087,16 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     || effective_lower.contains("can't lose the game")
             }
             StaticMode::CantWinTheGame => effective_lower.contains("can't win the game"),
-            // CR 704.5j: Mirror Gallery / Sakashima class — legend-rule exemption.
-            StaticMode::LegendRuleDoesntApply => {
-                effective_lower.contains("legend rule") && effective_lower.contains("doesn't apply")
-            }
+            // CR 704.5j / CR 704.5i: legend-rule and zero-loyalty exemption lines are
+            // covered textually by action so each unified action matches only its own
+            // printed predicate.
+            StaticMode::RuleModExemption { action } => match action {
+                RuleModExemptionAction::LegendRule => {
+                    effective_lower.contains("legend rule")
+                        && effective_lower.contains("doesn't apply")
+                }
+                RuleModExemptionAction::ZeroLoyalty => effective_lower.contains("0 loyalty"),
+            },
             StaticMode::CantCauseSacrificeOrExile { .. } => {
                 effective_lower.contains("triggered abilities")
                     && effective_lower.contains("can't cause you to")
@@ -17943,6 +17974,40 @@ mod tests {
         face.parse_warnings = parsed.parse_warnings;
         face.keywords = parsed.extracted_keywords;
         face
+    }
+
+    #[test]
+    fn everlasting_torment_is_fully_supported_after_census_stamping() {
+        use crate::types::statics::DamageResultKeyword;
+
+        let key = "everlasting torment";
+        let mut face = counter_rider_face(
+            "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            &[],
+            &["Enchantment"],
+        );
+        ConfirmedMisparses::committed().stamp_all([(key, &mut face)]);
+        assert!(face.abilities.is_empty(), "{:?}", face.abilities);
+        for mode in [
+            StaticMode::CantGainLife,
+            StaticMode::DamagePreventionDisabled { combat_scope: None },
+            StaticMode::DamageAsThoughSourceHad {
+                keyword: DamageResultKeyword::Wither,
+            },
+        ] {
+            assert!(
+                face.static_abilities.iter().any(|def| def.mode == mode),
+                "missing {mode:?}"
+            );
+        }
+
+        let coverage = card_face_coverage(&face);
+        assert!(
+            coverage.is_supported(),
+            "{:?}",
+            coverage.explained_gap_details(key, &face)
+        );
     }
 
     /// Whether `face` has a counter whose direct sub is the graveyard-exile
@@ -22744,6 +22809,65 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         }
     }
 
+    /// CR 704.5j / CR 704.5i: the unified `RuleModExemption` coverage arm is
+    /// action-specific — each action matches only its own printed predicate,
+    /// and each action's registry key stays supported.
+    #[test]
+    fn rule_mod_exemption_coverage_text_is_action_specific() {
+        use crate::parser::oracle_static::parse_static_line;
+
+        const LURKER_LINE: &str = "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.";
+        const GALLERY_LINE: &str = "The \"legend rule\" doesn't apply.";
+
+        let mut face = make_face();
+
+        // Zero-loyalty action: positive and wrong-action sibling.
+        let mut zero = parse_static_line(LURKER_LINE).expect("parsed Sanctum Lurker line");
+        assert_eq!(
+            zero.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLoyalty,
+            }
+        );
+        zero.description = None;
+        face.oracle_text = Some(LURKER_LINE.into());
+        face.static_abilities = vec![zero.clone()];
+        assert!(audit_card_lines(LURKER_LINE, &face).is_empty());
+        assert!(card_face_coverage(&face).is_supported());
+
+        let mut zero_with_legend_action = zero;
+        zero_with_legend_action.mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        };
+        face.static_abilities = vec![zero_with_legend_action];
+        assert!(audit_card_lines(LURKER_LINE, &face)
+            .iter()
+            .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
+
+        // Legend-rule action: positive and wrong-action sibling.
+        let mut legend = parse_static_line(GALLERY_LINE).expect("parsed Mirror Gallery line");
+        assert_eq!(
+            legend.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            }
+        );
+        legend.description = None;
+        face.oracle_text = Some(GALLERY_LINE.into());
+        face.static_abilities = vec![legend.clone()];
+        assert!(audit_card_lines(GALLERY_LINE, &face).is_empty());
+        assert!(card_face_coverage(&face).is_supported());
+
+        let mut legend_with_zero_action = legend;
+        legend_with_zero_action.mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLoyalty,
+        };
+        face.static_abilities = vec![legend_with_zero_action];
+        assert!(audit_card_lines(GALLERY_LINE, &face)
+            .iter()
+            .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
+    }
+
     #[test]
     fn extra_turn_coverage_distinguishes_default_one_from_fixed_two() {
         fn parsed_card(name: &str, oracle: &str) -> CardCoverageResult {
@@ -25099,6 +25223,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 AbilityKind::Spell,
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: payload("separate_chosen"),

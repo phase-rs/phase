@@ -2716,9 +2716,10 @@ impl DefiniteAnaphor {
     /// `slot` — its controller qualifier, if any, agrees with the slot's, and
     /// its noun and zone class match (`slot_matches_anaphor`).
     pub(super) fn names_slot(&self, slot: &TargetFilter) -> bool {
-        let controller_matches = self.controller.as_ref().is_none_or(
-            |ctrl| matches!(slot, TargetFilter::Typed(tf) if tf.controller.as_ref() == Some(ctrl)),
-        );
+        let controller_matches = self
+            .controller
+            .as_ref()
+            .is_none_or(|controller| slot_controller_matches_anaphor(slot, controller));
         controller_matches && slot_matches_anaphor(&self.noun, self.zone_class, slot)
     }
 }
@@ -2847,40 +2848,228 @@ pub(super) fn slot_zone_class(slot: &TargetFilter) -> AnaphorZoneClass {
     }
 }
 
+/// CR 601.2c: Whether a declared slot's controller restriction agrees with the
+/// anaphor's printed controller qualifier. A disjunctive slot qualifies only
+/// when every branch carries the same controller; a conjunctive slot qualifies
+/// when any branch does.
+fn slot_controller_matches_anaphor(slot: &TargetFilter, controller: &ControllerRef) -> bool {
+    match slot {
+        TargetFilter::Typed(tf) => tf.controller.as_ref() == Some(controller),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty()
+                && filters
+                    .iter()
+                    .all(|filter| slot_controller_matches_anaphor(filter, controller))
+        }
+        TargetFilter::And { filters } => filters
+            .iter()
+            .any(|filter| slot_controller_matches_anaphor(filter, controller)),
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
+    }
+}
+
 /// CR 205.3 + CR 400.1: Whether a declared target slot filter matches an
 /// anaphor's parsed noun and zone class. Type match is by core-type membership,
-/// subtype equality, or — CR 111.1 — the token object property; the zone
-/// conjunct requires the slot's own derived `AnaphorZoneClass` to equal the
-/// anaphor's, so a graveyard-scoped slot never answers a bare demonstrative.
+/// subtype equality, or — CR 111.1 — the token object property; a disjunctive
+/// slot matches only when every branch names the noun, and a conjunctive slot
+/// when any branch does. The zone conjunct requires the slot's own derived
+/// `AnaphorZoneClass` to equal the anaphor's, so a graveyard-scoped slot never
+/// answers a bare demonstrative.
 pub(super) fn slot_matches_anaphor(
     noun: &AnaphorNoun,
     zone_class: AnaphorZoneClass,
     slot: &TargetFilter,
 ) -> bool {
-    let TargetFilter::Typed(tf) = slot else {
-        return false;
-    };
-    if !typed_filter_admits_anaphor_noun(noun, tf) {
-        return false;
-    }
     // CR 400.1: a bare demonstrative names a battlefield permanent; a printed
     // "card" qualifier names a non-battlefield zone (Goblin Welder's graveyard
     // slot). The two classes must agree.
-    slot_zone_class(slot) == zone_class
+    if slot_zone_class(slot) != zone_class {
+        return false;
+    }
+    match slot {
+        TargetFilter::Typed(tf) => typed_filter_admits_anaphor_noun(noun, tf),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty()
+                && filters
+                    .iter()
+                    .all(|filter| slot_matches_anaphor(noun, zone_class, filter))
+        }
+        TargetFilter::And { filters } => filters
+            .iter()
+            .any(|filter| slot_matches_anaphor(noun, zone_class, filter)),
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
+    }
 }
 
-/// CR 205.3 + CR 111.1: whether a typed filter carries the anaphor noun's
-/// matching axis — core-type membership, subtype equality, or the token object
-/// property.
+/// CR 205.3 + CR 111.1 + CR 110.1: whether a typed filter carries the anaphor
+/// noun's matching axis — core-type membership, subtype equality, or the token
+/// object property. `Permanent` names any permanent on the battlefield
+/// (CR 110.1: a card or token), so a token-only slot and a slot over the six
+/// permanent card types (CR 110.4) both answer a later "that permanent"
+/// anaphor.
 fn typed_filter_admits_anaphor_noun(noun: &AnaphorNoun, tf: &TypedFilter) -> bool {
     match noun {
         AnaphorNoun::Type(TypeFilter::Subtype(sub)) => tf
             .get_subtype()
             .is_some_and(|slot_sub| slot_sub.eq_ignore_ascii_case(sub)),
-        // CR 111.1: a token is not a card type; a "that token" anaphor names a
+        // CR 111.1: a token is not a card type, so a "that token" anaphor names a
         // slot carrying the token object property.
         AnaphorNoun::Token => tf.properties.iter().any(|p| matches!(p, FilterProp::Token)),
+        AnaphorNoun::Type(TypeFilter::Permanent) => {
+            tf.properties.iter().any(|p| matches!(p, FilterProp::Token))
+                || tf
+                    .type_filters
+                    .iter()
+                    .any(type_filter_admits_permanent_noun)
+        }
         AnaphorNoun::Type(other) => tf.type_filters.iter().any(|t| t == other),
+    }
+}
+
+/// CR 110.1 + CR 110.4: Whether a slot's type constraint can denote a
+/// permanent. An explicit permanent card type (or `Permanent` itself) qualifies;
+/// a negated or subtype constraint is permanent-capable because the slot's
+/// battlefield zone class was already checked, while spell/card-only type
+/// leaves and a bare `Kindred` card (which may not have another permanent type)
+/// do not. A `AnyOf` disjunction qualifies only when every branch does.
+fn type_filter_admits_permanent_noun(filter: &TypeFilter) -> bool {
+    match filter {
+        TypeFilter::Artifact
+        | TypeFilter::Battle
+        | TypeFilter::Creature
+        | TypeFilter::Enchantment
+        | TypeFilter::Land
+        | TypeFilter::Planeswalker
+        | TypeFilter::Permanent
+        | TypeFilter::Subtype(_)
+        | TypeFilter::Non(_) => true,
+        TypeFilter::AnyOf(filters) => {
+            !filters.is_empty() && filters.iter().all(type_filter_admits_permanent_noun)
+        }
+        TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Card
+        | TypeFilter::Any => false,
     }
 }
 
@@ -4524,6 +4713,15 @@ fn parse_type_phrase_folding_unbound<'a>(
             let right_is_bare_card = is_article_led_bare_card(after_trimmed);
             let qualified_card_candidate =
                 *separator == "or " && left_card_suffix && right_is_bare_card;
+            // CR 109.2 + CR 115.1a + CR 110.5: "artifact or tapped creature"
+            // describes one target. Require a noun on each side so shared-head
+            // statuses ("tapped or blocking creature") stay in the prefix parser.
+            let right_has_tap_status = *separator == "or "
+                && (card_type.is_some() || subtype.is_some())
+                && parse_combat_status_prefix(after_trimmed).is_some_and(|(prop, consumed)| {
+                    matches!(prop, FilterProp::Tapped | FilterProp::Untapped)
+                        && starts_with_type_word(&after_trimmed[consumed..])
+                });
             let can_recurse = if separator.starts_with(',') {
                 starts_with_or_article_type_segment(after_trimmed)
             } else {
@@ -4559,16 +4757,8 @@ fn parse_type_phrase_folding_unbound<'a>(
                     // shared trailing controller suffix, collapsing to
                     // `Typed{[Subtype(Spider)]}` with no controller.
                     //
-                    // NOTE the precise delta: the third disjunct below ALREADY
-                    // accepts a supertype-led right conjunct when the left conjunct
-                    // carried a "card" noun (`left_card_suffix`). What this adds is
-                    // the no-card-suffix case, and ONLY the supertype lead — not
-                    // the rest of `starts_with_type_phrase_lead` (color,
-                    // color-quality, combat-status, leading P/T). Those leads are
-                    // deliberately excluded: "tapped and attacking" / "tapped and
-                    // transformed" are conjoined STATUS adjectives, not a type
-                    // union, and admitting them here would put a heavily-pinned
-                    // combat-status family in the blast radius for no card's gain.
+                    // Keep bare connectors narrower than the card-suffix case:
+                    // "tapped and attacking" conjoins adjectives on one noun.
                     //
                     // The supertype must be FOLLOWED by a type-phrase lead. A
                     // supertype word alone is an ADJECTIVE conjunction, not a type
@@ -4584,6 +4774,7 @@ fn parse_type_phrase_folding_unbound<'a>(
                     // "basic Plains card").
                     || nom_target::parse_supertype_prefix(after_trimmed)
                         .is_ok_and(|(rest, _)| starts_with_type_phrase_lead(rest))
+                    || right_has_tap_status
                     || (left_card_suffix
                         && !right_is_bare_card
                         && starts_with_or_article_type_segment(after_trimmed))
@@ -4688,16 +4879,21 @@ fn parse_type_phrase_folding_unbound<'a>(
                 let right_is_article_led = alt((tag::<_, _, OracleError<'_>>("an "), tag("a ")))
                     .parse(after_trimmed)
                     .is_ok();
-                let shared_props: Vec<FilterProp> =
-                    if right_is_article_led || left_head_noun || right_repeats_left_head {
-                        properties
-                            .iter()
-                            .filter(|prop| !is_adjective_prefix_prop(prop))
-                            .cloned()
-                            .collect()
-                    } else {
-                        properties.clone()
-                    };
+                // CR 608.2c + CR 110.5: a separately tap-qualified noun also
+                // keeps its own adjectives. Trailing controller scope still spreads.
+                let shared_props: Vec<FilterProp> = if right_is_article_led
+                    || left_head_noun
+                    || right_repeats_left_head
+                    || right_has_tap_status
+                {
+                    properties
+                        .iter()
+                        .filter(|prop| !is_adjective_prefix_prop(prop))
+                        .cloned()
+                        .collect()
+                } else {
+                    properties.clone()
+                };
                 return (finalize_or_disjunction(combined, &shared_props), final_rest);
             }
         }
@@ -9878,8 +10074,11 @@ fn parse_cost_paid_mana_value_reference(
 }
 
 /// CR 608.2k: the object noun of a cost participle phrase ("the sacrificed
-/// creature", "the discarded card"). The single vocabulary shared by every
-/// reader of an object paid for an ability's cost.
+/// creature", "the discarded card") and of the sole single-object untap
+/// demonstrative cost reference ("that land"). The single vocabulary shared by
+/// every reader of an object paid for an ability's cost; only the demonstrative
+/// arm is gated by the enclosing ability's sole slot-binding cost kind and
+/// single-object untap binding.
 pub(crate) fn parse_cost_paid_object_noun(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
@@ -10815,6 +11014,25 @@ pub(crate) fn parse_cost_paid_object_reference<'a>(
                     not(tag("'")),
                 ),
             ),
+            // CR 608.2k + CR 701.26b: a demonstrative "that <noun>" names the
+            // object selected to pay a sole-slot-binding untap cost that
+            // selects exactly one object (Benthic Explorers: "Untap a tapped
+            // land an opponent controls: Add one mana of any type that land
+            // could produce"). Multi-object untap costs (e.g. Halo Fountain's
+            // "Untap two tapped creatures you control") bind no singular
+            // runtime snapshot, so any other, multi-object, or ambiguous cost
+            // context leaves the phrase unbound. The possessive guard keeps
+            // "that land's controller" on the later ParentTargetController arm.
+            |i| {
+                if !ctx.sole_single_object_untap_cost_binding() {
+                    return Err(oracle_err(i));
+                }
+                value(
+                    (),
+                    (tag("that "), parse_cost_paid_object_noun, not(tag("'"))),
+                )
+                .parse(i)
+            },
         )),
     )
     .parse(input)
@@ -20034,6 +20252,116 @@ mod tests {
     }
 
     #[test]
+    fn that_permanent_anaphor_names_a_disjunctive_permanent_slot() {
+        // CR 608.2c: "that permanent" names the unique earlier declared slot
+        // whose every branch is a battlefield permanent, even when the slot is
+        // a creature-or-planeswalker disjunction (Flourishing Grapple).
+        let typed = |ty, controller, properties| {
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![ty],
+                controller: Some(controller),
+                properties,
+            })
+        };
+        let slot = TargetFilter::Or {
+            filters: vec![
+                typed(TypeFilter::Creature, ControllerRef::Opponent, vec![]),
+                typed(TypeFilter::Planeswalker, ControllerRef::Opponent, vec![]),
+            ],
+        };
+        let (_, anaphor) = parse_definite_anaphor("that permanent").expect("permanent anaphor");
+        assert_eq!(
+            unique_slot_for_anaphor(&anaphor, std::slice::from_ref(&slot)),
+            Some(0)
+        );
+        assert_eq!(
+            parse_definite_parent_reference("that permanent.", std::slice::from_ref(&slot)),
+            Some((TargetFilter::ParentTargetSlot { index: 0 }, "."))
+        );
+
+        // CR 601.2c: a controller qualifier over a disjunction requires every
+        // branch to carry the controller; over a conjunction any branch suffices.
+        let you_or_you = TargetFilter::Or {
+            filters: vec![
+                typed(TypeFilter::Creature, ControllerRef::You, vec![]),
+                typed(TypeFilter::Planeswalker, ControllerRef::You, vec![]),
+            ],
+        };
+        let you_or_opponent = TargetFilter::Or {
+            filters: vec![
+                typed(TypeFilter::Creature, ControllerRef::You, vec![]),
+                typed(TypeFilter::Planeswalker, ControllerRef::Opponent, vec![]),
+            ],
+        };
+        let (_, you_control) =
+            parse_definite_anaphor("that permanent you control").expect("controller anaphor");
+        assert_eq!(
+            unique_slot_for_anaphor(&you_control, &[you_or_you]),
+            Some(0)
+        );
+        assert_eq!(
+            unique_slot_for_anaphor(&you_control, &[you_or_opponent]),
+            None
+        );
+        // Only the first conjunct carries the noun and controller; the second is
+        // a property-only conjunct. Both `.any` rules must accept the slot.
+        let conjunction = TargetFilter::And {
+            filters: vec![
+                typed(TypeFilter::Creature, ControllerRef::Opponent, vec![]),
+                TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![],
+                    controller: None,
+                    properties: vec![FilterProp::HasColor {
+                        color: ManaColor::Red,
+                    }],
+                }),
+            ],
+        };
+        let (_, opponent_control) = parse_definite_anaphor("that creature an opponent controls")
+            .expect("controller anaphor");
+        assert_eq!(
+            unique_slot_for_anaphor(&opponent_control, std::slice::from_ref(&conjunction)),
+            Some(0)
+        );
+        let (_, permanent_control) = parse_definite_anaphor("that permanent an opponent controls")
+            .expect("controller anaphor");
+        assert_eq!(
+            unique_slot_for_anaphor(&permanent_control, &[conjunction]),
+            Some(0)
+        );
+
+        // CR 110.4: a disjunction or AnyOf with a nonpermanent branch is not a
+        // permanent; a bare Kindred card has no permanent type by itself.
+        for nonpermanent in [
+            TargetFilter::Or {
+                filters: vec![
+                    typed(TypeFilter::Creature, ControllerRef::Opponent, vec![]),
+                    typed(TypeFilter::Instant, ControllerRef::Opponent, vec![]),
+                ],
+            },
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::AnyOf(vec![
+                TypeFilter::Creature,
+                TypeFilter::Instant,
+            ]))),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Kindred)),
+        ] {
+            assert_eq!(
+                unique_slot_for_anaphor(&anaphor, std::slice::from_ref(&nonpermanent)),
+                None,
+                "{nonpermanent:?} must not answer \"that permanent\""
+            );
+        }
+
+        // CR 110.1: a token is a permanent even when the slot has no card type.
+        let token_slot = TargetFilter::Typed(TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::Token],
+        });
+        assert_eq!(unique_slot_for_anaphor(&anaphor, &[token_slot]), Some(0));
+    }
+
+    #[test]
     fn set_selection_arm_unshadowed_by_empty_registry() {
         // Claim 7: a "the chosen creature" set-selection card with NO dual-target
         // declaration (empty registry) must still parse to `ParentTarget` via the
@@ -20657,6 +20985,124 @@ mod tests {
         let (filter, rest) = parse_target("the sacrificed creature");
         assert_eq!(filter, TargetFilter::CostPaidObject);
         assert!(rest.is_empty(), "remainder: {rest:?}");
+    }
+
+    #[test]
+    fn that_land_is_cost_paid_object_only_under_sole_untap_context() {
+        let untap_ctx = || ParseContext {
+            current_ability_cost_components: vec![
+                vec![CostCategory::TapsSelf, CostCategory::ManaOnly],
+                vec![CostCategory::UntapsOtherPermanents],
+            ],
+            current_ability_single_object_cost_binding: Some(CostCategory::UntapsOtherPermanents),
+            ..Default::default()
+        };
+
+        let mut ctx = untap_ctx();
+        let (filter, rest) = parse_target_with_ctx("that land", &mut ctx);
+        assert_eq!(
+            filter,
+            TargetFilter::CostPaidObject,
+            "CR 608.2k + CR 701.26b: sole single-object Untap cost binds the demonstrative"
+        );
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+
+        let mut ctx = untap_ctx();
+        let (filter, rest) = parse_target_with_ctx("that land's controller", &mut ctx);
+        assert_eq!(
+            filter,
+            TargetFilter::ParentTargetController,
+            "possessive guard: \"that land's controller\" keeps its controller arm"
+        );
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+
+        let (default_filter, _) = parse_target("that land");
+        assert_ne!(
+            default_filter,
+            TargetFilter::CostPaidObject,
+            "default context leaves \"that land\" unbound"
+        );
+
+        let mut tap_ctx = ParseContext {
+            current_ability_cost_components: vec![vec![CostCategory::TapsOtherCreatures]],
+            ..Default::default()
+        };
+        let (tap_filter, _) = parse_target_with_ctx("that land", &mut tap_ctx);
+        assert_ne!(
+            tap_filter,
+            TargetFilter::CostPaidObject,
+            "Tap cost is not the sole Untap cost binding authority"
+        );
+
+        let mut multi_object_ctx = ParseContext {
+            current_ability_cost_components: vec![
+                vec![CostCategory::TapsSelf, CostCategory::ManaOnly],
+                vec![CostCategory::UntapsOtherPermanents],
+            ],
+            current_ability_single_object_cost_binding: None,
+            ..Default::default()
+        };
+        let (multi_filter, _) = parse_target_with_ctx("that land", &mut multi_object_ctx);
+        assert_ne!(
+            multi_filter,
+            TargetFilter::CostPaidObject,
+            "multi-object untap cost does not bind a singular demonstrative"
+        );
+
+        let (sacrificed, rest) = parse_target("the sacrificed creature");
+        assert_eq!(sacrificed, TargetFilter::CostPaidObject);
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+    }
+
+    /// CR 608.2k + CR 701.26b: the context's singular-object signal is computed
+    /// from the parsed `AbilityCost`: only an Untap-direction `TapCreatures`
+    /// with fixed `Count { count: 1 }` qualifies; multi-object, variable,
+    /// aggregate, and Tap-direction requirements fail closed.
+    #[test]
+    fn sole_single_object_cost_binding_requires_fixed_count_one_untap() {
+        use crate::parser::oracle_ir::context::sole_single_object_cost_binding;
+        use crate::types::ability::{AbilityCost, TapCreaturesRequirement, TapStateChange};
+
+        let untap = |requirement| AbilityCost::TapCreatures {
+            requirement,
+            filter: TargetFilter::Any,
+            direction: TapStateChange::Untap,
+        };
+        let with_tap_self = |leg| AbilityCost::Composite {
+            costs: vec![AbilityCost::Tap, leg],
+        };
+        assert_eq!(
+            sole_single_object_cost_binding(&with_tap_self(untap(
+                TapCreaturesRequirement::Count { count: 1 }
+            ))),
+            Some(CostCategory::UntapsOtherPermanents)
+        );
+        for requirement in [
+            TapCreaturesRequirement::Count { count: 2 },
+            TapCreaturesRequirement::AnnouncedX,
+            TapCreaturesRequirement::ResolutionX,
+            TapCreaturesRequirement::total_power_at_least(2),
+        ] {
+            assert_eq!(
+                sole_single_object_cost_binding(&with_tap_self(untap(requirement))),
+                None,
+                "non-singular untap requirement {requirement:?} must not bind one object"
+            );
+        }
+        assert_eq!(
+            sole_single_object_cost_binding(&AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::Count { count: 1 },
+                filter: TargetFilter::Any,
+                direction: TapStateChange::Tap,
+            }),
+            None,
+            "Tap-direction Count1 is not an Untap cost-paid binding"
+        );
+        assert_eq!(
+            sole_single_object_cost_binding(&AbilityCost::Tap),
+            None,
+            "a cost with no slot-binding component binds nothing"
+        );
     }
 
     #[test]
@@ -23240,12 +23686,121 @@ mod tests {
         }
     }
 
-    /// V5's paired negative: the disjunct is deliberately narrowed to SUPERTYPE
-    /// leads. Colour, colour-quality, combat-status and leading-P/T leads (the
-    /// rest of `starts_with_type_phrase_lead`) stay OUT, so the heavily-pinned
-    /// "tapped and attacking" family is not in the blast radius; so do the
-    /// commander and article-led-non-card forms the condition layer folds one
-    /// level up.
+    /// SHAPE — CR 115.1a + CR 110.5: only the creature alternative requires a tap.
+    #[test]
+    fn radiant_strike_has_one_disjunctive_target_then_gains_life() {
+        use crate::types::ability::{AbilityKind, Effect};
+
+        let parsed = crate::parser::parse_oracle_text(
+            "Destroy target artifact or tapped creature. You gain 3 life.",
+            "Radiant Strike",
+            &[],
+            &["Instant".into()],
+            &[],
+        );
+        let [spell] = parsed.abilities.as_slice() else {
+            panic!("expected one spell, got {:?}", parsed.abilities);
+        };
+        assert_eq!(spell.kind, AbilityKind::Spell);
+        let target = TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact)),
+                TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::Tapped])),
+            ],
+        };
+        // CR 701.8a + CR 608.2c: destroy the chosen permanent first.
+        assert_eq!(
+            *spell.effect,
+            Effect::Destroy {
+                target,
+                cant_regenerate: false
+            }
+        );
+        // CR 109.5 + CR 119.3: "you" gives the spell controller the life.
+        let gain = spell
+            .sub_ability
+            .as_deref()
+            .expect("life gain after destruction");
+        assert_eq!(
+            *gain.effect,
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 3 },
+                player: TargetFilter::Controller,
+            }
+        );
+        assert!(gain.sub_ability.is_none());
+    }
+
+    /// SHAPE — CR 115.1a + CR 115.1c + CR 115.1d: spells, activated abilities
+    /// and triggers share the same grammar for the object described by "target".
+    #[test]
+    fn tap_status_qualifies_its_own_noun_in_target_lists() {
+        use FilterProp::{Blocking, Tapped, Untapped};
+        use TypeFilter::{Artifact, Creature, Enchantment};
+
+        // CR 110.5: tap status belongs to its noun. A trailing controller
+        // restriction, by contrast, applies to all alternatives.
+        for (phrase, controller, legs) in [
+            (
+                "target artifact or tapped creature",
+                None,
+                vec![(Artifact, None), (Creature, Some(Tapped))],
+            ),
+            // No printed opposite-status pair. Vary Radiant Strike's two heads.
+            (
+                "target tapped artifact or untapped creature you control",
+                Some(ControllerRef::You),
+                vec![(Artifact, Some(Tapped)), (Creature, Some(Untapped))],
+            ),
+            // Nahiri, the Harbinger
+            (
+                "target enchantment, tapped artifact, or tapped creature",
+                None,
+                vec![
+                    (Enchantment, None),
+                    (Artifact, Some(Tapped)),
+                    (Creature, Some(Tapped)),
+                ],
+            ),
+            // Summon: Yojimbo
+            (
+                "target artifact, enchantment, or tapped creature an opponent controls",
+                Some(ControllerRef::Opponent),
+                vec![
+                    (Artifact, None),
+                    (Enchantment, None),
+                    (Creature, Some(Tapped)),
+                ],
+            ),
+            // CR 509.1g: Tetsuo Umezawa's blocking alternative shares "creature".
+            (
+                "target tapped or blocking creature",
+                None,
+                vec![(Creature, Some(Tapped)), (Creature, Some(Blocking))],
+            ),
+        ] {
+            let (filter, rest) = parse_target(phrase);
+            assert_eq!(rest, "", "{phrase}");
+            let TargetFilter::Or { filters } = filter else {
+                panic!("{phrase}: expected alternatives, got {filter:?}");
+            };
+            assert_eq!(filters.len(), legs.len(), "{phrase}");
+            for (i, (noun, status)) in legs.into_iter().enumerate() {
+                let leg = typed_or_leg(&filters, i);
+                assert_eq!(leg.type_filters, [noun], "{phrase}");
+                assert_eq!(leg.controller, controller, "{phrase}");
+                assert_eq!(leg.properties, status.as_slice(), "{phrase}");
+            }
+        }
+
+        // Truncating Radiant Strike before the right noun leaves the connector.
+        let (left, rest) = parse_target("target artifact or tapped");
+        assert_eq!(left, TargetFilter::Typed(TypedFilter::new(Artifact)));
+        assert_eq!(rest.trim(), "or tapped");
+    }
+
+    /// Bare "and" still excludes status leads and the article-led non-card
+    /// forms handled by the condition layer.
     #[test]
     fn bare_and_non_supertype_lead_is_not_a_type_union() {
         // Positive reach-guard in the SAME test: the harness does see a working

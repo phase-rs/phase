@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useDeckCardData } from "../../hooks/useDeckCardData";
@@ -29,6 +29,8 @@ import {
   type DraftPlayerView,
   type DraftWorkspaceDeckAnalysis,
   type DraftWorkspaceDeckRequest,
+  type DraftWorkspaceDeckRow,
+  type DraftWorkspaceDeckSectionKind,
   type DraftWorkspaceVirtualCopy,
 } from "../../adapter/draft-adapter";
 import type { CardHoverInfo } from "../card/CardPreview";
@@ -36,11 +38,16 @@ import { HoverCardPreview } from "../card/HoverCardPreview";
 import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
+import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
+import { CardInspector, type InspectedCardInfo } from "./workspace/CardInspector";
+import { PreferencesModal } from "../settings/PreferencesModal";
+import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
-import { workspaceStatesEqual, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
+import { workspaceStatesEqual, type DraftCardPlacement, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
 import {
   activateWorkspaceInstance,
   clearWorkspaceDeck,
+  manaValueColumn,
   normalizeWorkspaceForBoardGeometry,
   projectWorkspaceRegistration,
   resolveDraftWorkspacePolicy,
@@ -48,6 +55,8 @@ import {
 } from "./workspace/workspacePlacement";
 import {
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
+  resolveDraftBuilderLayout,
+  resolveDraftPhoneBuilderLayout,
   type DraftWorkspacePreferences,
   type ResponsiveDraftLayout,
 } from "./workspace/workspacePreferences";
@@ -67,6 +76,23 @@ const LAND_COLOR_CLASSES: Record<string, string> = {
   Forest: "bg-green-500",
   Wastes: "bg-neutral-300",
 };
+
+/** The List layout's color bar for a card's colors; several colors read gold. */
+const COLOR_BAR_CLASSES: Record<string, string> = {
+  W: "bg-amber-100",
+  U: "bg-blue-400",
+  B: "bg-purple-400",
+  R: "bg-red-500",
+  G: "bg-green-500",
+};
+
+/** The title of each engine Deck section. */
+const DECK_SECTION_LABEL_KEYS = {
+  creatures: "limitedDeck.list.creatures",
+  noncreature_spells: "limitedDeck.list.spells",
+  lands: "limitedDeck.list.lands",
+  unresolved: "workspace.headers.unclassified",
+} as const satisfies Record<DraftWorkspaceDeckSectionKind, string>;
 
 const DECKBUILDING_INTERACTION = {
   interactionGeneration: 0,
@@ -653,8 +679,8 @@ const PENDING_ANALYSIS: WorkspaceDeckAnalysisState = { status: "pending" };
 /**
  * The engine's reading of the current workspace's Deck: card types, curve,
  * mana symbols, basic-land identity and Clear's dispositions. Keyed by the
- * exact view and workspace it was asked about: `current` is only ever the
- * answer for this pair, so nothing ACTS on a stale classification. While the
+ * Deck request, including its columns and authorized additions. Pool-only
+ * edits keep the same answer, so nothing ACTS on a stale classification. While the
  * next answer is pending, `display` keeps showing the previous one, so the
  * statistics and land rows do not blink out (or drop focus) on every edit.
  */
@@ -669,12 +695,15 @@ function useWorkspaceDeckAnalysis(
 } {
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
-  const request = useMemo<DraftWorkspaceDeckRequest>(() => {
+  const candidate = useMemo<DraftWorkspaceDeckRequest>(() => {
     // The Deck alone: its statistics and Clear's dispositions both read it.
     const virtualDeck: DraftWorkspaceVirtualCopy[] = workspace.virtualBasics
       .filter((basic) => workspace.placements[basic.instanceId]?.zone === "deck")
       .map((basic) => ({ instance_id: basic.instanceId, name: basic.name, zone: "deck" }));
     return {
+      deck_columns: Object.fromEntries(Object.entries(workspace.placements)
+        .filter(([, placement]) => placement.zone === "deck")
+        .map(([id, placement]) => [id, placement.column])),
       physical_deck: view.pool.filter((card) => workspace.placements[card.instance_id]?.zone === "deck"),
       virtual_deck: virtualDeck,
       authorized_addition_names: [...new Set([
@@ -682,9 +711,12 @@ function useWorkspaceDeckAnalysis(
         ...(view.grantable_commander_fillers ?? []).map((grant) => grant.card_name),
       ])],
     };
-    // `attempt` is a dependency only: a retry builds a new request to ask again.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, workspace, attempt]);
+  }, [view, workspace]);
+  const key = useMemo(() => JSON.stringify(candidate), [candidate]);
+  // Keep the same request while its serialized engine input is unchanged.
+  // A retry needs a fresh identity even with the same cards.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const request = useMemo(() => ({ ...candidate }), [key, attempt]);
   const [answer, setAnswer] = useState<{
     request: DraftWorkspaceDeckRequest;
     state: WorkspaceDeckAnalysisState;
@@ -737,6 +769,8 @@ interface WorkspaceDeckBuilderControllerBase {
   workspace: DraftWorkspaceState;
   preferences: DraftWorkspacePreferences;
   interactionLocked: boolean;
+  /** The owner's current workspace, read before a re-sort commits its layout. */
+  readLatestWorkspace?(): WorkspaceOrderingSnapshot | undefined;
   onWorkspaceChange: (next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => void | boolean;
   onPreferencesChange: (next: DraftWorkspacePreferences) => void;
   onSubmitDeck: (commanders?: string[], companion?: string | null) => void | Promise<void>;
@@ -766,7 +800,7 @@ export type LocalDeckBuilderController = WorkspaceDeckBuilderControllerBase & {
     baseline: WorkspaceEditBaseline,
   ) => DraftWorkspaceState | null;
   /** Add one copy of an authorized name; `false` reports that the store refused it. */
-  onAddBasicLand: (name: string) => boolean | void;
+  onAddBasicLand: (name: string, stack?: Pick<DraftCardPlacement, "row" | "column">) => boolean | void;
   onRemoveBasicLand: (name: string) => void;
   onAutoSuggestDeck?: () => void | Promise<void>;
   onAutoSuggestLands?: () => void | Promise<void>;
@@ -834,6 +868,23 @@ function WorkspaceDeckBuilder({
     && (editableController.capabilities?.suggestions ?? true);
 
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
+  // The Inspector keeps the last card hovered or focused, so it never blinks
+  // empty while the pointer crosses the gap between two cards.
+  const [inspectedCard, setInspectedCard] = useState<InspectedCardInfo | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<"deck" | "stats">("deck");
+  const inspectorTabsId = useId();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  // The Settings popup, opened at its Deck builder section from a layout control.
+  const [layoutSettingsOpen, setLayoutSettingsOpen] = useState(false);
+  // Whichever Settings button the builder shows: focus returns there when the
+  // popup closes, even after a layout chosen in it moved the button.
+  const layoutSettingsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const drawerId = useId();
+  const drawerToggleRef = useRef<HTMLButtonElement>(null);
+  const builderRootRef = useRef<HTMLDivElement>(null);
+  // A copy a keyboard move sent into a Deck no board shows, waiting for the
+  // engine's listing of this workspace to name its row.
+  const [deckFocusRequest, setDeckFocusRequest] = useState<string | null>(null);
   const [localSubmissionError, setLocalSubmissionError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [snowCovered, setSnowCovered] = useState(false);
@@ -863,8 +914,9 @@ function WorkspaceDeckBuilder({
     if (clearEntry !== null && !clearAccepted) setClearEntry(null);
   }, [clearAccepted, clearEntry]);
 
-  const handleWorkspaceChange = (next: DraftWorkspaceState) => {
-    const accepted = onWorkspaceChange(next, { view, workspace });
+  // A re-sort rebuilt from the store's latest state brings that state's identity.
+  const handleWorkspaceChange = (next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => {
+    const accepted = onWorkspaceChange(next, baseline ?? { view, workspace });
     if (accepted !== false && next !== workspace) setClearEntry(null);
     return accepted;
   };
@@ -1059,6 +1111,10 @@ function WorkspaceDeckBuilder({
   const phoneLayout = responsiveLayout === "phone-portrait" || responsiveLayout === "phone-landscape";
   const tabletLayout = responsiveLayout === "tablet-portrait" || responsiveLayout === "tablet-landscape";
   const tabletLandscapeLayout = responsiveLayout === "tablet-landscape";
+  const builderLayout = resolveDraftBuilderLayout(preferences.builderLayout, responsiveLayout, poolChangesEnabled);
+  const inspectorLayout = builderLayout === "inspector";
+  const phoneDrawer = resolveDraftPhoneBuilderLayout(preferences.phoneBuilderLayout, responsiveLayout, poolChangesEnabled)
+    === "drawer";
 
   const displayedSubmissionError = submissionError ?? localSubmissionError;
   const dragController = useDraftWorkspaceDrag({
@@ -1081,8 +1137,9 @@ function WorkspaceDeckBuilder({
     setLocalSubmissionError(null);
   }, [workspace]);
 
-  const handleHover = (info: CardHoverInfo | null) => {
+  const handleHover = (info: InspectedCardInfo | null) => {
     setHoveredCard(info);
+    if (info !== null) setInspectedCard(info);
     onCardHover?.(info);
   };
 
@@ -1160,6 +1217,17 @@ function WorkspaceDeckBuilder({
   const pickerIncrementDisabled = (name: string) => requestedLandTotal >= remainingMaterialization
     || (requestedLands[name] ?? 0) >= additionCapacity(name);
   const landColor = (name: string) => LAND_COLOR_CLASSES[name.replace(/^Snow-Covered /, "")] ?? "bg-neutral-300";
+  // The picker and the commander filler controls add through the same
+  // store operation. Only board geometry can clamp the engine's destination.
+  const addCard = (controller: LocalDeckBuilderController, name: string) => {
+    const stack = preferences.deck.sort === "cmc"
+      ? additionsByName.get(name)?.spell_stack : null;
+    if (!stack) return controller.onAddBasicLand(name);
+    return controller.onAddBasicLand(name, {
+      row: preferences.deck.rows === "one" ? 0 : stack.row,
+      column: manaValueColumn(stack.column, preferences.deck.columnCount),
+    });
+  };
   const handleAddLands = (close: () => void) => {
     if (interactionLocked || editableController === null || requestedLandTotal === 0) return;
     // Re-validated at confirmation: a queue the engine no longer admits in
@@ -1175,7 +1243,7 @@ function WorkspaceDeckBuilder({
     const remaining: Record<string, number> = { ...requestedLands };
     for (const name of pickerNames) {
       while ((remaining[name] ?? 0) > 0) {
-        if (editableController.onAddBasicLand(name) === false) {
+        if (addCard(editableController, name) === false) {
           setRequestedLands(remaining);
           setPickerNotice("refused");
           return;
@@ -1191,36 +1259,122 @@ function WorkspaceDeckBuilder({
   const basicLandIds = new Set(displayedAnalysis?.basic_land_ids ?? []);
   const physicalBasics = deckCards.filter(({ instance_id }) => basicLandIds.has(instance_id));
   const virtualBasics = deckVirtualBasics.filter(({ instanceId }) => basicLandIds.has(instanceId));
-  const phoneDeckBasicIds = new Set([
-    ...physicalBasics.map(({ instance_id }) => instance_id),
-    ...virtualBasics.map(({ instanceId }) => instanceId),
-  ]);
-  const phoneBasicCounts = new Map<string, number>();
-  for (const { name } of [...physicalBasics, ...virtualBasics]) {
-    phoneBasicCounts.set(name, (phoneBasicCounts.get(name) ?? 0) + 1);
-  }
+  const basicLandCount = displayedAnalysis?.basic_land_count ?? 0;
+  const landRows = displayedAnalysis?.sections.find((section) => section.kind === "lands")?.rows ?? [];
+  const phoneBasicCounts = new Map(landRows.filter((row) => row.land_kind === "basic").map((row) => [row.name, row.count]));
+  // One stepper per basic: adds an authorized copy, and removes an added copy
+  // before returning a drafted one to the Pool.
+  const basicLandRow = (name: string, controller: LocalDeckBuilderController) => (
+    <LandRow key={name} name={name} colorClass={landColor(name)} count={phoneBasicCounts.get(name) ?? 0}
+      locked={interactionLocked}
+      incrementDisabled={additionCapacity(name) <= 0}
+      onIncrement={() => addCard(controller, name)}
+      onDecrement={() => {
+        if (virtualBasics.some((card) => card.name === name)) {
+          controller.onRemoveBasicLand(name);
+          return;
+        }
+        const physical = physicalBasics.find((card) => card.name === name);
+        if (physical) handleWorkspaceChange(activateWorkspaceInstance(
+          workspace, pool, view.pool_groups, preferences, physical.instance_id,
+        ));
+      }}
+    />
+  );
   const phoneDeckSection = editableController && phoneBasicCounts.size > 0 && (
     <section className="space-y-2 border-t border-white/10 p-3">
-      <h3 className="text-xs font-semibold">{t("limitedDeck.basicLandsCount", { count: phoneDeckBasicIds.size })}</h3>
-      {[...phoneBasicCounts].map(([name, count]) => (
-        <LandRow key={name} name={name} colorClass={landColor(name)} count={count}
-          locked={interactionLocked}
-          incrementDisabled={additionCapacity(name) <= 0}
-          onIncrement={() => editableController.onAddBasicLand(name)}
-          onDecrement={() => {
-            if (virtualBasics.some((card) => card.name === name)) {
-              editableController.onRemoveBasicLand(name);
-              return;
-            }
-            const physical = physicalBasics.find((card) => card.name === name);
-            if (physical) handleWorkspaceChange(activateWorkspaceInstance(
-              workspace, pool, view.pool_groups, preferences, physical.instance_id,
-            ));
-          }}
-        />
-      ))}
+      <h3 className="text-xs font-semibold">{t("limitedDeck.basicLandsCount", { count: basicLandCount })}</h3>
+      {[...phoneBasicCounts.keys()].map((name) => basicLandRow(name, editableController))}
     </section>
   );
+  // The Deck's lands by the engine's classification (CR 205.2b: whatever their
+  // other card types). The Stacks layout shows them in its rail, not its stacks.
+  const deckLandIds = new Set(displayedAnalysis?.land_ids ?? []);
+  // The engine's authorized basics, so each has a stepper even at zero copies;
+  // snow basics join once the Deck holds one (the Add Lands picker offers them).
+  const stepperBasicNames = [...new Set([
+    ...pickerNames.filter((name) => {
+      const addition = additionsByName.get(name);
+      return addition?.basic_land === true && addition.snow !== true;
+    }),
+    ...phoneBasicCounts.keys(),
+  ])];
+  // The Deck's rows, sections and counts exactly as the engine lists them
+  // (`analyze_workspace_deck`): every layout that lists the Deck -- List,
+  // Inspector, the Stacks rail's lands and the phone Drawer -- renders these.
+  const poolById = new Map(pool.map((card) => [card.instance_id, card]));
+  const deckTextRow = (row: DraftWorkspaceDeckRow, section: DraftWorkspaceDeckSectionKind): DeckTextListRow => {
+    // A click takes the last copy still in the Deck: an addition before a drafted copy.
+    const instanceId = [...row.instance_ids].reverse().find((id) => workspace.placements[id]?.zone === "deck")
+      ?? row.instance_ids[row.instance_ids.length - 1];
+    const virtual = !poolById.has(instanceId);
+    const printed = row.instance_ids.map((id) => poolById.get(id)).find((card) => card !== undefined);
+    const { colors } = row;
+    return {
+      key: `${section}:${row.name}`,
+      name: row.name,
+      count: row.count,
+      instanceIds: row.instance_ids,
+      colorClass: colors.length > 1 ? "bg-amber-400" : COLOR_BAR_CLASSES[colors[0] ?? ""] ?? "bg-slate-500",
+      manaCost: cardDataCache.get(row.name)?.mana_cost,
+      preview: {
+        name: row.name,
+        sourcePrinting: printed === undefined
+          ? undefined
+          : { setCode: printed.set_code, collectorNumber: printed.collector_number },
+      },
+      actionLabel: virtual
+        ? t("limitedDeck.removeCard", { name: row.name })
+        : t("workspace.card.moveToZone", { card: row.name, zone: t("workspace.zone.sideboard") }),
+      onActivate: () => {
+        if (workspace.placements[instanceId]?.zone !== "deck") return;
+        handleWorkspaceChange(activateWorkspaceInstance(
+          workspace, pool, view.pool_groups, preferences, instanceId,
+        ));
+      },
+    };
+  };
+  const deckSections = displayedAnalysis?.sections ?? [];
+  const deckListSections: DeckTextListSection[] = deckSections.map((section) => ({
+    key: section.kind,
+    label: t(DECK_SECTION_LABEL_KEYS[section.kind]),
+    count: section.count,
+    rows: section.rows.map((row) => deckTextRow(row, section.kind)),
+  }));
+  // The Stacks rail's other lands: the engine's land rows that are not basics,
+  // which have their own steppers.
+  const otherLandRows = landRows.filter((row) => row.land_kind === "nonbasic");
+  // Focus for a copy moved into the Deck by keyboard where no board shows it: a
+  // closed Drawer's toggle at once; otherwise, once the engine has listed this
+  // workspace, the row that holds the copy, else (a basic in the Stacks rail)
+  // its land control.
+  const requestDeckFocus = (instanceId: string) => {
+    if (phoneDrawer && !drawerOpen) {
+      drawerToggleRef.current?.focus();
+      return;
+    }
+    if (inspectorLayout) setInspectorTab("deck");
+    setDeckFocusRequest(instanceId);
+  };
+  useLayoutEffect(() => {
+    if (deckFocusRequest === null || deckAnalysis === null) return;
+    const root = builderRootRef.current;
+    const row = [...root?.querySelectorAll<HTMLElement>("[data-deck-row-instance-ids]") ?? []]
+      .find((element) => element.dataset.deckRowInstanceIds?.split(" ").includes(deckFocusRequest));
+    const name = deckAnalysis.sections
+      .flatMap((section) => section.rows)
+      .find((candidate) => candidate.instance_ids.includes(deckFocusRequest))?.name;
+    const landControl = [...root?.querySelectorAll<HTMLElement>("[data-land-row]") ?? []]
+      .find((element) => element.dataset.landRow === name)
+      ?.querySelector<HTMLElement>("button:not(:disabled)");
+    (row ?? landControl)?.focus();
+    setDeckFocusRequest(null);
+  }, [deckAnalysis, deckFocusRequest]);
+  const otherLandsSection: DeckTextListSection = {
+    key: "other-lands",
+    label: t("workspace.stacks.otherLands"),
+    rows: otherLandRows.map((row) => deckTextRow(row, "lands")),
+  };
   // Clear acts only on the engine's classification of THIS workspace; while it
   // is pending (or unavailable) Clear waits rather than guessing.
   const canClear = deckAnalysis !== null && (
@@ -1447,20 +1601,117 @@ function WorkspaceDeckBuilder({
     (phoneLayout || tabletLayout) ? pickerLabel : offersNonlands ? t("limitedDeck.cards") : t("limitedDeck.lands"),
     phoneLayout || tabletLayout,
   );
-  const desktopSubmitControl = (
+  const submitControl = (size: "sm" | "md", className?: string) => (
     <button
       type="button"
       onClick={() => void handleSubmit()}
       disabled={!deckValid || isSubmitting || interactionLocked}
       className={menuButtonClass({
         tone: "emerald",
-        size: "md",
+        size,
         disabled: !deckValid || isSubmitting || interactionLocked,
-        className: "w-full",
+        className,
       })}
     >
       {t("limitedDeck.submitDeck")}
     </button>
+  );
+  const desktopSubmitControl = submitControl("md", "w-full");
+  const listRail = editableController && (
+    <DeckTextList sections={deckListSections} disabled={interactionLocked} onCardHover={handleHover} />
+  );
+  // Desktop shows the Clear feedback with the Deck's controls; tablet keeps its
+  // curve and Submit in its dock.
+  const listRailFooter = editableController && (
+    <div data-list-rail-summary className="flex flex-col gap-2">
+      {tabletLayout && clearFeedback}
+      {!tabletLayout && (
+        <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
+      )}
+      <span className="text-sm">
+        <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
+      </span>
+      {!tabletLayout && desktopSubmitControl}
+    </div>
+  );
+  const inspectorTabs = [
+    { key: "deck", label: t("workspace.count.deck", { count: deckNames.length }) },
+    { key: "stats", label: t("workspace.inspector.stats") },
+  ] as const;
+  const inspectorRail = editableController && (
+    <>
+      <CardInspector card={inspectedCard} emptyLabel={t("workspace.inspector.empty")} />
+      <div role="tablist" aria-label={t("workspace.inspector.rail")} className="grid shrink-0 grid-cols-2 overflow-hidden rounded-[8px] border border-hairline">
+        {inspectorTabs.map(({ key, label }, index) => (
+          <button
+            key={key}
+            id={`${inspectorTabsId}-tab-${key}`}
+            type="button"
+            role="tab"
+            aria-selected={inspectorTab === key}
+            aria-controls={`${inspectorTabsId}-panel`}
+            tabIndex={inspectorTab === key ? 0 : -1}
+            onClick={() => setInspectorTab(key)}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              event.preventDefault();
+              const next = inspectorTabs[(index + 1) % inspectorTabs.length];
+              setInspectorTab(next.key);
+              document.getElementById(`${inspectorTabsId}-tab-${next.key}`)?.focus();
+            }}
+            className={`min-h-8 px-2 text-xs font-medium ${inspectorTab === key ? "bg-jade/15 text-jade-text" : "text-fg-muted hover:bg-white/[0.06] hover:text-fg"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div
+        id={`${inspectorTabsId}-panel`}
+        role="tabpanel"
+        aria-labelledby={`${inspectorTabsId}-tab-${inspectorTab}`}
+        className="flex flex-col gap-3"
+      >
+        {inspectorTab === "deck" ? (
+          <DeckTextList sections={deckListSections} columns={2} disabled={interactionLocked} onCardHover={handleHover} />
+        ) : (
+          <>
+            <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
+            <DeckStatistics analysis={displayedAnalysis} unavailableLabel={statisticsLabel} />
+          </>
+        )}
+      </div>
+    </>
+  );
+  // Tablet keeps its curve and Submit in its dock.
+  const inspectorRailFooter = editableController && (
+    <div data-inspector-rail-summary className="flex flex-col gap-2">
+      {tabletLayout && clearFeedback}
+      <span className="text-sm">
+        <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
+      </span>
+      {!tabletLayout && desktopSubmitControl}
+    </div>
+  );
+  const stacksRail = editableController && (
+    <>
+      <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} />
+      {/* The curve before the lands, so it shows without scrolling. Tablet
+          keeps its curve and Submit in its dock. */}
+      {!tabletLayout && (
+        <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
+      )}
+      <section data-stacks-lands className="space-y-2">
+        <h3 className="text-xs font-semibold text-fg">{t("limitedDeck.basicLandsCount", { count: basicLandCount })}</h3>
+        {stepperBasicNames.map((name) => basicLandRow(name, editableController))}
+      </section>
+      {otherLandRows.length > 0 && (
+        <div data-stacks-other-lands>
+          <DeckTextList sections={[otherLandsSection]} disabled={interactionLocked} onCardHover={handleHover} />
+        </div>
+      )}
+      {/* Desktop shows the Clear feedback with the Deck board's controls. */}
+      {tabletLayout && clearFeedback}
+    </>
   );
   const submissionAlert = displayedSubmissionError && (
     <p
@@ -1480,6 +1731,7 @@ function WorkspaceDeckBuilder({
     <DraftWorkspace
       pool={pool}
       poolGroups={view.pool_groups}
+      distribution={view.distribution}
       workspace={workspace}
       preferences={preferences}
       interactionLocked={interactionLocked}
@@ -1493,13 +1745,33 @@ function WorkspaceDeckBuilder({
       fixedPool={!poolChangesEnabled}
       deckOnlyIds={deckOnlyIds}
       phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}</div>}
-      phoneDeckBasicIds={phoneDeckBasicIds}
+      phoneDeckBasicIds={basicLandIds}
       phoneDeckSection={phoneDeckSection}
       phoneAnalysis={(
         <aside data-mobile-builder-analysis className="shrink-0 px-3 pb-3">
           <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
         </aside>
       )}
+      stacksRail={stacksRail}
+      listRail={listRail}
+      listRailFooter={listRailFooter}
+      inspectorRail={inspectorRail}
+      inspectorRailFooter={inspectorRailFooter}
+      onOpenLayoutSettings={() => setLayoutSettingsOpen(true)}
+      layoutSettingsButtonRef={layoutSettingsButtonRef}
+      stacksRailFooter={!tabletLayout && editableController && desktopSubmitControl}
+      deckAnalysis={displayedAnalysis ?? undefined}
+      deckLandIds={deckLandIds}
+      deckLandIdsPending={deckAnalysisState.status === "pending"}
+      onDeckFocusFallback={requestDeckFocus}
+      deckBoardStatus={<>
+        {/* Tablet keeps Submit in its dock; its Clear feedback has no rail to sit in. */}
+        {tabletLayout && clearFeedback}
+        <span className="text-sm">
+          <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
+        </span>
+        {!tabletLayout && submitControl("sm", "shrink-0")}
+      </>}
       tabletDeckBarStatus={tabletPortraitDeckBar && (
         <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
       )}
@@ -1510,6 +1782,7 @@ function WorkspaceDeckBuilder({
         {!tabletPortraitDeckBar && <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} />}
         {!tabletLayout && desktopSubmitControl}
       </>}
+      readLatestWorkspace={controller.readLatestWorkspace}
       onWorkspaceChange={handleWorkspaceChange}
       onPreferencesChange={onPreferencesChange}
       onCardHover={handleHover}
@@ -1538,7 +1811,7 @@ function WorkspaceDeckBuilder({
               locked={interactionLocked}
               incrementDisabled={additionCapacity(granted.card_name) <= 0}
               onDecrement={() => editableController.onRemoveBasicLand(granted.card_name)}
-              onIncrement={() => editableController.onAddBasicLand(granted.card_name)}
+              onIncrement={() => addCard(editableController, granted.card_name)}
             />
           )}
         </div>
@@ -1636,12 +1909,13 @@ function WorkspaceDeckBuilder({
 
   return (
     <div
+      ref={builderRootRef}
       data-responsive-builder-layout={responsiveLayout}
       style={{
         "--collapsed-sideboard-card-width": `${DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX}px`,
       } as CSSProperties}
       className={phoneLayout
-        ? "flex h-[calc(100dvh_-_4rem)] min-h-0 flex-col gap-4 overflow-hidden pb-[67px]"
+        ? `flex h-[calc(100dvh_-_4rem)] min-h-0 flex-col gap-4 overflow-hidden ${phoneDrawer ? "pb-[112px]" : "pb-[67px]"}`
         : tabletLayout
           ? responsiveHeightMode === "container"
             ? "flex h-full min-h-0 flex-col gap-1 overflow-hidden"
@@ -1650,8 +1924,17 @@ function WorkspaceDeckBuilder({
             ? `flex min-h-min flex-col gap-4 overflow-hidden ${responsiveHeightMode === "container" ? "flex-1" : "h-[calc(100dvh_-_12rem)]"}`
             : "flex h-full flex-col gap-4"}
     >
+      {layoutSettingsOpen && (
+        <PreferencesModal
+          initialTab="visual"
+          highlight="deck-builder"
+          onClose={() => setLayoutSettingsOpen(false)}
+          returnFocusRef={layoutSettingsButtonRef}
+        />
+      )}
       <HoverCardPreview
-        card={hoveredCard}
+        // The Inspector shows the card in its panel instead of a floating preview.
+        card={inspectorLayout ? null : hoveredCard}
         mode={draftCardPreviewMode}
         hoverDelayMs={0}
         mobileLayout="compact"
@@ -1837,7 +2120,79 @@ function WorkspaceDeckBuilder({
           )}
         </div>
       )}
-      {phoneLayout && (
+      {phoneDrawer && (
+        // The phone Drawer layout's Deck: a bar along the bottom with the count,
+        // type counts, a tiny curve, View deck and Submit, that opens over the
+        // Pool to the Deck's rows, its basic-land steppers and its actions.
+        <div
+          data-phone-deck-drawer={drawerOpen ? "open" : "closed"}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !drawerOpen) return;
+            setDrawerOpen(false);
+            drawerToggleRef.current?.focus();
+          }}
+          className="fixed inset-x-[9px] bottom-0 z-40 flex max-h-[80dvh] flex-col rounded-t-[12px] border-t border-jade/30 bg-slate-950 shadow-[0_-12px_30px_rgba(0,0,0,0.42)]"
+        >
+          {drawerOpen && (
+            <section
+              id={drawerId}
+              aria-label={t("workspace.drawer.label")}
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <h2 className="shrink-0 border-b border-hairline px-3 py-2 font-display text-sm font-semibold text-fg">
+                {t("workspace.count.deck", { count: deckNames.length })}
+              </h2>
+              <div data-phone-deck-drawer-scroll className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-3">
+                <DeckTextList
+                  sections={deckListSections}
+                  rowAction="button"
+                  emptyLabel={t("limitedDeck.emptyDeckHint")}
+                  disabled={interactionLocked}
+                  onCardHover={handleHover}
+                />
+                {editableController && (
+                  <section data-phone-deck-drawer-lands className="space-y-2">
+                    <h3 className="text-xs font-semibold text-fg">{t("limitedDeck.basicLandsCount", { count: basicLandCount })}</h3>
+                    {stepperBasicNames.map((name) => basicLandRow(name, editableController))}
+                  </section>
+                )}
+                <div className="flex flex-wrap gap-1">
+                  {suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}
+                </div>
+              </div>
+            </section>
+          )}
+          <div
+            data-phone-deck-drawer-bar
+            className="flex shrink-0 flex-col gap-1.5 border-t border-hairline px-2.5 pb-[calc(7px_+_env(safe-area-inset-bottom))] pt-2"
+          >
+            <div className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 text-xs">
+                <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
+              </span>
+              <div className="w-20 shrink-0">
+                <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="tiny" />
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                ref={drawerToggleRef}
+                type="button"
+                aria-expanded={drawerOpen}
+                aria-controls={drawerOpen ? drawerId : undefined}
+                onClick={() => setDrawerOpen((open) => !open)}
+                className={menuButtonClass({ tone: "neutral", size: "md", className: "min-h-11 flex-1" })}
+              >
+                {drawerOpen ? t("workspace.drawer.done") : t("workspace.drawer.view")}
+              </button>
+              {compactCommanderControls}
+              {compactCompanionControls}
+              {submitControl("md", "min-h-11 flex-1")}
+            </div>
+          </div>
+        </div>
+      )}
+      {phoneLayout && !phoneDrawer && (
         <div
           data-mobile-builder-submit-dock
           className="fixed inset-x-[9px] bottom-0 z-40 flex min-h-[calc(59px_+_env(safe-area-inset-bottom))] items-center gap-2.5 border-t border-jade/30 bg-slate-950 px-2.5 py-[7px] shadow-[0_-12px_30px_rgba(0,0,0,0.42)]"

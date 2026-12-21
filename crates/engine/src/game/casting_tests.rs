@@ -999,6 +999,7 @@ fn tapped_relic_can_use_a_new_legend_to_pay_a_second_creature_spell() {
                         value: Supertype::Legendary,
                     }])
                     .into(),
+                direction: crate::types::ability::TapStateChange::Tap,
             }),
         );
     }
@@ -23825,6 +23826,315 @@ fn cancel_targeted_activated_ability_does_not_untap_source() {
     assert!(events.is_empty());
 }
 
+/// CR 601.2 + CR 733.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
+/// target.") cancelled at target choice emits exactly one
+/// `SpellCastCancelled` naming the bolt and the hand it returned to.
+#[test]
+fn cancel_lightning_bolt_at_target_choice_emits_spell_cast_cancelled() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bolt].card_id;
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Red, 1);
+
+    let announced = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Lightning Bolt should announce and pause for target selection");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "expected target selection, got {:?}",
+        announced.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling at target choice is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, bolt, Some(Zone::Hand))]);
+    assert_eq!(scenario.state.objects[&bolt].zone, Zone::Hand);
+    assert!(scenario.state.players[0].hand.contains(&bolt));
+}
+
+/// CR 601.2 + CR 733.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
+/// target.") cancelled at mana payment emits exactly one `SpellCastCancelled`
+/// naming the bolt and the hand it returned to.
+#[test]
+fn cancel_lightning_bolt_at_mana_payment_emits_spell_cast_cancelled() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bolt].card_id;
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Red, 1);
+
+    let announced = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Manual,
+        },
+    )
+    .expect("Lightning Bolt should announce and pause for target selection");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "expected target selection, got {:?}",
+        announced.waiting_for
+    );
+    let payment = apply_as_current(
+        &mut scenario.state,
+        GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        },
+    )
+    .expect("selecting the target should advance the cast to payment");
+    assert!(
+        matches!(payment.waiting_for, WaitingFor::ManaPayment { .. }),
+        "expected mana payment, got {:?}",
+        payment.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling at mana payment is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, bolt, Some(Zone::Hand))]);
+    assert_eq!(scenario.state.objects[&bolt].zone, Zone::Hand);
+    assert!(scenario.state.players[0].hand.contains(&bolt));
+}
+
+/// CR 702.34 + CR 733.1: Think Twice ("Draw a card." / "Flashback {2}{U}") cast
+/// from the graveyard and cancelled returns to the graveyard and emits one
+/// `SpellCastCancelled`.
+#[test]
+fn cancel_flashback_think_twice_returns_to_graveyard() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let think_twice = scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db);
+    let card_id = scenario.state.objects[&think_twice].card_id;
+    add_mana(&mut scenario.state, P0, ManaType::Blue, 1);
+    add_mana(&mut scenario.state, P0, ManaType::Colorless, 2);
+
+    let start = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: think_twice,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Manual,
+        },
+    )
+    .expect("Think Twice should cast from the graveyard via flashback");
+    assert!(
+        matches!(start.waiting_for, WaitingFor::ManaPayment { .. }),
+        "expected mana payment for the flashback cost, got {:?}",
+        start.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling the flashback cast is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, think_twice, Some(Zone::Graveyard))]);
+    assert_eq!(scenario.state.objects[&think_twice].zone, Zone::Graveyard);
+}
+
+/// CR 903.8 + CR 733.1: Krenko, Mob Boss ("{T}: Create X 1/1 red Goblin
+/// creature tokens, where X is the number of Goblins you control.") cast as a
+/// commander from the command zone and cancelled returns to the command zone.
+#[test]
+fn cancel_commander_cast_returns_to_command_zone() {
+    use crate::types::format::FormatConfig;
+
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let commander = scenario.add_real_card(P0, "Krenko, Mob Boss", Zone::Hand, db);
+    scenario.with_commander(commander);
+    let card_id = scenario.state.objects[&commander].card_id;
+    add_mana(&mut scenario.state, P0, ManaType::Red, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Colorless, 2);
+
+    let start = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: commander,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Manual,
+        },
+    )
+    .expect("the commander should cast from the command zone");
+    assert!(
+        matches!(start.waiting_for, WaitingFor::ManaPayment { .. }),
+        "expected mana payment for the commander cast, got {:?}",
+        start.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling the commander cast is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, commander, Some(Zone::Command))]);
+    assert_eq!(scenario.state.objects[&commander].zone, Zone::Command);
+}
+
+/// CR 601.2i + CR 733.1: a completed cast (Grizzly Bears) emits no
+/// `SpellCastCancelled`.
+#[test]
+fn completed_cast_emits_no_spell_cast_cancelled() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bears].card_id;
+    add_mana(&mut scenario.state, P0, ManaType::Green, 1);
+    add_mana(&mut scenario.state, P0, ManaType::Colorless, 1);
+
+    let completed = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bears,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Grizzly Bears should complete casting");
+    assert!(
+        matches!(completed.waiting_for, WaitingFor::Priority { .. }),
+        "expected the completed cast at priority, got {:?}",
+        completed.waiting_for
+    );
+    assert_eq!(scenario.state.objects[&bears].zone, Zone::Stack);
+    assert!(!completed
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::SpellCastCancelled { .. })));
+}
+
+/// CR 733.1: Young Pyromancer ("Whenever you cast an instant or sorcery spell,
+/// create a 1/1 red Elemental creature token.") must not trigger when the cast
+/// of Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") is
+/// cancelled; the undone announcement creates no token and puts no trigger on
+/// the stack.
+#[test]
+fn cancelled_cast_does_not_trigger_young_pyromancer() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Young Pyromancer", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bolt].card_id;
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Red, 1);
+
+    let announced = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Lightning Bolt should announce and pause for target selection");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "expected target selection, got {:?}",
+        announced.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling at target choice is legal");
+    // Reach guard: the cancellation really was reported, so "no trigger" below
+    // is the absence of a reaction to an event that fired, not to a cancel the
+    // engine never announced. (Young Pyromancer keys on `SpellCast`, so this
+    // pins that the cancel event is not treated as one.)
+    assert_eq!(
+        cancel
+            .events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::SpellCastCancelled { .. }))
+            .count(),
+        1,
+        "the cancelled cast must report exactly one SpellCastCancelled"
+    );
+    assert!(
+        !cancel
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::TokenCreated { .. })),
+        "a cancelled cast must not create an Elemental token"
+    );
+    assert!(
+        scenario.state.stack.is_empty(),
+        "a cancelled cast must leave no trigger on the stack"
+    );
+    assert!(
+        matches!(scenario.state.waiting_for, WaitingFor::Priority { .. }),
+        "a cancelled cast must return directly to priority, got {:?}",
+        scenario.state.waiting_for
+    );
+    assert_eq!(
+        scenario.state.battlefield.len(),
+        2,
+        "only Young Pyromancer and Grizzly Bears should be on the battlefield"
+    );
+}
+
 #[test]
 fn cost_payment_deducts_mana() {
     let mut state = setup_game_at_main_phase();
@@ -26420,6 +26730,7 @@ fn modal_escalate_pays_tap_creature_cost_for_extra_mode() {
             .push(Keyword::Escalate(AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(1),
                 filter: TargetFilter::Typed(TypedFilter::creature()),
+                direction: crate::types::ability::TapStateChange::Tap,
             }));
     }
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);
@@ -55257,6 +55568,13 @@ fn stale_pin_pruned_on_untap() {
         .entry(PlayerId(0))
         .or_default()
         .push(mountain);
+    // CR 701.26a: a real mana tap is in the mountain's tap history, which the
+    // undo withdraws.
+    let incarnation = state.objects[&mountain].incarnation;
+    state.object_tap_count_this_turn.insert(
+        crate::types::identifiers::ObjectIncarnationRef::of(mountain, incarnation),
+        1,
+    );
 
     begin_manual_cast(&mut state, PlayerId(0), obj);
     apply_as_current(&mut state, GameAction::SpendPoolMana { pip_id: red_pip })
@@ -60769,6 +61087,7 @@ fn push_cards_to_graveyard_this_turn(state: &mut GameState, owner: PlayerId, cou
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: format!("Milled Card {i}"),
                 core_types: vec![CoreType::Creature],
                 mana_value: 1,
@@ -61738,6 +62057,7 @@ mod x_sentinel_tap_creatures_activation_cost {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed,
+                        ..
                     },
                 choices,
                 count,
@@ -62037,6 +62357,7 @@ mod x_sentinel_tap_creatures_activation_cost {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed,
+                        ..
                     },
                 choices,
                 count,
@@ -62097,6 +62418,7 @@ mod x_sentinel_tap_creatures_activation_cost {
                                 controller: Some(ControllerRef::You),
                                 properties: vec![],
                             }),
+                            direction: crate::types::ability::TapStateChange::Tap,
                         },
                     ],
                 }),
@@ -62144,6 +62466,7 @@ mod x_sentinel_tap_creatures_activation_cost {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed,
+                        ..
                     },
                 count,
                 min_count,
@@ -62337,6 +62660,7 @@ mod aggregate_tap_cost_does_not_clobber_chosen_x {
                     kind:
                         PayCostKind::TapCreatures {
                             mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                            ..
                         },
                     choices,
                     min_count,
@@ -62485,7 +62809,7 @@ mod hazel_x_sentinel_mana_ability {
                 a.cost
                     .as_ref()
                     .and_then(crate::game::casting::find_tap_creatures_cost)
-                    .is_some_and(|(requirement, _)| {
+                    .is_some_and(|(requirement, _, _)| {
                         matches!(requirement, TapCreaturesRequirement::AnnouncedX)
                     })
             })
@@ -62567,7 +62891,7 @@ mod hazel_x_sentinel_mana_ability {
         // Reach guard: the prompt really is the X-sentinel tap window with a
         // zero floor and the two eligible tokens on offer.
         let WaitingFor::PayCost {
-            kind: PayCostKind::TapCreatures { mode },
+            kind: PayCostKind::TapCreatures { mode, .. },
             count,
             min_count,
             ..
@@ -62689,7 +63013,7 @@ mod hazel_x_sentinel_mana_ability {
                 a.cost
                     .as_ref()
                     .and_then(crate::game::casting::find_tap_creatures_cost)
-                    .is_some_and(|(requirement, _)| {
+                    .is_some_and(|(requirement, _, _)| {
                         requirement.selection_mode() == Some(TapCreaturesSelectionMode::Fixed)
                             && requirement.fixed_count() == Some(2)
                     })
@@ -62881,6 +63205,7 @@ mod battle_screech_flashback_partial_payment {
                 AbilityCost::TapCreatures {
                     requirement: TapCreaturesRequirement::count(3),
                     filter: TargetFilter::Typed(TypedFilter::creature()),
+                    direction: crate::types::ability::TapStateChange::Tap,
                 },
             )));
         obj.keywords = obj.base_keywords.clone();
@@ -62920,6 +63245,7 @@ mod battle_screech_flashback_partial_payment {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed,
+                        ..
                     },
                 choices,
                 count,
@@ -63123,7 +63449,7 @@ mod fixed_mana_ability_tap_cost_rejects_partial_payment {
                 a.cost
                     .as_ref()
                     .and_then(crate::game::casting::find_tap_creatures_cost)
-                    .is_some_and(|(requirement, _)| {
+                    .is_some_and(|(requirement, _, _)| {
                         requirement.selection_mode() == Some(TapCreaturesSelectionMode::Fixed)
                     })
             })
@@ -63152,6 +63478,7 @@ mod fixed_mana_ability_tap_cost_rejects_partial_payment {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed,
+                        ..
                     },
                 min_count,
                 count,
@@ -65427,5 +65754,281 @@ fn rider_zone_authority_index_reads_only_budgeted_normal_cost_grants() {
         read(&state, Some(CastingVariant::FaceDown)),
         None,
         "a spent budget no longer authorizes a cast"
+    );
+}
+
+/// CR 601.2g + CR 701.26b + CR 118.3: the manual Untap-cost route witness must
+/// prove BOTH matching tap-state production AND that the simulated mana
+/// abilities produce mana able to pay the cost's mana component.
+#[test]
+fn manual_activation_untap_route_witness_proves_tap_and_mana_payment() {
+    const HALO_ORACLE: &str = "{W}, {T}, Untap a tapped creature you control: Create a 1/1 green and white Citizen creature token.\n{W}{W}, {T}, Untap two tapped creatures you control: Draw a card.\n{W}{W}{W}{W}{W}, {T}, Untap fifteen tapped creatures you control: You win the game.";
+    const PILGRIM_ORACLE: &str = "{T}: Add {W}.";
+    const LLANOWAR_ORACLE: &str = "{T}: Add {G}.";
+    const DRUM_ORACLE: &str =
+        "{T}, Tap an untapped creature you control: Add one mana of any color.";
+
+    let mut white_scenario = GameScenario::new();
+    white_scenario.at_phase(Phase::PreCombatMain);
+    let halo = white_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    let pilgrim = white_scenario
+        .add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, PILGRIM_ORACLE)
+        .id();
+    let white_runner = white_scenario.build();
+    let cost = activation_ability_definition(white_runner.state(), halo, 0)
+        .and_then(|def| def.cost)
+        .expect("Halo's first ability has a cost");
+    assert!(
+        manual_activation_untap_window_retry_possible(white_runner.state(), P0, halo, 0),
+        "white-producing {{T}} dork is a legal manual window route"
+    );
+    let witness =
+        manual_activation_untap_window_witness(white_runner.state(), P0, halo, Some(0), &cost)
+            .expect("white dork route yields a witness board");
+    assert!(
+        witness.objects[&pilgrim].tapped,
+        "the witness actually activated the mana dork's tap ability"
+    );
+    assert_eq!(
+        witness.players[P0.0 as usize]
+            .mana_pool
+            .count_color(ManaType::White),
+        1,
+        "the witness credits the simulated mana ability's produced white mana"
+    );
+
+    // Wrong-color dork: tapping Llanowar Elves makes a tapped creature to
+    // untap, but it only produces {G}, so the {W} component cannot be paid.
+    let mut green_scenario = GameScenario::new();
+    green_scenario.at_phase(Phase::PreCombatMain);
+    let halo_green = green_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    green_scenario.add_creature_from_oracle(P0, "Llanowar Elves", 1, 1, LLANOWAR_ORACLE);
+    let green_runner = green_scenario.build();
+    let green_cost = activation_ability_definition(green_runner.state(), halo_green, 0)
+        .and_then(|def| def.cost)
+        .expect("Halo's first ability has a cost");
+    assert!(
+        !manual_activation_untap_window_retry_possible(green_runner.state(), P0, halo_green, 0),
+        "a green-only mana dork cannot pay Halo's white mana cost"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            green_runner.state(),
+            P0,
+            halo_green,
+            Some(0),
+            &green_cost,
+        )
+        .is_none(),
+        "the witness must reject the wrong-color mana route"
+    );
+
+    // Composite TapCreatures Tap-direction mana ability (Springleaf Drum) route:
+    // the witness drives the real selection/color prompts and credits white mana.
+    let mut drum_scenario = GameScenario::new();
+    drum_scenario.at_phase(Phase::PreCombatMain);
+    let halo_drum = drum_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    let drum = drum_scenario
+        .add_artifact_from_oracle(P0, "Springleaf Drum", DRUM_ORACLE)
+        .id();
+    let creature = drum_scenario
+        .add_creature_from_oracle(P0, "Savannah Lions", 2, 1, "")
+        .id();
+    let drum_runner = drum_scenario.build();
+    let drum_cost = activation_ability_definition(drum_runner.state(), halo_drum, 0)
+        .and_then(|def| def.cost)
+        .expect("Halo's first ability has a cost");
+    assert!(
+        manual_activation_untap_window_retry_possible(drum_runner.state(), P0, halo_drum, 0),
+        "Springleaf Drum's composite tap cost is a legal manual window route"
+    );
+    let drum_witness = manual_activation_untap_window_witness(
+        drum_runner.state(),
+        P0,
+        halo_drum,
+        Some(0),
+        &drum_cost,
+    )
+    .expect("composite TapCreatures route yields a witness board");
+    assert!(
+        drum_witness.objects[&drum].tapped && drum_witness.objects[&creature].tapped,
+        "the witness activated Springleaf Drum, tapping its source and the matching creature"
+    );
+    assert_eq!(
+        drum_witness.players[P0.0 as usize]
+            .mana_pool
+            .count_color(ManaType::White),
+        1,
+        "the witness chose the white color needed by Halo's cost"
+    );
+}
+
+/// CR 107.5 + CR 107.6 + CR 118.3: the manual Untap-cost route witness must
+/// enforce the cost's own `{T}`/`{Q}` source rotation state, not just the
+/// selected-set Untap leg and mana payment.
+#[test]
+fn manual_activation_untap_route_witness_enforces_source_rotation_state() {
+    const HALO_ORACLE: &str = "{W}, {T}, Untap a tapped creature you control: Create a 1/1 green and white Citizen creature token.\n{W}{W}, {T}, Untap two tapped creatures you control: Draw a card.\n{W}{W}{W}{W}{W}, {T}, Untap fifteen tapped creatures you control: You win the game.";
+    const PILGRIM_ORACLE: &str = "{T}: Add {W}.";
+    const CRACKLEBURR_ORACLE: &str = "{U/R}{U/R}, {T}, Tap two untapped red creatures you control: This creature deals 3 damage to any target.\n{U/R}{U/R}, {Q}, Untap two tapped blue creatures you control: Return target creature to its owner's hand. ({Q} is the untap symbol.)";
+    const BLUE_DORK_ORACLE: &str = "{T}: Add {U}.";
+
+    let mut tapped_halo_scenario = GameScenario::new();
+    tapped_halo_scenario.at_phase(Phase::PreCombatMain);
+    let tapped_halo = tapped_halo_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    tapped_halo_scenario.add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, PILGRIM_ORACLE);
+    let mut tapped_halo_runner = tapped_halo_scenario.build();
+    tapped_halo_runner
+        .state_mut()
+        .objects
+        .get_mut(&tapped_halo)
+        .unwrap()
+        .tapped = true;
+    let tapped_halo_cost =
+        activation_ability_definition(tapped_halo_runner.state(), tapped_halo, 0)
+            .and_then(|def| def.cost)
+            .expect("Halo's first ability has a cost");
+    assert!(
+        !manual_activation_untap_window_retry_possible(
+            tapped_halo_runner.state(),
+            P0,
+            tapped_halo,
+            0
+        ),
+        "CR 107.5: a tapped {{T}} source cannot use the white-dork mana window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            tapped_halo_runner.state(),
+            P0,
+            tapped_halo,
+            Some(0),
+            &tapped_halo_cost,
+        )
+        .is_none(),
+        "the witness must reject a tapped {{T}} source"
+    );
+
+    // Paired positive: same board with Halo untapped.
+    let mut untapped_halo_scenario = GameScenario::new();
+    untapped_halo_scenario.at_phase(Phase::PreCombatMain);
+    let untapped_halo = untapped_halo_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    untapped_halo_scenario.add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, PILGRIM_ORACLE);
+    let untapped_halo_runner = untapped_halo_scenario.build();
+    let untapped_halo_cost =
+        activation_ability_definition(untapped_halo_runner.state(), untapped_halo, 0)
+            .and_then(|def| def.cost)
+            .expect("Halo's first ability has a cost");
+    assert!(
+        manual_activation_untap_window_retry_possible(
+            untapped_halo_runner.state(),
+            P0,
+            untapped_halo,
+            0,
+        ),
+        "an untapped {{T}} source with a white dork is a legal window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            untapped_halo_runner.state(),
+            P0,
+            untapped_halo,
+            Some(0),
+            &untapped_halo_cost,
+        )
+        .is_some(),
+        "the witness accepts an untapped {{T}} source"
+    );
+
+    let mut untapped_crackleburr_scenario = GameScenario::new();
+    untapped_crackleburr_scenario.at_phase(Phase::PreCombatMain);
+    let untapped_crackleburr = untapped_crackleburr_scenario
+        .add_creature_from_oracle(P0, "Crackleburr", 2, 2, CRACKLEBURR_ORACLE)
+        .with_subtypes(vec!["Elemental"])
+        .with_color(vec![ManaColor::Blue, ManaColor::Red])
+        .id();
+    let crackleburr_blue = untapped_crackleburr_scenario
+        .add_creature(P0, "Tapped Blue", 2, 2)
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    untapped_crackleburr_scenario
+        .add_creature_from_oracle(P0, "Princess Lucrezia", 1, 1, BLUE_DORK_ORACLE)
+        .with_color(vec![ManaColor::Blue]);
+    untapped_crackleburr_scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut untapped_crackleburr_runner = untapped_crackleburr_scenario.build();
+    untapped_crackleburr_runner
+        .state_mut()
+        .objects
+        .get_mut(&crackleburr_blue)
+        .unwrap()
+        .tapped = true;
+    let untapped_crackleburr_cost =
+        activation_ability_definition(untapped_crackleburr_runner.state(), untapped_crackleburr, 1)
+            .and_then(|def| def.cost)
+            .expect("Crackleburr's {{Q}} ability has a cost");
+    assert!(
+        !manual_activation_untap_window_retry_possible(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            1,
+        ),
+        "CR 107.6: an untapped {{Q}} source cannot use the blue-dork mana window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            Some(1),
+            &untapped_crackleburr_cost,
+        )
+        .is_none(),
+        "the witness must reject an untapped {{Q}} source"
+    );
+
+    // Paired positive: tapping Crackleburr satisfies `{Q}` so the same blue
+    // dork + pool route can reach two tapped blue creatures and pay the mana.
+    untapped_crackleburr_runner
+        .state_mut()
+        .objects
+        .get_mut(&untapped_crackleburr)
+        .unwrap()
+        .tapped = true;
+    assert!(
+        manual_activation_untap_window_retry_possible(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            1,
+        ),
+        "a tapped {{Q}} source with a legal blue mana route is a window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            Some(1),
+            &untapped_crackleburr_cost,
+        )
+        .is_some(),
+        "the witness accepts a tapped {{Q}} source"
     );
 }

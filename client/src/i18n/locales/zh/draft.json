@@ -202,6 +202,11 @@
     }
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "生物",
+      "spells": "非生物咒语",
+      "lands": "地"
+    },
     "clearDeck": "清空套牌",
     "undoClear": "撤销",
     "basicLandsCount_one": "基本地（{{count}}）",
@@ -736,6 +741,7 @@
   "workspace": {
     "deckBar": "套牌（{{count}}）",
     "announcement": {
+      "movedToSurface": "已将 {{card}} 移到 {{zone}}（{{surface}}）。",
       "columnRemoved": "已移除列 {{column}} 并重建牌板。",
       "moved": "已将 {{card}} 移到 {{zone}}，列 {{column}}，位置 {{position}}。"
     },
@@ -795,7 +801,36 @@
       "decreaseMaxPerRow": "减少每行最大列数",
       "increaseMaxPerRow": "增加每行最大列数",
       "label": "布局",
-      "maxPerRow": "每行最大列数"
+      "maxPerRow": "每行最大列数",
+      "sort": "排序"
+    },
+    "builderLayout": {
+      "label": "布局",
+      "rail": "套牌侧栏",
+      "boards": "面板",
+      "columns": "列",
+      "stacks": "牌堆",
+      "list": "列表",
+      "inspector": "检视",
+      "settings": "布局设置"
+    },
+    "inspector": {
+      "rail": "卡牌与套牌",
+      "stats": "统计",
+      "empty": "悬停或聚焦一张牌以查看。"
+    },
+    "phoneLayout": {
+      "tabs": "标签页",
+      "drawer": "抽屉"
+    },
+    "drawer": {
+      "label": "套牌",
+      "view": "查看套牌",
+      "done": "完成"
+    },
+    "stacks": {
+      "rail": "套牌概览",
+      "otherLands": "其他地"
     },
     "locked": "选牌进行中。",
     "pool": {
@@ -847,7 +882,23 @@
       "expand_one": "显示牌池（{{count}} 张牌）",
       "expand_other": "显示牌池（{{count}} 张牌）"
     },
+    "filters": {
+      "label": "筛选",
+      "search": "搜索卡牌名称",
+      "colors": "颜色",
+      "types": "类别",
+      "rarities": "稀有度",
+      "min": "最低法术力值",
+      "max": "最高法术力值",
+      "showing": "显示 {{shown}} / {{total}}",
+      "reset": "重置",
+      "sevenPlus": "7+"
+    },
     "sort": {
+      "thenOrderBy": "然后排序依据",
+      "swap": "交换分组和排序",
+      "name": "名称",
+      "none": "无",
       "cmc": "法术力值",
       "color": "颜色",
       "group": "分组方式",
