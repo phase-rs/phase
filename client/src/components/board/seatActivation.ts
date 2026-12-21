@@ -110,6 +110,8 @@ interface Activation {
 // is outstanding. A cancelled press retains its ID, not the unmounted seat,
 // until the physical lift/cancel or the next down reusing that pointer.
 const active = new Map<number, Activation>();
+// The press that owned the pointer when an event arrived, before handlers can reuse its ID.
+const owners = new WeakMap<Event, Activation>();
 // dblclick is a separate MouseEvent, often without a pointer ID, after
 // both clicks have retired their presses. Bind the pair to its control.
 const clicks = new WeakMap<Element, { first: LivePress; paired: boolean }>();
@@ -227,8 +229,10 @@ function watchWindow() {
 }
 
 export interface SeatActivationTracker {
+  claim(event: PointerEvent): void;
   finish(event: PointerEvent): boolean;
-  cancel(id: number): boolean;
+  finishRejected(event: PointerEvent): boolean;
+  cancel(id: number, end?: PointerEvent): boolean;
   cancelStale(): void;
   dispose(): void;
 }
@@ -267,24 +271,46 @@ export function trackSeatActivations(content: HTMLElement): SeatActivationTracke
   content.addEventListener("pointerdown", down, true);
   content.addEventListener("dblclick", doubleClick, true);
   return {
+    claim(event: PointerEvent) {
+      if (owners.has(event)) return;
+      const press = active.get(event.pointerId ?? 0);
+      if (press) owners.set(event, press);
+    },
     finish(event: PointerEvent) {
       if (event.type !== "pointerup" && event.type !== "pointercancel") return false;
+      const press = owners.get(event) ?? active.get(event.pointerId ?? 0);
+      if (!press || active.get(press.id) !== press) return false;
+      // A press ends wherever its pointer lifts, whatever seat's picture is over it.
+      endPress(press, event, press.live ? press.live.origin.control : null);
+      return true;
+    },
+    finishRejected(event: PointerEvent) {
+      if (event.type !== "pointerup" && event.type !== "pointercancel") return false;
       const press = active.get(event.pointerId ?? 0);
+      if (!press || press.live) return false;
+      if (press.seatId === undefined || press.seatId !== content.parentElement?.dataset.playSurface) return false;
+      // A queued terminal event of an already rejected press only retires its
+      // entry; its control was told when the press was rejected.
+      endPress(press, event, null);
+      return true;
+    },
+    cancel(id: number, end?: PointerEvent) {
+      const press = active.get(id);
+      if (!end) {
+        if (press?.live?.content !== content) return false;
+        reject(press);
+        return true;
+      }
       if (!press) return false;
       const live = press.live;
-      // A rejected press still holds its pointer until the finger lifts, here over the picture.
+      // A replayed rejected lift may only end a press of this seat; a newer
+      // live press can own the same pointer ID and must be left alone.
       const owned = live
         ? live.content === content
         : press.seatId !== undefined && press.seatId === content.parentElement?.dataset.playSurface;
       if (!owned) return false;
-      // The live control stands in for the picture the release was aimed at.
-      endPress(press, event, live ? live.origin.control : null);
-      return true;
-    },
-    cancel(id: number) {
-      const press = active.get(id);
-      if (press?.live?.content !== content) return false;
       reject(press);
+      if (active.get(id) === press) endPress(press, end, null);
       return true;
     },
     cancelStale() {

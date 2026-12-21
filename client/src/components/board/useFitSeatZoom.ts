@@ -214,9 +214,9 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     const reaches = (at: EventTarget | null, pressed: Element) => at instanceof Node && pressed.contains(at);
     // A control whose press ended somewhere else is told so, or its long press would go on counting.
     const cancelOf = ({ id }: Gesture) => new PointerEvent("pointercancel", { bubbles: true, pointerId: id });
-    const cancelPress = (gesture: Gesture) => {
+    const cancelPress = (gesture: Gesture, end?: PointerEvent) => {
       cancelling = true;
-      if (!activations.cancel(gesture.id)) gesture.pressed?.dispatchEvent(cancelOf(gesture));
+      if (!activations.cancel(gesture.id, end)) gesture.pressed?.dispatchEvent(cancelOf(gesture));
       cancelling = false;
     };
     let liveEvents: AbortController | undefined;
@@ -285,7 +285,13 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       let arming = false;
       const replay = (event: MouseEvent, gesture?: Gesture) => {
         // A rejected down invalidates its entire queue, not the other fingers.
-        if (!gesture || !gestures.has(gesture)) return;
+        if (!gesture) return;
+        if (!gestures.has(gesture)) {
+          if (gesture.pressed && (event.type === "pointerup" || event.type === "pointercancel")) {
+            activations.finishRejected(event as PointerEvent);
+          }
+          return;
+        }
         // The whole picture is out of the hit test, whatever its descendants say about pointer events.
         held.style.display = "none";
         const hit = document.elementFromPoint(event.clientX, event.clientY);
@@ -297,7 +303,9 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         const follows = event.type === "pointercancel" || event.type === "pointermove" || event.type === "pointerup";
         const target = follows ? pressed ?? under : under;
         if (!stillCurrent(gesture.origin, target)) {
-          if (pressed && event.type !== "click") cancelPress(gesture);
+          if (pressed && event.type !== "click") {
+            cancelPress(gesture, event.type === "pointerup" || event.type === "pointercancel" ? event as PointerEvent : undefined);
+          }
           end(gesture);
           rearm();
           return;
@@ -339,7 +347,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
             // The rows may have begun to solve for the trial size: give them a moment to settle back.
             settleTimer = window.setTimeout(() => {
               settled = true;
-              for (const queued of queue.splice(0)) if (cover === held) replay(queued.event, queued.gesture);
+              for (const queued of queue.splice(0)) replay(queued.event, queued.gesture);
               if (cover === held) rearm();
             }, 50);
           }
@@ -387,6 +395,17 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         for (const gesture of gestures) if (gesture.id === id) end(gesture);
         if (gestures.size !== before) rearm();
       }, { ...options, capture: true });
+      // Another seat's picture stops a lift's propagation at its own element.
+      // Hear lifts that land in any picture in capture, so events elsewhere
+      // keep going through the bubble listener alone.
+      const captureEnd = (event: MouseEvent) => {
+        if (event.target instanceof Element && event.target.closest("[data-seat-hold]")) {
+          activations.claim(event as PointerEvent);
+          onWindowEnd(event);
+        }
+      };
+      window.addEventListener("pointerup", captureEnd, { ...options, capture: true });
+      window.addEventListener("pointercancel", captureEnd, { ...options, capture: true });
       window.addEventListener("pointerup", onWindowEnd, options);
       window.addEventListener("pointercancel", onWindowEnd, options);
       for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "click", "contextmenu", "mousedown"]) {

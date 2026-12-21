@@ -21,13 +21,13 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
  * The fit's scheduling, on a stand-in seat. The test DOM lays nothing out, so each element reports the rectangle in its
  * `data-rect` ("x,y,width,height"), and a card placed past its row's right edge is a seat that does not fit.
  */
-function Seat({ strayLand, enabled = true, mounted = true }: { strayLand: boolean; enabled?: boolean; mounted?: boolean }) {
+function Seat({ strayLand, enabled = true, mounted = true, surface = "0" }: { strayLand: boolean; enabled?: boolean; mounted?: boolean; surface?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useFitSeatZoom(ref, enabled, "1,2");
   // A seat with no game yet renders nothing under the hook.
   if (!mounted) return null;
   return (
-    <div data-play-surface="0" data-rect="0,0,200,200">
+    <div data-play-surface={surface} data-rect="0,0,200,200">
       <div ref={ref} data-testid="content">
         <div data-battlefield-row="creatures" data-rect="0,0,200,100">
           <div data-permanent-card="1" data-rect="0,0,50,50"><button type="button">Grizzly Bears</button></div>
@@ -909,6 +909,248 @@ describe("useFitSeatZoom", () => {
       await pass(300);
       expect(hold(), "the click retired the finger that is still down").toBeNull();
     });
+
+    it.each([
+      ["pointerup", "unchanged"],
+      ["pointerup", "replaced"],
+      ["pointercancel", "unchanged"],
+      ["pointercancel", "replaced"],
+    ] as const)(
+      "ends a press lifted with %s over another seat's picture with the control %s",
+      async (liftType, controlChange) => {
+        vi.stubGlobal("PointerEvent", Touch);
+        const { container } = render(<><Seat strayLand surface="0" /><Seat strayLand surface="1" /></>);
+        await pass(5000);
+        const contentA = container.querySelector<HTMLElement>('[data-play-surface="0"] [data-testid="content"]')!;
+        const contentB = container.querySelector<HTMLElement>('[data-play-surface="1"] [data-testid="content"]')!;
+        const originalA = contentA.querySelector("button")!;
+        const liveB = contentB.querySelector("button")!;
+        const seenA: string[] = [];
+        for (const type of ["pointerup", "pointercancel", "click"]) {
+          originalA.addEventListener(type, () => seenA.push(type));
+        }
+        originalA.dispatchEvent(new Touch("pointerdown", { pointerId: 44, bubbles: true, cancelable: true }));
+        let replacement: HTMLButtonElement | undefined;
+        if (controlChange === "replaced") {
+          replacement = originalA.cloneNode(true) as HTMLButtonElement;
+          originalA.replaceWith(replacement);
+        }
+        contentB.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+        await pass(910);
+        const pictureB = container.querySelector<HTMLElement>('[data-play-surface="1"] [data-seat-hold] button')!;
+        expect(pictureB).not.toBeNull();
+        pictureB.dispatchEvent(new Touch(liftType, { pointerId: 44, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+        const expectedA = liftType === "pointerup" && controlChange === "replaced" ? ["pointercancel"] : [];
+        expect(seenA).toEqual(expectedA);
+        if (liftType === "pointerup" && controlChange === "replaced") {
+          const acted = vi.fn();
+          replacement!.addEventListener("click", acted);
+          const late = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+          replacement!.dispatchEvent(late);
+          expect(late.defaultPrevented).toBe(true);
+          expect(acted).not.toHaveBeenCalled();
+        }
+        const acceptedB = vi.fn();
+        liveB.addEventListener("click", acceptedB);
+        liveB.dispatchEvent(new Touch("pointerdown", { pointerId: 44, bubbles: true, cancelable: true }));
+        expect(seenA).toEqual(expectedA);
+        const clickB = new Touch("click", { pointerId: 44, bubbles: true, cancelable: true });
+        expect(liveB.dispatchEvent(clickB)).toBe(true);
+        expect(clickB.defaultPrevented).toBe(false);
+        expect(acceptedB).toHaveBeenCalledTimes(1);
+        expect(seenA).toEqual(expectedA);
+      },
+    );
+
+    it("drops a stale replayed press at once when the picture sees pointercancel", async () => {
+      const { live, seen, touch } = await setup();
+      const original = useGameStore.getState().waitingFor;
+      try {
+        touch("pointerdown", 7);
+        await pass(60);
+        useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+        touch("pointercancel", 7);
+        expect(seen).toEqual(["pointerdown:7", "pointercancel:7"]);
+        const click = new Touch("click", { pointerId: 7, bubbles: true, cancelable: true });
+        expect(live.dispatchEvent(click)).toBe(true);
+        expect(click.defaultPrevented).toBe(false);
+        expect(seen).toEqual(["pointerdown:7", "pointercancel:7", "click:7"]);
+      } finally {
+        useGameStore.setState({ waitingFor: original });
+      }
+    });
+
+    it.each(["compatibility", "pointer", "expiry"] as const)(
+      "leaves only the timed click guard after a stale picture release (%s)",
+      async (probe) => {
+        const { live, seen, touch } = await setup();
+        const original = useGameStore.getState().waitingFor;
+        try {
+          touch("pointerdown", 7);
+          await pass(60);
+          useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+          touch("pointerup", 7);
+          expect(seen).toEqual(["pointerdown:7", "pointercancel:7"]);
+          if (probe === "expiry") {
+            await pass(1001);
+            const click = new Touch("click", { pointerId: 7, bubbles: true, cancelable: true });
+            expect(live.dispatchEvent(click)).toBe(true);
+            expect(click.defaultPrevented).toBe(false);
+            expect(seen).toEqual(["pointerdown:7", "pointercancel:7", "click:7"]);
+            return;
+          }
+          const click = probe === "compatibility"
+            ? new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })
+            : new Touch("click", { pointerId: 7, bubbles: true, cancelable: true });
+          expect(live.dispatchEvent(click)).toBe(false);
+          expect(click.defaultPrevented).toBe(true);
+          expect(seen).toEqual(["pointerdown:7", "pointercancel:7"]);
+          await pass(1001);
+        } finally {
+          useGameStore.setState({ waitingFor: original });
+        }
+      },
+    );
+
+    it("keeps a newer press started by the cancelled control's handler", async () => {
+      const { live, seen, touch } = await setup();
+      const original = useGameStore.getState().waitingFor;
+      const other = live.parentElement!.appendChild(document.createElement("button"));
+      const received: string[] = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        other.addEventListener(type, (event) => received.push(`${event.type}:${(event as Touch).pointerId}`));
+      }
+      live.addEventListener("pointercancel", () => {
+        other.dispatchEvent(new Touch("pointerdown", { pointerId: 7, bubbles: true, cancelable: true }));
+      }, { once: true });
+      try {
+        touch("pointerdown", 7);
+        await pass(60);
+        useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+        touch("pointerup", 7);
+        expect(seen).toEqual(["pointerdown:7", "pointercancel:7"]);
+        expect(received).toEqual(["pointerdown:7"]);
+        await pass(1001);
+        useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 0 } } });
+        const click = new Touch("click", { pointerId: 7, bubbles: true, cancelable: true });
+        expect(other.dispatchEvent(click)).toBe(false);
+        expect(click.defaultPrevented).toBe(true);
+        expect(received).toEqual(["pointerdown:7"]);
+      } finally {
+        useGameStore.setState({ waitingFor: original });
+      }
+    });
+
+    it.each(["pointerup", "pointercancel"])(
+      "leaves a press started by the cancelled control's handler to its own lift, after a %s over another picture",
+      async (liftType) => {
+        vi.stubGlobal("PointerEvent", Touch);
+        const view = render(<><Seat strayLand surface="0" /><Seat strayLand surface="1" /></>);
+        await pass(5000);
+        const contentA = view.container.querySelector<HTMLElement>('[data-play-surface="0"] [data-testid="content"]')!;
+        const contentB = view.container.querySelector<HTMLElement>('[data-play-surface="1"] [data-testid="content"]')!;
+        const liveA = contentA.querySelector("button")!;
+        const liveB = contentB.querySelector("button")!;
+        for (const content of [contentA, contentB]) {
+          content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+        }
+        await pass(910);
+        const holdA = view.container.querySelector<HTMLElement>('[data-play-surface="0"] [data-seat-hold]')!;
+        const holdB = view.container.querySelector<HTMLElement>('[data-play-surface="1"] [data-seat-hold]')!;
+        expect(holdA).not.toBeNull();
+        expect(holdB).not.toBeNull();
+        vi.spyOn(document, "elementFromPoint").mockImplementation(() => {
+          if (holdA.style.display === "none") return liveA;
+          if (holdB.style.display === "none") return liveB;
+          return null;
+        });
+        const id = 72;
+        const other = liveA.parentElement!.appendChild(document.createElement("button"));
+        const activated = vi.fn();
+        other.addEventListener("click", activated);
+        liveA.addEventListener("pointercancel", () => {
+          other.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true }));
+        }, { once: true });
+        const original = useGameStore.getState().waitingFor;
+        try {
+          holdA.querySelector("button")!.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+          await pass(60);
+          holdB.querySelector("button")!.dispatchEvent(new Touch(liftType, { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+          await pass(1001);
+          useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+          const click = new Touch("click", { pointerId: id, bubbles: true, cancelable: true });
+          expect(other.dispatchEvent(click)).toBe(false);
+          expect(click.defaultPrevented).toBe(true);
+          expect(activated).not.toHaveBeenCalled();
+        } finally {
+          useGameStore.setState({ waitingFor: original });
+          window.dispatchEvent(new Touch("pointercancel", { pointerId: id }));
+        }
+      },
+    );
+
+    it("ends a rejected queued gesture when its terminal event is replayed", async () => {
+      const { live, touch } = await setup();
+      const original = useGameStore.getState().waitingFor;
+      try {
+        live.addEventListener("pointerdown", () => {
+          useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+        }, { once: true });
+        touch("pointerdown", 9);
+        touch("pointermove", 9);
+        touch("pointerup", 9);
+        await pass(60);
+        await pass(1001);
+        const click = new Touch("click", { pointerId: 9, bubbles: true, cancelable: true });
+        expect(live.dispatchEvent(click)).toBe(true);
+        expect(click.defaultPrevented).toBe(false);
+      } finally {
+        useGameStore.setState({ waitingFor: original });
+      }
+    });
+
+    it.each(["before", "after"] as const)(
+      "ends a press lifted over another seat's picture %s the rows settle",
+      async (when) => {
+        vi.stubGlobal("PointerEvent", Touch);
+        const view = render(<><Seat strayLand surface="0" /><Seat strayLand surface="1" /></>);
+        await pass(5000);
+        const contentA = view.container.querySelector<HTMLElement>('[data-play-surface="0"] [data-testid="content"]')!;
+        const contentB = view.container.querySelector<HTMLElement>('[data-play-surface="1"] [data-testid="content"]')!;
+        const liveA = contentA.querySelector("button")!;
+        const liveB = contentB.querySelector("button")!;
+        for (const content of [contentA, contentB]) {
+          content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+        }
+        await pass(910);
+        const holdA = view.container.querySelector<HTMLElement>('[data-play-surface="0"] [data-seat-hold]')!;
+        const holdB = view.container.querySelector<HTMLElement>('[data-play-surface="1"] [data-seat-hold]')!;
+        expect(holdA).not.toBeNull();
+        expect(holdB).not.toBeNull();
+        vi.spyOn(document, "elementFromPoint").mockImplementation(() => {
+          if (holdA.style.display === "none") return liveA;
+          if (holdB.style.display === "none") return liveB;
+          return null;
+        });
+        const seenA: string[] = [];
+        liveA.addEventListener("pointercancel", () => seenA.push("pointercancel"));
+        const id = 71;
+        try {
+          holdA.querySelector("button")!.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+          if (when === "after") await pass(60);
+          holdB.querySelector("button")!.dispatchEvent(new Touch("pointerup", { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+          await pass(60);
+          expect(seenA).toEqual(["pointercancel"]);
+          expect(view.container.querySelector('[data-play-surface="0"] [data-seat-hold]')).toBeNull();
+          const owed = seenA.length;
+          await pass(1001);
+          liveB.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true }));
+          expect(seenA).toHaveLength(owed);
+        } finally {
+          window.dispatchEvent(new Touch("pointercancel", { pointerId: id }));
+        }
+      },
+    );
   });
 
   it("fits a mounted split pane again when Mutavault animates, and gives the size back when it stops", async () => {
