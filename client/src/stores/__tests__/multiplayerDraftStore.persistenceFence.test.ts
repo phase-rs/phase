@@ -368,7 +368,7 @@ import { DraftAdapter, drainDraftEngineOperations, withDraftEngineOperation, typ
 import { DraftPodHostAdapter } from "../../adapter/draftPodHostAdapter";
 import { P2PDraftHost } from "../../adapter/p2p-draft-host";
 import { Draft27IncompatibilityError, classifyDraft27Compatibility } from "../../adapter/draft-compatibility";
-import { inspectActiveDraftPod, loadActiveDraftPod, saveActiveDraftPod, saveOwnedDraftHostSession } from "../../services/draftPersistence";
+import { draftMatchGameId, inspectActiveDraftPod, loadActiveDraftPod, saveActiveDraftPod, saveOwnedDraftHostSession } from "../../services/draftPersistence";
 import type { PersistedDraftHostSession } from "../../services/draftPersistence";
 import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 
@@ -1997,8 +1997,9 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
     // Fails a replacement's compensation so the installed owner's host has its
     // installation blocked while it stays installed.
-    async function blockInstalledOwner() {
+    async function blockInstalledOwner(arrange?: (installed: Awaited<ReturnType<typeof installOwner>>) => void) {
       const installed = await installOwner();
+      arrange?.(installed);
       const { store } = installed;
       let restoreFailed = false;
       wasmState.importHook = (json, _difficulty, fallback) => {
@@ -2026,8 +2027,9 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
     // A write finds the owner race lost: the host's result is blocked while its
     // installation stays installed.
-    async function loseStorageAuthority() {
+    async function loseStorageAuthority(arrange?: (installed: Awaited<ReturnType<typeof installOwner>>) => void) {
       const installed = await installOwner();
+      arrange?.(installed);
       idbState.setHook = async () => {
         throw Object.assign(new Error("record lost"), { name: "DraftHostRecordConflictError" });
       };
@@ -2039,9 +2041,33 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       return installed;
     }
 
+    // The page's saved-host entry, as DraftPodPage calls it, against the
+    // installed owner of the saved pod the locator names: refused, with the
+    // recovery failure the page shows and retries, and nothing written.
+    async function expectSavedHostEntryRefused(store: typeof useMultiplayerDraftStore, routeToken: number) {
+      const podMod = await import("../draftPodStore");
+      const pod = podMod.useDraftPodStore;
+      expect(inspectActiveDraftPod()).toMatchObject({ type: "present", capture: { id: "installed-owner" } });
+      const writesBefore = idbState.writes.length;
+      await expect(pod.getState().resumeHostedPod({ entry: "host", routeToken })).resolves.toBe("initializationFailure");
+      const failure = pod.getState().hostRecoveryFailure;
+      expect(failure).toMatchObject({ kind: "initializationFailure", routeToken });
+      expect(podMod.isHostedPodRecoveryFailureCurrent(failure, routeToken)).toBe(true);
+      expect(pod.getState().configError).toBe(DRAFT_RECOVERY_CONNECTION_ERROR);
+      // The failure's retry reads the same refusal.
+      await expect(pod.getState().resumeHostedPod({ routeToken: routeToken + 1, expectedFailure: failure! }))
+        .resolves.toBe("initializationFailure");
+      expect(podMod.isHostedPodRecoveryFailureCurrent(pod.getState().hostRecoveryFailure, routeToken + 1)).toBe(true);
+      expect(idbState.writes.length).toBe(writesBefore);
+      // The blocked owner stays installed, and reads as held at the failure's exit.
+      expect(store.getState()).toMatchObject({ role: "host", hostPersistenceId: "installed-owner" });
+      expect(podMod.isDraftPodSessionHeld(store.getState())).toBe(true);
+    }
+
     it("leaves a blocked installed owner without ending its draft, deleting its record, or touching its locator, and repeats", async () => {
       try {
         const { store, hostMod } = await blockInstalledOwner();
+        await expectSavedHostEntryRefused(store, 40);
         const terminate = vi.spyOn(hostMod.P2PDraftHost.prototype, "terminateDraft");
         const locatorBefore = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
         idbState.deletes.length = 0;
@@ -2079,6 +2105,8 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       try {
         const { store } = await blockInstalledOwner();
         await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+        // The page-facing entry reads the same predicate.
+        await expectSavedHostEntryRefused(store, 50);
         // The lock is read through the store's own blocked predicate: a pick is ignored as busy.
         await expect(store.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
         store.getState().reset();
@@ -2115,6 +2143,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         const { store } = await loseStorageAuthority();
         await expect(store.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
         await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+        await expectSavedHostEntryRefused(store, 60);
         const locatorBefore = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
         idbState.deletes.length = 0;
         await expect(store.getState().leave(false)).resolves.toBeUndefined();
@@ -2175,6 +2204,79 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
           podPolicy: "Competitive", persistenceId: "installed-owner",
         })).resolves.toEqual({ status: "opened" });
         await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("resumed");
+        const pod = (await import("../draftPodStore")).useDraftPodStore;
+        await expect(pod.getState().resumeHostedPod({ entry: "host", routeToken: 70 })).resolves.toBe("resumed");
+        expect(pod.getState().hostRecoveryFailure).toBeNull();
+      } finally {
+        vi.resetModules();
+      }
+    });
+
+    /** A Bo1 room launch for the host's own seat, as a pairing's match launch carries it. */
+    function hostRoomLaunch() {
+      const binding = {
+        podId: "installed-owner", matchId: "r1-t0", round: 1, sessionKey: crypto.randomUUID(),
+        lease: crypto.randomUUID(), nonce: crypto.randomUUID(), revision: 0, matchAuthoritySeat: 0,
+      };
+      const deck = { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] };
+      return {
+        type: "HumanHost" as const, matchId: "r1-t0", round: 1, localSeat: 0, opponentSeat: 1,
+        matchRoomCode: "MATCH", matchHostPeerId: "phase2-MATCH", opponentName: "Opponent",
+        matchConfig: { match_type: "Bo1" as const }, binding,
+        deckPayload: { player: deck, opponent: deck, ai_decks: [] },
+        roomAdmission: {
+          binding: {
+            route: "OrdinaryLimited" as const, match: binding, roomCode: "MATCH",
+            lifetime: crypto.randomUUID(), minimumDeckSize: 40,
+            hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
+            gameToPod: [0, 1] as [number, number],
+            podToGame: { 0: 0 as const, 1: 1 as const },
+          },
+          guestVerifier: crypto.randomUUID(),
+          registrations: [null, null] as [null, null],
+        },
+      };
+    }
+    // The host's own seat receives its launch through the host's seat send.
+    const launchToHostSeat = (launch: ReturnType<typeof hostRoomLaunch>) => (installed: Awaited<ReturnType<typeof installOwner>>) => {
+      (Reflect.get(installed.hostA, "sendToSeat") as (seat: number, msg: unknown) => unknown)
+        .call(installed.hostA, 0, { type: "draft_match_start", launch });
+      expect(installed.store.getState()).toMatchObject({ phase: "matchInProgress", matchPairing: { matchId: launch.matchId } });
+    };
+    const roomRequests = (launch: ReturnType<typeof hostRoomLaunch>) => hostRoom.mock.calls
+      .filter(([, options]) => (options as { preferredRoomCode?: string } | undefined)?.preferredRoomCode === launch.roomAdmission.binding.hostEndpoint.roomId);
+
+    it.each([
+      ["a failed replacement", blockInstalledOwner],
+      ["a write that found its storage authority lost", loseStorageAuthority],
+    ] as const)("opens no match room for a host blocked by %s, from Start Match or its match route", async (_cause, block) => {
+      try {
+        const launch = hostRoomLaunch();
+        const { store } = await block(launchToHostSeat(launch));
+        expect(store.getState().matchPairing).toMatchObject({ matchId: launch.matchId });
+        await expect(store.getState().startMatch(new AbortController().signal)).resolves.toBeNull();
+        await expect(store.getState().recoverDraftMatch(draftMatchGameId(launch), new AbortController().signal))
+          .resolves.toEqual({ status: "unavailable" });
+        expect(roomRequests(launch)).toEqual([]);
+      } finally {
+        idbState.setHook = null;
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it.each(["startMatch", "recoverDraftMatch"] as const)("still opens the match room of a host that is not blocked through %s (reach control)", async (entry) => {
+      try {
+        const launch = hostRoomLaunch();
+        const installed = await installOwner();
+        launchToHostSeat(launch)(installed);
+        const route = new AbortController();
+        const opening = entry === "startMatch"
+          ? installed.store.getState().startMatch(route.signal)
+          : installed.store.getState().recoverDraftMatch(draftMatchGameId(launch), route.signal);
+        await vi.waitFor(() => expect(roomRequests(launch)).toHaveLength(1));
+        route.abort();
+        await opening.catch(() => undefined);
       } finally {
         vi.resetModules();
       }

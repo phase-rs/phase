@@ -1287,7 +1287,14 @@ let startingHostSettlement: {
 const hostWorkspaceWrites = new Set<Promise<void>>();
 const hostPicks = new Set<Promise<DraftPickOutcome>>();
 
-function isCurrentOwnerBlocked(): boolean {
+/**
+ * Whether the installed draft owner has lost its storage authority: its host
+ * installation is blocked, or a failed replacement left a block recorded
+ * against it (with no owner installed, the block a failed installation left).
+ * The lifecycle store's entries and the pod store's same-owner resume read this
+ * one predicate rather than deriving their own.
+ */
+export function isCurrentOwnerBlocked(): boolean {
   if (installedDraftOwner?.role === "host" && installedDraftOwner.adapter.isInstallationBlocked) return true;
   return blockedHostInstallation !== null
     && (installedDraftOwner?.lifetime.generation ?? null) === blockedHostInstallation.ownerGeneration;
@@ -5645,6 +5652,8 @@ export const useMultiplayerDraftStore = create<
     );
     // A pod session already detached has no pod left to host or report this match.
     if (!activeWorkspaceAdapter() && recovery?.source !== "retainedGuest") return { status: "unavailable" };
+    // A host that has lost its storage authority cannot keep this match's result, so it opens no room.
+    if (installedDraftOwner?.role === "host" && isCurrentOwnerBlocked()) return { status: "unavailable" };
     if (matchStartInFlight && sameMatchAttempt(matchStartInFlight.launch, matchPairing)
       && !matchStartInFlight.abort.signal.aborted) return { status: "unavailable" };
 

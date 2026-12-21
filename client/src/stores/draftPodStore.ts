@@ -41,6 +41,7 @@ import {
   DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
   DRAFT_RECOVERY_SAVE_ERROR,
   DRAFT_RECOVERY_UNREADABLE_ERROR,
+  isCurrentOwnerBlocked,
   useMultiplayerDraftStore,
   type DraftRole,
   type DraftSessionOpenOutcome,
@@ -1438,7 +1439,12 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           && activeDraft.phase !== "error"
           && activeDraft.hostPersistenceId === meta.id
         ) {
-          return "resumed";
+          if (!isCurrentOwnerBlocked()) return "resumed";
+          set({
+            hostRecoveryFailure: failure("initializationFailure", capture),
+            configError: DRAFT_RECOVERY_CONNECTION_ERROR,
+          });
+          return "initializationFailure";
         }
 
         let loaded: DraftHostSessionLoadResult;
