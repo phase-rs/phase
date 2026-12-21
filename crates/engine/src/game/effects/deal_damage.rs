@@ -6860,6 +6860,7 @@ fn stashed_tail(
             state,
             ability,
             owned_prefix.as_deref().unwrap_or(dealt_before_pause),
+            super::exact_recipient_accumulator(&tail),
         );
         tail.set_direct_damage_result(Some(awaiting), owner);
     }
@@ -10821,6 +10822,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
                     amount: 0,
                     excess: None,
                     recipient: AwaitedDamageRecipient::None,
+                    exact_recipients: None,
                     fight_fought_creature: None,
                 }),
                 batch_owner,

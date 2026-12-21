@@ -16323,7 +16323,7 @@ fn forgotten_cellar_unlock_trigger_grants_casts_and_installs_the_redirect() {
     let redirect = execute.sub_ability.as_ref().expect("the redirect clause");
     let Effect::AddTargetReplacement {
         replacement,
-        target: TargetFilter::None,
+        target: ReplacementRecipient::Filter(TargetFilter::None),
     } = redirect.effect.as_ref()
     else {
         panic!("a resolution-installed replacement, got {redirect:?}");
@@ -53543,7 +53543,10 @@ fn effect_next_time_source_combat_damage_doubles() {
     else {
         panic!("expected AddTargetReplacement, got: {e:?}");
     };
-    assert_eq!(target, TargetFilter::TriggeringSource);
+    assert_eq!(
+        target,
+        ReplacementRecipient::Filter(TargetFilter::TriggeringSource)
+    );
     assert_eq!(
         replacement.damage_modification,
         Some(DamageModification::Double)
@@ -53576,7 +53579,10 @@ fn effect_triggered_damage_replacement_accepts_controlled_by_wording() {
     else {
         panic!("expected AddTargetReplacement, got: {e:?}");
     };
-    assert_eq!(target, TargetFilter::TriggeringPlayer);
+    assert_eq!(
+        target,
+        ReplacementRecipient::Filter(TargetFilter::TriggeringPlayer)
+    );
     assert_eq!(replacement.event, ReplacementEvent::DamageDone);
     assert_eq!(
         replacement.damage_modification,
@@ -53599,7 +53605,7 @@ fn effect_global_damage_modification_duration_shell_form_lifts() {
     else {
         panic!("expected AddTargetReplacement, got: {e:?}");
     };
-    assert_eq!(target, TargetFilter::None);
+    assert_eq!(target, ReplacementRecipient::Filter(TargetFilter::None));
     assert_eq!(replacement.event, ReplacementEvent::DamageDone);
     assert_eq!(
         replacement.damage_modification,
@@ -53624,7 +53630,7 @@ fn effect_global_damage_modification_in_clause_form_still_stamps_eot() {
     else {
         panic!("expected AddTargetReplacement, got: {e:?}");
     };
-    assert_eq!(target, TargetFilter::None);
+    assert_eq!(target, ReplacementRecipient::Filter(TargetFilter::None));
     assert_eq!(replacement.event, ReplacementEvent::DamageDone);
     assert!(matches!(
         replacement.damage_modification,
@@ -53669,7 +53675,7 @@ fn approach_my_molten_realm_full_oracle_parses_duration_bound_doubler() {
             replacement,
             target,
         } => {
-            assert_eq!(*target, TargetFilter::None);
+            assert_eq!(*target, ReplacementRecipient::Filter(TargetFilter::None));
             assert_eq!(replacement.event, ReplacementEvent::DamageDone);
             assert_eq!(
                 replacement.damage_modification,
@@ -54362,13 +54368,13 @@ fn effect_flip_coin_branches_keep_next_time_replacements() {
     assert!(matches!(
         win.effect.as_ref(),
         Effect::AddTargetReplacement { replacement, target }
-            if *target == TargetFilter::TriggeringSource
+            if target.filter() == Some(&TargetFilter::TriggeringSource)
                 && replacement.damage_modification == Some(DamageModification::Double)
     ));
     assert!(matches!(
         lose.effect.as_ref(),
         Effect::AddTargetReplacement { replacement, target }
-            if *target == TargetFilter::TriggeringSource
+            if target.filter() == Some(&TargetFilter::TriggeringSource)
                 && matches!(
                     replacement.shield_kind,
                     crate::types::ability::ShieldKind::Prevention { .. }
@@ -64071,7 +64077,7 @@ fn when_next_cast_pronoun_pin_keeps_other_bindings() {
         matches!(
             &*effect.effect,
             Effect::AddTargetReplacement {
-                target: TargetFilter::None,
+                target: ReplacementRecipient::Filter(TargetFilter::None),
                 ..
             }
         ),
@@ -64131,8 +64137,8 @@ fn next_cast_counter_riders_install_the_pinned_entry_replacement() {
             );
         };
         assert_eq!(
-            target,
-            &TargetFilter::None,
+            target.filter(),
+            Some(&TargetFilter::None),
             "{card}: the install must be floating"
         );
         assert_eq!(
@@ -67163,7 +67169,7 @@ fn leave_battlefield_exile_rider_adds_replacement() {
             target,
         } = &*def.effect
         {
-            assert_eq!(*target, TargetFilter::Any);
+            assert_eq!(*target, ReplacementRecipient::Filter(TargetFilter::Any));
             return Some(replacement);
         }
         def.sub_ability.as_deref().and_then(find_added_replacement)
@@ -76058,8 +76064,8 @@ fn dont_blink_lifts_to_floating_zone_redirect_replacement() {
         panic!("expected AddTargetReplacement, got {:?}", ability.effect);
     };
     assert_eq!(
-        *target,
-        TargetFilter::None,
+        target.filter(),
+        Some(&TargetFilter::None),
         "global install uses target None"
     );
     assert_eq!(replacement.event, ReplacementEvent::ChangeZone);
@@ -82921,7 +82927,7 @@ fn leave_battlefield_rider_accepts_tilde_selfref_6566() {
     else {
         panic!("expected AddTargetReplacement");
     };
-    assert_eq!(target, TargetFilter::Any);
+    assert_eq!(target, ReplacementRecipient::Filter(TargetFilter::Any));
     assert_eq!(replacement.event, ReplacementEvent::Moved);
     assert_eq!(replacement.valid_card, Some(TargetFilter::SelfRef));
     let exec = replacement.execute.expect("execute present");
@@ -83019,7 +83025,7 @@ fn leave_battlefield_exile_replacement_matches_6538_shape() {
         targeted,
         Effect::AddTargetReplacement {
             replacement: Box::new(expected),
-            target: TargetFilter::Any,
+            target: TargetFilter::Any.into(),
         }
     );
 }
@@ -118662,10 +118668,8 @@ fn assert_mass_damage_die_exile_shape(
     };
     assert_eq!(
         *target,
-        TargetFilter::TrackedSet {
-            id: TrackedSetId(0)
-        },
-        "{name}: the anaphor names the damaged set, not a declared target"
+        ReplacementRecipient::PriorDamageRecipients,
+        "{name}: the anaphor names this instruction's damage recipients"
     );
     assert_eq!(replacement.event, ReplacementEvent::Moved);
     assert_eq!(
@@ -118826,34 +118830,80 @@ fn die_exile_rider_carries_the_subjects_card_type_noun() {
     );
 }
 
-/// Scope boundary, NOT a correctness claim: a SINGLE-target damage clause keeps
-/// the `Any` route (its declared target is the recipient). That rider installs
-/// regardless of whether damage was dealt, a pre-existing defect tracked as
-/// phase-rs/phase#10965; this pin flips when that issue lands. Reach-guard: the
-/// head is `DealDamage` and the rider exists.
 #[test]
-fn die_exile_rider_after_single_target_damage_keeps_any_route() {
-    let def = parse_effect_chain(
-        "Pillar of Flame deals 2 damage to any target. If a creature dealt damage this way would die this turn, exile it instead.",
-        AbilityKind::Spell,
-    );
-    assert!(
-        matches!(&*def.effect, Effect::DealDamage { .. }),
-        "head must be DealDamage, got {:?}",
-        def.effect
-    );
-    let rider = def.sub_ability.as_ref().expect("die-exile rider");
-    assert!(
-        matches!(
-            &*rider.effect,
-            Effect::AddTargetReplacement {
-                target: TargetFilter::Any,
-                ..
-            }
+fn single_target_die_exile_distinguishes_delivery_from_declared_target() {
+    for (oracle, expected) in [
+        (
+            "Pillar of Flame deals 2 damage to any target. If a creature dealt damage this way would die this turn, exile it instead.",
+            ReplacementRecipient::PriorDamageRecipients,
         ),
-        "single-target riders keep Any (#10965), got {:?}",
-        rider.effect
+        (
+            "Scorching Dragonfire deals 3 damage to target creature or planeswalker. If that creature or planeswalker would die this turn, exile it instead.",
+            TargetFilter::Any.into(),
+        ),
+    ] {
+        let def = parse_effect_chain(oracle, AbilityKind::Spell);
+        assert!(matches!(&*def.effect, Effect::DealDamage { .. }), "{oracle}");
+        let rider = def.sub_ability.as_ref().expect("die-exile rider");
+        let Effect::AddTargetReplacement { target, .. } = rider.effect.as_ref() else {
+            panic!("{oracle}: expected die-exile rider, got {:?}", rider.effect);
+        };
+        assert_eq!(*target, expected, "{oracle}");
+    }
+}
+
+#[test]
+fn compound_damage_and_creature_source_keep_their_existing_die_exile_binding() {
+    let spike = parse_oracle_text(
+        "Devoid (This card has no color.)\nSerpentine Spike deals 2 damage to target creature, 3 damage to another target creature, and 4 damage to a third target creature. If a creature dealt damage this way would die this turn, exile it instead.",
+        "Serpentine Spike",
+        &["Devoid".into()],
+        &["Sorcery".into()],
+        &[],
     );
+    let doctor = parse_oracle_text(
+        "Whenever one or more other permanents phase out and whenever one or more other cards are put into exile from anywhere, put a time counter on The War Doctor.\nWhenever The War Doctor attacks, it deals damage equal to the number of time counters on it to any target. If a creature dealt damage this way would die this turn, exile it instead.",
+        "The War Doctor",
+        &[],
+        &["Creature".into()],
+        &["Time Lord".into(), "Doctor".into()],
+    );
+    let spike_damage = spike
+        .abilities
+        .iter()
+        .find(|def| matches!(*def.effect, Effect::DealDamage { .. }))
+        .expect("split damage head");
+    let attack = doctor
+        .triggers
+        .iter()
+        .find(|def| def.mode == TriggerMode::Attacks)
+        .expect("attack trigger");
+    let attack_damage = attack.execute.as_deref().expect("attack damage");
+    for (head, damage_nodes) in [(spike_damage, 3), (attack_damage, 1)] {
+        let mut node = head;
+        for _ in 0..damage_nodes {
+            assert!(
+                matches!(*node.effect, Effect::DealDamage { .. }),
+                "{:?}",
+                node.effect
+            );
+            node = node
+                .sub_ability
+                .as_deref()
+                .expect("damage continues to the die-exile rider");
+        }
+        assert!(
+            matches!(
+                node.effect.as_ref(),
+                Effect::AddTargetReplacement {
+                    target: ReplacementRecipient::Filter(TargetFilter::Any),
+                    ..
+                }
+            ),
+            "{:?}",
+            node.effect
+        );
+    }
 }
 
 /// Every `Typed` leg of a (possibly `Or`/`And`-wrapped) filter.
@@ -124947,7 +124997,7 @@ fn token_creation_replacement_installer_requires_a_token_creation_event() {
     );
     let Some(Effect::AddTargetReplacement {
         replacement,
-        target: TargetFilter::None,
+        target: ReplacementRecipient::Filter(TargetFilter::None),
     }) = kaya
     else {
         panic!("Kaya's −2 must install a floating token replacement: {kaya:?}");

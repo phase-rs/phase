@@ -27968,8 +27968,8 @@ pub enum Effect {
     /// no per-target inference of `damage_target_filter`.
     AddTargetReplacement {
         replacement: Box<ReplacementDefinition>,
-        #[serde(default = "default_target_filter_any")]
-        target: TargetFilter,
+        #[serde(default = "default_replacement_recipient")]
+        target: ReplacementRecipient,
     },
     /// Apply a game-level restriction (e.g., disable damage prevention per CR 615.12).
     AddRestriction {
@@ -33009,6 +33009,84 @@ pub enum GrantedAbilityScope {
 
 pub fn default_target_filter_any() -> TargetFilter {
     TargetFilter::Any
+}
+
+fn default_replacement_recipient() -> ReplacementRecipient {
+    TargetFilter::Any.into()
+}
+
+/// CR 614.1a: whom the installed replacement affects. An instruction's
+/// actual damage deliveries are not a target filter (CR 115.10a).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "ReplacementRecipientWire")]
+pub enum ReplacementRecipient {
+    Filter(TargetFilter),
+    /// CR 608.2c + CR 614.9 + CR 615.6: objects actually dealt positive damage
+    /// by the immediately preceding instruction, after redirection and prevention.
+    PriorDamageRecipients,
+}
+
+// Keep the legacy `target` value unwrapped for card exports and saved states.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ReplacementRecipientWire {
+    Prior(DamageRecipientTag),
+    Filter(TargetFilter),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type")]
+enum DamageRecipientTag {
+    PriorDamageRecipients,
+}
+
+impl From<ReplacementRecipientWire> for ReplacementRecipient {
+    fn from(wire: ReplacementRecipientWire) -> Self {
+        match wire {
+            ReplacementRecipientWire::Prior(DamageRecipientTag::PriorDamageRecipients) => {
+                Self::PriorDamageRecipients
+            }
+            ReplacementRecipientWire::Filter(filter) => Self::Filter(filter),
+        }
+    }
+}
+
+impl Serialize for ReplacementRecipient {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Filter(filter) => filter.serialize(serializer),
+            Self::PriorDamageRecipients => {
+                DamageRecipientTag::PriorDamageRecipients.serialize(serializer)
+            }
+        }
+    }
+}
+
+impl From<TargetFilter> for ReplacementRecipient {
+    fn from(filter: TargetFilter) -> Self {
+        Self::Filter(filter)
+    }
+}
+
+impl ReplacementRecipient {
+    pub fn filter(&self) -> Option<&TargetFilter> {
+        match self {
+            Self::Filter(filter) => Some(filter),
+            Self::PriorDamageRecipients => None,
+        }
+    }
+}
+
+impl Effect {
+    pub fn reads_prior_damage_recipients(&self) -> bool {
+        matches!(
+            self,
+            Self::AddTargetReplacement {
+                target: ReplacementRecipient::PriorDamageRecipients,
+                ..
+            }
+        )
+    }
 }
 
 /// Default number of random nonland cards a Heist looks at (Arena reminder: 3).
