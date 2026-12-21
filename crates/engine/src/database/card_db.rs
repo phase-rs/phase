@@ -968,36 +968,53 @@ impl CardDatabase {
         &self.bracket_lists.version
     }
 
-    /// The printed front-face name a submitted name denotes, for curated-list
-    /// lookup: WotC lists name the card by its front face (CR 712.8a: a
-    /// double-faced card outside the game has only its front face's
-    /// characteristics), and a back-face spelling must query as its front
-    /// face — the bundled list holds "Tergrid, God of Fright", not
-    /// "Tergrid's Lantern". `None` when `name` does not resolve to a face.
-    /// `faces_of_card` returns siblings in oracle-index order, whose tiebreak
-    /// puts the lowest face order first: the front face.
-    fn front_face_name(&self, name: &str) -> Option<String> {
-        let resolved = self.resolve_name(name)?;
-        let face = self.face_index.get(&resolved.key)?;
-        self.faces_of_card(face)
-            .into_iter()
-            .next()
-            .map(|front| front.name.clone())
+    /// Printed names to query the bundled lists under for a submitted name.
+    /// WotC lists name the card by its front face (CR 712.8a: a double-faced
+    /// card outside the game has only its front face's characteristics), so a
+    /// back-face spelling ("Tergrid's Lantern") must query as its front face
+    /// ("Tergrid, God of Fright"). Uses the first face in oracle-index order,
+    /// whose tiebreak sorts by recorded face order — but only when the export
+    /// records the order for every face of the card. Without recorded order
+    /// there is no front face to pick (older exports predate the face-order
+    /// index), so every face of the card is queried instead. Empty when `name`
+    /// does not resolve to a face at all.
+    fn bundled_lookup_names(&self, name: &str) -> Vec<String> {
+        let resolved = match self.resolve_name(name) {
+            Some(resolved) => resolved,
+            None => return Vec::new(),
+        };
+        let face = match self.face_index.get(&resolved.key) {
+            Some(face) => face,
+            None => return Vec::new(),
+        };
+        let faces = self.faces_of_card(face);
+        let ordered = faces
+            .iter()
+            .all(|card| self.face_order_index.contains_key(&card.name.to_lowercase()));
+        if ordered {
+            // Every face, including a lone face, has recorded order: the
+            // first one is the front face.
+            return faces.into_iter().next().map(|front| front.name.clone()).into_iter().collect();
+        }
+        faces.into_iter().map(|card| card.name.clone()).collect()
     }
 
     fn signals_for_single_face(&self, name: &str) -> BracketSignals {
         let key = self.lookup_key(name);
-        // Query the bundled lists by the resolved printed name so supported
-        // short names ("One Ring") match the curated spelling ("The One
-        // Ring"), and back-face spellings ("Tergrid's Lantern") match the
-        // curated front-face spelling ("Tergrid, God of Fright"). Names the
-        // database cannot resolve keep the submitted spelling: a card from a
-        // set the export does not know yet can still be curated.
-        let list_name = self
-            .front_face_name(name)
-            .or_else(|| self.canonical_name(name))
-            .unwrap_or_else(|| name.to_string());
-        let mut axes: BTreeSet<BracketAxis> = self.bracket_lists.signals_for(&list_name).axes();
+        // Query the bundled lists under the card's front-face spelling(s) so
+        // supported short names ("One Ring") match the curated spelling
+        // ("The One Ring") and back-face spellings ("Tergrid's Lantern")
+        // match the curated front-face spelling ("Tergrid, God of Fright").
+        // Names the database cannot resolve keep the submitted spelling: a
+        // card from a set the export does not know yet can still be curated.
+        let mut list_names = self.bundled_lookup_names(name);
+        if list_names.is_empty() {
+            list_names.push(name.to_string());
+        }
+        let mut axes: BTreeSet<BracketAxis> = BTreeSet::new();
+        for list_name in &list_names {
+            axes.extend(self.bracket_lists.signals_for(list_name).axes());
+        }
         if !self.ignore_stamps {
             if let Some(card_signals) = self.bracket_signals_by_name.get(&key) {
                 axes.extend(card_signals.axes());

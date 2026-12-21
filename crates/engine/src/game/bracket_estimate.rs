@@ -1339,67 +1339,82 @@ mod tests {
     /// still floors to B4 and four still floor to B5 — while a card the
     /// December update removed (Consecrated Sphinx, still stamped here as it
     /// would be in a stale export) reads clean instead of staying flagged.
+    /// The Tergrid assertions run both with the export's recorded face order
+    /// and without it (older exports predate the face-order index): the
+    /// front-face query must hold either way.
     #[test]
     fn stale_export_without_the_pfm_field_still_floors_fast_mana() {
-        let db = CardDatabase::from_json_str(CARD_DATA_WITHOUT_PFM_FIELD).unwrap();
-        let one = estimate_bracket(
-            &deck(vec!["Known Commander"], vec!["Ancient Tomb"]),
-            &db,
-            &ComboTable::default(),
-        )
-        .unwrap();
-        assert_eq!(one.tier, CommanderBracketTier::Optimized);
-        let four = estimate_bracket(
-            &deck(
-                vec!["Known Commander"],
-                vec!["Ancient Tomb", "Chrome Mox", "Mana Vault", "Mox Diamond"],
-            ),
-            &db,
-            &ComboTable::default(),
-        )
-        .unwrap();
-        assert_eq!(four.tier, CommanderBracketTier::Cedh);
+        let without_face_order = CARD_DATA_WITHOUT_PFM_FIELD
+            .replace(",\n            \"face_index\": 0\n", "\n")
+            .replace(",\n            \"face_index\": 1\n", "\n");
         assert!(
-            db.bracket_signals_for("Consecrated Sphinx").is_clean(),
-            "a December-removed card stays clean under the authority list"
+            !without_face_order.contains("face_index"),
+            "the unordered variant must actually drop the field"
         );
-        // A supported short name resolves to the curated spelling before the
-        // bundled lookup, so both spellings estimate identically even though
-        // the export carries no stamps for either.
-        let spelled_out = estimate_bracket(
-            &deck(vec!["Known Commander"], vec!["The One Ring"]),
-            &db,
-            &ComboTable::default(),
-        )
-        .unwrap();
-        let shortened = estimate_bracket(
-            &deck(vec!["Known Commander"], vec!["One Ring"]),
-            &db,
-            &ComboTable::default(),
-        )
-        .unwrap();
-        assert_eq!(spelled_out.tier, CommanderBracketTier::Upgraded);
-        assert_eq!(shortened.tier, spelled_out.tier);
-        // A back-face spelling queries the bundled list as its front face,
-        // so front, back, and combined spellings all report the same B3 with
-        // one Game Changer.
-        for name in [
-            "Tergrid, God of Fright",
-            "Tergrid's Lantern",
-            "Tergrid, God of Fright // Tergrid's Lantern",
+        for (label, json) in [
+            ("with face order", CARD_DATA_WITHOUT_PFM_FIELD),
+            ("without face order", without_face_order.as_str()),
         ] {
-            let estimate = estimate_bracket(
-                &deck(vec!["Known Commander"], vec![name]),
+            let db = CardDatabase::from_json_str(json).unwrap();
+            let one = estimate_bracket(
+                &deck(vec!["Known Commander"], vec!["Ancient Tomb"]),
                 &db,
                 &ComboTable::default(),
             )
             .unwrap();
-            assert_eq!(estimate.tier, CommanderBracketTier::Upgraded, "{name}");
-            assert_eq!(
-                estimate.axes[&BracketAxis::GameChangers].count,
-                1,
-                "{name} counts one Game Changer"
+            assert_eq!(one.tier, CommanderBracketTier::Optimized, "{label}");
+            let four = estimate_bracket(
+                &deck(
+                    vec!["Known Commander"],
+                    vec!["Ancient Tomb", "Chrome Mox", "Mana Vault", "Mox Diamond"],
+                ),
+                &db,
+                &ComboTable::default(),
+            )
+            .unwrap();
+            assert_eq!(four.tier, CommanderBracketTier::Cedh, "{label}");
+            assert!(
+                db.bracket_signals_for("Consecrated Sphinx").is_clean(),
+                "a December-removed card stays clean under the authority list ({label})"
             );
+            // A supported short name resolves to the curated spelling before
+            // the bundled lookup, so both spellings estimate identically even
+            // though the export carries no stamps for either.
+            let spelled_out = estimate_bracket(
+                &deck(vec!["Known Commander"], vec!["The One Ring"]),
+                &db,
+                &ComboTable::default(),
+            )
+            .unwrap();
+            let shortened = estimate_bracket(
+                &deck(vec!["Known Commander"], vec!["One Ring"]),
+                &db,
+                &ComboTable::default(),
+            )
+            .unwrap();
+            assert_eq!(spelled_out.tier, CommanderBracketTier::Upgraded, "{label}");
+            assert_eq!(shortened.tier, spelled_out.tier, "{label}");
+            // A back-face spelling queries the bundled list as its front
+            // face, so front, back, and combined spellings all report the
+            // same B3 with one Game Changer.
+            for name in [
+                "Tergrid, God of Fright",
+                "Tergrid's Lantern",
+                "Tergrid, God of Fright // Tergrid's Lantern",
+            ] {
+                let estimate = estimate_bracket(
+                    &deck(vec!["Known Commander"], vec![name]),
+                    &db,
+                    &ComboTable::default(),
+                )
+                .unwrap();
+                assert_eq!(estimate.tier, CommanderBracketTier::Upgraded, "{label} {name}");
+                assert_eq!(
+                    estimate.axes[&BracketAxis::GameChangers].count,
+                    1,
+                    "{label} {name} counts one Game Changer"
+                );
+            }
         }
     }
 
