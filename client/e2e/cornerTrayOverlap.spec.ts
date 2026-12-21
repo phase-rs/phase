@@ -1654,11 +1654,18 @@ test.describe("live band fit at 1366x768", () => {
         }
         const sweepStart = Math.max(1, cornerScale, Number(cap));
 
-        // Seed both declarations before counting changes to their values frame by frame.
+        // Clear both declarations before counting, so adding them starts from their absence.
+        style.removeProperty("transform");
+        style.removeProperty(capProperty);
+        await waitFrames(3);
+        const before = count;
+
+        // Add both on the first frame, then change their values frame by frame.
+        await nextFrame();
         style.transform = "translate(0px, 0px)";
         style.setProperty(capProperty, String(sweepStart));
-        await waitFrames(2);
-        const before = count;
+        await waitFrames(3);
+        const afterAdd = count;
         for (let frame = 1; frame <= 30; frame += 1) {
           await nextFrame();
           style.transform = `translate(${frame % 7 - 3}px, ${(2 * frame) % 5 - 2}px)`;
@@ -1667,17 +1674,25 @@ test.describe("live band fit at 1366x768", () => {
         await waitFrames(3);
         const afterSweep = count;
 
+        // Clear both again, as the board does when the shake and the cap end.
+        style.removeProperty("transform");
+        style.removeProperty(capProperty);
+        await waitFrames(3);
+        const afterClear = count;
+
         style.setProperty(pilesProperty, "1.2");
         await waitFrames(3);
-        return { before, afterSweep, afterPilesScale: count };
+        return { before, afterAdd, afterSweep, afterClear, afterPilesScale: count };
       } finally {
         Element.prototype.getBoundingClientRect = originalRect;
         for (const { property, value, priority } of originalStyles) style.setProperty(property, value, priority);
       }
     }, hudSelector);
 
+    expect(reads.afterAdd, "adding board shake and corner cap declarations").toBe(reads.before);
     expect(reads.afterSweep, "board shake and corner cap writes").toBe(reads.before);
-    expect(reads.afterPilesScale, "piles scale change").toBeGreaterThan(reads.afterSweep);
+    expect(reads.afterClear, "clearing board shake and corner cap declarations").toBe(reads.before);
+    expect(reads.afterPilesScale, "piles scale change").toBeGreaterThan(reads.afterClear);
   });
 
   test("refits a bar parked on the right when the rail moves above the band and Escape closes the editor", async ({ page }) => {
@@ -1832,6 +1847,98 @@ test.describe("live band fit at 1366x768", () => {
     await expect.poll(() => bandProblems(boardColumn(page))).toEqual([]);
     expect(await savedWidgetOffset(page)).toEqual(saved);
   });
+});
+
+// The saved-rail 'middle' cases at 1366x768 have no room beside the rail, so bandProblems exempts
+// probes the rail covers. With a wide board the rail fits inside the column with the whole band
+// in the pocket between the piles and the rail: the band must take that pocket rather than stay at
+// its padded centre under the rail, and every hand card and bar button must take the pointer with
+// no exemption.
+test.describe("a rail inside the board with room beside it", () => {
+  for (const [width, height] of [[1920, 1080], [1600, 900]] as const) {
+    test.describe(`${width}x${height}`, () => {
+      test.use({ viewport: { width, height }, hasTouch: false });
+
+      test("keeps the band in the pocket beside the rail with nothing of it under the rail", async ({ page }) => {
+        await loadBoard(page, 2, "art_crop");
+        const board = page.locator("[data-game-board-column]");
+        const rail = page.locator("[data-flex-zone='actionRail']");
+        const splitter = page.locator("[data-flex-splitter='top']");
+        // The shortcut is only heard once the board has mounted its hand.
+        await expect(page.locator("[data-slim-player-hand] [data-hand-card]")).toHaveCount(6);
+        await page.keyboard.press("Control+Shift+L");
+        await expect(splitter).toBeVisible();
+
+        // Put the rail's left edge 120px right of where the band's right end would be if the band
+        // started at the pile cluster's right edge: pilesRight + bandWidth + 120.
+        const dx = await page.evaluate(() => {
+          const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+          const railBox = document.querySelector("[data-flex-zone='actionRail']")!.getBoundingClientRect();
+          const boxes = [
+            ...Array.from(document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")),
+            ...Array.from(document.querySelectorAll("[data-player-bar-slot] [data-two-mains]")),
+          ].map((node) => node.getBoundingClientRect());
+          if (boxes.length === 0) throw new Error("The band has no painted boxes to measure");
+          const bandWidth = Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left));
+          const piles = document.querySelector("[data-flex-zone='playerPiles']")?.getBoundingClientRect();
+          const pilesRight = piles && piles.width > 0 ? piles.right : column.left;
+          // The centring needs the band's padded width (the hand's side padding and the strip's end padding
+          // come on top of the painted boxes) plus its minimum gap on each side, so leave 120px of slack.
+          const targetLeft = pilesRight + bandWidth + 120;
+          if (targetLeft + railBox.width > column.right) {
+            throw new Error(
+              `The ${innerWidth}x${innerHeight} board has no room for a rail inside the column beside the ` +
+              `band: the rail would end at ${targetLeft + railBox.width}px, past the column's right edge ${column.right}px`,
+            );
+          }
+          return targetLeft - railBox.left;
+        });
+        await dragRail(page, rail, dx);
+        await page.keyboard.press("Escape");
+        await expect(splitter).toHaveCount(0);
+
+        // No exemption: the rail is beside the band now, so every hand card and the bar strip must be
+        // inside the board column taking the pointer, and the middle card and first bar button must
+        // take the pointer at their probes.
+        await expect.poll(() => bandProblems(board), "the band fits beside the rail without an exemption").toEqual([]);
+        // The band sits in the pocket between the piles and the rail, overlapping the rail vertically,
+        // and none of its painted boxes intersects the rail's painted box horizontally.
+        await expect.poll(() => page.evaluate(() => {
+          const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+          const railBox = document.querySelector("[data-flex-zone='actionRail']")!.getBoundingClientRect();
+          const boxes = [
+            ...Array.from(document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")),
+            ...Array.from(document.querySelectorAll("[data-player-bar-slot] [data-two-mains]")),
+          ].map((node) => node.getBoundingClientRect());
+          const piles = document.querySelector("[data-flex-zone='playerPiles']")?.getBoundingClientRect();
+          const pilesRight = piles && piles.width > 0 ? piles.right : column.left;
+          const bandWidth = Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left));
+          const bandTop = Math.min(...boxes.map((box) => box.top));
+          const bandBottom = Math.max(...boxes.map((box) => box.bottom));
+          return {
+            sideFits: railBox.left - pilesRight >= bandWidth,
+            railOverlapsBand: railBox.top < bandBottom && railBox.bottom > bandTop,
+            bandClearOfRail: boxes.every((box) => box.right <= railBox.left || box.left >= railBox.right),
+            // No hand card (probed 6px below its top edge, as in use) and no enabled bar control has the rail
+            // under its probe point. (Fan cards overlap each other, so only the rail counts as covering.)
+            covered: [
+              ...Array.from(document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")).filter((card) => {
+                const box = card.getBoundingClientRect();
+                return !!document.elementFromPoint(box.left + box.width / 2, box.top + 6)?.closest("[data-flex-zone='actionRail']");
+              }).map(() => "hand card"),
+              ...Array.from(document.querySelectorAll("[data-player-bar-slot] button:enabled")).filter((button) => {
+                const box = button.getBoundingClientRect();
+                return button.getClientRects().length > 0 && getComputedStyle(button).visibility === "visible" &&
+                  !!document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest("[data-flex-zone='actionRail']");
+              }).map(() => "bar control"),
+            ],
+          };
+        }), "the band sits in the pocket beside the piles, clear of the overlapping rail").toEqual({
+          sideFits: true, railOverlapsBand: true, bandClearOfRail: true, covered: [],
+        });
+      });
+    });
+  }
 });
 
 // The commander's home grows with the rail, so it is part of what limits an enlargement beside the

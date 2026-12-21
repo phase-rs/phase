@@ -1,6 +1,11 @@
 import { useLayoutEffect, useState } from "react";
 
+import { layoutStyleKey } from "./layoutStyleKey.ts";
 import type { WidgetOffsetBounds } from "./useDraggableWidget.ts";
+
+/** Board-column inline declarations that move the column with the bar or feed the corner zoom, never
+ *  the bar's own home: adding, changing or clearing one alone must not measure the bar again. */
+const IGNORED_LAYOUT_STYLE = ["transform", "translate", "rotate", "scale", "--corner-grow-cap"] as const;
 
 /**
  * Where the docked bar may stand: a drag lands, and a saved offset is shown, with the whole bar inside the
@@ -24,12 +29,14 @@ export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undef
     // so the bar's home relative to the column stays put. --corner-grow-cap feeds --corner-zoom for the rail,
     // the attack-target overlay, its restore tab and the dialog height cap. It does not size the bar or its home.
     // If the rail affects the bar's home, we observe changes to --band-centre-shift or to a non-ignored style
-    // value or class on the slot or an ancestor through the column.
-    // Only the board column is filtered: a transform on the slot or on any other ancestor moves the bar against
-    // the column and must still count.
+    // declaration or class on the slot or an ancestor through the column.
+    // Only the board column's style is filtered, by its parsed declarations (see layoutStyleKey): a transform,
+    // translate, rotate, scale or --corner-grow-cap on it moves the bar with the column, while the same
+    // declaration on the slot or on any other ancestor moves the bar against the column and must still count.
     const layoutValue = (node: EventTarget | null, name: string, value: string | null) =>
       name === "style" && node === column
-        ? (value ?? "").replace(/(^|;)\s*(transform|translate|rotate|scale|--corner-grow-cap)\s*:[^;]*/g, "$1") : value ?? "";
+        ? layoutStyleKey(value, IGNORED_LAYOUT_STYLE)
+        : value ?? "";
     const layout = new MutationObserver((records) => {
       if (records.some((record) => record.attributeName &&
         layoutValue(record.target, record.attributeName, (record.target as HTMLElement).getAttribute(record.attributeName)) !==
