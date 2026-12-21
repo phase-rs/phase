@@ -303,13 +303,11 @@ describe("cardFlightSpecFor", () => {
   });
 
   it("a cancelled cast of another player's card returns to the owner's hand", () => {
-    // Sen Triplets — {2}{W}{U}{B} Legendary Artifact Creature — Human Wizard 3/3;
-    // “At the beginning of your upkeep, choose target opponent. This turn, that
-    // player can't cast spells or activate abilities and plays with their hand
-    // revealed. You may play lands and cast spells from that player's hand this
-    // turn.” Seat 0 casts seat 1's Lightning Bolt (“Lightning Bolt deals 3 damage
-    // to any target.”); cancelling returns it to its owner's hand (CR 733.1), not
-    // the caster's.
+    // A routing check on a hand-built state. Silent-Blade Oni (“Whenever this
+    // creature deals combat damage to a player, look at that player's hand. You
+    // may cast a spell from among those cards without paying its mana cost.”)
+    // lets seat 0 cast seat 1's Lightning Bolt; backing out of the cast returns
+    // it to its owner's hand (CR 733.1), not the caster's.
     const coral = { seat: 0, sleeve: { type: "Pattern", pattern: "Slash", color: "#763137" } } as const;
     const slate = { seat: 1, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } } as const;
     const players = buildPlayers([{ id: 0, sleeve: coral.sleeve }, { id: 1, sleeve: slate.sleeve }]);
