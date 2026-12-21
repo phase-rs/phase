@@ -894,6 +894,8 @@
     "collapsePanel": "Zwiń panel stosu",
     "expandPanelWithCount": "Pokaż stos ({{count}}), następny: {{next}}",
     "allTargets": "Wszystkie cele",
+    "allTargetsIllegal": "Wszystkie cele są nielegalne",
+    "allTargetsIllegalAnnouncement": "{{name}}: wszystkie cele są nielegalne",
     "moreTargets_one": "+{{count}} więcej",
     "moreTargets_other": "+{{count}} więcej",
     "moreTargets_few": "+{{count}} więcej",

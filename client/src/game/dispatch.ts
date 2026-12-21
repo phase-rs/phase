@@ -9,6 +9,8 @@ import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHol
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
+import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
+import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
 import { director } from "../animation/director";
 import { skipsDrawMotion } from "../animation/cardFlightTiming";
 import { commitPresentationTail, discardPresentationTail } from "../animation/presentationTail";
@@ -1012,6 +1014,11 @@ async function runAction(
   }
   if (!isDispatchContextCurrent(generation, session)) return lost();
   const newState = snapshotResult.state;
+  if (!automated && !aiSeatIds.includes(actor) && !result.stale
+    && (gameState.stack.length !== newState.stack.length
+      || gameState.stack.some((entry, index) => entry.id !== newState.stack[index].id))) {
+    endTargetsIllegalHolds();
+  }
 
   // 3c. Feed the throughput tracker: count stack entries that left the stack
   //     this action (resolved, countered, or otherwise removed), id-diffed so a
@@ -1098,11 +1105,21 @@ async function runAction(
   //    applies speed × stack pressure once (so the snapshot cannot commit
   //    before the last beat of this action), plays each beat's SFX when that
   //    beat starts, and handles speed 0 and a hidden tab by queueing nothing.
-  if (steps.length > 0) {
+  //    Trailing all-targets-illegal reports have no timed beat: show them last
+  //    and commit without waiting for a step render or timer.
+  const { timed, reports } = splitTrailingReports(steps);
+  const clears = targetsIllegalClearCount();
+  if (timed.length > 0) {
     await director.play({
-      steps, snapshotSeq: snapshotResult.seq, state: newState,
+      steps: timed, snapshotSeq: snapshotResult.seq, state: newState,
       legalActionsByObject: snapshotResult.legalResult.legalActionsByObject,
     });
+  }
+  // An undo, a lost connection or a newer board during those steps drops them.
+  if (reports.length > 0 && isDispatchContextCurrent(generation, session)
+    && targetsIllegalClearCount() === clears
+    && useGameStore.getState().lastCommittedSeq < snapshotResult.seq) {
+    director.presentImmediately({ steps: reports, snapshotSeq: snapshotResult.seq, state: newState });
   }
 
   // 8. Commit the snapshot captured in step 3b — the pair, together.
@@ -1767,11 +1784,19 @@ async function processRemoteUpdateInner(
       });
 
   // 4. Play animations through the Director (the one clock, paced by speed ×
-  //    stack pressure on this remote path too).
-  if (steps.length > 0) {
+  //    stack pressure on this remote path too). Trailing all-targets-illegal
+  //    reports are shown synchronously and do not delay the commit.
+  const { timed, reports } = splitTrailingReports(steps);
+  const clears = targetsIllegalClearCount();
+  if (timed.length > 0) {
     await director.play({
-      steps, snapshotSeq: snapshot.seq, state, legalActionsByObject: snapshot.legalResult.legalActionsByObject,
+      steps: timed, snapshotSeq: snapshot.seq, state, legalActionsByObject: snapshot.legalResult.legalActionsByObject,
     });
+  }
+  if (reports.length > 0 && isCurrentDispatchGeneration(generation)
+    && targetsIllegalClearCount() === clears
+    && useGameStore.getState().lastCommittedSeq < snapshot.seq) {
+    director.presentImmediately({ steps: reports, snapshotSeq: snapshot.seq, state });
   }
 
   // 5. Commit the pair after animations complete — revision-gated, so a remote
