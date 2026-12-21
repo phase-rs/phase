@@ -76,6 +76,7 @@ use super::oracle_target::{
     attachment_kinds_filter_prop, is_object_host_filter, parse_attachment_kind_disjunction,
     parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
     starts_with_type_list_continuation, starts_with_type_word,
+    target_filter_has_meaningful_content,
 };
 use super::oracle_trigger_cause::classify_trigger_cause;
 use super::oracle_util::{
@@ -108,7 +109,7 @@ use crate::types::ability::{
     SacrificeAggregateStat, SacrificeCost, SacrificeRequirement, SharedQuality, SourceExclusion,
     SpentColor, StaticCondition, TapCreaturesRequirement, TapStateChange, TargetFilter,
     TriggerCondition, TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TypeFilter,
-    TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneRef,
+    TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneChangeOccurrence, ZoneRef,
 };
 use crate::types::card_type::{is_land_subtype, CoreType};
 use crate::types::counter::CounterType;
@@ -119,7 +120,7 @@ use crate::types::phase::{Phase, PhaseGroup};
 use crate::types::statics::TriggerCause;
 use crate::types::triggers::{
     AbilityLifecyclePoint, AttackTargetFilter, CausedAbilitySource, ControlChangeSide,
-    PlaneswalkRole, TriggerMode,
+    ExploredCard, PlaneswalkRole, TriggerMode,
 };
 use crate::types::zones::Zone;
 use std::num::NonZeroUsize;
@@ -2345,7 +2346,9 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     // condition's diagnostics are held back and re-emitted after the body's,
     // keeping the warning order the card data records.
     let condition_diagnostics_start = ctx.diagnostics.len();
-    let (condition, partial_def) = parse_trigger_condition(condition_text, ctx);
+    let mut constraint = explicit_trigger_constraint(&lower);
+    let (condition, partial_def) =
+        parse_trigger_condition_with_limit(condition_text, ctx, &mut constraint, first_time_limit);
     let condition_diagnostics = ctx.diagnostics.split_off(condition_diagnostics_start);
 
     // CR 110.2 + CR 603.6a: an entrant filter that introduces a single
@@ -2515,15 +2518,6 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     // the condition introduced, not a transient nested-clause value.
     let relative_player_scope = effect_ctx.relative_player_scope.clone();
 
-    // Constraint from full text (parsed during IR production so lowering has it).
-    // CR 603.2 + CR 602.5c: a quoted ability the trigger GRANTS carries its own
-    // restrictions ("Activate only during your turn" on Q, Stacking the Deck's
-    // granted ability); they restrict that ability, never this trigger, so the
-    // quoted spans are masked before the constraint scan.
-    let constraint = parse_trigger_constraint(
-        &super::oracle_nom::primitives::strip_double_quoted_spans(&lower),
-    );
-
     // Parse the effect body
     let effect_for_parse_lower = effect_for_parse.to_lowercase();
     // CR 115.1d: Record root-level optional-target phrasing for the shared
@@ -2638,14 +2632,24 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // CR 700.3 + CR 701.20a: Pile-separation (Fact or Fiction / Sphinx of
         // Uthuun family). The multi-sentence block must be consumed as a single
         // unit — chain parsing would fragment it into Unimplemented chunks.
-        } else if let Some(pile) =
+        } else if let Some((pile, tail)) =
             crate::parser::oracle_separate_piles::parse_separate_into_piles_ir(
                 &effect_for_parse,
                 AbilityKind::Spell,
                 &effect_ctx,
             )
         {
-            Some(TriggerBody::Pile(Box::new(pile)))
+            if tail.is_empty() {
+                Some(TriggerBody::Pile(Box::new(pile)))
+            } else {
+                Some(TriggerBody::EffectChain(
+                    parse_effect_chain_ir_ability_root(
+                        &effect_for_parse,
+                        AbilityKind::Spell,
+                        &mut effect_ctx,
+                    ),
+                ))
+            }
         } else {
             // CR 608.2c + CR 613.1f + CR 701.3a + CR 701.21a: whole-body
             // reanimator-Aura ETB effect (Animate Dead / Dance of the Dead) —
@@ -3492,20 +3496,31 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // invariant, not for a live card.
     if let Some(optional_player) = &modifiers.optional_player {
         if let Some(ability) = execute.as_deref_mut() {
-            if ability.optional_player.is_none() && ability.optional_for.is_none() {
-                ability.optional_player = Some(optional_player.clone());
-                // CR 608.2d + CR 118.12: the stamped announcer is also the payer
-                // when the head is a still-default-payer `PayCost` — the "they
-                // may <cost>" shape in a trigger whose subject names no player
-                // (Bow to My Command's "they may tap … with total power 8 or
-                // greater" under a phase head). Subject injection never rebound
-                // the payer there (no player `affected`), so without this the
-                // stamped opponent would announce whether the CONTROLLER pays.
-                // Heads whose payer subject injection already bound (Horn of
-                // Plenty, Wandering Archaic: TriggeringPlayer) are untouched.
+            if ability.optional_for.is_none() {
+                // CR 608.2d + CR 118.12: the trigger head's "they may" names the
+                // triggering player. A clause-subject producer may already have
+                // written the generic loop-iterator `ScopedPlayer` for the same
+                // pronoun (Jace, Multiverse Architect's phase head); the
+                // trigger-head provenance is the precise replacement in that
+                // one shape. Every other pre-existing clause anaphor is kept.
+                let announcer = match ability.optional_player.take() {
+                    None | Some(TargetFilter::ScopedPlayer) => optional_player.clone(),
+                    Some(actor) => actor,
+                };
+                ability.optional_player = Some(announcer.clone());
+                // CR 608.2d + CR 118.12: the same stamped announcer is also the
+                // payer when the head is a still-default-payer `PayCost` — the
+                // "they may <cost>" shape in a trigger whose subject names no
+                // player (Bow to My Command's "they may tap … with total power 8
+                // or greater" under a phase head). Subject injection never
+                // rebound the payer there (no player `affected`), so without
+                // this the stamped opponent would announce whether the
+                // CONTROLLER pays. Heads whose payer subject injection already
+                // bound (Horn of Plenty, Wandering Archaic: TriggeringPlayer)
+                // are untouched.
                 if let Effect::PayCost { payer, cost, .. } = ability.effect.as_mut() {
                     if matches!(payer, TargetFilter::Controller) {
-                        *payer = optional_player.clone();
+                        *payer = announcer;
                         // CR 805.4 + CR 805.6: under a phase head, "they" is the
                         // team whose turn it is — not the singular active seat
                         // `TriggeringPlayer` resolves to. The stamped announcer
@@ -5475,6 +5490,24 @@ pub(crate) fn parse_trigger_line_with_index(
     lower_trigger_ir(&ir)
 }
 
+/// Explicit restriction on this paragraph, before the event grammar selects a ledger.
+/// CR 113.2c + CR 603.1: parse the outer trigger’s instructions separately.
+/// Mask granted abilities such as Q, Stacking the Deck’s “Activate only during your turn” clause (CR 602.5c).
+pub fn explicit_trigger_constraint(lower: &str) -> Option<TriggerConstraint> {
+    parse_trigger_constraint(&nom_primitives::strip_double_quoted_spans(lower))
+}
+
+/// Older saves omitted the Card qualifier. Recognize the saved event head
+/// without parsing the effect or treating a death trigger as a card arrival.
+pub fn has_grouped_graveyard_card_head(lower: &str) -> bool {
+    let (head, _) = split_trigger(TextPair::new(lower, lower));
+    let (head, _) = strip_first_time_each_turn_qualifier(&head);
+    matches!(
+        try_parse_one_or_more_put_into_graveyard(&head, &mut None),
+        Some((TriggerMode::ChangesZoneAll, _))
+    )
+}
+
 /// Parse trigger constraint from the full trigger text.
 fn parse_trigger_constraint(lower: &str) -> Option<TriggerConstraint> {
     // Order is load-bearing: longer/more-specific matches must precede shorter ones
@@ -5663,7 +5696,9 @@ fn lowered_trigger_constraint(
         .clone()
         .or_else(|| def.constraint.clone())
         .or_else(|| {
-            if attack_declaration_ordinal(modifiers, &def.mode).is_some() {
+            if attack_declaration_ordinal(modifiers, &def.mode).is_some()
+                || def.zone_change_occurrence == Some(ZoneChangeOccurrence::FirstEachTurn)
+            {
                 return None;
             }
             // CR 603.2: Apply trigger-event frequency limits as a fallback.
@@ -5689,6 +5724,24 @@ fn lowered_trigger_constraint(
 /// event qualifier (`first_time_limit`) limits only the half whose event it qualifies,
 /// so it is not shared.
 fn share_split_limit(results: &mut [TriggerIr]) {
+    // One printed limit cannot be spent against two different ledgers.
+    // Reject the whole split if only some events support the firing ceiling.
+    let capped_arrival = |ir: &TriggerIr| {
+        ir.modifiers.constraint == Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
+            && ir.condition == TriggerMode::ChangesZoneAll
+            && ir.partial_def.batched
+            && ir.partial_def.destination == Some(Zone::Graveyard)
+    };
+    if results.iter().any(capped_arrival) && !results.iter().all(capped_arrival) {
+        for ir in results {
+            (ir.condition, ir.partial_def) = unknown_trigger_definition(&ir.source_text);
+            ir.body = None;
+            ir.modifiers.constraint = None;
+            ir.modifiers.first_time_limit = None;
+        }
+        return;
+    }
+
     let shares_limit = results.iter().any(|ir| {
         ir.modifiers
             .constraint
@@ -6778,6 +6831,7 @@ fn reflexive_optional_payment_preserves_the_printed_affirmative_connector() {
         cost,
         AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::Count { count: 5 },
+            direction: TapStateChange::Tap,
             ..
         }
     ));
@@ -7262,6 +7316,7 @@ fn parse_unless_tap_untapped_cost(rest: &str) -> Option<AbilityCost> {
     Some(AbilityCost::TapCreatures {
         requirement: TapCreaturesRequirement::count(count),
         filter,
+        direction: TapStateChange::Tap,
     })
 }
 
@@ -14330,6 +14385,43 @@ fn capitalize_first(s: &str) -> String {
     }
 }
 
+/// CR 603.1 + CR 603.4: recheck the printed boundary before reminder removal.
+/// Only the leading intervening condition may separate the head from the body.
+pub(crate) fn printed_trigger_body(
+    line: &str,
+    card_name: &str,
+    trigger: &TriggerIr,
+) -> Option<String> {
+    // split_trigger slices the original at lowercase byte offsets. Width
+    // changes on opposite sides of the comma can cancel in the total length.
+    if !line.is_ascii()
+        && line
+            .chars()
+            .any(|c| c.to_lowercase().map(char::len_utf8).sum::<usize>() != c.len_utf8())
+    {
+        return None;
+    }
+    let lower = line.to_lowercase();
+    let (head, effect) = split_trigger(TextPair::new(line, &lower));
+    if trigger.modifiers.intervening_if.is_none() {
+        return Some(effect);
+    }
+    if parse_if_keyword(&effect.to_lowercase()).is_err() {
+        return None;
+    }
+    let head = head.to_lowercase();
+    let extraction = extract_if_condition_with_card_name(
+        &effect,
+        card_name,
+        Some(&trigger.modifiers.trigger_subject),
+        trigger_head_dies_zone_change(&head),
+        trigger_head_enters_battlefield(&head),
+        attack_head_scope(&head).as_ref(),
+    );
+    (extraction.condition == trigger.modifiers.intervening_if && !extraction.leading_guard_refused)
+        .then_some(extraction.text)
+}
+
 fn split_trigger(tp: TextPair<'_>) -> (String, String) {
     if let Some(comma_pos) = find_effect_boundary(tp.lower) {
         let condition = tp.original[..comma_pos].trim().to_string();
@@ -15215,6 +15307,15 @@ pub fn parse_trigger_condition(
     condition: &str,
     ctx: &mut ParseContext,
 ) -> (TriggerMode, TriggerDefinition) {
+    parse_trigger_condition_with_limit(condition, ctx, &mut None, None)
+}
+
+fn parse_trigger_condition_with_limit(
+    condition: &str,
+    ctx: &mut ParseContext,
+    constraint: &mut Option<TriggerConstraint>,
+    first_time_limit: Option<FirstTimeLimit>,
+) -> (TriggerMode, TriggerDefinition) {
     // CR 508.1m + CR 603.2: A trailing "while [state]" gate on the trigger event
     // is one of two rules-distinct forms (see `strip_while_state_clause`). Strip
     // it before mode dispatch, then dispatch on the classification.
@@ -15227,7 +15328,12 @@ pub fn parse_trigger_condition(
                 // CR 508.1m + CR 603.4: the gate is read at the trigger event,
                 // not rechecked on resolution — wrap it as `EventTime` so an
                 // intervening `if` beside it keeps its own recheck.
-                let (mode, mut def) = parse_trigger_condition(&stripped, ctx);
+                let (mode, mut def) = parse_trigger_condition_with_limit(
+                    &stripped,
+                    ctx,
+                    constraint,
+                    first_time_limit,
+                );
                 def.condition = Some(and_trigger_conditions(
                     def.condition.take(),
                     TriggerCondition::EventTime {
@@ -15241,7 +15347,8 @@ pub fn parse_trigger_condition(
                 // gate; fold the state into the trigger SUBJECT only for an attack
                 // trigger with a parsed subject filter.
                 let pre_probe_diagnostics = ctx.diagnostics.len();
-                let (mode, mut def) = parse_trigger_condition(&stripped, ctx);
+                let (mode, mut def) =
+                    parse_trigger_condition_with_limit(&stripped, ctx, &mut None, first_time_limit);
                 if mode == TriggerMode::Attacks && def.valid_card.is_some() {
                     let existing = def.valid_card.take().expect("checked is_some");
                     def.valid_card = Some(TargetFilter::And {
@@ -15287,8 +15394,21 @@ pub fn parse_trigger_condition(
         return result;
     }
 
-    if let Some(result) = try_parse_special_trigger_pattern(&lower) {
-        return result;
+    if let Some((mode, mut def)) = try_parse_special_trigger_pattern(&lower, constraint) {
+        // CR 603.2c: only the grouped arrival grammar supplies this occurrence
+        // slot. The turn history matcher supports arrivals from anywhere.
+        if def.zone_change_occurrence == Some(ZoneChangeOccurrence::Any) {
+            def.zone_change_occurrence = match first_time_limit {
+                Some(FirstTimeLimit::Turn) => {
+                    if def.origin.is_some() || !def.origin_zones.is_empty() {
+                        return unknown_trigger_definition(&lower);
+                    }
+                    Some(ZoneChangeOccurrence::FirstEachTurn)
+                }
+                None | Some(FirstTimeLimit::OwnTurn | FirstTimeLimit::OpponentTurn) => None,
+            };
+        }
+        return (mode, def);
     }
 
     // CR 714.2e: "whenever the final chapter ability of a Saga you control
@@ -15910,6 +16030,7 @@ fn trigger_condition_objects(
         gotcha_condition,
         attack_target_filter,
         attack_declaration_ordinal: _,
+        zone_change_occurrence: _,
         // CR 115.1: the player leaf of a becomes-target subject — a player,
         // never an object.
         valid_subject_player: _,
@@ -19085,7 +19206,11 @@ fn try_parse_event(
         /// creature by CR 702.154a), so the object carries no information.
         Enlists,
         /// CR 701.44b: A permanent "explores" after the explore process completes.
-        Explores,
+        /// `revealed` is the CR 701.44a branch the text qualifies ("explores a
+        /// land card" / "explores a nonland card"); `None` is unqualified.
+        Explores {
+            revealed: Option<ExploredCard>,
+        },
         /// CR 701.50f: A permanent "connives" after the connive process completes.
         Connives,
         /// CR 702.100b: A creature "evolves" when +1/+1 counters are put on it
@@ -19149,6 +19274,26 @@ fn try_parse_event(
                 victim: Some(victim),
             },
         ))
+    }
+    /// CR 701.44a + CR 701.44b: explore event — "explores" / "explore", optionally
+    /// qualified by the branch the revealed card took ("explores a land card" /
+    /// "explores a nonland card"). CR 701.44a splits only on land vs. otherwise,
+    /// so any other card quality ("explores a creature card") is left in the
+    /// remainder and the caller's empty-remainder guard fails it closed.
+    fn parse_explores_event(input: &str) -> OracleResult<'_, SimpleEvent> {
+        let (rest, _) = alt((tag("explores"), tag("explore"))).parse(input)?;
+        let (rest, revealed) = opt(preceded(
+            (space1, tag("a"), space1),
+            terminated(
+                alt((
+                    value(ExploredCard::Nonland, tag("nonland")),
+                    value(ExploredCard::Land, tag("land")),
+                )),
+                (space1, tag("card")),
+            ),
+        ))
+        .parse(rest)?;
+        Ok((rest, SimpleEvent::Explores { revealed }))
     }
     /// CR 702.154c: actor-side enlist event — "enlists" / "enlists a creature".
     /// Only the vacuous object is admitted (only creatures can be enlisted, CR
@@ -19411,9 +19556,9 @@ fn try_parse_event(
             ),
             value(SimpleEvent::Mutates, tag("mutates")),
             parse_exploits_event,
-            // CR 701.44b: "explores" / "explore" — explore trigger
-            value(SimpleEvent::Explores, tag("explores")),
-            value(SimpleEvent::Explores, tag("explore")),
+            // CR 701.44b: "explores" / "explore" — explore trigger, optionally
+            // qualified by the revealed card's CR 701.44a branch.
+            parse_explores_event,
             // CR 701.50f: "connives" — connive trigger (fires after the connive
             // process completes).
             value(SimpleEvent::Connives, tag("connives")),
@@ -19795,12 +19940,13 @@ fn try_parse_event(
                 def.mode = TriggerMode::Enlisted;
                 def.valid_card = Some(subject.clone());
             }
-            SimpleEvent::Explores => {
+            SimpleEvent::Explores { revealed } => {
                 if !remaining.trim().is_empty() {
                     return None;
                 }
-                // CR 701.44b: "explores" fires after the explore process completes.
-                def.mode = TriggerMode::Explored;
+                // CR 701.44b: "explores" fires after the explore process completes;
+                // CR 701.44a: `revealed` narrows it to the revealed card's branch.
+                def.mode = TriggerMode::Explored { revealed };
                 def.valid_card = Some(subject.clone());
             }
             SimpleEvent::Connives => {
@@ -21218,7 +21364,10 @@ fn try_parse_casts_or_copies_trigger(lower: &str) -> Option<(TriggerMode, Trigge
     Some((TriggerMode::SpellCastOrCopy, def))
 }
 
-fn try_parse_special_trigger_pattern(lower: &str) -> Option<(TriggerMode, TriggerDefinition)> {
+fn try_parse_special_trigger_pattern(
+    lower: &str,
+    constraint: &mut Option<TriggerConstraint>,
+) -> Option<(TriggerMode, TriggerDefinition)> {
     if let Some(result) = try_parse_self_or_another_controlled_subtype_enters(lower) {
         return Some(result);
     }
@@ -21280,7 +21429,7 @@ fn try_parse_special_trigger_pattern(lower: &str) -> Option<(TriggerMode, Trigge
         return Some(result);
     }
 
-    if let Some(result) = try_parse_one_or_more_put_into_graveyard(lower) {
+    if let Some(result) = try_parse_one_or_more_put_into_graveyard(lower, constraint) {
         return Some(result);
     }
 
@@ -24087,9 +24236,15 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             .parse(payload)
             .unwrap_or((payload, None));
 
-        // First, try the post-spell-modifier-aware decomposition for shapes
-        // that include "with {X} in its mana cost" etc.
-        if let Some(filter) = parse_spell_qualifier_payload(payload) {
+        // CR 601.2: A top-level "or" may disjoin two complete spell qualities
+        // ("an Equipment spell or a spell that targets a creature you
+        // control", "a noncreature spell or a Dragon spell"). Try that first,
+        // then the post-spell-modifier-aware decomposition for shapes that
+        // include "with {X} in its mana cost" etc.; both share the same
+        // qualifier/owner wrapping below.
+        let filter = parse_spell_quality_disjunction(payload)
+            .or_else(|| parse_spell_qualifier_payload(payload));
+        if let Some(filter) = filter {
             let filter = if is_another {
                 add_another_prop(filter)
             } else {
@@ -25217,6 +25372,59 @@ fn parse_spell_that_clause_filter(payload: &str) -> Option<TargetFilter> {
     Some(TargetFilter::Typed(
         TypedFilter::default().properties(props),
     ))
+}
+
+/// CR 601.2: Parse a `SpellCast` spell-quality payload whose top-level `or`
+/// disjoins two complete spell-quality legs, such as Danitha, Sword of Hope's
+/// "Equipment spell or a spell that targets a creature you control" or
+/// Runescale Stormbrood's "noncreature spell or a Dragon spell".
+///
+/// `parse_type_phrase_folding` consumes the left leg and leaves the top-level
+/// `or <article> ...` separator in its remainder when the right leg is
+/// article-led. Parse that right leg through the shared spell-quality helpers
+/// and OR the two completed filters. Requiring full consumption on each leg
+/// keeps an `or` inside a relative clause ("instant or sorcery spell that
+/// targets an artifact or land") inside that clause instead of splitting it
+/// into a spell-quality disjunction.
+fn parse_spell_quality_disjunction(payload: &str) -> Option<TargetFilter> {
+    let (left, rest) = parse_type_phrase_folding(payload);
+    if !target_filter_has_meaningful_content(&left) {
+        return None;
+    }
+    let (after_or, ()) = value((), tag::<_, _, OracleError<'_>>("or "))
+        .parse(rest.trim_start())
+        .ok()?;
+    let right = parse_spell_quality_leg(after_or)?;
+    Some(merge_or_filters(left, right))
+}
+
+/// Parse one complete spell-quality leg for [`parse_spell_quality_disjunction`]:
+/// an article-led leg ("a spell that targets a creature you control", "a
+/// Dragon spell"), a post-spell-modifier leg ("with {X} in its mana cost"), or
+/// a bare type phrase ("Equipment spell"). Residual text declines so a partial
+/// leg cannot silently widen or narrow the disjunction.
+fn parse_spell_quality_leg(leg: &str) -> Option<TargetFilter> {
+    let leg = leg.trim();
+    // A non-initial disjunct restates its indefinite article while the trigger
+    // head already stripped the left leg's article. Remove one article with
+    // the shared article combinator so the payload parsers see the canonical
+    // spell phrase.
+    let article_stripped = nom_primitives::parse_article(leg)
+        .map(|(rest, ())| rest.trim_start())
+        .unwrap_or(leg);
+    for candidate in [article_stripped, leg] {
+        if let Some(filter) = parse_spell_that_clause_filter(candidate) {
+            return Some(filter);
+        }
+        if let Some(filter) = parse_spell_qualifier_payload(candidate) {
+            return Some(filter);
+        }
+        let (filter, rest) = parse_type_phrase_folding(candidate);
+        if rest.trim().is_empty() && target_filter_has_meaningful_content(&filter) {
+            return Some(filter);
+        }
+    }
+    None
 }
 
 /// Word-boundary scan: return the text preceding the trailing timing clause,
@@ -27062,6 +27270,7 @@ fn try_parse_put_into_exile_from(
 /// Inclusion-only heads retain the scalar subject used by the batch counter.
 fn try_parse_one_or_more_put_into_graveyard(
     lower: &str,
+    constraint: &mut Option<TriggerConstraint>,
 ) -> Option<(TriggerMode, TriggerDefinition)> {
     for prefix in ["whenever one or more ", "when one or more "] {
         let Ok((rest, ())) = value((), tag::<_, _, OracleError<'_>>(prefix)).parse(lower) else {
@@ -27083,6 +27292,9 @@ fn try_parse_one_or_more_put_into_graveyard(
         ))
         .parse(head)
         .ok()?;
+        // CR 603.2: the window qualifies the event, independently of any
+        // per-turn trigger limit. The remaining origin must still parse in full.
+        let (head, window) = peel_trailing_event_window(head);
         let Ok((_, (possessive, origin))) =
             put_into_graveyard_head(head, GraveyardHeadOrigins::InclusionOnly)
         else {
@@ -27127,6 +27339,19 @@ fn try_parse_one_or_more_put_into_graveyard(
         }
         def.valid_target = valid_target;
         def.batched = true;
+        // The enclosing condition parser binds the stripped qualifier here.
+        def.zone_change_occurrence = Some(ZoneChangeOccurrence::Any);
+        attach_event_window(&mut def, window);
+        // CR 603.2c + CR 603.2d: the explicit limit counts firings, including
+        // additional ones. A first-event qualifier alone still allows those.
+        if matches!(
+            constraint,
+            Some(TriggerConstraint::OncePerTurn {
+                spent_by: TriggerLimitSpend::Triggering
+            })
+        ) {
+            *constraint = Some(TriggerConstraint::MaxTimesPerTurn { max: 1 });
+        }
         return Some((TriggerMode::ChangesZoneAll, def));
     }
 

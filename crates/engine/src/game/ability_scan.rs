@@ -114,7 +114,7 @@ use crate::types::ability::{
     TargetFilter, TokenAttackDestination, TrackedAnaphorSource, TriggerCondition,
     TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TurnWindow, TypedFilter,
     UnlessPayModifier, UnlessPayScaling, UntilCondition, VoteSubject, ZoneChangeClause,
-    ZoneChoiceCandidateSource, ZoneOwner,
+    ZoneChangeOccurrence, ZoneChoiceCandidateSource, ZoneOwner,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
@@ -1568,6 +1568,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::SeparateIntoPiles {
             partition_subject: _,
+            separator,
+            pile_chooser: _,
+            pile_faces: _,
             object_filter,
             chooser,
             chosen_pile_effect,
@@ -1578,6 +1581,16 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 .or(scan_target_filter(object_filter, target_ctx, mode))
                 .or(scan_player_scope(chooser))
                 .or(ability_definition_axes(chosen_pile_effect, mode));
+            match separator {
+                Some(crate::types::ability::PileSeparator::TargetOpponent { target }) => {
+                    acc = acc.or(scan_target_filter(target, target_ctx, mode));
+                }
+                Some(
+                    crate::types::ability::PileSeparator::Controller
+                    | crate::types::ability::PileSeparator::ElectedOpponent,
+                )
+                | None => {}
+            }
             if let Some(e) = unchosen_pile_effect {
                 acc = acc.or(ability_definition_axes(e, mode));
             }
@@ -4579,6 +4592,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc
         }
         QuantityRef::VoteCount { choice_index: _ } => Axes::NONE,
+        QuantityRef::DieResultCount { filter: _ } => Axes::NONE,
     }
 }
 
@@ -5685,6 +5699,7 @@ fn scan_trigger_definition(
         // CR 508.3a: later declarations derive their ordinals from this turn's
         // exact attack history, so the matcher can observe its growth.
         attack_declaration_ordinal,
+        zone_change_occurrence,
 
         // ---- read-free: the Room-half (door) STAMP — a matcher key like the
         //      filters above, at its most inert end. `RoomDoor` is a fieldless two-variant
@@ -5790,6 +5805,12 @@ fn scan_trigger_definition(
     } else {
         Axes::NONE
     };
+    // CR 603.2c: matching the first group reads the turn's zone changes,
+    // a journal omitted from the projected state.
+    matcher = matcher.or(match zone_change_occurrence.unwrap_or_default() {
+        ZoneChangeOccurrence::Any => Axes::NONE,
+        ZoneChangeOccurrence::FirstEachTurn => Axes::CONSERVATIVE,
+    });
     for f in [valid_card, valid_target, valid_subject_player, valid_source]
         .into_iter()
         .flatten()
@@ -7480,6 +7501,8 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
         // placement) — event-scoped like `EffectCausedDiscard`'s flag, no board
         // census and no projected player resource.
         ReplacementCondition::EffectCausedPlacement => Axes::NONE,
+        // CR 614.1a: reads only the event's own placement origin — event-scoped like EffectCausedPlacement, no board census and no projected player resource.
+        ReplacementCondition::PlacementByTaggedAbility { tag: _ } => Axes::NONE,
         ReplacementCondition::OnlyExtraTurn => Axes::NONE,
         ReplacementCondition::TokenSubtypeMatches { subtypes: _ } => Axes::NONE,
         ReplacementCondition::TokenCoreTypeMatches { core_types: _ } => Axes::NONE,
@@ -8469,6 +8492,9 @@ fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
         AbilityCost::TapCreatures {
             requirement,
             filter,
+            // Tap-vs-untap direction is a leaf enum; filter reads are
+            // direction-agnostic, so the same scan applies to both.
+            direction: _,
         } => {
             // Tap-count/aggregate requirement fields are leaf enums and scalars.
             match requirement {
@@ -9423,7 +9449,7 @@ fn scan_continuous_modification(m: &ContinuousModification, mode: ScanMode) -> A
         | ContinuousModification::SetColor { .. }
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -9845,7 +9871,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::MayPlayAdditionalLand
         | StaticMode::CantWinTheGame
         | StaticMode::CantLoseTheGame
-        | StaticMode::LegendRuleDoesntApply
+        | StaticMode::RuleModExemption { .. }
         | StaticMode::SpeedCanIncreaseBeyondFour
         | StaticMode::DefilerCostReduction { .. }
         | StaticMode::SkipStep { .. }
@@ -10244,7 +10270,8 @@ fn scan_casting_restriction(restriction: &CastingRestriction, mode: ScanMode) ->
                 scan_parsed_condition(condition, mode)
             })
         }
-        // Timing windows, mana-color allowances and zone pools are leaf selectors.
+        // Timing windows, mana-color allowances, zone pools and the announced-X
+        // floor are leaf selectors.
         CastingRestriction::AsSorcery
         | CastingRestriction::DuringCombat
         | CastingRestriction::DuringOpponentsTurn
@@ -10263,7 +10290,8 @@ fn scan_casting_restriction(restriction: &CastingRestriction, mode: ScanMode) ->
         | CastingRestriction::AfterCombat
         | CastingRestriction::CantSpendMana
         | CastingRestriction::SpendOnlyOnX { colors: _ }
-        | CastingRestriction::OnlyFromZones { zones: _, pool: _ } => Axes::NONE,
+        | CastingRestriction::OnlyFromZones { zones: _, pool: _ }
+        | CastingRestriction::MinimumX { value: _ } => Axes::NONE,
     }
 }
 
@@ -12334,6 +12362,7 @@ fn replacement_condition_comparators(
         | ReplacementCondition::EventSourceControlledBy { .. }
         | ReplacementCondition::EffectCausedDiscard
         | ReplacementCondition::EffectCausedPlacement
+        | ReplacementCondition::PlacementByTaggedAbility { .. }
         | ReplacementCondition::OnlyExtraTurn
         | ReplacementCondition::TokenSubtypeMatches { .. }
         | ReplacementCondition::TokenCoreTypeMatches { .. }
@@ -15564,11 +15593,11 @@ mod tests {
     /// A false positive costs one Relax entry; a missed mass read is a soundness gap,
     /// so the flood is CLASSIFIED, never re-narrowed with an allowlist.
     ///
-    /// KNOWN BLIND SPOT: signal (b) keys on the helper enumerators, so a resolver
-    /// iterating via raw `state.battlefield.iter()` / `.values()` is NOT flagged.
-    /// Raw-iter MASS reads (`GainActivatedAbilitiesOfTarget`, `BecomeCopy`) are still
-    /// census in the `effect_census_role` oracle, so soundness holds. Bounded raw-iter
-    /// / O(1) reads are deliberately kept OUT of `CLASSIFIED` so the set-equality stays
+    /// KNOWN BLIND SPOT: signal (b) misses raw `state.battlefield.iter()` scans.
+    /// `effect_census_role` classifies both `GainActivatedAbilitiesOfTarget` and
+    /// `BecomeCopy` as Census for these reads. Signal (a) catches `become_copy.rs`
+    /// through its separate linked-exile donor lookup.
+    /// Bounded raw-iter / O(1) reads stay out of `CLASSIFIED` to keep set equality
     /// over the idiom-matched files: `vote.rs` (`votes_per_session_for` is snapshotted
     /// at session start) and `switch_pt.rs` (O(1) `state.battlefield.contains()` over
     /// the effect's own `ids`). Their variants correctly RELAX in the oracle.
@@ -15594,6 +15623,12 @@ mod tests {
         // zone-disjoint pool / vetoed by a different mechanism (scan_effect CONSERVATIVE).
         const CLASSIFIED: &[(&str, bool, &str)] = &[
             // ---- CENSUS (mass battlefield resolver present) ----
+            (
+                "become_copy.rs",
+                true,
+                "BecomeCopy scans the battlefield for all matching untargeted recipients \
+                 outside the ParentTarget branch. The linked-exile choice selects one donor.",
+            ),
             (
                 "change_zone.rs",
                 true,
@@ -15750,6 +15785,7 @@ mod tests {
             })
             .collect();
         let census_reps: &[(&str, &str)] = &[
+            ("become_copy.rs", "BecomeCopy"),
             ("change_zone.rs", "ChangeZoneAll"),
             ("copy_token_blocking.rs", "CopyTokenBlockingAttacker"),
             ("counters.rs", "PutCounterAll"),
@@ -16743,6 +16779,25 @@ mod tests {
             "paired positive: the SAME matcher's board read still propagates, so the \
              mask above is axis-scoped and not a re-muted path"
         );
+
+        // CR 603.2c: first-event history also propagates through the matcher
+        // mask without introducing a resolution-time event read.
+        let mut group = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
+        group.batched = true;
+        group.destination = Some(Zone::Graveyard);
+        group.valid_card = Some(TargetFilter::Typed(TypedFilter::card()));
+        for (occurrence, reads) in [
+            (None, HistoryReads::NONE),
+            (Some(ZoneChangeOccurrence::Any), HistoryReads::NONE),
+            (Some(ZoneChangeOccurrence::FirstEachTurn), HistoryReads::ALL),
+        ] {
+            group.zone_change_occurrence = occurrence;
+            let axes =
+                scan_trigger_definition(&group, ScanMode::LoopFirewall, DefinitionPart::Whole);
+            assert_eq!(trigger_definition_gate_history(&group), reads);
+            assert_eq!(axes.history, reads);
+            assert!(!axes.event);
+        }
     }
 
     /// CR 603.4 + CR 608.2k: Valakut, the Molten Pinnacle's intervening "if you control at

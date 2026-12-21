@@ -1,11 +1,13 @@
 // CR 601.3 — casting/activation restriction statics.
 
 use nom::bytes::complete::take_till;
-use nom::combinator::opt;
-use nom::sequence::{pair, preceded};
+use nom::character::complete::char;
+use nom::combinator::{all_consuming, opt};
+use nom::sequence::{delimited, pair, preceded, terminated};
 
 use crate::parser::oracle_condition::parse_restriction_condition;
 use crate::types::ability::TurnWindow;
+use crate::types::statics::RuleModExemptionAction;
 
 #[allow(unused_imports)]
 use super::prelude::*;
@@ -68,7 +70,9 @@ pub(crate) fn parse_cast_and_activate_only_during(
 }
 
 /// CR 704.5j: Parse a "the \"legend rule\" doesn't apply [to <scope> you control]"
-/// static-ability line into a `LegendRuleDoesntApply` definition.
+/// static-ability line into a
+/// `StaticMode::RuleModExemption { action: RuleModExemptionAction::LegendRule }`
+/// definition.
 ///
 /// - Global form ("the legend rule doesn't apply.") → `affected: None`
 ///   (Mirror Gallery).
@@ -90,7 +94,10 @@ pub(crate) fn parse_legend_rule_exemption(
     // Global form: nothing (or just the sentence terminator) follows.
     if rest.lower.trim().trim_end_matches('.').trim().is_empty() {
         return Some(
-            StaticDefinition::new(StaticMode::LegendRuleDoesntApply).description(text.to_string()),
+            StaticDefinition::new(StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            })
+            .description(text.to_string()),
         );
     }
 
@@ -98,9 +105,52 @@ pub(crate) fn parse_legend_rule_exemption(
     let scope = nom_tag_tp(&rest, " to ")?;
     let affected = parse_legend_rule_scope(&scope)?;
     Some(
-        StaticDefinition::new(StaticMode::LegendRuleDoesntApply)
-            .affected(affected)
-            .description(text.to_string()),
+        StaticDefinition::new(StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        })
+        .affected(affected)
+        .description(text.to_string()),
+    )
+}
+
+/// CR 704.5i: Parse "Planeswalkers you control aren't put into their owners'
+/// graveyards for having 0 loyalty." (Sanctum Lurker) into a
+/// `StaticMode::RuleModExemption { action: RuleModExemptionAction::ZeroLoyalty }`
+/// static whose controller-scoped affected filter names the planeswalkers the
+/// source's controller controls.
+///
+/// Anchored on the full subject + predicate: conditional or compound variants
+/// fall through rather than being broadened past what the card says.
+pub(crate) fn parse_zero_loyalty_exemption(
+    tp: &TextPair<'_>,
+    text: &str,
+) -> Option<StaticDefinition> {
+    let rest = nom_tag_tp(tp, "planeswalkers you control")?;
+    fn parse_predicate(input: &str) -> OracleResult<'_, ()> {
+        all_consuming(value(
+            (),
+            terminated(
+                (
+                    tag(" aren"),
+                    nom_condition::parse_apostrophe,
+                    tag("t put into their owners"),
+                    nom_condition::parse_apostrophe,
+                    tag(" graveyards for having 0 loyalty"),
+                ),
+                opt(tag(".")),
+            ),
+        ))
+        .parse(input)
+    }
+    parse_predicate(rest.lower.trim_end()).ok()?;
+    Some(
+        StaticDefinition::new(StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLoyalty,
+        })
+        .affected(TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::You),
+        ))
+        .description(text.to_string()),
     )
 }
 
@@ -3020,7 +3070,7 @@ const EXCLUSIVE_CAST_PERMISSION_RIDER: &str = ", but not from anywhere else";
 /// source is.
 ///
 /// Fails closed: the head must lower to the card's OWN, unlimited, rider-free,
-/// duration-free cast permission ([`own_unlimited_cast_permission_zones`]).
+/// duration-free cast permission ([`StaticDefinition::own_unlimited_cast_permission_zones`]).
 /// Any other head returns `None`, and the line keeps the permission parser's
 /// refusal of the residual rider.
 pub(crate) fn try_parse_exclusive_own_cast_permission(
@@ -3052,58 +3102,86 @@ pub(crate) fn try_parse_exclusive_own_cast_permission(
         return None;
     }
     let def = try_parse_graveyard_cast_permission(&head, &head_lower)?;
-    let (zones, pool) = own_unlimited_cast_permission_zones(&def)?;
+    let (zones, pool) = def.own_unlimited_cast_permission_zones()?;
     Some((
         def.description(text.to_string()),
         crate::types::ability::CastingRestriction::OnlyFromZones { zones, pool },
     ))
 }
 
-/// CR 601.3 + CR 113.6f: the zones of a card's OWN unlimited, rider-free cast
-/// permission ("You may cast this card from your graveyard [or from exile]"),
-/// with the permission's graveyard pool (CR 109.5: "your graveyard" is the
-/// caster's), or `None` for any other permission. The pool travels with the
-/// zones so the restriction keeps "your", not only "graveyard". The mode is
-/// destructured without `..`
-/// so a new permission rider must be classified here before it compiles: a
-/// rider the exclusivity clause does not account for must refuse, not ride
-/// along unexamined.
-fn own_unlimited_cast_permission_zones(
-    def: &StaticDefinition,
-) -> Option<(Vec<Zone>, GraveyardPermissionPool)> {
-    let StaticMode::GraveyardCastPermission {
-        frequency,
-        play_mode,
-        graveyard_destination_replacement,
-        extra_cost,
-        enters_with_counter,
-        enter_tapped,
-        required_cast_keyword,
-        pool,
-        cast_limit,
-        mana_spend_permission,
-        enters_modifications,
-    } = &def.mode
-    else {
+/// CR 601.3 + CR 113.6f: "(Cast only from <zones>. Then exile it.)" — a
+/// whole-line parenthetical that is a face's only statement of its own cast-zone
+/// rule (Dark Tutor, the Adventure face of Hela, Mistress of Darkness). Its
+/// Vengeance spell type has no Comprehensive Rules entry, so unlike a keyword's
+/// reminder text the parenthesis restates no rule defined elsewhere: it is the
+/// rule.
+///
+/// The same two rules as Haakon's "You may cast this card from <zones>, but not
+/// from anywhere else" ([`try_parse_exclusive_own_cast_permission`]), with the
+/// same lowering: the face's own unlimited cast permission for those zones
+/// ([`own_unlimited_cast_permission`]) plus a [`CastingRestriction::OnlyFromZones`]
+/// that confines every cast of the face to them (CR 113.6f: it functions in every
+/// zone). Dark Tutor's printed "Then exile it." supplies the exile instruction.
+/// The stack reuses the Adventure exile destination for this Vengeance spell.
+/// Every printed member is an Adventure face, whose
+/// own permission the engine reads when the card is cast as an Adventure
+/// (CR 715.3a).
+///
+/// Fails closed on the zone: the engine reads an Adventure face's own permission
+/// only from its owner's graveyard (`casting::adventure_face_own_graveyard_permission`),
+/// so a rule naming exile declines and stays reminder text rather than parsing
+/// to a permission no cast route reads.
+///
+/// [`CastingRestriction::OnlyFromZones`]: crate::types::ability::CastingRestriction::OnlyFromZones
+pub(crate) fn try_parse_parenthesized_own_cast_zone_rule(
+    line: &str,
+) -> Option<(StaticDefinition, crate::types::ability::CastingRestriction)> {
+    let text = line.trim();
+    let lower = text.to_lowercase();
+    let (_, zones) = all_consuming(delimited(
+        char::<_, OracleError<'_>>('('),
+        terminated(
+            preceded(tag("cast only "), parse_cast_permission_zone_tail),
+            tag(". then exile it."),
+        ),
+        char(')'),
+    ))
+    .parse(lower.as_str())
+    .ok()?;
+    if zones != [Zone::Graveyard] {
         return None;
-    };
-    let own_unlimited = *frequency == CastFrequency::Unlimited
-        && *play_mode == CardPlayMode::Cast
-        && graveyard_destination_replacement.is_none()
-        && extra_cost.is_none()
-        && enters_with_counter.is_none()
-        && enter_tapped.is_unspecified()
-        && required_cast_keyword.is_none()
-        && *pool == GraveyardPermissionPool::OwnGraveyard
-        && *cast_limit == PermissionCastLimit::Unlimited
-        && mana_spend_permission.is_none()
-        && enters_modifications.is_empty()
-        && def.affected == Some(TargetFilter::SelfRef)
-        && def.condition.is_none()
-        && def.per_player_condition.is_none()
-        && def.modifications.is_empty()
-        && !def.active_zones.is_empty();
-    own_unlimited.then(|| (def.active_zones.clone(), *pool))
+    }
+    let pool = GraveyardPermissionPool::OwnGraveyard;
+    Some((
+        own_unlimited_cast_permission(zones.clone(), pool).description(text.to_string()),
+        crate::types::ability::CastingRestriction::OnlyFromZones { zones, pool },
+    ))
+}
+
+/// CR 601.3 + CR 113.6b: a card's own unlimited, rider-free permission to cast
+/// it from `zones` — the shape [`try_parse_graveyard_cast_permission`] builds
+/// for "You may cast this card from <zones>." and
+/// [`StaticDefinition::own_unlimited_cast_permission_zones`] accepts. The ability states the zones
+/// it functions from (CR 113.6b), so they are its active zones.
+fn own_unlimited_cast_permission(
+    zones: Vec<Zone>,
+    pool: GraveyardPermissionPool,
+) -> StaticDefinition {
+    StaticDefinition::new(StaticMode::GraveyardCastPermission {
+        frequency: CastFrequency::Unlimited,
+        play_mode: CardPlayMode::Cast,
+        graveyard_destination_replacement: None,
+        extra_cost: None,
+        enters_with_counter: None,
+        enter_tapped: Default::default(),
+        required_cast_keyword: None,
+        pool,
+        cast_limit: PermissionCastLimit::Unlimited,
+        mana_spend_permission: None,
+        enters_modifications: Default::default(),
+    })
+    .affected(TargetFilter::SelfRef)
+    .active_zones(zones)
 }
 
 /// CR 601.2f: Outcome of matching the "by <cost> in addition to … other costs"
@@ -5741,9 +5819,13 @@ mod cast_permission_enter_tapped_tests {
             .active_zones(vec![Zone::Graveyard])
         };
         assert!(
-            own_unlimited_cast_permission_zones(&own(EtbTapState::Unspecified)).is_some(),
+            own(EtbTapState::Unspecified)
+                .own_unlimited_cast_permission_zones()
+                .is_some(),
             "reach guard: the rider-free own permission is accepted"
         );
-        assert!(own_unlimited_cast_permission_zones(&own(EtbTapState::Tapped)).is_none());
+        assert!(own(EtbTapState::Tapped)
+            .own_unlimited_cast_permission_zones()
+            .is_none());
     }
 }

@@ -1,19 +1,25 @@
 import { type Mesh, PerspectiveCamera, Scene, type ShaderMaterial, Texture, Vector3 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
+import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../../animation/boardMotion.ts";
+import {
+  QUIET_REMOVAL_DRAIN_MS, QUIET_REMOVAL_FLIGHT_MS, QUIET_REMOVAL_GROW,
+  QUIET_REMOVAL_LEAD_MS, QUIET_REMOVAL_LIFT_MS, QUIET_REMOVAL_LIFT_PX,
+} from "../../../../animation/quietRemoval.ts";
 import {
   ABANDON_FADE_MS,
   ABSENT_FRAMES_AFTER_COMMIT,
   type BoardSurface,
-  CARD_ASPECT,
   CARD_FLIGHT_MAX_AWAIT_MS,
   CAST_FLIGHT_MS,
   createCardFlight,
+  type CardFlightParams,
+  type CardVfxTier,
   flightPose,
   type FlightCurve,
   type FlightBackImage,
-  type FlightWash,
   type FlightRelease,
   HOLD_RISE_FRACTION,
   LAND_REVEAL_WAIT_MAX_MS,
@@ -74,15 +80,27 @@ function fly(
     rest = null,
     startBack,
     endBack,
+    front = null,
+    draw,
+    drain,
+    board,
+    tier = "full",
+    onRelease,
   }: {
     aim: () => Aim;
     committed?: () => boolean;
     pace?: number;
     delayMs?: number;
-    wash?: FlightWash | null;
+    wash?: CardFlightParams["wash"];
     rest?: BoardSurface | null;
     startBack?: FlightBackImage;
     endBack?: FlightBackImage;
+    front?: Texture | null;
+    draw?: CardFlightParams["draw"];
+    drain?: CardFlightParams["drain"];
+    board?: CardFlightParams["board"];
+    tier?: CardVfxTier;
+    onRelease?: (reason: FlightRelease) => void;
   },
 ): Harness {
   const releases: FlightRelease[] = [];
@@ -91,7 +109,7 @@ function fly(
     objectId: X,
     route,
     from: restingState(FROM, "none"),
-    front: null,
+    front,
     back: effectHost.backTexture,
     startBack,
     endBack,
@@ -100,10 +118,16 @@ function fly(
     delayMs,
     wash,
     rest,
-    tier: "full",
+    tier,
     aim,
     committed,
-    onRelease: (reason) => releases.push(reason),
+    draw,
+    drain,
+    board,
+    onRelease: (reason) => {
+      releases.push(reason);
+      onRelease?.(reason);
+    },
   });
   return {
     releases,
@@ -120,6 +144,89 @@ function fly(
 function card(effectHost: EffectHost) {
   return effectHost.scene.getObjectByName("card-flight") as Mesh<never, ShaderMaterial>;
 }
+
+it("drains and lifts on the stagger, then lands on the graveyard stand-in before commit", () => {
+  const delayMs = 90;
+  const departure = delayMs + QUIET_REMOVAL_LEAD_MS;
+  const { frame, releases, host: effectHost } = fly(
+    { from: "Battlefield", to: "Graveyard", ownerId: 4 },
+    {
+      aim: () => ({ kind: "provisional", el: null, pose: TO }),
+      delayMs: departure,
+      drain: {
+        delayMs, durationMs: QUIET_REMOVAL_DRAIN_MS, riseMs: QUIET_REMOVAL_LIFT_MS,
+        grow: QUIET_REMOVAL_GROW, risePx: QUIET_REMOVAL_LIFT_PX,
+      },
+    },
+  );
+  const mesh = card(effectHost);
+  frame(0);
+  frame(delayMs - 1);
+  expect(mesh.material.uniforms.uDrain.value).toBe(0);
+  expect(mesh.position.y).toBe(-FROM.y);
+  frame(delayMs + QUIET_REMOVAL_DRAIN_MS / 2);
+  expect(mesh.material.uniforms.uDrain.value).toBeCloseTo(0.5);
+  expect(mesh.position.y).toBeGreaterThan(-FROM.y);
+  frame(departure);
+  frame(delayMs + QUIET_REMOVAL_FLIGHT_MS);
+  expect(releases).toEqual(["land"]);
+  expect(mesh.position.x).toBeCloseTo(TO.x);
+});
+
+it("releases a committed board flight at landing, before dispose and any later art reveal", () => {
+  // Llanowar Elves — “{T}: Add {G}.”
+  const complete = vi.fn();
+  const controller = new AbortController();
+  const harness = fly(
+    { from: "Stack", to: "Battlefield", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "resolve-permanent", complete, signal: controller.signal },
+      onRelease: (reason) => {
+        // Mirrors CardVfxLayer's board release path.
+        if (reason === "land") complete();
+      },
+    },
+  );
+  harness.frame(1000);
+  harness.frame(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_MS - 1);
+  expect(harness.releases).toEqual([]);
+  expect(complete).not.toHaveBeenCalled();
+
+  expect(harness.frame(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_MS)).toBe(false);
+  expect(harness.releases).toEqual(["land"]);
+  expect(complete).toHaveBeenCalledTimes(1);
+  harness.flight.dispose(true);
+  expect(complete).toHaveBeenCalledTimes(1);
+});
+
+it.each<CardVfxTier>(["full", "reduced"])(
+  "calls board.onFirstFrame once on the first drawn frame at %s quality",
+  (tier) => {
+    const onFirstFrame = vi.fn();
+    const complete = vi.fn();
+    const controller = new AbortController();
+    const harness = fly(
+      { from: "Hand", to: "Stack", ownerId: 0 },
+      {
+        aim: () => own(TO),
+        tier,
+        board: { mode: "cast", complete, signal: controller.signal, onFirstFrame },
+      },
+    );
+    expect(onFirstFrame).not.toHaveBeenCalled();
+    expect(harness.host.scene.getObjectByName("card-shadow") !== undefined).toBe(tier === "full");
+
+    expect(harness.frame(0)).toBe(true);
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+    harness.frame(FRAME_MS);
+    harness.frame(4 * FRAME_MS);
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+
+    harness.flight.dispose(true);
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("switches sleeves at the midpoint and shares the current texture to a successor", () => {
   const slate = { seat: 0, image: { texture: new Texture(), loading: false } };
@@ -188,7 +295,7 @@ describe("a waiting flight", () => {
   });
 
   it("V14-2: a wash runs pale over its span from its start on the frame clock, and stays", () => {
-    const wash: FlightWash = { startMs: 1300, durationMs: 200, look: "water" };
+    const wash: BoardFlightWash = { startMs: 1300, durationMs: 200, look: "water" };
     const { frame, host: effectHost } = fly(GRAVEYARD, { aim: () => own(TO), delayMs: 600, wash });
     const uniforms = card(effectHost).material.uniforms;
     frame(1000);
@@ -313,6 +420,52 @@ describe("card flight effect", () => {
     expect(harness.releases).toEqual([]);
     harness.frame(ms + FRAME_MS);
     expect(harness.releases).toEqual(["land"]);
+  });
+
+  it("releases a landed draw on its real slot without waiting for its face image", () => {
+    const element = document.createElement("div");
+    const real = { ...TO, w: 48, h: 73, x: TO.x - 20, angleDeg: -8 };
+    let committed = false;
+    const dispose = vi.fn();
+    const harness = fly({ from: "Library", to: "Hand", ownerId: 0 }, {
+      committed: () => committed,
+      aim: () => committed
+        ? { kind: "own", el: element, pose: real, opacity: 1, faceImagesSettled: false }
+        : { kind: "provisional", el: null, pose: TO },
+      draw: { cancelled: () => false, dispose },
+    });
+    harness.frame(0);
+    expect(harness.frame(4100)).toBe(true);
+    expect(harness.releases).toEqual([]);
+    expectPose(harness.flight.currentState(), TO);
+
+    committed = true;
+    harness.frame(4116);
+    // The face image never settles, and the draw still lands once it is still on its slot.
+    harness.frame(4316);
+    expectPose(harness.flight.currentState(), real);
+    expect(harness.releases).toEqual(["land"]);
+    harness.flight.dispose(false);
+    expect(dispose).toHaveBeenCalledWith(false);
+  });
+
+  it("drops the GPU face and binds the sleeve without ending the draw", () => {
+    const front = new Texture();
+    const disposeFace = vi.spyOn(front, "dispose");
+    let withdrawn = false;
+    const harness = fly({ from: "Library", to: "Hand", ownerId: 0 }, {
+      aim: () => ({ kind: "provisional", el: null, pose: TO }),
+      front,
+      draw: { cancelled: () => false, faceWithdrawn: () => withdrawn, dispose: vi.fn() },
+    });
+    harness.frame(0);
+    expect(card(harness.host).material.uniforms.uFront.value).toBe(front);
+    withdrawn = true;
+    expect(harness.frame(FRAME_MS)).toBe(true);
+    expect(card(harness.host).material.uniforms.uFront.value).toBe(harness.host.backTexture);
+    expect(disposeFace).toHaveBeenCalledOnce();
+    harness.flight.dispose(false);
+    expect(disposeFace).toHaveBeenCalledOnce();
   });
 
   it("V3-6d (i): a hold that reaches its end keeps hovering rather than landing", () => {

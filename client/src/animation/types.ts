@@ -1,5 +1,7 @@
-import type { GameEvent, GameState } from "../adapter/types";
+import type { GameEvent, GameState, Zone } from "../adapter/types";
+import type { CardDrawFlight } from "./cardDrawFlights.ts";
 import type { CombatStrikeBand } from "./combatStrike";
+import type { QuietRemovalTiming } from "./quietRemoval.ts";
 import { damageCauseOf } from "./damageCause";
 
 /** Visual effects tier.
@@ -75,6 +77,17 @@ export interface StepEffect {
   event: AnimationEvent;
   duration: number;
   displayOnly?: true;
+  drawFlight?: CardDrawFlight;
+  /** Batch-classified departure; null means this move has no quiet cue. */
+  quietRemoval?: QuietRemovalTiming | null;
+  /** The paired move's destination, including across step boundaries. */
+  reportedBattlefieldExit?: Zone | null;
+  /** Category pacing for an uncovered departure; zero means commit without motion. */
+  quietRemovalPacing?: number;
+  /** Presentation-only pace of a cast, stack exit or board landing. */
+  boardFlightPacing?: number;
+  /** Cue a reported draw/deal. */
+  drawSound?: true;
   /** Index of the engine LifeChanged in its batch, retained through regrouping.
    *  Presentation metadata only; never part of the event payload. */
   sourceEventOrder?: number;
@@ -127,7 +140,6 @@ export const EVENT_DURATIONS: Record<string, number> = {
   ZoneChanged: 400,
   DamageDealt: COMBAT_ENGAGEMENT_DURATION_MS,
   LifeChanged: 300,
-  SpellCast: 500,
   CreatureDestroyed: 400,
   TokenCreated: 400,
   CounterAdded: 200,

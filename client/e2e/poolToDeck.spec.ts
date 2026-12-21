@@ -198,6 +198,14 @@ async function drag(page: Page, source: Locator, target: Locator) {
   await expect(page.locator("[data-drag-projection]")).toHaveCount(0);
 }
 
+/** Picks a builder layout from the Layout menu and waits for it to show as chosen. */
+async function chooseBuilderLayout(page: Page, name: string) {
+  const control = page.locator("[data-builder-layout-switch]");
+  await control.getByRole("button", { name: "Layout", exact: true }).click();
+  await page.getByRole("option", { name, exact: true }).click();
+  await expect(control.getByRole("button", { name: "Layout", exact: true })).toHaveText(name);
+}
+
 async function addForests(page: Page, count: number) {
   await page.getByRole("button", { name: /^(Add Lands|Lands)$/ }).click();
   const picker = page.getByRole("dialog", { name: "Add Lands" });
@@ -305,6 +313,408 @@ test("Sealed desktop drag holds the card under the mouse and lands that exact co
   await expect(deck.locator(exact)).not.toHaveAttribute("data-lifted-source");
   await expect(pool.locator(exact)).toHaveCount(0);
   await expect(page.locator("[data-drop-placeholder]")).toHaveCount(0);
+});
+
+test("Sealed Boards layout moves Pool copies into the full-width Deck by click and by drag", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  await expect(page.locator("[data-builder-layout-switch]").getByRole("button", { name: "Layout", exact: true }))
+    .toHaveText("Deck rail");
+  await chooseBuilderLayout(page, "Boards");
+  // The choice is the viewer's saved preference.
+  expect(await page.evaluate(() => JSON.parse(
+    localStorage.getItem("phase-draft-workspace-preferences") ?? "{}",
+  ).builderLayout)).toBe("boards");
+
+  const boards = page.locator('[data-workspace-composition="pool-first"][data-builder-layout="boards"]');
+  const deck = boards.locator(':scope > [data-zone="deck"]');
+  const pool = boards.locator(':scope > [data-zone="sideboard"]');
+  const deckBox = await deck.boundingBox();
+  const poolBox = await pool.boundingBox();
+  if (!deckBox || !poolBox) throw new Error("Both boards must render");
+  // The Deck spans the width above the Pool.
+  expect(deckBox.y + deckBox.height).toBeLessThanOrEqual(poolBox.y);
+  expect(Math.abs(deckBox.width - poolBox.width)).toBeLessThanOrEqual(1);
+  await expect(deck.getByRole("button", { name: "Submit Deck", exact: true })).toBeVisible();
+
+  // Click moves the exact copy.
+  const clicked = await pool.locator("[data-instance-id]").first().getAttribute("data-instance-id");
+  await pool.locator(`[data-instance-id="${clicked}"]`).locator("button").click({ position: { x: 12, y: 6 } });
+  await expect(deck.locator(`[data-instance-id="${clicked}"]`)).toBeVisible();
+  await expect(pool.locator(`[data-instance-id="${clicked}"]`)).toHaveCount(0);
+  const width = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().width);
+  // The Pool shows smaller cards than the Deck.
+  expect(await width(pool.locator("[data-instance-id]").first()))
+    .toBeLessThan(await width(deck.locator(`[data-instance-id="${clicked}"]`)));
+
+  // Drag moves the exact copy down into the Deck and back.
+  const dragged = await pool.locator("[data-instance-id]").first().getAttribute("data-instance-id");
+  const exact = `[data-instance-id="${dragged}"]`;
+  await drag(page, pool.locator(exact), deck.locator("[data-card-area]").first());
+  await expect(deck.locator(exact)).toBeVisible();
+  await expect(pool.locator(exact)).toHaveCount(0);
+  await drag(page, deck.locator(exact), pool.locator("[data-card-area]").first());
+  await expect(pool.locator(exact)).toBeVisible();
+
+  // The two boards share the window and scroll inside it; the page itself never scrolls.
+  const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: boards });
+  expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+  await expect(deck.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+
+  // The Pool folds away under its header and returns with its cards.
+  const hide = pool.getByRole("button", { name: "Hide pool", exact: true });
+  await expect(hide).toHaveAttribute("aria-expanded", "true");
+  await hide.click();
+  await expect(pool).toHaveCount(0);
+  const show = boards.getByRole("button", { name: /^Show pool/ });
+  await expect(show).toHaveAttribute("aria-expanded", "false");
+  await show.click();
+  await expect(pool.locator(exact)).toBeVisible();
+});
+
+test("Sealed Columns layout moves copies between the Pool row and the Deck by click and by drag", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  await chooseBuilderLayout(page, "Columns");
+
+  const columns = page.locator('[data-workspace-composition="pool-first"][data-builder-layout="columns"]');
+  const pool = columns.locator(':scope > [data-zone="sideboard"]');
+  const deck = columns.locator(':scope > [data-zone="deck"]');
+  const poolBox = await pool.boundingBox();
+  const deckBox = await deck.boundingBox();
+  if (!poolBox || !deckBox) throw new Error("Both boards must render");
+  // The Pool row sits above the full-width Deck, and its cards share one line.
+  expect(poolBox.y + poolBox.height).toBeLessThanOrEqual(deckBox.y);
+  const tops = await pool.locator("[data-board-strip] [data-instance-id]").evaluateAll(
+    (cards) => cards.map((card) => Math.round(card.getBoundingClientRect().top)),
+  );
+  expect(tops.length).toBeGreaterThan(1);
+  expect(new Set(tops).size).toBe(1);
+  await expect(deck.getByRole("button", { name: "Submit Deck", exact: true })).toBeVisible();
+
+  // Click moves the exact copy down and back.
+  const clicked = await pool.locator("[data-instance-id]").first().getAttribute("data-instance-id");
+  await pool.locator(`[data-instance-id="${clicked}"]`).locator("button").click();
+  await expect(deck.locator(`[data-instance-id="${clicked}"]`)).toBeVisible();
+  await expect(pool.locator(`[data-instance-id="${clicked}"]`)).toHaveCount(0);
+  await deck.locator(`[data-instance-id="${clicked}"]`).locator("button").click({ position: { x: 12, y: 6 } });
+  await expect(pool.locator(`[data-instance-id="${clicked}"]`)).toBeVisible();
+
+  // Drag moves the exact copy into the Deck and back into the row.
+  const dragged = await pool.locator("[data-instance-id]").first().getAttribute("data-instance-id");
+  const exact = `[data-instance-id="${dragged}"]`;
+  await drag(page, pool.locator(exact), deck.locator("[data-card-area]").first());
+  await expect(deck.locator(exact)).toBeVisible();
+  await expect(pool.locator(exact)).toHaveCount(0);
+  await drag(page, deck.locator(exact), pool.locator("[data-card-area]").first());
+  await expect(pool.locator(exact)).toBeVisible();
+
+  // The page itself never scrolls; the row scrolls sideways and the Deck down.
+  const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: columns });
+  expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+  await expect(deck.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+});
+
+test("desktop column designations keep their hover label", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  const designation = page.locator('[data-zone="sideboard"] [data-sort-designation]').first();
+  await expect(designation).toBeVisible();
+  await expect(designation).toHaveAttribute("title", /.+/);
+  // The hover target at the badge's centre is the badge that owns the title.
+  const hovered = await designation.evaluate((badge) => {
+    const rect = badge.getBoundingClientRect();
+    return badge.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+  });
+  expect(hovered).toBe(true);
+});
+
+test.describe("Sealed tablet columns", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
+
+  for (const layout of ["Stacks", "Inspector"] as const) {
+    test(`${layout} keeps a full removal target at twenty columns`, async ({ page }) => {
+      await startBuilder(page, "Sealed", "touch");
+      await chooseBuilderLayout(page, layout);
+      const stacks = layout === "Stacks";
+      const board = page.locator(stacks
+        ? '[data-builder-layout="stacks"] [data-zone="deck"]'
+        : '[data-builder-layout="inspector"] > [data-zone="sideboard"]');
+      const columns = board.locator("[data-board-column]");
+      if (stacks) {
+        await expect(board.locator("[data-row-headers]")).toBeVisible();
+        await board.getByRole("button", { name: "Sort", exact: true }).tap();
+      }
+      const controls = stacks ? page.getByRole("dialog", { name: "Sort" }) : board;
+      const initial = stacks ? 7 : 6;
+      await expect(columns).toHaveCount(initial);
+      for (let count = initial + 1; count <= 20; count++) {
+        await controls.getByRole("button", { name: "Add column" }).tap();
+        await expect(columns).toHaveCount(count);
+      }
+      if (stacks) {
+        await page.keyboard.press("Escape");
+        await expect(controls).toBeHidden();
+      }
+      await checkRemovalTarget(board);
+      await expect(columns).toHaveCount(19);
+    });
+  }
+
+  async function checkRemovalTarget(board: Locator) {
+    const remove = board.getByRole("button", { name: "Remove column 20" });
+    await remove.scrollIntoViewIfNeeded();
+    // Intersection includes clipping by the header and the board scrollport.
+    await expect(remove).toBeInViewport({ ratio: 1 });
+    const box = await remove.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+    expect(box?.height).toBeGreaterThanOrEqual(44);
+    // Every edge of the target takes the pointer, including where the
+    // centred mana-value badge overlaps it. The points sit at each edge's
+    // midpoint, clear of the rounded corners.
+    const edgesHit = await remove.evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      const midX = rect.left + rect.width / 2;
+      const midY = rect.top + rect.height / 2;
+      const points = [
+        [rect.left + 2, midY],
+        [rect.right - 2, midY],
+        [midX, rect.top + 2],
+        [midX, rect.bottom - 2],
+        [midX, midY],
+      ];
+      return points.every(([x, y]) => button.contains(document.elementFromPoint(x, y)));
+    });
+    expect(edgesHit).toBe(true);
+    await remove.tap();
+  }
+});
+
+test("Sealed Stacks layout keeps lands in its rail and moves spells between the stacks and the tray", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  await chooseBuilderLayout(page, "Stacks");
+
+  const stacks = page.locator('[data-workspace-composition="pool-first"][data-builder-layout="stacks"]');
+  const deck = stacks.locator('[data-zone="deck"]');
+  const pool = stacks.locator(':scope > [data-zone="sideboard"]');
+  const rail = stacks.getByRole("complementary", { name: "Deck summary" });
+  await expect(deck.locator("[data-row-headers]")).toBeVisible();
+  await expect(rail.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+  // Submit keeps its own space below the rail's scrolling content, and the
+  // curve shows without scrolling the rail.
+  const railScrollBox = await rail.locator("[data-deck-side-rail-scroll]").boundingBox();
+  const submitBox = await rail.getByRole("button", { name: "Submit Deck", exact: true }).boundingBox();
+  if (!railScrollBox || !submitBox) throw new Error("The rail must render its content and Submit");
+  expect(railScrollBox.y + railScrollBox.height).toBeLessThanOrEqual(submitBox.y);
+  await expect(rail.locator("[data-mana-curve]")).toBeInViewport({ ratio: 1 });
+  await expect(deck.getByRole("button", { name: "Sort", exact: true })).toBeVisible();
+  const deckBox = await deck.boundingBox();
+  const railBox = await rail.boundingBox();
+  const poolBox = await pool.boundingBox();
+  if (!deckBox || !railBox || !poolBox) throw new Error("The stacks, rail and tray must render");
+  expect(deckBox.x + deckBox.width).toBeLessThanOrEqual(railBox.x);
+  expect(Math.max(deckBox.y + deckBox.height, railBox.y + railBox.height)).toBeLessThanOrEqual(poolBox.y);
+
+  // A basic added from the rail counts in the Deck but stays out of the stacks.
+  await rail.getByRole("button", { name: "Add Forest", exact: true }).click();
+  await expect(rail.locator('[data-land-row="Forest"]')).toContainText("1");
+  await expect(page.locator("[data-deck-status]")).toContainText("1 / 40 cards");
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(0);
+  // So does a drafted nonbasic land, which the rail lists and sends back.
+  const wilds = pool.locator("[data-instance-id]").filter({ has: page.getByRole("img", { name: NONBASIC, exact: true }) }).first();
+  const wildsId = await wilds.getAttribute("data-instance-id");
+  await wilds.locator("button").click();
+  await expect(pool.locator(`[data-instance-id="${wildsId}"]`)).toHaveCount(0);
+  await expect(deck.locator(`[data-instance-id="${wildsId}"]`)).toHaveCount(0);
+  await rail.getByRole("button", { name: `Move ${NONBASIC} to Pool`, exact: true }).click();
+  await expect(pool.locator(`[data-instance-id="${wildsId}"]`)).toBeVisible();
+
+  // Spells move by click and by drag, both ways.
+  const spell = pool.locator("[data-instance-id]").filter({
+    has: page.getByRole("img", { name: new RegExp(`^(${SPELLS.join("|")})$`) }),
+  }).first();
+  const clicked = await spell.getAttribute("data-instance-id");
+  await spell.locator("button").click();
+  await expect(deck.locator(`[data-instance-id="${clicked}"]`)).toBeVisible();
+  await deck.locator(`[data-instance-id="${clicked}"]`).locator("button").click({ position: { x: 12, y: 6 } });
+  await expect(pool.locator(`[data-instance-id="${clicked}"]`)).toBeVisible();
+  const exact = `[data-instance-id="${clicked}"]`;
+  await drag(page, pool.locator(exact), deck.locator("[data-card-area]").first());
+  await expect(deck.locator(exact)).toBeVisible();
+  await drag(page, deck.locator(exact), pool.locator("[data-card-area]").first());
+  await expect(pool.locator(exact)).toBeVisible();
+
+  // The page itself never scrolls, and the tray folds away under its header.
+  const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: stacks });
+  expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+  await pool.getByRole("button", { name: "Hide pool", exact: true }).click();
+  await expect(pool).toHaveCount(0);
+  await expect(stacks.getByRole("button", { name: /^Show pool/ })).toHaveAttribute("aria-expanded", "false");
+});
+
+test("Sealed List layout lists the Deck by the engine's sections and moves copies by click", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  await chooseBuilderLayout(page, "List");
+
+  const list = page.locator('[data-workspace-composition="pool-first"][data-builder-layout="list"]');
+  const pool = list.locator(':scope > [data-zone="sideboard"]');
+  const rail = list.getByRole("complementary", { name: "Deck" });
+  const poolBox = await pool.boundingBox();
+  const railBox = await rail.boundingBox();
+  if (!poolBox || !railBox) throw new Error("The Pool board and the Deck list must render");
+  expect(poolBox.x + poolBox.width).toBeLessThanOrEqual(railBox.x);
+  await expect(list.locator('[data-zone="deck"]')).toHaveCount(0);
+  await expect(rail.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+  // The Pool board opens at the top of its cards, column headers in view.
+  await expect(pool.locator("[data-board-column] header").first()).toBeInViewport({ ratio: 1 });
+
+  // A Pool click adds a row in its section: every spell here is a creature.
+  const named = (name: string | RegExp) => pool.locator("[data-instance-id]")
+    .filter({ has: page.getByRole("img", { name, exact: typeof name === "string" }) }).first();
+  const creature = named(new RegExp(`^(${SPELLS.join("|")})$`));
+  const creatureName = await creature.getByRole("img").first().evaluate(
+    (image) => image.getAttribute("alt") ?? image.getAttribute("aria-label") ?? "",
+  );
+  await creature.locator("button").click({ position: { x: 12, y: 6 } });
+  await named(NONBASIC).locator("button").click({ position: { x: 12, y: 6 } });
+  await expect(rail.getByRole("region", { name: "Creatures" }).getByRole("button", { name: `Move ${creatureName} to Pool`, exact: true }))
+    .toBeVisible();
+  await expect(rail.getByRole("region", { name: "Lands" }).getByRole("button", { name: `Move ${NONBASIC} to Pool`, exact: true }))
+    .toBeVisible();
+  await addForests(page, 2);
+  const forests = rail.getByRole("region", { name: "Lands" }).getByRole("button", { name: "Remove Forest", exact: true });
+  await expect(forests.locator("[data-deck-text-row-count]")).toHaveText("2");
+  await expect(page.locator("[data-deck-status]")).toContainText("4 / 40 cards");
+
+  // A row click returns one copy.
+  await forests.click();
+  await expect(forests.locator("[data-deck-text-row-count]")).toHaveText("1");
+  await rail.getByRole("button", { name: `Move ${creatureName} to Pool`, exact: true }).click();
+  await expect(rail.getByRole("region", { name: "Creatures" })).toHaveCount(0);
+  await expect(named(creatureName)).toBeVisible();
+  const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: list });
+  expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+});
+
+test("Sealed Inspector layout inspects the hovered card, filters from its rail and moves copies by click", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  await chooseBuilderLayout(page, "Inspector");
+
+  const inspector = page.locator('[data-workspace-composition="pool-first"][data-builder-layout="inspector"]');
+  const filters = inspector.getByRole("complementary", { name: "Filters" });
+  const pool = inspector.locator(':scope > [data-zone="sideboard"]');
+  const panel = inspector.getByRole("complementary", { name: "Card and Deck" });
+  const [filtersBox, poolBox, panelBox] = await Promise.all([filters.boundingBox(), pool.boundingBox(), panel.boundingBox()]);
+  if (!filtersBox || !poolBox || !panelBox) throw new Error("The filter rail, Pool board and panel must render");
+  expect(filtersBox.x + filtersBox.width).toBeLessThanOrEqual(poolBox.x);
+  expect(poolBox.x + poolBox.width).toBeLessThanOrEqual(panelBox.x);
+  await expect(panel.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+
+  // Hovering a Pool card inspects it in the panel, with no floating preview.
+  const creature = pool.locator("[data-instance-id]")
+    .filter({ has: page.getByRole("img", { name: new RegExp(`^(${SPELLS.join("|")})$`) }) }).first();
+  const name = await creature.getByRole("img").first().evaluate(
+    (image) => image.getAttribute("alt") ?? image.getAttribute("aria-label") ?? "",
+  );
+  await creature.locator("button").hover({ position: { x: 12, y: 6 } });
+  await expect(panel.locator("[data-card-inspector]")).toHaveAttribute("data-card-inspector", name);
+  await expect(panel.locator("[data-card-inspector]").getByRole("heading", { name, exact: true })).toBeVisible();
+  await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+
+  // A click adds it to the Deck tab's list; a row click returns it.
+  await creature.locator("button").click({ position: { x: 12, y: 6 } });
+  const row = panel.getByRole("tabpanel").getByRole("button", { name: `Move ${name} to Pool`, exact: true });
+  await expect(row).toBeVisible();
+  await expect(panel.getByRole("tab", { name: "Deck (1 card)", exact: true })).toHaveAttribute("aria-selected", "true");
+  await panel.getByRole("tab", { name: "Stats", exact: true }).click();
+  await expect(panel.getByRole("tabpanel").locator("[data-mana-curve]")).toBeVisible();
+  await panel.getByRole("tab", { name: "Deck (1 card)", exact: true }).click();
+  await row.click();
+  await expect(row).toHaveCount(0);
+
+  // The filter rail narrows the Pool board through the engine, and Reset restores it.
+  const before = await pool.locator("[data-instance-id]").count();
+  await filters.getByRole("searchbox", { name: "Search card names" }).fill(NONBASIC);
+  await expect.poll(() => pool.locator("[data-instance-id]").count()).toBeLessThan(before);
+  await expect(pool.locator("[data-instance-id]").first().getByRole("img", { name: NONBASIC, exact: true })).toBeVisible();
+  await filters.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect.poll(() => pool.locator("[data-instance-id]").count()).toBe(before);
+  const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: inspector });
+  expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+});
+
+test.describe("Sealed phone Drawer layout", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("taps Pool cards into the Deck drawer and sends one copy back from its rows", async ({ page }) => {
+    await startBuilder(page, "Sealed", "touch");
+    const choice = page.locator("[data-phone-layout-switch]");
+    await expect(choice.getByRole("button", { name: "Tabs", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await choice.getByRole("button", { name: "Drawer", exact: true }).tap();
+    await expect(choice.getByRole("button", { name: "Drawer", exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect(await page.evaluate(() => JSON.parse(
+      localStorage.getItem("phase-draft-workspace-preferences") ?? "{}",
+    ).phoneBuilderLayout)).toBe("drawer");
+
+    const pool = page.locator('[data-phone-builder-layout="drawer"] [data-zone="sideboard"]');
+    const drawer = page.locator("[data-phone-deck-drawer]");
+    const bar = drawer.locator("[data-phone-deck-drawer-bar]");
+    await expect(pool.locator("[data-board-grid]")).toBeVisible();
+    await expect(page.locator('[data-pool-tab]')).toHaveCount(0);
+    // Three whole cards to a line.
+    const lefts = await pool.locator("[data-board-grid] [data-board-row]").first().locator("[data-instance-id]")
+      .evaluateAll((cards) => cards.slice(0, 4).map((card) => Math.round(card.getBoundingClientRect().left)));
+    expect(new Set(lefts.slice(0, 3)).size).toBe(3);
+    if (lefts.length === 4) expect(lefts[3]).toBe(lefts[0]);
+    await expect(bar.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+
+    // Taps add the exact copies; the closed bar counts them.
+    const tapFirst = async () => {
+      const copy = pool.locator("[data-instance-id]").first();
+      const id = await copy.getAttribute("data-instance-id");
+      await copy.locator("button").first().tap();
+      await expect(pool.locator(`[data-instance-id="${id}"]`)).toHaveCount(0);
+    };
+    await tapFirst();
+    await tapFirst();
+    await expect(bar.locator("[data-deck-status]")).toContainText("2 / 40 cards");
+
+    // Open: rows with a − each, and the basic-land steppers.
+    await bar.getByRole("button", { name: "View deck", exact: true }).tap();
+    const sheet = drawer.getByRole("region", { name: "Deck", exact: true });
+    await expect(sheet.getByRole("heading", { name: "Deck (2 cards)", exact: true })).toBeVisible();
+    await sheet.locator('[data-land-row="Forest"]').getByRole("button", { name: "Add Forest", exact: true }).tap();
+    await expect(bar.locator("[data-deck-status]")).toContainText("3 / 40 cards");
+    const minus = sheet.getByRole("button", { name: /^Move .+ to Pool$/ }).first();
+    await minus.tap();
+    await expect(bar.locator("[data-deck-status]")).toContainText("2 / 40 cards");
+    await bar.getByRole("button", { name: "Done", exact: true }).tap();
+    await expect(drawer).toHaveAttribute("data-phone-deck-drawer", "closed");
+  });
+});
+
+test("Layout settings opens Settings at the Deck builder section, and the builder follows a choice there", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  const control = page.locator("[data-builder-layout-switch]");
+  await control.getByRole("button", { name: "Layout settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const section = settings.locator('[data-settings-section="deck-builder"]');
+  await expect(section).toBeInViewport();
+  const wide = section.getByRole("group", { name: "Desktop and tablet layout" });
+  await expect(wide.getByRole("radio", { name: "Deck rail", exact: true })).toBeChecked();
+  await expect(section.getByRole("group", { name: "Phone layout" }).getByRole("radio")).toHaveCount(2);
+  await wide.getByRole("radio", { name: "Boards", exact: true }).check();
+  // The builder behind the popup follows at once, through the same saved preferences.
+  await expect(page.locator('[data-workspace-composition="pool-first"][data-builder-layout="boards"]')).toHaveCount(1);
+  expect(await page.evaluate(() => JSON.parse(
+    localStorage.getItem("phase-draft-workspace-preferences") ?? "{}",
+  ).builderLayout)).toBe("boards");
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  await expect(control.getByRole("button", { name: "Layout", exact: true })).toHaveText("Boards");
 });
 
 // R3 / R10 through the real draft WASM: the status, curve and Deck Stats all

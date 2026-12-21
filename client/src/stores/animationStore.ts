@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { GameState, ReportedLife } from "../adapter/types";
+import type { GameState, LegalActionsResult, ObjectId, ReportedLife, Zone } from "../adapter/types";
 import type { AnimationStep, PositionSnapshot } from "../animation/types";
 
 /**
@@ -46,6 +46,9 @@ interface AnimationStoreState {
   isPlaying: boolean;
   positionRegistry: Map<number, DOMRect>;
   animationNewState: GameState | null;
+  animationLegalActionsByObject: LegalActionsResult["legalActionsByObject"];
+  /** Draw replacements veil only hand surfaces, never a later zone's card. */
+  drawVeils: ReadonlyMap<ObjectId, object>;
   displayedLife: DisplayedLifeTotals | null;
   /**
    * Objects the active step presents itself — e.g. the two cards a meld forge
@@ -60,9 +63,23 @@ interface AnimationStoreState {
    * outlive its step. Only `clearQueue` resets it.
    */
   flightVeiledObjectIds: ReadonlySet<number>;
+  /**
+   * Which surfaces each flight veil hides. A flight holds only the surface a
+   * card leaves, so an actionable card where it arrives is usable as soon as
+   * it commits. A quiet removal and a pending cast (`"except-Stack"`, hiding
+   * every surface except its stack entry) use the same scoped rule. Two quiet
+   * removals keep `"all"`: a flight into Exile and an exile dissolve of a card
+   * held by another permanent, because the card's ghost under its holder
+   * mounts at commit while they still carry it.
+   */
+  flightVeilScopes: ReadonlyMap<number, ReadonlySet<FlightVeilScope>>;
   /** Whether the card VFX layer is mounted and initialised, so it presents
    *  steps as GL effects (the New style); Classic presents them otherwise. */
   cardVfxReady: boolean;
+  /** Bumped whenever a pending-cast hold becomes visible. A hold can reveal
+   *  itself (after its cast flight lands) without changing any veil it shares
+   *  with the flight, so surfaces anchored to the hold re-read it on this tick. */
+  pendingCastHoldShownAt: number;
   /**
    * The pace the Director last applied (speed preference × stack pressure), or
    * null when no run has been paced. Presentation reads this through
@@ -85,6 +102,28 @@ interface AnimationStoreState {
   abandonedSnapshotSeq: number;
 }
 
+export type FlightVeilScope = "all" | Zone | "except-Stack";
+
+/** Whether the flight veil on `objectId` hides its surface in `zone`. A veil
+ *  set directly through `flightVeiledObjectIds` (no scope record) hides every
+ *  surface, matching the original object-wide hold. `"except-Stack"` hides
+ *  every surface except the stack, and a full `"all"` hold still hides the
+ *  stack while it lives. */
+export function flightVeilCovers(
+  state: {
+    flightVeiledObjectIds: ReadonlySet<number>;
+    flightVeilScopes: ReadonlyMap<number, ReadonlySet<FlightVeilScope>>;
+  },
+  objectId: ObjectId,
+  zone?: Zone,
+): boolean {
+  const scopes = state.flightVeilScopes.get(objectId);
+  if (!scopes) return state.flightVeiledObjectIds.has(objectId);
+  return scopes.size > 0
+    && (zone === undefined || scopes.has("all") || scopes.has(zone)
+      || (scopes.has("except-Stack") && zone !== "Stack"));
+}
+
 interface AnimationStoreActions {
   enqueueSteps: (steps: readonly AnimationStep[], snapshotSeq: number, runId?: number) => void;
   advanceStep: () => void;
@@ -94,7 +133,8 @@ interface AnimationStoreActions {
   captureSnapshot: () => PositionSnapshot;
   registerPosition: (objectId: number, rect: DOMRect) => void;
   getPosition: (objectId: number) => DOMRect | undefined;
-  setAnimationNewState: (state: GameState | null) => void;
+  setAnimationNewState: (state: GameState | null, actions?: LegalActionsResult["legalActionsByObject"]) => void;
+  holdDrawVeil: (id: ObjectId) => () => void;
   /** Record an engine-reported life total whose hit has just landed on screen. */
   recordDisplayedLife: (
     members: readonly number[],
@@ -105,11 +145,14 @@ interface AnimationStoreActions {
   ) => void;
   /** Hide these objects' board cards for the rest of the active step. */
   veilObjects: (objectIds: readonly number[]) => void;
-  /** Hide this object's card surfaces until its flight releases it. */
-  veilFlight: (objectId: number) => void;
-  /** Release a flight veil. */
-  unveilFlight: (objectId: number) => void;
+  /** Hide this object's card surfaces until its flight releases it. A `scope`
+   *  limits the veil to the surfaces the flight is leaving. */
+  veilFlight: (objectId: number, scope?: FlightVeilScope) => void;
+  /** Release a flight veil (one scope, or all scopes when none is given). */
+  unveilFlight: (objectId: number, scope?: FlightVeilScope) => void;
   setCardVfxReady: (ready: boolean) => void;
+  /** Announce that a pending-cast hold is now drawn, so its anchors refresh. */
+  notePendingCastHoldShown: () => void;
   /** Record that no snapshot handed to the presentation so far will commit. */
   abandonPendingSnapshotCommits: () => void;
   /** Drop every step. `keepFlightVeils` leaves the veils to their owners, for a
@@ -120,6 +163,7 @@ interface AnimationStoreActions {
 export type AnimationStore = AnimationStoreState & AnimationStoreActions;
 
 const NO_VEILED_OBJECTS: ReadonlySet<number> = new Set();
+const NO_FLIGHT_VEIL_SCOPES: ReadonlyMap<number, ReadonlySet<FlightVeilScope>> = new Map();
 
 export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   queue: [],
@@ -129,10 +173,14 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   isPlaying: false,
   positionRegistry: new Map(),
   animationNewState: null,
+  animationLegalActionsByObject: undefined,
+  drawVeils: new Map(),
   displayedLife: null,
   veiledObjectIds: NO_VEILED_OBJECTS,
   flightVeiledObjectIds: NO_VEILED_OBJECTS,
+  flightVeilScopes: NO_FLIGHT_VEIL_SCOPES,
   cardVfxReady: false,
+  pendingCastHoldShownAt: 0,
   pace: null,
   presentationSnapshotSeq: 0,
   abandonedSnapshotSeq: 0,
@@ -178,6 +226,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
         activeGeneration: state.activeGeneration + 1,
         isPlaying: false,
         animationNewState: null,
+        animationLegalActionsByObject: undefined,
         veiledObjectIds: NO_VEILED_OBJECTS,
         pace: null,
       }));
@@ -212,7 +261,18 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
 
   getPosition: (objectId) => get().positionRegistry.get(objectId),
 
-  setAnimationNewState: (state) => set({ animationNewState: state }),
+  setAnimationNewState: (state, actions) => set({ animationNewState: state, animationLegalActionsByObject: actions }),
+
+  holdDrawVeil: (id) => {
+    const veil = {};
+    set((state) => ({ drawVeils: new Map(state.drawVeils).set(id, veil) }));
+    return () => set((state) => {
+      if (state.drawVeils.get(id) !== veil) return state;
+      const drawVeils = new Map(state.drawVeils);
+      drawVeils.delete(id);
+      return { drawVeils };
+    });
+  },
 
   recordDisplayedLife: (members, reading, engineCommitEpoch, sourceEventOrder, batchSeq) => {
     set((state) => {
@@ -247,19 +307,41 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
     set((state) => ({ veiledObjectIds: new Set([...state.veiledObjectIds, ...objectIds]) }));
   },
 
-  veilFlight: (objectId) => {
-    set((state) => ({ flightVeiledObjectIds: new Set([...state.flightVeiledObjectIds, objectId]) }));
+  veilFlight: (objectId, scope = "all") => {
+    set((state) => {
+      const existing = state.flightVeilScopes.get(objectId);
+      const scopes = new Set(existing ?? []);
+      scopes.add(scope);
+      const flightVeilScopes = new Map(state.flightVeilScopes);
+      flightVeilScopes.set(objectId, scopes);
+      const flightVeiledObjectIds = existing?.size
+        ? state.flightVeiledObjectIds
+        : new Set([...state.flightVeiledObjectIds, objectId]);
+      return { flightVeiledObjectIds, flightVeilScopes };
+    });
   },
 
-  unveilFlight: (objectId) => {
+  unveilFlight: (objectId, scope) => {
     set((state) => {
-      const next = new Set(state.flightVeiledObjectIds);
-      next.delete(objectId);
-      return { flightVeiledObjectIds: next };
+      const existing = state.flightVeilScopes.get(objectId);
+      const scopes = new Set(existing ?? []);
+      if (scope === undefined) scopes.clear();
+      else scopes.delete(scope);
+      const flightVeilScopes = new Map(state.flightVeilScopes);
+      if (scopes.size === 0) flightVeilScopes.delete(objectId);
+      else flightVeilScopes.set(objectId, scopes);
+      const flightVeiledObjectIds = new Set(state.flightVeiledObjectIds);
+      if (scopes.size === 0) flightVeiledObjectIds.delete(objectId);
+      else flightVeiledObjectIds.add(objectId);
+      return { flightVeiledObjectIds, flightVeilScopes };
     });
   },
 
   setCardVfxReady: (ready) => set({ cardVfxReady: ready }),
+
+  notePendingCastHoldShown: () => set((state) => ({
+    pendingCastHoldShownAt: state.pendingCastHoldShownAt + 1,
+  })),
 
   abandonPendingSnapshotCommits: () => set((state) => ({
     abandonedSnapshotSeq: Math.max(state.abandonedSnapshotSeq, state.presentationSnapshotSeq),
@@ -272,11 +354,16 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
     presentationCancellationGeneration: state.presentationCancellationGeneration + 1,
     isPlaying: false,
     animationNewState: null,
+    animationLegalActionsByObject: undefined,
+    drawVeils: new Map(),
     displayedLife: null,
     veiledObjectIds: NO_VEILED_OBJECTS,
     flightVeiledObjectIds: options?.keepFlightVeils
       ? state.flightVeiledObjectIds
       : NO_VEILED_OBJECTS,
+    flightVeilScopes: options?.keepFlightVeils
+      ? state.flightVeilScopes
+      : NO_FLIGHT_VEIL_SCOPES,
     pace: null,
   })),
 }));

@@ -13,12 +13,12 @@ use crate::types::ability::{
     ContinuousModification, ControllerRef, CopyTargetPurpose, DamageInstructionResult,
     DamageModification, DamagePortionGate, DamageRedirectTarget, DamageTargetFilter,
     DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect, EffectScope,
-    EntryAttackDestination, LibraryPosition, ManaSpendPermission, PermissionGrantee, PlayerFilter,
-    PostReplacementContinuation, PreventionAmount, PreventionApplicationScope, PreventionFormula,
-    QuantityExpr, QuantityModification, QuantityRef, RedirectionLifetime,
-    ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition, ReplacementMode,
-    ResolvedAbility, RoundingMode, SacrificeSelection, ShieldKind, SplitDamagePortion,
-    StaticDefinition, TapStateChange, TargetFilter, TargetRef,
+    EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
+    PermissionGrantee, PlayerFilter, PostReplacementContinuation, PreventionAmount,
+    PreventionApplicationScope, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
+    RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
+    ReplacementMode, ResolvedAbility, RoundingMode, SacrificeSelection, ShieldKind,
+    SplitDamagePortion, StaticDefinition, TapStateChange, TargetFilter, TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -769,6 +769,7 @@ fn apply_compleated_replacement(
                     object_id,
                     counter_type: CounterType::Loyalty,
                     cause,
+                    ability_tag,
                 },
             count,
             mut applied,
@@ -782,11 +783,13 @@ fn apply_compleated_replacement(
                 event_type: ReplacementEvent::AddCounter.to_string(),
             });
             ProposedEvent::promote_counter_placement_cause(ProposedEvent::AddCounter {
+                // CR 616.1f + CR 616.2: the modified placement keeps its proposing ability's origin, so origin-gated replacements stay applicable.
                 placement: CounterPlacement::Object {
                     actor,
                     object_id,
                     counter_type: CounterType::Loyalty,
                     cause,
+                    ability_tag,
                 },
                 count: count.saturating_sub(life_paid.saturating_mul(2)),
                 applied,
@@ -2601,8 +2604,22 @@ pub(crate) fn replacement_event_survives(state: &GameState, proposed: &ProposedE
         ProposedEvent::Destroy { object_id, .. }
         | ProposedEvent::Tap { object_id, .. }
         | ProposedEvent::Untap { object_id, .. }
-        | ProposedEvent::TurnFaceUp { object_id, .. }
-        | ProposedEvent::Explore { object_id, .. } => permanent_survives(*object_id),
+        | ProposedEvent::TurnFaceUp { object_id, .. } => permanent_survives(*object_id),
+        // CR 701.44c + CR 800.4a: a departed explorer still explores, so
+        // survival is its last controller's presence, as for connive
+        // (CR 701.50b); a current explorer must still be on the battlefield.
+        ProposedEvent::Explore { explorer, .. } => {
+            if super::effects::explore::explorer_departed(state, *explorer) {
+                super::ability_utils::incarnation_controller(
+                    state,
+                    explorer.object_id,
+                    explorer.incarnation,
+                )
+                .is_some_and(alive)
+            } else {
+                permanent_survives(explorer.object_id)
+            }
+        }
         // CR 701.50b: a connive whose permanent has already left still resolves
         // from that object's last known information, so survival is judged on
         // the captured subject's controller, not on a live battlefield object.
@@ -6112,14 +6129,22 @@ fn explore_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameState)
 /// explore/action links address the exploring object.
 fn stamp_explore_chain(
     ability: &mut ResolvedAbility,
-    explorer: ObjectId,
+    explorer: ObjectIncarnationRef,
     applied: &HashSet<AppliedReplacementKey>,
 ) {
     ability.replacement_applied = applied.clone();
     if !matches!(&ability.effect, Effect::Scry { .. })
         && !super::ability_utils::node_has_stack_target_declaration(ability)
     {
-        ability.set_unpinned_targets(vec![TargetRef::Object(explorer)]);
+        ability.set_unpinned_targets(vec![TargetRef::Object(explorer.object_id)]);
+        // CR 701.44c + CR 400.7: the explorer is a resolution-produced
+        // population, so its exact incarnation travels in the keyed-pin
+        // authority (`target_incarnations`, the shape
+        // `effects::carry_departed_event_explorer_pin` writes). The nested
+        // explore binds this pin, so an explorer that left the battlefield
+        // still explores through its last known information instead of a
+        // later object at the same id.
+        ability.target_incarnations = vec![explorer];
     }
     for (_, child) in ability.child_links_mut() {
         stamp_explore_chain(child, explorer, applied);
@@ -6132,19 +6157,19 @@ fn explore_applier(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> ApplyResult {
-    let ProposedEvent::Explore { object_id, applied } = event else {
+    let ProposedEvent::Explore { explorer, applied } = event else {
         return ApplyResult::Modified(event);
     };
 
     let Some(source) = state.objects.get(&rid.source) else {
-        return ApplyResult::Modified(ProposedEvent::Explore { object_id, applied });
+        return ApplyResult::Modified(ProposedEvent::Explore { explorer, applied });
     };
     let Some(execute) = source
         .replacement_definitions
         .get_by_rid(rid)
         .and_then(|def| def.execute.clone())
     else {
-        return ApplyResult::Modified(ProposedEvent::Explore { object_id, applied });
+        return ApplyResult::Modified(ProposedEvent::Explore { explorer, applied });
     };
 
     let controller = source.controller;
@@ -6162,7 +6187,7 @@ fn explore_applier(
     // explore excludes THIS replacement (no self-loop) while other doublers still
     // apply (CR 616.1f).
     let mut chain = build_resolved_from_def(&execute, rid.source, controller);
-    stamp_explore_chain(&mut chain, object_id, &applied);
+    stamp_explore_chain(&mut chain, explorer, &applied);
     let _ = crate::game::effects::resolve_ability_chain(state, &chain, events, 1);
 
     ApplyResult::Prevented
@@ -11770,8 +11795,9 @@ pub(crate) fn copy_entrant_has_own_entry_roll(
 }
 
 /// CR 400.7 + CR 614.1d: determine whether a replacement's `valid_card`
-/// predicate matches the event subject. Connive carries its own exact snapshot;
-/// all other events retain their established live or entry-snapshot paths.
+/// predicate matches the event subject. Connive and a departed Explore carry an
+/// exact snapshot; all other events retain their established live or
+/// entry-snapshot paths.
 fn replacement_valid_card_matches(
     repl_def: &ReplacementDefinition,
     event: &ProposedEvent,
@@ -11811,6 +11837,18 @@ fn replacement_valid_card_matches(
     let ctx = &repl_def.valid_card_context(state, source_id, controller);
     if let ProposedEvent::Connive { subject, .. } = event {
         return matches_target_filter_on_event_snapshot(state, subject, filter, ctx);
+    }
+    // CR 701.44c + CR 614.1a: a departed explorer is matched by its last known
+    // information, never by a new object at the same id; with no departure
+    // record there is nothing to match, so the replacement fails closed.
+    if let ProposedEvent::Explore { explorer, .. } = event {
+        if super::effects::explore::explorer_departed(state, *explorer) {
+            return state
+                .capture_departed_event_object_snapshot(*explorer)
+                .is_some_and(|snapshot| {
+                    matches_target_filter_on_event_snapshot(state, &snapshot, filter, ctx)
+                });
+        }
     }
     if repl_def.event == ReplacementEvent::ChangeZone
         || (matches!(
@@ -12482,6 +12520,17 @@ fn evaluate_replacement_condition(
                 Some(CounterCause::ResolvingEffect | CounterCause::ReplacementOrPrevention)
             )
         }
+        // CR 614.1a + CR 702.43a: "if a modular triggered ability would put ..." —
+        // true iff this object counter placement was proposed by a resolving ability
+        // whose keyword origin is `tag`. Player/energy placements and a MoveCounter's
+        // add stage carry no origin (no printed card gates them by origin): false.
+        ReplacementCondition::PlacementByTaggedAbility { tag } => matches!(
+            event,
+            ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object { ability_tag: Some(origin), .. },
+                ..
+            } if origin == tag
+        ),
         // CR 500.7 + CR 614.10: Replacement applies only for extra turns.
         // Checks the event's `is_extra_turn` flag directly; returns `false` for
         // any non-`BeginTurn` event so a misattached `OnlyExtraTurn` doesn't
@@ -14030,7 +14079,7 @@ pub(crate) fn liminal_entry_has_foreign_redirect(state: &GameState, event: &Prop
                 event,
             )
             .redirect_zone
-            .is_some_and(|zone| zone != Zone::Battlefield)
+            .is_some_and(|(zone, _)| zone != Zone::Battlefield)
         })
 }
 
@@ -16108,7 +16157,7 @@ fn extract_etb_counters_from_effect(
 pub(super) struct EventModifiers {
     etb_tap_state: EtbTapState,
     etb_counters: Vec<(CounterType, u32)>,
-    redirect_zone: Option<Zone>,
+    redirect_zone: Option<(Zone, LibraryShuffleMode)>,
     /// CR 110.2a: Controller override for a self-ETB replacement
     /// (`ReplacementDefinition::enters_under`). Carried as an unresolved
     /// `ControllerRef`; resolved to a concrete `PlayerId` and written onto the
@@ -16234,8 +16283,13 @@ fn event_modifiers_for_ability(
             };
         }
         if redirect.is_none() {
-            if let Effect::ChangeZone { destination, .. } = &*def.effect {
-                redirect = Some(*destination);
+            if let Effect::ChangeZone {
+                destination,
+                library_shuffle,
+                ..
+            } = &*def.effect
+            {
+                redirect = Some((*destination, *library_shuffle));
             }
         }
         if !EventModifiers::is_event_modifier_effect(&def.effect) {
@@ -17886,12 +17940,13 @@ fn apply_replacement_with(
                     }
                 }
                 // CR 614.6: Apply zone redirect (e.g., graveyard → exile for Rest in Peace).
-                if let Some(zone) = modifiers.redirect_zone {
+                if let Some((zone, shuffle_mode)) = modifiers.redirect_zone {
                     match &mut new_event {
                         ProposedEvent::ZoneChange {
                             to,
                             cause,
                             library_placement,
+                            library_shuffle,
                             enter_with_counters,
                             ..
                         } => {
@@ -17909,6 +17964,9 @@ fn apply_replacement_with(
                             *to = zone;
                             // CR 614.6: the replacement destination supersedes the
                             // original placement, even when both name Library.
+                            // CR 701.24a: a terminal rider owns the shuffle after
+                            // the card is delivered and any reveal has run.
+                            *library_shuffle = shuffle_mode;
                             *library_placement = None;
                             // CR 607.2b: the redirecting replacement's own source is
                             // the "exiled with [this object]" linked-ability
@@ -20340,6 +20398,8 @@ impl CounterPlacementProhibitions {
                 object_id,
                 counter_type: counter_type.clone(),
                 cause,
+                // CR 614.17: no counter prohibition is gated on keyword origin.
+                ability_tag: None,
             },
             count,
             applied: HashSet::new(),
@@ -27538,7 +27598,7 @@ mod tests {
             ),
             (
                 ProposedEvent::Explore {
-                    object_id: ObjectId(1),
+                    explorer: ObjectIncarnationRef::of(ObjectId(1), 0),
                     applied: HashSet::new(),
                 },
                 vec![ReplacementEvent::Explore],
@@ -27572,6 +27632,7 @@ mod tests {
                         object_id: ObjectId(1),
                         counter_type: CounterType::Plus1Plus1,
                         cause: CounterCause::Other,
+                        ability_tag: None,
                     },
                     count: 1,
                     applied: HashSet::new(),
@@ -28204,6 +28265,7 @@ mod tests {
                 object_id: compleated,
                 counter_type: CounterType::Loyalty,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 5,
             applied: HashSet::new(),
@@ -28571,6 +28633,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -28630,6 +28693,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -29690,6 +29754,7 @@ mod tests {
                 object_id: ObjectId(10),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: u32::MAX,
             applied: HashSet::new(),
@@ -34249,6 +34314,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -34390,6 +34456,110 @@ mod tests {
         );
     }
 
+    /// CR 614.1a + CR 702.43a: `PlacementByTaggedAbility { tag }` is true iff
+    /// the event is an object counter placement whose snapshotted keyword
+    /// origin equals `tag`, whatever its `CounterCause`. A sibling tag, an
+    /// origin-less placement, player/energy placements, the move's add stage,
+    /// and non-placement events all fail closed. Hand-built defs over
+    /// hand-built events: the unit-level arm proof, complementing the
+    /// production rows in `tests/integration/modular_counter_placement_origin.rs`.
+    #[test]
+    fn placement_by_tagged_ability_matches_only_that_origin() {
+        use crate::types::ability::AbilityTag;
+        use crate::types::player::PlayerCounterKind;
+
+        let state = test_state_with_object(ObjectId(10), Zone::Battlefield, Vec::new());
+        let condition = ReplacementCondition::PlacementByTaggedAbility {
+            tag: AbilityTag::Modular,
+        };
+        let check = |event: &ProposedEvent| {
+            evaluate_replacement_condition(
+                &condition,
+                PlayerId(0),
+                ObjectId(10),
+                &state,
+                None,
+                event,
+            )
+        };
+        let add_object = |cause, ability_tag| ProposedEvent::AddCounter {
+            placement: CounterPlacement::Object {
+                actor: PlayerId(0),
+                object_id: ObjectId(30),
+                counter_type: CounterType::Plus1Plus1,
+                cause,
+                ability_tag,
+            },
+            count: 1,
+            applied: HashSet::new(),
+        };
+
+        // Origin is independent of cause: every cause with the matching tag holds.
+        for cause in [
+            CounterCause::ResolvingEffect,
+            CounterCause::ReplacementOrPrevention,
+            CounterCause::Other,
+        ] {
+            assert!(
+                check(&add_object(cause, Some(AbilityTag::Modular))),
+                "{cause:?} modular-origin object placement must match"
+            );
+        }
+        // Sibling tag (equality, not `is_some`) and no origin fail closed.
+        assert!(
+            !check(&add_object(
+                CounterCause::ResolvingEffect,
+                Some(AbilityTag::Evolve)
+            )),
+            "an evolve-origin placement must not match a modular gate"
+        );
+        assert!(
+            !check(&add_object(CounterCause::ResolvingEffect, None)),
+            "an origin-less placement must not match"
+        );
+        // Player / energy placements and the move's add stage carry no origin.
+        assert!(!check(&ProposedEvent::AddCounter {
+            placement: CounterPlacement::Player {
+                actor: PlayerId(0),
+                player_id: PlayerId(1),
+                counter_kind: PlayerCounterKind::Poison,
+                cause: CounterCause::ResolvingEffect,
+            },
+            count: 1,
+            applied: HashSet::new(),
+        }));
+        assert!(!check(&ProposedEvent::AddCounter {
+            placement: CounterPlacement::Energy {
+                actor: PlayerId(0),
+                player_id: PlayerId(0),
+                cause: CounterCause::ResolvingEffect,
+            },
+            count: 1,
+            applied: HashSet::new(),
+        }));
+        assert!(!check(&ProposedEvent::MoveCounter {
+            actor: PlayerId(0),
+            source_id: ObjectId(30),
+            destination_id: ObjectId(31),
+            counter_type: CounterType::Plus1Plus1,
+            remove_count: 1,
+            add_count: 1,
+            stage: CounterMoveStage::Add,
+            cause: CounterCause::ResolvingEffect,
+            applied: HashSet::new(),
+        }));
+        // A non-placement event never matches.
+        assert!(!check(&ProposedEvent::Discard {
+            player_id: PlayerId(1),
+            object_id: ObjectId(40),
+            source_id: None,
+            source_controller: None,
+            caused_by_effect: true,
+            discard_frame: None,
+            applied: HashSet::new(),
+        }));
+    }
+
     /// CR 614.16 (M4): `add_counter_applier` promotes a modified placement's
     /// cause to `ReplacementOrPrevention` on all four placement shapes
     /// (Object, Player, Energy, MoveCounter-Add), for every
@@ -34401,6 +34571,7 @@ mod tests {
     /// production rows (R1–R5).
     #[test]
     fn add_counter_applier_promotes_placement_cause_on_modify() {
+        use crate::types::ability::AbilityTag;
         use crate::types::player::PlayerCounterKind;
 
         let run = |modification: QuantityModification, event: ProposedEvent| {
@@ -34430,6 +34601,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause,
+                ability_tag: None,
             },
             count,
             applied: HashSet::new(),
@@ -34523,6 +34695,43 @@ mod tests {
                 }
                 other => panic!("{label}: expected a modified AddCounter, got {other:?}"),
             }
+        }
+
+        // CR 616.2 + CR 702.43a: modification keeps the placement's keyword
+        // origin while promoting its cause, so an origin-gated replacement
+        // (Zabaz) still applies after another replacement (Hardened Scales)
+        // modified the event first.
+        match run(
+            QuantityModification::Plus { value: 1 },
+            ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object {
+                    actor: PlayerId(0),
+                    object_id: ObjectId(30),
+                    counter_type: CounterType::Plus1Plus1,
+                    cause: CounterCause::ResolvingEffect,
+                    ability_tag: Some(AbilityTag::Modular),
+                },
+                count: 2,
+                applied: HashSet::new(),
+            },
+        ) {
+            ApplyResult::Modified(ProposedEvent::AddCounter {
+                placement:
+                    CounterPlacement::Object {
+                        cause, ability_tag, ..
+                    },
+                count,
+                ..
+            }) => {
+                assert_eq!(count, 3, "tagged: the applier must scale the count");
+                assert_eq!(cause, CounterCause::ReplacementOrPrevention);
+                assert_eq!(
+                    ability_tag,
+                    Some(AbilityTag::Modular),
+                    "tagged: modification must preserve the keyword origin"
+                );
+            }
+            other => panic!("tagged: expected a modified object AddCounter, got {other:?}"),
         }
 
         // Prevent suppresses the placement outright (CR 614.6) — no placement
@@ -39496,6 +39705,76 @@ mod tests {
         );
     }
 
+    /// CR 701.44c + CR 400.7 + CR 614.5: `stamp_explore_chain` pins every
+    /// explore link of a parsed explore replacement's execute chain to the
+    /// exploring incarnation (beside its unpinned target), so a nested explore
+    /// binds that exact incarnation even after the explorer left the
+    /// battlefield. Twists and Turns' scry prelude stays unstamped.
+    #[test]
+    fn stamp_explore_chain_pins_explorer_on_explore_links() {
+        use crate::parser::oracle_replacement::parse_replacement_line;
+
+        fn walk(ability: &ResolvedAbility, out: &mut Vec<ResolvedAbility>) {
+            out.push(ability.clone());
+            for (_, child) in ability.child_links() {
+                walk(child, out);
+            }
+        }
+
+        let explorer = ObjectIncarnationRef::of(ObjectId(7), 3);
+        for (text, name, explores, scries) in [
+            (
+                "If a creature you control would explore, instead it explores, then it explores again.",
+                "Topography Tracker",
+                2,
+                0,
+            ),
+            (
+                "If a creature you control would explore, instead you scry 1, then that creature explores.",
+                "Twists and Turns",
+                1,
+                1,
+            ),
+        ] {
+            let definition = parse_replacement_line(text, name).expect("replacement parses");
+            let execute = definition.execute.as_deref().expect("an execute chain");
+            let mut chain = build_resolved_from_def(execute, ObjectId(50), PlayerId(0));
+            stamp_explore_chain(&mut chain, explorer, &HashSet::new());
+
+            let mut links = Vec::new();
+            walk(&chain, &mut links);
+            let explore_links: Vec<_> = links
+                .iter()
+                .filter(|link| matches!(link.effect, Effect::Explore))
+                .collect();
+            assert_eq!(explore_links.len(), explores, "{name}: explore links");
+            for link in explore_links {
+                assert_eq!(
+                    link.targets,
+                    vec![TargetRef::Object(explorer.object_id)],
+                    "{name}: an explore link targets the explorer"
+                );
+                assert_eq!(
+                    link.target_incarnations,
+                    vec![explorer],
+                    "{name}: an explore link pins the exploring incarnation"
+                );
+            }
+            let scry_links: Vec<_> = links
+                .iter()
+                .filter(|link| matches!(link.effect, Effect::Scry { .. }))
+                .collect();
+            assert_eq!(scry_links.len(), scries, "{name}: scry links");
+            for link in scry_links {
+                assert!(
+                    link.target_incarnations.is_empty()
+                        && !link.targets.contains(&TargetRef::Object(explorer.object_id)),
+                    "{name}: the scry prelude is not stamped"
+                );
+            }
+        }
+    }
+
     /// CR 616.1: Elspeth, Storm Slayer's token doubler and Divine Visitation's
     /// creature-token substitution commute (double-then-substitute and
     /// substitute-then-double both yield the same batch). The prompt is
@@ -40329,6 +40608,7 @@ mod tests {
                 object_id: opponent_creature,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 5,
             applied: HashSet::new(),
@@ -40389,6 +40669,7 @@ mod tests {
                 object_id: own_creature,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 5,
             applied: HashSet::new(),
@@ -40683,6 +40964,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -40752,6 +41034,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41321,6 +41604,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Minus1Minus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41337,6 +41621,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41385,6 +41670,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41400,6 +41686,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Minus1Minus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41452,6 +41739,7 @@ mod tests {
                     object_id: target,
                     counter_type: ct.clone(),
                     cause: CounterCause::Other,
+                    ability_tag: None,
                 },
                 count: 1,
                 applied: HashSet::new(),
@@ -41543,6 +41831,7 @@ mod tests {
                 object_id: host,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41560,6 +41849,7 @@ mod tests {
                 object_id: other,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41632,6 +41922,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41652,6 +41943,7 @@ mod tests {
                 object_id: unrelated,
                 counter_type: CounterType::Loyalty,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41667,6 +41959,7 @@ mod tests {
                 object_id: exiled_artifact_id,
                 counter_type: CounterType::Generic("egg".to_string()),
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41704,6 +41997,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -42171,6 +42465,7 @@ mod tests {
                 object_id: planeswalker_id,
                 counter_type: CounterType::Loyalty,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),

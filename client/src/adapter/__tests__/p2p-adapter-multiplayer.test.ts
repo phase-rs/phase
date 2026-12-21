@@ -40,6 +40,7 @@ import { submitDeckList, type SubmissionDeck } from "../../services/deckSubmissi
 import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
+import { kickerActions, kickerCases, kickerProjection } from "./kickerFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 
@@ -4676,6 +4677,20 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(mockSubmitAction).not.toHaveBeenCalled();
   });
 
+  it.each([0, 1])("routes kicker declarations and cancellation from seat %i", async (seat) => {
+    const { adapter, emitConnection } = makeHost(2);
+    await adapter.initialize();
+    const guest = await joinGuest(emitConnection, {
+      type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } },
+    });
+    await adapter.initializeGame();
+    for (const action of kickerActions) {
+      if (seat === 0) await adapter.submitAction(action, seat);
+      else await guest.simulateData({ type: "action", senderPlayerId: seat, action });
+      expect(mocks.submitAction).toHaveBeenLastCalledWith(action, seat);
+    }
+  });
+
   it("routes an open guest connection by its current seat after pregame renumbering", async () => {
     const { adapter, emitConnection } = makeHost(3);
     await adapter.initialize();
@@ -6530,11 +6545,13 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   it.each([
     { normalTotal: 0, chooser: 1 },
     { normalTotal: 2, chooser: 0 },
+    ...kickerCases.map((payment) => ({ normalTotal: 2, chooser: kickerProjection(payment).chooser, payment })),
     { normalTotal: 0, chooser: 1, payment: true },
     { normalTotal: 2, chooser: 0, payment: true },
   ])("wire protocol round-trips legal projections on every send site (normal total=$normalTotal, chooser=$chooser, payment=$payment)", async ({ normalTotal, chooser, payment }) => {
-    const deriveChoice = payment ? paymentDerived : ponderDerived;
-    const expectChoice = payment ? expectPaymentView : expectPonderView;
+    const { deriveChoice, expectChoice } = typeof payment === "string"
+      ? kickerProjection(payment)
+      : { deriveChoice: payment ? paymentDerived : ponderDerived, expectChoice: payment ? expectPaymentView : expectPonderView };
     // Seed the mocked engine's legal-actions response with non-empty
     // per-object grouping and spell costs. The host adapter is expected to
     // forward these verbatim to every guest via game_setup, state_update,

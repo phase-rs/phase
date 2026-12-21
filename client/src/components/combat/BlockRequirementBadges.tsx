@@ -1,63 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
-import type { ObjectId } from "../../adapter/types.ts";
+import { useLiveElementRects } from "../../hooks/useLiveElementRects.ts";
+import { objectAnchorSelectors } from "../../utils/objectAnchorSelector.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useBlockRequirements } from "./useBlockRequirements.ts";
 
-interface Anchor {
-  x: number;
-  top: number;
-}
-
-/**
- * RAF-polls the top-center of each attacker card (`data-object-id`) so a badge
- * can float above it. Mirrors the settle-after-10-stable-frames approach used by
- * the blocker arrows so it tracks layout shifts (tap rotations, reflow) without
- * polling forever.
- */
-function useAttackerAnchors(attackerIds: ObjectId[]): Map<ObjectId, Anchor> {
-  const [anchors, setAnchors] = useState<Map<ObjectId, Anchor>>(new Map());
-  const stableCountRef = useRef(0);
-  // Identity-stable key so the effect only restarts when the set changes.
-  const key = attackerIds.slice().sort((a, b) => a - b).join(",");
-
-  useEffect(() => {
-    if (attackerIds.length === 0) {
-      setAnchors(new Map());
-      return;
-    }
-    stableCountRef.current = 0;
-    let rafId: number;
-    let prev = "";
-
-    function poll() {
-      const next = new Map<ObjectId, Anchor>();
-      for (const id of attackerIds) {
-        const el = document.querySelector(`[data-object-id="${id}"]`);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        next.set(id, { x: rect.left + rect.width / 2, top: rect.top });
-      }
-      const signature = Array.from(next.entries())
-        .map(([id, a]) => `${id}:${Math.round(a.x)}:${Math.round(a.top)}`)
-        .join("|");
-      stableCountRef.current = signature === prev ? stableCountRef.current + 1 : 0;
-      prev = signature;
-      setAnchors(next);
-      if (stableCountRef.current < 10) {
-        rafId = requestAnimationFrame(poll);
-      }
-    }
-
-    rafId = requestAnimationFrame(poll);
-    return () => cancelAnimationFrame(rafId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
-
-  return anchors;
-}
 
 /**
  * Floating "needs N blockers" badge over each attacker with a minimum-blocker
@@ -69,15 +18,16 @@ export function BlockRequirementBadges() {
   const { t } = useTranslation("game");
   const { byAttacker } = useBlockRequirements();
   const objects = useGameStore((s) => s.gameState?.objects);
-  const attackerIds = Array.from(byAttacker.keys());
-  const anchors = useAttackerAnchors(attackerIds);
+  const anchors = useMemo(() => new Map(Array.from(byAttacker.keys(), id =>
+    [String(id), objectAnchorSelectors(id)])), [byAttacker]);
+  const rects = useLiveElementRects(anchors);
 
   if (byAttacker.size === 0) return null;
 
   return createPortal(
-    <div className="pointer-events-none fixed inset-0 z-40">
+    <div data-arrow-overlay="" className="pointer-events-none fixed inset-0 z-40">
       {Array.from(byAttacker.values()).map((req) => {
-        const anchor = anchors.get(req.attackerId);
+        const anchor = rects.get(String(req.attackerId));
         if (!anchor) return null;
         const label = t("combat.blockNeedsBadge", { required: req.required });
         const baseTitle = t("combat.menaceRequirement", { count: req.required });
@@ -95,7 +45,7 @@ export function BlockRequirementBadges() {
           <div
             key={req.attackerId}
             className="absolute -translate-x-1/2 -translate-y-[120%]"
-            style={{ left: anchor.x, top: anchor.top }}
+            style={{ left: anchor.left + anchor.width / 2, top: anchor.top }}
           >
             <span
               title={title}

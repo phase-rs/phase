@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { type RefObject, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { createPortal } from "react-dom";
 import { Trans, useTranslation } from "react-i18next";
@@ -16,6 +16,7 @@ import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { isTeammateSeat } from "../../viewmodel/gameStateView.ts";
 import {
@@ -145,6 +146,14 @@ export function AttackTargetPicker({
       if (opener !== null && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [openerRef]);
+
+  const setAttackTargetAssignments = useUiStore(s => s.setAttackTargetAssignments);
+  // These remain the player's draft, never inferred legality. Publishing the
+  // same immutable map lets the battlefield expose differently aimed members.
+  useEffect(() => {
+    setAttackTargetAssignments(mode === "distribute" ? assignments : null);
+  }, [assignments, mode, setAttackTargetAssignments]);
+  useEffect(() => () => setAttackTargetAssignments(null), [setAttackTargetAssignments]);
 
   const gameState = useGameStore((s) => s.gameState);
   const playerNames = useMultiplayerStore((s) => s.playerNames);

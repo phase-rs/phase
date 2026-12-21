@@ -321,6 +321,16 @@ pub fn oracle_subtypes() -> &'static [String] {
     &ORACLE_SUBTYPES
 }
 
+/// CR 205.3m: the committed vocabulary's creature types: every official one,
+/// including those printed on no card face (Army, Servo), and the unofficial ones
+/// MTGJSON lists.
+pub fn creature_subtypes() -> impl Iterator<Item = &'static str> {
+    oracle_subtypes()
+        .iter()
+        .map(String::as_str)
+        .filter(|subtype| noncreature_subtype_set(subtype).is_none())
+}
+
 /// CR 205.3: whether `name` is exactly one subtype in its singular vocabulary
 /// spelling. `parse_subtype` also accepts plural spellings ("squirrels"), which
 /// a consumer that compares against a stored subtype name (the protection

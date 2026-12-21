@@ -37,7 +37,7 @@ use crate::types::ability::{
     SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
     TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause, TrackedAnaphorSource,
     TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
-    ZoneRef,
+    ZoneChangeOccurrence, ZoneRef,
 };
 use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::{positive_counter_types, CounterType};
@@ -1881,6 +1881,7 @@ pub fn trigger_definition_is_cast_stable_for_pre_cast(definition: &TriggerDefini
         expend_threshold: _,
         attack_target_filter: _,
         attack_declaration_ordinal: _,
+        zone_change_occurrence: None | Some(ZoneChangeOccurrence::Any),
         // CR 509.3e: a blocker filter, checked like the other matcher filters.
         blocker_count,
         player_actions: _,
@@ -2719,6 +2720,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
@@ -2798,7 +2800,7 @@ pub(crate) fn continuous_modification_dynamic_quantity(
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -3075,6 +3077,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -3417,6 +3420,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         // CR 903.4: color identity is fixed by the printed card.
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => CharacteristicKinds::EMPTY,
     }
 }
@@ -3718,6 +3722,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -7280,6 +7285,18 @@ fn resolve_ref_exact(
                 .last_vote_ballots
                 .iter()
                 .filter(|(_, ballot_choice)| *ballot_choice == *choice_index)
+                .count(),
+        ),
+        // CR 706.4 + CR 706.6 + CR 608.2c: count the individual results of the
+        // most recent completed roll instruction in this resolution that pass
+        // `filter` — "for each even result", "if you rolled 6 exactly seven
+        // times". The ledger holds post-modifier results (CR 706.2) of the
+        // surviving dice only.
+        QuantityRef::DieResultCount { filter } => usize_to_i32_saturating(
+            state
+                .die_results_this_resolution
+                .iter()
+                .filter(|&&result| filter.matches(result))
                 .count(),
         ),
         // CR 305.6: Count distinct basic land types among lands controlled by
@@ -17926,16 +17943,19 @@ mod tests {
             Zone::Graveyard,
         );
         let zubera = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Zubera".to_string(), "Spirit".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let non_zubera = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Human".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let zubera_bounced = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Zubera".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(12), Some(Zone::Battlefield), Zone::Hand)
@@ -17965,6 +17985,7 @@ mod tests {
             Zone::Battlefield,
         );
         let p0_owned = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17975,6 +17996,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Hand), Zone::Graveyard)
         };
         let p0_owned_stolen = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Artifact],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17985,6 +18007,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let p1_owned_stolen_by_p0 = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(1),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17995,6 +18018,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(12), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let token = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -18006,6 +18030,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(13), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let nonpermanent = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Instant],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -18054,18 +18079,21 @@ mod tests {
             Zone::Battlefield,
         );
         let dalek_a = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Dalek".to_string()],
             power: (Some(3)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let dalek_b = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Dalek".to_string()],
             power: (Some(3)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let non_dalek = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Human".to_string()],
             power: (Some(7)).into(),
@@ -19191,6 +19219,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let dying_id = ObjectId(200);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             attachments: vec![
                 AttachmentSnapshot {
                     object_id: ObjectId(301),
@@ -25170,6 +25199,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets,
             trigger_context: None,
@@ -25363,6 +25393,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets,
             trigger_context: None,
@@ -25520,6 +25551,7 @@ mod tests {
                 next_index: 0,
                 running_total: 0,
                 rolled_any: false,
+                rolled_results: Vec::new(),
                 forced_ignored: vec![],
                 chain_root_targets: ability.context.chain_root_targets.clone(),
                 trigger_context: None,
@@ -25633,6 +25665,7 @@ mod tests {
                 next_index: 0,
                 running_total: 0,
                 rolled_any: false,
+                rolled_results: Vec::new(),
                 forced_ignored: vec![],
                 chain_root_targets: ability.context.chain_root_targets.clone(),
                 trigger_context: None,
@@ -25806,6 +25839,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: ability.context.chain_root_targets.clone(),
             trigger_context: None,
@@ -26032,6 +26066,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: ability.context.chain_root_targets.clone(),
             trigger_context: None,
@@ -26738,6 +26773,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 linked_exile_snapshot: vec![
                     crate::types::game_state::LinkedExileSnapshot {
                         exiled_id: exiled_a,
@@ -27972,6 +28008,7 @@ mod tests {
         let object = state.objects.get_mut(&source).unwrap();
         object.mana_cost = ManaCost::generic(3);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             entered_incarnation: Some(object.incarnation),
             ..ZoneChangeRecord::test_minimal(source, None, Zone::Exile)
         };
@@ -31363,8 +31400,9 @@ mod tests {
             modifier: None,
             die_result: None,
             next_index: 1,
-            running_total: 0,
+            running_total: 3,
             rolled_any: true,
+            rolled_results: vec![3],
             forced_ignored: Vec::new(),
             chain_root_targets: root.context.chain_root_targets.clone(),
             trigger_context: None,
@@ -31746,6 +31784,7 @@ mod dandan_scoped_zone_tests {
     fn graveyard_power_leaving_this_turn(state: &GameState, owner: PlayerId) -> i32 {
         let mut state = state.clone();
         state.zone_changes_this_turn.push_back(ZoneChangeRecord {
+            departed_face_down: None,
             owner,
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner,

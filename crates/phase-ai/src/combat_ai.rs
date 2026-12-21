@@ -985,6 +985,13 @@ fn planeswalker_threat(state: &GameState, pw_id: ObjectId) -> f64 {
 /// only then is the face being raced, and a swing that empties it is kept there.
 /// "Kill it or ignore it" — never dribble partial loyalty damage at a planeswalker
 /// that cannot die, and never dilute a lethal race.
+///
+/// A planeswalker currently exempt from CR 704.5i's zero-loyalty state-based
+/// action (queried live via [`engine::game::sba::zero_loyalty_exempt`],
+/// controller scope per CR 109.5) survives at 0 loyalty and is therefore not a
+/// kill: it is excluded from the "planeswalkers the swing can kill"
+/// candidates. Engine legality still offers it as a legal attack target
+/// (CR 508.1b); this only declines to choose it.
 fn redirect_attackers_to_planeswalker(
     state: &GameState,
     attacking_ids: &[ObjectId],
@@ -1052,6 +1059,12 @@ fn redirect_attackers_to_planeswalker(
             AttackTarget::Planeswalker(id) => {
                 let loyalty = state.objects.get(id)?.loyalty(Reader::Outside).unwrap_or(0) as i32;
                 if loyalty <= 0 {
+                    return None;
+                }
+                // CR 704.5i + CR 109.5: a planeswalker exempt from the zero-loyalty
+                // state-based action (e.g. Sanctum Lurker's controller-scoped static)
+                // survives at 0 loyalty, so bringing it to 0 is not a kill.
+                if engine::game::sba::zero_loyalty_exempt(state, *id) {
                     return None;
                 }
                 let redirected = killing_subset(loyalty)?;
@@ -2151,11 +2164,12 @@ pub(crate) fn choose_blocker_declaration(
 
 /// CodeRabbit round-4 Q5: the heuristic can propose a declaration the
 /// team-maximum check rejects (an optional block spending a teammate's
-/// mandated slot). Re-validate here and fall back to the decline when
-/// the proposal fails but the decline is legal, instead of submitting
-/// a reducer-rejected declaration that stops autoplay with ApplyFailed.
-/// Split from `choose_blocker_declaration` so unit tests can hand-feed
-/// proposals the heuristic's own-head threat filter never emits.
+/// mandated slot). Re-validate here with the apply validator and fall back
+/// to the decline when the proposal fails but the decline is legal, or to
+/// the engine's last-resort offer when neither validates, instead of
+/// submitting a reducer-rejected declaration that stops autoplay with
+/// ApplyFailed. Split from `choose_blocker_declaration` so unit tests can
+/// hand-feed proposals the heuristic's own-head threat filter never emits.
 pub(crate) fn gate_blocker_declaration(
     state: &GameState,
     player: PlayerId,
@@ -2164,13 +2178,18 @@ pub(crate) fn gate_blocker_declaration(
     let GameAction::DeclareBlockers { assignments } = &action else {
         return action;
     };
-    if engine::game::combat::validate_blockers_for_player(state, player, assignments).is_ok() {
+    if engine::game::combat::validate_block_declaration_for_apply(state, player, assignments)
+        .is_ok()
+    {
         return action;
     }
-    if engine::game::combat::validate_blockers_for_player(state, player, &[]).is_ok() {
+    if engine::game::combat::validate_block_declaration_for_apply(state, player, &[]).is_ok() {
         return GameAction::DeclareBlockers {
             assignments: Vec::new(),
         };
+    }
+    if let Some(offer) = engine::game::combat::last_resort_block_offer_for_player(state, player) {
+        return GameAction::DeclareBlockers { assignments: offer };
     }
     action
 }
@@ -8774,6 +8793,105 @@ mod tests {
         );
     }
 
+    /// F3 reach: AI P0 attacks with Flying Men while P1 controls the printed
+    /// Jace Beleren at 1 loyalty. With a P1-owned Sanctum Lurker, Jace is
+    /// exempt from CR 704.5i's zero-loyalty SBA (controller scope per CR 109.5,
+    /// CR 704.3), so 1 damage only removes its last loyalty counter (CR 120.3c)
+    /// and it survives at 0: sending attackers at it for a kill wastes the
+    /// swing, so the redirect must leave every attacker on the player. With no
+    /// Lurker or a P0-owned Lurker, P1's Jace is not exempt and is chosen as
+    /// the kill (CR 508.1b).
+    ///
+    /// Printed Jace Beleren parsed from verbatim Oracle text models the
+    /// reach's 1-loyalty Jace planeswalker; the Jace token created by Lurker's
+    /// "empower Jace 1" draws its abilities from the engine registry
+    /// `jace_token_abilities`, not printed Oracle text. Grizzly Bears is a real
+    /// printed vanilla creature with no Oracle text, used tapped as board-power
+    /// context so the objective stays `PreserveAdvantage` rather than `Race`:
+    /// without it the Race guard would suppress the one-attacker redirect even
+    /// at base head, masking the revert. Revert guard: at base head the
+    /// P1-owned-Lurker leg sends Flying Men at Jace because `loyalty 1 <=
+    /// damage 1` and the objective is `PreserveAdvantage`.
+    #[test]
+    fn protected_planeswalker_is_not_picked_as_a_kill_target() {
+        const SANCTUM_LURKER_ORACLE: &str = "When this creature enters, empower Jace 1.\n\
+Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.\n\
+Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each opponent and you gain 1 life.\"";
+        const JACE_BELEREN_ORACLE: &str = "[+2]: Each player draws a card.\n\
+[\u{2212}1]: Target player draws a card.\n\
+[\u{2212}10]: Target player mills twenty cards.";
+
+        for lurker_owner in [None, Some(PlayerId(1)), Some(PlayerId(0))] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+            let flying_men = scenario
+                .add_creature_from_oracle(PlayerId(0), "Flying Men", 1, 1, "Flying")
+                .id();
+            let bear = scenario
+                .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+                .id();
+            let jace = scenario
+                .add_planeswalker_from_oracle(
+                    PlayerId(1),
+                    "Jace Beleren",
+                    "Jace",
+                    1,
+                    JACE_BELEREN_ORACLE,
+                )
+                .id();
+            let lurker = lurker_owner.map(|owner| {
+                scenario
+                    .add_creature_from_oracle(owner, "Sanctum Lurker", 3, 2, SANCTUM_LURKER_ORACLE)
+                    .id()
+            });
+            let mut runner = scenario.build();
+            runner.state_mut().objects.get_mut(&bear).unwrap().tapped = true;
+            if lurker_owner == Some(PlayerId(0)) {
+                runner
+                    .state_mut()
+                    .objects
+                    .get_mut(&lurker.expect("P0 Lurker exists when requested"))
+                    .unwrap()
+                    .tapped = true;
+            }
+            engine::game::layers::evaluate_layers(runner.state_mut());
+
+            let state = runner.state();
+            let targets = valid_targets(state);
+            assert!(
+                targets.contains(&AttackTarget::Planeswalker(jace)),
+                "CR 508.1b: the engine still offers the protected planeswalker as a legal attack target"
+            );
+            let attacks = choose_attackers_with_targets_with_profile(
+                state,
+                PlayerId(0),
+                &AiProfile::default(),
+                CombatLookahead::Disabled,
+                None,
+                Some(&targets),
+                None,
+            );
+            let expected = if lurker_owner == Some(PlayerId(1)) {
+                AttackTarget::Player(PlayerId(1))
+            } else {
+                AttackTarget::Planeswalker(jace)
+            };
+            assert_eq!(
+                attack_target_of(&attacks, flying_men),
+                Some(expected),
+                "lurker_owner={lurker_owner:?}: Flying Men must be declared and target {expected:?}"
+            );
+            if lurker_owner == Some(PlayerId(1)) {
+                assert!(
+                    attacks
+                        .iter()
+                        .all(|(_, target)| *target == AttackTarget::Player(PlayerId(1))),
+                    "protected Jace must not be picked as a kill target by any attacker: {attacks:?}"
+                );
+            }
+        }
+    }
+
     /// Emptying the face is still refused while racing: the opponent has a board
     /// that outpaces ours, so the objective is `Race`.
     #[test]
@@ -12400,5 +12518,126 @@ Whenever this creature attacks while you have the most life or are tied for most
             ),
             other => panic!("expected a block declaration, got {other:?}"),
         }
+    }
+
+    /// CR 509.1c + CR 805.10d: when no strict declaration validates, the gate
+    /// falls back to the engine's last-resort offer, the AI decision contract
+    /// accepts that offer, and apply moves the game on to the teammate. The
+    /// first attacker must be blocked and "can't be blocked unless all
+    /// creatures defending player controls block it". No printed card has
+    /// both; Tromokratis has the restriction, and Predatory Impetus on it adds
+    /// the requirement.
+    #[test]
+    fn gate_falls_back_to_last_resort_offer_when_budgets_exhaust() {
+        use engine::types::format::FormatConfig;
+        use engine::types::phase::Phase;
+
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.turn_number = 2;
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareBlockers;
+        let attacker_a = add_creature(
+            &mut state,
+            PlayerId(0),
+            "All-or-None Attacker",
+            7,
+            7,
+            vec![],
+        );
+        {
+            let object = state.objects.get_mut(&attacker_a).unwrap();
+            object.static_definitions.push(StaticDefinition::new(
+                StaticMode::CantBeBlockedUnlessAllBlock,
+            ));
+            object
+                .static_definitions
+                .push(StaticDefinition::new(StaticMode::MustBeBlocked {
+                    by: None,
+                }));
+        }
+        let attacker_b = add_creature(&mut state, PlayerId(0), "Second Attacker", 2, 2, vec![]);
+        state
+            .objects
+            .get_mut(&attacker_b)
+            .unwrap()
+            .static_definitions
+            .push(StaticDefinition::new(StaticMode::MustBeBlocked {
+                by: None,
+            }));
+        let _p2_a = add_creature(&mut state, GATE_P2, "P2 A", 2, 2, vec![]);
+        let _p2_b = add_creature(&mut state, GATE_P2, "P2 B", 2, 2, vec![]);
+        let _p3_c = add_creature(&mut state, GATE_P3, "P3 C", 2, 2, vec![]);
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::attacking_player(attacker_a, GATE_P2),
+                AttackerInfo::attacking_player(attacker_b, GATE_P2),
+            ],
+            ..Default::default()
+        });
+        state.waiting_for = WaitingFor::DeclareBlockers {
+            player: GATE_P2,
+            valid_blocker_ids: Vec::new(),
+            valid_block_targets: Default::default(),
+            block_requirements: Default::default(),
+            blocker_constraints: Default::default(),
+            must_be_blocked_targets: Default::default(),
+            block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
+        };
+
+        engine::game::combat::with_block_witness_budgets_for_test(0, 0, || {
+            let contract = engine::ai_support::AiDecisionContract::issue(&state, GATE_P2);
+            engine::game::perf_counters::reset();
+            let action = gate_blocker_declaration(
+                &state,
+                GATE_P2,
+                GameAction::DeclareBlockers {
+                    assignments: Vec::new(),
+                },
+            );
+            let GameAction::DeclareBlockers { assignments } = &action else {
+                panic!("expected a block declaration, got {action:?}");
+            };
+            assert!(
+                !assignments.is_empty(),
+                "the gate must fall back to the non-empty last-resort offer"
+            );
+            // The gate must also check the matching offer itself: given the
+            // offer, it returns it unchanged and records nothing.
+            let regated = gate_blocker_declaration(&state, GATE_P2, action.clone());
+            assert_eq!(
+                regated, action,
+                "the gate returns the matching last-resort offer unchanged"
+            );
+            assert_eq!(
+                engine::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+                0,
+                "checking the matching offer through the gate records nothing"
+            );
+            assert!(
+                contract.contains_action(&state, &action),
+                "the AI decision contract must accept the last-resort offer"
+            );
+            assert_eq!(
+                engine::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+                0,
+                "checking the offer through the contract records nothing"
+            );
+            engine::game::engine::apply(&mut state, GATE_P2, action)
+                .expect("apply accepts the last-resort offer");
+            assert_eq!(
+                engine::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+                1,
+                "apply records the last-resort acceptance once"
+            );
+            assert!(
+                matches!(
+                    state.waiting_for,
+                    WaitingFor::DeclareBlockers { player, .. } if player == GATE_P3
+                ),
+                "the game moves on to the teammate, got {:?}",
+                state.waiting_for
+            );
+        });
     }
 }

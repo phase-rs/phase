@@ -13,6 +13,7 @@ pub mod blitz;
 #[cfg(test)]
 #[path = "blitz_tests.rs"]
 mod blitz_tests;
+mod block_requirement_solver;
 pub mod boosters;
 pub mod bracket_estimate;
 // The bracket corpus harness: labelled-deck fixtures, the scorer, and the

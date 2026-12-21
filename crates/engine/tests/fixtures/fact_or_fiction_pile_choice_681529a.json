@@ -1,0 +1,1847 @@
+{
+  "turn_number": 2,
+  "active_player": 0,
+  "phase": "PreCombatMain",
+  "players": [
+    {
+      "id": 0,
+      "life": 20,
+      "mana_pool": {
+        "mana": [
+          {
+            "color": "Colorless",
+            "source_id": 0,
+            "pip_id": 1,
+            "snow": false,
+            "restrictions": []
+          },
+          {
+            "color": "Colorless",
+            "source_id": 0,
+            "pip_id": 2,
+            "snow": false,
+            "restrictions": []
+          },
+          {
+            "color": "Colorless",
+            "source_id": 0,
+            "pip_id": 3,
+            "snow": false,
+            "restrictions": []
+          },
+          {
+            "color": "Blue",
+            "source_id": 0,
+            "pip_id": 4,
+            "snow": false,
+            "restrictions": []
+          }
+        ]
+      },
+      "library": [
+        5,
+        4,
+        3,
+        2,
+        1
+      ],
+      "hand": [],
+      "graveyard": [],
+      "attraction_deck": [],
+      "contraption_deck": [],
+      "contraption_crank_sprocket": 3,
+      "has_drawn_this_turn": false,
+      "lands_played_this_turn": 0,
+      "poison_counters": 0,
+      "energy": 0,
+      "life_gained_this_turn": 0,
+      "life_lost_this_turn": 0,
+      "life_lost_last_turn": 0,
+      "descended_this_turn": false,
+      "cards_drawn_this_turn": 0,
+      "cards_drawn_this_step": 0,
+      "speed_trigger_used_this_turn": false,
+      "crimes_committed_this_turn": 0,
+      "drew_from_empty_library": false,
+      "turns_taken": 0,
+      "is_eliminated": false,
+      "bending_types_this_turn": [],
+      "status": {
+        "type": "Active"
+      },
+      "can_look_at_top_of_library": false,
+      "commander_color_identity": []
+    },
+    {
+      "id": 1,
+      "life": 20,
+      "mana_pool": {
+        "mana": []
+      },
+      "library": [],
+      "hand": [],
+      "graveyard": [],
+      "attraction_deck": [],
+      "contraption_deck": [],
+      "contraption_crank_sprocket": 3,
+      "has_drawn_this_turn": false,
+      "lands_played_this_turn": 0,
+      "poison_counters": 0,
+      "energy": 0,
+      "life_gained_this_turn": 0,
+      "life_lost_this_turn": 0,
+      "life_lost_last_turn": 0,
+      "descended_this_turn": false,
+      "cards_drawn_this_turn": 0,
+      "opponent_spells_cast_since_own_last_turn": 1,
+      "cards_drawn_this_step": 0,
+      "speed_trigger_used_this_turn": false,
+      "crimes_committed_this_turn": 0,
+      "drew_from_empty_library": false,
+      "turns_taken": 0,
+      "is_eliminated": false,
+      "bending_types_this_turn": [],
+      "status": {
+        "type": "Active"
+      },
+      "can_look_at_top_of_library": false,
+      "commander_color_identity": []
+    }
+  ],
+  "priority_player": 0,
+  "objects": {
+    "1": {
+      "id": 1,
+      "card_id": 1,
+      "owner": 0,
+      "base_controller": 0,
+      "controller": 0,
+      "zone": "Library",
+      "tapped": false,
+      "face_down": false,
+      "flipped": false,
+      "transformed": false,
+      "damage_marked": 0,
+      "dealt_deathtouch_damage": false,
+      "attached_to": null,
+      "attachments": [],
+      "counters": {},
+      "name": "LibCard4",
+      "power": null,
+      "toughness": null,
+      "loyalty": null,
+      "card_types": {
+        "supertypes": [],
+        "core_types": [],
+        "subtypes": []
+      },
+      "mana_cost": {
+        "type": "Cost",
+        "shards": [],
+        "generic": 0
+      },
+      "keywords": [],
+      "abilities": [],
+      "trigger_definitions": [],
+      "replacement_definitions": [],
+      "static_definitions": [],
+      "color": [],
+      "base_power": null,
+      "base_toughness": null,
+      "base_name": "LibCard4",
+      "base_keywords": [],
+      "base_color": [],
+      "timestamp": 0,
+      "entered_battlefield_turn": null
+    },
+    "2": {
+      "id": 2,
+      "card_id": 2,
+      "owner": 0,
+      "base_controller": 0,
+      "controller": 0,
+      "zone": "Library",
+      "tapped": false,
+      "face_down": false,
+      "flipped": false,
+      "transformed": false,
+      "damage_marked": 0,
+      "dealt_deathtouch_damage": false,
+      "attached_to": null,
+      "attachments": [],
+      "counters": {},
+      "name": "LibCard3",
+      "power": null,
+      "toughness": null,
+      "loyalty": null,
+      "card_types": {
+        "supertypes": [],
+        "core_types": [],
+        "subtypes": []
+      },
+      "mana_cost": {
+        "type": "Cost",
+        "shards": [],
+        "generic": 0
+      },
+      "keywords": [],
+      "abilities": [],
+      "trigger_definitions": [],
+      "replacement_definitions": [],
+      "static_definitions": [],
+      "color": [],
+      "base_power": null,
+      "base_toughness": null,
+      "base_name": "LibCard3",
+      "base_keywords": [],
+      "base_color": [],
+      "timestamp": 0,
+      "entered_battlefield_turn": null
+    },
+    "3": {
+      "id": 3,
+      "card_id": 3,
+      "owner": 0,
+      "base_controller": 0,
+      "controller": 0,
+      "zone": "Library",
+      "tapped": false,
+      "face_down": false,
+      "flipped": false,
+      "transformed": false,
+      "damage_marked": 0,
+      "dealt_deathtouch_damage": false,
+      "attached_to": null,
+      "attachments": [],
+      "counters": {},
+      "name": "LibCard2",
+      "power": null,
+      "toughness": null,
+      "loyalty": null,
+      "card_types": {
+        "supertypes": [],
+        "core_types": [],
+        "subtypes": []
+      },
+      "mana_cost": {
+        "type": "Cost",
+        "shards": [],
+        "generic": 0
+      },
+      "keywords": [],
+      "abilities": [],
+      "trigger_definitions": [],
+      "replacement_definitions": [],
+      "static_definitions": [],
+      "color": [],
+      "base_power": null,
+      "base_toughness": null,
+      "base_name": "LibCard2",
+      "base_keywords": [],
+      "base_color": [],
+      "timestamp": 0,
+      "entered_battlefield_turn": null
+    },
+    "4": {
+      "id": 4,
+      "card_id": 4,
+      "owner": 0,
+      "base_controller": 0,
+      "controller": 0,
+      "zone": "Library",
+      "tapped": false,
+      "face_down": false,
+      "flipped": false,
+      "transformed": false,
+      "damage_marked": 0,
+      "dealt_deathtouch_damage": false,
+      "attached_to": null,
+      "attachments": [],
+      "counters": {},
+      "name": "LibCard1",
+      "power": null,
+      "toughness": null,
+      "loyalty": null,
+      "card_types": {
+        "supertypes": [],
+        "core_types": [],
+        "subtypes": []
+      },
+      "mana_cost": {
+        "type": "Cost",
+        "shards": [],
+        "generic": 0
+      },
+      "keywords": [],
+      "abilities": [],
+      "trigger_definitions": [],
+      "replacement_definitions": [],
+      "static_definitions": [],
+      "color": [],
+      "base_power": null,
+      "base_toughness": null,
+      "base_name": "LibCard1",
+      "base_keywords": [],
+      "base_color": [],
+      "timestamp": 0,
+      "entered_battlefield_turn": null
+    },
+    "5": {
+      "id": 5,
+      "card_id": 5,
+      "owner": 0,
+      "base_controller": 0,
+      "controller": 0,
+      "zone": "Library",
+      "tapped": false,
+      "face_down": false,
+      "flipped": false,
+      "transformed": false,
+      "damage_marked": 0,
+      "dealt_deathtouch_damage": false,
+      "attached_to": null,
+      "attachments": [],
+      "counters": {},
+      "name": "LibCard0",
+      "power": null,
+      "toughness": null,
+      "loyalty": null,
+      "card_types": {
+        "supertypes": [],
+        "core_types": [],
+        "subtypes": []
+      },
+      "mana_cost": {
+        "type": "Cost",
+        "shards": [],
+        "generic": 0
+      },
+      "keywords": [],
+      "abilities": [],
+      "trigger_definitions": [],
+      "replacement_definitions": [],
+      "static_definitions": [],
+      "color": [],
+      "base_power": null,
+      "base_toughness": null,
+      "base_name": "LibCard0",
+      "base_keywords": [],
+      "base_color": [],
+      "timestamp": 0,
+      "entered_battlefield_turn": null
+    },
+    "6": {
+      "id": 6,
+      "card_id": 6,
+      "owner": 0,
+      "base_controller": 0,
+      "controller": 0,
+      "zone": "Stack",
+      "tapped": false,
+      "face_down": false,
+      "flipped": false,
+      "transformed": false,
+      "damage_marked": 0,
+      "dealt_deathtouch_damage": false,
+      "attached_to": null,
+      "attachments": [],
+      "counters": {},
+      "name": "Fact or Fiction",
+      "power": null,
+      "toughness": null,
+      "loyalty": null,
+      "card_types": {
+        "supertypes": [],
+        "core_types": [
+          "Instant"
+        ],
+        "subtypes": []
+      },
+      "mana_cost": {
+        "type": "Cost",
+        "shards": [],
+        "generic": 0
+      },
+      "keywords": [],
+      "abilities": [
+        {
+          "kind": "Spell",
+          "effect": {
+            "type": "SeparateIntoPiles",
+            "partition_subject": {
+              "type": "AnOpponent"
+            },
+            "object_filter": {
+              "type": "Any"
+            },
+            "chooser": {
+              "type": "Controller"
+            },
+            "chosen_pile_effect": {
+              "kind": "Spell",
+              "effect": {
+                "type": "ChangeZone",
+                "origin": null,
+                "destination": "Hand",
+                "target": {
+                  "type": "ParentTarget"
+                },
+                "owner_library": false,
+                "enter_transformed": false,
+                "enter_tapped": false,
+                "enters_attacking": false
+              },
+              "cost": null,
+              "sub_ability": null,
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false
+            },
+            "pile_source": {
+              "type": "RevealedFromLibraryTop",
+              "data": {
+                "count": 5
+              }
+            },
+            "unchosen_pile_effect": {
+              "kind": "Spell",
+              "effect": {
+                "type": "ChangeZone",
+                "origin": null,
+                "destination": "Graveyard",
+                "target": {
+                  "type": "ParentTarget"
+                },
+                "owner_library": false,
+                "enter_transformed": false,
+                "enter_tapped": false,
+                "enters_attacking": false
+              },
+              "cost": null,
+              "sub_ability": null,
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false
+            }
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": "Reveal the top five cards of your library. An opponent separates those cards into two piles. Put one pile into your hand and the other into your graveyard.",
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        }
+      ],
+      "trigger_definitions": [],
+      "replacement_definitions": [],
+      "static_definitions": [],
+      "color": [],
+      "base_power": null,
+      "base_toughness": null,
+      "base_name": "Fact or Fiction",
+      "base_card_types": {
+        "supertypes": [],
+        "core_types": [
+          "Instant"
+        ],
+        "subtypes": []
+      },
+      "base_keywords": [],
+      "base_abilities": [
+        {
+          "kind": "Spell",
+          "effect": {
+            "type": "SeparateIntoPiles",
+            "partition_subject": {
+              "type": "AnOpponent"
+            },
+            "object_filter": {
+              "type": "Any"
+            },
+            "chooser": {
+              "type": "Controller"
+            },
+            "chosen_pile_effect": {
+              "kind": "Spell",
+              "effect": {
+                "type": "ChangeZone",
+                "origin": null,
+                "destination": "Hand",
+                "target": {
+                  "type": "ParentTarget"
+                },
+                "owner_library": false,
+                "enter_transformed": false,
+                "enter_tapped": false,
+                "enters_attacking": false
+              },
+              "cost": null,
+              "sub_ability": null,
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false
+            },
+            "pile_source": {
+              "type": "RevealedFromLibraryTop",
+              "data": {
+                "count": 5
+              }
+            },
+            "unchosen_pile_effect": {
+              "kind": "Spell",
+              "effect": {
+                "type": "ChangeZone",
+                "origin": null,
+                "destination": "Graveyard",
+                "target": {
+                  "type": "ParentTarget"
+                },
+                "owner_library": false,
+                "enter_transformed": false,
+                "enter_tapped": false,
+                "enters_attacking": false
+              },
+              "cost": null,
+              "sub_ability": null,
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false
+            }
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": "Reveal the top five cards of your library. An opponent separates those cards into two piles. Put one pile into your hand and the other into your graveyard.",
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        }
+      ],
+      "base_color": [],
+      "base_characteristics_initialized": true,
+      "timestamp": 0,
+      "incarnation": 1,
+      "entered_battlefield_turn": null,
+      "cast_from_zone": "Hand",
+      "cast_occurrence": {
+        "caster": 0,
+        "turn_journal_index": 0
+      },
+      "spell_announcement": 1,
+      "cast_controller": 0
+    }
+  },
+  "next_object_id": 7,
+  "next_delayed_trigger_token": 1,
+  "next_delayed_trigger_instance": 1,
+  "next_resolution_cast_offer_id": 1,
+  "next_damage_delivery_owner_id": 1,
+  "next_logical_zone_change_group_id": 1,
+  "next_pip_id": 5,
+  "next_spell_announcement": 1,
+  "resolved_rules_journal": {
+    "next_command_ordinal": 18,
+    "next_settlement_node_ordinal": 9,
+    "entries": [
+      {
+        "ordinal": 0,
+        "node": {
+          "Proposal": 0
+        }
+      },
+      {
+        "ordinal": 1,
+        "node": {
+          "Proposal": 0
+        },
+        "command": {
+          "ManaInsert": {
+            "player": 0,
+            "unit": {
+              "color": "Colorless",
+              "source_id": 0,
+              "pip_id": 1,
+              "snow": false,
+              "restrictions": []
+            },
+            "producer": {
+              "Proposal": 0
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "node": {
+          "Proposal": 2
+        }
+      },
+      {
+        "ordinal": 3,
+        "node": {
+          "Proposal": 2
+        },
+        "command": {
+          "ManaInsert": {
+            "player": 0,
+            "unit": {
+              "color": "Colorless",
+              "source_id": 0,
+              "pip_id": 2,
+              "snow": false,
+              "restrictions": []
+            },
+            "producer": {
+              "Proposal": 2
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "node": {
+          "Proposal": 4
+        }
+      },
+      {
+        "ordinal": 5,
+        "node": {
+          "Proposal": 4
+        },
+        "command": {
+          "ManaInsert": {
+            "player": 0,
+            "unit": {
+              "color": "Colorless",
+              "source_id": 0,
+              "pip_id": 3,
+              "snow": false,
+              "restrictions": []
+            },
+            "producer": {
+              "Proposal": 4
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "node": {
+          "Proposal": 6
+        }
+      },
+      {
+        "ordinal": 7,
+        "node": {
+          "Proposal": 6
+        },
+        "command": {
+          "ManaInsert": {
+            "player": 0,
+            "unit": {
+              "color": "Blue",
+              "source_id": 0,
+              "pip_id": 4,
+              "snow": false,
+              "restrictions": []
+            },
+            "producer": {
+              "Proposal": 6
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "node": {
+          "Proposal": 8
+        }
+      },
+      {
+        "ordinal": 9,
+        "node": {
+          "Proposal": 8
+        },
+        "command": {
+          "StackPush": {
+            "entry": {
+              "id": 6,
+              "source_id": 6,
+              "controller": 0,
+              "kind": {
+                "type": "Spell",
+                "data": {
+                  "card_id": 6,
+                  "casting_variant": "Normal",
+                  "actual_mana_spent": 0
+                }
+              }
+            },
+            "origin": "Put",
+            "resulting_position": 0,
+            "spell_announcement": 1,
+            "cause": {
+              "Proposal": 8
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "node": {
+          "Proposal": 10
+        }
+      },
+      {
+        "ordinal": 11,
+        "node": {
+          "Proposal": 10
+        },
+        "command": {
+          "LedgerEdit": {
+            "edit": {
+              "SpellCast": {
+                "player": 0,
+                "record": {
+                  "name": "Fact or Fiction",
+                  "core_types": [
+                    "Instant"
+                  ],
+                  "supertypes": [],
+                  "subtypes": [],
+                  "keywords": [],
+                  "colors": [],
+                  "mana_value": 0,
+                  "from_zone": "Hand",
+                  "cast_variant": "Normal",
+                  "spell_object_id": 6
+                },
+                "expected_turn_count": 0,
+                "expected_game_count": 0,
+                "expected_turn_history_len": 0,
+                "expected_game_history_len": 0
+              }
+            },
+            "cause": {
+              "Proposal": 10
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "node": {
+          "Proposal": 12
+        }
+      },
+      {
+        "ordinal": 13,
+        "node": {
+          "Proposal": 12
+        },
+        "command": {
+          "StackEntryFinalize": {
+            "object": 6,
+            "entry_position": 0,
+            "expected_old_kind": {
+              "type": "Spell",
+              "data": {
+                "card_id": 6,
+                "casting_variant": "Normal",
+                "actual_mana_spent": 0
+              }
+            },
+            "resulting_kind": {
+              "type": "Spell",
+              "data": {
+                "card_id": 6,
+                "ability": {
+                  "effect": {
+                    "type": "SeparateIntoPiles",
+                    "partition_subject": {
+                      "type": "AnOpponent"
+                    },
+                    "object_filter": {
+                      "type": "Any"
+                    },
+                    "chooser": {
+                      "type": "Controller"
+                    },
+                    "chosen_pile_effect": {
+                      "kind": "Spell",
+                      "effect": {
+                        "type": "ChangeZone",
+                        "origin": null,
+                        "destination": "Hand",
+                        "target": {
+                          "type": "ParentTarget"
+                        },
+                        "owner_library": false,
+                        "enter_transformed": false,
+                        "enter_tapped": false,
+                        "enters_attacking": false
+                      },
+                      "cost": null,
+                      "sub_ability": null,
+                      "duration": null,
+                      "description": null,
+                      "target_prompt": null,
+                      "condition": null,
+                      "optional_targeting": false,
+                      "optional": false,
+                      "forward_result": false
+                    },
+                    "pile_source": {
+                      "type": "RevealedFromLibraryTop",
+                      "data": {
+                        "count": 5
+                      }
+                    },
+                    "unchosen_pile_effect": {
+                      "kind": "Spell",
+                      "effect": {
+                        "type": "ChangeZone",
+                        "origin": null,
+                        "destination": "Graveyard",
+                        "target": {
+                          "type": "ParentTarget"
+                        },
+                        "owner_library": false,
+                        "enter_transformed": false,
+                        "enter_tapped": false,
+                        "enters_attacking": false
+                      },
+                      "cost": null,
+                      "sub_ability": null,
+                      "duration": null,
+                      "description": null,
+                      "target_prompt": null,
+                      "condition": null,
+                      "optional_targeting": false,
+                      "optional": false,
+                      "forward_result": false
+                    }
+                  },
+                  "targets": [],
+                  "source_id": 6,
+                  "cast_occurrence": {
+                    "caster": 0,
+                    "turn_journal_index": 0
+                  },
+                  "chosen_target_slots": [],
+                  "controller": 0,
+                  "kind": "Spell",
+                  "sub_ability": null,
+                  "duration": null,
+                  "condition": null,
+                  "context": {
+                    "additional_cost_paid": false,
+                    "alternative_mana_cost_paid": false,
+                    "optional_effect_performed": false,
+                    "cast_from_zone": "Hand",
+                    "cast_controller": 0,
+                    "cast_active_player": 0,
+                    "cast_phase": "PreCombatMain"
+                  },
+                  "optional_targeting": false,
+                  "optional": false,
+                  "description": "Reveal the top five cards of your library. An opponent separates those cards into two piles. Put one pile into your hand and the other into your graveyard.",
+                  "detached_remainder": "NoProducer",
+                  "forward_result": false,
+                  "instruction_join": "Own"
+                },
+                "casting_variant": "Normal",
+                "actual_mana_spent": 0
+              }
+            },
+            "expected_old_paid_facts": null,
+            "resulting_paid_facts": {},
+            "resulting_cast_occurrence": {
+              "caster": 0,
+              "turn_journal_index": 0
+            },
+            "cause": {
+              "Proposal": 12
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "node": {
+          "Proposal": 14
+        }
+      },
+      {
+        "ordinal": 15,
+        "node": {
+          "Proposal": 14
+        },
+        "command": {
+          "StackRemoval": {
+            "entry": {
+              "id": 6,
+              "source_id": 6,
+              "controller": 0,
+              "kind": {
+                "type": "Spell",
+                "data": {
+                  "card_id": 6,
+                  "ability": {
+                    "effect": {
+                      "type": "SeparateIntoPiles",
+                      "partition_subject": {
+                        "type": "AnOpponent"
+                      },
+                      "object_filter": {
+                        "type": "Any"
+                      },
+                      "chooser": {
+                        "type": "Controller"
+                      },
+                      "chosen_pile_effect": {
+                        "kind": "Spell",
+                        "effect": {
+                          "type": "ChangeZone",
+                          "origin": null,
+                          "destination": "Hand",
+                          "target": {
+                            "type": "ParentTarget"
+                          },
+                          "owner_library": false,
+                          "enter_transformed": false,
+                          "enter_tapped": false,
+                          "enters_attacking": false
+                        },
+                        "cost": null,
+                        "sub_ability": null,
+                        "duration": null,
+                        "description": null,
+                        "target_prompt": null,
+                        "condition": null,
+                        "optional_targeting": false,
+                        "optional": false,
+                        "forward_result": false
+                      },
+                      "pile_source": {
+                        "type": "RevealedFromLibraryTop",
+                        "data": {
+                          "count": 5
+                        }
+                      },
+                      "unchosen_pile_effect": {
+                        "kind": "Spell",
+                        "effect": {
+                          "type": "ChangeZone",
+                          "origin": null,
+                          "destination": "Graveyard",
+                          "target": {
+                            "type": "ParentTarget"
+                          },
+                          "owner_library": false,
+                          "enter_transformed": false,
+                          "enter_tapped": false,
+                          "enters_attacking": false
+                        },
+                        "cost": null,
+                        "sub_ability": null,
+                        "duration": null,
+                        "description": null,
+                        "target_prompt": null,
+                        "condition": null,
+                        "optional_targeting": false,
+                        "optional": false,
+                        "forward_result": false
+                      }
+                    },
+                    "targets": [],
+                    "source_id": 6,
+                    "cast_occurrence": {
+                      "caster": 0,
+                      "turn_journal_index": 0
+                    },
+                    "chosen_target_slots": [],
+                    "controller": 0,
+                    "kind": "Spell",
+                    "sub_ability": null,
+                    "duration": null,
+                    "condition": null,
+                    "context": {
+                      "additional_cost_paid": false,
+                      "alternative_mana_cost_paid": false,
+                      "optional_effect_performed": false,
+                      "cast_from_zone": "Hand",
+                      "cast_controller": 0,
+                      "cast_active_player": 0,
+                      "cast_phase": "PreCombatMain"
+                    },
+                    "optional_targeting": false,
+                    "optional": false,
+                    "description": "Reveal the top five cards of your library. An opponent separates those cards into two piles. Put one pile into your hand and the other into your graveyard.",
+                    "detached_remainder": "NoProducer",
+                    "forward_result": false,
+                    "instruction_join": "Own"
+                  },
+                  "casting_variant": "Normal",
+                  "actual_mana_spent": 0
+                }
+              }
+            },
+            "index": 0,
+            "resulting_depth": 0,
+            "cause": {
+              "Proposal": 14
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "node": {
+          "Proposal": 16
+        }
+      },
+      {
+        "ordinal": 17,
+        "node": {
+          "Proposal": 16
+        },
+        "command": {
+          "Information": {
+            "occurrences": [
+              {
+                "object_id": 5,
+                "incarnation": 0
+              },
+              {
+                "object_id": 4,
+                "incarnation": 0
+              },
+              {
+                "object_id": 3,
+                "incarnation": 0
+              },
+              {
+                "object_id": 2,
+                "incarnation": 0
+              },
+              {
+                "object_id": 1,
+                "incarnation": 0
+              }
+            ],
+            "audience": "Public",
+            "lifetime": "UntilZoneChange",
+            "edit": "Reveal",
+            "cause": {
+              "Proposal": 16
+            }
+          }
+        }
+      }
+    ],
+    "nodes": [
+      {
+        "ordinal": 0,
+        "identity": {
+          "Proposal": 0
+        },
+        "kind": "Proposal",
+        "produced_pips": [
+          1
+        ],
+        "journal_ordinals": [
+          0,
+          1
+        ]
+      },
+      {
+        "ordinal": 1,
+        "identity": {
+          "Proposal": 2
+        },
+        "kind": "Proposal",
+        "produced_pips": [
+          2
+        ],
+        "journal_ordinals": [
+          2,
+          3
+        ]
+      },
+      {
+        "ordinal": 2,
+        "identity": {
+          "Proposal": 4
+        },
+        "kind": "Proposal",
+        "produced_pips": [
+          3
+        ],
+        "journal_ordinals": [
+          4,
+          5
+        ]
+      },
+      {
+        "ordinal": 3,
+        "identity": {
+          "Proposal": 6
+        },
+        "kind": "Proposal",
+        "produced_pips": [
+          4
+        ],
+        "journal_ordinals": [
+          6,
+          7
+        ]
+      },
+      {
+        "ordinal": 4,
+        "identity": {
+          "Proposal": 8
+        },
+        "kind": "Proposal",
+        "journal_ordinals": [
+          8,
+          9
+        ]
+      },
+      {
+        "ordinal": 5,
+        "identity": {
+          "Proposal": 10
+        },
+        "kind": "Proposal",
+        "journal_ordinals": [
+          10,
+          11
+        ]
+      },
+      {
+        "ordinal": 6,
+        "identity": {
+          "Proposal": 12
+        },
+        "kind": "Proposal",
+        "journal_ordinals": [
+          12,
+          13
+        ]
+      },
+      {
+        "ordinal": 7,
+        "identity": {
+          "Proposal": 14
+        },
+        "kind": "Proposal",
+        "journal_ordinals": [
+          14,
+          15
+        ]
+      },
+      {
+        "ordinal": 8,
+        "identity": {
+          "Proposal": 16
+        },
+        "kind": "Proposal",
+        "journal_ordinals": [
+          16,
+          17
+        ]
+      }
+    ],
+    "produced_mana": [
+      {
+        "unit": {
+          "color": "Colorless",
+          "source_id": 0,
+          "pip_id": 1,
+          "snow": false,
+          "restrictions": []
+        },
+        "producer": {
+          "Proposal": 0
+        }
+      },
+      {
+        "unit": {
+          "color": "Colorless",
+          "source_id": 0,
+          "pip_id": 2,
+          "snow": false,
+          "restrictions": []
+        },
+        "producer": {
+          "Proposal": 2
+        }
+      },
+      {
+        "unit": {
+          "color": "Colorless",
+          "source_id": 0,
+          "pip_id": 3,
+          "snow": false,
+          "restrictions": []
+        },
+        "producer": {
+          "Proposal": 4
+        }
+      },
+      {
+        "unit": {
+          "color": "Blue",
+          "source_id": 0,
+          "pip_id": 4,
+          "snow": false,
+          "restrictions": []
+        },
+        "producer": {
+          "Proposal": 6
+        }
+      }
+    ],
+    "spent_mana": []
+  },
+  "ability_onset_record": "Recorded",
+  "battlefield": [],
+  "stack": [],
+  "exile": [],
+  "command_zone": [],
+  "rng_seed": 42,
+  "rng_word_pos": 0,
+  "combat": null,
+  "waiting_for": {
+    "type": "SeparatePilesChoice",
+    "data": {
+      "player": 0,
+      "pending": [],
+      "current": {
+        "subject": 1,
+        "pile_a": [
+          5,
+          4,
+          3
+        ],
+        "pile_b": [
+          2,
+          1
+        ]
+      },
+      "chosen_pile_effect": {
+        "kind": "Spell",
+        "effect": {
+          "type": "ChangeZone",
+          "origin": null,
+          "destination": "Hand",
+          "target": {
+            "type": "ParentTarget"
+          },
+          "owner_library": false,
+          "enter_transformed": false,
+          "enter_tapped": false,
+          "enters_attacking": false
+        },
+        "cost": null,
+        "sub_ability": null,
+        "duration": null,
+        "description": null,
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false
+      },
+      "unchosen_pile_effect": {
+        "kind": "Spell",
+        "effect": {
+          "type": "ChangeZone",
+          "origin": null,
+          "destination": "Graveyard",
+          "target": {
+            "type": "ParentTarget"
+          },
+          "owner_library": false,
+          "enter_transformed": false,
+          "enter_tapped": false,
+          "enters_attacking": false
+        },
+        "cost": null,
+        "sub_ability": null,
+        "duration": null,
+        "description": null,
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false
+      },
+      "source_id": 6,
+      "pile_source": {
+        "type": "RevealedFromLibraryTop",
+        "data": {
+          "count": 5
+        }
+      }
+    }
+  },
+  "next_resolve_all_consent_epoch": 1,
+  "has_pending_cast": false,
+  "allows_cancel_cast": false,
+  "lands_played_this_turn": 0,
+  "max_lands_per_turn": 1,
+  "priority_pass_count": 0,
+  "pending_replacement": null,
+  "next_timestamp": 1,
+  "transient_continuous_effects": [],
+  "next_continuous_effect_id": 1,
+  "next_end_effect_group_id": 1,
+  "day_night": null,
+  "spells_cast_this_turn": 1,
+  "cancelled_casts": [],
+  "pending_trigger": null,
+  "exile_links": [],
+  "delayed_triggers": [],
+  "tracked_object_sets": {},
+  "next_tracked_set_id": 1,
+  "next_return_result_occurrence_id": 1,
+  "commander_cast_count": {},
+  "extra_turns": [],
+  "extra_turn_sequence_anchor": null,
+  "turns_to_skip": [
+    0,
+    0
+  ],
+  "steps_to_skip": [
+    {},
+    {}
+  ],
+  "pending_combat_phase_skips": [],
+  "combat_phase_skip_next_turn": [
+    {
+      "pending": 0,
+      "active": false
+    },
+    {
+      "pending": 0,
+      "active": false
+    }
+  ],
+  "scheduled_turn_controls": [],
+  "extra_phases": [],
+  "extra_phase_resume": [],
+  "next_extra_phase_id": 1,
+  "next_extra_turn_id": 1,
+  "turn_direction": "Normal",
+  "current_combat_attacker_restriction": null,
+  "current_combat_attacker_restriction_source": null,
+  "seat_order": [
+    0,
+    1
+  ],
+  "format_config": {
+    "format": "Standard",
+    "starting_life": 20,
+    "min_players": 2,
+    "max_players": 2,
+    "deck_size": {
+      "type": "Minimum",
+      "data": 60
+    },
+    "singleton": false,
+    "command_zone": false,
+    "commander_damage_threshold": null,
+    "poison_counter_threshold": 10,
+    "range_of_influence": null,
+    "team_based": false,
+    "uses_commander": false,
+    "supplies_fixed_deck": false,
+    "sideboard_policy": {
+      "type": "Limited",
+      "data": 15
+    },
+    "default_deck_copy_limit": {
+      "type": "UpTo",
+      "data": 4
+    },
+    "allow_debug_actions": false
+  },
+  "eliminated_players": [],
+  "commander_damage": [],
+  "priority_passes": [],
+  "debug_mode": false,
+  "debug_permitted": [],
+  "loop_detection": {
+    "type": "Off"
+  },
+  "match_config": {
+    "match_type": "Bo1"
+  },
+  "match_phase": "InGame",
+  "match_score": {
+    "p0_wins": 0,
+    "p1_wins": 0,
+    "draws": 0
+  },
+  "game_number": 1,
+  "current_starting_player": 0,
+  "next_game_chooser": null,
+  "deck_pools": [],
+  "sideboard_submitted": [],
+  "triggers_fired_this_turn": [],
+  "triggers_fired_this_turn_per_opponent": [],
+  "trigger_indicated_actions_this_turn": [],
+  "triggers_fired_this_game": [],
+  "triggered_abilities_added_mana_this_turn": [],
+  "crew_activated_this_turn": [],
+  "crew_resolved_this_turn": [],
+  "loyalty_abilities_activated_this_turn": {},
+  "extra_loyalty_activations_this_turn": {},
+  "exerted_this_turn": [],
+  "graveyard_cast_permissions_used": [],
+  "graveyard_cast_permissions_used_per_type": [],
+  "hand_cast_free_permissions_used": [],
+  "alt_cost_grant_permissions_used": [],
+  "exile_play_permissions_used": [],
+  "exile_play_single_use_consumed": [],
+  "exile_cast_permissions_used": [],
+  "top_of_library_cast_permissions_used": [],
+  "spells_cast_this_game": {
+    "0": 1
+  },
+  "spells_cast_this_game_by_player": {
+    "0": [
+      {
+        "name": "Fact or Fiction",
+        "core_types": [
+          "Instant"
+        ],
+        "supertypes": [],
+        "subtypes": [],
+        "keywords": [],
+        "colors": [],
+        "mana_value": 0,
+        "from_zone": "Hand",
+        "cast_variant": "Normal",
+        "spell_object_id": 6
+      }
+    ]
+  },
+  "spells_cast_this_turn_by_player": {
+    "0": [
+      {
+        "name": "Fact or Fiction",
+        "core_types": [
+          "Instant"
+        ],
+        "supertypes": [],
+        "subtypes": [],
+        "keywords": [],
+        "colors": [],
+        "mana_value": 0,
+        "from_zone": "Hand",
+        "cast_variant": "Normal",
+        "spell_object_id": 6
+      }
+    ]
+  },
+  "lands_played_this_turn_by_player": {},
+  "players_who_searched_library_this_turn": [],
+  "players_attacked_this_step": [],
+  "players_attacked_this_turn": [],
+  "attacking_creatures_this_turn": {},
+  "attacked_defenders_this_turn": {},
+  "attacked_players_directly_this_turn": {},
+  "creature_attacked_defenders_this_turn": {},
+  "creature_blocked_attackers_this_turn": [],
+  "creatures_attacked_this_turn": [],
+  "creatures_blocked_this_turn": [],
+  "players_who_created_token_this_turn": [],
+  "players_who_flipped_coins_this_turn": [],
+  "players_who_discarded_card_this_turn": [],
+  "cards_discarded_this_turn_by_player": {},
+  "players_who_sacrificed_artifact_this_turn": [],
+  "zone_changes_this_turn": [
+    {
+      "object_id": 6,
+      "name": "Fact or Fiction",
+      "core_types": [
+        "Instant"
+      ],
+      "subtypes": [],
+      "supertypes": [],
+      "keywords": [],
+      "trigger_source_context": {
+        "identity": {
+          "reference": {
+            "object_id": 6,
+            "incarnation": 0
+          },
+          "expected_zone": "Hand"
+        },
+        "lki": {
+          "name": "Fact or Fiction",
+          "power": null,
+          "toughness": null,
+          "base_power": null,
+          "base_toughness": null,
+          "mana_value": 0,
+          "controller": 0,
+          "owner": 0,
+          "card_types": [
+            "Instant"
+          ],
+          "subtypes": [],
+          "supertypes": [],
+          "keywords": [],
+          "colors": [],
+          "chosen_attributes": [],
+          "counters": {},
+          "tapped": false,
+          "is_suspected": false,
+          "was_prepared": false,
+          "attachments": [],
+          "intensity": 0
+        },
+        "card_id": 6,
+        "is_token": false,
+        "face_down": false,
+        "mana_cost": {
+          "type": "Cost",
+          "shards": [],
+          "generic": 0
+        },
+        "transformed": false,
+        "is_renowned": false,
+        "is_saddled": false,
+        "timestamp": 0,
+        "combat_status": {
+          "attacking": false,
+          "blocking": false,
+          "blocked": false,
+          "attacking_alone": false,
+          "blocking_alone": false,
+          "defending_player": null,
+          "attack_target": null,
+          "attack_target_identity": null
+        },
+        "cast_from_zone": "Hand",
+        "cast_controller": 0,
+        "phase_status": {
+          "status": "PhasedIn"
+        },
+        "mana_spent_to_cast": false
+      },
+      "power": null,
+      "toughness": null,
+      "base_power": null,
+      "base_toughness": null,
+      "colors": [],
+      "mana_value": 0,
+      "controller": 0,
+      "owner": 0,
+      "arrival": {
+        "owner": 0,
+        "controller": 0
+      },
+      "from_zone": "Hand",
+      "cast_from_zone": "Hand",
+      "played_from_zone": null,
+      "to_zone": "Stack",
+      "attachments": [],
+      "linked_exile_snapshot": [],
+      "is_token": false,
+      "combat_status": {
+        "attacking": false,
+        "blocking": false,
+        "blocked": false,
+        "attacking_alone": false,
+        "blocking_alone": false,
+        "defending_player": null,
+        "attack_target": null,
+        "attack_target_identity": null
+      },
+      "co_departed": [],
+      "entered_incarnation": null,
+      "attached_to": null,
+      "turn_zone_change_index": 0,
+      "recorded_turn_number": 2,
+      "is_suspected": false,
+      "was_prepared": false
+    }
+  ],
+  "damage_dealt_this_turn": [],
+  "mana_spent_on_spells_this_turn": {},
+  "modal_modes_chosen_this_turn": [],
+  "modal_modes_chosen_this_game": [],
+  "revealed_cards": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "public_revealed_cards": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "product_knowledge": [
+    {
+      "viewer": 0,
+      "owner": 0,
+      "zone": "Library",
+      "identity": {
+        "object_id": 5,
+        "incarnation": 0
+      },
+      "library_epoch": 0
+    },
+    {
+      "viewer": 1,
+      "owner": 0,
+      "zone": "Library",
+      "identity": {
+        "object_id": 5,
+        "incarnation": 0
+      },
+      "library_epoch": 0
+    },
+    {
+      "viewer": 0,
+      "owner": 0,
+      "zone": "Library",
+      "identity": {
+        "object_id": 4,
+        "incarnation": 0
+      },
+      "library_epoch": 0
+    },
+    {
+      "viewer": 1,
+      "owner": 0,
+      "zone": "Library",
+      "identity": {
+        "object_id": 4,
+        "incarnation": 0
+      },
+      "library_epoch": 0
+    },
+    {
+      "viewer": 0,
+      "owner": 0,
+      "zone": "Library",
+      "identity": {
+        "object_id": 3,
+        "incarnation": 0
+      },
+      "library_epoch": 0
+    },
+    {
+      "viewer": 1,
+      "owner": 0,
+      "zone": "Library",
+      "identity": {
+        "object_id": 3,
+        "incarnation": 0
+      },
+      "library_epoch": 0
+    },
+    {
+      "viewer": 0,
+      "owner": 0,
+      "zone": "Library",
+      "identity": {
+        "object_id": 2,
+        "incarnation": 0
+      },
+      "library_epoch": 0
+    },
+    {
+      "viewer": 1,
+      "owner": 0,
+      "zone": "Library",
+      "identity": {
+        "object_id": 2,
+        "incarnation": 0
+      },
+      "library_epoch": 0
+    },
+    {
+      "viewer": 0,
+      "owner": 0,
+      "zone": "Library",
+      "identity": {
+        "object_id": 1,
+        "incarnation": 0
+      },
+      "library_epoch": 0
+    },
+    {
+      "viewer": 1,
+      "owner": 0,
+      "zone": "Library",
+      "identity": {
+        "object_id": 1,
+        "incarnation": 0
+      },
+      "library_epoch": 0
+    }
+  ],
+  "all_creature_types": [],
+  "last_revealed_ids": [
+    5,
+    4,
+    3,
+    2,
+    1
+  ],
+  "last_vote_ballots": [],
+  "resolving_stack_entry": {
+    "id": 6,
+    "source_id": 6,
+    "controller": 0,
+    "kind": {
+      "type": "Spell",
+      "data": {
+        "card_id": 6,
+        "ability": {
+          "effect": {
+            "type": "SeparateIntoPiles",
+            "partition_subject": {
+              "type": "AnOpponent"
+            },
+            "object_filter": {
+              "type": "Any"
+            },
+            "chooser": {
+              "type": "Controller"
+            },
+            "chosen_pile_effect": {
+              "kind": "Spell",
+              "effect": {
+                "type": "ChangeZone",
+                "origin": null,
+                "destination": "Hand",
+                "target": {
+                  "type": "ParentTarget"
+                },
+                "owner_library": false,
+                "enter_transformed": false,
+                "enter_tapped": false,
+                "enters_attacking": false
+              },
+              "cost": null,
+              "sub_ability": null,
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false
+            },
+            "pile_source": {
+              "type": "RevealedFromLibraryTop",
+              "data": {
+                "count": 5
+              }
+            },
+            "unchosen_pile_effect": {
+              "kind": "Spell",
+              "effect": {
+                "type": "ChangeZone",
+                "origin": null,
+                "destination": "Graveyard",
+                "target": {
+                  "type": "ParentTarget"
+                },
+                "owner_library": false,
+                "enter_transformed": false,
+                "enter_tapped": false,
+                "enters_attacking": false
+              },
+              "cost": null,
+              "sub_ability": null,
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false
+            }
+          },
+          "targets": [],
+          "source_id": 6,
+          "cast_occurrence": {
+            "caster": 0,
+            "turn_journal_index": 0
+          },
+          "chosen_target_slots": [],
+          "controller": 0,
+          "kind": "Spell",
+          "sub_ability": null,
+          "duration": null,
+          "condition": null,
+          "context": {
+            "additional_cost_paid": false,
+            "alternative_mana_cost_paid": false,
+            "optional_effect_performed": false,
+            "cast_from_zone": "Hand",
+            "cast_controller": 0,
+            "cast_active_player": 0,
+            "cast_phase": "PreCombatMain"
+          },
+          "optional_targeting": false,
+          "optional": false,
+          "description": "Reveal the top five cards of your library. An opponent separates those cards into two piles. Put one pile into your hand and the other into your graveyard.",
+          "detached_remainder": "NoProducer",
+          "forward_result": false,
+          "instruction_join": "Own"
+        },
+        "casting_variant": "Normal",
+        "actual_mana_spent": 0
+      }
+    }
+  },
+  "resolving_spell_final_part": {
+    "spell": 6
+  },
+  "resolving_stack_object": {
+    "object_id": 6,
+    "incarnation": 1
+  },
+  "resolving_stack_metadata": {
+    "stack_index": 0,
+    "paid_facts": {}
+  },
+  "ring_level": {},
+  "ring_tempt_count": {},
+  "ring_bearer": {}
+}

@@ -37,9 +37,9 @@ use crate::types::ability::{
     is_any_target_filter, AbilityCondition, AggregateFunction, AttachmentReferent,
     AttackedYouScope, CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric,
     CommanderOwnership, Comparator, ControllerRef, CountScope, DamageChannel, DamageGroupKey,
-    DamageKindFilter, FilterProp, NumberQuality, ObjectProperty, ObjectScope, Parity, PlayerFilter,
-    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope, QuantityExpr,
-    QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
+    DamageKindFilter, EffectOutcomeSignal, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
+    Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope,
+    QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
     TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
@@ -13870,6 +13870,21 @@ fn parse_negated_player_subject_verb(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 608.2c: the past-tense negative player subject admitted only by the
+/// echoed placement connector below ("If they didn't put the card on top of
+/// their library, …" — Clash of Elements). The bare "if they didn't, …" form
+/// stays unaccepted because no printed card uses it.
+fn parse_past_negated_player_subject_verb(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            alt((tag("that player "), tag("the player "), tag("they "))),
+            alt((parse_didnt, tag("did not"))),
+        ),
+    )
+    .parse(input)
+}
+
 fn parse_negated_reflexive_connector(input: &str) -> OracleResult<'_, AbilityCondition> {
     alt((
         value(
@@ -13878,8 +13893,51 @@ fn parse_negated_reflexive_connector(input: &str) -> OracleResult<'_, AbilityCon
             },
             (tag("if "), parse_negated_player_subject_verb, tag(", ")),
         ),
+        parse_put_on_top_of_library_negated_connector,
         parse_discard_this_way_negated_connector,
     ))
+    .parse(input)
+}
+
+/// CR 608.2c + CR 614.6: the echoed negated placement form — "if [subject]
+/// didn't put [object] on top of their library, " (Clash of Elements).
+///
+/// The condition is the disjunction of (a) the optional placement was declined
+/// (`Not(OptionalEffectPerformed)`, the engine's decline-branch selector) and
+/// (b) the top move itself did not put the card in a library after its own
+/// delivery settled (`Not(EffectOutcome { PutAtLibraryPositionArrived })`).
+/// The placement's saved arrival keeps a replacement that redirects the
+/// commander to the command zone (CR 903.9b + CR 614.6) distinct from an
+/// actual top placement even when intervening instructions (the damage rider)
+/// move cards later, while the damage rider above remains tied to the
+/// accept/decline choice.
+fn parse_put_on_top_of_library_negated_connector(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    value(
+        AbilityCondition::Or {
+            conditions: vec![
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::effect_performed()),
+                },
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::EffectOutcome {
+                        signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
+                    }),
+                },
+            ],
+        },
+        (
+            tag("if "),
+            alt((
+                parse_negated_player_subject_verb,
+                parse_past_negated_player_subject_verb,
+            )),
+            tag(" put "),
+            take_until(" on top of their library, "),
+            tag(" on top of their library, "),
+        ),
+    )
     .parse(input)
 }
 
@@ -15251,6 +15309,42 @@ mod tests {
     #[test]
     fn reflexive_connector_rejects_non_reflexive_conditional() {
         assert!(parse_reflexive_conditional_connector("if you control a creature, ").is_err());
+    }
+
+    #[test]
+    fn echoed_negated_put_on_top_connector_reads_choice_or_destination() {
+        let (rest, condition) = parse_reflexive_conditional_connector(
+            "if they didn't put the card on top of their library, they put it on the bottom.",
+        )
+        .unwrap();
+        assert_eq!(rest, "they put it on the bottom.");
+        assert_eq!(
+            condition,
+            AbilityCondition::Or {
+                conditions: vec![
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::effect_performed()),
+                    },
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::EffectOutcome {
+                            signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
+                        }),
+                    },
+                ],
+            }
+        );
+        let (rest, uncontracted) = parse_reflexive_conditional_connector(
+            "if they did not put the card on top of their library, they put it on the bottom.",
+        )
+        .unwrap();
+        assert_eq!(rest, "they put it on the bottom.");
+        assert_eq!(uncontracted, condition);
+        // The past-tense spelling is accepted only inside the printed long form;
+        // the bare "if they didn't, …" connector is not printed on any card.
+        assert!(
+            parse_reflexive_conditional_connector("if they didn't, draw a card").is_err(),
+            "bare past-tense negative connector must stay rejected"
+        );
     }
 
     #[test]

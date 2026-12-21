@@ -67,19 +67,27 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "case of the gateway express",
     "chancellor of the dross",
     "chancellor of the tangle",
+    "clash of elements",
     "colfenor's urn",
+    "danitha, sword of hope",
     "dawnhand dissident",
+    "doran, the siege tower",
     "flourishing grapple",
     "kaheera, the orphanguard",
     "lion umbra",
+    "loot, the anomaly",
     "momentary blink",
     "prowl, stoic strategist",
     "rona, disciple of gix",
+    "runescale stormbrood",
     "sakashima of a thousand faces",
+    "sanctum lurker",
     "sphinx of foresight",
     "spoils of the vault",
+    "urza's rage",
     "voltaic visionary",
     "witherbloom apprentice",
+    "zimone the calculating",
 }
 
 # A few non-test-named source files contain test-only card references or corpus
@@ -95,9 +103,15 @@ ALWAYS_SCAN_SRC_FILES = [
 # Phase AI loads the engine fixture directly, rather than through the engine
 # test-support wrapper: through `CardDatabase::from_integration_fixture` (or
 # its `_cached` variant), or through `test_support::shared_integration_card_db`.
-# Its unit tests and integration tests both do, so the whole crate is searched.
+# Its unit tests and integration tests both do, so the whole crate is searched
+# for those markers; the tests dir is also scanned wholesale.
 PHASE_AI_DIR = REPO_ROOT / "crates/phase-ai"
 PHASE_AI_FIXTURE_MARKERS = ("from_integration_fixture", "shared_integration_card_db")
+FIXTURE_CONSUMER_TEST_DIRS = [REPO_ROOT / "crates/phase-ai/tests"]
+FIXTURE_CONSUMER_TEST_FILES = [
+    REPO_ROOT / "crates/phase-ai/src/search.rs",
+    REPO_ROOT / "crates/phase-ai/tests/scenarios.rs",
+]
 
 # Double-quoted Rust string literal contents (handles \" escapes).
 STRING_LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -146,6 +160,13 @@ def referenced_card_keys(export: dict[str, object]) -> set[str]:
         *TESTS_DIR.rglob("*.rs"),
         *src_fixture_files(),
         *phase_ai_fixture_files(),
+        *(
+            rs
+            for root in FIXTURE_CONSUMER_TEST_DIRS
+            if root.is_dir()
+            for rs in root.rglob("*.rs")
+        ),
+        *FIXTURE_CONSUMER_TEST_FILES,
     ]:
         text = rs.read_text(encoding="utf-8", errors="ignore")
         for line in text.splitlines():

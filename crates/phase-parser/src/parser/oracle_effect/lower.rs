@@ -6844,6 +6844,13 @@ pub(crate) fn strip_for_each_prefix(text: &str) -> (Option<RepeatCount>, String)
 pub(crate) fn strip_for_each_prefix_with_difference(
     text: &str,
 ) -> (Option<RepeatCount>, Option<QuantityExpr>, String) {
+    // CR 608.2c + CR 109.5: reserve the prepositional thresholded/filtered decline
+    // tail ("For each opponent who didn't discard two nonland cards this way, ...")
+    // for the decline dispatcher. The generic for-each peel would otherwise split
+    // it at the comma and misread the relative clause as a TrackedSetSize count.
+    if strip_for_each_scope_who_didnt_verb_filter_this_way(text).is_some() {
+        return (None, None, text.to_string());
+    }
     let (repeat_for, difference, rest) = peel_for_each_prefix_count(text);
     (
         repeat_for.map(RepeatCount::for_each_prefix),
@@ -8286,45 +8293,122 @@ pub(super) fn strip_each_scope_who_does_subject(text: &str) -> Option<(PlayerFil
     .map(|(scope, rest)| (scope, rest.to_string()))
 }
 
-/// CR 701.9a + CR 608.2c + CR 109.5: Strip a leading "each <scope> who
-/// didn't / did not <verb> a [filter] [this way], <body>" subject-only
-/// mandatory-FILTERED decline-tail. Returns the player scope, the filter the
-/// scoped player's own zone change failed to match, and the body text.
+/// Parsed shared result of a per-player mandatory-filtered decline tail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FilteredDeclineTail {
+    pub scope: PlayerFilter,
+    pub verb: FilteredDeclineVerb,
+    pub required_count: u32,
+    pub filter: TargetFilter,
+    pub body: String,
+}
+
+/// Action verb of a per-player mandatory-filtered decline tail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FilteredDeclineVerb {
+    Discard,
+    Sacrifice,
+}
+
+/// CR 608.2c + CR 608.2e + CR 109.5 + CR 701.9a + CR 701.9c + CR 701.21a:
+/// Shared relative-clause tail of a per-player mandatory-filtered past-tense
+/// decline tail: `didn't / did not <discard|sacrifice> <count> <filter>
+/// [this way], <body>`.
+///
+/// CR 608.2c: the clause follows the preceding discard/sacrifice instruction
+/// and its `this way` (or implicit anaphor) names what that instruction moved.
+/// CR 608.2e: players make their choices in APNAP order, then the action is
+/// processed simultaneously. CR 109.5: the body's "you" is the player who
+/// activated the ability, or the controller of the spell or trigger.
+/// CR 701.9a: discard moves a card from hand to graveyard; CR 701.9c: a card
+/// discarded into a hidden zone unrevealed has undefined characteristics.
+/// CR 701.21a: sacrifice moves a permanent from battlefield to graveyard.
+///
+/// Count is a threshold: the positive gate is `count >= required_count`, so its
+/// negation fires when fewer than `required_count` qualifying objects moved.
+/// Threshold counts > 1 are accepted only for `discard`
+/// (`FilteredTrackedSetSize { caused_by: Some(Discarded) }` reads the settled
+/// discard receipt). Count-1 `discard`/`sacrifice` keep the existing
+/// `ZoneChangedThisWay` gate. Thresholded sacrifice is rejected and not claimed
+/// because the engine has no per-seat sacrifice receipt; count-1 sacrifice
+/// siblings (Only Blood Ends Your Nightmares, Distract the Hydra) remain valid.
+/// The body guard rejects a `this turn` window, a leaked second `this way`,
+/// and `or`/`and` coordinations; a missing body declines. An unrecognized empty
+/// typed filter (e.g. "those creatures") is rejected rather than treated as
+/// unconstrained.
+fn parse_filtered_decline_relative_tail(
+    i: &str,
+) -> OracleResult<'_, (FilteredDeclineVerb, u32, TargetFilter)> {
+    let (i, _) = alt((tag("didn't "), tag("did not "))).parse(i)?;
+    let (i, verb) = alt((
+        value(FilteredDeclineVerb::Discard, tag("discard ")),
+        value(FilteredDeclineVerb::Sacrifice, tag("sacrifice ")),
+    ))
+    .parse(i)?;
+    let (i, required_count) = terminated(
+        verify(nom_primitives::parse_number, |n| *n >= 1),
+        multispace1,
+    )
+    .parse(i)?;
+    if matches!(verb, FilteredDeclineVerb::Sacrifice) && required_count > 1 {
+        return Err(oracle_err(i));
+    }
+    let (filter, after_filter) = parse_type_phrase_folding(i);
+    let empty_typed = matches!(
+        &filter,
+        TargetFilter::Typed(tf)
+            if tf.type_filters.is_empty() && tf.controller.is_none() && tf.properties.is_empty()
+    );
+    if matches!(filter, TargetFilter::Any) || empty_typed {
+        return Err(oracle_err(i));
+    }
+    let (i, _) = opt(preceded(multispace0, tag("this way"))).parse(after_filter)?;
+    let (i, _) = preceded(opt(tag(",")), opt(multispace1)).parse(i)?;
+    let (_, _) = not(alt((
+        tag("this turn"),
+        tag("this way"),
+        tag("or "),
+        tag("and "),
+    )))
+    .parse(i)?;
+    if i.is_empty() {
+        return Err(oracle_err(i));
+    }
+    Ok((i, (verb, required_count, filter)))
+}
+
+/// CR 608.2c + CR 608.2e + CR 109.5 + CR 701.9a + CR 701.9c + CR 701.21a:
+/// Strip a leading "each <scope> who didn't / did not <verb> <count> <filter>
+/// [this way], <body>" subject-only mandatory-FILTERED decline-tail.
 ///
 /// Sibling of `strip_each_scope_who_cant_subject` (mandatory-IMPOSSIBLE: the
 /// action couldn't happen at all) and `strip_each_scope_who_doesnt_subject`
 /// (OPTIONAL-decline): this fills the mandatory-FILTERED cell, where the
 /// scoped player's mandatory action always happens but the body only cares
-/// whether the moved object matched a filter (Kroxa, Titan of Death's Hunger:
+/// whether the moved objects matched a filter (Kroxa, Titan of Death's Hunger:
 /// "each opponent discards a card, then each opponent who didn't discard a
-/// nonland card this way loses 3 life"). The gate reads
-/// `ZoneChangedThisWay { filter }` (CR 608.2c) rather than a pass/fail signal
-/// — an opponent who discarded nothing (empty hand) still "didn't discard a
-/// nonland card", matching the official ruling that Kroxa's life loss still
-/// applies to an opponent with no cards in hand.
+/// nonland card this way loses 3 life"; Strongarm Tactics: "each player who
+/// didn't discard a creature card this way loses 4 life"; Only Blood Ends Your
+/// Nightmares: "each opponent who didn't sacrifice a creature discards two
+/// cards"; Distract the Hydra: "each player who didn't sacrifice a creature
+/// loses 3 life").
 ///
-/// "This way" may be implicit: Only Blood Ends Your Nightmares prints "each
-/// opponent sacrifices a creature of their choice. Then each opponent who
-/// didn't sacrifice a creature discards two cards." Distract the Hydra's
-/// third sentence ("Each player who didn't sacrifice a creature loses 3
-/// life.") is the same no-anaphor shape. The body guard rejects the adjacent
-/// grammar the anaphor used to exclude: a trailing "this turn" window, a
-/// leaked second "this way", and "or"/"and" coordinations (Osseous
-/// Sticktwister's disjunctive tail stays out); a missing body declines.
+/// "This way" may be implicit (Only Blood, Distract). The body guard rejects a
+/// trailing "this turn" window, a leaked second "this way", and "or"/"and"
+/// coordinations (Osseous Sticktwister's disjunctive tail stays out); a missing
+/// body declines.
 ///
-/// Verb covers "discard" and "sacrifice" — the only verbs this exact "who didn't <verb>
-/// a [filter]" relative-clause construction is verified against
-/// (Kroxa, Titan of Death's Hunger — opponent scope, nonland filter; and
-/// Strongarm Tactics — all-players scope, creature filter: "Each player
-/// discards a card. Then each player who didn't discard a creature card
-/// this way loses 4 life."). `ZoneChangedThisWay` itself is verb-agnostic
-/// (it reads `last_zone_changed_ids`, which sacrifice/exile populate
-/// identically to discard), so the `alt()` admits sacrifice as well,
-/// for Only Blood Ends Your Nightmares; exile stays deferred until a
-/// card prints that construction.
+/// Count is a threshold (positive gate `count >= required_count`, negated to
+/// fewer than `required_count`): count-1 `discard`/`sacrifice` keep the exact
+/// existing `Not { ZoneChangedThisWay { filter } }` shape, and threshold counts
+/// above 1 are accepted only for `discard` (lowered to `Not { QuantityCheck {
+/// FilteredTrackedSetSize { caused_by: Some(Discarded) } >= required_count }
+/// }`). Thresholded sacrifice is rejected and not claimed because the engine
+/// has no per-seat sacrifice receipt; count-1 sacrifice siblings keep
+/// `ZoneChangedThisWay`.
 pub(super) fn strip_each_scope_who_didnt_verb_filter_this_way_subject(
     text: &str,
-) -> Option<(PlayerFilter, TargetFilter, String)> {
+) -> Option<FilteredDeclineTail> {
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
@@ -8339,28 +8423,65 @@ pub(super) fn strip_each_scope_who_didnt_verb_filter_this_way_subject(
             value(PlayerFilter::All, tag("each player who ")),
         ))
         .parse(i)?;
-        let (i, _) = alt((tag("didn't "), tag("did not "))).parse(i)?;
-        let (i, _) = alt((tag("discard "), tag("sacrifice "))).parse(i)?;
-        let (i, _) = alt((tag("a "), tag("an "))).parse(i)?;
-        let (filter, after_filter) = parse_type_phrase_folding(i);
-        if matches!(filter, TargetFilter::Any) {
-            return Err(oracle_err(i));
-        }
-        let (i, _) = opt(preceded(multispace0, tag("this way"))).parse(after_filter)?;
-        let (i, _) = preceded(opt(tag(",")), opt(multispace1)).parse(i)?;
-        let (_, _) = not(alt((
-            tag("this turn"),
-            tag("this way"),
-            tag("or "),
-            tag("and "),
-        )))
-        .parse(i)?;
-        if i.is_empty() {
-            return Err(oracle_err(i));
-        }
-        Ok((i, (scope, filter)))
+        let (i, (verb, required_count, filter)) = parse_filtered_decline_relative_tail(i)?;
+        Ok((i, (scope, verb, required_count, filter)))
     })
-    .map(|((scope, filter), rest)| (scope, filter, rest.to_string()))
+    .map(
+        |((scope, verb, required_count, filter), rest)| FilteredDeclineTail {
+            scope,
+            verb,
+            required_count,
+            filter,
+            body: rest.to_string(),
+        },
+    )
+}
+
+/// CR 608.2c + CR 608.2e + CR 109.5 + CR 701.9a + CR 701.9c + CR 701.21a:
+/// Strip a sentence-leading prepositional per-player mandatory-FILTERED
+/// past-tense decline tail: "For each <scope> who didn't / did not <verb>
+/// <count> <filter> [this way], <body>" (Garruk, Veiled Butcher −3:
+/// "For each opponent who didn't discard two nonland cards this way, you draw
+/// a card.").
+///
+/// Count is a threshold carried per qualifying player, never a per-card
+/// iteration. Threshold counts > 1 are accepted only for `discard`
+/// (`FilteredTrackedSetSize { caused_by: Some(Discarded) }` reads the settled
+/// discard receipt). Thresholded sacrifice is rejected and not claimed because
+/// the engine has no per-seat sacrifice receipt; count-1 sacrifice siblings
+/// (Only Blood Ends Your Nightmares, Distract the Hydra) keep
+/// `ZoneChangedThisWay`. This helper is reserved before the generic `for each`
+/// peel in `strip_for_each_prefix_with_difference` so the clause reaches the
+/// decline dispatcher verbatim.
+pub(super) fn strip_for_each_scope_who_didnt_verb_filter_this_way(
+    text: &str,
+) -> Option<FilteredDeclineTail> {
+    let lower = text.to_lowercase();
+    nom_on_lower(text, &lower, |i| {
+        let (i, scope) = alt((
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("for each other player who "),
+            ),
+            value(PlayerFilter::Opponent, tag("for each opponent who ")),
+            value(PlayerFilter::All, tag("for each player who ")),
+        ))
+        .parse(i)?;
+        let (i, (verb, required_count, filter)) = parse_filtered_decline_relative_tail(i)?;
+        Ok((i, (scope, verb, required_count, filter)))
+    })
+    .map(
+        |((scope, verb, required_count, filter), rest)| FilteredDeclineTail {
+            scope,
+            verb,
+            required_count,
+            filter,
+            body: rest.to_string(),
+        },
+    )
 }
 
 /// CR 608.2e + CR 608.2c + CR 101.3: Strip a leading "For each opponent who
@@ -13699,6 +13820,13 @@ pub(super) fn compute_sentence_where_x(chunks: &[ClauseChunk]) -> Vec<Option<Str
 /// among them" grammar it was added for; fixing it means teaching the chunk
 /// splitter about subject changes inside a coordinated predicate, which is a
 /// change to the splitter rather than to this binding.
+///
+/// Only the sentence HEAD is read here. A mid-sentence conjunct headed by its
+/// own window (", and until your next turn, …" — Perch Protection) is cut off
+/// by the chunk splitter and scoped in `assemble_effect_chain_with_provenance`,
+/// which lets that window take over for the predicates it heads (CR 611.2a). No
+/// printed card follows such a conjunct with a coordinated cast permission, so
+/// this pass does not track it.
 pub(super) fn compute_sentence_leading_duration(chunks: &[ClauseChunk]) -> Vec<Option<Duration>> {
     let mut out = vec![None; chunks.len()];
     let mut group_start = 0usize;
@@ -15646,7 +15774,7 @@ fn apply_where_x_continuous_modification(
         // Granted object-hosted replacement: no where-X / anaphoric magnitude.
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -15815,7 +15943,7 @@ fn rebind_target_anaphor_continuous_modification(
         // Granted object-hosted replacement: no where-X / anaphoric magnitude.
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
