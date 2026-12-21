@@ -30,7 +30,10 @@ function sacrificeCostState() {
       id: MEMNITE,
       card_id: MEMNITE,
       name: "Memnite",
-      zone: "Hand",
+      // A sacrifice cost's choices are battlefield permanents
+      // (`isBattlefieldCostChoice`); a Hand object yields no board choice and
+      // the overlay renders nothing.
+      zone: "Battlefield",
       display_visible_to_viewer: true,
     })),
     waiting_for: {
