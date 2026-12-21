@@ -18605,7 +18605,7 @@ fn needs_capped_resolution_cast_trial(state: &GameState, prepared: &PreparedSpel
 fn free_resolution_cast_passes(
     state: &mut GameState,
     player: PlayerId,
-    prepared: PreparedSpellCast,
+    mut prepared: PreparedSpellCast,
     policy: &crate::types::ability::ResolutionCastFacePolicy,
 ) -> bool {
     let object_id = prepared.object_id;
@@ -18662,6 +18662,12 @@ fn free_resolution_cast_passes(
     }) = success_action
     {
         *remaining_casts = Some(1);
+    }
+    // CR 601.2f-h + CR 605.4a: stop the trial at the locked mana cost.
+    // ManaPayment checks both automatic and manual funding without mistaking
+    // a triggered mana ability's choice during payment for a failed cast.
+    if check_payment {
+        prepared.payment_mode = CastPaymentMode::Manual;
     }
     // CR 733.1: this cast runs on a disposable projection, so it needs no
     // live undo checkpoint. The confirmed-take guard suppresses recording
