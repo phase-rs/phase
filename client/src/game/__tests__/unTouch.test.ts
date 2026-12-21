@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction } from "../../adapter/types.ts";
-import { pressPath, sendPressCancel } from "../../components/board/seatActivation.ts";
+import type { GameAction, GameState } from "../../adapter/types.ts";
+import { pressPath, sendPressCancel, trackSeatActivations } from "../../components/board/seatActivation.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory.ts";
 import type { DispatchOutcome } from "../dispatch.ts";
 
 // A plain function, not `vi.fn`: the tests control the outcome promise directly.
@@ -412,6 +414,71 @@ describe("Un-card touch pointer boundary", () => {
       card.dispatchEvent(new PointerEvent(end, { bubbles: true, pointerId: 1, pointerType: "touch" }));
       touchOver(card, 1);
       expect(dispatched, "a real lift ends the contact, and the next tap is one more touch").toHaveLength(2);
+    });
+
+    it("starts a new contact after the guard consumes a refused real pointerup", () => {
+      const original = useGameStore.getState();
+      const pointerId = 9;
+      const existing = buildStackEntry({ id: 1, source_id: 1 });
+      const setDecision = (window: number) => {
+        const state = gameStateFactory.withPlayers(0, 1).priority(0).onTurn(1).build();
+        const derived: NonNullable<GameState["derived"]> = {
+          ...state.derived,
+          waiting_for_identity: "decision",
+          priority_window_identity: window,
+          state_revision: 10 + window,
+        };
+        const next = { ...state, phase: "PreCombatMain" as const, stack: [existing], derived };
+        useGameStore.setState({
+          gameState: next,
+          waitingFor: next.waiting_for,
+          viewerInteraction: null,
+          gameSessionGeneration: 1,
+          pendingUndoId: null,
+          rewindCount: 0,
+          events: [],
+        });
+      };
+
+      const seat = document.createElement("div");
+      seat.dataset.playSurface = "touch-seat";
+      const content = document.createElement("div");
+      const button = document.createElement("button");
+      card.append(button);
+      content.append(card);
+      seat.append(content);
+      document.body.append(seat);
+      added.push(seat);
+
+      const tracker = trackSeatActivations(content);
+      const heard: string[] = [];
+      const listen = (event: Event) => { heard.push(event.type); };
+      document.addEventListener("pointerup", listen, true);
+      try {
+        setDecision(0);
+        touchOver(card, pointerId);
+        expect(dispatched).toEqual([touchAction]);
+
+        const down = new PointerEvent("pointerdown", {
+          bubbles: true, cancelable: true, pointerId, pointerType: "touch",
+        });
+        expect(button.dispatchEvent(down)).toBe(true);
+        setDecision(1);
+
+        const lift = new PointerEvent("pointerup", {
+          bubbles: true, cancelable: true, pointerId, pointerType: "touch",
+        });
+        expect(button.dispatchEvent(lift)).toBe(false);
+        expect(lift.defaultPrevented).toBe(true);
+        expect(heard).toEqual([]);
+
+        touchOver(card, pointerId);
+        expect(dispatched, "a new contact after the consumed lift is a new touch").toEqual([touchAction, touchAction]);
+      } finally {
+        document.removeEventListener("pointerup", listen, true);
+        tracker.dispose();
+        useGameStore.setState(original, true);
+      }
     });
 
     it("does not swallow a real entry onto another touchable card under the cover", () => {
