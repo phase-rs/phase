@@ -2020,15 +2020,15 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
     // CR 514.2 + CR 613.1b: the live turn ends before any later one begins, and
     // "until end of turn" effects end with it, temporary control of a skip's
     // source included. The preview runs no triggers or turn-based actions.
-    // CR 513.1: an end step still ahead expires "until the next end step"
-    // effects. From the end step on, those still present were created too late
-    // for it (CR 513.2) and survive.
     // CR 503.1 + CR 614.10a: an upkeep still ahead expires "until your next
     // upkeep" effects, unless it is skipped.
     if scratch.phase < Phase::Upkeep && !should_skip_step_now(&mut scratch, Phase::Upkeep) {
         let active_player = scratch.active_player;
         super::layers::prune_until_next_upkeep_effects(&mut scratch, active_player);
     }
+    // CR 513.1: an end step still ahead expires "until the next end step"
+    // effects. From the end step on, those still present were created too late
+    // for it (CR 513.2) and survive.
     if scratch.phase < Phase::End {
         let active_player = scratch.active_player;
         super::layers::prune_until_next_end_step_effects(&mut scratch, active_player);
