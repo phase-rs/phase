@@ -5347,6 +5347,10 @@ mod tests {
         assert_eq!(state.objects[&token].zone, Zone::Library);
         assert_eq!(row_picture(&state, &row), None);
 
+        // A milled Horde token stays in the graveyard and was never on the battlefield.
+        state.objects.get_mut(&token).unwrap().zone = Zone::Graveyard;
+        assert_eq!(row_picture(&state, &row), Some(goblin_picture()));
+
         state.objects.get_mut(&token).unwrap().zone = Zone::Battlefield;
         assert_eq!(row_picture(&state, &row), Some(goblin_picture()));
     }
