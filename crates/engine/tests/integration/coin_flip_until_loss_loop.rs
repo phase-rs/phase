@@ -32,9 +32,13 @@
 //! pattern of `choose_flip_context_coverage.rs`; each coin runtime test asserts the observed
 //! `CoinFlipped` sequence as its reach guard.
 
+use std::sync::Arc;
+
+use engine::database::{CardDatabase, ComboTable};
 use engine::game::coverage::card_face_has_unimplemented_parts;
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
+use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
@@ -56,6 +60,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::replay::ReplayLog;
 use engine::types::resolution::ResolutionStateWire;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
@@ -332,8 +337,14 @@ fn thumb_trace(
     trace
 }
 
-fn restore_coin_game(wire: serde_json::Value, db: &engine::database::CardDatabase) -> GameRunner {
-    let saved: PersistedGameState = serde_json::from_value(wire).expect("decode persisted state");
+fn restore_coin_game(wire: serde_json::Value, db: &CardDatabase) -> GameRunner {
+    restore_persisted_coin_game(
+        serde_json::from_value(wire).expect("decode persisted state"),
+        db,
+    )
+}
+
+fn restore_persisted_coin_game(saved: PersistedGameState, db: &CardDatabase) -> GameRunner {
     let state = saved
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
         .expect("prepare restore")
@@ -514,6 +525,73 @@ fn legacy_thumb_coin_choice_keeps_no_call_until_a_new_activation() {
             (L, face_reading(L), 5),
         ]
     );
+}
+
+/// CR 705.2: Mana Clash reads the face, but main's v12 writer recorded the
+/// resolving action under win/loss semantics. See the fixture's `.provenance`.
+#[test]
+fn main_v12_replay_stops_at_mana_clash_coin_settlement() {
+    let log: ReplayLog = serde_json::from_slice(include_bytes!(
+        "../fixtures/mana_clash_main_v12_replay.json"
+    ))
+    .expect("decode main's recording");
+    assert_eq!(log.format_version, Some(12));
+    // The old writer stopped recording immediately after the first
+    // CoinFlipped events. Its final recorded pass is the settlement action.
+    let settlement = log.actions.last().expect("recorded settlement");
+    assert_eq!(settlement.actor, P1);
+    assert!(matches!(settlement.action, GameAction::PassPriority));
+    let seq = settlement.seq;
+    let db = Arc::new(CardDatabase::from_integration_fixture_cached().expect("card fixture"));
+    let mut replay =
+        ReplayPlayer::load(log, Some(&db), &ComboTable::default()).expect("load main's recording");
+    let before = replay.seek(seq).expect("replay all the way to the flip");
+    assert_eq!(before.turn_number, 1);
+    assert_eq!(before.phase, Phase::PreCombatMain);
+    assert!(matches!(
+        before.waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    assert_eq!(before.stack.len(), 1);
+    assert_eq!(
+        before.objects[&before.stack[0].source_id].name,
+        "Mana Clash"
+    );
+
+    let Err(error) = replay.seek(seq + 1) else {
+        panic!("the settling pass at recorded action {seq} unexpectedly replayed");
+    };
+    assert!(
+        matches!(
+            error,
+            ReplayError::Desync { index, ref message }
+                if index == seq && message.contains("a face-only coin flip was treated as a win or loss")
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 705.2 + CR 614.6: keep one coin per replacement. Preserve main's legacy
+/// reading for the already-paused run; Ral still grants one turn per kept head.
+#[test]
+fn main_v27_save_resumes_a_legacy_thumb_coin_choice() {
+    let saved: PersistedGameState = serde_json::from_slice(include_bytes!(
+        "../fixtures/legacy_saves/ral_thumb_main_v27_save.json"
+    ))
+    .expect("decode main's save");
+    let db = crate::support::shared_card_db().expect("card fixture");
+    let mut runner = restore_persisted_coin_game(saved, db);
+    assert_eq!(
+        thumb_trace(&mut runner, None),
+        vec![
+            (W, None, 1),
+            (W, None, 2),
+            (L, None, 2),
+            (W, None, 3),
+            (L, None, 3),
+        ]
+    );
+    assert!(runner.state().stack.is_empty());
 }
 
 fn two_player_table() -> GameScenario {
