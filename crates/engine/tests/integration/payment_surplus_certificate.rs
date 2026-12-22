@@ -1462,19 +1462,20 @@ fn colorless_cannot_pay_red_under_another_players_orrery() {
     }
 }
 
-/// Colors among the permanents `player` controls.
-fn colors_among_permanents(state: &GameState, player: PlayerId) -> usize {
-    let mut colors: Vec<ManaColor> = Vec::new();
-    for object in state.objects.values() {
-        if object.zone == Zone::Battlefield && object.controller == player {
-            for color in &object.color {
-                if !colors.contains(color) {
-                    colors.push(*color);
-                }
-            }
-        }
+fn assert_colors_in_zone(state: &GameState, ids: &[ObjectId], colors: &[ManaColor], zone: Zone) {
+    for id in ids {
+        let object = &state.objects[id];
+        assert_eq!(object.color, colors, "{}", object.name);
+        assert_eq!(object.zone, zone, "{}", object.name);
     }
-    colors.len()
+}
+
+fn hand_and_library(state: &GameState) -> (Vec<ObjectId>, Vec<ObjectId>) {
+    let player = &state.players[0];
+    (
+        player.hand.iter().copied().collect(),
+        player.library.iter().copied().collect(),
+    )
 }
 
 /// CR 105.1 + CR 105.2 + CR 109.5 + CR 608.2h: "{5}, {T}: Draw a card for each
@@ -1494,15 +1495,17 @@ fn chromatic_orrery_draws_a_card_for_each_color_among_your_permanents() {
         .add_artifact_from_oracle(P0, "Chromatic Orrery", CHROMATIC_ORRERY)
         .as_legendary()
         .id();
-    for name in ["Grizzly Bears", "Grizzly Bears"] {
-        sc.add_real_card(P0, name, Zone::Battlefield, db);
-    }
+    let bears = [(); 2].map(|()| sc.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db));
     let isamaru = sc.add_real_card(P0, "Isamaru, Hound of Konda", Zone::Battlefield, db);
-    sc.add_enchantment_from_oracle(P0, "Propaganda", PROPAGANDA)
-        .with_mana_cost(cost(vec![ManaCostShard::Blue], 2));
-    sc.add_enchantment_from_oracle(P0, "Fervor", FERVOR)
-        .with_mana_cost(cost(vec![ManaCostShard::Red], 2));
-    sc.add_real_card(P1, "Bane Alley Blackguard", Zone::Battlefield, db);
+    let propaganda = sc
+        .add_enchantment_from_oracle(P0, "Propaganda", PROPAGANDA)
+        .with_mana_cost(cost(vec![ManaCostShard::Blue], 2))
+        .id();
+    let fervor = sc
+        .add_enchantment_from_oracle(P0, "Fervor", FERVOR)
+        .with_mana_cost(cost(vec![ManaCostShard::Red], 2))
+        .id();
+    let blackguard = sc.add_real_card(P1, "Bane Alley Blackguard", Zone::Battlefield, db);
     let wastes: Vec<_> = (0..5).map(|_| add_wastes(&mut sc)).collect();
     add_wastes(&mut sc);
     sc.add_basic_land(P0, ManaColor::Blue);
@@ -1517,6 +1520,9 @@ fn chromatic_orrery_draws_a_card_for_each_color_among_your_permanents() {
     }
     assert_eq!(runner.state().players[0].mana_pool.total(), 5);
     assert!(!runner.state().objects[&orrery].tapped);
+    let (hand, library) = hand_and_library(runner.state());
+    assert_eq!(hand, [unsubstantiate]);
+    assert_eq!(library.len(), LIBRARY.len());
 
     let (ability_index, _) = activated_ability_definitions(runner.state(), orrery)
         .into_iter()
@@ -1533,7 +1539,20 @@ fn chromatic_orrery_draws_a_card_for_each_color_among_your_permanents() {
     assert_eq!(runner.state().stack.len(), 1);
     assert_eq!(runner.state().players[0].mana_pool.total(), 0, "{{5}} paid");
     assert!(runner.state().objects[&orrery].tapped, "{{T}} paid");
-    assert_eq!(colors_among_permanents(runner.state(), P0), 4);
+    assert_eq!(
+        hand_and_library(runner.state()),
+        (vec![unsubstantiate], library.clone()),
+        "nothing is drawn on activation"
+    );
+    let state = runner.state();
+    let battlefield = Zone::Battlefield;
+    assert_colors_in_zone(state, &[orrery], &[], battlefield);
+    assert_colors_in_zone(state, &bears, &[ManaColor::Green], battlefield);
+    assert_colors_in_zone(state, &[isamaru], &[ManaColor::White], battlefield);
+    assert_colors_in_zone(state, &[propaganda], &[ManaColor::Blue], battlefield);
+    assert_colors_in_zone(state, &[fervor], &[ManaColor::Red], battlefield);
+    assert_colors_in_zone(state, &[blackguard], &[ManaColor::Black], battlefield);
+    assert_eq!(state.objects[&blackguard].controller, P1);
 
     cast(&mut runner, unsubstantiate, CastPaymentMode::Auto);
     if matches!(
@@ -1552,12 +1571,29 @@ fn chromatic_orrery_draws_a_card_for_each_color_among_your_permanents() {
         act(&mut runner, GameAction::PassPriority);
     }
     assert_eq!(runner.state().stack.len(), 1, "the draw is still waiting");
-    assert_eq!(runner.state().objects[&isamaru].zone, Zone::Hand);
-    assert_eq!(colors_among_permanents(runner.state(), P0), 3);
-    let hand = runner.state().players[0].hand.len();
+    let state = runner.state();
+    assert_colors_in_zone(state, &[isamaru], &[ManaColor::White], Zone::Hand);
+    assert_colors_in_zone(state, &bears, &[ManaColor::Green], Zone::Battlefield);
+    assert_colors_in_zone(state, &[propaganda], &[ManaColor::Blue], Zone::Battlefield);
+    assert_colors_in_zone(state, &[fervor], &[ManaColor::Red], Zone::Battlefield);
+    assert_eq!(
+        hand_and_library(state),
+        (vec![isamaru], library.clone()),
+        "nothing is drawn before the ability resolves"
+    );
 
     runner.advance_until_stack_empty();
-    assert_eq!(runner.state().players[0].hand.len(), hand + 3);
+    let (hand, remaining) = hand_and_library(runner.state());
+    let drawn: Vec<_> = library
+        .iter()
+        .copied()
+        .filter(|card| !remaining.contains(card))
+        .collect();
+    assert_eq!(drawn.len(), 3);
+    assert_eq!(remaining.len(), library.len() - 3);
+    assert_eq!(hand.len(), 4);
+    assert!(hand.contains(&isamaru));
+    assert!(drawn.iter().all(|card| hand.contains(card)));
     assert_settled(&runner);
 }
 
