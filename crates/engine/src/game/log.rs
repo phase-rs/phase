@@ -78,8 +78,14 @@ pub fn resolve_log_entries(
                     } if departed_face_up(*from, record)
                         && arrived_face_down(&batch, *object_id, index, after)
                 );
-                let mut segments =
-                    format_segments_inner(event, before, after, preserve_public_departure_name);
+                let mut segments = format_segments_inner(
+                    event,
+                    before,
+                    after,
+                    &batch,
+                    index,
+                    preserve_public_departure_name,
+                );
                 name_ability_entries_by_source(&mut segments, before, after);
                 // CR 406.3 + CR 701.24a: a later face-down departure of the same
                 // object in this batch (a shuffled face-down pile manifested or
@@ -357,26 +363,23 @@ fn is_player_leave_move(events: &[GameEvent], index: usize, batch: &BatchIndex) 
 /// batch takes that move's recorded name, if the move left a public zone face up (CR 400.2); a
 /// card that left one face down had no name (CR 406.3a).
 ///
-/// CR 608.2b + CR 715.3b: a row about a spell that didn't resolve already has the name it had on
-/// the stack, so a later move of the card (Stomp, then Bonecrusher Giant) must not rename it. A
-/// failed ability has an id of its own, so its source still takes the later name.
+/// CR 608.2b + CR 715.3b: a row about a spell or ability that didn't resolve already has the name
+/// that fits the failure (`stack_failure_subject`), so a later move of the card (Stomp, then
+/// Bonecrusher Giant) must not rename it.
 fn name_at_event_time(
     segments: &mut [LogSegment],
     event: &GameEvent,
     batch: &BatchIndex,
     from_index: usize,
 ) {
-    let failed = match event {
-        GameEvent::StackResolved { object_id, .. } => Some(*object_id),
-        _ => None,
-    };
+    let already_named = matches!(event, GameEvent::StackResolved { .. });
     for segment in segments {
         let LogSegment::CardName { name, object_id } = segment else {
             continue;
         };
         if let Some(&(_, Some(from), record)) = batch.next_move(*object_id, from_index) {
             if departed_face_up(from, record) {
-                if failed != Some(*object_id) {
+                if !already_named {
                     record.name.clone_into(name);
                 }
             } else if from.is_public() {
@@ -925,36 +928,77 @@ fn public_card_seg(before: &GameState, after: &GameState, id: ObjectId) -> Optio
     named_card(id, &object.name)
 }
 
-/// A row about a permanent. It is named only if the action left it the same
-/// permanent under the same name.
+/// Whether `old`, an object as it was before the action, still had that name at the event at
+/// `index`, as far as the action shows. It ends at its first move, so that move's record must
+/// have the same name. The card in its new zone doesn't count: there a copy has its printed name
+/// again. One that never moved must have the same name after the action. CR 708.2a: one that left
+/// face down had no name.
+fn kept_its_name(
+    old: &super::game_object::GameObject,
+    after: &GameState,
+    batch: &BatchIndex,
+    index: usize,
+) -> bool {
+    let first = batch.next_move(old.id, 0);
+    let next = batch.next_move(old.id, index + 1);
+    first
+        .into_iter()
+        .chain(next)
+        .all(|&(_, _, record)| !departed_face_down(record))
+        && match first {
+            Some(&(_, _, record)) => record.name == old.name,
+            None => after
+                .objects
+                .get(&old.id)
+                .is_none_or(|new| new.name == old.name),
+        }
+}
+
+/// A row about a permanent. It is named only if it was the same permanent under the same name
+/// before the action and until it next left the battlefield or, if it stayed, after the action.
+/// CR 400.7: one that is back on the battlefield is a new object, so its row stays generic.
 fn permanent_row(
     before: &GameState,
     after: &GameState,
+    batch: &BatchIndex,
+    index: usize,
     id: ObjectId,
     suffix: &str,
 ) -> Vec<LogSegment> {
-    let unchanged = before
+    let now = after.objects.get(&id);
+    let subject = before
         .objects
         .get(&id)
-        .zip(after.objects.get(&id))
-        .is_some_and(|(old, new)| {
+        .filter(|old| {
+            let same_permanent = match batch.next_move(id, index + 1) {
+                Some(&(_, from, record)) => {
+                    from == Some(Zone::Battlefield)
+                        && record.trigger_source_context().is_some_and(|context| {
+                            context.identity.reference.incarnation == old.incarnation
+                        })
+                        && now.is_none_or(|new| new.zone != Zone::Battlefield)
+                }
+                None => now.is_some_and(|new| {
+                    new.zone == Zone::Battlefield && new.incarnation == old.incarnation
+                }),
+            };
             old.zone == Zone::Battlefield
-                && new.zone == Zone::Battlefield
-                && old.incarnation == new.incarnation
-                && old.name == new.name
-        });
-    let subject = unchanged
-        .then(|| public_card_seg(before, after, id))
-        .flatten()
+                && same_permanent
+                && kept_its_name(old, after, batch, index)
+        })
+        .and_then(|_| public_card_seg(before, after, id))
         .unwrap_or_else(|| text("A permanent"));
     vec![subject, text(suffix)]
 }
 
 /// The spell, or the source of the ability, that left the stack without resolving.
-/// `None` if it wasn't on the stack before the action or its face isn't public.
+/// `None` if it wasn't on the stack before the action, its face isn't public, or the
+/// ability's source may have had another name when the ability failed.
 fn stack_failure_subject(
     before: &GameState,
     after: &GameState,
+    batch: &BatchIndex,
+    index: usize,
     id: ObjectId,
 ) -> Option<(LogSegment, StackObjectClass)> {
     let entry = before
@@ -1007,12 +1051,11 @@ fn stack_failure_subject(
         ),
         StackEntryKind::CombatDamage { .. } => return None,
     };
-    // CR 400.7: a source that changed zones is a new object.
+    // CR 400.7: a source that changed zones before the action is a new object.
     if incarnation.is_some_and(|pinned| {
-        before
-            .objects
-            .get(&source)
-            .is_none_or(|object| object.incarnation != pinned)
+        before.objects.get(&source).is_none_or(|object| {
+            object.incarnation != pinned || !kept_its_name(object, after, batch, index)
+        })
     }) {
         return None;
     }
@@ -1349,13 +1392,15 @@ fn categorize(event: &GameEvent) -> LogCategory {
 /// Exhaustive segment formatting for all event variants.
 #[cfg(test)]
 fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
-    format_segments_inner(event, state, state, false)
+    format_segments_inner(event, state, state, &BatchIndex::new(&[], state), 0, false)
 }
 
 fn format_segments_inner(
     event: &GameEvent,
     before: &GameState,
     state: &GameState,
+    batch: &BatchIndex,
+    index: usize,
     use_public_departure_name: bool,
 ) -> Vec<LogSegment> {
     match event {
@@ -1591,10 +1636,11 @@ fn format_segments_inner(
 
         GameEvent::StackResolved { object_id, outcome } => {
             use StackResolutionOutcome as Outcome;
+            let failed = stack_failure_subject(before, state, batch, index, *object_id);
             match outcome {
                 // CR 608.2b: every target was illegal, so it didn't resolve.
                 Outcome::AllTargetsIllegal => {
-                    let (subject, suffix) = match stack_failure_subject(before, state, *object_id) {
+                    let (subject, suffix) = match failed {
                         Some((source, StackObjectClass::Ability(_))) => (
                             source,
                             "'s ability doesn't resolve: all its targets are illegal",
@@ -1611,7 +1657,7 @@ fn format_segments_inner(
                 }
                 // CR 608.2a: recheck the intervening-if on resolution.
                 Outcome::InterveningIfFalse => {
-                    let (subject, suffix) = match stack_failure_subject(before, state, *object_id) {
+                    let (subject, suffix) = match failed {
                         Some((source, StackObjectClass::Ability(_))) => (
                             source,
                             "'s ability doesn't resolve: its trigger condition isn't true",
@@ -2046,11 +2092,11 @@ fn format_segments_inner(
 
         // CR 702.26d: phasing is not a move.
         GameEvent::PermanentPhasedOut { object_id, .. } => {
-            permanent_row(before, state, *object_id, " phased out")
+            permanent_row(before, state, batch, index, *object_id, " phased out")
         }
 
         GameEvent::PermanentPhasedIn { object_id } => {
-            permanent_row(before, state, *object_id, " phased in")
+            permanent_row(before, state, batch, index, *object_id, " phased in")
         }
 
         GameEvent::PlayerPhasedOut { player_id } => {
@@ -2177,7 +2223,7 @@ fn format_segments_inner(
         // CR 701.19a: this event marks the replacement of destruction, not
         // creation of the regeneration shield.
         GameEvent::Regenerated { object_id } => {
-            permanent_row(before, state, *object_id, " regenerates")
+            permanent_row(before, state, batch, index, *object_id, " regenerates")
         }
 
         GameEvent::CreatureSuspected { object_id } => {
@@ -4575,6 +4621,118 @@ mod tests {
         );
     }
 
+    /// Dimir Doppelganger may have become a copy of Grizzly Bears before or after its ability
+    /// failed, so the row names it only if nothing in the action shows another name.
+    #[test]
+    fn public_fact_failed_ability_names_its_source_only_under_one_name() {
+        use crate::types::ability::{Effect, ResolvedAbility};
+        use crate::types::game_state::{FaceState, StackEntry};
+
+        const DOPPELGANGER: &str = "Dimir Doppelganger";
+        const BEARS: &str = "Grizzly Bears";
+        let player = PlayerId(0);
+        let mut before = GameState::new_two_player(42);
+        let source = create_object(
+            &mut before,
+            CardId(1),
+            player,
+            DOPPELGANGER.into(),
+            Zone::Battlefield,
+        );
+        let entry = ObjectId(99);
+        let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], source, player);
+        ability.announced_source_incarnation = Some(before.objects[&source].incarnation);
+        before.stack.push_back(StackEntry {
+            id: entry,
+            source_id: source,
+            controller: player,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: source,
+                ability: Box::new(ability),
+            },
+        });
+        let failed = || GameEvent::StackResolved {
+            object_id: entry,
+            outcome: StackResolutionOutcome::AllTargetsIllegal,
+        };
+        let died = |name: &str, face| {
+            let mut departure = zone_move(source, Zone::Battlefield, Zone::Graveyard, player, 0);
+            let GameEvent::ZoneChanged { record, .. } = &mut departure else {
+                unreachable!()
+            };
+            record.name = name.into();
+            record.departed_face_down = Some(face);
+            departure
+        };
+        let (up, down) = (FaceState::FaceUp, FaceState::FaceDown);
+        // (events, where the source is after the action, its name there, whether it is named)
+        let cases = [
+            (vec![failed()], Zone::Battlefield, DOPPELGANGER, true),
+            (vec![failed()], Zone::Battlefield, BEARS, false),
+            (
+                vec![failed(), died(DOPPELGANGER, up)],
+                Zone::Graveyard,
+                DOPPELGANGER,
+                true,
+            ),
+            (
+                vec![failed(), died(BEARS, up)],
+                Zone::Graveyard,
+                DOPPELGANGER,
+                false,
+            ),
+            (
+                vec![failed(), died(DOPPELGANGER, down)],
+                Zone::Graveyard,
+                DOPPELGANGER,
+                false,
+            ),
+            (
+                vec![died(DOPPELGANGER, up), failed()],
+                Zone::Graveyard,
+                DOPPELGANGER,
+                true,
+            ),
+            (
+                vec![died(BEARS, up), failed()],
+                Zone::Graveyard,
+                DOPPELGANGER,
+                false,
+            ),
+            // A copy of Dimir Doppelganger: the card in the graveyard has another name.
+            (
+                vec![died(DOPPELGANGER, up), failed()],
+                Zone::Graveyard,
+                BEARS,
+                true,
+            ),
+        ];
+        for (events, zone, name, named) in cases {
+            let mut after = before.clone();
+            after.stack.clear();
+            let object = after.objects.get_mut(&source).unwrap();
+            object.zone = zone;
+            object.name = name.into();
+            let entries = resolve_log_entries(&events, &before, &after);
+            let row = entries
+                .iter()
+                .find(|entry| entry.category == LogCategory::Stack)
+                .expect("the failure has a row");
+            let expected = if named {
+                [
+                    named_card(source, DOPPELGANGER).unwrap(),
+                    text("'s ability doesn't resolve: all its targets are illegal"),
+                ]
+            } else {
+                [
+                    text("A spell or ability"),
+                    text(" doesn't resolve: all its targets are illegal"),
+                ]
+            };
+            assert_eq!(row.segments, expected, "{events:?}");
+        }
+    }
+
     #[test]
     fn public_fact_phasing_cannot_borrow_a_face_revealed_on_departure() {
         let mut before = GameState::new_two_player(42);
@@ -4651,15 +4809,16 @@ mod tests {
         };
         let rename = |later: &[GameEvent]| rename_for(tapped(), later);
 
-        // A failed spell keeps its stack name. A failed ability of this card doesn't: Dimir
-        // Doppelganger may have become a copy of Grizzly Bears before the ability failed.
-        let failed = |object_id| GameEvent::StackResolved {
-            object_id,
-            outcome: StackResolutionOutcome::AllTargetsIllegal,
-        };
+        // The row of a failed spell (its own id) or ability (another id) is already named.
         let died = [named_move(Zone::Battlefield, Zone::Graveyard, "Later Name")];
-        assert_eq!(rename_for(failed(card), &died), "After Name");
-        assert_eq!(rename_for(failed(ObjectId(99)), &died), "Later Name");
+        assert_eq!(rename(&died), "Later Name");
+        for failed in [card, ObjectId(99)] {
+            let event = GameEvent::StackResolved {
+                object_id: failed,
+                outcome: StackResolutionOutcome::AllTargetsIllegal,
+            };
+            assert_eq!(rename_for(event, &died), "After Name");
+        }
 
         assert_eq!(
             rename(&[named_move(Zone::Stack, Zone::Exile, "Stack Name")]),

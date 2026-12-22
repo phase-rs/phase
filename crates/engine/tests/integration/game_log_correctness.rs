@@ -3675,6 +3675,28 @@ fn a_shared_life_loss_is_reported_for_the_team() {
     );
 }
 
+/// Passes once under a standing Auto-pass for both seats, so that one action settles the stack.
+fn settle_in_one_action(runner: &mut GameRunner) -> ActionResult {
+    for player in [P0, P1] {
+        select_priority_passing_mode(runner.state_mut(), player, PriorityPassingMode::AutoPass)
+            .expect("Auto-pass");
+    }
+    runner.act(GameAction::PassPriority).expect("pass priority")
+}
+
+fn failure_rows(result: &ActionResult) -> Vec<Vec<LogSegment>> {
+    result
+        .log_entries
+        .iter()
+        .filter(|entry| {
+            entry.segments.iter().any(|segment| {
+                matches!(segment, LogSegment::Text(text) if text.contains("doesn't resolve"))
+            })
+        })
+        .map(|entry| entry.segments.clone())
+        .collect()
+}
+
 /// CR 608.2b + CR 715.3b: Stomp is the spell that doesn't resolve, even if the card has become
 /// Bonecrusher Giant in the graveyard and Planar Void exiles it within the same action.
 #[test]
@@ -3718,13 +3740,8 @@ fn a_failed_adventure_keeps_its_name_when_the_card_moves_on_in_the_same_action()
     runner.cast(calm).commit();
     assert_eq!(runner.state().stack.len(), 2);
 
-    // A standing Auto-pass, so that the one pass below also takes the windows over Planar Void's
-    // trigger.
-    for player in [P0, P1] {
-        select_priority_passing_mode(runner.state_mut(), player, PriorityPassingMode::AutoPass)
-            .expect("Auto-pass");
-    }
-    let last = runner.act(GameAction::PassPriority).expect("P1 passes");
+    // The one pass also takes the windows over Planar Void's trigger.
+    let last = settle_in_one_action(&mut runner);
     let position = |wanted: &dyn Fn(&GameEvent) -> bool| last.events.iter().position(wanted);
     let failed = position(&|event| {
         matches!(event, GameEvent::StackResolved { object_id, outcome }
@@ -3739,24 +3756,146 @@ fn a_failed_adventure_keeps_its_name_when_the_card_moves_on_in_the_same_action()
         "one action holds the failed spell, then the exile: {failed:?} {exiled:?}"
     );
     assert_eq!(runner.state().objects[&giant].name, "Bonecrusher Giant");
-    let failures: Vec<_> = last
-        .log_entries
-        .iter()
-        .filter(|entry| {
-            entry.segments.iter().any(|segment| {
-                matches!(segment, LogSegment::Text(text) if text.contains("doesn't resolve"))
-            })
-        })
-        .map(|entry| entry.segments.clone())
-        .collect();
     assert_eq!(
-        failures,
+        failure_rows(&last),
         [vec![
             LogSegment::CardName {
                 name: "Stomp".into(),
                 object_id: giant,
             },
             LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
+}
+
+/// Activates P0's first ability of `source` at `target` and leaves it on the stack.
+fn activate_onto_stack(runner: &mut GameRunner, source: ObjectId, target: ObjectId) -> ObjectId {
+    let depth = runner.state().stack.len();
+    let announced = runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the ability");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "{:?}",
+        announced.waiting_for
+    );
+    let activated = runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("choose the target");
+    assert_eq!(activated.waiting_for, WaitingFor::Priority { player: P0 });
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), depth + 1);
+    stack.back().expect("the ability is on the stack").id
+}
+
+/// Responds with P1's Unsummon on `bears`, then settles the stack in one action. In that action
+/// the ability `failed` loses its only target, and `source` dies later, named `name_at_death`.
+fn unsummon_then_settle(
+    runner: &mut GameRunner,
+    unsummon: ObjectId,
+    bears: ObjectId,
+    failed: ObjectId,
+    source: ObjectId,
+    name_at_death: &str,
+) -> ActionResult {
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(unsummon).target_object(bears).commit();
+    let last = settle_in_one_action(runner);
+    let failure = event_position(&last, |event| {
+        matches!(event, GameEvent::StackResolved { object_id, outcome }
+            if *object_id == failed && *outcome == StackResolutionOutcome::AllTargetsIllegal)
+    });
+    let death = move_position(&last, source, Zone::Battlefield, Zone::Graveyard);
+    assert!(
+        failure.is_some() && failure < death,
+        "one action holds the failed ability, then the death: {failure:?} {death:?}"
+    );
+    assert_eq!(
+        named_moves(&last.events, source, name_at_death),
+        [(Zone::Battlefield, Zone::Graveyard)]
+    );
+    // CR 400.7: the card in the graveyard has its printed name again.
+    assert_eq!(runner.state().objects[&source].name, "Mirage Mirror");
+    last
+}
+
+/// CR 608.2b: Mirage Mirror's upper activation fails, the lower one makes it a Forest, and
+/// Generous Gift destroys it, all in one action. The row must not say that a Forest's ability
+/// failed, and nothing at the ends of the action shows which name the Mirror had in between.
+#[test]
+fn a_failed_ability_is_unnamed_when_its_source_changes_its_name_in_the_same_action() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let gift = scenario.add_real_card(P0, "Generous Gift", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::White); 7]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+
+    runner.cast(gift).target_object(mirror).commit();
+    activate_onto_stack(&mut runner, mirror, forest);
+    let failed = activate_onto_stack(&mut runner, mirror, bears);
+    let last = unsummon_then_settle(&mut runner, unsummon, bears, failed, mirror, "Forest");
+
+    assert_eq!(
+        failure_rows(&last),
+        [vec![
+            LogSegment::Text("A spell or ability".into()),
+            LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
+}
+
+/// CR 608.2b: Mirage Mirror is a Prodigal Sorcerer before the action, when its ability fails and
+/// when Murder destroys it, so the row names it, although the card is a Mirage Mirror again in
+/// the graveyard.
+#[test]
+fn a_failed_ability_names_a_source_that_dies_under_the_same_name_in_the_same_action() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db);
+    let sorcerer = scenario.add_real_card(P0, "Prodigal Sorcerer", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Black); 5]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+    runner.activate(mirror, 0).target_object(sorcerer).resolve();
+    assert_eq!(runner.state().objects[&mirror].name, "Prodigal Sorcerer");
+
+    runner.cast(murder).target_object(mirror).commit();
+    let failed = activate_onto_stack(&mut runner, mirror, bears);
+    let last = unsummon_then_settle(
+        &mut runner,
+        unsummon,
+        bears,
+        failed,
+        mirror,
+        "Prodigal Sorcerer",
+    );
+
+    assert_eq!(
+        failure_rows(&last),
+        [vec![
+            LogSegment::CardName {
+                name: "Prodigal Sorcerer".into(),
+                object_id: mirror,
+            },
+            LogSegment::Text("'s ability doesn't resolve: all its targets are illegal".into()),
         ]]
     );
 }
