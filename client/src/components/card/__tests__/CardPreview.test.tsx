@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cancelFrame, frame } from "framer-motion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, GameObject, ObjectCounterDisplay, PlayerId } from "../../../adapter/types.ts";
@@ -509,6 +510,65 @@ describe("CardPreview chosen attributes", () => {
       "w-[clamp(190px,18vw,300px)]",
     );
     source.remove();
+  });
+
+  it("glides the mouse's zoom to the next hand card at full size, from where it was", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({
+      id, zone: "Hand", name: `Card ${id}`, printed_ref: { oracle_id: `oracle-${id}`, face_name: `Card ${id}` },
+    }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    const sources = cards.map((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, 580, 120, 168);
+      // jsdom has no pointer: these stand under it.
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+      return source;
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const zoom = () => document.querySelector<HTMLElement>("[data-card-preview]")!;
+    // Where the zoom is painted: its own place plus the transform's shift.
+    const painted = () => Number.parseFloat(zoom().style.left)
+      + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom().style.transform)?.[1] ?? "0");
+    // Every frame as it is painted, from the one that paints the change.
+    const seen: { x: number; transform: string }[] = [];
+    const sample = () => { seen.push({ x: painted(), transform: zoom().style.transform }); };
+    try {
+      const { rerender } = render(preview(0));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+      const from = painted();
+      const layer = zoom();
+
+      rerender(preview(1));
+      frame.postRender(sample, true);
+      await waitFor(() => expect(painted()).toBeCloseTo(from + 150, 0), { timeout: 3000 });
+
+      expect(zoom()).toBe(layer);
+      // It starts where it was, not at the next card, and never goes back to the small card.
+      expect(seen[0].x).toBeCloseTo(from, 0);
+      expect(seen.filter(({ transform }) => transform.includes("scale"))).toEqual([]);
+
+      // On to a third card and back in the very frame that starts the glide.
+      const start = seen.length;
+      const back = () => act(() => rerender(preview(1)));
+      act(() => rerender(preview(0)));
+      frame.postRender(back);
+      await act(() => new Promise((resolve) => { setTimeout(resolve, 600); }));
+      const steps = seen.slice(start).map(({ x }, i) => Math.abs(x - seen[start + i - 1].x));
+      expect(seen.length).toBeGreaterThan(start + 3);
+      expect(Math.max(...steps), "no frame shows it at another card's place").toBeLessThan(75);
+    } finally {
+      cancelFrame(sample);
+      for (const source of sources) source.remove();
+    }
   });
 
   it("reuses one preview layer during rapid hand scrubbing", async () => {
