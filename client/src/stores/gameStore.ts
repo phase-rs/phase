@@ -32,6 +32,7 @@ import type {
 } from "../adapter/types";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
+import { announcedSince, arrivedNow } from "../animation/announcedEvents";
 import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
 import { presentBatchOnce } from "../game/batchPresentation";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
@@ -2429,6 +2430,7 @@ export const useGameStore = create<GameStore>()(
         if (await recoverIfStateLost(err, "dispatch", sentClaim)) return [];
         throw err;
       }
+      const arrival = arrivedNow(result.events, result.stale);
       // ONE atomic pair â€” a separate getState()/getLegalActions() pair could
       // straddle an engine advance and commit a mismatched state/actions pair.
       let snapshot: EngineSnapshot;
@@ -2452,6 +2454,7 @@ export const useGameStore = create<GameStore>()(
       if (!sessionCurrent() || isEngineRecovering(get())) return [];
       const accepted = get().commitEngineSnapshot(snapshot, {
         events: result.events,
+        announcedEvents: announcedSince(arrival),
         logEntries: result.log_entries ?? [],
         undoCheckpoint: checkpoint ?? undefined,
         extraState: { restoredStackAutomation: null },

@@ -53,7 +53,7 @@ const boltEntry = buildStackEntry({
   id: BOLT,
   source_id: BOLT,
   controller: 0,
-  kind: { type: "Spell", data: { card_id: 70, ability: { targets: [] } } },
+  kind: { type: "Spell", data: { card_id: 70, ability: { targets: [{ Object: 150 }] } } },
 });
 
 const exit: GameEvent = { type: "ZoneChanged", data: { object_id: BOLT, from: "Stack", to: "Graveyard" } };

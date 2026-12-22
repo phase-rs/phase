@@ -26,7 +26,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
 import { resetStackThroughput } from "../../../utils/stackThroughput.ts";
-import { abandonPendingDispatches, dispatchAction, processRemoteUpdate } from "../../../game/dispatch.ts";
+import { abandonPendingDispatches, dispatchAction, dispatchInteraction, processRemoteUpdate } from "../../../game/dispatch.ts";
 import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { TargetsIllegalAnnouncer } from "../TargetsIllegalAnnouncer.tsx";
 
@@ -45,7 +45,7 @@ const boltEntry = buildStackEntry({
   id: BOLT,
   source_id: BOLT_OBJECT,
   controller: 0,
-  kind: { type: "Spell", data: { card_id: 70, ability: { targets: [] } } },
+  kind: { type: "Spell", data: { card_id: 70, ability: { targets: [{ Object: 150 }] } } },
 });
 const kavuEntry = buildStackEntry({
   id: KAVU,
@@ -57,7 +57,7 @@ const kavuEntry = buildStackEntry({
       source_id: KAVU_OBJECT,
       source_name: "Flametongue Kavu",
       description: "When Flametongue Kavu enters, it deals 4 damage to target creature.",
-      ability: { targets: [] },
+      ability: { targets: [{ Object: 150 }] },
     },
   },
 });
@@ -144,28 +144,48 @@ describe("TargetsIllegalAnnouncer across remote updates", () => {
     expect(lines()).toEqual([]);
   });
 
-  it("keeps a stale reply's failure in history without speaking it, though the newer board is accepted", async () => {
-    await receive(state([boltEntry]));
-    render(<TargetsIllegalAnnouncer />);
-    const failure = resolved(BOLT);
-    const newer = snapshot(state([kavuEntry]));
-    useGameStore.setState({
-      adapter: buildEngineAdapterMock(state([boltEntry]), {
-        // ws-adapter.ts answers a reply older than its cached board this way.
-        submitAction: vi.fn().mockResolvedValue({ events: [failure], delivery: "advanced", stale: true }),
-        getSnapshot: vi.fn().mockResolvedValue(newer),
-      }),
-      gameMode: "online",
-      aiSeatIds: [],
+  describe.each([
+    { route: "an action", submit: () => dispatchAction({ type: "PassPriority" }, 0) },
+    { route: "an interaction", submit: () => dispatchInteraction({} as never, 0) },
+    { route: "a dialog's own dispatch", submit: () => useGameStore.getState().dispatch({ type: "PassPriority" }) },
+  ])("the reply to $route", ({ submit }) => {
+    it.each([
+      { when: "is current", spoken: ["Lightning Bolt: all targets illegal"] },
+      // ws-adapter.ts answers a reply older than its cached board this way.
+      { when: "is stale", stale: true, spoken: [] },
+      { when: "is overtaken by a disconnect while its board is read", disconnect: true, spoken: [] },
+    ])("$when: history keeps the failure and $spoken.length line(s) are spoken", async ({ stale, disconnect, spoken }) => {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      await receive(state([boltEntry]));
+      render(<TargetsIllegalAnnouncer />);
+      const failure = resolved(BOLT);
+      const reply = vi.fn().mockResolvedValue({
+        events: [failure], ...(stale ? { delivery: "advanced", stale: true } : {}),
+      });
+      const newer = snapshot(state([kavuEntry]));
+      useGameStore.setState({
+        adapter: buildEngineAdapterMock(state([boltEntry]), {
+          submitAction: reply,
+          submitInteraction: reply,
+          getSnapshot: vi.fn(async () => {
+            if (disconnect) cutTargetsIllegalAnnouncements();
+            return newer;
+          }),
+        }),
+        gameMode: "online",
+      });
+
+      await act(async () => {
+        const settled = submit();
+        await vi.advanceTimersByTimeAsync(2000);
+        await settled;
+      });
+
+      expect(reply).toHaveBeenCalledTimes(1);
+      expect(useGameStore.getState().lastCommittedSeq, "the board is accepted").toBe(newer.seq);
+      expect(useGameStore.getState().eventHistory).toEqual([failure]);
+      expect(lines()).toEqual(spoken);
     });
-
-    await act(async () => { await dispatchAction({ type: "PassPriority" }, 0); });
-
-    expect(useGameStore.getState().lastCommittedSeq, "the newer board is accepted").toBe(newer.seq);
-    expect(useGameStore.getState().eventHistory).toEqual([failure]);
-    expect(lines()).toEqual([]);
-    await receive(state([]), [resolved(KAVU)]);
-    expect(lines()).toEqual(["Flametongue Kavu: all targets illegal"]);
   });
 
   it.each([

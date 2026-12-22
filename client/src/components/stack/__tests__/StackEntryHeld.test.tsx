@@ -38,7 +38,7 @@ const bolt = buildStackEntry({
   id: BOLT,
   source_id: BOLT_OBJECT,
   controller: 0,
-  kind: { type: "Spell", data: { card_id: 70, ability: { targets: [] } } },
+  kind: { type: "Spell", data: { card_id: 70, ability: { targets: [{ Object: 150 }] } } },
 });
 
 const kavu = buildStackEntry({
@@ -51,7 +51,7 @@ const kavu = buildStackEntry({
       source_id: KAVU_OBJECT,
       source_name: "Flametongue Kavu",
       description: "When Flametongue Kavu enters, it deals 4 damage to target creature.",
-      ability: { targets: [] },
+      ability: { targets: [{ Object: 150 }] },
     },
   },
 });

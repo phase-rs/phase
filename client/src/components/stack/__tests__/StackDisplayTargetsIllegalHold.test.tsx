@@ -112,7 +112,7 @@ const boltEntry = buildStackEntry({
   id: BOLT,
   source_id: BOLT_OBJECT,
   controller: 0,
-  kind: { type: "Spell", data: { card_id: 70, ability: { targets: [] } } },
+  kind: { type: "Spell", data: { card_id: 70, ability: { targets: [{ Object: 150 }] } } },
 });
 const kavuEntry = buildStackEntry({
   id: KAVU,
@@ -124,7 +124,7 @@ const kavuEntry = buildStackEntry({
       source_id: KAVU_OBJECT,
       source_name: "Flametongue Kavu",
       description: "When Flametongue Kavu enters, it deals 4 damage to target creature.",
-      ability: { targets: [] },
+      ability: { targets: [{ Object: 150 }] },
     },
   },
 });
@@ -138,7 +138,7 @@ const sorcEntry = buildStackEntry({
       source_id: SORC_OBJECT,
       source_name: "Prodigal Sorcerer",
       description: "{T}: Prodigal Sorcerer deals 1 damage to any target.",
-      ability: { targets: [] },
+      ability: { targets: [{ Object: 150 }] },
     },
   },
 });
@@ -342,7 +342,7 @@ describe("StackDisplay all-targets-illegal hold", () => {
     const ids = [FIRST, SECOND, THIRD, FAILED];
     const bolt = (id: number) => buildStackEntry({
       id, source_id: id, controller: 0,
-      kind: { type: "Spell", data: { card_id: 70, ability: { targets: [] } } },
+      kind: { type: "Spell", data: { card_id: 70, ability: { targets: [{ Object: 150 }] } } },
     });
     const printing = (set: string): StackEntryDisplay => ({
       source_name: "Lightning Bolt", kind_label: "Spell", controller: 0,
@@ -910,7 +910,7 @@ describe("all-targets-illegal hold veil with the real stack and graveyard", () =
     id: HELD,
     source_id: HELD,
     controller: 0,
-    kind: { type: "Spell", data: { card_id: 170, ability: { targets: [] } } },
+    kind: { type: "Spell", data: { card_id: 170, ability: { targets: [{ Object: 150 }] } } },
   });
   const reportEvent: GameEvent = {
     type: "StackResolved",

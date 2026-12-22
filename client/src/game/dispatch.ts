@@ -10,7 +10,8 @@ import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
 import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
-import { endTargetsIllegalHolds, targetsIllegalAnnouncementCuts, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
+import { announcedSince, arrivedNow, type EventArrival } from "../animation/announcedEvents";
+import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
 import { director } from "../animation/director";
 import { skipsDrawMotion } from "../animation/cardFlightTiming";
 import { commitPresentationTail, discardPresentationTail } from "../animation/presentationTail";
@@ -183,17 +184,6 @@ type SummonCue = Extract<GameEvent["type"], "SpellCast" | "TokenCreated">;
 interface RewindPublication {
   seq: number;
   targets: RewindOption[];
-}
-
-interface EventArrival {
-  events: readonly GameEvent[];
-  cuts: number;
-}
-
-/** The events no lost connection or undo has overtaken since they arrived. */
-function announcedSince(arrivals: readonly EventArrival[]): readonly GameEvent[] {
-  const cuts = targetsIllegalAnnouncementCuts();
-  return arrivals.filter((arrival) => arrival.cuts === cuts).flatMap((arrival) => arrival.events);
 }
 
 interface PendingRemoteUpdate {
@@ -818,6 +808,7 @@ async function runAction(
     : null;
   let receipt: Extract<LocalMutationResult, { kind: "completed" }> | undefined;
   let result: Awaited<ReturnType<EngineAdapter["submitAction"]>>;
+  let arrival: EventArrival;
   let snapshotResult: EngineSnapshot;
   const sentOwner = useGameStore.getState();
   const sentClaim = currentEngineClaim();
@@ -960,6 +951,7 @@ async function runAction(
     }
     proposalOutcome?.("applied");
     result = localResult.outcome.result;
+    arrival = arrivedNow(result.events);
     if (receipt.pair?.kind !== "read") return finishTyped(receipt, result.events);
     snapshotResult = receipt.pair.snapshot;
   } else {
@@ -1011,6 +1003,7 @@ async function runAction(
     } catch (error) {
       return handleLost(error, "submitAction");
     }
+    arrival = arrivedNow(result.events, result.stale);
     if (!sentOwnerCurrent() || !isDispatchContextCurrent(generation, session)) return lost();
     try {
       snapshotResult = await adapter.getSnapshot();
@@ -1022,7 +1015,6 @@ async function runAction(
     if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshotResult.state);
   }
   const { events } = result;
-  const announcementCuts = targetsIllegalAnnouncementCuts();
   if (binding && receipt && (!canPresentTyped() || localMutationWasPublished(binding, receipt))) {
     return finishTyped(receipt, events);
   }
@@ -1185,7 +1177,7 @@ async function runAction(
     const committed = useGameStore.getState().commitEngineSnapshot(snapshotResult, {
       events,
       presentedEvents: shown.status === "applied" ? events : undefined,
-      announcedEvents: result.stale ? [] : announcedSince([{ events, cuts: announcementCuts }]),
+      announcedEvents: announcedSince(arrival),
       logEntries: result.log_entries ?? [],
       undoCheckpoint: checkpoint ?? undefined,
       turnCheckpoint: turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
@@ -1666,6 +1658,7 @@ export async function dispatchInteraction(
       );
     }
     const result = await adapter.submitInteraction(submission, actor);
+    const arrival = arrivedNow(result.events, result.stale);
     if (!isDispatchContextCurrent(generation, session)) return { status: "stale" };
 
     const snapshot = await adapter.getSnapshot();
@@ -1673,7 +1666,7 @@ export async function dispatchInteraction(
 
     const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
       events: result.events,
-      announcedEvents: result.stale ? [] : undefined,
+      announcedEvents: announcedSince(arrival),
       logEntries: result.log_entries ?? [],
       extraState: { restoredStackAutomation: null },
     });
@@ -1755,7 +1748,7 @@ async function processRemoteUpdateInner(
   queued?: Pick<PendingRemoteUpdate, "hiddenAtArrival" | "merged" | "summonCues" | "arrivals">,
 ): Promise<void> {
   if (!isCurrentDispatchGeneration(generation)) return;
-  const arrivals = queued?.arrivals ?? [{ events, cuts: targetsIllegalAnnouncementCuts() }];
+  const arrivals = queued?.arrivals ?? [arrivedNow(events)];
   const state = snapshot.state;
   const stale = snapshot.seq < useGameStore.getState().lastCommittedSeq;
   // Hidden and merged batches have no intermediate snapshots to present.
@@ -1830,7 +1823,7 @@ async function processRemoteUpdateInner(
     events,
     presentEvents: !skipAnimation,
     presentedEvents: skipAnimation ? undefined : events,
-    announcedEvents: announcedSince(arrivals),
+    announcedEvents: announcedSince(...arrivals),
     logEntries,
     extraState: { restoredStackAutomation: null },
   });
@@ -1942,7 +1935,7 @@ function enqueueRemoteUpdate(
         rewindPublication,
         merged: false,
         hiddenAtArrival,
-        arrivals: [{ events, cuts: targetsIllegalAnnouncementCuts() }],
+        arrivals: [arrivedNow(events)],
         onlyPriorityPasses,
         waiters,
         ...sharedRemoteSettlement(waiters),
@@ -1974,7 +1967,7 @@ function enqueueRemoteUpdate(
       if (last.logEntries) last.logEntries = [...last.logEntries];
     }
     for (const event of events) last.events.push(event);
-    last.arrivals.push({ events, cuts: targetsIllegalAnnouncementCuts() });
+    last.arrivals.push(arrivedNow(events));
     if (logEntries && logEntries.length > 0) {
       const merged = (last.logEntries ??= []);
       for (const entry of logEntries) merged.push(entry);

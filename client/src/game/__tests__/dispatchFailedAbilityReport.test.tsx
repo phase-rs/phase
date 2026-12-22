@@ -123,7 +123,7 @@ const abilityEntry = buildStackEntry({
     type: "ActivatedAbility",
     data: {
       source_id: SORCERER_OBJECT,
-      ability: { targets: [], description: PASS_TEXT },
+      ability: { targets: [{ Object: 150 }], description: PASS_TEXT },
     },
   },
 });
@@ -131,7 +131,7 @@ const otherEntry = buildStackEntry({
   id: OTHER_ENTRY,
   source_id: OTHER_OBJECT,
   controller: 0,
-  kind: { type: "Spell", data: { card_id: 702, ability: { targets: [] } } },
+  kind: { type: "Spell", data: { card_id: 702, ability: { targets: [{ Player: 1 }] } } },
 });
 const reportEvent: GameEvent = {
   type: "StackResolved",
