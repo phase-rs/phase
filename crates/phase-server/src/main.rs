@@ -8945,6 +8945,24 @@ async fn present_retained_terminal(
     })
 }
 
+/// Keeps an ended local game's final state for its host's export, while
+/// `session` is still the resident one. Every route that retires a finished
+/// game calls this before the session leaves the registry, so the export finds
+/// the game in one place or the other throughout.
+async fn retain_ended_game(state: &SharedState, session: &OwnedMutexGuard<GameSession>) {
+    let Some(ended) = EndedGame::of(session) else {
+        return;
+    };
+    let mut registry = state.lock().await;
+    if session_is_current(
+        &registry,
+        &session.game_code,
+        OwnedMutexGuard::mutex(session),
+    ) {
+        registry.retain_ended_game(ended);
+    }
+}
+
 /// The retirement a route runs once its game's Full lifetime `key` has
 /// ended, with no game-session guard held: the pairing bound to `key`
 /// settles through the one settlement while `expected` is still the
@@ -8975,15 +8993,7 @@ async fn retire_ended_full_game(
     if session_is_current(&*state.lock().await, game_code, expected) {
         report_draft_game_over(&draft.scheduler, &draft.matches, key).await;
     }
-    // Retained before the session leaves the registry, so its host's export
-    // finds the game in one place or the other throughout.
-    let ended = EndedGame::of(&*expected.lock().await);
-    if let Some(ended) = ended {
-        let mut registry = state.lock().await;
-        if session_is_current(&registry, game_code, expected) {
-            registry.retain_ended_game(ended);
-        }
-    }
+    retain_ended_game(state, &Arc::clone(expected).lock_owned().await).await;
     match handoff {
         TournamentHandoff::Report { .. } => {
             hand_tournament(tournament_hosting, lobby, key, handoff).await;
@@ -21422,6 +21432,7 @@ async fn run_contest_driver(
                 pending_terminal = Some(artifact);
                 match committed {
                     Ok(deliveries) => {
+                        retain_ended_game(&state, &session).await;
                         let expected = Arc::clone(OwnedMutexGuard::mutex(&session));
                         drop(session);
                         if session_is_current(&*state.lock().await, &game_code, &expected) {
@@ -21482,6 +21493,7 @@ async fn run_contest_driver(
                             // an unresolved pairing had no stored terminal.
                             let deliveries =
                                 stored_terminal_deliveries(&game_db, &terminal_key, &session);
+                            retain_ended_game(&state, &session).await;
                             retire_abandoned_game_routes(
                                 &state,
                                 &connections,
@@ -24597,8 +24609,23 @@ async fn handle_client_message(
             let response = match (identity.game_code.as_deref(), identity.player_id) {
                 (Some(game_code), Some(PlayerId(0))) => {
                     // An absent game keeps this arm's own message, so
-                    // `lock_session`'s refusal is discarded.
-                    match lock_session(state, game_code).await.ok() {
+                    // `lock_session`'s refusal is discarded. A resident game
+                    // this socket is no longer the current host of, such as a
+                    // later one that reused the code, is not exported to it.
+                    let mut resident = lock_session(state, game_code).await.ok();
+                    if let Some(session) = &resident {
+                        if !full_socket_is_current_while_state_locked(
+                            session,
+                            connections,
+                            identity,
+                            tx,
+                        )
+                        .await
+                        {
+                            resident = None;
+                        }
+                    }
+                    match resident {
                         Some(session) if session.hosting() == HostingMode::SingleUser => {
                             context
                                 .game_executor
@@ -52548,6 +52575,55 @@ mod game_submission_tests {
             result.is_ok(),
             "the terminal commit was never retried to completion"
         );
+    }
+
+    /// Issue #9079: a local game a contest ends leaves its final state to its host's
+    /// export, whether the driver's own terminal commit landed or its lifetime had
+    /// already been retired.
+    #[tokio::test]
+    async fn a_local_game_ended_by_a_contest_stays_exportable_to_its_host() {
+        for retired_elsewhere in [false, true] {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                let mut host = connect_and_hello(url).await;
+                let (code, _token, key) =
+                    create_started_ai_game(&mut host, None, DeckData::default(), None).await;
+                lock_session(&app.sessions, &code)
+                    .await
+                    .expect("session")
+                    .set_hosting(HostingMode::SingleUser);
+                if retired_elsewhere {
+                    app.game_db.retire_full_key_for_test(&key).expect("fault");
+                }
+
+                start_game_ending_contest(&app, &code).await;
+                while app.sessions.lock().await.contains_game(&code) {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+
+                send_test_message(&mut host, &ClientMessage::ExportAuthoritativeState, false).await;
+                let state = loop {
+                    match recv_server_message(&mut host).await {
+                        ServerMessage::AuthoritativeStateExport { state } => break state,
+                        ServerMessage::AuthoritativeStateExportFailed { message } => {
+                            panic!("retired_elsewhere={retired_elsewhere}: {message}")
+                        }
+                        _ => {}
+                    }
+                };
+                let envelope: TrustedGameStateEnvelope =
+                    serde_json::from_str(&state).expect("trusted envelope");
+                assert_eq!(
+                    envelope.into_game_state().waiting_for,
+                    engine::types::game_state::WaitingFor::GameOver {
+                        winner: Some(PlayerId(0))
+                    }
+                );
+            })
+            .await;
+            server.abort();
+            result.expect("the ended game was never retired and exported");
+        }
     }
 
     /// A commit failure that leaves the Full key no longer active (retired out from
