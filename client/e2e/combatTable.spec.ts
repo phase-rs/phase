@@ -308,7 +308,7 @@ test("the mouse crossing nine cards fades no attack arrow; resting on an attacke
       seen.lastMove = event.timeStamp;
     }, true);
     const read = () => {
-      for (const element of document.querySelectorAll("[data-arrow-key]")) {
+      for (const element of Array.from(document.querySelectorAll("[data-arrow-key]"))) {
         seen.lowest = Math.min(seen.lowest, Number(getComputedStyle(element).opacity));
       }
       if (!seen.stop) requestAnimationFrame(read);

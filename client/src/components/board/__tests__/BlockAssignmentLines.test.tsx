@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState } from "../../../adapter/types.ts";
@@ -64,6 +64,7 @@ describe("BlockAssignmentLines", () => {
     document.querySelectorAll("[data-object-id], [data-player-hud], [data-permanent-card]").forEach((element) => {
       element.remove();
     });
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -121,16 +122,49 @@ describe("BlockAssignmentLines", () => {
     // One head per arrow, on its foreground line only (the under-stroke is
     // wider, so a marker there would draw a larger duplicate head).
     expect(document.querySelectorAll('path[marker-end="url(#block-arrow-head)"]')).toHaveLength(2);
+  });
 
-    // Resting on one blocked attacker steps the other block back.
-    vi.useFakeTimers();
-    act(() => { useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 0 } } }); });
-    const attacker = document.querySelector('[data-object-id="100"]')!;
-    vi.spyOn(document, "elementFromPoint").mockReturnValue(attacker);
-    attacker.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
-    act(() => { vi.advanceTimersByTime(1000); });
-    vi.useRealTimers();
+  it("steps only the other block back while the mouse rests on a blocked attacker", () => {
+    const gameState = buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      seat_order: [0, 1, 2, 3],
+      objects: buildObjectMap(
+        buildGameObject({ name: "Serra Angel", id: 20, controller: 2 }),
+        buildGameObject({ name: "Grizzly Bears", id: 100, controller: 0 }),
+        buildGameObject({ name: "Hill Giant", id: 101, controller: 0 }),
+      ),
+      combat: {
+        attackers: [],
+        blocker_assignments: {},
+        blocker_to_attacker: {},
+        blockers_declared_by: [],
+        pending_blocker_declaration_events: [],
+        damage_assignments: {},
+        first_strike_done: false,
+        damage_step_index: null,
+        pending_damage: [],
+        regular_damage_done: false,
+      },
+      derived: { blocker_assignment_pairs: [[20, 100], [20, 101]] },
+    });
+    useGameStore.setState({ gameState, waitingFor: { type: "Priority", data: { player: 0 } } });
+    const anchors = [20, 100, 101].map((id) => {
+      const card = document.createElement("div");
+      card.dataset.objectId = String(id);
+      return card;
+    });
+    document.body.append(...anchors);
+    render(<BlockAssignmentLines />);
+    act(() => {
+      rafCallbacks.shift()?.(0);
+    });
     const opacity = (key: string) => document.querySelector(`[data-arrow-key="${key}"]`)!.getAttribute("opacity");
+    expect([opacity("20:100"), opacity("20:101")]).toEqual([null, null]);
+
+    vi.useFakeTimers();
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(anchors[1]);
+    fireEvent.pointerOver(anchors[1]);
+    act(() => { vi.advanceTimersByTime(1000); });
     expect([opacity("20:100"), opacity("20:101")]).toEqual([null, "0.3"]);
   });
 
