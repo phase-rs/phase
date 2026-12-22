@@ -3269,3 +3269,88 @@ fn an_unsampled_smaug_draft_states_its_partition_only() {
         Some(vec![mana(1)])
     );
 }
+
+/// CR 702.79a + CR 704.5q: Kitchen Finks sacrificed to Phyrexian Altar persists back with a -1/-1
+/// counter, Cathars' Crusade puts a +1/+1 counter on it, and the pair is removed. All Will Be One
+/// deals P1 1 damage for each of the two placements. The loop is offered after one cycle, and a
+/// take of 8 delivers the events of two of its repetitions. Every counter event in them names the
+/// Finks of its own repetition, not the one left at the end (CR 400.7).
+#[test]
+fn a_taken_loops_counter_events_name_the_finks_of_their_own_repetition() {
+    let db = shared_card_db().expect("the card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P1, 200);
+    let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let finks = scenario.add_real_card(P0, "Kitchen Finks", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Cathars' Crusade", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "All Will Be One", Zone::Battlefield, db);
+    let mut state = in_mode(scenario.build().state(), LoopDetectionMode::Interactive);
+    let answers = Answers {
+        color: ManaType::Green,
+        aim: Some(TargetRef::Player(P1)),
+        cost: Some(finks),
+        accept: true,
+    };
+    let totals = |state: &GameState| {
+        (
+            state.players[0].mana_pool.total() as i32,
+            state.players[0].life,
+            state.players[1].life,
+        )
+    };
+
+    tap_for_mana(&mut state, altar);
+    settle(&mut state, &answers);
+    assert!(is_offer(&state), "offered after one cycle");
+    let (mana, life, opposing) = totals(&state);
+    engine::game::perf_counters::reset_take_cost();
+    let events = take_recorded(&mut state, 8).events;
+    let records = engine::game::perf_counters::take_cost_records();
+    let [record] = records.as_slice() else {
+        panic!("one take, got {}", records.len());
+    };
+    assert_eq!(
+        (record.count, record.delivered, record.applied),
+        (8, 8, 5),
+        "five repetitions are applied without being performed"
+    );
+    assert_eq!(totals(&state), (mana + 8, life + 16, opposing - 16));
+
+    let mut current = None;
+    let mut delivered = Vec::new();
+    for event in &events {
+        if let GameEvent::ZoneChanged {
+            object_id,
+            to: Zone::Battlefield,
+            record,
+            ..
+        } = event
+        {
+            if *object_id == finks {
+                current = record.entered_incarnation;
+            }
+        }
+        let event = serde_json::to_value(event).expect("an event serializes");
+        let kind = event["type"].as_str().unwrap_or_default().to_string();
+        if !matches!(kind.as_str(), "CounterAdded" | "CounterRemoved") {
+            continue;
+        }
+        assert_eq!(
+            event["data"]["object_id"], finks.0,
+            "only the Finks: {event}"
+        );
+        assert_eq!(event["data"]["count"], 1);
+        let stamp = event["data"]["battlefield_incarnation"].as_u64();
+        assert!(current.is_some(), "an entry comes first");
+        assert_eq!(stamp, current, "the entry before it: {event}");
+        delivered.push((kind, stamp));
+    }
+    let of = |kind: &str| delivered.iter().filter(|(found, _)| found == kind).count();
+    assert_eq!((of("CounterAdded"), of("CounterRemoved")), (4, 4));
+    let (first, second) = (delivered[0].1, delivered[7].1);
+    assert_ne!(first, second, "two different Finks");
+    assert!(delivered[..4].iter().all(|(_, stamp)| *stamp == first));
+    assert!(delivered[4..].iter().all(|(_, stamp)| *stamp == second));
+    assert_eq!(second, Some(state.objects[&finks].incarnation));
+}
