@@ -892,6 +892,35 @@ describe("ActionButton", () => {
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareAttackers", data: { attacks: [[100, player(1)]] } });
     });
 
+    it("drops an attacked planeswalker or battle that is gone, and keeps the other targets", () => {
+      const walker = { type: "Planeswalker", data: 200 } as const, battle = { type: "Battle", data: 201 } as const;
+      chooseAndCancel();
+      setPrompt(prompt({ valid_attack_targets: [walker, battle, player(1)] }));
+      act(() => useUiStore.getState().selectAllAttackers([100, 101, 102]));
+      open();
+      click("Distribute");
+      click("Even Split All");
+      const targets = () => [100, 101, 102].map((id) => useUiStore.getState().attackTargetAssignments.get(id) ?? null);
+      const chosen = targets();
+      expect(chosen).toEqual(expect.arrayContaining([walker, battle, player(1)]));
+      setPrompt(prompt({ valid_attack_targets: [battle, player(1)] }));
+      expect(targets()).toEqual(chosen.map((target) => (target?.type === "Planeswalker" ? null : target)));
+      setPrompt(prompt({ valid_attack_targets: [player(1)] }));
+      expect(targets()).toEqual(chosen.map((target) => (target?.type === "Player" ? target : null)));
+      expect(isOpen()).toBe(true);
+      expect(enabled("Assign 2 more")).toBe(false);
+    });
+
+    it("handles one departure that takes both a chosen creature and another one's target", () => {
+      chooseAndCancel();
+      open();
+      // Opponent 1 owned creature 101 and was the target of creature 100.
+      setPrompt(prompt({ valid_attacker_ids: [100, 102], valid_attack_targets: [player(2), player(3)] }));
+      expect(useUiStore.getState().selectedAttackers).toEqual([100]);
+      expect(enabled("Assign 1 more")).toBe(false);
+      expect(isOpen()).toBe(true);
+    });
+
     it("takes it out while the window is closed too, and closes when no chosen creature is left", () => {
       chooseAndCancel();
       setPrompt(prompt({ valid_attacker_ids: [100, 102] }));
