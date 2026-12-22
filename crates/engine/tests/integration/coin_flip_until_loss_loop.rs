@@ -432,6 +432,20 @@ fn legacy_stacked_coin_ability_keeps_its_call_after_rehydration() {
     let mut wire = coin_wire(&mut runner);
     wire["resolution_state_version"] = 27.into();
     let mut runner = restore_coin_game(wire, &updated);
+    let printed_effect = runner.state().objects[&ral].abilities[2].effect.as_ref();
+    assert!(
+        matches!(
+            printed_effect,
+            Effect::FlipCoins {
+                flips: CoinFlipRun::Exactly {
+                    call: CoinFlipCall::FaceOnly,
+                    ..
+                },
+                ..
+            }
+        ),
+        "rehydrated Ral's printed ultimate should flip for faces only, got {printed_effect:?}"
+    );
 
     let readings: Vec<_> = (0..2)
         .flat_map(|_| {

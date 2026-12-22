@@ -2585,6 +2585,9 @@ pub enum GameEvent {
         /// Legacy branch bit: “won, or heads.” Do not read this as won;
         /// `reading` reports whether the flip actually had a winner or loser.
         won: bool,
+        /// Absent when the kind of flip is unknown (older builds, saves, or hosts).
+        /// Game rules fall back to `won` only when this is absent, never when a
+        /// present reading says the flip was neither won nor lost.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reading: Option<CoinFlipReading>,
     },
