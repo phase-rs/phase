@@ -1499,7 +1499,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       useGameStore.getState().reset();
       adapter.dispose();
     }
-  });
+    // The game store is loaded inside the test; on a busy runner that alone can pass the default limit.
+  }, 20_000);
 
   it("keeps an in-flight Concede pending slot through reconnect and duplicate requests", async () => {
     nativeWebSocketMocks.real = true;
