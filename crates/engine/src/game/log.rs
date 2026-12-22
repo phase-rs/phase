@@ -408,36 +408,40 @@ fn first_named_token_image(
     if name.is_empty() {
         return None;
     }
-    if let Some(object) = after.objects.get(&object_id) {
-        // CR 708.2a + CR 612.8: an effect can name a face-down permanent, so its name alone
-        // doesn't make it public.
-        // CR 400.2: a token can also wait, named, in a hidden zone (a Horde library).
-        let shown = object.is_token
-            && object.display_source == DisplaySource::Token
-            && !object.face_down
-            && object.zone.is_public()
-            && object.name == name;
-        return shown.then(|| object.token_image_ref.clone()).flatten();
+    let live = after.objects.get(&object_id);
+    // CR 708.2 + CR 612.8: an effect can name a face-down permanent, so its name alone
+    // doesn't make it public.
+    // CR 400.2: a token can also wait, named, in a hidden zone (a Horde library).
+    if live.is_some_and(|object| !object.is_token || object.face_down || !object.zone.is_public()) {
+        return None;
     }
-    // CR 704.5d: a token that left the battlefield has ceased to exist, so its departure record
-    // answers. The batch's own record comes first: a turn that starts later in the batch clears
-    // the turn's records.
-    let departure = batch
-        .moves
-        .get(&object_id)
-        .and_then(|moves| {
-            moves
-                .iter()
-                .rev()
-                .find(|(_, from, _)| *from == Some(Zone::Battlefield))
-        })
-        .map(|&(_, _, record)| record)
-        .or_else(|| terminal_battlefield_departure_row(after, object_id))?;
-    departed_token_image(departure, name)
+    if live.is_none_or(|object| object.zone != Zone::Battlefield) {
+        // CR 704.5d: a token that left the battlefield stays in `objects` until state-based
+        // actions remove it, already turned face up and with its own name back. So its departure
+        // record answers first, there or gone. The batch's own record comes before the turn's: a
+        // turn that starts later in the batch clears the turn's records.
+        let departure = batch
+            .moves
+            .get(&object_id)
+            .and_then(|moves| {
+                moves
+                    .iter()
+                    .rev()
+                    .find(|(_, from, _)| *from == Some(Zone::Battlefield))
+            })
+            .map(|&(_, _, record)| record)
+            .or_else(|| terminal_battlefield_departure_row(after, object_id));
+        if let Some(record) = departure {
+            return departed_token_image(record, name);
+        }
+    }
+    let object = live?;
+    let shown = object.display_source == DisplaySource::Token && object.name == name;
+    shown.then(|| object.token_image_ref.clone()).flatten()
 }
 
-/// CR 603.10a: the picture of a token as it last was on the battlefield, if `name` still names it.
-/// CR 708.2a + CR 612.8: one that left face down gets none, even if an effect had named it.
+/// The picture of a token as it last was on the battlefield, if `name` still names it.
+/// CR 708.2 + CR 612.8: one that left face down gets none, even if an effect had named it.
 fn departed_token_image(record: &ZoneChangeRecord, name: &str) -> Option<TokenImageRef> {
     let context = record.trigger_source_context()?;
     // The board draws the card, not a token picture, for a token with a printed identity.
@@ -5299,7 +5303,7 @@ mod tests {
 
         assert_eq!(row_picture(&state, &[card(token, "Soldier")]), None);
 
-        // CR 708.2a + CR 612.8: Witness Protection names a face-down permanent.
+        // CR 708.2 + CR 612.8: Witness Protection names a face-down permanent.
         let named_row = [card(token, "Legitimate Businessperson")];
         state.objects.get_mut(&token).unwrap().name = "Legitimate Businessperson".to_string();
         assert_eq!(row_picture(&state, &named_row), Some(goblin_picture()));

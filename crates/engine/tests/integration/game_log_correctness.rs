@@ -4023,7 +4023,7 @@ fn a_token_made_and_dead_in_one_action_keeps_its_picture() {
     assert_eq!(created_and_died(&next_turn), (picture, None));
 }
 
-/// CR 708.2a: Cyber Conversion turns a token face down. The object keeps its picture, but no row
+/// CR 708.2: Cyber Conversion turns a token face down. The object keeps its picture, but no row
 /// about it shows that picture.
 #[test]
 fn a_face_down_token_gives_nothing_away() {
@@ -4067,7 +4067,7 @@ fn a_face_down_token_gives_nothing_away() {
     assert!(about_token.iter().all(|row| row.token_image_ref.is_none()));
 }
 
-/// CR 708.2a + CR 612.8: Witness Protection names a face-down token; its rows show that name and
+/// CR 708.2 + CR 612.8: Witness Protection names a face-down token; its rows show that name and
 /// still no picture, both while it lives and as it dies.
 #[test]
 fn a_named_face_down_token_gives_no_picture() {
@@ -4113,6 +4113,75 @@ fn a_named_face_down_token_gives_no_picture() {
         Some(BUSINESSPERSON)
     )));
     assert!(about_token.iter().all(|row| row.token_image_ref.is_none()));
+}
+
+/// Exiles P0's Goblin `token` with Path to Exile, stops at the "may search" choice and returns the
+/// token's move row. State-based actions wait for that choice (CR 704.3), so the token is still in
+/// `objects`, face up, with its picture and its own name.
+fn exile_row_while_path_waits(
+    runner: &mut GameRunner,
+    path: ObjectId,
+    token: ObjectId,
+) -> GameLogEntry {
+    let before = runner.state().clone();
+    let outcome = runner
+        .cast(path)
+        .target_object(token)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert!(
+        matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::OptionalEffectChoice { player, .. } if *player == P0
+        ),
+        "expected the search choice, got {:?}",
+        outcome.final_waiting_for()
+    );
+    let waiting = &outcome.state().objects[&token];
+    assert_eq!(waiting.zone, Zone::Exile);
+    assert!(!waiting.face_down);
+    assert_eq!(waiting.display_source, DisplaySource::Token);
+    assert!(waiting.token_image_ref.is_some());
+    resolve_log_entries(outcome.events(), &before, outcome.state())
+        .into_iter()
+        .find(|row| is_move_line(row, token, Zone::Battlefield, Zone::Exile, Some("Goblin")))
+        .expect("the exile row names the Goblin")
+}
+
+/// CR 708.9: a face-down token is revealed as it is exiled, but it left face down, so its exile
+/// row carries no picture.
+#[test]
+fn a_face_down_token_exiled_before_a_choice_gives_no_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[(P0, "Cyber Conversion"), (P0, "Path to Exile")],
+        &[(P0, ManaColor::Blue, 2), (P0, ManaColor::White, 1)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    runner.cast(hand[0]).target_object(token).resolve();
+    assert_hides_its_picture(runner.state(), token);
+
+    let row = exile_row_while_path_waits(&mut runner, hand[1], token);
+    let departed = departed_context(runner.state(), token);
+    assert!(departed.lki.token_image_ref.is_some());
+    assert_eq!(row.token_image_ref, None);
+}
+
+/// A token that left face up keeps its picture in its exile row while it waits to cease to exist.
+#[test]
+fn a_face_up_token_exiled_before_a_choice_keeps_its_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[(P0, "Path to Exile")],
+        &[(P0, ManaColor::White, 1)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    let picture = token_image(runner.state(), token);
+    assert!(picture.is_some());
+
+    let row = exile_row_while_path_waits(&mut runner, hand[0], token);
+    assert_eq!(row.token_image_ref, picture);
 }
 
 /// CR 708.2 + CR 707.2: Mirrorweave on a face-down Goblin makes a Soldier token a nameless copy
