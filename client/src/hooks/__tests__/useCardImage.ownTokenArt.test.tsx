@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -44,6 +47,17 @@ describe("a token with no official printing", () => {
 
   it("shows our Banana", async () => {
     const result = await renderToken("Banana", noPrinting);
+
+    await waitFor(() => expect(result.current.src).toBe("/token-art/banana.webp"));
+    expect(existsSync(resolve(__dirname, "../../../public/token-art/banana.webp"))).toBe(true);
+  });
+
+  it("shows our Banana offline, where no lookup runs", async () => {
+    const { useConnectivityStore } = await import("../../stores/connectivityStore.ts");
+    useConnectivityStore.setState({ browserOnline: false });
+    const { useCardImage } = await import("../useCardImage");
+
+    const { result } = renderHook(() => useCardImage("Banana", { isToken: true }));
 
     await waitFor(() => expect(result.current.src).toBe("/token-art/banana.webp"));
   });
