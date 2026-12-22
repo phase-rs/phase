@@ -2285,6 +2285,12 @@
       "more": "Zapłać jeszcze raz (łącznie {{total}})",
       "stop": "Zakończ na {{declared}}"
     },
+    "bargain": {
+      "question": "Negocjować to zaklęcie?",
+      "pay": "Negocjuj to zaklęcie",
+      "description": "Poświęć artefakt, urok lub żeton",
+      "without": "Kontynuuj bez negocjacji"
+    },
     "buyback": {
       "question": "Zapłacić koszt wykupu {{cost}}?",
       "pay": "Zapłać za wykup",

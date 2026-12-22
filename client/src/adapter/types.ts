@@ -2751,10 +2751,9 @@ export type KickerFamily =
 export type ChoiceQuestion =
   | {
       type: "PayKeywordCost";
-      cost: ManaCost;
       family:
-        | { type: "Once"; keyword: "Buyback" | "Offspring" }
-        | { type: "Repeatable"; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
+        | { type: "Once"; cost: { type: "Buyback" | "Offspring"; cost: ManaCost } | { type: "Bargain" } }
+        | { type: "Repeatable"; cost: ManaCost; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
     }
   | { type: "PayKicker"; cost: ManaCost; family: KickerFamily }
   | LifeEntry | DiscardEntry

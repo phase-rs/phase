@@ -2285,6 +2285,12 @@
       "more": "Payer encore une fois ({{total}} au total)",
       "stop": "Arrêter à {{declared}}"
     },
+    "bargain": {
+      "question": "Négocier ce sort ?",
+      "pay": "Négocier ce sort",
+      "description": "Sacrifiez un artefact, un enchantement ou un jeton",
+      "without": "Continuer sans négocier"
+    },
     "buyback": {
       "question": "Payer le coût de rappel de {{cost}} ?",
       "pay": "Payer le rappel",
