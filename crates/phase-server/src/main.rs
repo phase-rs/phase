@@ -60877,7 +60877,7 @@ mod eliminated_seat_grace_tests {
             )
             .expect("restores");
             assert!(
-                restored.takeback.history().is_empty(),
+                restored.takeback.history().next().is_none(),
                 "a play from before the restart cannot be taken back"
             );
             restored.full_runtime = runtime;
