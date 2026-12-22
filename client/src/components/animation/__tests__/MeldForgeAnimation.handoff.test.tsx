@@ -361,6 +361,16 @@ describe("MeldForgeAnimation handoff", () => {
     expect(standIns()).toHaveLength(1);
   });
 
+  it("leaves a pile's count and outline on the board when one of its cards melds", () => {
+    seedPair();
+    boardTile();
+    tile().insertAdjacentHTML("beforeend", '<div data-pile-count>4</div><div data-pile-ring>ring</div>');
+    const { node } = present().request.source.standIn!;
+
+    expect(node.textContent).toBe("what the tile painted");
+    expect(tile().textContent).toBe("what the tile painted4ring");
+  });
+
   it("keeps the board's text look under the finished card's picture", () => {
     seedPair();
     boardTile();

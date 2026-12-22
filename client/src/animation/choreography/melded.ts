@@ -4,7 +4,7 @@ import { FORGE_YELLOW } from "../../components/animation/particleEffects.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { copyTileFace, faceKey, tilePictureRequest } from "../cardTurn.ts";
+import { copyTileFace, dropPileParts, faceKey, tilePictureRequest } from "../cardTurn.ts";
 import { tileAngle, tileZoom } from "../tilePose.ts";
 import { MELDED_CARD_SCALE } from "../../components/board/boardSizing.ts";
 import { MELD_FORGE_PHASES } from "../types.ts";
@@ -56,6 +56,8 @@ export const presentMelded: Choreography = (effect, context) => {
   // What a card's tile paints now, to stand for it while its picture loads.
   const standIn = (tile: HTMLElement): MeldStandIn => {
     const node = copyTileFace(tile);
+    // One card leaves, so its copy must not carry a pile's count and outline.
+    dropPileParts(node);
     const { offsetWidth: width, offsetHeight: height } = tile;
     const paint = window.getComputedStyle(tile);
     node.style.opacity = paint.opacity;
