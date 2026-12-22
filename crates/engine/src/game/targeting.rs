@@ -158,14 +158,30 @@ fn ability_target_filter_context_with_trigger_context<'a>(
 /// the same authority used when a zone-change trigger pins its parent target,
 /// and is required by target-relative "another" checks as well.
 pub(crate) fn zone_change_parent_target_pin(event: &GameEvent) -> Option<ObjectIncarnationRef> {
-    let GameEvent::ZoneChanged {
-        object_id,
-        from,
-        to,
-        record,
-    } = event
-    else {
-        return None;
+    let (object_id, from, to, record) = match event {
+        GameEvent::ZoneChanged {
+            object_id,
+            from,
+            to,
+            record,
+        } => (object_id, from, to, record),
+        // CR 603.10a + CR 400.7e: a destroy or sacrifice trigger is a zone-change
+        // trigger, so it finds the object the departed incarnation became.
+        GameEvent::CreatureDestroyed {
+            object_id,
+            incarnation: Some(departed),
+            ..
+        }
+        | GameEvent::PermanentSacrificed {
+            object_id,
+            incarnation: Some(departed),
+            ..
+        } => {
+            return departed
+                .checked_add(1)
+                .map(|arrived| ObjectIncarnationRef::of(*object_id, arrived));
+        }
+        _ => return None,
     };
     if record.object_id != *object_id || record.from_zone != *from || record.to_zone != *to {
         return None;
@@ -1359,6 +1375,18 @@ pub(crate) fn event_context_incarnation(
                 .map(|context| context.identity.reference)
                 .filter(|pin| pin.object_id == id),
             GameEvent::PermanentTapped {
+                object_id,
+                incarnation: Some(incarnation),
+                ..
+            } if *object_id == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
+            // CR 400.7 + CR 608.2h: the incarnation that left the battlefield when it
+            // was destroyed or sacrificed (Ashling, the Limitless).
+            GameEvent::CreatureDestroyed {
+                object_id,
+                incarnation: Some(incarnation),
+                ..
+            }
+            | GameEvent::PermanentSacrificed {
                 object_id,
                 incarnation: Some(incarnation),
                 ..
@@ -5975,6 +6003,16 @@ mod tests {
                 object_id: named,
                 incarnation: Some(3),
                 zone: Some(Zone::Battlefield),
+            },
+            GameEvent::CreatureDestroyed {
+                object_id: named,
+                source_id: None,
+                incarnation: Some(3),
+            },
+            GameEvent::PermanentSacrificed {
+                object_id: named,
+                player_id: PlayerId(0),
+                incarnation: Some(3),
             },
             GameEvent::SpellCast {
                 card_id: CardId(7),

@@ -52,6 +52,9 @@ fn settle_choosing_bearer(runner: &mut GameRunner, bearer: Option<ObjectId>) -> 
             WaitingFor::ScryChoice { cards, .. } => GameAction::SelectCards {
                 cards: cards.clone(),
             },
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
             WaitingFor::ChooseRingBearer { candidates, .. } => GameAction::ChooseRingBearer {
                 target: candidates
                     .iter()
@@ -211,6 +214,141 @@ fn ratadrabik_copies_a_clone_as_the_boromir_it_was_not_the_graveyard_card() {
     let tokens = tokens_named(&runner, BOROMIR);
     assert_eq!(tokens.len(), 1, "the trigger made one token");
     assert_zombie_boromir_copy(&runner, tokens[0]);
+}
+
+#[test]
+fn ashling_copies_a_sacrificed_clone_as_the_creature_it_copied() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Ashling, the Limitless", Zone::Battlefield, db);
+    let air = scenario.add_real_card(P0, "Air Elemental", Zone::Battlefield, db);
+    let seer = scenario.add_real_card(P0, "Viscera Seer", Zone::Battlefield, db);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    for player in [P0, P1] {
+        for _ in 0..5 {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    let clone = scenario.add_real_card(P0, "Clone", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    runner.cast(clone).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap();
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(engine::types::ability::TargetRef::Object(air)),
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&clone].name, "Air Elemental");
+
+    activate(&mut runner, seer);
+    runner
+        .act(GameAction::SelectCards { cards: vec![clone] })
+        .unwrap();
+    // CR 608.2h + CR 707.2: the token copies the Clone as it last existed, so no
+    // Clone replacement asks what to copy.
+    settle(&mut runner);
+    assert_eq!(runner.state().objects[&clone].zone, Zone::Graveyard);
+    let tokens: Vec<_> = runner
+        .state()
+        .battlefield
+        .iter()
+        .filter(|id| runner.state().objects[id].is_token)
+        .collect();
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens_named(&runner, "Air Elemental").len(), 1);
+}
+
+#[test]
+fn tergrid_still_finds_the_sacrificed_card_in_the_graveyard() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Tergrid, God of Fright", Zone::Battlefield, db);
+    let seer = scenario.add_real_card(P1, "Viscera Seer", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    for player in [P0, P1] {
+        for _ in 0..5 {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+
+    runner.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    activate(&mut runner, seer);
+    runner
+        .act(GameAction::SelectCards { cards: vec![bears] })
+        .unwrap();
+    settle(&mut runner);
+    // CR 400.7e: the sacrifice trigger finds the card in the graveyard it moved to.
+    let bears = &runner.state().objects[&bears];
+    assert_eq!(bears.zone, Zone::Battlefield);
+    assert_eq!(bears.controller, P0);
+}
+
+/// Shiko and Narset, Unified under `staffs` Twinning Staffs: P0 casts Opt, then
+/// `second` (Shock at P1, or a second Opt). Returns the copies of the second spell,
+/// P0's draws after it was cast, and P1's life.
+fn shiko_second_spell(staffs: usize, second: &str) -> (usize, usize, i32) {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Shiko and Narset, Unified", Zone::Battlefield, db);
+    for _ in 0..staffs {
+        scenario.add_real_card(P0, "Twinning Staff", Zone::Battlefield, db);
+    }
+    for land in ["Mountain", "Island", "Island"] {
+        scenario.add_real_card(P0, land, Zone::Battlefield, db);
+    }
+    for player in [P0, P1] {
+        for _ in 0..10 {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    let opt = scenario.add_real_card(P0, "Opt", Zone::Hand, db);
+    let spell = scenario.add_real_card(P0, second, Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    runner.cast(opt).commit();
+    settle(&mut runner);
+    if second == "Shock" {
+        runner.cast(spell).target_player(P1).commit();
+    } else {
+        runner.cast(spell).commit();
+    }
+    let settled = settle(&mut runner);
+    let draws = settled
+        .events
+        .iter()
+        .filter(|e| matches!(e, GameEvent::CardDrawn { player_id, .. } if *player_id == P0))
+        .count();
+    (
+        copies_of(&settled.events, spell),
+        draws,
+        runner.state().players[1].life,
+    )
+}
+
+#[test]
+fn shiko_flurry_copies_a_targeted_spell_once_per_staff_and_draws_nothing() {
+    // CR 614.1a + CR 608.2c: the condition is judged once for the copy event; every
+    // copy it yields is a copy made this way, so the draw never runs.
+    assert_eq!(shiko_second_spell(0, "Shock"), (1, 0, 16));
+    assert_eq!(shiko_second_spell(1, "Shock"), (2, 0, 14));
+    assert_eq!(shiko_second_spell(2, "Shock"), (3, 0, 12));
+    // An untargeted second spell is not copied, so Flurry draws a card.
+    assert_eq!(shiko_second_spell(1, "Opt"), (0, 2, 20));
 }
 
 /// A Reversal board: `staffs` Twinning Staffs and enough lands and library to cast
