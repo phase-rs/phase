@@ -17,6 +17,7 @@ use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::replacements::ReplacementEvent;
 
 const P2: PlayerId = PlayerId(2);
 
@@ -285,4 +286,44 @@ fn turn_order_preview_ends_borrowed_control_after_the_takers_next_turn() {
     pass_into_next_turn(&mut runner, cast_turn + 1);
     assert_eq!(runner.state().objects[&stranglehold].controller, P0);
     assert_eq!(runner.state().active_player, P2);
+}
+
+/// CR 613.1f + CR 514.2: Ugin's Nexus with no abilities until end of turn skips
+/// nothing now, but has its skip back before the extra turn would begin.
+#[test]
+fn turn_order_preview_restores_ugins_nexus_abilities_before_the_extra_turn() {
+    let (mut runner, nexus, time_warp, _) = board(Skipper::UginsNexus, P0, false);
+    let cast_turn = runner.state().turn_number;
+    cast_time_warp(&mut runner, time_warp, P0);
+    let has_skip = |runner: &GameRunner| {
+        runner.state().objects[&nexus]
+            .replacement_definitions
+            .iter_all()
+            .any(|d| d.event == ReplacementEvent::BeginTurn)
+    };
+    assert!(has_skip(&runner));
+    runner.state_mut().add_transient_continuous_effect(
+        nexus,
+        P0,
+        Duration::UntilEndOfTurn,
+        TargetFilter::SpecificObject { id: nexus },
+        vec![ContinuousModification::RemoveAllAbilities],
+        None,
+    );
+    engine::game::layers::flush_layers(runner.state_mut());
+    // Reach-guard: the Nexus really has no begin-turn replacement right now.
+    assert!(!has_skip(&runner));
+
+    assert_eq!(projected_turn_order(runner.state(), 3), [P0, P1, P2]);
+
+    pass_into_next_turn(&mut runner, cast_turn);
+    assert!(has_skip(&runner));
+    assert!(runner.state().extra_turns.is_empty());
+    assert_eq!(
+        (
+            runner.state().active_player,
+            runner.state().turn_number - cast_turn
+        ),
+        (P1, 2)
+    );
 }
