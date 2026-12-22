@@ -2102,7 +2102,7 @@ for (const [width, height] of [[375, 812], [390, 844]] as const) {
   });
 }
 
-// Red proof: scrollportsOf in freeAttackRoom (attackSlide.ts). Without it the attackers step out of the grid's top and lose their upper half.
+// Red proof: the scroller's edge in freeAttackRoom (attackSlide.ts). Without it the attackers step out of the grid's top and lose their upper half.
 for (const [width, height] of [[375, 812], [390, 844]] as const) {
   test(`${width}x${height} 4 seats split: attackers in your scrolling creature grid are not cut off at its top`, async ({ page }) => {
     await page.setViewportSize({ width, height });

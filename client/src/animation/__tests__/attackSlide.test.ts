@@ -119,8 +119,19 @@ describe("free attack room: an attacker in a scrolling grid is not cut off", () 
     const next = permanent(0, 350, 204);
     scroller(document.body, 100, 700, [card, next]);
     expect(freeAttackRoom(card, -1)).toBe(12);
-    // The card of the line above is not stepped over there either.
-    expect(freeAttackRoom(next, -1)).toBe(12);
+    // Outside the seats only the grid's own edge counts: a card further down takes its usual step.
+    expect(freeAttackRoom(next, -1)).toBe(104);
+  });
+
+  it("stops at the edge of an opened pile's row that scrolls in place", () => {
+    const seat = area(0, { left: 0, top: 300, right: 800, bottom: 600 });
+    const card = permanent(0, 350, 364);
+    const row = scroller(seat, 360, 500, [card]);
+    row.removeAttribute("data-card-swing-clip");
+    row.setAttribute("data-battlefield-row", "creatures");
+    expect(freeAttackRoom(card, -1)).toBe(64);
+    row.style.overflowY = "auto";
+    expect(freeAttackRoom(card, -1)).toBe(4);
   });
 
   it.each([["in a seat", true], ["in a drawer", false]])("is measured again when the grid %s scrolls", async (_, inSeat) => {
@@ -129,11 +140,14 @@ describe("free attack room: an attacker in a scrolling grid is not cut off", () 
     const box = scroller(inSeat ? seat : document.body, 360, 700, [card]);
     const ref = { current: card };
     const { result } = renderHook(() => useAttackRoom(ref, true, -1, 0));
+    const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    // The watcher reads once as it starts; the reading after that is the scroll's.
+    await act(async () => { await frames(); });
     expect(result.current.room).toBe(40);
     await act(async () => {
       card.getBoundingClientRect = () => new DOMRect(350, 375, 100, 80);
       box.dispatchEvent(new Event("scroll"));
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await frames();
     });
     expect(result.current.room).toBe(15);
   });

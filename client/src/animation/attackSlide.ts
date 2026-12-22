@@ -2,7 +2,8 @@ import type { Easing } from "framer-motion";
 import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 
 import { PERMANENT_SPRING, springPeakMultiplier } from "../components/board/permanentSpring.ts";
-import { scrollportsOf } from "../utils/visibleRect.ts";
+import { SCROLLPORT } from "../components/board/useTiltClearance.ts";
+import { scrollportRect } from "../utils/visibleRect.ts";
 import { sampleLunge } from "./attackLunge.ts";
 import type { CardLunge, LungeIntent } from "./attackLungeLedger.ts";
 
@@ -12,9 +13,9 @@ export function attackSlidePx(isCompactHeight: boolean): number {
   return isCompactHeight ? 12 : 30;
 }
 
-/** Where a card stands: its seat's area, or the scrolling grid of an open pile, which lies outside every seat. */
-const areaOf = (card: Element | null) =>
-  card?.closest('[data-testid^="player-area-"]') ?? card?.closest("[data-card-swing-clip]") ?? null;
+const AREA = '[data-testid^="player-area-"]';
+/** What a card's room is watched in: its seat's area, or the scrolling grid of an open pile, which lies outside every seat. */
+const watchedArea = (card: Element | null | undefined) => card?.closest(AREA) ?? card?.closest(SCROLLPORT) ?? null;
 
 /** The first swing of the card's y spring past its target: a step of `room` must be aimed this much shorter to stop at it. */
 export const ATTACK_SPRING_OVERSHOOT = springPeakMultiplier(PERMANENT_SPRING);
@@ -115,7 +116,7 @@ const readings = new Map<Element, SeatCard[]>();
 /** A seat's reading for measurements taken outside its watcher: attackers that start together (every one picked at once) measure in
  * one go, before anything can move, and share it. */
 export function seatNow(card: Element | null): SeatCard[] | undefined {
-  const area = areaOf(card);
+  const area = card?.closest(AREA);
   if (!area) return undefined;
   const known = readings.get(area);
   if (known) return known;
@@ -134,18 +135,20 @@ export function attackRoomPx(card: HTMLElement | null, direction: 1 | -1, turned
 /**
  * How far, in the card's own CSS pixels, it can step up (-1) or down (1) before
  * it leaves its own area, whose edge on that side is the line between the seats,
- * or a box inside the area that scrolls and cuts it off sooner.
+ * or the row it is in where that scrolls and cuts it off sooner. An open pile's
+ * drawer lies outside every area: only its scrolling edge counts there.
  * No room is reserved for the step, so rows keep their card size and the step
  * shortens instead. `turnedDeg` is the angle the card rests at while attacking: the card's
  * layout box is measured and turned here, so a tap still in flight changes
  * nothing. Infinity when nothing is in the way.
  */
 export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turnedDeg = 0, seat?: SeatCard[]): number {
-  const own = areaOf(card);
-  if (!card || !own || !card.offsetWidth) return Infinity;
+  const own = card?.closest(AREA);
+  const scroller = card?.closest(SCROLLPORT);
+  if (!card || !(own || scroller) || !card.offsetWidth) return Infinity;
   let zoom = 1;
   for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
-  const cards = seat ?? readSeat(own);
+  const cards = own ? seat ?? readSeat(own) : [];
   const self = cards.find((entry) => entry.element === card);
   const painted = self?.box ?? card.getBoundingClientRect();
   const transform = self ? null : getComputedStyle(card).transform;
@@ -158,9 +161,10 @@ export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turn
   const centre = painted.top + painted.height / 2 - shifted * zoom;
   const front = centre + direction * halfHeight;
   // The attacker stays on its own side of the table: its area's edge in the direction of the step is the line between the seats.
-  const edge = own.getBoundingClientRect();
-  let room = direction > 0 ? edge.bottom - front : front - edge.top;
-  for (const { top, bottom } of scrollportsOf(card)) room = Math.min(room, direction > 0 ? bottom - front : front - top);
+  let room = Infinity;
+  for (const edge of [own?.getBoundingClientRect(), scroller && scrollportRect(scroller)]) {
+    if (edge) room = Math.min(room, direction > 0 ? edge.bottom - front : front - edge.top);
+  }
   // No other card of the seat is stepped over either: a card in a line in front of this one (the next line of a wrapped row or an open
   // pile; its centre more than half this card's height ahead) with any horizontal overlap ends the room where its painted box begins,
   // and leaves none if the two already meet. It is taken where its own layout puts it, so a neighbour that steps forward itself does
@@ -278,7 +282,7 @@ export function useAttackRoom(card: RefObject<HTMLElement | null>, active: boole
   }, [card, active, measure]);
   useEffect(() => {
     const el = card.current;
-    const area = areaOf(el);
+    const area = watchedArea(el);
     if (!active || !el || !area) return;
     return watchSeat(area, el, measure);
   }, [card, active, measure]);

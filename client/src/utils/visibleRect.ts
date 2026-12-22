@@ -14,17 +14,6 @@ export function scrollportRect(element: Element): DOMRect {
     element.clientWidth * sx, element.clientHeight * sy);
 }
 
-/** The painted boxes of the scrollports `element` is in, the innermost first: nothing of it shows outside any of them. */
-export function scrollportsOf(element: Element): DOMRect[] {
-  const boxes: DOMRect[] = [];
-  for (
-    let scroller = element.closest(ARROW_SCROLLPORTS);
-    scroller;
-    scroller = scroller.parentElement?.closest(ARROW_SCROLLPORTS) ?? null
-  ) boxes.push(scrollportRect(scroller));
-  return boxes;
-}
-
 /** Clip an anchor to its scrollports. Pass a captured box for a card already
  * moving away from its home. A partly hidden card uses
  * its visible band; a wholly hidden card uses the nearest scrollport edge.
