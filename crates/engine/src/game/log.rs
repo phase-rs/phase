@@ -61,7 +61,6 @@ pub fn resolve_log_entries(
         .filter_map(|(index, event)| {
             cursor.apply(event);
             (!should_exclude_event(event)
-                && !crate::game::visibility::private_mark_event(event, after)
                 && !is_redundant_log_event(events, index)
                 && !is_player_leave_move(events, index, &batch)
                 && !is_concealed_move(events, index, &batch, after))

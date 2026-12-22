@@ -491,7 +491,7 @@ fn marks_gained_by_a_public_copy_outlast_its_visible_face() {
             assert_settled(exit.state(), P0);
             exit.assert_zone(&[host, greathorn], Zone::Exile);
             let case = &exit.state().objects[&host];
-            assert_eq!(case.case_solved_public, None);
+            assert!(!case.case_solved_public);
             continue;
         }
 
@@ -528,57 +528,130 @@ fn marks_gained_by_a_public_copy_outlast_its_visible_face() {
             .expect("Counterpart created its copy");
         assert_eq!(copy.state().objects[&token].name, CLASS);
         assert_ne!(copy.state().objects[&token].class_level, Some(2));
-        assert_eq!(copy.state().objects[&token].class_level_public, None);
+        assert!(!copy.state().objects[&token].class_level_public);
 
         fund(&mut runner, P0, &[White]);
         let exit = runner.cast(swords).target_object(host).resolve();
         assert_settled(exit.state(), P0);
         exit.assert_zone(&[host, greathorn], Zone::Exile);
-        assert_eq!(exit.state().objects[&host].class_level_public, None);
+        assert!(!exit.state().objects[&host].class_level_public);
         assert_eq!(exit.state().objects[&host].face_down_marks_public, None);
     }
 }
 
-#[test]
-fn level_gained_after_turning_down_in_response_stays_private() {
-    let mut scenario = scenario();
-    let class = card(&mut scenario, P0, CLASS, Zone::Hand);
-    let opalescence = card(&mut scenario, P0, "Opalescence", Zone::Hand);
-    let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
-    let mut runner = scenario.build();
+/// Runs to P0's end step, where a Case that can be solved puts its trigger on the stack.
+fn to_end_step(runner: &mut GameRunner) {
+    runner.advance_to_end_step();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { player: P0, .. }
+    ) {
+        runner.declare_attackers(&[]).unwrap();
+        runner.advance_to_end_step();
+    }
+    assert_eq!(
+        (runner.state().active_player, runner.state().phase),
+        (P0, Phase::End)
+    );
+}
 
-    fund(&mut runner, P0, &[Red]);
-    runner
-        .cast(class)
-        .resolve()
-        .assert_zone(&[class], Zone::Battlefield);
-    animate(&mut runner, opalescence, class);
-    fund(&mut runner, P0, &[Red, Colorless]);
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: class,
-            ability_index: 0,
-            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+/// CR 716.2b + CR 719.3b: everyone sees the ability of the face-up permanent on the stack, so
+/// what it does is public, though the permanent is face down when it resolves.
+#[test]
+fn a_mark_gained_after_turning_down_in_response_is_public() {
+    for name in [CLASS, CASE] {
+        let mut scenario = scenario();
+        let host = card(&mut scenario, P0, name, Zone::Battlefield);
+        let opalescence = card(&mut scenario, P0, "Opalescence", Zone::Hand);
+        let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+        let mut runner = scenario.build();
+        animate(&mut runner, opalescence, host);
+        let (before, after) = if name == CLASS {
+            fund(&mut runner, P0, &[Red, Colorless]);
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: host,
+                    ability_index: 0,
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                })
+                .unwrap();
+            (vec![ClassLevel { level: 1 }], vec![ClassLevel { level: 2 }])
+        } else {
+            to_end_step(&mut runner);
+            assert_trigger(runner.state(), host, |effect| {
+                matches!(effect, Effect::SolveCase)
+            });
+            (vec![], vec![Solved])
+        };
+        fund(&mut runner, P0, &[Blue, Blue]);
+        runner.cast(cyber).target_object(host).commit();
+        pass_round(&mut runner);
+        assert_face_down(runner.state(), host, FaceDownCause::TurnedFaceDown);
+        assert_eq!(runner.state().stack.len(), 1, "{name}: its ability waits");
+        assert_rows(runner.state(), host, &before);
+        pass_round(&mut runner);
+        assert_settled(runner.state(), P0);
+        assert_rows(runner.state(), host, &after);
+        let opponent = filter_state_for_viewer(runner.state(), P1);
+        let object = &opponent.objects[&host];
+        assert_eq!(object.class_level, (name == CLASS).then_some(2));
+        // A public "solved" does not carry the hidden card's condition.
+        assert_eq!(
+            object
+                .case_state
+                .as_ref()
+                .map(|case| (case.is_solved, case.solve_condition.is_none())),
+            (name == CASE).then_some((true, true))
+        );
+    }
+}
+
+/// `CaseState::solve_condition` became optional. A save from before always has it.
+#[test]
+fn a_case_from_an_older_save_is_still_solved() {
+    let mut scenario = scenario();
+    let [unsolved, solved] = [(); 2].map(|()| card(&mut scenario, P0, CASE, Zone::Battlefield));
+    let runner = scenario.build();
+    let mut save = crate::support::save(&runner);
+    // The previous writer's exact shape.
+    let condition = serde_json::json!({
+        "type": "ObjectCount",
+        "filter": {
+            "type": "Typed",
+            "type_filters": ["Creature", { "Subtype": "Skeleton" }],
+            "controller": "You",
+            "properties": [{ "type": "Suspected" }]
+        },
+        "comparator": "EQ",
+        "threshold": 0
+    });
+    for (id, is_solved) in [(unsolved, false), (solved, true)] {
+        let case = &mut save["state"]["objects"][id.0.to_string()]["case_state"];
+        assert_eq!(case["solve_condition"], condition);
+        *case = serde_json::json!({ "is_solved": is_solved, "solve_condition": condition });
+    }
+    let restored = crate::support::restore(&save).expect("restore the older save");
+    let mut runner = GameRunner::from_state(restored);
+    let marks = |state: &GameState| {
+        [unsolved, solved].map(|id| {
+            let case = state.objects[&id].case_state.as_ref().unwrap();
+            assert!(case.solve_condition.is_some());
+            case.is_solved
         })
-        .unwrap();
-    fund(&mut runner, P0, &[Blue, Blue]);
-    runner.cast(cyber).target_object(class).commit();
-    pass_round(&mut runner);
-    assert_face_down(runner.state(), class, FaceDownCause::TurnedFaceDown);
-    assert_eq!(runner.state().objects[&class].class_level, Some(1));
-    assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
+    };
+    assert_eq!(marks(runner.state()), [false, true]);
+    to_end_step(&mut runner);
+    assert_trigger(runner.state(), unsolved, |effect| {
+        matches!(effect, Effect::SolveCase)
+    });
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "only the unsolved Case triggers"
+    );
     pass_round(&mut runner);
     assert_settled(runner.state(), P0);
-    assert_eq!(runner.state().objects[&class].class_level, Some(2));
-    assert_rows(runner.state(), class, &[]);
-    assert_eq!(
-        filter_state_for_viewer(runner.state(), P1).objects[&class].class_level,
-        None
-    );
-    assert_eq!(
-        filter_state_for_viewer(runner.state(), P0).objects[&class].class_level,
-        Some(2)
-    );
+    assert_eq!(marks(runner.state()), [true, true]);
 }
 
 #[test]

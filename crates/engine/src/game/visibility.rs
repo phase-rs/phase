@@ -5099,21 +5099,6 @@ fn hidden_search_audiences(state: &GameState, events: &[GameEvent]) -> Vec<Hidde
     snapshots
 }
 
-// CR 708.5 + CR 716.2b + CR 719.3b: a face-down write is not a public mark.
-pub(crate) fn private_mark_event(event: &GameEvent, state: &GameState) -> bool {
-    match event {
-        GameEvent::ClassLevelGained { object_id, .. } => state
-            .objects
-            .get(object_id)
-            .is_some_and(|object| object.class_level_public == Some(false)),
-        GameEvent::CaseSolved { object_id } => state
-            .objects
-            .get(object_id)
-            .is_some_and(|object| object.case_solved_public == Some(false)),
-        _ => false,
-    }
-}
-
 pub fn filter_events_for_viewer(
     events: &[GameEvent],
     state: &GameState,
@@ -5232,14 +5217,6 @@ fn event_visible_to_viewer(
     };
 
     match event {
-        GameEvent::ClassLevelGained { object_id, .. } | GameEvent::CaseSolved { object_id }
-            if private_mark_event(event, state) =>
-        {
-            state.objects.get(object_id).is_some_and(|object| {
-                can_view_private_for_player(object.controller)
-                    || viewer_may_look_at_face_down(state, *object_id, &can_view_private_for_player)
-            })
-        }
         GameEvent::ZoneChanged { record, .. } if record.pile_hand_controller.is_some() => record
             .pile_hand_controller
             .is_some_and(|controller| viewer == record.arrival.owner || viewer == controller),
@@ -7286,7 +7263,6 @@ fn reveal_face_down_printed_identity(obj: &mut crate::game::game_object::GameObj
 fn redact_face_down_marks(obj: &mut crate::game::game_object::GameObject) {
     if !obj.public_class_level() {
         obj.class_level = None;
-        obj.class_level_public = None;
     }
     if obj.public_case_solved() {
         if let Some(case) = &mut obj.case_state {
@@ -7294,7 +7270,6 @@ fn redact_face_down_marks(obj: &mut crate::game::game_object::GameObject) {
         }
     } else {
         obj.case_state = None;
-        obj.case_solved_public = None;
     }
 }
 

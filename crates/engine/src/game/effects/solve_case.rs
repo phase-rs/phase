@@ -1,7 +1,6 @@
 use crate::types::ability::{EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
-use crate::types::zones::Zone;
 
 /// CR 719.3a: Resolve the "solve" action for the source Case.
 pub fn resolve(
@@ -10,13 +9,20 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let source_id = ability.source_id;
-    if let Some(obj) = state.objects.get_mut(&source_id) {
+    // CR 400.7: a Case that left and came back is a new object; this trigger is not its own.
+    let source_is_current = ability.source_is_current(state);
+    if let Some(obj) = state
+        .objects
+        .get_mut(&source_id)
+        .filter(|_| source_is_current)
+    {
         if let Some(cs) = &mut obj.case_state {
             // CR 719.3b: Solved is a designation a permanent can have. Once a
             // permanent becomes solved, it stays solved until it leaves the battlefield.
             if !cs.is_solved {
                 cs.is_solved = true;
-                obj.case_solved_public = (obj.zone == Zone::Battlefield).then_some(!obj.face_down);
+                // As for a Class level: everyone saw the trigger.
+                obj.case_solved_public |= ability.source_incarnation.is_some() || !obj.face_down;
                 events.push(GameEvent::CaseSolved {
                     object_id: source_id,
                 });

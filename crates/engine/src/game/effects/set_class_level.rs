@@ -1,7 +1,6 @@
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
-use crate::types::zones::Zone;
 
 /// CR 716.2a: Set the class level on the source Class enchantment.
 /// Setting the new level happens as part of the level ability's resolution.
@@ -16,10 +15,17 @@ pub fn resolve(
     };
 
     let source_id = ability.source_id;
-    if let Some(obj) = state.objects.get_mut(&source_id) {
+    // CR 400.7: a Class that left and came back is a new object; this ability is not its own.
+    let source_is_current = ability.source_is_current(state);
+    if let Some(obj) = state
+        .objects
+        .get_mut(&source_id)
+        .filter(|_| source_is_current)
+    {
         obj.class_level = Some(level);
-        // CR 716.2b: This designation belongs to the permanent, not its printed face.
-        obj.class_level_public = (obj.zone == Zone::Battlefield).then_some(!obj.face_down);
+        // CR 716.2b: everyone saw this permanent's ability on the stack, so the level is public
+        // even if the permanent is face down by now. An older save may not say whose it was.
+        obj.class_level_public |= ability.source_incarnation.is_some() || !obj.face_down;
         events.push(GameEvent::ClassLevelGained {
             object_id: source_id,
             level,

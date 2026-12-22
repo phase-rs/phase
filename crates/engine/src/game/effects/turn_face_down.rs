@@ -110,7 +110,7 @@ pub(crate) fn turn_permanent_face_down(
     if !(component_was_down || obj.flipped && obj.back_face.is_some()) {
         obj.back_face = Some(crate::game::printed_cards::snapshot_object_base_face(obj));
     }
-    obj.face_down_marks_public = Some(!component_was_down || obj.legacy_face_down_marks_public());
+    obj.face_down_marks_public = Some(!component_was_down || obj.card_marks_public());
     // CR 708.2a + CR 205.1a: Apply the effect-specified (or default vanilla
     // 2/2) face-down body.
     crate::game::morph::apply_face_down_creature_characteristics(obj, profile);

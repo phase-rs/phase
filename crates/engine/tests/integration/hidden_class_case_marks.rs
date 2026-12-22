@@ -934,9 +934,10 @@ fn hidden_class_case_marks_preserve_public_level_through_cyber_conversion_and_mu
     }
 }
 
+/// CR 400.7: the returned card is a new object, so the old ability gives it nothing.
 #[test]
-fn hidden_class_case_marks_manifested_before_old_level_ability_resolves() {
-    for name in [CLASS, BEARS] {
+fn an_old_level_or_solve_ability_does_nothing_to_the_returned_card() {
+    for name in [CLASS, CASE, BEARS] {
         let mut scenario = main_phase();
         card(&mut scenario, "Opalescence", Zone::Battlefield);
         let subject = card(&mut scenario, name, Zone::Battlefield);
@@ -962,6 +963,21 @@ fn hidden_class_case_marks_manifested_before_old_level_ability_resolves() {
                 Some(1),
                 "6b, active board: level ability hasn't resolved"
             );
+        } else if name == CASE {
+            runner.advance_to_end_step();
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            ) {
+                runner.declare_attackers(&[]).unwrap();
+                runner.advance_to_end_step();
+            }
+            assert_eq!(runner.state().phase, Phase::End);
+            assert_eq!(
+                runner.state().stack.last().map(|entry| entry.source_id),
+                Some(subject),
+                "6b, active board: the solve trigger waits"
+            );
         }
         fund(&mut runner, &[Blue]);
         let cast = runner.cast(unsummon).target_object(subject).commit();
@@ -980,8 +996,8 @@ fn hidden_class_case_marks_manifested_before_old_level_ability_resolves() {
         );
         assert_eq!(
             runner.state().stack.len(),
-            usize::from(name == CLASS),
-            "6b, active board: only the unresolved level ability can remain"
+            usize::from(name != BEARS),
+            "6b, active board: only the unresolved ability can remain"
         );
 
         runner
@@ -1033,27 +1049,32 @@ fn hidden_class_case_marks_manifested_before_old_level_ability_resolves() {
                 "A1 manifestation: {viewer:?}"
             );
         }
-        if name == CLASS {
+        if name != BEARS {
             assert!(
                 runner.state().stack.last().is_some_and(|entry| {
                     entry.source_id == subject
-                        && matches!(entry.kind, StackEntryKind::ActivatedAbility { .. })
                         && entry.ability().is_some_and(|ability| {
-                            matches!(ability.effect, Effect::SetClassLevel { level: 2 })
+                            matches!(
+                                ability.effect,
+                                Effect::SetClassLevel { level: 2 } | Effect::SolveCase
+                            )
                         })
                 }),
-                "6b, active board: only Scroll's ability resolved; the old level ability still waits"
+                "6b, active board: only Scroll's ability resolved; the old ability still waits"
             );
-            events.extend(pass_once_around(
-                &mut runner,
-                "6b, stale level ability resolved",
-            ));
+            events.extend(pass_once_around(&mut runner, "6b, old ability resolved"));
         }
         assert_settled(runner.state(), "6b, final window");
-        // Reach guard for the pre-existing same-id write; this test is not a rules endorsement.
-        assert_live_mark(runner.state(), subject, name, 2, "6b, stale level write");
+        assert_live_mark(runner.state(), subject, name, 1, "6b, new object");
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                GameEvent::ClassLevelGained { .. } | GameEvent::CaseSolved { .. }
+            )),
+            "6b, {name}: nothing was gained"
+        );
         assert_marks(
-            "6b, stale level write",
+            "6b, new object",
             runner.state(),
             &events,
             subject,
@@ -1061,18 +1082,6 @@ fn hidden_class_case_marks_manifested_before_old_level_ability_resolves() {
             false,
             true,
         );
-        if name == CLASS {
-            for viewer in [P0, P1, SPECTATOR] {
-                assert_eq!(
-                    filter_events_for_viewer(&events, runner.state(), viewer).iter().any(
-                        |event| matches!(event, GameEvent::ClassLevelGained { object_id, level: 2 }
-                            if *object_id == subject)
-                    ),
-                    viewer == P0,
-                    "B6: only the viewer who may look receives a private level write"
-                );
-            }
-        }
     }
 }
 

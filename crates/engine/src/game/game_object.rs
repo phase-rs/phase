@@ -1112,17 +1112,16 @@ pub struct GameObject {
     /// the field.
     ///
     /// Written by `zone_pipeline::apply_face_down_entry_profile` and
-    /// `turn_face_down::turn_permanent_face_down`; read through `public_face_down_marks`.
+    /// `turn_face_down::turn_permanent_face_down`; read through `card_marks_public`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_down_marks_public: Option<bool>,
-    /// Whether the current Class level, and below it the solved status, was gained on a
-    /// face-up permanent, so that everyone saw it (CR 716.2b + CR 719.3b). Independent of
-    /// what is known of the card itself. `None` until one is gained on the battlefield, and
-    /// in games saved before the fields; then `face_down_marks_public` decides.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub class_level_public: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub case_solved_public: Option<bool>,
+    /// Whether this permanent gained its current Class level, and below it its solved status,
+    /// in front of everyone (CR 716.2b + CR 719.3b), whatever is known of the card itself.
+    /// While false, `face_down_marks_public` decides.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub class_level_public: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub case_solved_public: bool,
     pub flipped: bool,
     pub transformed: bool,
     /// CR 701.27f: Number of successful transforms/conversions of this object.
@@ -3996,8 +3995,8 @@ impl GameObject {
             face_down: false,
             face_down_cause: None,
             face_down_marks_public: None,
-            class_level_public: None,
-            case_solved_public: None,
+            class_level_public: false,
+            case_solved_public: false,
             flipped: false,
             transformed: false,
             transformation_count: 0,
@@ -5320,7 +5319,7 @@ impl GameObject {
     /// without looking at it. CR 708.5 + CR 708.6 distinguish looking at a card from
     /// tracking what happened to it in public. Levels and solved status can outlast the
     /// visible Class or Case (CR 716.2b + CR 719.3b).
-    pub(crate) fn legacy_face_down_marks_public(&self) -> bool {
+    pub(crate) fn card_marks_public(&self) -> bool {
         self.face_down_marks_public.unwrap_or_else(|| {
             // A game saved before the record. Turning a face-up pile face down stamps
             // this cause even on a component that was already hidden, so in a pile only
@@ -5333,19 +5332,17 @@ impl GameObject {
     }
 
     pub(crate) fn public_class_level(&self) -> bool {
-        self.class_level_public
-            .unwrap_or_else(|| self.legacy_face_down_marks_public())
+        self.class_level_public || self.card_marks_public()
     }
 
     pub(crate) fn public_case_solved(&self) -> bool {
-        self.case_solved_public
-            .unwrap_or_else(|| self.legacy_face_down_marks_public())
+        self.case_solved_public || self.card_marks_public()
     }
 
     pub(crate) fn forget_face_down_marks(&mut self) {
         self.face_down_marks_public = None;
-        self.class_level_public = None;
-        self.case_solved_public = None;
+        self.class_level_public = false;
+        self.case_solved_public = false;
     }
 
     /// The permanent is face up again, so it has no hidden marks to record. A pile whose

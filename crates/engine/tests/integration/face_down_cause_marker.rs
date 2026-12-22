@@ -234,7 +234,7 @@ fn a_cancelled_face_down_cast_leaves_no_record_on_the_hand_card() {
             object.class_level_public,
             object.case_solved_public
         ),
-        (Zone::Hand, false, None, None, None, None)
+        (Zone::Hand, false, None, None, false, false)
     );
 }
 
