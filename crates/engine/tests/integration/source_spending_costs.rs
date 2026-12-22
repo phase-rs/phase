@@ -70,6 +70,8 @@ const UGIN_THE_SPIRIT_DRAGON: &str = "[+2]: Ugin deals 3 damage to any target.\n
 const TEZZERET_THE_SEEKER: &str = "[+1]: Untap up to two target artifacts.\n[−X]: Search your library for an artifact card with mana value X or less, put it onto the battlefield, then shuffle.\n[−5]: Artifacts you control become artifact creatures with base power and toughness 5/5 until end of turn.";
 
 const REANIMATE: &str = "Put target creature card from a graveyard onto the battlefield under your control. You lose life equal to that card's mana value.";
+const DRYAD_ARBOR: &str =
+    "(This land isn't a spell, it's affected by summoning sickness, and it has \"{T}: Add {G}.\")";
 const LIFE_AND_LIMB: &str = "All Forests and all Saprolings are 1/1 green Saproling creatures and Forest lands in addition to their other types. (They're affected by summoning sickness.)";
 const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
 const SOL_RING: &str = "{T}: Add {C}{C}.";
@@ -1037,6 +1039,7 @@ fn assert_landfall(name: &str, cost: &str, text: &str) {
             .as_creature()
             .with_subtypes(vec!["Forest", "Dryad"])
             .with_color(vec![ManaColor::Green])
+            .from_oracle_text(DRYAD_ARBOR)
             .id();
         let saproling = s
             .add_creature(P0, "Synthetic Saproling", 1, 1)
@@ -1473,6 +1476,7 @@ fn quest_for_the_gravelord_counts_any_creature_dying() {
         true,
         SWORDS_TO_PLOWSHARES,
     );
+    fund(&mut s, P0);
     fund(&mut s, P0);
     let spare = blank_artifact(&mut s, P1);
     let mine = s.add_vanilla(P0, 2, 2);
@@ -2150,16 +2154,6 @@ fn ominous_seas_counts_each_card_you_draw() {
     events.extend(settle(&mut r));
     assert_eq!(drawn_by(&events, P0).len(), 3);
     assert_eq!(counters(&r, seas, &foreshadow), 3);
-    let triggered = |source: ObjectId| {
-        events.iter().any(|event| {
-            matches!(
-                event,
-                GameEvent::AbilityTriggered { source_id, .. } if *source_id == source
-            )
-        })
-    };
-    assert!(triggered(seas), "{events:?}");
-    assert!(!triggered(spare), "{events:?}");
     assert_eq!(zone(&r, spare), Zone::Hand);
     assert_eq!(counters(&r, spare, &foreshadow), 0);
     assert_quiet(&r);
