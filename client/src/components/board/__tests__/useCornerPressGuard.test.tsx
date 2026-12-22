@@ -170,6 +170,32 @@ describe("useCornerPressGuard", () => {
     expect(act.mock.calls).toEqual([["attackNone"], ["attackNoneConfirm"]]);
   });
 
+  it("does not carry the click spent on a confirmation over to the action that follows it", () => {
+    const view = render(<Panel press="attackNone" />);
+    down();
+    click(1);
+    view.rerender(<Panel press="attackNoneConfirm" confirmation />);
+    down();
+    click(2);
+    view.rerender(<Panel press="pass" />);
+    down();
+    click(3);
+    expect(act).toHaveBeenCalledExactlyOnceWith("attackNone");
+  });
+
+  it("does not count a click beside the buttons as the one spent on a confirmation", () => {
+    const view = render(<Panel press="attackNone" />);
+    const panel = view.container.firstElementChild!;
+    down();
+    click(1);
+    view.rerender(<Panel press="attackNoneConfirm" confirmation />);
+    fireEvent.pointerDown(panel);
+    fireEvent.click(panel, { detail: 2 });
+    down();
+    click(3);
+    expect(act).toHaveBeenCalledExactlyOnceWith("attackNone");
+  });
+
   it("spends a click again each time the confirmation is armed anew within one fast run", () => {
     const view = render(<Panel press="attackNone" />);
     const press = (detail: number) => {
