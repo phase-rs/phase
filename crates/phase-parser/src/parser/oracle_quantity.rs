@@ -1748,7 +1748,8 @@ fn parse_for_each_opponent_player_attribute_clause(clause: &str) -> Option<Quant
 /// CR 109.4 + CR 109.5 + CR 608.2h: "[opponent|player] who controls <more|fewer>
 /// <type> than you", counted as the instruction is applied. Hand-size
 /// comparisons are read by `parse_for_each_opponent_player_attribute_clause`
-/// (opponents only). Life comparisons stay unsupported in this position.
+/// (opponents only). "who has <more|less> life than you" stays unsupported in
+/// this position.
 fn parse_for_each_player_comparison_clause(
     clause: &str,
     ctx: &ParseContext,
