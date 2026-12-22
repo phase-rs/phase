@@ -16,7 +16,7 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
-use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::events::{GameEvent, PlayerActionKind, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     ActionResult, AutoPassRequest, CastPaymentMode, CastingVariant, ExileLinkKind, FaceState,
@@ -3726,21 +3726,29 @@ fn a_failed_adventure_keeps_its_name_when_the_card_moves_on_in_the_same_action()
         last = Some(
             runner
                 .act(GameAction::SetAutoPass {
-                    mode: AutoPassRequest::UntilStackEmpty,
+                    mode: AutoPassRequest::UntilTurnBoundary {
+                        until: TurnBoundary::EndOfCurrentTurn,
+                        first_pass: Default::default(),
+                    },
                 })
                 .expect("auto-pass"),
         );
     }
     let last = last.expect("the stack was not empty");
-    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
-    assert_eq!(runner.state().objects[&giant].name, "Bonecrusher Giant");
+    let position = |wanted: &dyn Fn(&GameEvent) -> bool| last.events.iter().position(wanted);
+    let failed = position(&|event| {
+        matches!(event, GameEvent::StackResolved { object_id, outcome }
+            if *object_id == giant && *outcome == StackResolutionOutcome::AllTargetsIllegal)
+    });
+    let exiled = position(&|event| {
+        matches!(event, GameEvent::ZoneChanged { object_id, to: Zone::Exile, .. }
+            if *object_id == giant)
+    });
     assert!(
-        last.events.iter().any(|event| matches!(
-            event,
-            GameEvent::ZoneChanged { object_id, to: Zone::Exile, .. } if *object_id == giant
-        )),
-        "the exile belongs to the same action as the failed spell"
+        failed.is_some() && failed < exiled,
+        "one action holds the failed spell, then the exile: {failed:?} {exiled:?}"
     );
+    assert_eq!(runner.state().objects[&giant].name, "Bonecrusher Giant");
     let failures: Vec<_> = last
         .log_entries
         .iter()

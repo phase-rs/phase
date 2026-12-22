@@ -4638,6 +4638,7 @@ mod tests {
                 &GameEvent::PermanentTapped {
                     object_id: card,
                     caused_by: None,
+                    incarnation: None,
                 },
                 &BatchIndex::new(later, &state),
                 0,
