@@ -1448,6 +1448,102 @@ fn old_replay_refuses_a_sculpting_steel_copy_of_sturdy_shield_at_its_granted_equ
     assert_activation_pending(&state, steel);
 }
 
+/// A board with Bonesplitter (printed "Equip {1}"), Sol Ring and Puresteel
+/// Paladin in hand; `setup` adds the copier. Returns the runner, Bonesplitter,
+/// Puresteel Paladin and `setup`'s value.
+fn bonesplitter_board(
+    setup: impl FnOnce(&mut GameScenario, &CardDatabase) -> ObjectId,
+) -> Option<(GameRunner, ObjectId, ObjectId, ObjectId)> {
+    let db = load_db()?;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bonesplitter = scenario.add_real_card(P0, "Bonesplitter", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+    let paladin = scenario.add_real_card(P0, "Puresteel Paladin", Zone::Hand, db);
+    let copier = setup(&mut scenario, db);
+    Some((scenario.build(), bonesplitter, paladin, copier))
+}
+
+/// A copy of a printed Equipment holds its printed equip (CR 702.6a, CR 707.2),
+/// never the spec-token duplicate that older formats granted, so its numbering
+/// did not change: under Puresteel Paladin an old recording plays at its own
+/// equip {1} and at the granted equip {0}.
+fn assert_old_replay_plays_both_equips(runner: &GameRunner, copy: ObjectId) {
+    let equips = equip_indices(runner, copy);
+    let slot = puresteel_equip(runner, copy);
+    assert_eq!(
+        equips
+            .iter()
+            .map(|index| generic_cost(runner, copy, *index))
+            .collect::<Vec<_>>(),
+        vec![1, 0],
+        "Bonesplitter's equip {{1}}, then Puresteel Paladin's equip {{0}}"
+    );
+    for index in equips {
+        let state = assert_replays(replay_one(runner, OLD, activation(copy, index)));
+        assert_activation_pending(&state, copy);
+    }
+    assert_eq!(slot, 1);
+}
+
+/// CR 707.2 + CR 702.6a: a Cogwork Assembler token copy of Bonesplitter has the
+/// printed equip once; an old recording plays at both its equips.
+#[test]
+fn old_replay_plays_a_cogwork_copy_of_bonesplitter_at_both_equips() {
+    let Some((mut runner, bonesplitter, paladin, cogwork)) = bonesplitter_board(|scenario, db| {
+        scenario.add_real_card(P0, "Cogwork Assembler", Zone::Battlefield, db)
+    }) else {
+        return;
+    };
+    add_mana(&mut runner, P0, &[ManaType::Colorless; 7]);
+    runner
+        .activate(cogwork, 0)
+        .target_object(bonesplitter)
+        .resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    let copies = p0_tokens_named(&runner, "Bonesplitter");
+    assert_eq!(copies.len(), 1, "Cogwork Assembler made one copy");
+    let copy = copies[0];
+    assert!(runner.state().objects[&copy].has_keyword(&Keyword::Haste));
+    cast_puresteel_paladin(&mut runner, paladin);
+
+    assert_old_replay_plays_both_equips(&runner, copy);
+}
+
+/// CR 707.2 + CR 702.6a: Sculpting Steel entering as a copy of Bonesplitter
+/// holds the printed equip through its layer-1 copy values; an old recording
+/// plays at both its equips.
+#[test]
+fn old_replay_plays_a_sculpting_steel_copy_of_bonesplitter_at_both_equips() {
+    let Some((mut runner, bonesplitter, paladin, steel)) = bonesplitter_board(|scenario, db| {
+        scenario.add_real_card(P0, "Sculpting Steel", Zone::Hand, db)
+    }) else {
+        return;
+    };
+    add_mana(&mut runner, P0, &[ManaType::Colorless; 3]);
+    runner.cast(steel).replacement_choice(0).resolve();
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bonesplitter)),
+        })
+        .expect("Sculpting Steel copies Bonesplitter");
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&steel].name, "Bonesplitter");
+    assert!(
+        matches!(
+            runner.state().objects[&steel].characteristic_set(),
+            CharacteristicSetRef::Copied(_)
+        ),
+        "{:?}",
+        runner.state().objects[&steel].characteristic_set()
+    );
+    cast_puresteel_paladin(&mut runner, paladin);
+
+    assert_old_replay_plays_both_equips(&runner, steel);
+}
+
 /// R-G1 (CR 613.1f + CR 702.6a): under Armed with Proof a Clue's granted equip
 /// {2} follows its own "{2}, Sacrifice this token: Draw a card." Older formats
 /// dropped that equip, so an old recording is refused at it, and still plays

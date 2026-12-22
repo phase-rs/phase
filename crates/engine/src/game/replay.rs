@@ -48,7 +48,7 @@ use super::engine::{
     priority_window_holder, resolve_all_ready_access, resolve_all_ready_prefix, start_game,
     start_game_winner_plays_first, start_game_with_starting_player, ResolveAllReadyAccess,
 };
-use super::game_object::GameObject;
+use super::game_object::{DisplaySource, GameObject};
 use super::match_flow::game_on_board;
 use super::trigger_index::keys_from_trigger_def;
 use super::{players, priority, turn_control};
@@ -1097,19 +1097,25 @@ fn is_equip_slot(definition: &AbilityDefinition) -> bool {
 }
 
 /// CR 111.3 + CR 707.2: whether `object`'s own copiable abilities include a
-/// self-attaching equip — a spec token whose creating text gave it equip, or a
-/// layer-1 copy whose copied values carry one (a token copy takes the token's
-/// body as its own abilities). Older formats could grant such an equip a
-/// second time through the token's own static. A copy effect that cannot be
-/// found counts as a holder (fail closed).
+/// self-attaching equip from a token's creating text — a token fabricated from
+/// a `TokenSpec`, or a layer-1 copy of one (a token copy takes the token's body
+/// as its own abilities). Older formats could grant such an equip a second time
+/// through the token's own static. `DisplaySource::Token` is the marker
+/// `materialize_token_spec_body` sets on exactly those tokens, and a copy
+/// carries its source's; a printed equip (Bonesplitter, or any copy of it) is
+/// `DisplaySource::Card` and never had that duplicate, so it does not count. A
+/// copy effect that cannot be found counts as a holder (fail closed).
 fn holds_own_equip(state: &GameState, object: &GameObject) -> bool {
-    if object.is_token && object.base_abilities.iter().any(is_intrinsic_equip_grant) {
+    if object.is_token
+        && object.display_source == DisplaySource::Token
+        && object.base_abilities.iter().any(is_intrinsic_equip_grant)
+    {
         return true;
     }
     match object.characteristic_set() {
         CharacteristicSetRef::Own => false,
         CharacteristicSetRef::Copied(copy) => {
-            let Some(ContinuousModification::CopyValues { values, .. }) = state
+            let Some(ContinuousModification::CopyValues { values, display }) = state
                 .transient_continuous_effects
                 .iter()
                 .find(|effect| effect.id == copy.continuous_effect_id)
@@ -1117,7 +1123,8 @@ fn holds_own_equip(state: &GameState, object: &GameObject) -> bool {
             else {
                 return true;
             };
-            values.abilities.iter().any(is_intrinsic_equip_grant)
+            display.display_source == DisplaySource::Token
+                && values.abilities.iter().any(is_intrinsic_equip_grant)
         }
     }
 }

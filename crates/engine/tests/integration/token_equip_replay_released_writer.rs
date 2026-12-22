@@ -158,7 +158,7 @@ fn load_released(fixture: &[u8]) -> Released {
         let before = player.seek(seq).expect("the prefix replays");
         assert_eq!(
             (Some(tapped), index),
-            (p0_named(&before, "Sol Ring"), 0),
+            (p0_named(before, "Sol Ring"), 0),
             "the only earlier activation is the Sol Ring tap (seq {seq})"
         );
     }
