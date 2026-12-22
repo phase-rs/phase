@@ -4575,7 +4575,8 @@ fn drive_guide_reveillark(db: &CardDatabase) -> Option<Driven> {
 
 /// Warren Soultrader "Pay 1 life, Sacrifice another creature: Create a Treasure token", Academy
 /// Manufactor's "instead create one of each", Chatterfang's Squirrels as fodder: P0 declines the
-/// first offer and plays the Food period after it.
+/// first offer, one activation a repetition from 18 life, so 17 keep P0 at 1 (CR 704.5a), and plays
+/// the Food period after it.
 fn drive_chatterfang_soultrader(db: &CardDatabase) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
     for card in [
