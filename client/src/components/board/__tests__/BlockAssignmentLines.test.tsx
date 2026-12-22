@@ -165,6 +165,8 @@ describe("BlockAssignmentLines", () => {
     vi.spyOn(document, "elementFromPoint").mockReturnValue(anchors[1]);
     fireEvent.pointerOver(anchors[1]);
     act(() => { vi.advanceTimersByTime(1000); });
+    // A rest counts once the next frame has come; this suite runs frames by hand.
+    act(() => { rafCallbacks.splice(0).forEach((frame) => frame(1016)); });
     expect([opacity("20:100"), opacity("20:101")]).toEqual([null, "0.3"]);
   });
 
