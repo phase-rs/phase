@@ -780,6 +780,76 @@ for (const [name, width, height, hasTouch] of [
   });
 }
 
+interface GapFrame { fading: boolean; places: string; own: { x: number; y: number; width: number; opacity: number } }
+
+/** Plays the Forest at `index` by a flick. Per frame: where the other cards' slots are, counted from the hand's middle, and
+ *  where the played card's slot is while it is still shown. */
+async function playForest(page: Page, index: number, height: number): Promise<GapFrame[]> {
+  const forest = (await shownHand(page))[index];
+  await restingBox(page, forest);
+  const from = await pointOn(page, forest);
+  await page.evaluate((forest) => {
+    const seen: GapFrame[] = [];
+    (window as unknown as { handGap: GapFrame[] }).handGap = seen;
+    const hand = document.querySelector<HTMLElement>("[data-player-hand]")!;
+    const place = (from: Element) => {
+      const sum = { left: 0, top: 0 };
+      for (let node: Element | null = from; node instanceof HTMLElement; node = node.offsetParent) {
+        sum.left += node.offsetLeft;
+        sum.top += node.offsetTop;
+      }
+      return sum;
+    };
+    const frame = () => {
+      const middle = place(hand).left + hand.offsetWidth / 2;
+      const others: number[] = [];
+      let own = seen.at(-1)?.own ?? { x: 0, y: 0, width: 0, opacity: 1 };
+      let fading = false;
+      document.querySelectorAll<HTMLElement>("[data-hand-card]").forEach((card) => {
+        if (card.dataset.objectId !== String(forest)) {
+          others.push(Math.round(place(card).left - middle));
+          return;
+        }
+        fading = true;
+        const { left, top } = place(card);
+        own = { x: left - middle, y: top + card.offsetHeight, width: card.offsetWidth, opacity: Number(getComputedStyle(card).opacity) };
+      });
+      seen.push({ fading, places: others.join(), own });
+      requestAnimationFrame(frame);
+    };
+    frame();
+  }, forest);
+  await mouseDrag(page, from, { x: from.x, y: from.y - height * 0.45 });
+  await expect(page.locator(`[data-hand-card][data-object-id="${forest}"]`)).toHaveCount(0);
+  // Long enough to see a place that changes once the card is gone.
+  await page.waitForTimeout(500);
+  return page.evaluate(() => (window as unknown as { handGap: GapFrame[] }).handGap);
+}
+
+for (const [name, width, height] of [["desktop", 1920, 1080], ["small window", 1100, 700], ["low window, wide fan", 1200, 480]] as const) {
+  test.describe(`${name}, a played card's gap`, () => {
+    test.use({ viewport: { width, height } });
+
+    for (const hand of [HAND, ["forest"]]) {
+      test(`${hand.length} in hand: the others get their new places while the played card still fades where it was`, async ({ page }) => {
+        await loadHand(page, 2, hand);
+        const seen = await playForest(page, hand.indexOf("forest"), height);
+        const last = seen.findLastIndex(({ fading }) => fading);
+        expect(seen[last].own.opacity, "the played card was seen fading").toBeLessThan(0.9);
+        if (hand.length > 1) expect(seen[last].places, "the hand got new places").not.toBe(seen[0].places);
+        const starts = seen.findIndex(({ own }) => own.opacity < 1);
+        expect(new Set(seen.slice(starts, last + 1).map(({ places }) => places)).size, "all have their places when its fade starts").toBe(1);
+        expect(new Set(seen.slice(last).map(({ places }) => places)).size, "no place changes once the played card is gone").toBe(1);
+        for (const { own } of seen) {
+          expect(Math.abs(own.x - seen[0].own.x), "the played card did not slide").toBeLessThanOrEqual(1);
+          expect(Math.abs(own.y - seen[0].own.y), "nor sink").toBeLessThanOrEqual(1);
+          expect(Math.abs(own.width - seen[0].own.width), "nor change size").toBeLessThanOrEqual(1);
+        }
+      });
+    }
+  });
+}
+
 for (const seats of [2, 4]) {
   test.describe(`${seats} players, iPad portrait, touch hold`, () => {
     test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true });

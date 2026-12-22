@@ -380,9 +380,10 @@ export function handHoldPatchGeometry(
   const layerRect = layer.getBoundingClientRect();
   const cardWidth = card?.offsetWidth ?? layerRect.width;
   if (!(cardWidth > 0)) return undefined;
-  const covering = card?.parentElement?.nextElementSibling?.querySelector<HTMLElement>(
-    "[data-hand-card], [data-zone-fan-card], [data-fan-edge]",
-  ) ?? null;
+  let next = card?.parentElement?.nextElementSibling;
+  // A leaving card covers nothing: the one after it moves up.
+  while (next?.hasAttribute("inert")) next = next.nextElementSibling;
+  const covering = next?.querySelector<HTMLElement>("[data-hand-card], [data-zone-fan-card], [data-fan-edge]") ?? null;
   const nextMargin = covering ? Number.parseFloat(getComputedStyle(covering).marginLeft) || 0 : 0;
   const strip = cardWidth + Math.min(0, nextMargin);
   const cardLeft = card?.offsetLeft ?? 0;

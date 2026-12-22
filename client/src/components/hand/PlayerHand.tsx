@@ -109,8 +109,13 @@ const DROP_ARROW_PX = 28;
 // stays on the gap center for any fan tilt.
 const ARROW_TIP_FRAC = 20 / 24;
 
+/** The hand's cards, without the leaving ones: those are out of the row. */
+function cardsInRow(container: HTMLElement) {
+  return Array.from(container.querySelectorAll<HTMLElement>(HAND_REORDER_SELECTOR)).filter((el) => !el.closest("[inert]"));
+}
+
 function readHandRects(container: HTMLElement) {
-  return Array.from(container.querySelectorAll<HTMLElement>(HAND_REORDER_SELECTOR), (el) => {
+  return cardsInRow(container).map((el) => {
     const { left, width, top, height } = el.getBoundingClientRect();
     return { objectId: Number(el.dataset.objectId), left, width, top, height };
   });
@@ -762,7 +767,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       // Same selector as the handleDrag sweep: the measurement assumes cards[0]
       // carries margin-left 0 and cards[1] the fan overlap, which only holds for
       // the hand's own cards, not the wings.
-      const cards = container?.querySelectorAll<HTMLElement>(HAND_REORDER_SELECTOR);
+      const cards = container ? cardsInRow(container) : undefined;
       if (cards && cards.length >= 2) {
         const cs0 = getComputedStyle(cards[0]);
         const cardWidthPx = parseFloat(cs0.width);
