@@ -206,9 +206,14 @@ fn entry_candidates_and_real_play() {
         assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
         assert_eq!(r.state().objects[&id].tapped, tapped, "{name}");
         assert_eq!(r.state().players[0].life, 40);
-        if name != "Thran Portal"
-            && !(name == "Port Town" && witness == Some("Prairie Stream") && tapped)
-        {
+        if name == "Thran Portal" {
+            // A replacement order is not a life payment. With no order prompt,
+            // the named choice settles untapped and still gives no forecast.
+            let facts = analyze(&root);
+            assert!(matches!(facts.lands.as_slice(), [None]));
+            assert_eq!(facts.work.decline_queries, u32::from(tapped));
+            assert_eq!(facts.work.continuation_submissions, u32::from(!tapped));
+        } else if !(name == "Port Town" && witness == Some("Prairie Stream") && tapped) {
             let facts = analyze(&root);
             assert_eq!(
                 fact(&facts, id).entry,
@@ -413,6 +418,87 @@ fn e4_copy_land_outlook() {
             basic.tapped_left_behind, None,
             "graveyard land: {available}"
         );
+    }
+}
+
+#[test]
+fn modal_face_first_drop_is_unsupported() {
+    let (mut r, ids) = position(&[], &["Branchloft Pathway"]);
+    let analysis = analyze(r.state());
+    assert!(matches!(analysis.lands.as_slice(), [None]));
+    assert_eq!(analysis.work.continuation_submissions, 0);
+    play(&mut r, ids[0]);
+    // CR 712.12: the player chooses a land face before it enters.
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ModalFaceChoice { player: P0, .. }
+    ));
+    r.act(GameAction::ChooseModalFace { back_face: true })
+        .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().stack.is_empty());
+    assert_eq!(r.state().objects[&ids[0]].zone, Zone::Battlefield);
+    assert_eq!(r.state().objects[&ids[0]].name, "Boulderloft Pathway");
+}
+
+#[test]
+fn named_choice_first_drop_requires_tapped_entry() {
+    for (name, tapped) in [("Unclaimed Territory", false), ("Thriving Grove", true)] {
+        let (mut r, ids) = position(&[], &[name]);
+        let id = ids[0];
+        let lands = issued(r.state());
+        assert_eq!(lands.len(), 1);
+        assert!(
+            matches!(lands[0].action, GameAction::PlayLand { object_id, .. } if object_id == id)
+        );
+        let analysis = analyze_land_plays(r.state(), P0, &lands, LIMITS, Deadline::none()).unwrap();
+        assert_eq!(analysis.lands.len(), 1);
+        assert_eq!(analysis.work.continuation_submissions, 1);
+
+        r.act(lands[0].action.clone()).unwrap();
+        // CR 614.12a: the choice belongs to this pending entry.
+        let WaitingFor::NamedChoice {
+            player: P0,
+            source: Some(src),
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!("{name}: expected a named choice");
+        };
+        assert_eq!(
+            src.binding,
+            engine::types::game_state::NamedChoiceSourceBinding::PendingEntry
+        );
+        assert_eq!(src.prompt.identity.reference.object_id, id);
+        let answer = legal_actions(r.state())
+            .into_iter()
+            .find(|a| matches!(a, GameAction::ChooseOption { .. }))
+            .unwrap();
+        r.act(answer).unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert!(r.state().stack.is_empty());
+        let entrant = &r.state().objects[&id];
+        assert_eq!(entrant.zone, Zone::Battlefield);
+        assert_eq!(entrant.controller, P0);
+        // CR 110.5b: only Grove overrides the default untapped entry.
+        assert_eq!(entrant.tapped, tapped, "{name}");
+        if tapped {
+            let facts = analysis.lands[0].as_ref().unwrap();
+            assert_eq!(facts.land, id);
+            assert_eq!(facts.entry, EtbTapState::Tapped);
+        } else {
+            assert!(
+                analysis.lands[0].is_none(),
+                "{name}: {:?}",
+                analysis.lands[0]
+            );
+        }
     }
 }
 

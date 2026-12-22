@@ -13077,6 +13077,137 @@ pub(crate) mod land_tests {
         check_enabled_competition(&["Llanowar Elves", "Ponder", "Opt"], "Island");
     }
 
+    fn assert_safe_pair(
+        analysis: &engine::ai_support::LandAnalysis,
+        forest: ObjectId,
+        temple: ObjectId,
+        other_tapped: u8,
+    ) {
+        for (id, left) in [(forest, 1 + other_tapped), (temple, other_tapped)] {
+            let facts = analysis
+                .lands
+                .iter()
+                .flatten()
+                .find(|f| f.land == id)
+                .unwrap();
+            assert_eq!(facts.rider, engine::ai_support::LandRider::None);
+            assert_eq!(facts.enabled_now.as_deref(), Some([].as_slice()));
+            assert_eq!(facts.tapped_left_behind, Some(left));
+        }
+    }
+
+    #[test]
+    fn loss_preserves_ranking_between_safe_lands() {
+        use engine::ai_support::{LandRider, ReturnPool, UnlessPayment};
+        for phase in [Phase::PreCombatMain, Phase::PostCombatMain] {
+            for (name, rider) in [
+                (
+                    "Gateway Plaza",
+                    LandRider::SacrificeUnless {
+                        payment: UnlessPayment::Unpayable,
+                    },
+                ),
+                (
+                    "Simic Growth Chamber",
+                    LandRider::ReturnsLand {
+                        pool: ReturnPool::OnlyTheEntrant,
+                    },
+                ),
+            ] {
+                let (s, ids, _) = setup(
+                    &[],
+                    &[name, "Forest", "Temple of Enlightenment"],
+                    &[],
+                    phase,
+                    FormatConfig::standard(),
+                );
+                let (_, analysis) = analyze_issued(&s);
+                let loss = analysis
+                    .lands
+                    .iter()
+                    .flatten()
+                    .find(|f| f.land == ids[0])
+                    .unwrap();
+                assert_eq!(loss.rider, rider, "{name}");
+                assert_safe_pair(&analysis, ids[1], ids[2], 1);
+                check(&s, &hard(), &ids, &ids[2..], phase == Phase::PreCombatMain);
+            }
+        }
+    }
+
+    #[test]
+    fn no_safe_land_keeps_postcombat_pass() {
+        use engine::ai_support::{LandRider, ReturnPool, UnlessPayment};
+        let postcombat = |board: &[&str], lands: &[&str]| {
+            setup(
+                board,
+                lands,
+                &[],
+                Phase::PostCombatMain,
+                FormatConfig::standard(),
+            )
+        };
+        let (s, ids, _) = postcombat(&[], &["Gateway Plaza", "Simic Growth Chamber"]);
+        check(&s, &hard(), &ids, &[], true);
+
+        for (name, rider) in [
+            (
+                "Gateway Plaza",
+                LandRider::SacrificeUnless {
+                    payment: UnlessPayment::Payable,
+                },
+            ),
+            (
+                "Simic Growth Chamber",
+                LandRider::ReturnsLand {
+                    pool: ReturnPool::OtherLandsAvailable,
+                },
+            ),
+        ] {
+            let (s, ids, _) = postcombat(&["Forest"; 2], &[name]);
+            let (_, analysis) = analyze_issued(&s);
+            assert_eq!(analysis.lands[0].as_ref().unwrap().rider, rider);
+            check(&s, &hard(), &ids, &ids, true);
+        }
+
+        let (s, ids, _) = postcombat(&["Lotus Cobra"], &["Forest"]);
+        let (_, analysis) = analyze_issued(&s);
+        let forest = analysis.lands[0].as_ref().unwrap();
+        assert_eq!(forest.enabled_now, None);
+        assert_eq!(forest.tapped_left_behind, Some(0));
+        check(&s, &hard(), &ids, &ids, true);
+
+        let (s, ids, _) = postcombat(&[], &["Branchloft Pathway", "Forest"]);
+        let (_, analysis) = analyze_issued(&s);
+        let forest = analysis
+            .lands
+            .iter()
+            .flatten()
+            .find(|f| f.land == ids[1])
+            .unwrap();
+        assert_eq!(forest.enabled_now.as_deref(), Some([].as_slice()));
+        assert_eq!(forest.tapped_left_behind, None);
+        check(&s, &hard(), &ids, &ids, true);
+    }
+
+    #[test]
+    fn missing_entry_disables_ranking_between_safe_lands() {
+        let (s, ids, _) = setup(
+            &[],
+            &["Unclaimed Territory", "Forest", "Temple of Enlightenment"],
+            &[],
+            Phase::PostCombatMain,
+            FormatConfig::standard(),
+        );
+        let (issued, analysis) = analyze_issued(&s);
+        let index = issued.iter().position(|c| {
+            matches!(c.action, GameAction::PlayLand { object_id, .. } if object_id == ids[0])
+        }).unwrap();
+        assert!(analysis.lands[index].is_none());
+        assert_safe_pair(&analysis, ids[1], ids[2], 0);
+        check(&s, &hard(), &ids, &ids, false);
+    }
+
     #[test]
     fn unknown_disables_ranking_between_safe_lands() {
         for phase in [Phase::PreCombatMain, Phase::PostCombatMain] {
@@ -13090,17 +13221,7 @@ pub(crate) mod land_tests {
             );
             // Forest and Temple are both Safe and both survive alongside the Unknown Bridge.
             let (_, analysis) = analyze_issued(&s);
-            for (id, left) in [(ids[1], 2), (ids[2], 1)] {
-                let facts = analysis
-                    .lands
-                    .iter()
-                    .flatten()
-                    .find(|f| f.land == id)
-                    .unwrap();
-                assert_eq!(facts.rider, engine::ai_support::LandRider::None);
-                assert_eq!(facts.enabled_now.as_deref(), Some([].as_slice()));
-                assert_eq!(facts.tapped_left_behind, Some(left));
-            }
+            assert_safe_pair(&analysis, ids[1], ids[2], 1);
             check(&s, &hard(), &ids, &ids, pass);
             let (s, ids, _) = setup(
                 &[],
