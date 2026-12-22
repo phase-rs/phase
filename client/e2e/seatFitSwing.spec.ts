@@ -310,4 +310,15 @@ test("an opponent's creature row settles on one layout over twelve small resizes
     await restore(page, board(crowded));
     expect(await settled()).toBe(seen.at(-1));
   });
+  await test.step("the folded row stays inside its seat on a phone with the log open", async () => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+    expect(await settled()).toMatch(/^folded/);
+    const below = await page.getByTestId("player-area-1").evaluate((area) => {
+      const seat = Array.from(area.querySelectorAll<HTMLElement>(":scope > *")).find((node) => !node.hasAttribute("data-seat-hold"))!;
+      const card = area.querySelector("[data-pile-layout] [data-permanent-card]")!.getBoundingClientRect();
+      return card.bottom - seat.parentElement!.getBoundingClientRect().bottom;
+    });
+    expect(below, "px of the front card below its seat").toBeLessThanOrEqual(1);
+  });
 });
