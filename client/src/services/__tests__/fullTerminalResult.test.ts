@@ -69,6 +69,29 @@ describe("terminal view compatibility", () => {
     expect(normalizeTerminalFinalView(finalView)).toBe(finalView);
   });
 
+  it.each([
+    { faceDown: false, partner: { kind: "paired", partner_name: "Grizzly Bears" } },
+    { faceDown: true, partner: { kind: "paired" } },
+  ])("names a soulbond partner only while its face is up (face down: $faceDown)", ({ faceDown, partner }) => {
+    const [paladin, bears] = [5, 6];
+    const object = { ...finalView.objects[5], keywords: [] };
+    const old = {
+      ...finalView,
+      battlefield: [paladin, bears],
+      objects: {
+        ...finalView.objects,
+        [paladin]: { ...object, name: "Silverblade Paladin", paired_with: bears },
+        // The filtered view of a face-down permanent has no name of its own.
+        [bears]: { ...object, id: bears, name: faceDown ? "Hidden Card" : "Grizzly Bears", face_down: faceDown, paired_with: paladin },
+      },
+      derived: { turn: finalView.derived?.turn, battlefield_keyword_badges: {} },
+    } as GameState;
+    expect(normalizeTerminalFinalView(old).derived?.battlefield_statuses).toEqual({
+      [paladin]: [partner],
+      [bears]: [{ kind: "paired", partner_name: "Silverblade Paladin" }],
+    });
+  });
+
   it("recovers explicit status facts but does not use a nonpublic source or add a map-only unblockable badge", () => {
     const object = finalView.objects[5];
     const derived = {
@@ -102,7 +125,7 @@ describe("terminal view compatibility", () => {
         { kind: "goaded", players: [1] }, { kind: "suspected" }, { kind: "ring_bearer" },
         { kind: "cant_be_blocked", source_name: "Wind Drake" }, { kind: "paired" }, { kind: "class_level", level: 2 },
       ],
-      6: [{ kind: "phased_out" }, { kind: "cant_be_blocked" }, { kind: "paired" }],
+      6: [{ kind: "phased_out" }, { kind: "cant_be_blocked" }, { kind: "paired", partner_name: "Wind Drake" }],
       7: [{ kind: "solved" }],
       8: [{ kind: "cant_be_blocked" }],
     });

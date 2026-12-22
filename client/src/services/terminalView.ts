@@ -99,7 +99,12 @@ export function normalizeTerminalFinalView(view: GameState): GameState {
       rows.push(typeof name === "string" && name.length > 0
         ? { kind: "cant_be_blocked", source_name: name } : { kind: "cant_be_blocked" });
     }
-    if (isId(object.paired_with) && object.paired_with !== id) rows.push({ kind: "paired" });
+    if (isId(object.paired_with) && object.paired_with !== id) {
+      // Without a name the list says "Face-down card", so name a partner whose face is up.
+      const partner = record(objects[object.paired_with]);
+      const name = partner?.face_down === false ? partner.name : undefined;
+      rows.push(typeof name === "string" && name.length > 0 ? { kind: "paired", partner_name: name } : { kind: "paired" });
+    }
     if (publicFace && isId(object.class_level) && object.class_level > 0 && object.class_level <= 255) {
       rows.push({ kind: "class_level", level: object.class_level });
     }
