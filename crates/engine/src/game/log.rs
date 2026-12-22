@@ -468,8 +468,9 @@ fn name_at_event_time(
 /// The picture the board shows for the token `segments` names first. A later card's picture
 /// would sit beside the wrong name, so only the first card counts.
 ///
-/// CR 708.2 + CR 707.2: a face-down permanent, and a face-up copy of one, has no name. The
-/// object may still hold the hidden token's picture, so a blank name gets none.
+/// CR 708.2 + CR 707.2: a face-down permanent has no name of its own, so a face-up copy of one
+/// gets none from it. The object may still hold the hidden token's picture, so a blank name gets
+/// none.
 ///
 /// A row can take the name its token has after the batch, when a later event has turned it face up
 /// (CR 708.8). So a token that was still face down at `from_index`, the position after the row's
