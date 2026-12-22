@@ -203,13 +203,13 @@ const listeners: [string, (event: PointerEvent) => void][] = [
 
 const contactTypes = ["pointerover", "pointermove", "pointerdown"];
 
-/** Where each finger last was with no moving bubble under it. */
+/** Where each pointer last was with no moving bubble under it. */
 const barePoints = new Map<number, { clientX: number; clientY: number }>();
 
 /**
- * A finger on the stack's moving bubble touches the bubble, not the card the bubble lets a
- * hovering mouse reach. A bubble that slides over a resting finger, and comes to rest there,
- * does not end that finger's contact with its card; a finger that slides onto the bubble has left the card.
+ * A pointer on the stack's moving bubble touches the bubble, not the card whose hover the
+ * bubble lets through. A bubble that slides over a resting pointer, and comes to rest over a
+ * finger, does not end that pointer's contact with its card; a pointer that slides onto the bubble has left the card.
  */
 function trackPointer(event: Event): void {
   const pointer = event as PointerEvent;
@@ -217,11 +217,13 @@ function trackPointer(event: Event): void {
   if (contactTypes.includes(pointer.type)) {
     if (isMovingCalloutContact(pointer) || isSettledCalloutContact(pointer)) {
       const last = barePoints.get(pointerId);
-      if (pointer.pointerType !== "mouse" && !(last && hasCalloutCome(last, pointer))) pointerOverTouchable(pointerId, null);
+      if (!last || !hasCalloutCome(last, pointer)) pointerOverTouchable(pointerId, null);
       return;
     }
-    if (pointer.pointerType !== "mouse") barePoints.set(pointerId, { clientX, clientY });
-  } else if (pointer.type !== "pointerout") barePoints.delete(pointerId);
+    barePoints.set(pointerId, { clientX, clientY });
+  } else if (pointer.type === "pointerout" ? pointer.relatedTarget === null : pointer.pointerType === "touch") {
+    barePoints.delete(pointerId);
+  }
   for (const [type, listener] of listeners) if (type === pointer.type) listener(pointer);
 }
 

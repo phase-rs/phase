@@ -63,6 +63,8 @@ interface Press {
   target: EventTarget | null;
   /** The bubble's own control that a swallowed press landed on. */
   control: HTMLElement | null;
+  /** Whether that control was still under the pointer when it let go. */
+  releasedOnControl: boolean;
   /** Where it was pressed, then where it was let go: its click and context menu come there. */
   clientX: number;
   clientY: number;
@@ -162,7 +164,7 @@ function remember(event: PointerEvent, swallowed: boolean, control: HTMLElement 
   const { pointerId: id, clientX, clientY, button, pointerType, ctrlKey } = event;
   const isFinger = pointerType === "touch";
   presses.set(id, {
-    id, swallowed, target: event.target, control, clientX, clientY, button, opensMenu: button === 2 || ctrlKey || isFinger, isFinger,
+    id, swallowed, target: event.target, control, releasedOnControl: false, clientX, clientY, button, opensMenu: button === 2 || ctrlKey || isFinger, isFinger,
     down: true, slid: false, clicked: false, menuSent: false, cancelled: false, order: pressCount += 1, releasedAt: 0, expiry: 0,
   });
 }
@@ -187,6 +189,7 @@ function listen() {
     press.releasedAt = event.timeStamp;
     if (event.type === "pointercancel") press.cancelled = true;
     else [press.clientX, press.clientY] = [event.clientX, event.clientY];
+    press.releasedOnControl = press.control?.contains(calloutAt(event.clientX, event.clientY)) ?? false;
     presses.delete(press.id);
     presses.set(press.id, press);
     press.expiry = window.setTimeout(() => forget(press), LATE_CLICK_MS);
@@ -211,7 +214,7 @@ function listen() {
     event.stopPropagation();
     // The bubble took no pointer, so the browser aimed this click at what is beneath it. As on
     // any button, the release has to be on the control too: the bubble can have moved it away.
-    if (event.type !== "click" || !press.control?.contains(calloutAt(event.clientX, event.clientY))) return;
+    if (event.type !== "click" || !press.control?.isConnected || !press.releasedOnControl) return;
     press.control.focus({ preventScroll: true });
     press.control.click();
   };
@@ -243,11 +246,10 @@ export function swallowPress(event: PointerEvent): void {
  * Whether this contact is with a moving bubble rather than with the card beneath it: a finger
  * on it, or any press on it. A finger that pressed it and has stayed there is still one when
  * the bubble moves off from under it. While the bubble is still where the finger pressed, it is
- * the finger that slid off, and it touches what it slides onto. A mouse that only hovers is not
- * one: its hover passes through.
+ * the finger that slid off, and it touches what it slides onto. A mouse is one too: its hover
+ * passes through to the card beneath, to keep a preview, but it does not touch that card.
  */
 export function isMovingCalloutContact(event: PointerEvent): boolean {
-  if (event.pointerType === "mouse" && event.type !== "pointerdown") return false;
   if (isOnMovingCallout(event.clientX, event.clientY)) return true;
   const press = presses.get(event.pointerId);
   return press?.swallowed === true && press.down && !press.slid && isWithin(RESTING_PX, press, event)
@@ -260,9 +262,9 @@ export function isSettledCalloutContact(event: PointerEvent): boolean {
 }
 
 /**
- * Whether a bubble has slid over a finger that rests, last seen at `from` with no bubble
+ * Whether a bubble has slid over a pointer that rests, last seen at `from` with no bubble
  * there and now under one, which may have come to rest since: the bubble covers that point as
- * well, and the finger has not slid.
+ * well, and the pointer has not slid.
  */
 export function hasCalloutCome(from: ClientPoint, now: ClientPoint): boolean {
   return isWithin(RESTING_PX, from, now) && calloutAt(from.clientX, from.clientY) !== null;

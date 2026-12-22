@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEven
 import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 
+import { isMouseHovering, subscribeMouseHovering } from "./hoveringMouse.ts";
 import { isOnMovingCallout, registerMovingCallout, swallowPress } from "./calloutPress.ts";
 import { stackCalloutArea, stackCalloutSideRoom } from "./stackCalloutArea.ts";
 import { stackCalloutVariants } from "./stackCalloutMotion.ts";
@@ -107,6 +108,7 @@ export function StackCallout({
   const [takesPointer, setTakesPointer] = useState(false);
   // The pointers inside it: a finger that lifts does not take the mouse out.
   const pointersInsideRef = useRef(new Set<number>());
+  const mouseHovers = useSyncExternalStore(subscribeMouseHovering, isMouseHovering);
   // The board the bubble is drawn in. The bubble renders inside its card, whose ref attaches
   // after this component's layout effects, so the follow loop finds the board once the card is in.
   const [host, setHost] = useState<HTMLElement | null>(null);
@@ -134,10 +136,11 @@ export function StackCallout({
   // back: while its place or its entrance moves it takes no pointer, unless the pointer is
   // already inside it (taking it away there would close the bubble under someone using it);
   // once it has entered and its place has held for a few frames, it takes the pointer again.
-  // Leaving never takes one.
+  // Leaving never takes one. Only a mouse has a hover to keep: with none over the page, as on
+  // a phone, the bubble takes its own taps and scrolling from the first.
   const syncTakesPointer = () => {
     const atRest = enteredRef.current && pointerHeldFramesRef.current >= POINTER_REST_FRAMES;
-    setTakesPointer(isPresent && (pointersInsideRef.current.size > 0 || atRest));
+    setTakesPointer(isPresent && (pointersInsideRef.current.size > 0 || atRest || !mouseHovers));
   };
   const pointerEnter = (event: ReactPointerEvent) => {
     pointersInsideRef.current.add(event.pointerId);

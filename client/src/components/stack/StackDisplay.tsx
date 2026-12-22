@@ -7,6 +7,7 @@ import { onScreen } from "../animation/cardVfx/cardAnchors.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { isOnMovingCallout } from "./calloutPress.ts";
+import { subscribeMouseHovering } from "./hoveringMouse.ts";
 import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { StackEntry } from "./StackEntry.tsx";
 import {
@@ -492,6 +493,9 @@ export function StackDisplay({
   useEffect(() => {
     if (hasStack) setPanelExited(false);
   }, [hasStack]);
+
+  // A bubble that opens has to know at once whether a mouse is over the page.
+  useEffect(() => subscribeMouseHovering(() => {}), []);
 
   const holdsSelection = pinnedStackEntryId !== null || claimedStackEntryId !== null;
   useEffect(() => {

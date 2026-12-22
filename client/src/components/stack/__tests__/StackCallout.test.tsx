@@ -3,6 +3,7 @@ import { AnimatePresence } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
+import { subscribeMouseHovering } from "../hoveringMouse.ts";
 import { StackCallout } from "../StackCallout.tsx";
 import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX, stackCalloutWidthPx } from "../stackLayout.ts";
 
@@ -334,6 +335,9 @@ describe("StackCallout pointer", () => {
   beforeEach(() => {
     hitElement = null;
     seenPointerEvents = null;
+    const release = subscribeMouseHovering(() => {});
+    window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "mouse" }));
+    release();
     Object.defineProperty(document, "elementFromPoint", {
       configurable: true,
       writable: true,
@@ -389,6 +393,10 @@ describe("StackCallout pointer", () => {
   // The entrance reports its end through a promise, so frames are awaited here.
   async function advanceFrame() {
     await act(() => vi.advanceTimersByTimeAsync(16));
+  }
+
+  function advanceNow() {
+    act(() => { vi.advanceTimersByTime(16); });
   }
 
   /** The bubble once it is placed, has entered and is at rest. */
@@ -465,6 +473,26 @@ describe("StackCallout pointer", () => {
     }
     // Once its place has held for a few frames, and its entrance has played, it takes the pointer back.
     expect(await takesPointerWithin(bubble, 30)).toBe(true);
+  });
+
+  it("takes the pointer from the first with no mouse over the page, and lets it through once one is", () => {
+    setUp();
+    const seen = (pointerType: string, type = "pointermove") => act(() => {
+      document.body.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 3, pointerType, relatedTarget: null }));
+    });
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble).toHaveClass("pointer-events-none");
+    seen("touch", "pointerdown");
+    advanceNow();
+    expect(bubble).not.toHaveClass("pointer-events-none");
+    seen("mouse");
+    advanceNow();
+    expect(bubble).toHaveClass("pointer-events-none");
+    seen("mouse", "pointerout");
+    advanceNow();
+    expect(bubble).not.toHaveClass("pointer-events-none");
+    seen("mouse");
   });
 
   it("takes no pointer when a resting bubble's card starts moving again, until it rests again", async () => {
@@ -618,7 +646,7 @@ describe("StackCallout pointer", () => {
     expect(events).toEqual(["native:pointerup"]);
   });
 
-  it.each(CLICK_FORMS)("works the bubble's own button when it is tapped while the bubble moves, and not the land (%s)", (_browser, form) => {
+  it.each(CLICK_FORMS)("works the bubble's own button when it is clicked while the bubble moves, and not the land (%s)", (_browser, form) => {
     setUp();
     const events: string[] = [];
     const onControl = vi.fn();
@@ -628,18 +656,19 @@ describe("StackCallout pointer", () => {
     expect(screen.getByTestId("stack-callout")).toHaveClass("pointer-events-none");
     hitElement = control;
 
-    dispatchPress(land, 1, "touch");
+    dispatchPress(land, 1, "mouse");
     expect(onControl).not.toHaveBeenCalled();
-    dispatchRelease(land, 1, "touch");
+    dispatchRelease(land, 1, "mouse");
     act(() => { dispatchClick(land, form, 1); });
     expect(onControl).toHaveBeenCalledOnce();
     expect(events).toEqual(["native:pointerup"]);
 
-    // When it has moved off the pointer by the release, or was pressed with another button, it stays as it is.
-    dispatchPress(land, 1, "touch");
+    // When it has moved off the resting pointer by the release, even if it is back by the click,
+    // or was pressed with another button, it stays as it is.
+    dispatchPress(land, 1, "mouse");
     hitElement = screen.getByTestId("stack-callout-content");
-    land.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 60, clientY: 20, pointerId: 1, pointerType: "touch" }));
-    dispatchRelease(land, 1, "touch");
+    dispatchRelease(land, 1, "mouse");
+    hitElement = control;
     act(() => { dispatchClick(land, form, 1); });
     hitElement = control;
     dispatchPointer("pointerdown", land, 1, "mouse", 2);

@@ -67,9 +67,22 @@ describe("Un-card touches and the stack's moving bubble", () => {
     expect(dispatched).toEqual([]);
   });
 
-  it("a mouse hovers through the bubble and touches the card", () => {
+  it("a mouse that moves onto the bubble does not touch the card hidden beneath it", () => {
     send("pointerover", 1, "mouse");
     send("pointermove", 1, "mouse");
+    expect(dispatched).toEqual([]);
+    bubbleLeaves();
+    send("pointermove", 1, "mouse", 5);
+    expect(dispatched).toEqual([touchAction]);
+  });
+
+  it("a bubble that slides over a still mouse and off again leaves its one touch", () => {
+    bubbleLeaves();
+    send("pointerover", 1, "mouse");
+    bubbleArrives();
+    send("pointerover", 1, "mouse");
+    bubbleLeaves();
+    send("pointerover", 1, "mouse");
     expect(dispatched).toEqual([touchAction]);
   });
 
