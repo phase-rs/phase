@@ -48,8 +48,8 @@ export function nudgeFootprint(nudge: Box, rail: Box, layoutRowGap: number, scal
 export const HIDDEN_ROUNDING_PX = 1;
 
 /**
- * Whether a first-run hint in the action rail would sit over an opponent's
- * battlefield rows. The rail is bottom- and right-anchored, so the hint's band
+ * Whether a first-run hint in the action rail would sit over a card or row it
+ * must keep clear of. The rail is bottom- and right-anchored, so the hint's band
  * is its footprint (at the rail's live scale) on top of the rest of the rail,
  * against the rail's right edge. The band includes the gap below the hint, so
  * the shown and hidden readings cover the same pixels (no flicker), up to
@@ -60,42 +60,48 @@ export const HIDDEN_ROUNDING_PX = 1;
  * yielding again. Only that band counts: the rail's own controls are not the
  * hint's to clear.
  */
-export function nudgeWouldCoverOpponentRows(
+export function nudgeWouldCoverCards(
   rail: Box,
   nudgeShown: boolean,
   footprint: NudgeFootprint | null,
   scale: RailScale,
-  opponentRows: readonly Box[],
+  boxes: readonly Box[],
 ): boolean {
   if (footprint === null || footprint.height <= 0) return false;
   const height = footprint.height * scale.y;
   const top = nudgeShown ? rail.top : rail.top - height - HIDDEN_ROUNDING_PX;
   const bottom = nudgeShown ? rail.top + height : rail.top;
   const band: Box = { left: rail.right - footprint.width * scale.x, right: rail.right, top, bottom };
-  return opponentRows.some((row) =>
-    row.right > band.left && row.left < band.right
-    && row.bottom > band.top && row.top < band.bottom);
+  return boxes.some((box) =>
+    box.right > band.left && box.left < band.right
+    && box.bottom > band.top && box.top < band.bottom);
 }
 
 const RAIL_SELECTOR = "[data-mobile-action-right]";
 const NUDGE_SELECTOR = "[data-rail-nudge]";
 /** The focused opponent's rows viewport: the hint keeps clear of all of it. */
 const OPPONENT_ROWS_SELECTOR = "[data-opponent-rows]";
-/** An opponent's row outside that viewport: the hint keeps clear of its cards. */
-const OPPONENT_CARDS_SELECTOR = "[data-opponent-cards]";
+/**
+ * The roots of the cards the hint keeps clear of: an opponent's rows outside a
+ * focused viewport (`data-opponent-cards`), and the viewer's own battlefield
+ * rows (`data-player-cards`, marked on the row content so the HUD over it is
+ * not a card) and hand (`data-player-hand`). The marks survive
+ * `useFitSeatZoom`'s still copy (`PAINTED_DATA`).
+ */
+const CARD_HOLDERS_SELECTOR = "[data-opponent-cards], [data-player-cards], [data-player-hand]";
 /**
  * The roots of what a row paints: each card, each element that stands for one
  * object or a group of them (a collapsed lands or support summary, a commander
- * card, an emblem chip), each control, the command dock, and each surface
- * marked `data-board-surface` (a card group with its badges, a summary tile
- * with its grip, a creature-grid header chip). Everything inside a root that
- * shows counts (`paintedBoxes`), so a card's exile ghosts, keyword strip,
+ * card, an emblem chip), each control, the command dock, each surface marked
+ * `data-board-surface` (a card group with its badges, a summary tile with its
+ * grip, a creature-grid header chip), and a companion card. Everything inside
+ * a root that shows counts (`paintedBoxes`), so a card's exile ghosts, keyword strip,
  * attachments, arrow and corner badges count even where they reach past the
  * card.
  */
 const SURFACE_ROOT_SELECTOR = [
   "[data-permanent-card]", "[data-grouped-ids]", "[data-object-id]", "[data-command-dock]",
-  "[data-board-surface]", "button", '[role="button"]', '[role="slider"]',
+  "[data-board-surface]", "[data-companion-fan-card]", "button", '[role="button"]', '[role="slider"]',
 ].join(", ");
 
 /** Computed `visibility` values that paint nothing. */
@@ -157,8 +163,8 @@ function drawsNothingItself(element: Element): boolean {
 }
 
 /**
- * Every box an opponent row shows: each element under a surface root, as much
- * of it as its scrollports show. Boxes are kept apart (never one union), and
+ * Every box a protected card row or the hand shows: each element under a
+ * surface root, as much of it as its scrollports show. Boxes are kept apart (never one union), and
  * empty ones are skipped, so a hidden element never stretches a box. Two
  * kinds of element do not count, though their boxes remain:
  * - one whose computed `visibility` is `hidden` or `collapse`: a card veiled
@@ -181,7 +187,7 @@ function drawsNothingItself(element: Element): boolean {
 function paintedBoxes(holder: Element): DOMRect[] {
   const elements = new Set<Element>();
   for (const root of Array.from(holder.querySelectorAll(SURFACE_ROOT_SELECTOR))) {
-    if (elements.has(root)) continue;
+    if (elements.has(root) || root.closest("[data-layout-control]")) continue;
     elements.add(root);
     for (const inner of Array.from(root.querySelectorAll("*"))) elements.add(inner);
   }
@@ -242,24 +248,32 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
 /**
  * A first-run hint in the action rail (Learn Flow, then Sandbox tools, then
  * Report a card) yields (is not drawn) only while drawing it would put it over
- * an opponent's battlefield rows, so a land or an attached card there is never
- * covered. Everywhere the rail has room it shows as before. Measured from the
- * live rectangles, never a height constant. `wantedNudge` names the hint the
- * game wants in the rail (null for none); `boardLayout` names the board layout
- * in effect, since switching between the split and focused multiplayer boards
- * remounts the opponent rows.
+ * an opponent's battlefield rows or the viewer's own cards, so a land, an
+ * attached card, an exile ghost or a hand card there is never covered.
+ * Everywhere the rail has room it shows as before. Measured from the live
+ * rectangles, never a height constant. `wantedNudge` names the hint the game
+ * wants in the rail (null for none); `boardLayout` names the board layout in
+ * effect, since switching between the split and focused multiplayer boards
+ * remounts the protected rows.
  *
  * What it keeps clear of, in every board layout: the focused opponent's rows
  * viewport (`data-opponent-rows`: other, lands, support and command) as a
  * whole, and everything painted in the rows marked `data-opponent-cards`:
  * each opponent's creatures (the row of cards, or the crowded creature grid)
- * and a split pane's other row and middle row. What a row paints is each
- * element under a surface root (`SURFACE_ROOT_SELECTOR`), each as its live
- * rectangle as much as its scrollports show: a tapped or attached card, its
- * decorations, a collapsed summary, the command dock, a group's badges. Those
- * rows' empty space does not count, so the hint still shows beside them, and
- * neither does what is veiled (`visibility`) or a wrapper around only such
- * things (`paintedBoxes`).
+ * and a split pane's other row and middle row. The viewer's own cards count the
+ * same way: everything painted in the battlefield rows marked
+ * `data-player-cards` (creatures, lands, support, command and the other row),
+ * including exile ghosts and decorations, and everything painted in the hand
+ * marked `data-player-hand` (its cards, castable wings and companion). The
+ * middle-row mark sits on the row itself, not the wrapper that also holds the
+ * HUD, so the HUD is not counted as a card; the commander's home in the rail
+ * (`data-commander-home`) is above this column, never under the hint's band.
+ * What a row paints is each element under a surface root
+ * (`SURFACE_ROOT_SELECTOR`), each as its live rectangle as much as its
+ * scrollports show: a tapped or attached card, its decorations, a collapsed
+ * summary, the command dock, a group's badges. Those rows' empty space does not
+ * count, so the hint still shows beside them, and neither does what is veiled
+ * (`visibility`) or a wrapper around only such things (`paintedBoxes`).
  *
  * The hints stay in their first-run order: a yielded hint is "not now", and
  * the next one still waits for it to be dismissed (deliberate).
@@ -277,7 +291,7 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * `gridTemplateRows`), the game log opening (the board shrinks) and a row
  * mounting above another. A card turns (taps, untaps, lunges) by writing its
  * own `style` transform, and a decoration mounts or changes class without
- * resizing anything, so each card row's subtree is observed for `style`,
+ * resizing anything, so each card holder's subtree is observed for `style`,
  * `class` and children too; that measure runs as the change is written, before
  * the frame is painted, and applies its answer at once, so a turning card or a
  * new decoration is never painted under the hint. Targets that leave the
@@ -288,26 +302,31 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * unmounting) are dropped rather than measured again, and a hint just drawn is
  * read again: drawing it re-renders the page, which can move a card, and if it
  * now covers it yields in the same measure. A hidden reading takes the layout
- * rounding as covered (`nudgeWouldCoverOpponentRows`), so an edge between the
+ * rounding as covered (`nudgeWouldCoverCards`), so an edge between the
  * drawn and the predicted band does not draw it again. The rail's resize after
  * such a commit still reaches the size observer on the next frame, so a card
  * whose box changes with each draw is measured again each frame while that
  * lasts, each time ending yielded.
  */
-export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLayout: string): boolean {
-  const [yields, setYields] = useState(false);
+export function useFittingRailNudge(wanted: readonly string[], boardLayout: string): string | null {
+  // undefined: not measured yet, so the first wanted hint is drawn to be measured.
+  const [choice, setChoice] = useState<string | null | undefined>(undefined);
+  // The hint last drawn with room; it keeps its place while it still has it.
+  const heldRef = useRef<string | null>(null);
+  const wantedKey = wanted.join(" ");
   const footprintsRef = useRef<Map<string, RememberedFootprint> | null>(null);
 
   useLayoutEffect(() => {
-    if (wantedNudge === null) {
-      setYields(false);
+    const ids = wantedKey ? wantedKey.split(" ") : [];
+    if (ids.length === 0) {
+      setChoice(undefined);
       return;
     }
     const footprints = (footprintsRef.current ??= new Map());
     // Observer callbacks apply a changed answer at once (`flushSync`); measures
     // inside this effect need not, and must not.
     let applyNow = false;
-    let current: boolean | null = null;
+    let current: string | null | undefined;
     // Kept apart: an element first observed for size, as a sibling on one path,
     // still gets its mutation subscription when it lies on another path.
     const sized = new Set<Element>();
@@ -356,11 +375,12 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
         if (element === board) break;
       }
     };
-    /** Whether the hint, drawn or not as it is now, would sit over an opponent's rows; null with no rail. */
-    const read = (): boolean | null => {
+    /** The hint to draw: the held one while it has room, else the first that does;
+     *  null when none has, undefined with no rail. */
+    const read = (rejected: Set<string>): string | null | undefined => {
       forgetDetached();
       const rail = document.querySelector<HTMLElement>(RAIL_SELECTOR);
-      if (!rail) return null;
+      if (!rail) return undefined;
       observePath(rail);
       const railRect = rail.getBoundingClientRect();
       // offsetWidth/offsetHeight are untransformed; the rect carries the wrapper's scale.
@@ -373,9 +393,10 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
         height: document.documentElement.clientHeight,
       };
       const nudge = rail.querySelector<HTMLElement>(NUDGE_SELECTOR);
-      if (nudge) {
+      const drawn = nudge ? nudge.getAttribute("data-rail-nudge") || ids[0] : null;
+      if (nudge && drawn) {
         const gap = Number.parseFloat(getComputedStyle(rail).rowGap) || 0;
-        footprints.set(wantedNudge, {
+        footprints.set(drawn, {
           footprint: nudgeFootprint(nudge.getBoundingClientRect(), railRect, gap, scale),
           viewport,
         });
@@ -384,7 +405,7 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       // counts as what it paints.
       const rows = Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_ROWS_SELECTOR));
       // A seat being measured again (useFitSeatZoom) is not what is on screen: its still copy is, and carries the same marks.
-      const cardHolders = Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_CARDS_SELECTOR))
+      const cardHolders = Array.from(document.querySelectorAll<HTMLElement>(CARD_HOLDERS_SELECTOR))
         .filter((holder) => !holder.closest("[data-seat-held]"));
       for (const holder of rows) observePath(holder);
       for (const holder of cardHolders) {
@@ -398,14 +419,32 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
         ...rows.map((row) => row.getBoundingClientRect()),
         ...cardHolders.flatMap(paintedBoxes),
       ];
-      return nudgeWouldCoverOpponentRows(
-        railRect, nudge !== null, rememberedFootprint(footprints.get(wantedNudge), viewport), scale, boxes);
+      const footprintOf = (id: string) => rememberedFootprint(footprints.get(id), viewport);
+      // The rail without the hint it draws now: another hint would stand on that.
+      const bare = {
+        left: railRect.left,
+        right: railRect.right,
+        bottom: railRect.bottom,
+        top: railRect.top + (drawn ? (footprintOf(drawn)?.height ?? 0) * scale.y : 0),
+      };
+      // A hint never drawn at this size counts as fitting, so that drawing it measures it.
+      const fits = (id: string) => !rejected.has(id)
+        && !nudgeWouldCoverCards(id === drawn ? railRect : bare, id === drawn, footprintOf(id), scale, boxes);
+      if (drawn) {
+        if (fits(drawn)) heldRef.current = drawn;
+        // Found covering as drawn: not chosen again in this measure.
+        else rejected.add(drawn);
+      }
+      // A hint that has lost its spot gives up its place: the order decides again when there is room.
+      if (heldRef.current && ids.includes(heldRef.current) && !fits(heldRef.current)) heldRef.current = null;
+      const held = heldRef.current;
+      return held && ids.includes(held) ? held : ids.find(fits) ?? null;
     };
     // From an observer, apply a change before the frame is painted. The commit
     // (the hint mounting or unmounting, and what renders with it) writes to
     // observed elements: those records echo this answer, so they are dropped.
-    const apply = (next: boolean) => {
-      flushSync(() => setYields(next));
+    const apply = (next: string | null) => {
+      flushSync(() => setChoice(next));
       current = next;
       mutationObserver?.takeRecords();
       cardObserver?.takeRecords();
@@ -413,34 +452,44 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       forgetDetached();
     };
     const measure = () => {
-      const covers = read();
-      if (covers === null) return;
+      const rejected = new Set<string>();
+      let next = read(rejected);
+      if (next === undefined) return;
       if (!applyNow) {
-        setYields(covers);
-        current = covers;
+        setChoice(next);
+        current = next;
         return;
       }
-      if (covers === current) return;
-      apply(covers);
       // A hint just drawn is read again: drawing it re-renders the page, which
       // can move what is read (a card re-rendered mid-turn). If it now covers,
-      // it yields, so it is never painted over a card, and a measure applies at
-      // most two answers instead of going back and forth.
-      if (!covers && read() === true) apply(true);
+      // it gives way, so it is never painted over a card; each hint is rejected
+      // at most once, so a measure cannot go back and forth.
+      for (let tries = 0; tries <= ids.length && next !== undefined && next !== current; tries++) {
+        apply(next);
+        next = read(rejected);
+      }
     };
     measure();
     const stopViewport = observeViewportSize(measure);
     // The measures above ran in this layout effect, already before paint.
     applyNow = true;
     document.addEventListener("scroll", measure, { capture: true, passive: true });
+    // A row or the hand can slide to its place by CSS alone (the hand's centring), with no write on the way there.
+    const settled = (event: Event) => {
+      const { propertyName } = event as TransitionEvent;
+      if (propertyName === "left" || propertyName === "transform") measure();
+    };
+    document.addEventListener("transitionend", settled, { capture: true, passive: true });
     return () => {
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
       cardObserver?.disconnect();
       stopViewport();
       document.removeEventListener("scroll", measure, { capture: true });
+      document.removeEventListener("transitionend", settled, { capture: true });
     };
-  }, [wantedNudge, boardLayout]);
+  }, [wantedKey, boardLayout]);
 
-  return wantedNudge !== null && yields;
+  if (choice === null) return null;
+  return choice !== undefined && wanted.includes(choice) ? choice : wanted[0] ?? null;
 }
