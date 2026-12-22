@@ -250,7 +250,7 @@ describe("ArrowLayer", () => {
   it("lines up blocks from below and from beside in one row, so they don't cross at the tip", () => {
     twoAttackers();
     const attacker = place("objectId", 30, 300, 100);
-    place("objectId", 20, 1200, 180);
+    place("objectId", 20, 840, 180);
     show(game({}, { blocks: [[20, 30]] }));
     settle();
     const alone = tip("20:30");
