@@ -127,7 +127,8 @@ fn spell_fizzle_reports_all_targets_illegal() {
 
 #[test]
 fn aura_spell_fizzle_reports_all_targets_illegal() {
-    // CR 608.2b: an Aura spell with no legal target reports AllTargetsIllegal, not an entry.
+    // CR 608.3b + CR 608.2b: an Aura spell (Pacifism) whose target is illegal doesn't resolve.
+    // Asserts the engine reports AllTargetsIllegal and no battlefield entry.
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     let bear = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
@@ -157,7 +158,8 @@ fn aura_spell_fizzle_reports_all_targets_illegal() {
 
 #[test]
 fn targeted_copy_fizzles_under_its_own_identity_while_the_original_resolves() {
-    // CR 608.2b: a copy's target check reports under the copy's own stack id.
+    // CR 707.10 + CR 608.2b: a copied spell is its own stack object and checks its own targets.
+    // Asserts the engine reports the copy's failure under the copy's own stack id.
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     let first_bear = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
