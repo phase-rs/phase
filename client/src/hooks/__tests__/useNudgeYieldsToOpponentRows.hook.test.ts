@@ -1005,4 +1005,50 @@ describe("useNudgeYieldsToCards subscriptions", () => {
     reportResize(creatures);
     expect(result.current).toBe("sandbox");
   });
+
+  it.each([[189.5, 250], [189.9, 249.8]])("goes back to a hint clear on screen (card to y %s, bare rail from y %s) when the others have no room", async (edge, bare) => {
+    // An opponent's card ends just above the first hint: clear drawn, and refused
+    // as predicted once another hint stands in its place.
+    const theirs = element({ "data-opponent-cards": "" }, pane);
+    const card = element({ "data-permanent-card": "opp-edge" }, theirs);
+    rects.set(card, { left: 1400, right: 1460, top: 100, bottom: edge });
+    const ownRow = element({ "data-player-cards": "" }, pane);
+    const own = element({ "data-permanent-card": "own-edge" }, ownRow);
+    rects.set(own, { left: 1400, right: 1460, top: 195, bottom: 215 });
+    // Draws the chosen hint on the bare rail, whose top is 250; the others are taller.
+    const heights: Record<string, number> = { flow: 60, sandbox: 80, report: 90 };
+    const draw = (id: string | null) => {
+      document.querySelector("[data-rail-nudge]")?.remove();
+      hint = id === null ? null : element({ "data-rail-nudge": id });
+      if (hint === null) {
+        rects.set(rail, { ...RAIL, top: bare });
+        return;
+      }
+      rail.prepend(hint);
+      rects.set(hint, { left: 1300, right: RAIL.right, top: 250 - heights[id!], bottom: 250 });
+      rects.set(rail, { ...RAIL, top: 250 - heights[id!] });
+    };
+    draw("flow");
+    const { result } = renderHook(() => {
+      const shown = useFittingRailNudge(["flow", "sandbox", "report"], "split");
+      useLayoutEffect(() => {
+        if (hint?.getAttribute("data-rail-nudge") !== shown) draw(shown);
+      }, [shown]);
+      return shown;
+    });
+    await flushMutations();
+    await flushMutations();
+    expect(result.current).toBe("flow");
+    // Later measures leave it where it is.
+    const standing = hint;
+    reportResize(rail);
+    reportResize(theirs);
+    await flushMutations();
+    expect(hint).toBe(standing);
+    // A real overlap still hides it.
+    rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 190.5 });
+    reportResize(theirs);
+    await flushMutations();
+    expect(result.current).toBe(null);
+  });
 });

@@ -601,7 +601,7 @@ async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
   attachmentZone = "lands", collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
-  logPanelLastChoice, licidCount, companion = false, language = "en",
+  logPanelLastChoice, licidCount, companion = false, language = "en", allHints = false,
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 3 | 4 | 6 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -620,13 +620,15 @@ async function loadBoard(page: Page, {
   /** Seat 0 has a declared companion and three mana, so the engine offers "Companion to Hand". */
   companion?: boolean;
   language?: "en" | "de";
+  /** Leaves every first-run hint wanted, so they can take each other's place. */
+  allHints?: boolean;
   restoredState?: object;
   startAt?: "menu" | "board";
 } = {}) {
   // These tests follow one hint: the first not named as dismissed. A hint with no room is passed over for the next one,
   // so the later ones are dismissed too.
   const wantedHint = (["flow", "sandbox", "report"] as const).findIndex((hint) => !dismissedHints.includes(hint));
-  dismissedHints = [...dismissedHints, ...(["flow", "sandbox", "report"] as const).slice(wantedHint + 1)];
+  if (!allHints) dismissedHints = [...dismissedHints, ...(["flow", "sandbox", "report"] as const).slice(wantedHint + 1)];
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -5157,3 +5159,35 @@ test("a corner label React removes is no longer observed", async ({ page }) => {
   });
   expect(detached, "no detached corner label stays observed").toBe(0);
 });
+
+// The three hints together on a crowded board: at 1366x768 the first one shows; at 1920x1080 the shorter third one
+// stands clear of the creatures where the first would not, so it takes over.
+test("all three first-run hints: one takes another's place, never two, and a tapped one stays closed", async ({ page }) => {
+  await page.addInitScript(() => {
+    const most = { drawn: 0 };
+    Object.assign(window, { mostHints: most });
+    new MutationObserver(() => {
+      most.drawn = Math.max(most.drawn, document.querySelectorAll("[data-rail-nudge]").length);
+    }).observe(document, { subtree: true, childList: true });
+  });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const restoredState = splitFloorBoard().state;
+  await loadBoard(page, { restoredState, allHints: true });
+  const hint = page.locator("[data-rail-nudge]");
+  await expect(hint).toHaveAttribute("data-rail-nudge", "flow");
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expect(hint).toHaveAttribute("data-rail-nudge", "report");
+  await expect(hint).toHaveAttribute("data-rail-covering", "");
+  // A click on the hint itself, away from its buttons.
+  await hint.click({ position: { x: 8, y: 8 } });
+  await expect(page.locator('[data-rail-nudge="report"]')).toHaveCount(0);
+  await expect(hint).toHaveCount(1);
+  expect(await page.evaluate(() => (window as unknown as { mostHints: { drawn: number } }).mostHints.drawn)).toBe(1);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(restoredState));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(hint).toHaveCount(1);
+  await expect(page.locator('[data-rail-nudge="report"]')).toHaveCount(0);
+});
+

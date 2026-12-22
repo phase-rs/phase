@@ -317,6 +317,8 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
   const heldRef = useRef<string | null>(null);
   const wantedKey = wanted.join(" ");
   const footprintsRef = useRef<Map<string, RememberedFootprint> | null>(null);
+  // The hints that were clear of the opponents' cards when last drawn.
+  const drawnClearRef = useRef<Set<string> | null>(null);
 
   useLayoutEffect(() => {
     const ids = wantedKey ? wantedKey.split(" ") : [];
@@ -326,6 +328,7 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
       return;
     }
     const footprints = (footprintsRef.current ??= new Map());
+    const drawnClear = (drawnClearRef.current ??= new Set());
     // Observer callbacks apply a changed answer at once (`flushSync`); measures
     // inside this effect need not, and must not.
     let applyNow = false;
@@ -447,8 +450,13 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
       const allowed = (id: string) => !rejected.has(id) && clearOf(id, theirs);
       const free = (id: string) => !crowded.has(id) && allowed(id) && clearOf(id, own);
       // Found covering as drawn: not chosen as such again in this measure.
-      if (drawn && !allowed(drawn)) rejected.add(drawn);
-      else if (drawn && !free(drawn)) crowded.add(drawn);
+      if (drawn && !allowed(drawn)) {
+        rejected.add(drawn);
+        drawnClear.delete(drawn);
+      } else if (drawn) {
+        drawnClear.add(drawn);
+        if (!free(drawn)) crowded.add(drawn);
+      }
       // Best first: a free spot, then clear of the viewer's creatures and hand, then anywhere the opponents' cards allow.
       // With no free spot a hint still shows: better over some of the viewer's own cards than never seen.
       const rank = (id: string) =>
@@ -456,8 +464,11 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
       const ranked = ids.map((id) => ({ id, tier: rank(id) })).filter((entry) => entry.tier !== null);
       const best = Math.min(...ranked.map((entry) => entry.tier!));
       // The hint last drawn keeps its place among the best; a better spot for another takes over.
+      // With none predicted to fit, one last seen clear is drawn again and judged on screen: a hidden
+      // reading's rounding allowance can refuse a hint that does fit, leaving none showing.
       const next = ranked.find((entry) => entry.tier === best && entry.id === heldRef.current)?.id
-        ?? ranked.find((entry) => entry.tier === best)?.id ?? null;
+        ?? ranked.find((entry) => entry.tier === best)?.id
+        ?? ids.find((id) => drawnClear.has(id) && !rejected.has(id)) ?? null;
       if (nudge) {
         // A hint standing over a card closes on a tap anywhere on it.
         const tip = nudge.getBoundingClientRect();
