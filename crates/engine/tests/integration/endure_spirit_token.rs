@@ -21,6 +21,9 @@ use engine::types::zones::Zone;
 /// Catalog art of the X/X Spirit that Krumar Initiate prints.
 const X_X_SPIRIT_PRESET: &str = "ce47d822-2ec8-5683-91d7-96716305caac";
 
+/// Catalog art of the plain white 2/2 Spirit, found when the enduring creature prints none.
+const TWO_TWO_SPIRIT_PRESET: &str = "c5d0dea4-a25d-5c20-8ddd-f9684af1a48a";
+
 fn db() -> Arc<CardDatabase> {
     Arc::new(CardDatabase::from_integration_fixture_cached().unwrap())
 }
@@ -113,7 +116,7 @@ fn warden_of_the_groves_spirit_has_its_name_and_art() {
 
     // "It endures X": the entering Grizzly Bears endures, not Warden.
     runner.cast(bears).resolve();
-    assert!(!choose_spirit(&mut runner).is_empty());
+    assert_eq!(choose_spirit(&mut runner), TWO_TWO_SPIRIT_PRESET);
 }
 
 /// The open endure choice of an older save holds the token without a name, as a new one does.
