@@ -4352,7 +4352,7 @@ export function GameOverScreen({
               </button>
             )}
             {saveStatus && (
-              <p role="status" className="w-full text-center text-xs text-slate-300">
+              <p role="status" className="w-0 min-w-full break-words text-center text-xs text-slate-300">
                 {saveStatus}
               </p>
             )}
