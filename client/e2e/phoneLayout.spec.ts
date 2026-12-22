@@ -468,6 +468,9 @@ for (const { width, height } of PHONES) {
       for (const name of ["Return to Menu", "Rematch", "View Board"]) {
         await expectOnScreen(page, page.getByRole("button", { name, exact: true }), name);
       }
+      const saveLog = page.getByRole("button", { name: "Save Log", exact: true });
+      await saveLog.scrollIntoViewIfNeeded();
+      await expectOnScreen(page, saveLog, "Save Log");
     });
 
     test("the mode picker shows its footer and at least two modes without scrolling", async ({ page }) => {

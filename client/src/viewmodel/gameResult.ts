@@ -5,25 +5,26 @@ export function isOnSameSide(a: PlayerId, b: PlayerId, derived: DerivedViews | u
   return a === b || derived?.teammates?.[a]?.includes(b) === true;
 }
 
-/** Whether `player`'s life is a pool shared with their team. The engine publishes a starting total
- * for every seat that has its own; a pooled side that is out has no `shared_life` entry left. */
+/** Whether `player`'s life is a pool shared with their team: the engine then publishes a life projection
+ * but no starting total of their own. `shared_life` alone would miss a side that is out. */
 function sharesLife(state: GameState, player: PlayerId): boolean {
-  const { shared_life: shared, starting_life: starting } = state.derived ?? {};
-  if (shared?.some(({ members }) => members.includes(player))) return true;
-  return starting !== undefined && starting[String(player)] === undefined
-    && state.players.find(({ id }) => id === player)?.has_no_life_total !== true;
+  const { life_projections: projections, starting_life: starting } = state.derived ?? {};
+  return projections?.[String(player)] !== undefined && starting?.[String(player)] === undefined;
 }
 
-/** Every seat against `seat` in turn order from it, with one seat for a team that shares its life
- * total. For someone without a seat of their own, that is every side in the game. */
-export function opposingLifeSeats(state: GameState, seat: PlayerId): PlayerId[] {
-  const seats: PlayerId[] = [];
+/** The life totals against `seat`, each with the players it belongs to, in seat order clockwise from it:
+ * a team that shares its life has one. Someone who holds no seat has every total in the game against them. */
+export function opposingLifeTotals(state: GameState, seat: PlayerId): PlayerId[][] {
+  const totals: PlayerId[][] = [];
   for (const id of getAllOpponentIds(state, seat)) {
     if (isOnSameSide(seat, id, state.derived)) continue;
-    if (sharesLife(state, id) && seats.some((other) => isOnSameSide(other, id, state.derived))) continue;
-    seats.push(id);
+    const pool = sharesLife(state, id)
+      ? totals.find(([other]) => sharesLife(state, other) && isOnSameSide(other, id, state.derived))
+      : undefined;
+    if (pool) pool.push(id);
+    else totals.push([id]);
   }
-  return seats;
+  return totals;
 }
 
 /** Winner-only deliveries can leave the last in-play snapshot installed. Its

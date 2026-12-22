@@ -177,10 +177,11 @@ describe("GameOverScreen — reviewing the board after the game", () => {
         .withPlayers({ id: 0, life: 24 }, { id: 1, life: 24 }, { id: 2, life: 0 }, { id: 3, life: 0 })
         .gameOver(0).build({
           format_config: buildFormatConfig({ format: "TwoHeadedGiant" }),
-          // A side that is out has no pool entry; no seat of a pooled format has a starting total of its own.
+          // As the engine sends it: a side that is out has no pool entry, and no seat has a starting total of its own.
           derived: {
             game_winners: [0, 1], teammates: { 0: [1], 1: [0], 2: [3], 3: [2] },
-            starting_life: {}, shared_life: [{ current: 24, starting: 30, members: [0, 1] }],
+            shared_life: [{ current: 24, starting: 30, members: [0, 1] }],
+            life_projections: { 0: { tier: "High" }, 1: { tier: "High" }, 2: { tier: "Low" }, 3: { tier: "Low" } },
           },
         }),
     });
@@ -196,12 +197,15 @@ describe("GameOverScreen — reviewing the board after the game", () => {
     .gameOver(2).build({
       format_config: buildFormatConfig({ format: "Commander" }),
       seat_order: [0, 1, 2, 3],
-      derived: { game_winners: [2], starting_life: { 0: 40, 1: 40, 2: 40, 3: 40 } },
+      derived: {
+        game_winners: [2], starting_life: { 0: 40, 1: 40, 2: 40, 3: 40 },
+        life_projections: { 0: { tier: "Mid" }, 1: { tier: "Low" }, 2: { tier: "High" }, 3: { tier: "Low" } },
+      },
       ...extra,
     });
   const lines = async () => (await screen.findAllByRole("listitem")).map((line) => line.textContent);
 
-  it("names each of several opponents with their own life, in turn order from the player", async () => {
+  it("names each of several opponents with their own life, in seat order from the player", async () => {
     useMultiplayerStore.setState({ activePlayerId: 2, playerNames: new Map([[0, "Tasigur"], [3, "Ajani"]]) });
     try {
       setGameStoreForTest({ gameState: table() });
@@ -220,6 +224,35 @@ describe("GameOverScreen — reviewing the board after the game", () => {
     expect(await lines()).toEqual(["Opp 1:21", "Opp 2:0", "Opp 3:40", "Opp 4:-3"]);
   });
 
+  it("shows a spectator a team's shared life once, beside every member's name", async () => {
+    useMultiplayerStore.setState({ activePlayerId: SPECTATOR_PLAYER_ID });
+    setGameStoreForTest({
+      gameState: gameStateFactory
+        .withPlayers({ id: 0, life: 0, is_eliminated: true }, { id: 1, life: 20 }, { id: 2, life: 10 }, { id: 3, life: 10 })
+        .gameOver(1).build({
+          format_config: buildFormatConfig({ format: "ArchenemyCommander" }),
+          derived: {
+            game_winners: [1, 2, 3], teammates: { 1: [2, 3], 2: [1, 3], 3: [1, 2] }, starting_life: { 0: 60 },
+            shared_life: [{ current: 40, starting: 60, members: [1, 2, 3] }],
+            life_projections: { 0: { tier: "Low" }, 1: { tier: "High" }, 2: { tier: "High" }, 3: { tier: "High" } },
+          },
+        }),
+    });
+    renderResult("spectate");
+    expect(await lines()).toEqual(["Opp 1:0", "Opp 2, Opp 3, and Opp 4:40"]);
+  });
+
+  it("shows no totals from a board that is not the final one", async () => {
+    useMultiplayerStore.setState({ activePlayerId: 0 });
+    setGameStoreForTest({ gameState: table({ waiting_for: { type: "Priority", data: { player: 0 } } }) });
+    renderResult();
+    act(() => useGameStore.setState({ waitingFor: { type: "GameOver", data: { winner: 2 } } }));
+    expect(await screen.findByRole("button", { name: "Final board unavailable" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("listitem")).toEqual([]);
+    act(() => useGameStore.setState({ gameState: table() }));
+    expect(await lines()).toHaveLength(4);
+  });
+
   it("shows each Horde seat's own library beside the survivors' one total", async () => {
     useMultiplayerStore.setState({ activePlayerId: 0 });
     setGameStoreForTest({
@@ -231,7 +264,8 @@ describe("GameOverScreen — reviewing the board after the game", () => {
         seat_order: [0, 1, 2, 3], horde_seats: [2, 3],
         derived: {
           game_winners: [2, 3], teammates: { 0: [1], 1: [0], 2: [3], 3: [2] },
-          starting_life: {}, shared_life: [{ current: 40, starting: 60, members: [0, 1] }],
+          shared_life: [{ current: 40, starting: 60, members: [0, 1] }],
+          life_projections: { 0: { tier: "High" }, 1: { tier: "High" } },
         },
       }),
     });

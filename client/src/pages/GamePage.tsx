@@ -63,8 +63,9 @@ import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { downloadGameLog } from "../services/logExport";
 import { downloadCurrentReplay, hasExportableReplay } from "../services/replayExport";
-import { isGameVictory, opposingLifeSeats } from "../viewmodel/gameResult";
+import { isGameVictory, opposingLifeTotals } from "../viewmodel/gameResult";
 import { filterLogByView } from "../viewmodel/logFormatting";
+import { joinSeatNames } from "../viewmodel/seatList";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsSlimBar } from "../hooks/useIsSlimBar.ts";
 import { useMediaQuery } from "../hooks/useMediaQuery.ts";
@@ -3959,7 +3960,7 @@ export function GameOverScreen({
    * the result is recorded at once, so leaving mid-animation still hands it over. */
   presented?: boolean;
 }) {
-  const { t } = useTranslation(["game", "common"]);
+  const { t, i18n } = useTranslation(["game", "common"]);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const difficulty = searchParams.get("difficulty") ?? "Medium";
@@ -4051,11 +4052,11 @@ export function GameOverScreen({
   // (N cards)"), never the frozen `life` field, which would read as a real total.
   const formatLibrary = (count: number) => t("zone.libraryCount", { count });
   const lifeOf = (seat: number) => seatClockText(gameState, seat, formatLibrary);
-  // A spectator holds no seat, so has no life total to show.
-  const playerLife = seatKnown && players?.some((p) => p.id === activePlayerId)
+  // Only the final board has final totals. A spectator holds no seat, so has none of their own.
+  const playerLife = finalBoardAvailable && seatKnown && players?.some((p) => p.id === activePlayerId)
     ? lifeOf(activePlayerId)
     : null;
-  const opponentIds = gameState && seatKnown ? opposingLifeSeats(gameState, activePlayerId) : [];
+  const opposing = finalBoardAvailable && seatKnown ? opposingLifeTotals(gameState, activePlayerId) : [];
 
   const isVictory = isGameVictory(winner, localSeat, gameState?.derived);
   const isDraw = winner == null;
@@ -4244,12 +4245,12 @@ export function GameOverScreen({
             transition={{ duration: 0.4 }}
           >
             {terminalReason && <p className="mb-2 text-sm text-slate-300">{terminalReason}</p>}
-            {playerLife !== null && opponentIds.length === 1 ? (
+            {playerLife !== null && opposing.length === 1 ? (
               <p className="text-base text-gray-200 sm:text-lg">
                 <Trans
                   i18nKey="gamePage.gameOver.lifeSummary"
                   t={t}
-                  values={{ playerLife, opponentLife: lifeOf(opponentIds[0]) }}
+                  values={{ playerLife, opponentLife: lifeOf(opposing[0][0]) }}
                   components={{
                     player: <span className="font-bold text-white" />,
                     sep: <span className="mx-3 text-gray-500" />,
@@ -4257,14 +4258,16 @@ export function GameOverScreen({
                   }}
                 />
               </p>
-            ) : opponentIds.length > 1 && (
+            ) : opposing.length > 0 && (
               <ul className="flex flex-wrap justify-center gap-x-5 gap-y-1 text-base text-gray-200 sm:text-lg">
-                {[...(playerLife === null ? [] : [activePlayerId]), ...opponentIds].map((seat) => (
-                  <li key={seat} className="flex max-w-full gap-1.5">
-                    <span className="min-w-0 truncate">
-                      {t("gamePage.gameOver.seatLabel", { name: getPlayerDisplayName(seat, activePlayerId) })}
+                {[...(playerLife === null ? [] : [[activePlayerId]]), ...opposing].map((seats) => (
+                  <li key={seats[0]} className="flex max-w-full gap-1.5">
+                    <span className="min-w-0 break-words">
+                      {t("gamePage.gameOver.seatLabel", {
+                        name: joinSeatNames(seats.map((seat) => getPlayerDisplayName(seat, activePlayerId)), i18n.language),
+                      })}
                     </span>
-                    <span className="shrink-0 font-bold text-white">{lifeOf(seat)}</span>
+                    <span className="shrink-0 font-bold text-white">{lifeOf(seats[0])}</span>
                   </li>
                 ))}
               </ul>
