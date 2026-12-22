@@ -2414,7 +2414,7 @@ test.describe("with a mouse", () => {
   type PressObservation = Window & {
     stackCalloutActions: PressAction[];
     stackCalloutPress: {
-      inBubble: boolean; pointerType: string | null;
+      inBubble: boolean; moving: boolean; pointerType: string | null;
     } | null;
     stackCalloutRelease: { pointerType: string | null } | null;
     stackCalloutClicks: Array<{ onBubble: boolean }>;
@@ -2557,6 +2557,7 @@ test.describe("with a mouse", () => {
                 inBubble: Boolean(calloutBox
                   && pointer.clientX >= calloutBox.left && pointer.clientX <= calloutBox.right
                   && pointer.clientY >= calloutBox.top && pointer.clientY <= calloutBox.bottom),
+                moving: callout?.hasAttribute("data-stack-callout-moving") ?? false,
                 pointerType: pointer.pointerType,
               };
             }, { capture: true, once: true });
@@ -2577,7 +2578,8 @@ test.describe("with a mouse", () => {
   }
 
   /** Real input takes longer than an entrance does. The stack panel keeps moving by a pixel, so the
-   *  bubble follows its card, and is a moving one, until this is stopped. */
+   *  bubble follows its card, and is a moving one, until this is stopped. A scroll wakes a bubble
+   *  that has stopped following. */
   async function keepBubbleMoving(page: Page) {
     await page.evaluate(() => {
       const host = window as unknown as { stackCalloutStill?: boolean };
@@ -2586,10 +2588,12 @@ test.describe("with a mouse", () => {
       const move = () => {
         const panel = document.querySelector<HTMLElement>('[data-testid="stack-panel"]');
         if (panel) panel.style.translate = host.stackCalloutStill ? "" : `${(step += 1) % 2}px`;
+        window.dispatchEvent(new Event("scroll"));
         if (!host.stackCalloutStill) requestAnimationFrame(move);
       };
       requestAnimationFrame(move);
     });
+    await expect(shownCallout(page)).toHaveAttribute("data-stack-callout-moving", "");
     return () => page.evaluate(() => { (window as unknown as { stackCalloutStill?: boolean }).stackCalloutStill = true; });
   }
 
@@ -2640,7 +2644,7 @@ test.describe("with a mouse", () => {
 
   test("a press on the moving bubble over a land does not tap the land", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
-    await preparePressBoard(page);
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
     const land = page.locator(`[data-permanent-card="${pressLandId}"]`);
 
     // Positive guard: with no bubble, a plain click on the land sends its action and taps it.
@@ -2659,14 +2663,17 @@ test.describe("with a mouse", () => {
     }).toBeGreaterThan(0);
     await expect.poll(() => land.evaluate((element) => element.getAttribute("data-tap-angle"))).not.toBeNull();
 
-    // Restore the board with the ability on the stack; its bubble opens by itself while the
-    // panel's entrance spring is running.
+    // Restore the board with the ability on the stack; its bubble opens by itself.
     await submitPressState(page, pressBoardState(true));
-    const point = await pressBubblePoint(page, pressLandId);
+    await waitForStill(shownCallout(page));
+    const stop = await keepBubbleMoving(page);
+    const point = await pressBubblePoint(page, pressLandId, 16);
     await page.mouse.click(point.x, point.y);
+    await stop();
     const premise = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress);
     expect(premise).not.toBeNull();
     expect(premise!.inBubble).toBe(true);
+    expect(premise!.moving).toBe(true);
     await page.mouse.move(0, 0);
 
     const bubble = shownCallout(page);
@@ -2698,6 +2705,7 @@ test.describe("with a mouse", () => {
       await expect.poll(() => page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress)).not.toBeNull();
       const premise = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress);
       expect(premise!.inBubble).toBe(true);
+      expect(premise!.moving).toBe(true);
       expect(premise!.pointerType).toBe("touch");
 
       const bubble = shownCallout(page);
@@ -2777,6 +2785,7 @@ test.describe("with a mouse", () => {
       const premise = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress);
       expect(premise).not.toBeNull();
       expect(premise!.inBubble).toBe(true);
+      expect(premise!.moving).toBe(true);
       expect(premise!.pointerType).toBe("mouse");
       await expect.poll(() => page.evaluate(() => (window as unknown as PressObservation).stackCalloutRelease)).not.toBeNull();
       const release = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutRelease);

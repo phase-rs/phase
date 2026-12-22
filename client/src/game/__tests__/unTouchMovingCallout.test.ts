@@ -76,6 +76,17 @@ describe("Un-card touches and the stack's moving bubble", () => {
     expect(dispatched).toEqual([touchAction]);
   });
 
+  it("a mouse that leaves the settled bubble by a pixel or two and comes back touches the card each time", () => {
+    covers = (x) => x <= 1;
+    bubbleLeaves();
+    send("pointermove", 1, "mouse");
+    bubbleArrives();
+    send("pointerover", 1, "mouse");
+    expect(dispatched).toEqual([touchAction]);
+    for (const x of [1, 2, 1, 2]) send("pointermove", 1, "mouse", x);
+    expect(dispatched).toEqual([touchAction, touchAction, touchAction]);
+  });
+
   it("a finger that landed on the bubble beside the card touches it by crossing onto its face", () => {
     vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(1, -50, 200, 100));
     send("pointerover", 9, "touch");

@@ -40,8 +40,8 @@ function isSameObject(a: ObjectIncarnationRef | null, b: ObjectIncarnationRef | 
   return a?.object_id === b?.object_id && a?.incarnation === b?.incarnation;
 }
 
-/** How far a resting pointer can wander, in px: a finger is never quite still. */
-const RESTING_PX = 3;
+/** How far a resting finger can wander, in px: it is never quite still. A mouse that moves has moved. */
+const FINGER_REST_PX = 3;
 
 /** Where each pointer last came to, whether the stack's bubble was there, and whether it is a finger that landed on it. */
 interface PointerRest { x: number; y: number; onCallout: boolean; landedOnCallout: boolean }
@@ -60,7 +60,7 @@ function isCalloutAt(x: number, y: number): boolean {
 function calloutMovedAt({ pointerId, pointerType, clientX: x, clientY: y }: PointerEvent): boolean {
   const onCallout = isCalloutAt(x, y);
   const rest = restByPointer.get(pointerId);
-  const isResting = rest !== undefined && Math.hypot(x - rest.x, y - rest.y) <= RESTING_PX;
+  const isResting = rest !== undefined && Math.hypot(x - rest.x, y - rest.y) <= (pointerType === "touch" ? FINGER_REST_PX : 0);
   if (rest && isResting && rest.onCallout !== onCallout && isCalloutAt(rest.x, rest.y) === onCallout) {
     if (onCallout) return true;
     // Bare at both points: a finger that has since crossed the card's edge has moved onto it.
