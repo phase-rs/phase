@@ -259,6 +259,7 @@ fn check_registration(
             | GameFormat::Freeform
             | GameFormat::FreeformCommander
             | GameFormat::Dandan
+            | GameFormat::Star
             | GameFormat::Custom(_) => None,
         };
         if let Some((compatible, reasons)) = reference {
