@@ -406,6 +406,7 @@ export function ActionButton() {
   const passHead = passWordList.length > 0 ? `${passWordList.join(" ")} ` : "";
   const passTurnButton = (
     <button {...corner("turn", otherTurn ? "passAll" : "endTurn", passTurnLabel, blocked || autoPassRefused ? "dim" : "secondary")}
+      data-corner-guard-keys=""
       disabled={blocked || autoPassRefused}
       onClick={showIdle ? undefined : () => void dispatchPassTurn()}
       aria-describedby={showIdle ? undefined : passToEndTooltipId}

@@ -312,9 +312,13 @@ it("a press that began on End turn, or while its words still show, does not pass
   expect(dispatchAction).not.toHaveBeenCalled();
   for (const [progress, sent] of [[0.49, 0], [0.5, 1]]) {
     const face = fadeIn("Pass All", progress);
+    vi.mocked(dispatchAction).mockClear();
     fireEvent.pointerDown(face);
     fireEvent.click(face, { detail: 1 });
     expect(dispatchAction).toHaveBeenCalledTimes(sent);
+    // A focused button's own Enter or Space clicks without a pointer.
+    fireEvent.click(face, { detail: 0 });
+    expect(dispatchAction).toHaveBeenCalledTimes(sent * 2);
   }
   expect(dispatchAction).toHaveBeenCalledWith({ type: "SetAutoPass", data: { mode: PASS_REST } });
 });

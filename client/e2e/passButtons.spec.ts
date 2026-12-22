@@ -1106,10 +1106,11 @@ test("a label drawn smaller to fit stays on one line at every panel width", asyn
   await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), "pl", true);
   const panel = page.locator("[data-action-button-panel]");
   await expect(panel.getByRole("button", { name: game("pl").actionButton.passAll, exact: true })).toBeEnabled();
-  const { shrunk, wrapped } = await panel.evaluate(async (element) => {
+  const { shrunk, widths, problems } = await panel.evaluate(async (element) => {
     const root = element as HTMLElement;
     const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-    const wrapped: string[] = [];
+    const problems: string[] = [];
+    const widths = new Set<number>();
     let shrunk = 0;
     const widest = root.clientWidth + 20;
     for (let width = widest; width > widest - 60; width--) {
@@ -1122,55 +1123,65 @@ test("a label drawn smaller to fit stays on one line at every panel width", asyn
         range.selectNodeContents(button.querySelector("[data-corner-label]")!);
         const tops = Array.from(range.getClientRects()).filter((rect) => rect.width > 0).map((rect) => rect.top);
         if (tops.length > 0) shrunk++;
-        if (Math.max(...tops) - Math.min(...tops) > 5) wrapped.push(`${button.textContent} at ${width}px, ${button.style.fontSize}`);
+        if (Math.max(...tops) - Math.min(...tops) > 5) problems.push(`${button.textContent} wraps at ${width}px, ${button.style.fontSize}`);
       }
+      // A label may only wrap when it does not fit on one line at the smallest size either.
+      for (const button of Array.from(root.querySelectorAll<HTMLElement>("button[data-corner-fit-wrap]"))) {
+        const label = button.querySelector<HTMLElement>("[data-corner-label]")!;
+        const style = getComputedStyle(button);
+        const saved = label.style.cssText;
+        label.style.cssText += ";white-space:nowrap;width:max-content;min-width:max-content";
+        const need = label.offsetWidth;
+        label.style.cssText = saved;
+        const room = button.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+        if (need < room - 1) problems.push(`${button.textContent} wraps at ${width}px though ${need}px fit in ${room}px`);
+      }
+      widths.add(root.clientWidth);
     }
-    return { shrunk, wrapped };
+    return { shrunk, widths: widths.size, problems };
   });
   expect(shrunk, "some labels were drawn smaller on one line").toBeGreaterThan(5);
-  expect(wrapped).toEqual([]);
+  expect(widths, "the panel really took different widths").toBeGreaterThan(30);
+  expect(problems).toEqual([]);
 });
 
-// On a narrow touch screen and a mouse desktop, in Spanish (the widest End turn), switching from the viewer's own turn
-// to another player's turn keeps the second corner button in the same box; its words change from End turn to Pass All
-// and stay inside it.
+// On a 320px phone and a mouse desktop, in Spanish (the widest End turn): the viewer passes their last step, and as the turn goes to
+// the other player End turn becomes Pass All. Read in every frame of that change, with motion on.
 for (const [width, height, touch] of [[320, 568, true], [1024, 768, false]] as const) {
-  test.describe(`the pass-turn button on another player's turn, ${width}x${height}`, () => {
+  test.describe(`the turn changes hands, ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
 
-    test("es: End turn becomes Pass All in the same box, with its words inside", async ({ page }) => {
-      const { actionButton } = game("es");
+    test("es: End turn becomes Pass All without moving or changing size, inside the panel", async ({ page }) => {
+      const { actionButton, advance } = game("es");
+      await load(page, state(2, "End", { populated: true }), "es", true, 1);
       const panel = page.locator("[data-action-button-panel]");
-      const read = (el: Element) => {
-        const rect = el.getBoundingClientRect();
-        const outside: string[] = [];
-        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-          const node = n as Text;
-          for (const match of (node.textContent ?? "").matchAll(/\S+/g)) {
-            const range = document.createRange();
-            range.setStart(node, match.index!);
-            range.setEnd(node, match.index! + match[0].length);
-            for (const glyph of Array.from(range.getClientRects()).filter((r) => r.width > 0)) {
-              if (glyph.left < rect.left - 0.5 || glyph.right > rect.right + 0.5 || glyph.top < rect.top - 0.5 || glyph.bottom > rect.bottom + 0.5) outside.push(match[0]);
-            }
-          }
-        }
-        return { box: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, text: (el.textContent ?? "").trim(), outside };
-      };
-      await load(page, state(2, "PreCombatMain", { populated: true }), "es", true);
       await expect(panel.getByRole("button", { name: actionButton.endTurn, exact: true })).toBeEnabled();
-      const ownTurn = await panel.locator(".corner-action-turn").evaluate(read);
-      await load(page, state(2, "PreCombatMain", { populated: true, active: 1 }), "es", true);
+      await page.evaluate(() => {
+        const seen: { text: string; box: number[]; spill: number }[] = [];
+        Object.assign(window, { __turnButton: seen });
+        const look = () => {
+          const button = document.querySelector<HTMLElement>("[data-action-button-panel] .corner-action-turn");
+          if (button) {
+            const box = button.getBoundingClientRect(), around = button.closest("[data-action-button-panel]")!.getBoundingClientRect();
+            seen.push({
+              text: button.querySelector("[data-corner-label]")!.textContent!.trim(),
+              box: [box.x, box.y, box.width, box.height],
+              spill: Math.max(around.left - box.left, box.right - around.right, around.top - box.top, box.bottom - around.bottom),
+            });
+          }
+          requestAnimationFrame(look);
+        };
+        look();
+      });
+      await panel.getByRole("button", { name: advance.toNextTurn, exact: true }).click();
       await expect(panel.getByRole("button", { name: actionButton.passAll, exact: true })).toBeEnabled();
-      const otherTurn = await panel.locator(".corner-action-turn").evaluate(read);
-      expect(ownTurn.text).toBe(actionButton.endTurn);
-      expect(otherTurn.text).toBe(actionButton.passAll);
-      expect(ownTurn.outside).toEqual([]);
-      expect(otherTurn.outside).toEqual([]);
-      for (const key of ["x", "y", "width", "height"] as const) {
-        expect(Math.abs(otherTurn.box[key] - ownTurn.box[key]), key).toBeLessThanOrEqual(0.5);
-      }
+      // Until the crossfade has ended.
+      await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+      const seen = await page.evaluate(() => (window as unknown as { __turnButton: { text: string; box: number[]; spill: number }[] }).__turnButton);
+      expect([...new Set(seen.map(({ text }) => text))]).toEqual([actionButton.endTurn, actionButton.passAll]);
+      const moved = seen.filter(({ box }) => box.some((value, side) => Math.abs(value - seen[0].box[side]) > 0.5));
+      expect(moved).toEqual([]);
+      expect(Math.max(...seen.map(({ spill }) => spill))).toBeLessThanOrEqual(0.5);
     });
   });
 }
