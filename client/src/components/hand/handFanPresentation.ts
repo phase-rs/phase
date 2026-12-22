@@ -3,7 +3,7 @@ import { useRef, useState, type CSSProperties } from "react";
 import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { CardGestureBindings } from "../../hooks/useCardGesture.ts";
-import { fanGeometry, rotatedCardSize, spreadFactor } from "../card/fanGeometry.ts";
+import { fanGeometry, spreadFactor } from "../card/fanGeometry.ts";
 import type { FilterKey, SortKey } from "../modal/cardChoice/gridSelection.ts";
 
 export function useFanCardLayer(
@@ -432,8 +432,7 @@ export function handFanGeometry(
   slimBar = false,
 ) {
   const geometry = fanGeometry(totalCards, cardWidthVar, slimBar ? "slim" : "wide");
-  const maxOverlap = maximumOverlap(totalCards);
-  const edge = edgeReserve(totalCards);
+  const maxOverlap = Number(Math.max(HAND_MAX_OVERLAP, profileOverlap(totalCards)).toFixed(4));
   // Tighten spacing within the same budget that caps the card widths: each run
   // takes one whole card, and the rest share what is left. The slim hand has no
   // profile clamp: it tightens as far as the budget needs, its card-width cap
@@ -447,7 +446,7 @@ export function handFanGeometry(
   // much back or the last card ends up under the action rail.
   const reserved = slimBar
     ? `var(${cardWidthVar}) * ${slimHandEndsWidth(geometry.rotation(0))}`
-    : `var(${cardWidthVar}) * ${runs + edge}`;
+    : `var(${cardWidthVar})${sections > 1 ? ` * ${sections}` : ""}`;
   // Under the docked bar a resting card gives up at most a tenth of its width, so every card shows its name and
   // cost; the budget still tightens it where it must.
   const preferred = slimBar ? `calc(var(${cardWidthVar}) * -0.1)` : geometry.overlap;
@@ -459,22 +458,6 @@ export function handFanGeometry(
     overlap,
     arc: (index: number) => geometry.arc(index) * verticalScale,
   };
-}
-
-function maximumOverlap(count: number): number {
-  return Number(Math.max(HAND_MAX_OVERLAP, profileOverlap(count)).toFixed(4));
-}
-
-function edgeReserve(count: number): number {
-  const edge = fanGeometry(count, "--hand-card-w", "wide").rotation(0);
-  return rotatedCardSize(1, HAND_CARD_HEIGHT_SCALE, edge, 1.08).width - 1;
-}
-
-/** Include both outside corners, not just the distance between layout boxes.
- * The edge cards have the largest tilt. A lifted edge grows about its centre. */
-export function paintedSpread(totalCards: number, sections: number): number {
-  const spread = spreadFactor(totalCards, "wide") + Math.max(0, sections - 1) * profileOverlap(totalCards);
-  return spread + edgeReserve(totalCards);
 }
 
 /** A slim fan's painted width in card widths, apart from the spacing between
@@ -505,15 +488,11 @@ export function playerHandFanSizingStyle(
       "--hand-card-h": `calc(var(--hand-card-w) * ${HAND_CARD_HEIGHT_SCALE})`,
     } as CSSProperties;
   }
-  const spread = paintedSpread(totalCards, sections);
-  // Keep the wide profile's face size as the rail grows. The actual slot
-  // still caps the tightest fan, including seams and both lifted corners.
-  const tight = spread - Math.max(0, totalCards - sections) * (maximumOverlap(totalCards) - profileOverlap(totalCards));
-  const preferred = `calc((${HAND_FAN_WIDTH_BUDGET} + var(--hand-fan-tightening, 0px)) / ${Math.ceil(spread * 1000) / 1000})`;
-  const profile = spread - edgeReserve(totalCards);
-  const widthCap = `min(${preferred}, calc(${HAND_FAN_WIDTH_BUDGET} / ${Math.ceil(tight * 1000) / 1000}), calc(var(--hand-profile-width, 100vw) / ${profile.toFixed(2)}))`;
+  // Each seam between runs gives back the overlap the profile would have taken.
+  const spread = spreadFactor(totalCards, "wide") + Math.max(0, sections - 1) * profileOverlap(totalCards);
+  const widthCap = `calc(${HAND_FAN_WIDTH_BUDGET} / ${spread.toFixed(2)})`;
   return {
-    "--hand-card-w": `min(calc(var(--card-w) * var(--hand-card-scale)), ${widthCap}, var(--hand-card-viewport-cap, ${widthCap}))`,
+    "--hand-card-w": `min(${cardWidth}, ${widthCap})`,
     "--hand-card-h": `calc(var(--hand-card-w) * ${HAND_CARD_HEIGHT_SCALE})`,
   } as CSSProperties;
 }
