@@ -870,8 +870,6 @@ function BattlefieldZoneDrawer({
         className="absolute inset-0 bg-black/45"
         onClick={onClose}
         onKeyDown={keepActivationKeysLocal}
-        // It closes on a held key's first keydown, so the hook must hold on to the press.
-        data-claims-activation=""
       />
       <div
         ref={panelRef}

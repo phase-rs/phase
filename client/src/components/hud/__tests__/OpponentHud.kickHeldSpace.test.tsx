@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -35,6 +35,27 @@ describe("OpponentHud Kick under a held Space", () => {
     cleanup();
     restoreEnvironment();
     vi.clearAllMocks();
+  });
+
+  it("leaves it closed when Enter is held on Cancel and focus returns to a mouse-clicked Kick", async () => {
+    const user = userEvent.setup();
+    renderWithShortcuts(<OpponentHud onKickPlayer={vi.fn()} />);
+    const kick = screen.getByRole("button", { name: "Kick player 2" });
+    await user.click(kick);
+    await act(() => new Promise<number>(requestAnimationFrame));
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+
+    await user.keyboard("{Enter>}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(kick).toHaveFocus());
+    fireEvent.keyDown(kick, { key: "Enter", code: "Enter", repeat: true });
+    await user.keyboard("{/Enter}");
+    await act(() => new Promise<number>(requestAnimationFrame));
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it("leaves the confirmation closed until a fresh Space", async () => {

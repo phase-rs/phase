@@ -32,6 +32,32 @@ function isActivationTarget(key: string, target: Element | null): boolean {
   return target.closest(selector) !== null;
 }
 
+// Whether a held key only types here, wherever the press began: Space in any
+// text field, Enter only where it starts a new line. In a single-line field
+// Enter submits, which takes a fresh press.
+function keyTypesInto(key: string, target: Element): boolean {
+  if (target.closest("textarea, [contenteditable]:not([contenteditable=false])") !== null) return true;
+  return key !== "Enter" && target instanceof HTMLInputElement
+    && !["button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit"].includes(target.type);
+}
+
+// Controls a key can press, and surfaces that own their keys: a held key from somewhere else stays off them.
+function isPressable(target: Element): boolean {
+  return target.closest("button, a[href], input, select, summary, [role=button]") !== null
+    || target.closest("dialog, " + KEY_OWNED_SELECTOR) !== null
+    || isInFocusScope(target);
+}
+
+/** One Enter or Space, from its first keydown to its keyup. */
+interface HeldPress {
+  /** Where it began. */
+  readonly origin: Element | null;
+  /** It began on a control while in keyboard mode. */
+  readonly keyboard: boolean;
+  /** It reached the game shortcuts, so its repeats may too. */
+  game: boolean;
+}
+
 // Legacy/non-FocusScope dialogs and stack callouts that still own keyboard
 // focus outside the FocusScope registry (role=dialog is retained for plain
 // dialog surfaces and tests that do not mount FocusScope).
@@ -117,16 +143,10 @@ export function useKeyboardShortcuts({
     // that opened it is released; a short grace keeps that focus keyboard-owned.
     let navKeyUpAt = -Infinity;
     let keyboardMode = false;
-    // Controls activated by keyboard may unmount while their activation keys
-    // are still held; keep each held key's repeats inert until it is released,
-    // remembering which element claimed the code so a repeat on another control
-    // cannot activate it. Window blur does not clear it: a keyup lost while the
-    // window is unfocused must not let a still-held key's repeats activate
-    // another control.
-    const heldActivationCodes = new Map<string, Element>();
-    // Held keys whose repeat reached a control they did not start on. That press
-    // is swallowed until its keyup, so no custom key handler acts on it either.
-    const movedCodes = new Set<string>();
+    // Every Enter/Space is recorded where it began, so that while it is held it
+    // presses nothing else. Window blur does not clear a record: a keyup lost
+    // while the window is unfocused must not free a still-held key.
+    const heldPresses = new Map<string, HeldPress>();
 
     const handler = (e: KeyboardEvent) => {
       // Don't fire shortcuts when typing in input fields
@@ -141,10 +161,10 @@ export function useKeyboardShortcuts({
       }
 
       const code = e.code || e.key;
-      // A held activation key repeats to the control that claimed it (whose
-      // own repeat handler may cancel its release), never to a game shortcut.
-      // No preventDefault: the control decides how to treat the repeat.
-      if (e.repeat && heldActivationCodes.has(code)) return;
+      // Repeats of a press the game never took stay away from it. No
+      // preventDefault: the control that took it decides what a repeat does.
+      const press = isActivationKey(e.key) ? heldPresses.get(code) : undefined;
+      if (e.repeat && press && !press.game) return;
       // Capture already cancelled any native activation of a held key.
       if (suppressedKeys.has(code)) return;
 
@@ -160,8 +180,10 @@ export function useKeyboardShortcuts({
 
       // In keyboard mode a control owns Enter and Space: they press it and nothing else.
       // The next pointer press leaves the mode, so the same keys keep passing after a
-      // click, as before. Capture has already recorded a held activation key.
-      if (isActivationKey(e.key) && keyboardMode && isActivationTarget(e.key, target instanceof Element ? target : null)) {
+      // click, as before. A press keeps its owner until keyup: one the game took
+      // stays the game's even if Tab turned the mode on while it was held.
+      if (isActivationKey(e.key) && keyboardMode && !(e.repeat && press?.game)
+        && isActivationTarget(e.key, target instanceof Element ? target : null)) {
         return;
       }
 
@@ -238,6 +260,8 @@ export function useKeyboardShortcuts({
 
       // HelpSheet closes itself on Escape; the capture handler records the held key.
       if (uiState.helpSheetOpen) return;
+
+      if (press && !e.repeat) press.game = true;
 
       switch (e.key) {
         case "?":
@@ -395,6 +419,19 @@ export function useKeyboardShortcuts({
       }
     };
 
+    // Whether this auto-repeat must be kept from where it lands and from the game.
+    const repeatMustNotReach = (key: string, code: string, target: Element | null): boolean => {
+      if (target !== null && keyTypesInto(key, target)) return false;
+      const press = heldPresses.get(code);
+      // A press this hook never saw began nowhere here: it does nothing.
+      if (!press || target === null) return true;
+      // Where it began: Space activates on release and a ChoiceModal row needs
+      // the repeat to cancel that; a keyboard Enter must not press twice.
+      if (target === press.origin) return key === "Enter" && press.keyboard;
+      // Elsewhere only the game's own press goes on repeating, over the board.
+      return !press.game || isPressable(target);
+    };
+
     // Capture held activation keys before native button activation.
     const captureHeldKeyHandler = (e: KeyboardEvent) => {
       const ui = useUiStore.getState();
@@ -413,18 +450,19 @@ export function useKeyboardShortcuts({
         suppressedKeys.add(e.code || e.key);
       }
       const heldCode = e.code || e.key;
-      if (!e.repeat) movedCodes.delete(heldCode);
-      else if (movedCodes.has(heldCode)) {
-        e.preventDefault();
-        e.stopPropagation();
-        return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (!e.repeat && isActivationKey(e.key)) {
+        heldPresses.set(heldCode, {
+          origin: target,
+          keyboard: keyboardMode && isActivationTarget(e.key, target),
+          game: false,
+        });
       }
       // A chooser peeked off-screen is not in front of the player: it owns no
       // keys, so controls and dialogs on the visible page keep theirs.
       const choosing = ui.pendingAbilityChoice != null && !ui.abilityChoicePeeked;
       // Text fields keep their own Space/Enter, and the peek restore tab (which
       // renders beside the dialog, not inside it) must stay keyboard-activatable.
-      const target = e.target instanceof Element ? e.target : null;
       const inChooser = target !== null && target.closest("[data-trapped-dialog]") !== null;
       // Any other dialog (Concede, Takeback, ...) keeps its own Enter/Space.
       const inDialog = target !== null && target.closest("dialog, [role=dialog]") !== null;
@@ -448,39 +486,9 @@ export function useKeyboardShortcuts({
         if (choosing) suppressedKeys.add(key);
       }
       if (!choosing || !inChooser) {
-        if (isActivationKey(e.key)) {
-          const activationCode = e.code || e.key;
-          const claimingElement = heldActivationCodes.get(activationCode);
-          if (
-            e.repeat
-            && (claimingElement !== undefined
-              || (keyboardMode && isActivationTarget(e.key, target)))
-          ) {
-            // A held Space activates on keyup, so its repeat must still reach
-            // the control that claimed it (a ChoiceModal row needs it to cancel
-            // the release click).
-            if (e.key !== "Enter" && target === claimingElement) return;
-            // Anything else is kept from the control. Enter activates on
-            // keydown, so no repeat of it may press one. A Space now on another
-            // control, or one a game shortcut held before focus arrived, must
-            // not reach a key handler or click on release.
-            if (e.key !== "Enter") movedCodes.add(activationCode);
-            e.preventDefault();
-            e.stopPropagation();
-            return;
-          }
-          if (!e.repeat) {
-            heldActivationCodes.delete(activationCode);
-            // A dismiss control that keeps its own keys claims the press in any
-            // mode: it unmounts on keydown, and the repeats must not reach the game.
-            if (
-              target !== null
-              && (keyboardMode || target.closest("[data-claims-activation]") !== null)
-              && isActivationTarget(e.key, target)
-            ) {
-              heldActivationCodes.set(activationCode, target);
-            }
-          }
+        if (e.repeat && isActivationKey(e.key) && repeatMustNotReach(e.key, heldCode, target)) {
+          e.preventDefault();
+          e.stopPropagation();
         }
         return;
       }
@@ -498,8 +506,12 @@ export function useKeyboardShortcuts({
     // closed instead, cancel that release before it can click restored focus.
     // Capture also covers controls that stop bubbling.
     const keyupHandler = (e: KeyboardEvent) => {
-      heldActivationCodes.delete(e.code || e.key);
-      if (movedCodes.delete(e.code || e.key)) {
+      const code = e.code || e.key;
+      const press = heldPresses.get(code);
+      heldPresses.delete(code);
+      // Released on a control it did not begin on: that release presses nothing.
+      const target = e.target instanceof Element ? e.target : null;
+      if (press && target && target !== press.origin && !keyTypesInto(e.key, target) && isPressable(target)) {
         e.preventDefault();
         e.stopPropagation();
       }
