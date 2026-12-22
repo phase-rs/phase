@@ -22,6 +22,7 @@ import * as connection from "../../network/connection";
 import * as scryfall from "../../services/scryfall";
 import * as deckSubmission from "../../services/deckSubmission";
 import { useConnectivityStore } from "../../stores/connectivityStore";
+import { dispatchAction, isDispatchIdle } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useMultiplayerDraftStore, type DraftMatchRecoveryOutcome } from "../../stores/multiplayerDraftStore";
@@ -3447,7 +3448,8 @@ it.each([false, true])("loads the bot's selected occurrence and drives its openi
     const wasm = useMultiplayerDraftStore.getState().matchAdapter as WasmAdapter;
     const waiting = (await wasm.getState()).waiting_for;
     if (waiting.type === "ChooseStartingPlayer" && waiting.data.player === 0) {
-      await useGameStore.getState().dispatch({ type: "ChooseStartingPlayer", data: { player: 0 } });
+      await dispatchAction({ type: "ChooseStartingPlayer", data: { player: 0 } });
+      await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
     }
     await vi.waitFor(async () => {
       const index = submitAi.mock.calls.findIndex(([proposal]) =>

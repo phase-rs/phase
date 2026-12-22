@@ -69,7 +69,6 @@ function setGameStores(
     gameMode,
     gameState,
     waitingFor,
-    dispatch: legacyDispatch,
     stateHistory: [],
   });
   useMultiplayerStore.setState({

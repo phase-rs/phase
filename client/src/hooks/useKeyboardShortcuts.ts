@@ -8,7 +8,7 @@ import {
 import { effectivePriorityPassingMode, selectPriorityMode } from "../stores/effectivePriorityPassingMode";
 import { holdsFullControl } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
-import { actionsEqual, dispatchAction, reportActionError, undoLastAction } from "../game/dispatch";
+import { actionsEqual, dispatchAction, undoLastAction } from "../game/dispatch";
 import { dispatchPassTurn } from "../game/passTurnRequest";
 import { isPassWithheld } from "../viewmodel/passAdmission";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
@@ -122,7 +122,6 @@ export function useKeyboardShortcuts({
       const {
         gameState,
         waitingFor,
-        dispatch,
         gameMode,
         manaPaymentShortcutActions,
         adapter,
@@ -268,9 +267,11 @@ export function useKeyboardShortcuts({
                   || live.waitingFor.data.player !== waitingFor.data.player
                   || live.gameState?.pending_cast?.object_id !== gameState?.pending_cast?.object_id) break;
                 const offered = live.manaPaymentShortcutActions.find(candidate => actionsEqual(candidate, action));
-                if (offered) await dispatch(offered);
+                if (offered) await dispatchAction(offered);
               }
-            })().catch(error => reportActionError(error)).finally(() => { tapping = false; });
+            })().catch(() => {
+              // dispatchAction reports engine failures.
+            }).finally(() => { tapping = false; });
           }
           break;
 
@@ -287,7 +288,7 @@ export function useKeyboardShortcuts({
             const activeSlot =
               waitingFor.data.target_slots[waitingFor.data.selection.current_slot];
             if (activeSlot?.optional) {
-              dispatch({ type: "ChooseTarget", data: { target: null } });
+              dispatchAction({ type: "ChooseTarget", data: { target: null } });
             }
           } else {
             uiState.clearSelectedCards();

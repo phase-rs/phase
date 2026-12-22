@@ -1,5 +1,4 @@
 import { act } from "react";
-import { vi } from "vitest";
 
 import type { GameAction, GameState, WaitingFor } from "../../adapter/types";
 import { blockOfferKey, type BlockOffer, type BlockRooms } from "../../game/choiceDraft";
@@ -8,7 +7,6 @@ import { useUiStore } from "../../stores/uiStore";
 import { buildGameState } from "../factories/gameStateFactory";
 
 type GameStoreTestState = Partial<GameStore> & {
-  dispatch?: GameStore["dispatch"];
   gameState?: GameState;
   legalActions?: GameAction[];
   waitingFor?: WaitingFor | null;
@@ -17,7 +15,6 @@ type GameStoreTestState = Partial<GameStore> & {
 export function setGameStoreForTest({
   gameState = buildGameState(),
   waitingFor = gameState.waiting_for,
-  dispatch = vi.fn().mockResolvedValue([]),
   legalActions,
   ...overrides
 }: GameStoreTestState = {}) {
@@ -25,13 +22,12 @@ export function setGameStoreForTest({
     useGameStore.setState({
       gameState,
       waitingFor,
-      dispatch,
       ...(legalActions === undefined ? {} : { legalActions }),
       ...overrides,
     });
   });
 
-  return { dispatch, gameState, waitingFor };
+  return { gameState, waitingFor };
 }
 
 /**

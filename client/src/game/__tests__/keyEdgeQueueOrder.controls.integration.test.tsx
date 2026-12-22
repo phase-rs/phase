@@ -1,0 +1,181 @@
+import "fake-indexeddb/auto";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+
+import init, { export_game_state_json, initialize_game, submit_action } from "@wasm/engine";
+import type { GameAction, LocalMutationResult, TrustedGameStateEnvelope } from "../../adapter/types";
+import { WasmAdapter } from "../../adapter/wasm-adapter";
+import { OpponentHud } from "../../components/hud/OpponentHud";
+import { ManaPaymentUI } from "../../components/mana/ManaPaymentUI";
+import { formatMetadata } from "../../data/formatRegistry";
+import { useGameStore } from "../../stores/gameStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
+import { useUiStore } from "../../stores/uiStore";
+import { readIntegrationCards } from "../../test/helpers/integrationCards";
+import { dispatchActionForGameSession, isDispatchIdle } from "../dispatch";
+
+let adapter: WasmAdapter;
+type KeyEdge = Extract<GameAction, { type: "SetLoopRecordingKey" }>;
+const HELD: KeyEdge = { type: "SetLoopRecordingKey", data: { key: { Held: { scope: "AllTurns" } } } };
+const RELEASED: KeyEdge = { type: "SetLoopRecordingKey", data: { key: "Released" } };
+const EDGES = [JSON.stringify(HELD), JSON.stringify(RELEASED)];
+const pass: GameAction = { type: "PassPriority" };
+const trusted = () => JSON.parse(export_game_state_json()) as TrustedGameStateEnvelope;
+const pinnedUnits = () =>
+  (trusted().state as unknown as { pending_cast?: { pinned_pool_units?: number[] } }).pending_cast?.pinned_pool_units ?? [];
+
+function apply(actor: number, action: GameAction) {
+  const outcome = submit_action(actor, action);
+  if (outcome.status !== "applied") throw new Error(JSON.stringify({ action, outcome }));
+}
+
+function debug(data: object) {
+  apply(0, { type: "Debug", data } as GameAction);
+}
+
+function deferred() {
+  let resolveIt!: () => void;
+  const promise = new Promise<void>((done) => { resolveIt = done; });
+  return { promise, resolve: resolveIt };
+}
+
+async function within<T>(promise: Promise<T>, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out: ${what}`)), 5_000);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A Tournament two-player game at player 0's first precombat main phase. */
+function startTournamentMain() {
+  const deck = { main_deck: Array<string>(40).fill("Plains"), sideboard: [], commander: [] };
+  const config = { ...formatMetadata("Freeform")!.default_config, allow_debug_actions: true };
+  initialize_game({ player: deck, opponent: deck, ai_decks: [] }, 42, config,
+    { match_type: "Bo1", loop_detection: { type: "Tournament" } }, 2, 0);
+  apply(0, { type: "MulliganDecision", data: { choice: { type: "Keep" } } });
+  apply(1, { type: "MulliganDecision", data: { choice: { type: "Keep" } } });
+  for (let i = 0; i < 10; i++) {
+    const s = trusted().state;
+    if (s.phase === "PreCombatMain" && s.waiting_for.type === "Priority" && s.waiting_for.data.player === 0) return;
+    apply((s.waiting_for as { data: { player: number } }).data.player, pass);
+  }
+  throw new Error("never reached player 0's main phase");
+}
+
+/** Player 0 casts Shock ("Shock deals 2 damage to any target.") with `reds` red mana floating. */
+function castShock(manual: boolean, reds: number) {
+  startTournamentMain();
+  debug({ type: "CreateCard", data: { card_name: "Shock", owner: 0, zone: "Hand", run_etb: false, nonlegendary: false, creation_kind: "Card", count: 1 } });
+  debug({ type: "AddMana", data: { player_id: 0, mana: Array(reds).fill("Red") } });
+  const s = trusted().state;
+  const shock = s.players[0].hand.find((id: number) => s.objects[id].name === "Shock")!;
+  apply(0, { type: "CastSpell", data: { object_id: shock, card_id: shock, targets: [], ...(manual ? { payment_mode: { type: "Manual" } } : {}) } } as GameAction);
+  if (manual) apply(0, { type: "ChooseTarget", data: { target: { Player: 1 } } } as GameAction);
+}
+
+/** Holds the press's engine reply until released, recording every local mutation and the viewer's decision ids at its send. */
+function holdThePress() {
+  const sent: string[] = [];
+  const idsAtSend: Array<string[] | undefined> = [];
+  const submit = adapter.mutateLocal.bind(adapter);
+  const reached = deferred();
+  const release = deferred();
+  let first = true;
+  const spy = vi.spyOn(adapter, "mutateLocal").mockImplementation(async (request, admit) => {
+    const command = (request as unknown as { command: { kind: string; action?: GameAction } }).command;
+    sent.push(command.kind === "action" ? command.action!.type === "SetLoopRecordingKey"
+      ? JSON.stringify(command.action) : command.action!.type : command.kind);
+    idsAtSend.push(useGameStore.getState().viewerInteraction?.interactionIds);
+    const result: LocalMutationResult = await submit(request, admit);
+    if (first && command.kind === "action") {
+      first = false;
+      reached.resolve();
+      await release.promise;
+    }
+    return result;
+  });
+  return { sent, idsAtSend, reached: reached.promise, release: release.resolve, restore: () => spy.mockRestore() };
+}
+
+/** Presses the key, releases it while the press's reply is held, uses `control`, then lets everything settle. */
+async function pressReleaseThen(control: () => void) {
+  const press = holdThePress();
+  try {
+    const { gameSessionGeneration } = useGameStore.getState();
+    const held = dispatchActionForGameSession(HELD, adapter, gameSessionGeneration);
+    await within(press.reached, "the press reaching the engine");
+    const released = dispatchActionForGameSession(RELEASED, adapter, gameSessionGeneration);
+    act(() => control());
+    press.release();
+    await within(Promise.all([held, released]), "the key edges");
+    // A fill sends its next pin once the previous one settles, so the queue idles between them.
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    await new Promise((done) => setTimeout(done, 50));
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    return press;
+  } finally {
+    press.restore();
+  }
+}
+
+beforeAll(async () => {
+  const bytes = await readFile(resolve(__dirname, "../../wasm/engine_wasm_bg.wasm"));
+  await init({ module_or_path: await WebAssembly.compile(bytes) });
+  const faces = await readIntegrationCards();
+  const cards = JSON.stringify(Object.fromEntries(["plains", "shock"].map((name) => [name, faces[name]])));
+  vi.stubGlobal("Worker", undefined);
+  vi.stubGlobal("fetch", async () => new Response(cards));
+  adapter = new WasmAdapter();
+  await adapter.initialize();
+  await adapter.warmCardDatabase();
+  usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+  useGameStore.setState({ gameMode: "local" });
+}, 120_000);
+
+afterEach(() => cleanup());
+
+afterAll(() => {
+  adapter?.dispose();
+  vi.unstubAllGlobals();
+});
+
+it("sends a target picked on the opponent's plate after the key's release behind that release", async () => {
+  castShock(false, 1);
+  expect(trusted().state.waiting_for.type).toBe("TargetSelection");
+  await expect(useGameStore.getState().resumeGame("controls-target", adapter, trusted())).resolves.toBe("installed");
+  useUiStore.setState({ focusedOpponent: 1 });
+  render(<OpponentHud />);
+  const plate = screen.getAllByRole("button").find((button) => /Opp/.test(button.getAttribute("aria-label") ?? button.textContent ?? ""));
+  expect(plate).toBeDefined();
+
+  const press = await pressReleaseThen(() => fireEvent.click(plate!));
+
+  expect(press.sent).toEqual([...EDGES, "ChooseTarget"]);
+  expect(trusted().state.waiting_for.type).not.toBe("TargetSelection");
+}, 60_000);
+
+it.each([
+  { fill: false, pins: 1 },
+  { fill: true, pins: 2 },
+])("sends each pool pin of a chip click (fill $fill) after the key's release, behind that release", async ({ fill, pins }) => {
+  castShock(true, 2);
+  await expect(useGameStore.getState().resumeGame(`controls-pin-${pins}`, adapter, trusted())).resolves.toBe("installed");
+  // The pin is no enumerated legal action, so only the unchanged decision can admit it.
+  expect(useGameStore.getState().legalActions.map((action) => action.type)).toEqual(["PassPriority", "CancelCast"]);
+  render(<ManaPaymentUI />);
+  const chip = screen.getAllByRole("button").find((button) => button.getAttribute("aria-pressed") === "false");
+  expect(chip).toBeDefined();
+
+  const press = await pressReleaseThen(() => fireEvent.click(chip!, { shiftKey: fill }));
+
+  expect(press.idsAtSend[1]).toEqual(press.idsAtSend[0]);
+  expect(press.sent).toEqual([...EDGES, ...Array<string>(pins).fill("SpendPoolMana")]);
+  expect(pinnedUnits()).toHaveLength(pins);
+}, 60_000);

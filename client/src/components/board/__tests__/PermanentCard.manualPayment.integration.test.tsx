@@ -225,11 +225,11 @@ async function activateSpeakerAtBears(container: HTMLElement, board: SeatBoard):
   fireEvent.click(permanent(container, board.bears));
 }
 
-/** Resolve the top of the stack: the human passes through the store, the AI seat through dispatch. */
+/** Resolve the top of the stack: each seat passes through dispatch. */
 async function resolveTop(): Promise<void> {
   const depth = storeState().stack.length;
   await act(async () => {
-    await useGameStore.getState().dispatch({ type: "PassPriority" });
+    await dispatchAction({ type: "PassPriority" }, HUMAN);
   });
   await act(async () => {
     await dispatchAction({ type: "PassPriority" }, OPPONENT);
@@ -317,7 +317,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     await vi.waitFor(() => expect(isTapped(board.mountain)).toBe(true));
     expect(useGameStore.getState().waitingFor?.type).toBe("ManaPayment");
     await act(async () => {
-      await useGameStore.getState().dispatch({ type: "PassPriority" });
+      await dispatchAction({ type: "PassPriority" }, HUMAN);
     });
 
     await waitForPrompt("Priority", HUMAN);
@@ -422,7 +422,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     expect(poolSize(HUMAN)).toBe(2);
 
     await act(async () => {
-      await useGameStore.getState().dispatch({ type: "PassPriority" });
+      await dispatchAction({ type: "PassPriority" }, HUMAN);
     });
     await waitForPrompt("Priority", HUMAN);
     expect(storeState().stack).toHaveLength(1);

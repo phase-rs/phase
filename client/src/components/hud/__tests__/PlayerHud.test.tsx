@@ -20,6 +20,12 @@ import {
 import { LIFE_BAR_MIN_HEIGHT } from "../../../hooks/useLifeBarFits.ts";
 import { PlayerHud } from "../PlayerHud.tsx";
 
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
+
 /** The stacked plate on a portrait tablet (below `lg`, and wide enough for a
  *  life bar): the desktop mounts the slim bar instead. */
 function useStackedPlate() {
@@ -495,9 +501,9 @@ describe("PlayerHud", () => {
     const plateTag = () => document.querySelector("[data-hud-target]")?.tagName;
 
     function mount(waitingFor: WaitingFor, gameState: GameState = buildGameState()) {
-      const dispatch = vi.fn().mockResolvedValue([]);
+      const dispatch = dispatchActionMock.mockClear();
       act(() => {
-        useGameStore.setState({ dispatch, gameState, waitingFor });
+        useGameStore.setState({ gameState, waitingFor });
       });
       render(<PlayerHud />);
       return { dispatch };
@@ -648,11 +654,10 @@ describe("PlayerHud", () => {
       });
       cleanup();
 
-      const dispatch = vi.fn().mockResolvedValue([]);
+      const dispatch = dispatchActionMock.mockClear();
       act(() => {
         useMultiplayerStore.setState({ isSpectator: true });
         useGameStore.setState({
-          dispatch,
           gameMode: "spectate",
           gameState: buildGameState(),
           waitingFor: targetSelection([0]),

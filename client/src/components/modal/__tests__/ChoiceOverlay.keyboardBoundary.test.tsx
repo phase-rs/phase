@@ -68,7 +68,7 @@ describe("ChoiceOverlay global activation boundary", () => {
       .build({
         auto_pass: autoPass ? { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } : {},
       });
-    setGameStoreForTest({ gameState, gameMode: "ai", dispatch: legacyDispatch });
+    setGameStoreForTest({ gameState, gameMode: "ai" });
     act(() => {
       useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
       useUiStore.setState({ helpSheetOpen: false, flexEditMode: false });

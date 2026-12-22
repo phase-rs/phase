@@ -9115,10 +9115,9 @@ export class P2PGuestAdapter implements EngineAdapter {
    *
    * A submission parked while one is already pending SETTLES the displaced one
    * (retryable rejection) instead of dropping the reference and leaving that
-   * caller's promise parked forever. Displacement is reachable: the store's
-   * `dispatch` never touches `isAnimating`/`inFlightLocalAction` while
-   * `dispatchActionInternal` does, so its submit can overlap a queued submit,
-   * and two concurrent store `dispatch` calls can displace each other.
+   * caller's promise parked forever. Displacement is reachable: a draft match's
+   * between-games command is submitted beside the dispatch queue, so it can
+   * overlap a queued submit.
    *
    * A late reply to the displaced submission cannot take its successor's slot:
    * the host echoes the request id on each completion, on the same session.

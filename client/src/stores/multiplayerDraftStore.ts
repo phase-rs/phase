@@ -61,7 +61,7 @@ import {
 } from "../components/draft/workspace/workspaceProjection";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { createGameLoopController, type GameLoopController } from "../game/controllers/gameLoopController";
-import { processRemoteUpdate } from "../game/dispatch";
+import { dispatchAction, processRemoteUpdate } from "../game/dispatch";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { recoverFullTerminal } from "../services/fullTerminalRecovery";
 import { sameFullSessionKey } from "../services/fullSessionKey";
@@ -5309,9 +5309,7 @@ export const useMultiplayerDraftStore = create<
         // and "Back to pod" returns to the standings with any next round
         // intact.
         matchAdapter.bindMatchConcede(() => {
-          void useGameStore
-            .getState()
-            .dispatch({ type: "Concede", data: { player_id: 0 } })
+          void dispatchAction({ type: "Concede", data: { player_id: 0 } })
             .catch((err) => {
               console.error("[multiplayerDraftStore] bot-match concede failed:", err);
             });

@@ -167,6 +167,24 @@ it.each([
 });
 
 it.each([
+  ["a concession", "Concede", { status: "applied" }],
+  ["an unlisted answer", "unlisted", { status: "superseded", cause: "queue-dropped" }],
+] as const)("decides %s queued behind an answer that rotates the viewer's ids", async (_label, kind, outcome) => {
+  const h = harness({ rotate: true });
+  const command = kind === "Concede"
+    ? { type: "Concede", data: { player_id: h.viewer } } as unknown as GameAction
+    : UNLISTED;
+  const sends: Promise<unknown>[] = [dispatchAction(ABILITY, h.viewer)];
+  await vi.waitFor(() => expect(h.submitAction).toHaveBeenCalledTimes(1));
+  const queued = dispatchActionWithOutcome(command, h.viewer);
+  sends.push(queued);
+  await h.drain(sends);
+
+  expect(await queued).toEqual(outcome);
+  expect(h.sentActions()).toEqual(outcome.status === "applied" ? [ABILITY, command] : [ABILITY]);
+});
+
+it.each([
   ["unlisted", UNLISTED, { status: "superseded", cause: "queue-dropped" }],
   ["listed", ABILITY, { status: "applied" }],
 ] as const)("decides another seat's %s command by the prompt object and membership (K6)", async (_listed, command, outcome) => {

@@ -48,7 +48,6 @@ function seedClickModeCase() {
     useGameStore.setState({
       gameState,
       waitingFor: gameState.waiting_for,
-      dispatch: vi.fn().mockResolvedValue([]),
       stateHistory: [],
     });
   });
@@ -70,10 +69,11 @@ describe("useKeyboardShortcuts", () => {
   afterEach(() => {
     cleanup();
     useUiStore.setState({ helpSheetOpen: false });
+    vi.mocked(dispatchAction).mockReset();
   });
 
   it("escape skips an optional trigger target through the engine action", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = vi.mocked(dispatchAction).mockReset().mockResolvedValueOnce(undefined);
     const gameState = buildGameState({
       waiting_for: buildTriggerTargetSelectionWaitingFor({
         data: {
@@ -89,7 +89,6 @@ describe("useKeyboardShortcuts", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         stateHistory: [],
       });
     });
@@ -107,14 +106,12 @@ describe("useKeyboardShortcuts", () => {
   });
 
   it("escape clears card-selection state when no engine targeting step is active", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = buildGameState();
 
     act(() => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         stateHistory: [],
       });
     });
@@ -129,7 +126,6 @@ describe("useKeyboardShortcuts", () => {
   });
 
   it("escape cancels mana payment through the engine action", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = buildGameState({
       waiting_for: buildManaPaymentWaitingFor(),
     });
@@ -140,7 +136,6 @@ describe("useKeyboardShortcuts", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         stateHistory: [],
       });
     });
@@ -152,11 +147,9 @@ describe("useKeyboardShortcuts", () => {
     });
 
     expect(dispatchAction).toHaveBeenCalledWith({ type: "CancelCast" });
-    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("escape does not cancel a committed mana payment", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = buildGameState({
       allows_cancel_cast: false,
       waiting_for: buildManaPaymentWaitingFor(),
@@ -167,7 +160,6 @@ describe("useKeyboardShortcuts", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         stateHistory: [],
       });
     });
@@ -188,10 +180,10 @@ describe("useKeyboardShortcuts", () => {
     const firstDispatch = new Promise<GameEvent[]>(resolve => {
       resolveFirst = resolve;
     });
-    const dispatch = vi
-      .fn()
-      .mockImplementationOnce(() => firstDispatch)
-      .mockResolvedValueOnce([]);
+    const dispatch = vi.mocked(dispatchAction)
+      .mockReset()
+      .mockImplementationOnce(() => firstDispatch.then(() => {}))
+      .mockResolvedValueOnce(undefined);
     const gameState = buildGameState({
       waiting_for: buildManaPaymentWaitingFor(),
     });
@@ -217,7 +209,6 @@ describe("useKeyboardShortcuts", () => {
         waitingFor: gameState.waiting_for,
         legalActions: [{ type: "PassPriority" }],
         manaPaymentShortcutActions: shortcutActions,
-        dispatch,
         stateHistory: [],
       });
     });
@@ -257,14 +248,13 @@ describe("useKeyboardShortcuts", () => {
       },
     });
 
-    function seedPayment(dispatch: ReturnType<typeof vi.fn>, offered: GameAction[]) {
+    function seedPayment(offered: GameAction[]) {
       const gameState = buildGameState({ waiting_for: buildManaPaymentWaitingFor() });
       act(() => {
         useGameStore.setState({
           gameState,
           waitingFor: gameState.waiting_for,
           manaPaymentShortcutActions: offered,
-          dispatch: dispatch as never,
           stateHistory: [],
           pendingUndoId: null,
         });
@@ -274,9 +264,12 @@ describe("useKeyboardShortcuts", () => {
     it("ignores a second press while the first run is still paying", async () => {
       let resolveFirst!: (events: GameEvent[]) => void;
       const firstDispatch = new Promise<GameEvent[]>(resolve => { resolveFirst = resolve; });
-      const dispatch = vi.fn().mockImplementationOnce(() => firstDispatch).mockResolvedValue([]);
+      const dispatch = vi.mocked(dispatchAction)
+        .mockReset()
+        .mockImplementationOnce(() => firstDispatch.then(() => {}))
+        .mockResolvedValueOnce(undefined);
       const offered = [tapLand(17), tapLand(23)];
-      seedPayment(dispatch, offered);
+      seedPayment(offered);
       render(<KeyboardHarness />);
 
       pressKey({ key: "T" });
@@ -293,9 +286,12 @@ describe("useKeyboardShortcuts", () => {
     it("stops paying with an action the engine no longer offers", async () => {
       let resolveFirst!: (events: GameEvent[]) => void;
       const firstDispatch = new Promise<GameEvent[]>(resolve => { resolveFirst = resolve; });
-      const dispatch = vi.fn().mockImplementationOnce(() => firstDispatch).mockResolvedValue([]);
+      const dispatch = vi.mocked(dispatchAction)
+        .mockReset()
+        .mockImplementationOnce(() => firstDispatch.then(() => {}))
+        .mockResolvedValueOnce(undefined);
       const offered = [tapLand(17), tapLand(23)];
-      seedPayment(dispatch, offered);
+      seedPayment(offered);
       render(<KeyboardHarness />);
 
       pressKey({ key: "T" });
@@ -312,8 +308,11 @@ describe("useKeyboardShortcuts", () => {
     it("stops when the game session was replaced during the run", async () => {
       let resolveFirst!: (events: GameEvent[]) => void;
       const firstDispatch = new Promise<GameEvent[]>(resolve => { resolveFirst = resolve; });
-      const dispatch = vi.fn().mockImplementationOnce(() => firstDispatch).mockResolvedValue([]);
-      seedPayment(dispatch, [tapLand(17), tapLand(23)]);
+      const dispatch = vi.mocked(dispatchAction)
+        .mockReset()
+        .mockImplementationOnce(() => firstDispatch.then(() => {}))
+        .mockResolvedValueOnce(undefined);
+      seedPayment([tapLand(17), tapLand(23)]);
       render(<KeyboardHarness />);
 
       pressKey({ key: "T" });
@@ -402,7 +401,6 @@ describe("useKeyboardShortcuts while an ability chooser is pending", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch: vi.fn().mockResolvedValue([]),
         stateHistory: [],
       });
       useUiStore.setState({
@@ -480,7 +478,6 @@ describe("useKeyboardShortcuts while an ability chooser is pending", () => {
         useGameStore.setState({
           gameState,
           waitingFor: gameState.waiting_for,
-          dispatch: vi.fn().mockResolvedValue([]),
           stateHistory: [],
         });
         useUiStore.setState({ pendingAbilityChoice: { objectId: 1, actions: [] } });

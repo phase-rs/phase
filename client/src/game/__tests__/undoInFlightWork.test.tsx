@@ -151,19 +151,6 @@ async function startGame() {
       }),
     );
   };
-  /** As `applies`, but the engine is still answering until the returned function finishes it. */
-  const appliesSlowly = (next: GameState, entry: GameLogEntry) => {
-    let finish!: () => void;
-    adapter.submitAction.mockImplementationOnce(() =>
-      inOrder(() => {
-        live = next;
-        return new Promise<SubmitResult>((resolve) => {
-          finish = () => resolve({ events: [], log_entries: [entry] });
-        });
-      }),
-    );
-    return () => finish();
-  };
   /** The LLM-free AI seat's play, which hands the human priority back. */
   const aiPlays = (events: GameEvent[]) => {
     adapter.submitAiActionProposal.mockImplementationOnce(() =>
@@ -254,7 +241,7 @@ async function startGame() {
   useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot(), {
     logEntries: EARLIER_PLAYS,
   });
-  return { adapter, applies, appliesPreference, appliesSlowly, aiPlays, restoresSlowly, restoreFails, answersByKind };
+  return { adapter, applies, appliesPreference, aiPlays, restoresSlowly, restoreFails, answersByKind };
 }
 
 function KeyboardHarness() {
@@ -371,37 +358,6 @@ describe("work in flight when Undo is pressed", () => {
     await play;
 
     expect(loggedLines()).toEqual(EARLIER_LINES);
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
-  });
-
-  it("takes back a store dispatch the engine is still answering when Z is pressed", async () => {
-    const { adapter, applies, appliesSlowly } = await startGame();
-
-    // The store's own dispatch (the Pass button, mana payment, most modals)
-    // checkpoints the first pass.
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await useGameStore.getState().dispatch({ type: "PassPriority" });
-    expect(useGameStore.getState().stateHistory).toHaveLength(1);
-
-    // The engine is still answering the second pass when Z is pressed.
-    const finishSecondPass = appliesSlowly(AFTER_SECOND_PASS, SECOND_PASS);
-    const secondPass = useGameStore.getState().dispatch({ type: "PassPriority" });
-    await vi.advanceTimersByTimeAsync(0);
-
-    render(<KeyboardHarness />);
-    pressZ();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
-
-    // The engine answers in call order: the second pass, then the restore. So
-    // the pass commits before the undo does, and the undo's commit takes its
-    // log lines and its checkpoint back with the rest of the undone timeline.
-    finishSecondPass();
-    await secondPass;
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(loggedLines()).toEqual(EARLIER_LINES);
-    expect(useGameStore.getState().stateHistory).toEqual([]);
     expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
   });
 
@@ -577,7 +533,7 @@ describe("work in flight when Undo is pressed", () => {
     expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 passes for the second time"]);
   });
 
-  it("refuses a store dispatch and an interaction made while the undo restores", async () => {
+  it("refuses an action and an interaction made while the undo restores", async () => {
     const { adapter, applies, restoresSlowly } = await startGame();
     applies(AFTER_FIRST_PASS, FIRST_PASS);
     await dispatchAction({ type: "PassPriority" }, HUMAN);
@@ -589,16 +545,15 @@ describe("work in flight when Undo is pressed", () => {
     await vi.advanceTimersByTimeAsync(0);
     const submitsBefore = adapter.submitAction.mock.calls.length;
 
-    // The Pass button, mana payment and most modals submit through the
-    // store's own dispatch; engine-authored prompts answer as interactions.
-    const refusedDispatch = useGameStore.getState().dispatch({ type: "PassPriority" });
+    // Board actions go through the queue; engine-authored prompts answer as interactions.
+    const refusedDispatch = dispatchAction({ type: "PassPriority" }, HUMAN);
     const refusedInteraction = dispatchInteraction(INTERACTION, HUMAN);
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore);
     expect(submitInteraction).not.toHaveBeenCalled();
 
     restore.finish();
     await undoing;
-    await expect(refusedDispatch).resolves.toEqual([]);
+    await expect(refusedDispatch).resolves.toBeUndefined();
     await expect(refusedInteraction).resolves.toEqual({ status: "stale" });
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore);
     expect(submitInteraction).not.toHaveBeenCalled();
@@ -606,7 +561,7 @@ describe("work in flight when Undo is pressed", () => {
 
     // Reach guard: once the undo is over, both go through.
     applies(AFTER_FIRST_PASS, SECOND_PASS);
-    await useGameStore.getState().dispatch({ type: "PassPriority" });
+    await dispatchAction({ type: "PassPriority" }, HUMAN);
     await dispatchInteraction(INTERACTION, HUMAN);
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore + 1);
     expect(submitInteraction).toHaveBeenCalledOnce();

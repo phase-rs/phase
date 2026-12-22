@@ -135,7 +135,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     (s) => s.gameState?.derived?.prospective_storm_counts ?? EMPTY_STORM_COUNTS,
   );
   const mobileHandGesture = useUiStore((s) => s.mobileHandGesture);
-  // Use dispatchAction (animation pipeline) instead of store dispatch
+  // Use dispatchAction (animation pipeline)
   const inspectObject = useUiStore((s) => s.inspectObject);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const requestInspect = useUiStore((s) => s.requestInspect);

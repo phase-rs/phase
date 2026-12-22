@@ -43,10 +43,7 @@ export function ManaPaymentUI() {
   const { t } = useTranslation(["game", "common"]);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameState = useGameStore((s) => s.gameState);
-  const dispatch = useGameStore((s) => s.dispatch);
-  // CR 733.1: CancelCast carries SpellCastCancelled, so it goes through the
-  // animation pipeline instead of the store's direct commit.
-  const cancelDispatch = useGameDispatch();
+  const dispatch = useGameDispatch();
   const canAct = useCanActForWaitingState();
 
   const isManaPayment = waitingFor?.type === "ManaPayment";
@@ -249,9 +246,14 @@ export function ManaPaymentUI() {
   // extra pinned mana simply stays in the pool at finalize.
   const pinPips = useCallback(
     (pipIds: number[]) => {
-      for (const pipId of pipIds) {
-        dispatch({ type: "SpendPoolMana", data: { pip_id: pipId } });
-      }
+      // Each pin is its own answer: the next is sent once the previous settles.
+      void (async () => {
+        for (const pipId of pipIds) {
+          await dispatch({ type: "SpendPoolMana", data: { pip_id: pipId } });
+        }
+      })().catch(() => {
+        // dispatchAction reports engine failures.
+      });
     },
     [dispatch],
   );
@@ -326,8 +328,8 @@ export function ManaPaymentUI() {
   }, [dispatch, isPhyrexianPayment, phyrexianChoices, phyrexianShards]);
 
   const handleCancel = useCallback(() => {
-    void cancelDispatch({ type: "CancelCast" });
-  }, [cancelDispatch]);
+    void dispatch({ type: "CancelCast" });
+  }, [dispatch]);
 
   // Total life cost from phyrexian choices
   const lifeCost = useMemo(() => {
@@ -706,7 +708,7 @@ export function ManaSourceSelectionUI() {
   const { t } = useTranslation("game");
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameState = useGameStore((s) => s.gameState);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const canAct = useCanActForWaitingState();
 
   if (waitingFor?.type !== "ManaSourceSelection" || !canAct) return null;

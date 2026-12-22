@@ -96,10 +96,12 @@ const hostResume = vi.hoisted(() => ({ restored: true }));
 const preferenceDispatch = vi.hoisted(() => ({
   send: vi.fn(async (_action: unknown, _adapter: unknown, _generation?: number) => true),
 }));
+const dispatchActionMock = vi.hoisted(() => vi.fn(async (_action: unknown) => {}));
 
 vi.mock("../../game/dispatch", async (importOriginal) => ({
   ...(await importOriginal<typeof DispatchModule>()),
   dispatchActionForGameSession: preferenceDispatch.send,
+  dispatchAction: dispatchActionMock,
 }));
 
 // draft-core's workspace operations cannot load under vitest; contract-faithful
@@ -4862,8 +4864,6 @@ describe("multiplayerDraftStore", () => {
     });
 
     it("binds the pod match concession through startMatch and concedes the local game seat", async () => {
-      const dispatch = vi.fn(async () => []);
-      useGameStore.setState({ dispatch });
       useMultiplayerDraftStore.setState({
         matchPairing: {
           type: "Bot",
@@ -4890,11 +4890,10 @@ describe("multiplayerDraftStore", () => {
 
       expect(wasmMatchAdapterMock.adapter.supportsMatchConcede).toBe(true);
       wasmMatchAdapterMock.adapter.sendMatchConcede?.();
-      expect(dispatch).toHaveBeenCalledWith({ type: "Concede", data: { player_id: 0 } });
+      expect(dispatchActionMock).toHaveBeenCalledWith({ type: "Concede", data: { player_id: 0 } });
     });
 
     it("bot arm: leave() while initializeGame is parked disposes the adapter and publishes nothing", async () => {
-      useGameStore.setState({ dispatch: vi.fn(async () => []) });
       useMultiplayerDraftStore.setState({
         matchPairing: {
           type: "Bot", matchId: "bot-match-1", round: 1, localSeat: 0, botSeat: 4, botName: "Chandra",

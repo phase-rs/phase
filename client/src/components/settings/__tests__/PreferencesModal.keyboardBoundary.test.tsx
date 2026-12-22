@@ -61,7 +61,6 @@ function seedFirstPriority(): void {
   });
   setGameStoreForTest({
     gameMode: "ai",
-    dispatch: storeDispatchMock,
     gameState: gameStateFactory.withPlayers(0, 1).activePlayer(0).priority(0)
       .build(),
   });

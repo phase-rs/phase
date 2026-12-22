@@ -602,7 +602,9 @@ export function replaysAfterRecovery(action: DispatchCommand): boolean {
 function isStandingLocalAction(action: DispatchCommand): boolean {
   return action.type === "SetPhaseStops" || action.type === "SetPriorityPassingMode"
     || action.type === "CancelAutoPass" || action.type === "SetMayTriggerAutoChoice"
-    || action.type === "SetReplacementAutoChoice" || action.type === "SetLoopRecordingKey";
+    || action.type === "SetReplacementAutoChoice" || action.type === "SetLoopRecordingKey"
+    // CR 104.3a: a player can concede the game at any time, so a concession answers no prompt.
+    || action.type === "Concede";
 }
 
 /** A queued action selected at a position whose publication was refused. */
@@ -1112,7 +1114,7 @@ async function runAction(
   // way the turn banner bypasses the animation queue. These events are marked
   // NON_VISUAL so normalizeEvents skips them below.
   // The same presentation runs when the store commits a delivered receipt
-  // (a modal's answer, a publication this dispatch did not make), once per batch.
+  // (a publication this dispatch did not make), once per batch.
   // A stale correlated reply carries an older board's events, so it shows none.
   if (!result.stale) presentBatchOnce(receipt ?? events, events);
 
@@ -1152,7 +1154,7 @@ async function runAction(
   // every other window between calls.
   //
   // The commit is revision-gated, so if a newer commit landed mid-animation
-  // (a `gameStore.dispatch` from a modal, a remote update, an AI-loop advance),
+  // (a remote update, an AI-loop advance),
   // THIS older pair is dropped rather than clobbering it.
   if (binding && receipt) {
     if (canPresentTyped()) {
@@ -2145,18 +2147,16 @@ let latestUndoId = 0;
  * where the next undo would redo it. Pressed while one of the player's own
  * undoable actions animates, the undo takes that action back too: the restored
  * checkpoint precedes it. Work that commits while the engine is answering needs
- * no fence, and neither does a store `dispatch` begun before the press: both
- * engine transports answer in call order, and the undo's commit takes their
- * log lines and checkpoints back.
+ * no fence: both engine transports answer in call order, and the undo's
+ * commit takes their log lines and checkpoints back.
  *
  * While `pendingUndoId` is set, no choice made on the board reaches the
  * engine: the store still shows the board being undone, so an action chosen
  * on it could land on the restored game, and a failed read after the restore
  * would then re-sync a board holding that action while dropping its log line
- * and checkpoint. The pipeline, the store's `dispatch` and
- * `dispatchInteraction` refuse every such submit, and the AI controller drops
- * its decision and starts none. Standing preferences for an owned local game
- * sync after the restored pair commits and the fence clears.
+ * and checkpoint. The pipeline refuses every such submit, and the AI
+ * controller drops its decision and starts none. Standing preferences for an
+ * owned local game sync after the restored pair commits and the fence clears.
  *
  * Nothing is abandoned when there is nothing to undo, or during an undo, so
  * such a press leaves the work in flight alone. Nothing is rethrown: the Undo

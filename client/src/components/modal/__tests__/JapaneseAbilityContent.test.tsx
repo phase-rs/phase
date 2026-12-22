@@ -46,7 +46,7 @@ const locale = new Map<string, LocalizedFace>([
 ]);
 
 function showPrompt(names = ["Guide of Souls", "Spirited Companion"]) {
-  const dispatch = vi.fn().mockResolvedValue([]);
+  const dispatch = dispatchActionMock.mockClear();
   useGameStore.setState({
     waitingFor: {
       type: "OrderTriggers",
@@ -61,7 +61,6 @@ function showPrompt(names = ["Guide of Souls", "Spirited Companion"]) {
         })),
       },
     },
-    dispatch,
   });
   return dispatch;
 }
@@ -258,7 +257,7 @@ describe("global activation boundary", () => {
       auto_pass: autoPass ? { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } : {},
     });
     act(() => {
-      useGameStore.setState({ gameState, waitingFor, gameMode: "ai", dispatch: legacyDispatch });
+      useGameStore.setState({ gameState, waitingFor, gameMode: "ai" });
       useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
       useUiStore.setState({ helpSheetOpen: false, flexEditMode: false });
     });

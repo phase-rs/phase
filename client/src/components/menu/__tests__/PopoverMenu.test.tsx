@@ -59,13 +59,13 @@ describe("PopoverMenu", () => {
     });
 
     it.each(["Enter", " "])("blocks the active game shortcut for %j inside a dialog", (key) => {
-      const { dispatch } = setGameStoreForTest({
+      setGameStoreForTest({
         gameMode: "ai",
         gameState: gameStateFactory.priority().build(),
       });
       render(<KeyboardPopoverHarness />);
 
-      // Paired control proves the real hook and both dispatch paths are active.
+      // Paired control proves the real hook is active.
       fireEvent.keyDown(screen.getByRole("button", { name: "Outside control" }), { key });
       if (key === "Enter") {
         expect(dispatchActionMock).toHaveBeenCalledWith({
@@ -75,9 +75,7 @@ describe("PopoverMenu", () => {
       } else {
         expect(dispatchActionMock).toHaveBeenCalledWith({ type: "PassPriority" });
       }
-      expect(dispatch).not.toHaveBeenCalled();
       dispatchActionMock.mockClear();
-      vi.mocked(dispatch).mockClear();
 
       fireEvent.click(screen.getByRole("button", { name: "Keyboard controls" }));
       const summary = screen.getByText("Saved variants");
@@ -90,7 +88,6 @@ describe("PopoverMenu", () => {
       }
 
       expect(dispatchActionMock).not.toHaveBeenCalled();
-      expect(dispatch).not.toHaveBeenCalled();
       expect(screen.getByRole("dialog", { name: "Keyboard controls" })).toBeInTheDocument();
     });
 
@@ -131,7 +128,7 @@ describe("PopoverMenu", () => {
     });
 
     it("preserves game shortcut bubbling from the default menu variant", () => {
-      const { dispatch } = setGameStoreForTest({
+      setGameStoreForTest({
         gameMode: "ai",
         gameState: gameStateFactory.priority().build(),
       });
@@ -147,7 +144,6 @@ describe("PopoverMenu", () => {
         data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
       });
       expect(dispatchActionMock).toHaveBeenCalledWith({ type: "PassPriority" });
-      expect(dispatch).not.toHaveBeenCalled();
       expect(screen.getByRole("menu", { name: "Keyboard controls" })).toBeInTheDocument();
     });
 

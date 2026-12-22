@@ -19,6 +19,14 @@ import {
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { SandboxLifeCorrection } from "../SandboxLifeCorrection.tsx";
 
+const dispatchActionMock = vi.hoisted(() => vi.fn());
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../game/dispatch.ts")>();
+  // Observed, not replaced: the SetLife row drives the real pipeline.
+  dispatchActionMock.mockImplementation(actual.dispatchAction);
+  return { ...actual, dispatchAction: dispatchActionMock };
+});
+
 interface Harness {
   adapter: EngineAdapter;
   initialState: GameState;
@@ -602,9 +610,9 @@ describe("SandboxLifeCorrection", () => {
       ...harness.initialState,
       auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
     };
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     act(() => {
-      useGameStore.setState({ gameState: autoPassState, waitingFor: autoPassState.waiting_for, dispatch });
+      useGameStore.setState({ gameState: autoPassState, waitingFor: autoPassState.waiting_for });
       useUiStore.setState({ selectedCardIds: [10, 20] });
     });
     const user = userEvent.setup();
@@ -635,7 +643,7 @@ describe("SandboxLifeCorrection", () => {
     const harness = makeHarness();
     const waitingFor = buildManaPaymentWaitingFor();
     const paymentState: GameState = { ...harness.initialState, waiting_for: waitingFor };
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const tapAction: GameAction = {
       type: "TapLandForMana",
       data: {
@@ -655,7 +663,6 @@ describe("SandboxLifeCorrection", () => {
       useGameStore.setState({
         gameState: paymentState,
         waitingFor,
-        dispatch,
         manaPaymentShortcutActions: [tapAction],
       });
     });

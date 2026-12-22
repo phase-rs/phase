@@ -229,7 +229,6 @@ function seedChooser() {
   setGameStoreForTest({
     gameState,
     legalActionsByObject: { [String(ENGINE_ID)]: [ACTIVATION_ACTION] },
-    dispatch: dispatchMock,
   });
   act(() => {
     useUiStore.setState({
@@ -282,7 +281,6 @@ beforeEach(() => {
     viewerInteraction: null,
     adapter: null,
     stateHistory: [],
-    dispatch: dispatchMock,
   });
   act(() => useUiStore.setState({ pendingAbilityChoice: null }));
   usePreferencesStore.setState({
@@ -300,7 +298,6 @@ afterEach(() => {
     gameState: null,
     waitingFor: null,
     legalActions: [],
-    dispatch: useGameStore.getInitialState().dispatch,
   });
   useUiStore.setState({ pendingAbilityChoice: null });
   usePreferencesStore.setState({ confirmActivations: false });
@@ -330,7 +327,6 @@ describe("GamePage — ability chooser keyboard handoff", () => {
       gameState,
       waitingFor: gameState.waiting_for,
       legalActionsByObject: { [String(commander.id)]: [action] },
-      dispatch: dispatchMock,
     });
     return { commander, action };
   }
@@ -442,7 +438,6 @@ describe("GamePage — ability chooser keyboard handoff", () => {
       gameState,
       waitingFor: gameState.waiting_for,
       legalActionsByObject: { [String(emblem.id)]: [emblemAction] },
-      dispatch: dispatchMock,
     });
     usePreferencesStore.setState({ confirmActivations: true });
     render(gamePageElement());

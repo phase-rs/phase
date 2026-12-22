@@ -54,10 +54,10 @@ vi.mock("../../card/CardImage.tsx", () => ({
   ),
 }));
 
-const targetDispatch = vi.fn();
+const dispatch = vi.fn();
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
-  useGameDispatch: () => targetDispatch,
+  useGameDispatch: () => dispatch,
 }));
 
 function makeObject(overrides: Partial<GameObject> = {}): GameObject {
@@ -195,13 +195,10 @@ function ActionCloseFocusHarness() {
 }
 
 describe("ZoneViewer", () => {
-  const dispatch = vi.fn(async () => []);
-
   beforeEach(() => {
     const object = makeObject();
     const action = makeCastAction(object.id);
     const gameState = makeState(object);
-    targetDispatch.mockClear();
     dispatch.mockClear();
     useGameStore.setState({
       gameState,
@@ -209,7 +206,6 @@ describe("ZoneViewer", () => {
       legalActions: [action],
       legalActionsByObject: { [String(object.id)]: [action] },
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
     useUiStore.setState({
@@ -889,7 +885,6 @@ describe("ZoneViewer", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -937,7 +932,6 @@ describe("ZoneViewer", () => {
       legalActions: [action],
       legalActionsByObject: { [String(revealed.id)]: [action] },
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -969,7 +963,6 @@ describe("ZoneViewer", () => {
       legalActions: [plot],
       legalActionsByObject: { [String(top.id)]: [plot] },
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1000,7 +993,7 @@ describe("ZoneViewer", () => {
       useGameStore.setState({
         gameState, waitingFor: gameState.waiting_for,
         legalActions: [action], legalActionsByObject: { [top.id]: [action] },
-        spellCosts: {}, dispatch, gameMode: "ai",
+        spellCosts: {}, gameMode: "ai",
       });
       usePreferencesStore.setState({ confirmActivations });
       render(<ZoneViewer zone="library" playerId={0} onClose={vi.fn()} />);
@@ -1080,18 +1073,16 @@ describe("ZoneViewer", () => {
     if (wait === "Priority") {
       fireEvent.click(screen.getByTitle(title));
       expect(dispatch).toHaveBeenCalledExactlyOnceWith(mana);
-      expect(targetDispatch).not.toHaveBeenCalled();
       expect(onClose).toHaveBeenCalledTimes(1);
       return;
     }
     expect(screen.queryByTitle(title)).not.toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("Jack-o'-Lantern"));
-    expect(dispatch).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     if (wait === "Delve") {
-      expect(targetDispatch).toHaveBeenCalledExactlyOnceWith(delve);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(delve);
     } else {
-      expect(targetDispatch).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
     }
   });
 
@@ -1131,7 +1122,6 @@ describe("ZoneViewer", () => {
       legalActions: [action],
       legalActionsByObject: { [String(top.id)]: [action] },
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1190,7 +1180,6 @@ describe("ZoneViewer", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1241,7 +1230,6 @@ describe("ZoneViewer", () => {
       legalActions: [action],
       legalActionsByObject: { [String(object.id)]: [action] },
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1274,7 +1262,6 @@ describe("ZoneViewer", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1307,7 +1294,6 @@ describe("ZoneViewer", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1343,7 +1329,6 @@ describe("ZoneViewer", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -1394,7 +1379,7 @@ describe("ZoneViewer", () => {
 
       fireEvent.click(screen.getByTestId("card-image"));
 
-      expect(targetDispatch).toHaveBeenCalledWith(delveTap);
+      expect(dispatch).toHaveBeenCalledWith(delveTap);
     });
 
     it("rings the graveyard card while its delve chooser is open (Flame Jab)", () => {
@@ -1418,7 +1403,7 @@ describe("ZoneViewer", () => {
       expect(screen.getByTestId("card-image")).toBeInTheDocument();
       fireEvent.click(screen.getByTestId("card-image"));
 
-      expect(targetDispatch).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
     });
   });
 });

@@ -19,7 +19,7 @@ import type { GameLogEntry, GameState, PersistedGameState } from "../../adapter/
 import { persistedGameStateView } from "../../adapter/types";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
-import { undoLastAction } from "../../game/dispatch";
+import { dispatchAction, isDispatchIdle, undoLastAction } from "../../game/dispatch";
 import { useGameStore } from "../gameStore";
 
 const HUMAN = 0;
@@ -87,7 +87,8 @@ async function startGame(earlierPlays: GameLogEntry[]) {
         live = AI_TO_ACT;
         return { events: [], log_entries: lines };
       });
-      await useGameStore.getState().dispatch({ type: "PassPriority" });
+      await dispatchAction({ type: "PassPriority" });
+      await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
     },
     /** The AI seat's play lands as `dispatch.ts` commits one: its log lines, and no checkpoint. */
     async aiPlays(lines: GameLogEntry[]): Promise<void> {
