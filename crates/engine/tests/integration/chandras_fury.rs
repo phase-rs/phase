@@ -5,12 +5,11 @@ use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastCommit, CastOutcome, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::zones;
 use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, ProtectionTarget};
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -56,13 +55,12 @@ fn assert_finished(outcome: &CastOutcome, fury: ObjectId) {
 
 #[test]
 fn player_target_sweeps_only_their_creatures_including_hexproof() {
+    let db = shared_card_db().expect("integration card fixture");
     let (mut scenario, fury) = setup();
     let [own, hit, other] = [P0, P1, P2].map(|p| scenario.add_vanilla(p, 2, 3));
-    let hexproof = scenario.add_creature(P1, "Hexproof", 2, 3).hexproof().id();
-    let protected = scenario
-        .add_creature(P1, "Protected", 2, 3)
-        .with_keyword(Keyword::Protection(ProtectionTarget::Color(ManaColor::Red)))
-        .id();
+    // Troll Ascetic has hexproof; Silver Knight has protection from red.
+    let hexproof = scenario.add_real_card(P1, "Troll Ascetic", Zone::Battlefield, db);
+    let protected = scenario.add_real_card(P1, "Silver Knight", Zone::Battlefield, db);
     let mut runner = scenario.build();
     let commit = runner.cast(fury).target_player(P1).commit();
     assert_target(&commit, fury, TargetRef::Player(P1));
@@ -112,10 +110,13 @@ fn planeswalker_must_still_be_legal_and_supplies_its_current_controller() {
         let (mut scenario, fury) = setup();
         let walker = scenario.add_real_card(P1, "Chandra Nalaar", Zone::Battlefield, db);
         let [own, former, current] = [P0, P1, P2].map(|p| scenario.add_vanilla(p, 2, 3));
-        let shroud = scenario
-            .add_creature(P2, "Shroud", 2, 3)
-            .with_keyword(Keyword::Shroud)
-            .id();
+        // Wall of Denial has shroud.
+        let shroud = scenario.add_real_card(P2, "Wall of Denial", Zone::Battlefield, db);
+        let boomerang = scenario.add_real_card(P1, "Boomerang", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P1,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 2],
+        );
         let mut runner = scenario.build();
         let mut commit = runner.cast(fury).target_object(walker).commit();
         assert_target(&commit, fury, TargetRef::Object(walker));
@@ -123,17 +124,22 @@ fn planeswalker_must_still_be_legal_and_supplies_its_current_controller() {
         let chandra = &commit.state().objects[&walker];
         assert_eq!(chandra.loyalty(Reader::Outside), Some(6));
         assert_eq!(chandra.controller, P1);
-        if leaves {
-            zones::move_to_zone(commit.state_mut(), walker, Zone::Hand, &mut Vec::new());
-            assert_eq!(commit.state().objects[&walker].zone, Zone::Hand);
+        let outcome = if leaves {
+            // "Return target permanent to its owner's hand." in response.
+            commit
+                .act(GameAction::PassPriority)
+                .expect("P0 passes so P1 can respond");
+            let outcome = commit.cast(boomerang).target_object(walker).resolve();
+            outcome.assert_zone(&[boomerang], Zone::Graveyard);
+            outcome
         } else {
             // CR 110.2 + CR 608.2h: change control between announcement
             // and resolution without changing the owner or target.
             let chandra = commit.state_mut().objects.get_mut(&walker).unwrap();
             chandra.base_controller = Some(P2);
             chandra.controller = P2;
-        }
-        let outcome = commit.resolve();
+            commit.resolve()
+        };
         assert_finished(&outcome, fury);
         outcome.assert_zone(&[own, former, current, shroud], Zone::Battlefield);
         if leaves {
