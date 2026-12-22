@@ -14,6 +14,7 @@ import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
+import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
 import { dispatchActionForGameSession, isDispatchIdle } from "../dispatch";
 
 let adapter: WasmAdapter;
@@ -80,6 +81,30 @@ function castShock(manual: boolean, reds: number) {
   if (manual) apply(0, { type: "ChooseTarget", data: { target: { Player: 1 } } } as GameAction);
 }
 
+type TrustedObjects = Record<string, { name: string; zone: string }>;
+const objects = () => trusted().state.objects as unknown as TrustedObjects;
+const named = (name: string) => Number(Object.entries(objects()).find(([, o]) => o.name === name)![0]);
+const poolSources = () => {
+  const s = trusted().state as unknown as { objects: TrustedObjects; players: Array<{ mana_pool: { mana: Array<{ source_id: number }> } }> };
+  return s.players[0].mana_pool.mana.map((unit) => s.objects[unit.source_id].name);
+};
+
+/** Creates `cards` for player 0, taps each of `tapped` ("{T}: Add {C}." / "{T}: Add {C}{C}."), then casts Mind Stone ({2}) with manual payment. */
+function castMindStone(cards: Array<[string, string]>, tapped: string[]) {
+  startTournamentMain();
+  for (const [card_name, zone] of cards) {
+    debug({ type: "CreateCard", data: { card_name, owner: 0, zone, run_etb: false, nonlegendary: false, creation_kind: "Card", count: 1 } });
+  }
+  for (const name of tapped) apply(0, { type: "ActivateAbility", data: { source_id: named(name), ability_index: 0 } } as GameAction);
+  const stone = named("Mind Stone");
+  apply(0, { type: "CastSpell", data: { object_id: stone, card_id: stone, targets: [], payment_mode: { type: "Manual" } } } as GameAction);
+}
+
+function KeyboardHarness() {
+  useKeyboardShortcuts();
+  return null;
+}
+
 /** Holds the press's engine reply until released, recording every local mutation and the viewer's decision ids at its send. */
 function holdThePress() {
   const sent: string[] = [];
@@ -115,9 +140,6 @@ async function pressReleaseThen(control: () => void) {
     act(() => control());
     press.release();
     await within(Promise.all([held, released]), "the key edges");
-    // A fill sends its next pin once the previous one settles, so the queue idles between them.
-    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
-    await new Promise((done) => setTimeout(done, 50));
     await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
     return press;
   } finally {
@@ -129,7 +151,7 @@ beforeAll(async () => {
   const bytes = await readFile(resolve(__dirname, "../../wasm/engine_wasm_bg.wasm"));
   await init({ module_or_path: await WebAssembly.compile(bytes) });
   const faces = await readIntegrationCards();
-  const cards = JSON.stringify(Object.fromEntries(["plains", "shock"].map((name) => [name, faces[name]])));
+  const cards = JSON.stringify(Object.fromEntries(["plains", "shock", "wastes", "sol ring", "mind stone"].map((name) => [name, faces[name]])));
   vi.stubGlobal("Worker", undefined);
   vi.stubGlobal("fetch", async () => new Response(cards));
   adapter = new WasmAdapter();
@@ -178,4 +200,52 @@ it.each([
   expect(press.idsAtSend[1]).toEqual(press.idsAtSend[0]);
   expect(press.sent).toEqual([...EDGES, ...Array<string>(pins).fill("SpendPoolMana")]);
   expect(pinnedUnits()).toHaveLength(pins);
+}, 60_000);
+
+it.each(["pay", "key"] as const)("sends a Sol Ring fill's pins ahead of a %s made while its first pin is held", async (later) => {
+  castMindStone([["Wastes", "Battlefield"], ["Sol Ring", "Battlefield"], ["Mind Stone", "Hand"]], ["Wastes", "Sol Ring"]);
+  expect(poolSources()).toEqual(["Wastes", "Sol Ring", "Sol Ring"]);
+  await expect(useGameStore.getState().resumeGame(`controls-fill-${later}`, adapter, trusted())).resolves.toBe("installed");
+  render(<ManaPaymentUI />);
+  const hold = holdThePress();
+  try {
+    fireEvent.click(screen.getByTitle("Sol Ring"), { shiftKey: true });
+    await within(hold.reached, "the first pin reaching the engine");
+    const { gameSessionGeneration } = useGameStore.getState();
+    const edge = later === "pay"
+      ? act(() => fireEvent.click(screen.getByRole("button", { name: "Pay" })))
+      : dispatchActionForGameSession(HELD, adapter, gameSessionGeneration);
+    hold.release();
+    await within(Promise.resolve(edge), "the later action");
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+  } finally {
+    hold.restore();
+  }
+
+  if (later === "pay") {
+    expect(hold.sent).toEqual(["SpendPoolMana", "SpendPoolMana", "PassPriority"]);
+    expect(poolSources()).toEqual(["Wastes"]);
+    expect(objects()[named("Mind Stone")].zone).toBe("Stack");
+  } else {
+    expect(hold.sent).toEqual(["SpendPoolMana", "SpendPoolMana", JSON.stringify(HELD)]);
+  }
+}, 60_000);
+
+it("sends every tap of the T mana shortcut ahead of a Pay made while its first tap is held", async () => {
+  castMindStone([["Wastes", "Battlefield"], ["Wastes", "Battlefield"], ["Sol Ring", "Battlefield"], ["Mind Stone", "Hand"]], []);
+  await expect(useGameStore.getState().resumeGame("controls-t", adapter, trusted())).resolves.toBe("installed");
+  expect(useGameStore.getState().manaPaymentShortcutActions).toHaveLength(2);
+  render(<><KeyboardHarness /><ManaPaymentUI /></>);
+  const hold = holdThePress();
+  try {
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "T" })); });
+    await within(hold.reached, "the first tap reaching the engine");
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Pay" })));
+    hold.release();
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+  } finally {
+    hold.restore();
+  }
+
+  expect(hold.sent).toEqual(["TapLandForMana", "TapLandForMana", "PassPriority"]);
 }, 60_000);

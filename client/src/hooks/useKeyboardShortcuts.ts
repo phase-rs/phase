@@ -1,4 +1,5 @@
 import { useEffect, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { GameAction } from "../adapter/types";
 
 import {
   canExportAuthoritativeState,
@@ -9,7 +10,7 @@ import { effectivePriorityPassingMode, selectPriorityMode } from "../stores/effe
 import { holdsFullControl } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
 import { isInFocusScope } from "../components/ui/FocusScope";
-import { actionsEqual, dispatchAction, undoLastAction } from "../game/dispatch";
+import { actionsEqual, dispatchAction, dispatchActionRun, undoLastAction } from "../game/dispatch";
 import { dispatchPassTurn } from "../game/passTurnRequest";
 import { isPassWithheld } from "../viewmodel/passAdmission";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
@@ -326,20 +327,23 @@ export function useKeyboardShortcuts({
             // must not queue a second pass over the same offered payments.
             if (tapping || pendingUndoId != null) break;
             tapping = true;
-            void (async () => {
-              for (const action of manaPaymentShortcutActions) {
-                // Each step re-reads the live offer. A session, prompt or cast
-                // that moved on during the previous await ends the run, and only
-                // an action the engine still offers is submitted.
-                const live = useGameStore.getState();
-                if (!mounted || live.gameSessionGeneration !== gameSessionGeneration
-                  || live.pendingUndoId !== pendingUndoId || live.waitingFor?.type !== "ManaPayment"
-                  || live.waitingFor.data.player !== waitingFor.data.player
-                  || live.gameState?.pending_cast?.object_id !== gameState?.pending_cast?.object_id) break;
+            // One queue place for the whole run; each step re-reads the live offer. A
+            // session, prompt or cast that moved on ends the run, and only an action
+            // the engine still offers is submitted.
+            const pending = [...manaPaymentShortcutActions];
+            const next = (): GameAction | undefined => {
+              const live = useGameStore.getState();
+              if (!mounted || live.gameSessionGeneration !== gameSessionGeneration
+                || live.pendingUndoId !== pendingUndoId || live.waitingFor?.type !== "ManaPayment"
+                || live.waitingFor.data.player !== waitingFor.data.player
+                || live.gameState?.pending_cast?.object_id !== gameState?.pending_cast?.object_id) return undefined;
+              for (let action = pending.shift(); action; action = pending.shift()) {
                 const offered = live.manaPaymentShortcutActions.find(candidate => actionsEqual(candidate, action));
-                if (offered) await dispatchAction(offered);
+                if (offered) return offered;
               }
-            })().catch(() => {
+              return undefined;
+            };
+            void dispatchActionRun(next).catch(() => {
               // dispatchAction reports engine failures.
             }).finally(() => { tapping = false; });
           }

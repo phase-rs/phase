@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type {
+  GameAction,
   ManaSourceSelection,
   ManaType,
   PhyrexianShard,
@@ -10,6 +11,7 @@ import type {
 } from "../../adapter/types.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
+import { dispatchActionRun } from "../../game/dispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import {
   abilityCostToManaShards,
@@ -244,19 +246,17 @@ export function ManaPaymentUI() {
   // Shift / fill: pin several units of one group at once. Over-pinning is safe —
   // the engine spends pinned units first only up to the cost (CR 118.3a), so any
   // extra pinned mana simply stays in the pool at finalize.
-  const pinPips = useCallback(
-    (pipIds: number[]) => {
-      // Each pin is its own answer: the next is sent once the previous settles.
-      void (async () => {
-        for (const pipId of pipIds) {
-          await dispatch({ type: "SpendPoolMana", data: { pip_id: pipId } });
-        }
-      })().catch(() => {
-        // dispatchAction reports engine failures.
-      });
-    },
-    [dispatch],
-  );
+  const pinPips = useCallback((pipIds: number[]) => {
+    // One queue place for the whole fill: each pin answers the decision the previous one left.
+    const pending = [...pipIds];
+    const next = (): GameAction | undefined => {
+      const pipId = pending.shift();
+      return pipId === undefined ? undefined : { type: "SpendPoolMana", data: { pip_id: pipId } };
+    };
+    void dispatchActionRun(next).catch(() => {
+      // dispatchAction reports engine failures.
+    });
+  }, []);
 
   // CR 702.51a / CR 702.126a: each creature/artifact tapped for convoke/improvise
   // adds a `ConvokePayment`-restricted marker to the pool (engine

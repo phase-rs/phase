@@ -177,6 +177,8 @@ interface PendingLocalAction {
    * wanted is dropped, never sent.
    */
   stillWanted?: () => boolean;
+  /** The next action of a run holding this entry's place (`dispatchActionRun`), read once this one is processed. */
+  run?: () => GameAction | undefined;
   /** The one settlement of this action. Called exactly once, by the queue. */
   settle: (outcome: DispatchOutcome) => void;
   reject: (err: unknown) => void;
@@ -1230,6 +1232,29 @@ function playGameOverStinger(events: GameEvent[]): void {
   }
 }
 
+/** The decision an action is admitted against, read from the live store. */
+function admissionContext(action: DispatchCommand, actor: number) {
+  const store = useGameStore.getState();
+  const binding = getLocalGameBinding();
+  const position = store.localPosition;
+  return {
+    action: !isInteractionCommand(action) && actor === getPlayerId() ? applySpellPaymentPreference(action) : action,
+    waitingFor: store.waitingFor,
+    decision: viewerDecision(store, actor),
+    selection: binding && position?.installation === binding.installation
+      ? { binding, position, claim: currentEngineClaim(), actor, prompt: JSON.stringify(store.waitingFor) }
+      : undefined,
+  };
+}
+
+/** Queues a run's next action at the head, ahead of work admitted behind the run; false once the run is over. */
+function continueRun(entry: PendingLocalAction): boolean {
+  const action = entry.run?.();
+  if (!action) return false;
+  pendingQueue.unshift({ ...entry, ...admissionContext(action, entry.actor) });
+  return true;
+}
+
 async function processQueue(generation: DispatchGeneration): Promise<void> {
   while (isCurrentDispatchGeneration(generation) && pendingQueue.length > 0) {
     const next = pendingQueue.shift()!;
@@ -1281,7 +1306,7 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
             next.pass,
             next.observer,
           );
-          next.settle(outcome);
+          if (!(isCurrentDispatchGeneration(generation) && continueRun(next))) next.settle(outcome);
         } finally {
           if (isCurrentDispatchGeneration(generation)) inFlightLocalAction = null;
         }
@@ -1368,9 +1393,10 @@ async function dispatchActionInternal(
   quiet = false,
   observer?: OutcomeObserver,
   stillWanted?: () => boolean,
+  run?: () => GameAction | undefined,
 ): Promise<DispatchOutcome> {
   try {
-    return await admitAction(action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer, stillWanted);
+    return await admitAction(action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer, stillWanted, run);
   } catch (error) {
     // Also covers a failure before active processing begins.
     observer?.({ status: "refused", error });
@@ -1389,6 +1415,7 @@ async function admitAction(
   quiet: boolean,
   observer: OutcomeObserver | undefined,
   stillWanted: (() => boolean) | undefined,
+  run: (() => GameAction | undefined) | undefined,
 ): Promise<DispatchOutcome> {
   const decide = (outcome: DispatchOutcome) => publishOutcome(outcome, observer);
   if (!isBoundGameSessionCurrent(session)) return decide({ status: "superseded", cause: "abandoned" });
@@ -1412,18 +1439,10 @@ async function admitAction(
     return decide({ status: "superseded", cause: "recovery" });
   }
 
-  const submittedAction = !isInteractionCommand(action) && actor === getPlayerId()
-    ? applySpellPaymentPreference(action) : action;
   // Snapshot the decision that caused this action. The same action from the
   // same actor is a duplicate only while it answers the same decision.
   const currentDecision = useGameStore.getState();
-  const currentWaitingFor = currentDecision.waitingFor;
-  const decision = viewerDecision(currentDecision, actor);
-  const binding = getLocalGameBinding();
-  const position = currentDecision.localPosition;
-  const selection = binding && position?.installation === binding.installation
-    ? { binding, position, claim: currentEngineClaim(), actor, prompt: JSON.stringify(currentWaitingFor) }
-    : undefined;
+  const { action: submittedAction, waitingFor: currentWaitingFor, decision, selection } = admissionContext(action, actor);
   // CR 117.4: a Priority pass answers the engine's current pass offer, not the
   // client's memory of it. Without an offer for this actor there is nothing to
   // send, so the pass is dropped rather than guessed.
@@ -1442,7 +1461,8 @@ async function admitAction(
     return decide({ status: "superseded", cause: "queue-dropped" });
   }
 
-  if (isAnimating) {
+  // A run always enters through the queue, where each of its actions is processed.
+  if (isAnimating || run) {
     if (submittedAction.type === "SayPhrase") {
       return processAction(
         submittedAction,
@@ -1468,8 +1488,8 @@ async function admitAction(
         return decide({ status: "superseded", cause: "duplicate" });
       }
     }
-    debugLog(`dispatch queued (mutex held): ${submittedAction.type}, queue=${pendingQueue.length}`, "warn");
-    return new Promise<DispatchOutcome>((resolve, reject) => {
+    if (isAnimating) debugLog(`dispatch queued (mutex held): ${submittedAction.type}, queue=${pendingQueue.length}`, "warn");
+    const queued = new Promise<DispatchOutcome>((resolve, reject) => {
       pendingQueue.push({
         kind: "local",
         action: submittedAction,
@@ -1485,6 +1505,7 @@ async function admitAction(
         observer,
         quiet,
         stillWanted,
+        run,
         // The decision reaches an outcome caller before the promise settles.
         settle: (outcome) => {
           observer?.(outcome);
@@ -1496,6 +1517,11 @@ async function admitAction(
         },
       });
     });
+    if (!isAnimating) {
+      isAnimating = true;
+      releaseDispatchMutex(dispatchGeneration);
+    }
+    return queued;
   }
 
   const generation = dispatchGeneration;
@@ -1533,6 +1559,15 @@ export async function dispatchAction(
   // lost-state recovery) and every supersession resolve; only a thrown failure rejects.
   const outcome = await dispatchActionInternal(action, actor, null, undefined, undefined, opts?.automated ?? false);
   if (outcome.status === "superseded" && outcome.cause === "card-gesture-held") opts?.onCardGestureDrop?.();
+}
+
+/** Dispatches the actions `next` yields, one per processed predecessor, in one queue place that settles with the run. */
+export async function dispatchActionRun(
+  next: () => GameAction | undefined,
+  actor: number = getPlayerId(),
+): Promise<void> {
+  const first = next();
+  if (first) await dispatchActionInternal(first, actor, null, undefined, undefined, false, undefined, false, undefined, undefined, next);
 }
 
 /**

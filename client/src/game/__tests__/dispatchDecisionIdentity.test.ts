@@ -7,7 +7,9 @@ import { getPlayerId } from "../../hooks/usePlayerId";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { buildGameState, buildLegalActionsResult, buildPriorityWaitingFor } from "../../test/factories/gameStateFactory";
-import { dispatchAction, dispatchActionForGameSession, dispatchActionWithOutcome, dispatchInteraction } from "../dispatch";
+import {
+  abandonPendingDispatches, dispatchAction, dispatchActionForGameSession, dispatchActionRun, dispatchActionWithOutcome, dispatchInteraction,
+} from "../dispatch";
 
 const HELD: GameAction = { type: "SetLoopRecordingKey", data: { key: { Held: { scope: "AllTurns" } } } };
 const STOPS_A = { type: "SetPhaseStops", data: { stops: ["Upkeep"] } } as unknown as GameAction;
@@ -220,4 +222,17 @@ it("queues a prompt answer behind a key edge and sends an identical repeat once 
   expect(await first).toEqual({ status: "applied" });
   expect(await repeat).toEqual({ status: "stale" });
   expect(h.submitInteraction).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])("settles a run and sends nothing more once a dispatch boundary crosses it (abandon %s)", async (abandon) => {
+  const h = harness({ rotate: true });
+  const pending = [ABILITY, UNLISTED];
+  let settled = false;
+  const run = dispatchActionRun(() => pending.shift(), h.viewer).then(() => { settled = true; });
+  await vi.waitFor(() => expect(h.submitAction).toHaveBeenCalledTimes(1));
+  if (abandon) abandonPendingDispatches();
+  await h.drain([run]);
+
+  expect(settled).toBe(true);
+  expect(h.sentActions()).toEqual(abandon ? [ABILITY] : [ABILITY, UNLISTED]);
 });

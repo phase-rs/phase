@@ -681,7 +681,7 @@ describe("SandboxLifeCorrection", () => {
     dialog.focus();
     const stateBeforeShortcut = useGameStore.getState().gameState;
     await user.keyboard("t");
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(harness.adapter.submitAction).not.toHaveBeenCalled();
     expect(useGameStore.getState().gameState).toBe(stateBeforeShortcut);
 
     await user.keyboard("{Escape}");
@@ -694,7 +694,7 @@ describe("SandboxLifeCorrection", () => {
 
     screen.getByRole("button", { name: "Outside control" }).focus();
     await user.keyboard("t");
-    expect(dispatch).toHaveBeenCalledWith(tapAction);
+    await vi.waitFor(() => expect(vi.mocked(harness.adapter.submitAction).mock.calls.map(([action]) => action)).toEqual([tapAction]));
   });
 
   it("does not run Z undo inside the boundary and preserves the global shortcut outside", async () => {
