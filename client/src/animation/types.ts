@@ -4,9 +4,6 @@ import type { CombatStrikeBand } from "./combatStrike";
 import type { QuietRemovalTiming } from "./quietRemoval.ts";
 import { damageCauseOf } from "./damageCause";
 
-/** The theme sound for a permanent an effect puts onto the battlefield. */
-export type ArrivalSound = "PermanentArrived" | "LandPlayed";
-
 /** Visual effects tier.
  *  - `full`: New-style card flights with a drop shadow, and landing dust when
  *    a card lands on the battlefield. Pixel ratio is capped lower on touch
@@ -91,8 +88,6 @@ export interface StepEffect {
   boardFlightPacing?: number;
   /** Cue a reported draw/deal. */
   drawSound?: true;
-  /** Cue a permanent an effect put onto the battlefield. */
-  arrivalSound?: ArrivalSound;
   /** Index of the engine LifeChanged in its batch, retained through regrouping.
    *  Presentation metadata only; never part of the event payload. */
   sourceEventOrder?: number;

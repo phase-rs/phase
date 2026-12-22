@@ -82,12 +82,6 @@ export function resolveTheme(manifest: AudioThemeManifest): ResolvedTheme {
     sfxVolumes[entry.eventType] = sfxVolume(entry.volume);
   }
 
-  // A theme with no arrival sound of its own uses its cast sound.
-  if (!sfxMap.PermanentArrived && sfxMap.SpellCast) {
-    sfxMap.PermanentArrived = sfxMap.SpellCast;
-    sfxVolumes.PermanentArrived = sfxVolumes.SpellCast;
-  }
-
   // Resolve URLs in music tracks
   const rawMusic: Record<AudioContextName, ThemeTrack[]> = {
     menu: [],

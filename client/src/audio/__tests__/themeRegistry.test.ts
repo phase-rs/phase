@@ -25,7 +25,7 @@ describe("themeRegistry", () => {
     it("has correct structure", () => {
       expect(PLANESWALKER_THEME.id).toBe("planeswalker");
       expect(PLANESWALKER_THEME.name).toBe("Planeswalker");
-      expect(PLANESWALKER_THEME.sfx.length).toBe(16);
+      expect(PLANESWALKER_THEME.sfx.length).toBe(15);
       expect(PLANESWALKER_THEME.music.battlefield.length).toBe(8);
     });
 
@@ -223,19 +223,6 @@ describe("themeRegistry", () => {
 
       expect(result).not.toBeInstanceOf(Error);
       expect(resolveTheme(result as AudioThemeManifest).sfxVolumes).toEqual({ DamageDealt: level });
-    });
-
-    it("gives a theme with no arrival sound its cast sound, and keeps one it has", () => {
-      const spell = { eventType: "SpellCast", url: "/sfx/cast.mp3", volume: 0.5 };
-      const arrival = { eventType: "PermanentArrived", url: "/sfx/arrive.mp3" };
-
-      const fallback = resolveTheme({ ...validManifest, sfx: [spell] });
-      expect(fallback.sfxMap.PermanentArrived).toBe("/sfx/cast.mp3");
-      expect(fallback.sfxVolumes.PermanentArrived).toBe(0.5);
-
-      const own = resolveTheme({ ...validManifest, sfx: [spell, arrival] });
-      expect(own.sfxMap.PermanentArrived).toBe("/sfx/arrive.mp3");
-      expect(own.sfxVolumes.PermanentArrived).toBe(1);
     });
 
     it("takes the volume of the entry that wins a repeated sound", () => {

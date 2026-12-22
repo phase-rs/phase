@@ -319,26 +319,12 @@ class AudioManager {
         else draws++;
         continue;
       }
-      const sfxKey = effect.arrivalSound ?? this.resolveSfxKey(event);
+      const sfxKey = this.resolveSfxKey(event);
       typeCounts.set(sfxKey, (typeCounts.get(sfxKey) ?? 0) + 1);
     }
 
-    if (this.arrivalRepeatsCast(typeCounts)) typeCounts.delete("PermanentArrived");
     for (const [type, count] of typeCounts) this.playConsolidated(type, count);
     this.playDraws(draws);
-  }
-
-  /** One sound per kind of cue, for updates whose animations were skipped. */
-  playSummonCues(types: Iterable<string>): void {
-    const cues = new Set(types);
-    if (this.arrivalRepeatsCast(cues)) cues.delete("PermanentArrived");
-    for (const type of cues) this.playSfx(type);
-  }
-
-  /** A theme may give an arrival the cast's own sound: at one moment it plays once. */
-  private arrivalRepeatsCast(cues: { has(type: string): boolean }): boolean {
-    const { sfxMap } = this.activeTheme;
-    return cues.has("SpellCast") && cues.has("PermanentArrived") && sfxMap.SpellCast === sfxMap.PermanentArrived;
   }
 
   /** The sound of `count` cards drawn at the same moment. */

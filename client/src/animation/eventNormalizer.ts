@@ -1,5 +1,5 @@
 import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
-import type { AnimationEvent, AnimationStep, ArrivalSound, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
+import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
 import {
   cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots, withCountedDrawMoves,
   type UncountedDraw,
@@ -253,38 +253,6 @@ function meldPresentedZoneChanges(events: GameEvent[]): Set<number> {
     }
   });
   return presented;
-}
-
-/**
- * The moves onto the battlefield that get an arrival sound: a permanent an
- * effect puts there. A spell that was cast (CR 608.3) had its cast sound, a
- * created token (CR 111.1) has `TokenCreated`, a played land (CR 305.1) has
- * `LandPlayed` — in this batch, or stamped on the object by the engine when an
- * entry choice reports the play in a later one — and a presented meld has its
- * own strikes. A resolving copy of a permanent spell also comes from the stack
- * and stays silent.
- * `state` is the state after `events`.
- */
-export function arrivalSounds(events: GameEvent[], state?: GameState | null): Map<GameEvent, ArrivalSound> {
-  const played = new Set(events.flatMap((event) => (event.type === "LandPlayed" ? [event.data.object_id] : [])));
-  const tokens = new Set(events.flatMap((event) => (event.type === "TokenCreated" ? [event.data.object_id] : [])));
-  const melded = meldPresentedZoneChanges(events);
-  const sounds = new Map<GameEvent, ArrivalSound>();
-  events.forEach((event, index) => {
-    if (event.type !== "ZoneChanged" || melded.has(index)) return;
-    const { object_id, from, to, record } = event.data;
-    // `from` is null for a card conjured there as well as for a new token.
-    if (to !== "Battlefield" || from === "Stack" || from === "Battlefield") return;
-    if (record?.is_token || tokens.has(object_id)) return;
-    const object = state?.objects[object_id];
-    // The record holds what the card was where it left; the object is what
-    // arrived (a transformed or face-down permanent).
-    const types: readonly string[] =
-      (object?.zone === "Battlefield" ? object.card_types.core_types : record?.core_types) ?? [];
-    if (!types.includes("Land")) sounds.set(event, "PermanentArrived");
-    else if (!played.has(object_id) && !object?.played_from_zone) sounds.set(event, "LandPlayed");
-  });
-  return sounds;
 }
 
 // ---------------------------------------------------------------------------
@@ -1364,11 +1332,8 @@ export function normalizeEvents(
   }
 
   const drawPace = options?.skipDrawMotion ? 0 : pacingMultipliers.effects;
-  const arrivals = arrivalSounds(events, options?.postEventState);
   for (const step of steps) {
     for (const effect of step.effects) {
-      const arrival = arrivals.get(effect.event as GameEvent);
-      if (arrival) effect.arrivalSound = arrival;
       if (isCardDrawMove(effect.event) && drawCueMoves.has(effect.event)) effect.drawSound = true;
     }
     if (!step.effects.some((effect) => effect.event.type === "ZoneChanged" || isDrawEffect(effect))) continue;
