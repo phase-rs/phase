@@ -4315,6 +4315,146 @@ fn a_token_turned_face_up_shows_its_picture_again() {
     assert_eq!(turned.token_image_ref, picture);
 }
 
+/// CR 708.8: Break Open, Cyber Conversion and Break Open turn a face-down token up, down and up
+/// again in one action. All three rows take the name it ends with, but the middle one is about a
+/// face-down token and carries no picture.
+#[test]
+fn a_token_turned_face_down_and_up_in_one_action_hides_its_picture_between() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[
+            (P0, "Cyber Conversion"),
+            (P1, "Break Open"),
+            (P1, "Cyber Conversion"),
+            (P1, "Break Open"),
+        ],
+        // Spare Islands: Break Open's generic mana may take one.
+        &[
+            (P0, ManaColor::Blue, 2),
+            (P1, ManaColor::Red, 4),
+            (P1, ManaColor::Blue, 4),
+        ],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    let picture = token_image(runner.state(), token);
+    assert!(picture.is_some());
+    runner.cast(hand[0]).target_object(token).resolve();
+    assert_hides_its_picture(runner.state(), token);
+
+    pass_priority_to(&mut runner, P1);
+    for &spell in &hand[1..] {
+        runner.cast(spell).target_object(token).commit();
+    }
+    assert_eq!(runner.state().stack.len(), 3);
+    // A standing Auto-pass, so that the one pass below resolves all three spells.
+    for player in [P0, P1] {
+        select_priority_passing_mode(runner.state_mut(), player, PriorityPassingMode::AutoPass)
+            .expect("Auto-pass");
+    }
+    let result = runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(!runner.state().objects[&token].face_down);
+    assert_eq!(token_image(runner.state(), token), picture);
+
+    let turnings: Vec<_> = rows_led_by(&result.log_entries, token)
+        .into_iter()
+        .filter_map(|row| match row.segments.as_slice() {
+            [LogSegment::CardName { name, .. }, LogSegment::Text(turned)]
+                if turned.starts_with(" is turned face ") =>
+            {
+                Some((name.as_str(), turned.as_str(), row.token_image_ref.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        turnings,
+        [
+            ("Goblin", " is turned face up", picture.clone()),
+            ("Goblin", " is turned face down", None),
+            ("Goblin", " is turned face up", picture),
+        ]
+    );
+}
+
+/// CR 614.6 + CR 704.5d: under Hallowed Moonlight Krenko's Goblin is created in exile and ceases to
+/// exist without ever having been on the battlefield. Its creation row still shows its picture.
+#[test]
+fn a_token_created_in_exile_keeps_its_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[(P0, "Hallowed Moonlight")],
+        &[(P0, ManaColor::White, 2)],
+    );
+    runner.cast(hand[0]).resolve();
+    let before = runner.state().clone();
+    let made = runner.activate(board[0], 0).resolve();
+    let [token] = created_tokens(made.events())[..] else {
+        panic!("Krenko makes one Goblin");
+    };
+    assert!(!made.state().objects.contains_key(&token));
+    let moves: Vec<_> = made
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from,
+                to,
+                record,
+            } if *object_id == token => Some((*from, *to, record)),
+            _ => None,
+        })
+        .collect();
+    let [(None, Zone::Exile, birth)] = moves[..] else {
+        panic!("the Goblin's only move is its creation in exile: {moves:?}");
+    };
+    let picture = birth
+        .trigger_source_context()
+        .and_then(|context| context.lki.token_image_ref.clone());
+    assert!(picture.is_some());
+
+    let rows = resolve_log_entries(made.events(), &before, made.state());
+    let created = row_led_by(&rows, token, " token is created");
+    assert_eq!(first_card(created), Some(("Goblin", token)));
+    assert_eq!(created.token_image_ref, picture);
+}
+
+/// Krenko's Goblin and Goblin Spymaster's Goblin share a name but not a picture: each damage row
+/// shows the picture of the token that deals the damage.
+#[test]
+fn tokens_with_the_same_name_keep_their_own_pictures() {
+    let (mut runner, board, _) = token_game(&[(P0, KRENKO), (P1, "Goblin Spymaster")], &[], &[]);
+    let krenko = board[0];
+    let plain = make_goblin(&mut runner, krenko);
+    // Goblin Spymaster gives P0 a Goblin in P0's end step.
+    pass_to_own_next_main(&mut runner);
+    let state = runner.state();
+    let others: Vec<_> = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            let object = &state.objects[id];
+            object.is_token && object.controller == P0 && *id != plain
+        })
+        .collect();
+    let [forced] = others[..] else {
+        panic!("Goblin Spymaster makes one token: {others:?}");
+    };
+    let pictures = [plain, forced].map(|token| token_image(state, token));
+    assert!(pictures.iter().all(Option::is_some));
+    assert_ne!(pictures[0], pictures[1]);
+
+    // CR 508.1d: the second Goblin makes each of P0's creatures attack if able.
+    attack_rows(&mut runner, &[krenko, plain, forced]);
+    let rows = combat_damage_rows(&mut runner);
+    for (token, picture) in [plain, forced].into_iter().zip(pictures) {
+        let damage = row_led_by(&rows, token, " combat damage to ");
+        assert_eq!(first_card(damage), Some(("Goblin", token)));
+        assert_eq!(damage.token_image_ref, picture);
+    }
+}
+
 /// CR 707.2: a token that Mirrorweave makes a copy of Grizzly Bears looks like the card, so its
 /// rows carry no token picture.
 #[test]
