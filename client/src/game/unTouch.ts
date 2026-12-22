@@ -3,8 +3,6 @@ import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
 import { carryOwnTouch } from "../components/board/seatActivation.ts";
 import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
-import { hasCalloutCome, isMovingCalloutContact, isSettledCalloutContact } from "../components/stack/calloutPress.ts";
-
 /**
  * Carried by a permanent while the local player's pointer entering it would be
  * reported to the engine as an Un-card touch (`UnAction::TouchObject`). The
@@ -37,6 +35,35 @@ const PERMANENT_CARD_ATTRIBUTE = "data-permanent-card";
 
 /** The touchable object each pointer is currently over, if any. */
 const overByPointer = new Map<number, ObjectIncarnationRef | null>();
+
+/** How far a resting pointer can wander, in px: a finger is never quite still. */
+const RESTING_PX = 3;
+
+/** Where each pointer last came to, whether the stack's bubble was there, and whether it slid onto it. */
+interface PointerRest { x: number; y: number; onCallout: boolean; slidOn: boolean }
+const restByPointer = new Map<number, PointerRest>();
+
+function isCalloutAt(x: number, y: number): boolean {
+  return document.elementFromPoint?.(x, y)?.closest("[data-stack-callout]") != null;
+}
+
+/**
+ * Whether the stack's bubble came over a resting pointer, or left it, rather than the pointer
+ * moving. That neither ends the pointer's contact with its card nor begins one: a finger that
+ * rests while the bubble slides over it and off again has touched its card once, and one that
+ * pressed the bubble has not touched the card the bubble leaves bare.
+ */
+function calloutMovedAt({ pointerId, clientX: x, clientY: y }: PointerEvent): boolean {
+  const onCallout = isCalloutAt(x, y);
+  const rest = restByPointer.get(pointerId);
+  const isResting = rest !== undefined && Math.hypot(x - rest.x, y - rest.y) <= RESTING_PX;
+  if (rest && isResting && rest.onCallout !== onCallout
+    && !rest.slidOn && isCalloutAt(rest.x, rest.y) === onCallout) return true;
+  if (!isResting || rest?.onCallout !== onCallout) {
+    restByPointer.set(pointerId, { x, y, onCallout, slidOn: onCallout && rest !== undefined });
+  }
+  return false;
+}
 
 /**
  * Pointer `pointerId` is now over touchable `target` (or over none). Entering
@@ -157,6 +184,7 @@ function touchableAt(
  * `touchableAt`, so one entry is never counted twice.
  */
 function onPointerOver(event: PointerEvent): void {
+  if (calloutMovedAt(event)) return;
   pointerOverTouchable(
     event.pointerId,
     touchableAt(event.target as Element | null, event.clientX, event.clientY),
@@ -174,6 +202,7 @@ function onPointerOver(event: PointerEvent): void {
  * Both routes hit-test pointer moves against the card boundary.
  */
 function onPointerMove(event: PointerEvent): void {
+  if (calloutMovedAt(event)) return;
   const element =
     document.elementFromPoint?.(event.clientX, event.clientY) ??
     (event.target as Element | null);
@@ -185,12 +214,16 @@ function onPointerMove(event: PointerEvent): void {
 
 /** A pointer that left the window is over nothing; coming back is a new entry. */
 function onPointerOut(event: PointerEvent): void {
-  if (event.relatedTarget === null) pointerOverTouchable(event.pointerId, null);
+  if (event.relatedTarget !== null) return;
+  restByPointer.delete(event.pointerId);
+  pointerOverTouchable(event.pointerId, null);
 }
 
 /** A lifted finger stops touching; its next contact is a new touch. */
 function onPointerEnd(event: PointerEvent): void {
-  if (event.pointerType === "touch") overByPointer.delete(event.pointerId);
+  if (event.pointerType !== "touch") return;
+  overByPointer.delete(event.pointerId);
+  restByPointer.delete(event.pointerId);
 }
 
 const listeners: [string, (event: PointerEvent) => void][] = [
@@ -201,32 +234,6 @@ const listeners: [string, (event: PointerEvent) => void][] = [
   ["pointercancel", onPointerEnd],
 ];
 
-const contactTypes = ["pointerover", "pointermove", "pointerdown"];
-
-/** Where each pointer last was with no moving bubble under it. */
-const barePoints = new Map<number, { clientX: number; clientY: number }>();
-
-/**
- * A pointer on the stack's moving bubble touches the bubble, not the card whose hover the
- * bubble lets through. A bubble that slides over a resting pointer, and comes to rest over a
- * finger, does not end that pointer's contact with its card; a pointer that slides onto the bubble has left the card.
- */
-function trackPointer(event: Event): void {
-  const pointer = event as PointerEvent;
-  const { pointerId, clientX, clientY } = pointer;
-  if (contactTypes.includes(pointer.type)) {
-    if (isMovingCalloutContact(pointer) || isSettledCalloutContact(pointer)) {
-      const last = barePoints.get(pointerId);
-      if (!last || !hasCalloutCome(last, pointer)) pointerOverTouchable(pointerId, null);
-      return;
-    }
-    barePoints.set(pointerId, { clientX, clientY });
-  } else if (pointer.type === "pointerout" ? pointer.relatedTarget === null : pointer.pointerType === "touch") {
-    barePoints.delete(pointerId);
-  }
-  for (const [type, listener] of listeners) if (type === pointer.type) listener(pointer);
-}
-
 let listenerHolders = 0;
 
 /**
@@ -235,8 +242,8 @@ let listenerHolders = 0;
  */
 export function retainTouchTracking(): () => void {
   if (listenerHolders === 0) {
-    for (const [type] of listeners) {
-      document.addEventListener(type, trackPointer, { capture: true, passive: true });
+    for (const [type, listener] of listeners) {
+      document.addEventListener(type, listener as EventListener, { capture: true, passive: true });
     }
   }
   listenerHolders += 1;
@@ -246,10 +253,10 @@ export function retainTouchTracking(): () => void {
     released = true;
     listenerHolders -= 1;
     if (listenerHolders > 0) return;
-    for (const [type] of listeners) {
-      document.removeEventListener(type, trackPointer, { capture: true });
+    for (const [type, listener] of listeners) {
+      document.removeEventListener(type, listener as EventListener, { capture: true });
     }
     overByPointer.clear();
-    barePoints.clear();
+    restByPointer.clear();
   };
 }

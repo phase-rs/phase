@@ -39,6 +39,16 @@ describe("cardHoverProbe", () => {
     expect(pointerOverCardHover()).toBe(false);
   });
 
+  it("counts the stack's bubble while it moves, and not once it rests", () => {
+    const bubble = document.createElement("div");
+    vi.spyOn(document, "querySelector").mockImplementation((selector: string) =>
+      selector === "[data-stack-callout-moving]:hover" && bubble.hasAttribute("data-stack-callout-moving") ? bubble : null);
+    bubble.setAttribute("data-stack-callout-moving", "");
+    expect(pointerOverCardHover()).toBe(true);
+    bubble.removeAttribute("data-stack-callout-moving");
+    expect(pointerOverCardHover()).toBe(false);
+  });
+
   it("places an element in its card unless it is inside an exempt control", () => {
     const { art, tab, glyph } = stackCard();
     expect(elementInCardHover(art)).toBe(true);

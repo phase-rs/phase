@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction } from "../../adapter/types.ts";
-import { registerMovingCallout, swallowPress } from "../../components/stack/calloutPress.ts";
 
 const dispatched: GameAction[] = [];
 vi.mock("../dispatch.ts", () => ({
@@ -23,29 +22,29 @@ describe("Un-card touches and the stack's moving bubble", () => {
   let card: HTMLElement;
   let bubble: HTMLElement;
   let release: () => void;
-  let bubbleLeaves: () => void;
-  const bubbleArrives = () => {
-    bubbleLeaves = registerMovingCallout({ current: bubble });
-  };
+  // The bubble covers the card wherever `covers` says, while it is there.
+  let bubbleIsThere = false;
+  let covers: (x: number) => boolean;
+  const bubbleArrives = () => { bubbleIsThere = true; };
+  const bubbleLeaves = () => { bubbleIsThere = false; };
+  const at = (x: number) => (bubbleIsThere && covers(x) ? bubble : card);
 
   beforeEach(() => {
     dispatched.length = 0;
     card = document.createElement("div");
     card.setAttribute("data-permanent-card", "1");
     card.setAttribute(UN_TOUCH_ATTRIBUTE, "1");
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 200, 100));
     bubble = document.createElement("div");
+    bubble.setAttribute("data-stack-callout", "");
+    covers = () => true;
     document.body.append(card, bubble);
-    // The bubble covers the card, but is found only while it takes the pointer.
-    Object.defineProperty(document, "elementFromPoint", {
-      configurable: true,
-      value: () => (bubble.style.pointerEvents === "auto" ? bubble : card),
-    });
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: at });
     release = retainTouchTracking();
     bubbleArrives();
   });
 
   afterEach(() => {
-    bubbleLeaves();
     release();
     card.remove();
     bubble.remove();
@@ -57,8 +56,7 @@ describe("Un-card touches and the stack's moving bubble", () => {
     const event = new PointerEvent(type, {
       bubbles: true, cancelable: true, pointerId, pointerType, clientX, screenX: (screenX += 1), screenY: 300,
     });
-    card.dispatchEvent(event);
-    return event;
+    at(clientX).dispatchEvent(event);
   }
 
   it("a finger on the bubble does not touch the card beneath it", () => {
@@ -68,7 +66,6 @@ describe("Un-card touches and the stack's moving bubble", () => {
   });
 
   it("a mouse that moves onto the bubble does not touch the card hidden beneath it", () => {
-    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 100, 100));
     send("pointerover", 1, "mouse");
     send("pointermove", 1, "mouse");
     expect(dispatched).toEqual([]);
@@ -99,7 +96,8 @@ describe("Un-card touches and the stack's moving bubble", () => {
   });
 
   it("a finger that pressed the bubble and stays there touches nothing once the bubble has gone", () => {
-    swallowPress(send("pointerdown", 9, "touch"));
+    send("pointerover", 9, "touch");
+    send("pointerdown", 9, "touch");
     bubbleLeaves();
     send("pointermove", 9, "touch");
     expect(dispatched).toEqual([]);
@@ -110,13 +108,10 @@ describe("Un-card touches and the stack's moving bubble", () => {
   });
 
   it("a finger that slides a few pixels off the bubble's edge onto the card's bare face touches it", () => {
-    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 200, 100));
     // The bubble stays where it is and ends 4 px to the right of the press.
-    Object.defineProperty(document, "elementFromPoint", {
-      configurable: true,
-      value: (x: number) => (x <= 4 && bubble.style.pointerEvents === "auto" ? bubble : card),
-    });
-    swallowPress(send("pointerdown", 9, "touch"));
+    covers = (x) => x <= 4;
+    send("pointerover", 9, "touch");
+    send("pointerdown", 9, "touch");
     send("pointermove", 9, "touch", 3);
     expect(dispatched).toEqual([]);
     send("pointermove", 9, "touch", 8);
@@ -124,8 +119,8 @@ describe("Un-card touches and the stack's moving bubble", () => {
   });
 
   it("a finger that slides off as the bubble's edge moves away touches the card", () => {
-    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 200, 100));
-    swallowPress(send("pointerdown", 9, "touch"));
+    send("pointerover", 9, "touch");
+    send("pointerdown", 9, "touch");
     bubbleLeaves();
     send("pointermove", 9, "touch", 2);
     expect(dispatched, "a finger that rests").toEqual([]);
@@ -135,33 +130,22 @@ describe("Un-card touches and the stack's moving bubble", () => {
 
   it.each([[1, "rests", 0], [2, "slides along the settled bubble and back", 30]] as const)(
     "counts %i for a finger held through a bubble that slides over it, settles and leaves, when it %s", (touches, _name, slide) => {
-      vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 200, 100));
-      let settled = false;
-      Object.defineProperty(document, "elementFromPoint", {
-        configurable: true, value: () => (settled || bubble.style.pointerEvents === "auto" ? bubble : card),
-      });
-      bubble.setAttribute("data-stack-callout", "");
-      bubbleLeaves();
+        bubbleLeaves();
       send("pointerover", 7, "touch");
       bubbleArrives();
       send("pointermove", 7, "touch", 1);
-      bubbleLeaves();
-      settled = true;
+      // It settles: nothing about where it is changes.
       send("pointermove", 7, "touch", 0);
       send("pointermove", 7, "touch", slide);
       send("pointermove", 7, "touch", 1);
-      settled = false;
+      bubbleLeaves();
       send("pointermove", 7, "touch", 0);
       expect(dispatched).toHaveLength(touches);
     },
   );
 
   it("a finger that slides from the card onto the bubble and back touches the card twice", () => {
-    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 100, 100));
-    Object.defineProperty(document, "elementFromPoint", {
-      configurable: true,
-      value: (x: number) => (x > 20 && bubble.style.pointerEvents === "auto" ? bubble : card),
-    });
+    covers = (x) => x > 20;
     send("pointerover", 7, "touch");
     send("pointermove", 7, "touch", 60);
     expect(dispatched).toEqual([touchAction]);
@@ -170,19 +154,15 @@ describe("Un-card touches and the stack's moving bubble", () => {
   });
 
   it("a finger that crosses the bubble's edge by a pixel or two and comes back touches the card twice", () => {
-    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 100, 100));
-    Object.defineProperty(document, "elementFromPoint", {
-      configurable: true,
-      value: (x: number) => (x > 20 && bubble.style.pointerEvents === "auto" ? bubble : card),
-    });
+    covers = (x) => x > 20;
     send("pointerover", 7, "touch");
     for (const x of [10, 20, 22, 19]) send("pointermove", 7, "touch", x);
     expect(dispatched).toEqual([touchAction, touchAction]);
   });
 
   it("a finger that slides along the bubble and back touches the card the bubble uncovers there", () => {
-    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 200, 100));
-    swallowPress(send("pointerdown", 9, "touch"));
+    send("pointerover", 9, "touch");
+    send("pointerdown", 9, "touch");
     send("pointermove", 9, "touch", 8);
     expect(dispatched).toEqual([]);
     bubbleLeaves();
@@ -191,8 +171,8 @@ describe("Un-card touches and the stack's moving bubble", () => {
   });
 
   it("a finger that slides from the bubble onto the card's bare face touches it", () => {
-    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 200, 100));
-    swallowPress(send("pointerdown", 9, "touch"));
+    send("pointerover", 9, "touch");
+    send("pointerdown", 9, "touch");
     bubbleLeaves();
     send("pointermove", 9, "touch", 40);
     expect(dispatched).toEqual([touchAction]);

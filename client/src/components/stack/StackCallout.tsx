@@ -1,19 +1,16 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 
-import { isMouseHovering, subscribeMouseHovering } from "./hoveringMouse.ts";
-import { isOnMovingCallout, movingCalloutAt, registerMovingCallout, swallowPress } from "./calloutPress.ts";
+import { MOVING_CALLOUT_ATTRIBUTE } from "../../utils/cardHoverProbe.ts";
 import { stackCalloutArea, stackCalloutSideRoom } from "./stackCalloutArea.ts";
 import { stackCalloutVariants } from "./stackCalloutMotion.ts";
 import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX } from "./stackLayout.ts";
 const TAIL_INSET_PX = 14;
 /** Frames the placement must hold before the follow loop rests (about half a second). */
 const SETTLED_FRAMES = 30;
-/** Frames the placement must hold before the bubble takes the pointer again. */
-const POINTER_REST_FRAMES = 5;
-/** What one line of a wheel that counts in lines scrolls. */
-const WHEEL_LINE_PX = 16;
+/** Frames the placement must hold before the bubble counts as at rest under the pointer. */
+const REST_FRAMES = 5;
 /** The tail is a rotated square half outside the bubble, bordered on its two outer sides. */
 const TAIL_CLASS = {
   left: "-left-[7px] border-b border-l",
@@ -104,17 +101,13 @@ export function StackCallout({
   const [placement, setPlacement] = useState<CalloutPlacement | null>(null);
   const placementRef = useRef<CalloutPlacement | null>(null);
   // Animation frames the place has held, reset by every move (not by re-renders).
-  const pointerHeldFramesRef = useRef(0);
+  const heldFramesRef = useRef(0);
   // Whether its entrance has played: until then it is still growing, whatever its place does.
   const enteredRef = useRef(false);
-  const [takesPointer, setTakesPointer] = useState(false);
-  // Starts the follow loop again, which also settles whether the bubble takes the pointer.
-  const wakeRef = useRef(() => {});
-  // The pointers inside it: a finger that lifts does not take the mouse out.
-  const pointersInsideRef = useRef(new Set<number>());
-  // The pointers that pressed inside it and are still down, wherever they have gone.
-  const pressesInsideRef = useRef(new Set<number>());
-  const mouseHovers = useSyncExternalStore(subscribeMouseHovering, isMouseHovering);
+  const markMoving = () => calloutRef.current?.toggleAttribute(
+    MOVING_CALLOUT_ATTRIBUTE,
+    !(enteredRef.current && heldFramesRef.current >= REST_FRAMES),
+  );
   // The board the bubble is drawn in. The bubble renders inside its card, whose ref attaches
   // after this component's layout effects, so the follow loop finds the board once the card is in.
   const [host, setHost] = useState<HTMLElement | null>(null);
@@ -138,79 +131,10 @@ export function StackCallout({
   if (anotherOpen && !replaced) setReplaced(true);
   if (isPresent && replaced) setReplaced(false);
 
-  // A bubble sliding over a still mouse takes the hover from the card beneath and gives it
-  // back: while its place or its entrance moves it takes no pointer, unless the pointer is
-  // already inside it or was pressed there and is still down (taking it away would close the
-  // bubble under someone using it, or lose the release on its button);
-  // once it has entered and its place has held for a few frames, it takes the pointer again.
-  // Leaving never takes one. Only a mouse has a hover to keep: with none over the page, as on
-  // a phone, the bubble takes its own taps and scrolling from the first.
-  const syncTakesPointer = () => {
-    const atRest = enteredRef.current && pointerHeldFramesRef.current >= POINTER_REST_FRAMES;
-    setTakesPointer(isPresent && (pointersInsideRef.current.size > 0 || pressesInsideRef.current.size > 0 || atRest || !mouseHovers));
-  };
-  const pressInside = ({ pointerId }: ReactPointerEvent) => {
-    pressesInsideRef.current.add(pointerId);
-    const listening = new AbortController();
-    const letGo = (event: PointerEvent) => {
-      if (event.pointerId !== pointerId) return;
-      pressesInsideRef.current.delete(pointerId);
-      listening.abort();
-      wakeRef.current();
-    };
-    for (const type of ["pointerup", "pointercancel"] as const) {
-      window.addEventListener(type, letGo, { capture: true, signal: listening.signal });
-    }
-  };
-  const pointerEnter = (event: ReactPointerEvent) => {
-    pointersInsideRef.current.add(event.pointerId);
-    syncTakesPointer();
-  };
-  const pointerLeave = (event: ReactPointerEvent) => {
-    pointersInsideRef.current.delete(event.pointerId);
-    syncTakesPointer();
-  };
-
-  useLayoutEffect(() => {
-    if (!isPresent || takesPointer) return;
-    const unregister = registerMovingCallout(calloutRef);
-    const onPointerDown = (event: PointerEvent) => {
-      if (isOnMovingCallout(event.clientX, event.clientY)) swallowPress(event);
-    };
-    // The wheel turns the text it is over, too: the browser would turn what is beneath.
-    const onWheel = (event: WheelEvent) => {
-      const over = event.ctrlKey ? null : movingCalloutAt(event.clientX, event.clientY);
-      if (!over) return;
-      event.preventDefault();
-      event.stopPropagation();
-      // The innermost box under it that scrolls. The bubble's boxes contain their scrolling
-      // (`overscroll-contain`), so at its end nothing around it goes on.
-      let box: Element | null = over;
-      while (box && calloutRef.current?.contains(box)) {
-        if (box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY)) break;
-        box = box.parentElement;
-      }
-      if (!box || !calloutRef.current?.contains(box)) return;
-      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? WHEEL_LINE_PX
-        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? box.clientHeight : 1;
-      box.scrollTop += event.deltaY * unit;
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("wheel", onWheel, { capture: true, passive: false });
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("wheel", onWheel, true);
-      unregister();
-    };
-  }, [isPresent, takesPointer, calloutRef]);
-
   useLayoutEffect(() => {
     let frame = 0;
     let stableFrames = 0;
-    if (!isPresent) {
-      pointersInsideRef.current.clear();
-      enteredRef.current = false;
-    }
+    if (!isPresent) enteredRef.current = false;
     // Follow the card while it moves (entrance, fan and panel springs, drag, scroll), then
     // rest; scrolling, resizing, pointer movement and every render wake it again.
     const wake = () => {
@@ -218,7 +142,6 @@ export function StackCallout({
       if (frame === 0) frame = requestAnimationFrame(onFrame);
     };
     const onFrame = () => place(true);
-    wakeRef.current = wake;
     const place = (countsAsFrame: boolean) => {
       frame = 0;
       const card = anchorRef.current;
@@ -292,14 +215,14 @@ export function StackCallout({
         }
         if (samePlacement(placementRef.current, next)) {
           stableFrames += 1;
-          if (countsAsFrame) pointerHeldFramesRef.current += 1;
+          if (countsAsFrame) heldFramesRef.current += 1;
         } else {
           stableFrames = 0;
-          pointerHeldFramesRef.current = 0;
+          heldFramesRef.current = 0;
           placementRef.current = next;
           setPlacement(next);
         }
-        syncTakesPointer();
+        markMoving();
       }
       if (stableFrames < SETTLED_FRAMES) frame = requestAnimationFrame(onFrame);
     };
@@ -310,8 +233,6 @@ export function StackCallout({
     window.addEventListener("pointermove", wake, { passive: true });
     return () => {
       cancelAnimationFrame(frame);
-      // A press let go after the bubble is gone must not start the loop again.
-      wakeRef.current = () => {};
       window.removeEventListener("resize", wake);
       window.removeEventListener("scroll", wake, true);
       window.removeEventListener("pointermove", wake);
@@ -334,15 +255,11 @@ export function StackCallout({
       // The bubble is a React child of its card: keep its pointer and click events from
       // reaching the card's own handlers (inspect, choose as a target, long-press).
       onPointerDown={(event) => event.stopPropagation()}
-      // Before its own buttons, which keep their presses to themselves.
-      onPointerDownCapture={pressInside}
       onClick={(event) => event.stopPropagation()}
       onKeyDown={onKeyDown}
       onFocus={onFocus}
       onMouseLeave={onMouseLeave}
-      onPointerEnter={pointerEnter}
-      onPointerLeave={pointerLeave}
-      className={`fixed z-[36] rounded-[10px] border border-violet-300/55 bg-slate-900/[0.97] shadow-[0_6px_18px_rgba(0,0,0,0.6)] ${isPresent && takesPointer ? "" : "pointer-events-none"}`}
+      className={`fixed z-[36] rounded-[10px] border border-violet-300/55 bg-slate-900/[0.97] shadow-[0_6px_18px_rgba(0,0,0,0.6)] ${isPresent ? "" : "pointer-events-none"}`}
       // Appears and disappears like the board's other hover bubbles (AvatarHoverPreview).
       variants={stackCalloutVariants(Boolean(shouldReduceMotion))}
       initial="hidden"
@@ -351,7 +268,7 @@ export function StackCallout({
       onAnimationComplete={(played) => {
         if (played !== "shown") return;
         enteredRef.current = true;
-        syncTakesPointer();
+        markMoving();
       }}
       transition={{ duration: 0.18, ease: [0.22, 0.61, 0.36, 1] }}
       style={{
@@ -384,9 +301,6 @@ export function StackCallout({
       >
         {children}
       </div>
-      {/* A browser looks again at what a still mouse is over when the layout changes, and not
-          when only pointer-events does: this empty box makes the resting bubble one it notices. */}
-      {isPresent && takesPointer && <span aria-hidden="true" className="absolute" />}
     </motion.div>,
     host,
   );

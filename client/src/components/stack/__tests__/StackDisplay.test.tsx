@@ -192,7 +192,6 @@ describe("StackDisplay real grouped surfaces", () => {
     usePreferencesStore.setState(usePreferencesStore.getInitialState());
     useUiStore.setState(useUiStore.getInitialState());
     vi.restoreAllMocks();
-    Reflect.deleteProperty(document, "elementFromPoint");
   });
 
   it("grows the real stack face with viewport and widget scale, including visible resume", () => {
@@ -934,38 +933,26 @@ describe("StackDisplay real grouped surfaces", () => {
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
     expect(renderedIds()).toEqual([10, 11]);
 
-    // A mouse is over the page: only then does a moving bubble let the pointer through.
-    act(() => { window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "mouse" })); });
     // Claim the covered entry through its bolt: its bubble, not the top entry's, shows.
     fireEvent.click(within(row(10)).getByTestId("stack-callout-toggle"));
     expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
     expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
     const bubble = screen.getByTestId("stack-callout");
-    expect(bubble).toHaveClass("pointer-events-none");
+    expect(bubble).toHaveAttribute("data-stack-callout-moving");
     expect(bubble).toHaveAttribute("aria-label", expect.stringContaining("Eternal Witness"));
 
-    const pressOutside = () => act(() => {
-      document.body.dispatchEvent(new PointerEvent("pointerdown", {
+    const pressOn = (target: Element) => act(() => {
+      target.dispatchEvent(new PointerEvent("pointerdown", {
         bubbles: true, cancelable: true, button: 0, clientX: 5, clientY: 5, pointerId: 1, pointerType: "mouse",
       }));
     });
 
-    Object.defineProperty(document, "elementFromPoint", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => screen.getByTestId("stack-callout-content")),
-    });
-    pressOutside();
+    pressOn(screen.getByTestId("stack-callout-content"));
     expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
     expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByTestId("stack-callout")).toHaveAttribute("aria-label", expect.stringContaining("Eternal Witness"));
 
-    Object.defineProperty(document, "elementFromPoint", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => document.body),
-    });
-    pressOutside();
+    pressOn(document.body);
     expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
     expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("stack-callout")).toHaveAttribute("aria-label", expect.stringContaining("Primeval Titan"));
