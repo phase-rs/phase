@@ -113,9 +113,11 @@ export function CardImage({
   );
   const resolvedOracleText = oracleText ?? fallbackData?.oracle_text ?? undefined;
 
+  const responsive = getCardImageSrcSetProps(src, rungs);
   const tileFace = useTileFace(
     board,
     src,
+    responsive?.srcSet,
     faceDown ? !(faceDownMarker && src) : !src && !isLoading,
     advanceFailedSource,
   );
@@ -177,7 +179,7 @@ export function CardImage({
           foilObjectId={foilObjectId}
           foilTilt={foilTilt}
           src={src}
-          {...getCardImageSrcSetProps(src, rungs)}
+          {...responsive}
           alt={renderedAlt}
           draggable={false}
           onLoad={tileFace.onLoad}

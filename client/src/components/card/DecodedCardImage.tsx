@@ -17,7 +17,11 @@ export function decodeCardImage(image: HTMLImageElement): Decode {
       entry.ready = decodes.get(image) === entry && imageKey(image) === key;
       return entry.ready;
     },
-    () => false,
+    () => {
+      // Not kept: a retry at the same URL decodes again.
+      if (decodes.get(image) === entry) decodes.delete(image);
+      return false;
+    },
   );
   const entry: Decode = { key, ready: false, promise };
   decodes.set(image, entry);

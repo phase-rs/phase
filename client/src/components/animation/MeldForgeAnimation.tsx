@@ -300,6 +300,11 @@ export function MeldForgeAnimation({
     };
 
     const initial = useGameStore.getState();
+    // Aborted between being queued and mounting, a signal fires no event.
+    if (signal?.aborted) {
+      cut();
+      return stop;
+    }
     signal?.addEventListener("abort", cut, { once: true });
     untrack = trackFlight(snapshotSeq, cut);
     if (snapshotSeq > 0) {

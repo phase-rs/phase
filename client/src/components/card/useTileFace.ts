@@ -43,63 +43,68 @@ function remember({ session, occurrence, face }: TileFace, src: string | null): 
   shown.set(occurrence, { face, src });
 }
 
+/** What the mounted picture has done since it was last asked for. */
 interface Loaded {
   src: string | null;
-  /** The face whose picture decoded. */
-  painted?: string;
+  srcSet?: string;
+  /** The candidate the image last loaded; see `imageKey`. */
+  key?: string;
+  decoded?: boolean;
   failed?: boolean;
 }
 
 /**
  * `tile` is undefined away from a board tile, where this does nothing.
  * `withoutPicture` says the tile shows a settled card back or text instead.
+ *
+ * `useCardImage` never hands a changed request the last one's URL, so a decoded
+ * picture still asked for is the current face's, also where two faces share it.
  */
 export function useTileFace(
   tile: TileFace | undefined,
   src: string | null,
+  srcSet: string | undefined,
   withoutPicture: boolean,
   onDecodeFailure?: (src: string) => void,
 ) {
-  const animated = usePreferencesStore((s) => s.animationSpeedMultiplier > 0);
-  const [state, setState] = useState<Loaded>({ src });
+  const animated = usePreferencesStore((s) => tile !== undefined && s.animationSpeedMultiplier > 0);
+  const [state, setState] = useState<Loaded>({ src, srcSet });
   // A changed picture has painted nothing yet, even one shown before.
-  if (state.src !== src) setState({ src });
-  const loaded: Loaded = state.src === src ? state : { src };
+  const changed = state.src !== src || state.srcSet !== srcSet;
+  if (tile && changed) setState({ src, srcSet });
+  const loaded: Loaded = changed ? { src, srcSet } : state;
 
   const last = tile && tile.session === shownSession ? shown.get(tile.occurrence) : undefined;
   // Reduced motion and speed zero keep the plain loading look.
   const holding = last !== undefined && animated && !skipsDrawMotion();
   // A rebuilt tile shows the picture it showed before at once, as before.
-  const unseen = holding && loaded.painted === undefined && last?.src !== src;
+  const unseen = holding && !loaded.decoded && last?.src !== src;
   // Text under a picture still on its way; the picture itself is held back only
   // when it is another face, so a new printing of one face never blinks.
   const showText = loaded.failed === true || unseen;
   const hidePicture = loaded.failed === true || (unseen && last?.face !== tile?.face);
 
-  const settled = tile && (withoutPicture || loaded.failed) ? tile : undefined;
-  const session = settled?.session;
-  const occurrence = settled?.occurrence;
-  const face = settled?.face;
+  const painted = tile && (withoutPicture || loaded.failed || loaded.decoded) ? tile.face : undefined;
+  const session = tile?.session;
+  const occurrence = tile?.occurrence;
+  const picture = withoutPicture || loaded.failed ? null : src;
   useEffect(() => {
-    if (session !== undefined && occurrence !== undefined && face !== undefined) {
-      remember({ session, occurrence, face }, null);
+    if (session !== undefined && occurrence !== undefined && painted !== undefined) {
+      remember({ session, occurrence, face: painted }, picture);
     }
-  }, [session, occurrence, face]);
+  }, [session, occurrence, painted, picture]);
 
   const onLoad = tile && src
     ? (event: SyntheticEvent<HTMLImageElement>) => {
         const image = event.currentTarget;
         const { promise, key } = decodeCardImage(image);
+        // Another candidate, or a retry, has painted nothing until it decodes.
+        setState((previous) => (previous.key === key && previous.decoded ? previous : { src, srcSet, key }));
         void promise.then((decoded) => {
           // A replaced or removed picture rejects too, and reports nothing.
           if (!image.isConnected || imageKey(image) !== key) return;
-          if (decoded) {
-            remember(tile, src);
-            setState({ src, painted: tile.face });
-          } else {
-            setState({ src, failed: true });
-            onDecodeFailure?.(src);
-          }
+          setState({ src, srcSet, key, decoded, failed: !decoded });
+          if (!decoded) onDecodeFailure?.(src);
         });
       }
     : undefined;
@@ -110,7 +115,7 @@ export function useTileFace(
     showText,
     hidePicture,
     /** For the card's `data-painted-face`. */
-    painted: settled?.face ?? (tile ? loaded.painted : undefined),
+    painted,
     onLoad,
   };
 }

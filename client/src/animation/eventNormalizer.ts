@@ -160,6 +160,12 @@ function sameEventTypeGrouping(effect: StepEffect, lastStep: AnimationStep): boo
   return lastStep.effects.every(({ event }) => event.type === effect.event.type);
 }
 
+/** Turning tiles all turn over when the update commits, so ten cards must not
+ *  wait ten steps first. */
+function turnGrouping(_effect: StepEffect, lastStep: AnimationStep): boolean {
+  return lastStep.effects.every(({ event }) => event.type === "Transformed" || event.type === "TurnedFaceUp");
+}
+
 /** CR 701.24a: a library redirect may report its shuffle before the destruction completes. */
 function libraryShuffle(event: AnimationEvent): boolean {
   return event.type === "PlayerPerformedAction" && event.data.action === "ShuffledLibrary";
@@ -216,10 +222,8 @@ const GROUPING_STRATEGIES: Map<string, GroupingStrategy> = new Map([
   ["PowerToughnessChanged", sameEventTypeGrouping],
   ["CreatureDestroyed", sameTypeGrouping],
   ["PermanentSacrificed", sameTypeGrouping],
-  // Their tiles all turn over when the update commits, so ten cards must not
-  // wait ten steps first.
-  ["Transformed", sameEventTypeGrouping],
-  ["TurnedFaceUp", sameEventTypeGrouping],
+  ["Transformed", turnGrouping],
+  ["TurnedFaceUp", turnGrouping],
 ]);
 
 /**
@@ -277,8 +281,9 @@ function withUnreportedMelds(
   after: GameState | null | undefined,
 ): GameEvent[] {
   if (!before || !after || events.length === 0) return events;
-  const melds = Object.values(after.objects).flatMap((object): GameEvent[] => {
-    if (!isMeldedPermanent(after, object.id) || isMeldedPermanent(before, object.id)) return [];
+  const melds = after.battlefield.flatMap((id): GameEvent[] => {
+    const object = after.objects[id];
+    if (!object || !isMeldedPermanent(after, id) || isMeldedPermanent(before, id)) return [];
     const partner = object.merged_components?.find((id) => id !== object.id);
     if (partner === undefined
       || events.some((event) => event.type === "Melded" && event.data.object_id === object.id)) return [];
@@ -1177,8 +1182,9 @@ export function normalizeEvents(
   const refuted = new Set<number>();
   events.forEach((event, index) => {
     if (event.type !== "Melded") return;
-    if (before && isMeldedPermanent(before, event.data.object_id)) forged.add(index);
-    else if (after && !isMeldedPermanent(after, event.data.object_id)) refuted.add(index);
+    // Refuted first: a meld gone again in this update leaves its cards' moves to show.
+    if (after && !isMeldedPermanent(after, event.data.object_id)) refuted.add(index);
+    else if (before && isMeldedPermanent(before, event.data.object_id)) forged.add(index);
   });
   const skipIndices = meldPresentedZoneChanges(events, refuted);
   for (const index of [...forged, ...refuted]) skipIndices.add(index);

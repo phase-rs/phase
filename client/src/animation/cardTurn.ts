@@ -107,9 +107,14 @@ export function findTurnTile({ id, incarnation }: TurningObject): HTMLElement | 
   );
 }
 
-export function tileMembers(tile: HTMLElement): ObjectId[] {
-  const grouped = tile.dataset.groupedIds;
-  return grouped ? grouped.split(" ").map(Number) : [Number(tile.dataset.permanentCard)];
+export function occurrenceKey({ id, incarnation }: TurningObject): string {
+  return `${id}:${incarnation}`;
+}
+
+/** The occurrences under a tile: a pile's members, or its own card. */
+export function tileMembers(tile: HTMLElement): string[] {
+  return tile.dataset.groupedOccurrences?.split(" ")
+    ?? [`${tile.dataset.permanentCard}:${tile.dataset.objectIncarnation ?? 0}`];
 }
 
 /** Holds a copied picture to the very file the original painted. A `srcset`

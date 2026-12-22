@@ -94,6 +94,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
   const tileFace = useTileFace(
     keepsFace && obj ? tileFaceOf(obj) : undefined,
     cardSrc,
+    undefined,
     obj !== undefined && (renderCardBack ? !(faceDownMarker && cardSrc) : !cardSrc && !cardLoading),
     advanceFailedSource,
   );

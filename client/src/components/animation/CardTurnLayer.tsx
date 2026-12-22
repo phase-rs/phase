@@ -10,6 +10,7 @@ import {
   findTurnTile,
   giveDepth,
   liftTileParts,
+  occurrenceKey,
   TURN_PICTURE_WAIT_MS,
   tileMembers,
   tilePaintsFace,
@@ -35,8 +36,8 @@ interface Turn extends TurningObject {
   /** The face being turned to. */
   face: string;
   timing: { closeMs: number; openMs: number };
-  /** Every object turning in this update. A pile turns only if all of it does. */
-  batch: ReadonlySet<ObjectId>;
+  /** Every occurrence turning in this update. A pile turns only if all of it does. */
+  batch: ReadonlySet<string>;
   /** The tile this turn owns, once the update has repainted. */
   tile: HTMLElement | null;
   /** The picture wait is over and the tile's parts are moving. */
@@ -126,7 +127,7 @@ export function CardTurnLayer() {
      */
     const check = (turn: Turn): boolean => {
       const tile = findTurnTile(turn);
-      if (tile && tileMembers(tile).every((id) => turn.batch.has(id))) {
+      if (tile && tileMembers(tile).every((member) => turn.batch.has(member))) {
         if (tile === turn.tile) return true;
         if (!turn.moving) {
           disown(turn);
@@ -186,7 +187,7 @@ export function CardTurnLayer() {
       for (const turn of captured) {
         const tile = findTurnTile(turn);
         // A pile with unchanged cards never turns; a pile turning whole turns once.
-        if (!tile || placed.has(tile) || !tileMembers(tile).every((id) => turn.batch.has(id))) release(turn);
+        if (!tile || placed.has(tile) || !tileMembers(tile).every((member) => turn.batch.has(member))) release(turn);
         else placed.set(tile, turn);
       }
       for (const [tile, turn] of placed) {
@@ -209,15 +210,19 @@ export function CardTurnLayer() {
         retireProbes((snapshotSeq) => snapshotSeq <= next.lastCommittedSeq);
       }
       const published = next.events !== previous.events && next.eventsPresented;
-      // A second turn of a card still turning just shows the card. Found first:
-      // the check below would end that turn and let a new one start.
+      // A second turn of any card under a turning tile just shows the cards, and
+      // no turn starts from a tile under a copy. Found first: the check below
+      // would end that turn and let a new one start.
+      const covered = new Set(owners.keys());
       const again = new Set<ObjectId>();
       for (const event of published ? next.events : []) {
         if (event.type !== "Transformed" && event.type !== "TurnedFaceUp") continue;
-        const turn = turns.get(event.data.object_id);
-        if (!turn) continue;
-        again.add(turn.id);
-        release(turn);
+        const id = event.data.object_id;
+        for (const turn of [...turns.values()]) {
+          if (turn.id !== id && !(turn.tile && tileMembers(turn.tile).some((m) => m.startsWith(`${id}:`)))) continue;
+          again.add(turn.id);
+          release(turn);
+        }
       }
       if (next.gameState !== previous.gameState) {
         for (const turn of [...turns.values()]) {
@@ -227,15 +232,15 @@ export function CardTurnLayer() {
             || faceKey(object) !== turn.face) release(turn);
         }
       }
-      if (!published || !previous.gameState || !next.gameState) return;
+      if (!published || !previous.gameState || !next.gameState || next.pendingUndoId !== null) return;
       const timing = turnTiming();
       if (!timing) return;
       const turning = turningObjects(previous.gameState, next.gameState, next.events);
-      const batch = new Set(turning.map(({ id }) => id));
+      const batch = new Set(turning.map(occurrenceKey));
       for (const object of turning) {
         const tile = findTurnTile(object);
         // A tile another presentation has hidden has nothing to copy.
-        if (again.has(object.id) || !tile || tile.classList.contains("invisible")) continue;
+        if (again.has(object.id) || !tile || covered.has(tile) || tile.classList.contains("invisible")) continue;
         turns.set(object.id, {
           ...object, copy: copyTileFace(tile), face: faceKey(next.gameState.objects[object.id]),
           timing, batch, tile: null, moving: false, animations: [],
@@ -256,7 +261,10 @@ export function CardTurnLayer() {
       }
       const step = next.activeStep;
       if (step === previous.activeStep || !step || !turnTiming()) return;
-      const before = useGameStore.getState().gameState;
+      const { gameState: before, pendingUndoId, lastCommittedSeq } = useGameStore.getState();
+      // Nothing for an update being undone, or one already shown or given up.
+      if (pendingUndoId !== null || step.snapshotSeq <= lastCommittedSeq
+        || step.snapshotSeq <= next.abandonedSnapshotSeq) return;
       for (const { event } of step.effects) {
         if (event.type !== "Transformed") continue;
         const id = event.data.object_id;

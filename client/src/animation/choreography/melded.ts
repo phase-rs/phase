@@ -2,6 +2,7 @@ import { audioManager } from "../../audio/AudioManager.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
 import { FORGE_YELLOW } from "../../components/animation/particleEffects.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { faceKey, tilePictureRequest } from "../cardTurn.ts";
 import { tileAngle, tileZoom } from "../tilePose.ts";
@@ -52,10 +53,13 @@ export const presentMelded: Choreography = (effect, context) => {
         height: Math.max(measured[0].width, measured[0].height),
       }
     : MELD_FALLBACK_CARD_SIZE;
+  // A face-down card gets no picture and no name.
+  const hidden = (objectId: number) =>
+    useGameStore.getState().gameState?.objects[objectId]?.face_down === true;
   const piece = (objectId: number, rect: DOMRect | null, side: -1 | 1): MeldForgePiece => {
     const at = rect ? classic.center(rect) : null;
     return {
-      snapshot: visiblePreEventSnapshot(objectId),
+      snapshot: hidden(objectId) ? null : visiblePreEventSnapshot(objectId),
       offset: at
         ? { x: at.x - center.x, y: at.y - center.y }
         : { x: side * cardSize.width * 1.5, y: 0 },
@@ -63,8 +67,8 @@ export const presentMelded: Choreography = (effect, context) => {
       size: (poses[objectId]?.width ?? cardSize.width) / cardSize.width,
     };
   };
-  const result = visiblePostEventSnapshot(object_id);
   const after = useAnimationStore.getState().animationNewState?.objects[object_id];
+  const result = after?.face_down ? null : visiblePostEventSnapshot(object_id);
   const melded = after?.zone === "Battlefield" && after.merge_kind === "Meld" ? after : null;
   // Set by the forge when it is cancelled; its blows still to come check it.
   const cues = { cancelled: false };
@@ -77,8 +81,7 @@ export const presentMelded: Choreography = (effect, context) => {
     signal: context.presentationLifetime,
     survivorIncarnation: melded ? melded.incarnation ?? 0 : null,
     tileFace: melded ? faceKey(melded) : null,
-    // A face-down card's picture is never asked for.
-    tileRequest: result && melded && !melded.face_down
+    tileRequest: result && melded
       ? tilePictureRequest(melded, usePreferencesStore.getState().battlefieldCardDisplay)
       : null,
     cues,
