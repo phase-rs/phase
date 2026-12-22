@@ -179,10 +179,20 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
       const creatures = (state.battlefield as number[]).filter((id) => objects[id].card_types.core_types.includes("Creature"));
       const blockers = creatures.filter((id) => objects[id].controller === 0 && !objects[id].tapped);
       const attackers = creatures.filter((id) => objects[id].controller === 1);
+      // The prompt as the engine publishes it (one block each), with the combat it belongs to.
       return waiting(state, "DeclareBlockers", {
         player: 0, valid_blocker_ids: blockers,
         valid_block_targets: Object.fromEntries(blockers.map((id) => [id, attackers])),
-      }, { phase: "DeclareBlockers", active_player: 1 });
+        block_capacities: Object.fromEntries(blockers.map((id) => [id, 1])),
+        block_draft_rooms: Object.fromEntries(blockers.map((id) => [id, [1]])),
+      }, {
+        phase: "DeclareBlockers", active_player: 1,
+        combat: {
+          attackers: attackers.map((id) => ({ object_id: id, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null })),
+          blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
+          damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+        },
+      });
     }
     case "target": {
       const legal = [...Array.from({ length: seats }, (_, p) => ({ Player: p })), ...[100, 101, 102].map((id) => ({ Object: id }))];
