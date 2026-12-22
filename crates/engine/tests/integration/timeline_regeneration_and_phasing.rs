@@ -184,7 +184,7 @@ fn permanent_phasing_timeline_names_host_and_indirect_attachment() {
         state_rows(&phase_out),
         [
             permanent_row("Grizzly Bears", bear, " phased out").as_slice(),
-            permanent_row("Shuko", equipment, " phased out (indirect)").as_slice(),
+            permanent_row("Shuko", equipment, " phased out").as_slice(),
         ]
     );
 

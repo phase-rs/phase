@@ -3660,16 +3660,17 @@ fn a_shared_life_loss_is_reported_for_the_team() {
         );
     }
 
-    let row = |player: PlayerId, name: &str| {
-        vec![
+    // One loss, one row: not one per teammate.
+    assert_eq!(
+        losses,
+        [vec![
             LogSegment::PlayerName {
-                name: name.into(),
-                player_id: player,
+                name: "Player 1".into(),
+                player_id: P0,
             },
             LogSegment::Text(
                 "'s team loses the game: attempted to draw from an empty library".into(),
             ),
-        ]
-    };
-    assert_eq!(losses, [row(P0, "Player 1"), row(P1, "Player 2")]);
+        ]]
+    );
 }

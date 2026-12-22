@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::game::combat::AttackTarget;
 use crate::game::match_flow::game_on_board;
@@ -64,7 +64,7 @@ pub fn resolve_log_entries(
             cursor.apply(event);
             (!should_exclude_event(event)
                 && !is_redundant_log_event(events, index)
-                && batch.redundant_eliminations.binary_search(&index).is_err()
+                && batch.redundant_losses.binary_search(&index).is_err()
                 && !is_player_leave_move(events, index, &batch)
                 && !is_concealed_move(events, index, &batch, after))
             .then(|| {
@@ -211,7 +211,7 @@ struct BatchIndex<'a> {
     moves: HashMap<ObjectId, Vec<BatchMove<'a>>>,
     turn_starts: Vec<usize>,
     eliminations: Vec<(usize, PlayerId)>,
-    redundant_eliminations: Vec<usize>,
+    redundant_losses: Vec<usize>,
     journal: &'a ResolvedRulesJournal,
 }
 
@@ -221,10 +221,11 @@ impl<'a> BatchIndex<'a> {
             moves: HashMap::new(),
             turn_starts: Vec::new(),
             eliminations: Vec::new(),
-            redundant_eliminations: Vec::new(),
+            redundant_losses: Vec::new(),
             journal: &state.resolved_rules_journal,
         };
         let mut losses = HashSet::new();
+        let mut lost_sides = BTreeSet::new();
         for (position, event) in events.iter().enumerate() {
             match event {
                 GameEvent::ZoneChanged {
@@ -240,11 +241,16 @@ impl<'a> BatchIndex<'a> {
                 GameEvent::TurnStarted { .. } => batch.turn_starts.push(position),
                 GameEvent::PlayerLost { player_id, .. } => {
                     losses.insert(*player_id);
+                    // CR 810.8a: players who share a life total lose as one side.
+                    let side = super::topology::shared_life_dedup_key(state, *player_id);
+                    if !lost_sides.insert(side) {
+                        batch.redundant_losses.push(position);
+                    }
                 }
                 GameEvent::PlayerEliminated { player_id } => {
                     batch.eliminations.push((position, *player_id));
                     if losses.remove(player_id) {
-                        batch.redundant_eliminations.push(position);
+                        batch.redundant_losses.push(position);
                     }
                 }
                 _ => {}
@@ -2023,21 +2029,10 @@ fn format_segments_inner(
             vec![card_seg(state, *object_id), text(" untapped")]
         }
 
-        // CR 702.26d + CR 702.26g: phasing is not a move, and an attachment
-        // can phase out indirectly with its host.
-        GameEvent::PermanentPhasedOut {
-            object_id,
-            indirect,
-        } => permanent_row(
-            before,
-            state,
-            *object_id,
-            if *indirect {
-                " phased out (indirect)"
-            } else {
-                " phased out"
-            },
-        ),
+        // CR 702.26d: phasing is not a move.
+        GameEvent::PermanentPhasedOut { object_id, .. } => {
+            permanent_row(before, state, *object_id, " phased out")
+        }
 
         GameEvent::PermanentPhasedIn { object_id } => {
             permanent_row(before, state, *object_id, " phased in")
