@@ -2,11 +2,18 @@
 //! colour recorded by the source's linked as-enters choice (CR 607.2d, CR 105.4).
 //! The qualifier used to be dropped, so the colour of the spell was ignored.
 //!
-//! Every test casts the source for real, answers its one colour prompt, then
-//! casts textless filler spells that differ only in colour and caster.
+//! Most tests cast the source for real, answer its one colour prompt, then
+//! cast textless filler spells that differ only in colour and caster. The last
+//! three store a second colour, or gain the trigger, and require the linked
+//! choice only (CR 607.2d, CR 607.5a).
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::parser::oracle_trigger::parse_trigger_line;
+use engine::types::ability::{
+    AbilityCost, AbilityKind, ChosenAttribute, ContinuousModification, TargetRef,
+    TriggerDefinitionOccurrenceRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
@@ -14,6 +21,8 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::triggers::TriggerMode;
+use engine::types::zones::Zone;
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
@@ -32,6 +41,22 @@ const JEWELED_TORQUE: &str = "As this artifact enters, choose a color.\n\
 Whenever a player casts a spell of the chosen color, you may pay {2}. If you do, you gain 2 life.";
 const CURSE_OF_WIZARDRY: &str = "As this enchantment enters, choose a color.\n\
 Whenever a player casts a spell of the chosen color, that player loses 1 life.";
+
+const AGATHAS_SOUL_CAULDRON: &str =
+    "You may spend mana as though it were mana of any color to activate abilities of creatures \
+     you control.\n\
+     Creatures you control with +1/+1 counters on them have all activated abilities of all \
+     creature cards exiled with Agatha's Soul Cauldron.\n\
+     {T}: Exile target card from a graveyard. When a creature card is exiled this way, put a \
+     +1/+1 counter on target creature you control.";
+const KNIGHT_OF_DAWN: &str = "First strike\n\
+{W}{W}: This creature gains protection from the color of your choice until end of turn.";
+const KOH: &str = "When Koh enters, exile up to one other target creature.\n\
+Whenever another nontoken creature dies, you may exile it.\n\
+Pay 1 life: Choose a creature card exiled with Koh.\n\
+Koh has all activated and triggered abilities of the last chosen card.";
+const VISCERA_SEER: &str = "Sacrifice a creature: Scry 1. (Look at the top card of your library. \
+You may put that card on the bottom.)";
 
 /// Textless instant of the given colours, castable for free.
 fn filler(scenario: &mut GameScenario, player: PlayerId, colors: &[ManaColor]) -> ObjectId {
@@ -325,4 +350,242 @@ fn two_prism_rings_read_their_own_colors() {
     assert_eq!(triggering(&mut runner, p.colorless, &rings), []);
     // A spell of both colours is one of each Ring's chosen color.
     assert_eq!(cast(&mut runner, p.gold, true), fired(2, 0));
+}
+
+/// Answer prompts until the stack is empty at priority. `activation_target`
+/// answers an activation's target, `target` a trigger target or card choice.
+fn settle(runner: &mut GameRunner, activation_target: Option<ObjectId>, target: Option<ObjectId>) {
+    for _ in 0..40 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(
+                    activation_target.expect("an activation target"),
+                )),
+            },
+            WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target.expect("a trigger target"))),
+            },
+            WaitingFor::EffectZoneChoice { .. } | WaitingFor::ChooseFromZoneChoice { .. } => {
+                GameAction::SelectCards {
+                    cards: vec![target.expect("a card choice")],
+                }
+            }
+            WaitingFor::ScryChoice { cards, .. } => GameAction::SelectCards {
+                cards: cards.clone(),
+            },
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("answer the prompt");
+    }
+    panic!("the stack did not settle");
+}
+
+/// Every colour stored on `id`, oldest first.
+fn stored_colors(runner: &GameRunner, id: ObjectId) -> Vec<ManaColor> {
+    runner.state().objects[&id]
+        .chosen_attributes
+        .iter()
+        .filter_map(|attribute| match attribute {
+            ChosenAttribute::Color(color) => Some(*color),
+            _ => None,
+        })
+        .collect()
+}
+
+fn white_mana() -> Vec<ManaUnit> {
+    vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 2]
+}
+
+/// CR 607.2d: a colour another ability stored later does not replace the
+/// as-enters choice. Agatha's Soul Cauldron gives Diamond Mare Knight of Dawn's
+/// protection ability, whose answer is stored on the Mare after Red.
+#[test]
+fn a_later_color_choice_does_not_replace_the_linked_one() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mare = scenario
+        .add_creature_to_hand_from_oracle(P0, "Diamond Mare", 1, 3, DIAMOND_MARE)
+        .id();
+    let cauldron = scenario
+        .add_artifact_from_oracle(P0, "Agatha's Soul Cauldron", AGATHAS_SOUL_CAULDRON)
+        .as_legendary()
+        .id();
+    let knight = scenario
+        .add_creature_to_graveyard(P0, "Knight of Dawn", 2, 2)
+        .with_subtypes(vec!["Human", "Knight"])
+        .from_oracle_text(KNIGHT_OF_DAWN)
+        .id();
+    let p = probes(&mut scenario);
+    scenario.with_mana_pool(P0, white_mana());
+    let mut runner = scenario.build();
+    enter_choosing(&mut runner, mare, "Red");
+
+    let exile = runner.state().objects[&cauldron]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+        .expect("the Cauldron's exile ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: cauldron,
+            ability_index: exile,
+            payment_mode: Default::default(),
+        })
+        .expect("activate the Cauldron");
+    settle(&mut runner, Some(knight), Some(mare));
+    assert_eq!(runner.state().objects[&knight].zone, Zone::Exile);
+
+    let granted = runner.state().objects[&mare]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+        .expect("the Mare has Knight of Dawn's ability");
+    runner
+        .activate(mare, granted)
+        .choose_option("Blue")
+        .resolve();
+    assert_eq!(
+        stored_colors(&runner, mare),
+        [ManaColor::Red, ManaColor::Blue]
+    );
+
+    assert_eq!(cast(&mut runner, p.blue, true), NONE);
+    assert_eq!(cast(&mut runner, p.red, true), fired(1, 0));
+}
+
+/// CR 607.5a: Koh gains Diamond Mare's trigger without its linked choice, so it
+/// stays silent even though Koh has a colour stored (from the protection ability
+/// it gained from Knight of Dawn). Prism Ring's own trigger is the reach guard.
+#[test]
+fn koh_gaining_the_trigger_does_not_read_its_stored_color() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ring = scenario
+        .add_artifact_to_hand_from_oracle(P0, "Prism Ring", PRISM_RING)
+        .id();
+    let koh = scenario
+        .add_creature_to_hand(P0, "Koh, the Face Stealer", 6, 6)
+        .as_legendary()
+        .with_subtypes(vec!["Shapeshifter", "Spirit"])
+        .from_oracle_text(KOH)
+        .id();
+    let knight = scenario
+        .add_creature_from_oracle(P0, "Knight of Dawn", 2, 2, KNIGHT_OF_DAWN)
+        .id();
+    let mare = scenario
+        .add_creature_from_oracle(P0, "Diamond Mare", 1, 3, DIAMOND_MARE)
+        .id();
+    let seer = scenario
+        .add_creature_from_oracle(P0, "Viscera Seer", 1, 1, VISCERA_SEER)
+        .id();
+    let p = probes(&mut scenario);
+    scenario.with_mana_pool(P0, white_mana());
+    let mut runner = scenario.build();
+    enter_choosing(&mut runner, ring, "Red");
+
+    drop(runner.cast(koh).commit());
+    settle(&mut runner, None, Some(knight));
+    assert_eq!(runner.state().objects[&knight].zone, Zone::Exile);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: seer,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("activate Viscera Seer");
+    runner
+        .act(GameAction::SelectCards { cards: vec![mare] })
+        .expect("sacrifice Diamond Mare");
+    settle(&mut runner, None, None);
+    assert_eq!(runner.state().objects[&mare].zone, Zone::Exile);
+
+    let choose = |runner: &mut GameRunner, card: ObjectId| {
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: koh,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("pay 1 life");
+        settle(runner, None, Some(card));
+        assert!(runner.state().objects[&koh]
+            .chosen_attributes
+            .iter()
+            .any(|choice| matches!(choice, ChosenAttribute::Card(pin) if pin.object_id == card)));
+    };
+    choose(&mut runner, knight);
+    let protect = runner.state().objects[&koh]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.cost, Some(AbilityCost::Mana { .. })))
+        .expect("Koh has Knight of Dawn's ability");
+    runner.activate(koh, protect).choose_option("Red").resolve();
+    assert_eq!(stored_colors(&runner, koh), [ManaColor::Red]);
+    choose(&mut runner, mare);
+    assert_eq!(stored_colors(&runner, koh), [ManaColor::Red]);
+    assert!(
+        runner.state().objects[&koh]
+            .trigger_definitions
+            .iter_all()
+            .any(|entry| entry.definition().mode == TriggerMode::SpellCast
+                && matches!(
+                    entry.occurrence,
+                    TriggerDefinitionOccurrenceRef::ExpandedGrant { .. }
+                )),
+        "Koh must have gained the Mare's cast trigger"
+    );
+
+    assert_eq!(cast(&mut runner, p.red, true), fired(1, 0));
+}
+
+/// CR 607.5a: a directly granted copy of the trigger reads no choice, though its
+/// host made one. No printed card grants this text; the nearest printed direct
+/// grant of a quoted trigger is Conformer Shuriken (`conformer_shuriken.rs`).
+#[test]
+fn a_directly_granted_copy_does_not_read_the_hosts_color() {
+    let granted = parse_trigger_line(
+        "Whenever you cast a spell of the chosen color, you gain 1 life.",
+        "Diamond Mare",
+    );
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mare = scenario
+        .add_creature_to_hand_from_oracle(P0, "Diamond Mare", 1, 3, DIAMOND_MARE)
+        .with_continuous_static(vec![ContinuousModification::GrantTrigger {
+            trigger: Box::new(granted),
+        }])
+        .id();
+    let p = probes(&mut scenario);
+    let mut runner = scenario.build();
+    enter_choosing(&mut runner, mare, "Red");
+
+    let occurrences: Vec<_> = runner.state().objects[&mare]
+        .trigger_definitions
+        .iter_all()
+        .filter(|entry| entry.definition().mode == TriggerMode::SpellCast)
+        .map(|entry| entry.occurrence.clone())
+        .collect();
+    assert!(
+        occurrences
+            .iter()
+            .any(|o| matches!(o, TriggerDefinitionOccurrenceRef::Printed { .. })),
+        "{occurrences:?}"
+    );
+    assert!(
+        occurrences
+            .iter()
+            .any(|o| matches!(o, TriggerDefinitionOccurrenceRef::Granted { .. })),
+        "{occurrences:?}"
+    );
+
+    assert_eq!(cast(&mut runner, p.red, true), fired(1, 0));
 }
