@@ -55929,8 +55929,8 @@ fn parse_effect_chain_ir_body(
         // a stale antecedent for the next chunk. The one addition is the lost
         // coin-flip seed below, applied to the first chunk only.
         ctx.chain_declared_object_target = chain_declared_object_target(builder.clauses()).cloned();
-        // CR 705.2: a lost outcome's first instruction can name the object the
-        // won outcome declared; later instructions have their own antecedents.
+        // CR 608.2c: read the lost outcome's reference in light of the won outcome.
+        // This parser seeds that antecedent for the lost outcome's first chunk only.
         ctx.seeded_outcome_target = chunk_idx == 0 && outcome_declared_object_target.is_some();
         if ctx.seeded_outcome_target {
             ctx.chain_declared_object_target
