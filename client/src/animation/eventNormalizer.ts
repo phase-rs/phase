@@ -255,6 +255,34 @@ function meldPresentedZoneChanges(events: GameEvent[]): Set<number> {
   return presented;
 }
 
+/** Whether `state` has `id` on the battlefield as a melded permanent. */
+function isMeldedPermanent(state: GameState, id: number): boolean {
+  const object = state.objects[id];
+  return object?.zone === "Battlefield" && object.merge_kind === "Meld";
+}
+
+/**
+ * The engine can put the melded permanent on the board, ask a question (an
+ * attack destination) and only report `Melded` with the answer. The forge plays
+ * with the update that brings the card, so that update is given its `Melded`.
+ */
+function withUnreportedMelds(
+  events: GameEvent[],
+  before: GameState | null | undefined,
+  after: GameState | null | undefined,
+): GameEvent[] {
+  if (!before || !after || events.length === 0) return events;
+  const melds = Object.values(after.objects).flatMap((object): GameEvent[] => {
+    if (!isMeldedPermanent(after, object.id) || isMeldedPermanent(before, object.id)) return [];
+    const partner = object.merged_components?.find((id) => id !== object.id);
+    if (partner === undefined
+      || events.some((event) => event.type === "Melded" && event.data.object_id === object.id)) return [];
+    return [{ type: "Melded", data: { object_id: object.id, partner_id: partner, controller: object.controller } }];
+  });
+  // Appended, so every reported event keeps its position.
+  return melds.length === 0 ? events : [...events, ...melds];
+}
+
 // ---------------------------------------------------------------------------
 // Step construction helpers
 // ---------------------------------------------------------------------------
@@ -1105,6 +1133,7 @@ export function normalizeEvents(
       }
     }
   };
+  events = withUnreportedMelds(events, options?.preEventState, options?.postEventState);
   pairDraws();
   // A viewer without access to a hand gets the count of a draw without the move: place its moves.
   const counted = withCountedDrawMoves(events, uncounted, options?.preEventState, options?.postEventState);
@@ -1135,6 +1164,12 @@ export function normalizeEvents(
     aggregateReplacements.map((replacement) => [replacement.aggregateIndex, replacement]),
   );
   const skipIndices = meldPresentedZoneChanges(events);
+  // A meld already on the board was forged when it arrived: this report only
+  // hides its delayed entry, and gets no step that would wait in silence.
+  const before = options?.preEventState;
+  events.forEach((event, index) => {
+    if (event.type === "Melded" && before && isMeldedPermanent(before, event.data.object_id)) skipIndices.add(index);
+  });
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
   for (const replacement of aggregateReplacements) {
     for (const index of replacement.skipIndices) skipIndices.add(index);

@@ -2,6 +2,9 @@ import { audioManager } from "../../audio/AudioManager.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
 import { FORGE_YELLOW } from "../../components/animation/particleEffects.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { tilePictureRequest } from "../cardTurn.ts";
+import { tileAngle, tileZoom } from "../tilePose.ts";
 import { MELD_FORGE_PHASES } from "../types.ts";
 import type { Choreography } from "../presenters/types.ts";
 import { visiblePostEventSnapshot, visiblePreEventSnapshot } from "./snapshots.ts";
@@ -28,8 +31,19 @@ export const presentMelded: Choreography = (effect, context) => {
         y: centers.reduce((sum, point) => sum + point.y, 0) / centers.length,
       }
     : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+  // How each card stands now, so it leaves the board at its tile's angle and size.
+  const pose = (objectId: number) => {
+    const tile = document.querySelector<HTMLElement>(`[data-permanent-card="${objectId}"]`);
+    if (!tile?.offsetWidth) return null;
+    const zoom = tileZoom(tile);
+    return { tilt: tileAngle(tile), width: tile.offsetWidth * zoom, height: tile.offsetHeight * zoom };
+  };
+  const poses = { [object_id]: pose(object_id), [partner_id]: pose(partner_id) };
+  const posed = poses[object_id] ?? poses[partner_id];
   // A tapped card's rect is landscape; the forge works in portrait.
-  const cardSize = measured.length > 0
+  const cardSize = posed
+    ? { width: posed.width, height: posed.height }
+    : measured.length > 0
     ? {
         width: Math.min(measured[0].width, measured[0].height),
         height: Math.max(measured[0].width, measured[0].height),
@@ -42,17 +56,26 @@ export const presentMelded: Choreography = (effect, context) => {
       offset: at
         ? { x: at.x - center.x, y: at.y - center.y }
         : { x: side * cardSize.width * 1.5, y: 0 },
+      tilt: poses[objectId]?.tilt ?? 0,
+      size: (poses[objectId]?.width ?? cardSize.width) / cardSize.width,
     };
   };
-  // The forge lifts both cards off the board, so their board cards hide
-  // for the rest of this step.
-  useAnimationStore.getState().veilObjects([object_id, partner_id]);
+  const result = visiblePostEventSnapshot(object_id);
+  const melded = useAnimationStore.getState().animationNewState?.objects[object_id];
+  // The forge holds both board cards hidden until the update has committed.
   classic.spawnMeldForge({
+    survivorId: object_id,
+    partnerId: partner_id,
+    snapshotSeq: context.snapshotSeq,
+    signal: context.presentationLifetime,
+    tileRequest: result && melded
+      ? tilePictureRequest(melded, usePreferencesStore.getState().battlefieldCardDisplay)
+      : null,
     center,
     cardSize,
     source: piece(object_id, sourceRect, -1),
     partner: piece(partner_id, partnerRect, 1),
-    result: visiblePostEventSnapshot(object_id),
+    result,
     durationMs: owningStepMs,
   });
 

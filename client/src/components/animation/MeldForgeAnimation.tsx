@@ -1,6 +1,14 @@
+import { useLayoutEffect, useRef } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 
+import type { ObjectId } from "../../adapter/types.ts";
+import { TURN_PICTURE_WAIT_MS, tilePaints, type TilePictureRequest } from "../../animation/cardTurn.ts";
+import { holdFlightVeil, releaseFlightVeilOnCommit } from "../../animation/presenters/flightVeilHold.ts";
+import { trackFlight } from "../../animation/presentationTail.ts";
+import { tileZoom } from "../../animation/tilePose.ts";
 import { MELD_FORGE_PHASES } from "../../animation/types.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { useAnimationStore } from "../../stores/animationStore.ts";
 import type { RGB } from "./particleSystem.ts";
 import { forgeHeatColor } from "./particleEffects.ts";
 import { MELDED_CARD_SCALE } from "../board/boardSizing.ts";
@@ -8,12 +16,16 @@ import {
   ResolvedAnimationImage,
   type AnimationImageSnapshot,
 } from "./ResolvedAnimationImage.tsx";
+import { TilePictureProbe } from "./TilePictureProbe.tsx";
 
 /** One card of the meld pair, as it looked on the board before melding. */
 export interface MeldForgePiece {
   snapshot: AnimationImageSnapshot | null;
   /** The card's board center, relative to the forge point. */
   offset: { x: number; y: number };
+  /** The angle and size, against `cardSize`, its tile stands at. */
+  tilt: number;
+  size: number;
 }
 
 interface MeldForgeAnimationProps {
@@ -26,6 +38,11 @@ interface MeldForgeAnimationProps {
   /** The melded permanent, showing its combined back face. */
   result: AnimationImageSnapshot | null;
   durationMs: number;
+  survivorId: ObjectId;
+  partnerId: ObjectId;
+  snapshotSeq: number;
+  signal?: AbortSignal;
+  tileRequest: TilePictureRequest | null;
   onComplete: () => void;
 }
 
@@ -33,6 +50,8 @@ const { gathered, strikes, fused, flipped } = MELD_FORGE_PHASES;
 /** How far each card overlaps the forge center while the pair is pressed together. */
 const PRESS_OFFSET = 0.32;
 const RADIUS = 6;
+const HANDOFF_FADE_MS = 160;
+const LANDING_MS = 340;
 
 function css({ r, g, b }: RGB, alpha = 1): string {
   return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${alpha})`;
@@ -97,11 +116,12 @@ function ForgePiece({
   const times = [0, gathered, fused - 0.06, fused, 1];
   return (
     <motion.div
-      initial={{ x: piece.offset.x, y: piece.offset.y, rotate: 0, opacity: 1 }}
+      initial={{ x: piece.offset.x, y: piece.offset.y, rotate: piece.tilt, scale: piece.size, opacity: 1 }}
       animate={{
         x: [piece.offset.x, pressX, pressX, 0, 0],
         y: [piece.offset.y, 0, 0, 0, 0],
-        rotate: [0, side * 5, side * 5, 0, 0],
+        rotate: [piece.tilt, side * 5, side * 5, 0, 0],
+        scale: [piece.size, 1, 1, 1, 1],
         opacity: [1, 1, 1, 0, 0],
       }}
       transition={{ duration, times, ease: "easeInOut" }}
@@ -155,6 +175,11 @@ export function MeldForgeAnimation({
   partner,
   result,
   durationMs,
+  survivorId,
+  partnerId,
+  snapshotSeq,
+  signal,
+  tileRequest,
   onComplete,
 }: MeldForgeAnimationProps) {
   const reduceMotion = useReducedMotion();
@@ -163,115 +188,230 @@ export function MeldForgeAnimation({
     width: cardSize.width * MELDED_CARD_SCALE,
     height: cardSize.height * MELDED_CARD_SCALE,
   };
+  const root = useRef<HTMLDivElement>(null);
+  /** The melded tile's picture once loaded; `null` for its text fallback. */
+  const picture = useRef<string | null | undefined>(undefined);
+  const latest = useRef({ center, resultSize, reduceMotion, tileRequest, onComplete });
+  useLayoutEffect(() => {
+    latest.current = { center, resultSize, reduceMotion, tileRequest, onComplete };
+  });
+
+  // The forge outlives its step: both board cards stay hidden until the update
+  // commits, and the finished card stays until the melded tile can show it.
+  useLayoutEffect(() => {
+    const veils = [holdFlightVeil(survivorId), holdFlightVeil(partnerId)];
+    const unveil = () => {
+      for (const release of veils.splice(0)) release();
+    };
+    let frame: number | undefined;
+    let handoff: Animation[] = [];
+    let stopWaiting = () => {};
+    let untrack = () => {};
+    let stopped = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      stopWaiting();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      for (const animation of handoff) animation.cancel();
+      signal?.removeEventListener("abort", end);
+      unveil();
+      untrack();
+    };
+    const end = () => {
+      if (stopped) return;
+      stop();
+      latest.current.onComplete();
+    };
+
+    /** Fades the finished card as the real tile moves from under it to its place. */
+    const land = (tile: HTMLElement | null) => {
+      unveil();
+      const { center, resultSize, reduceMotion } = latest.current;
+      if (!tile || reduceMotion || !tile.animate || !root.current?.animate) {
+        end();
+        return;
+      }
+      const at = tile.getBoundingClientRect();
+      const zoom = tileZoom(tile);
+      const width = tile.offsetWidth * zoom;
+      const from = {
+        translate: `${(center.x - at.x - at.width / 2) / zoom}px ${(center.y - at.y - at.height / 2) / zoom}px`,
+        scale: String(width ? resultSize.width / width : 1),
+        zIndex: 60,
+      };
+      const fade = root.current.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: HANDOFF_FADE_MS, fill: "forwards",
+      });
+      const move = tile.animate(
+        [from, { translate: "0px 0px", scale: "1", zIndex: 60 }],
+        { duration: LANDING_MS, easing: "cubic-bezier(0.22,1,0.36,1)" },
+      );
+      handoff = [fade, move];
+      move.onfinish = end;
+    };
+
+    const waitForPicture = () => {
+      const deadline = performance.now() + TURN_PICTURE_WAIT_MS;
+      const check = () => {
+        const tile = document.querySelector<HTMLElement>(
+          `[data-permanent-card="${survivorId}"], [data-permanent-card][data-grouped-ids~="${survivorId}"]`,
+        );
+        const src = picture.current;
+        const painted = tile !== null
+          && (latest.current.tileRequest === null || (src !== undefined && tilePaints(tile, src)));
+        if (painted || performance.now() >= deadline) land(tile);
+        else frame = requestAnimationFrame(check);
+      };
+      frame = requestAnimationFrame(check);
+    };
+
+    const initial = useGameStore.getState();
+    signal?.addEventListener("abort", end, { once: true });
+    untrack = trackFlight(snapshotSeq, end);
+    if (snapshotSeq > 0) {
+      stopWaiting = releaseFlightVeilOnCommit(snapshotSeq, () => {
+        const game = useGameStore.getState();
+        // The same call reports a commit and every way of never getting one.
+        const committed = !signal?.aborted && game.lastCommittedSeq >= snapshotSeq
+          && useAnimationStore.getState().abandonedSnapshotSeq < snapshotSeq
+          && game.gameSessionGeneration === initial.gameSessionGeneration
+          && game.rewindCount === initial.rewindCount && game.pendingUndoId === initial.pendingUndoId;
+        if (committed) waitForPicture();
+        else end();
+      });
+    }
+    return stop;
+  }, [survivorId, partnerId, snapshotSeq, signal]);
+
+  // With an update to wait for, the forge ends at its handoff instead.
+  const onAnimationComplete = snapshotSeq > 0 ? undefined : onComplete;
+  const probe = tileRequest && (
+    <TilePictureProbe request={tileRequest} onPicture={(src) => { picture.current = src; }} />
+  );
 
   if (reduceMotion) {
     return (
-      <motion.div
-        data-testid="meld-forge-animation"
-        initial={{ opacity: 0 }}
-        animate={{ opacity: [0, 1, 1, 0] }}
-        transition={{ duration, times: [0, 0.2, 0.85, 1] }}
-        onAnimationComplete={onComplete}
-        style={{
-          position: "fixed",
-          left: center.x - resultSize.width / 2,
-          top: center.y - resultSize.height / 2,
-          width: resultSize.width,
-          height: resultSize.height,
-          borderRadius: RADIUS,
-          overflow: "hidden",
-          pointerEvents: "none",
-          zIndex: 50,
-        }}
-      >
-        <CardFace snapshot={result} />
-      </motion.div>
+      <>
+        {probe}
+        <motion.div
+          data-testid="meld-forge-animation"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: [0, 1, 1, 0] }}
+          transition={{ duration, times: [0, 0.2, 0.85, 1] }}
+          onAnimationComplete={onAnimationComplete}
+          style={{
+            position: "fixed",
+            left: center.x - resultSize.width / 2,
+            top: center.y - resultSize.height / 2,
+            width: resultSize.width,
+            height: resultSize.height,
+            borderRadius: RADIUS,
+            overflow: "hidden",
+            pointerEvents: "none",
+            zIndex: 50,
+          }}
+        >
+          <CardFace snapshot={result} />
+        </motion.div>
+      </>
     );
   }
 
   const squash = strikeSquash();
-  const flipTimes = [0, fused - 0.03, fused, flipped, 0.93, 1];
+  const flipTimes = [0, fused - 0.03, fused, flipped, 1];
 
   return (
-    <div
-      data-testid="meld-forge-animation"
-      aria-hidden="true"
-      style={{
-        position: "fixed",
-        left: center.x,
-        top: center.y,
-        width: 0,
-        height: 0,
-        perspective: 1100,
-        pointerEvents: "none",
-        zIndex: 50,
-      }}
-    >
-      {/* The pressed pair, squashed under each blow. */}
-      <motion.div
-        animate={{ scaleX: squash.scaleX, scaleY: squash.scaleY }}
-        transition={{ duration, times: squash.times }}
-        style={{ position: "absolute", left: 0, top: 0 }}
-      >
-        <ForgePiece piece={source} side={-1} cardSize={cardSize} duration={duration} />
-        <ForgePiece piece={partner} side={1} cardSize={cardSize} duration={duration} />
-      </motion.div>
-
-      {/* The fused blank, turning over to the oversized combined face. */}
-      <motion.div
-        initial={{ opacity: 0, rotateY: 0, scale: 1 }}
-        animate={{
-          opacity: [0, 0, 1, 1, 1, 0],
-          rotateY: [0, 0, 0, 180, 180, 180],
-          scale: [1, 1, 1, MELDED_CARD_SCALE, MELDED_CARD_SCALE, MELDED_CARD_SCALE],
-        }}
-        transition={{ duration, times: flipTimes, ease: "easeInOut" }}
-        onAnimationComplete={onComplete}
+    <>
+      {probe}
+      <div
+        ref={root}
+        data-testid="meld-forge-animation"
+        aria-hidden="true"
         style={{
-          position: "absolute",
-          left: -cardSize.width / 2,
-          top: -cardSize.height / 2,
-          width: cardSize.width,
-          height: cardSize.height,
-          transformStyle: "preserve-3d",
+          position: "fixed",
+          left: center.x,
+          top: center.y,
+          width: 0,
+          height: 0,
+          perspective: 1100,
+          pointerEvents: "none",
+          zIndex: 50,
         }}
       >
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            borderRadius: RADIUS,
-            backfaceVisibility: "hidden",
-            background: hotSteel(1),
-            boxShadow: `0 0 40px 14px ${css(forgeHeatColor(0.8), 0.8)}`,
-          }}
-        />
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            borderRadius: RADIUS,
-            overflow: "hidden",
-            backfaceVisibility: "hidden",
-            transform: "rotateY(180deg)",
-            boxShadow: `0 0 32px 8px ${css(forgeHeatColor(0.75), 0.7)}`,
-          }}
+        {/* The pressed pair, squashed under each blow. */}
+        <motion.div
+          animate={{ scaleX: squash.scaleX, scaleY: squash.scaleY }}
+          transition={{ duration, times: squash.times }}
+          style={{ position: "absolute", left: 0, top: 0 }}
         >
-          <CardFace snapshot={result} />
-          {/* The revealed face cools from forge heat to its printed colors. */}
+          <ForgePiece piece={source} side={-1} cardSize={cardSize} duration={duration} />
+          <ForgePiece piece={partner} side={1} cardSize={cardSize} duration={duration} />
+        </motion.div>
+
+        {/* The fused blank, turning over to the oversized combined face. An
+            animated opacity flattens a 3D box, so the fade has a box of its own. */}
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: [0, 0, 1, 1] }}
+          transition={{ duration, times: [0, fused - 0.03, fused, 1] }}
+          style={{ position: "absolute", left: 0, top: 0, width: 0, height: 0, perspective: 1100 }}
+        >
           <motion.div
-            aria-hidden="true"
-            animate={{ opacity: [0.9, 0.9, 0.9, 0.9, 0, 0] }}
-            transition={{ duration, times: flipTimes }}
+            initial={{ rotateY: 0, scale: 1 }}
+            animate={{
+              rotateY: [0, 0, 0, 180, 180],
+              scale: [1, 1, 1, MELDED_CARD_SCALE, MELDED_CARD_SCALE],
+            }}
+            transition={{ duration, times: flipTimes, ease: "easeInOut" }}
+            onAnimationComplete={onAnimationComplete}
             style={{
               position: "absolute",
-              inset: 0,
-              background: hotSteel(0.9),
-              mixBlendMode: "screen",
+              left: -cardSize.width / 2,
+              top: -cardSize.height / 2,
+              width: cardSize.width,
+              height: cardSize.height,
+              transformStyle: "preserve-3d",
             }}
-          />
-        </div>
-      </motion.div>
-    </div>
+          >
+            <div
+              style={{
+                position: "absolute",
+                inset: 0,
+                borderRadius: RADIUS,
+                backfaceVisibility: "hidden",
+                background: hotSteel(1),
+                boxShadow: `0 0 40px 14px ${css(forgeHeatColor(0.8), 0.8)}`,
+              }}
+            />
+            <div
+              style={{
+                position: "absolute",
+                inset: 0,
+                borderRadius: RADIUS,
+                overflow: "hidden",
+                backfaceVisibility: "hidden",
+                transform: "rotateY(180deg)",
+                boxShadow: `0 0 32px 8px ${css(forgeHeatColor(0.75), 0.7)}`,
+              }}
+            >
+              <CardFace snapshot={result} />
+              {/* The revealed face cools from forge heat to its printed colors. */}
+              <motion.div
+                aria-hidden="true"
+                animate={{ opacity: [0.9, 0.9, 0.9, 0.9, 0] }}
+                transition={{ duration, times: flipTimes }}
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  background: hotSteel(0.9),
+                  mixBlendMode: "screen",
+                }}
+              />
+            </div>
+          </motion.div>
+        </motion.div>
+      </div>
+    </>
   );
 }

@@ -349,6 +349,53 @@ describe("normalizeEvents", () => {
       expect(steps[0].effects.map((effect) => effect.event.type)).toEqual(["Melded"]);
     });
 
+    describe("when the melded card is on the board before Melded is reported", () => {
+      // Mishra, Claimed by Gix melds tapped and attacking: with two attack
+      // targets the permanent is shown first and `Melded` follows the answer.
+      const pair = (merged: boolean) => buildGameState({
+        objects: buildObjectMap(
+          buildGameObject({
+            id: 10,
+            zone: "Battlefield",
+            ...(merged ? { merge_kind: "Meld", merged_components: [10, 11] } : {}),
+          }),
+          buildGameObject({ id: 11, zone: "Battlefield" }),
+        ),
+      });
+      const exiles: GameEvent[] = meldSequence.slice(0, 2);
+      const answer: GameEvent[] = [meldSequence[2], melded];
+      const forged = (steps: ReturnType<typeof normalizeEvents>) =>
+        steps.map((step) => step.effects.map(({ event }) => event));
+
+      it("plays the forge with the update that brings the card", () => {
+        const steps = normalizeEvents(exiles, { preEventState: pair(false), postEventState: pair(true) });
+
+        expect(forged(steps)).toEqual([[melded]]);
+        expect(steps[0].duration).toBe(EVENT_DURATIONS.Melded);
+      });
+
+      it("has no step for the later report or the delayed entry", () => {
+        expect(normalizeEvents(answer, { preEventState: pair(true), postEventState: pair(true) })).toEqual([]);
+      });
+
+      it("forges again when the meld is undone and made again", () => {
+        const options = { preEventState: pair(false), postEventState: pair(true) };
+        normalizeEvents(exiles, options);
+
+        expect(forged(normalizeEvents(exiles, options))).toEqual([[melded]]);
+      });
+
+      it("plays nothing on a reload at the question", () => {
+        expect(normalizeEvents([], { preEventState: pair(false), postEventState: pair(true) })).toEqual([]);
+      });
+
+      it("forges once when the card and its report arrive together", () => {
+        const steps = normalizeEvents(meldSequence, { preEventState: pair(false), postEventState: pair(true) });
+
+        expect(forged(steps)).toEqual([[melded]]);
+      });
+    });
+
     it("still animates a component's moves that precede the meld sequence", () => {
       const earlierExile: GameEvent = {
         type: "ZoneChanged",

@@ -7,6 +7,7 @@
 import type { GameEvent, GameState, ObjectId, PlayerId, TargetRef, Zone } from "../../adapter/types.ts";
 import type { BoardFlightLayer, BoardFlightMode, BoardFlightTiming } from "../boardMotion.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
+import type { TilePictureRequest } from "../cardTurn.ts";
 import type { MillCard } from "../../components/animation/MillRevealAnimation.tsx";
 import type { BatchTiming } from "../batchTiming.ts";
 import type { RGB } from "../../components/animation/particleSystem.ts";
@@ -228,6 +229,11 @@ export interface ActiveMeldForge {
   partner: MeldForgePiece;
   result: AnimationImageSnapshot | null;
   durationMs: number;
+  survivorId: ObjectId;
+  partnerId: ObjectId;
+  snapshotSeq: number;
+  signal?: AbortSignal;
+  tileRequest: TilePictureRequest | null;
 }
 
 export interface PendingDeath {
@@ -259,6 +265,14 @@ export interface MeldForgeRequest {
   partner: MeldForgePiece;
   result: AnimationImageSnapshot | null;
   durationMs: number;
+  /** The pair; the survivor's id is also the melded permanent's. */
+  survivorId: ObjectId;
+  partnerId: ObjectId;
+  /** The update that shows the melded permanent; 0 for none. */
+  snapshotSeq: number;
+  signal?: AbortSignal;
+  /** What the melded permanent's tile will load. */
+  tileRequest: TilePictureRequest | null;
 }
 
 export type ScreenShakeIntensity = "light" | "medium" | "heavy";
