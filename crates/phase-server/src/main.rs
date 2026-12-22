@@ -60414,3 +60414,441 @@ mod auto_pass_refusal_wire_tests {
         }
     }
 }
+
+/// A seat that is out of a game still being played has no reconnect grace to
+/// run out: its absence ends nothing for the players still in.
+#[cfg(test)]
+mod eliminated_seat_grace_tests {
+    use super::issue_4548_full_create_tests::{
+        recv_server_message, send_test_message, spawn_full_mode_server,
+    };
+    use super::*;
+    use engine::types::format::FormatConfig;
+    use engine::types::game_state::WaitingFor;
+    use engine::types::match_config::MatchPhase;
+    use server_core::protocol::{
+        AiSeatRequest, ClientMessage, DeckChoice, DeckData, ServerMessage,
+    };
+    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+    type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+    struct Table {
+        url: String,
+        server: tokio::task::JoinHandle<()>,
+        _dir: tempfile::TempDir,
+        app: AppState,
+        code: String,
+        /// The human seats, in seat order from seat 0.
+        sockets: Vec<Option<Ws>>,
+        reconnects: Vec<ClientMessage>,
+    }
+
+    /// A started game of `seats` seats, the last `ai` of them AI, with every
+    /// human seat attached.
+    async fn table(seats: u8, ai: u8, format_config: Option<FormatConfig>) -> Table {
+        let (url, server, dir, app) = spawn_full_mode_server().await;
+        let mut host = game_submission_tests::connect_and_hello(url.clone()).await;
+        send_test_message(
+            &mut host,
+            &ClientMessage::CreateGameWithSettings {
+                deck: DeckData::default(),
+                display_name: "Host".to_string(),
+                public: false,
+                password: None,
+                timer_seconds: None,
+                player_count: seats,
+                match_config: Default::default(),
+                ai_seats: (seats - ai..seats)
+                    .map(|seat_index| AiSeatRequest {
+                        seat_index,
+                        difficulty: phase_ai::config::AiDifficulty::Easy,
+                        deck_name: None,
+                        deck: Some(DeckChoice::DeckList(Box::default())),
+                    })
+                    .collect(),
+                format_config,
+                room_name: None,
+                host_peer_id: None,
+                draft_metadata: None,
+                start_when_full: true,
+                ranked: false,
+                requested_code: None,
+                booster_pack_pool: None,
+            },
+            false,
+        )
+        .await;
+        let (code, token, full_key) = loop {
+            match recv_server_message(&mut host).await {
+                ServerMessage::GameCreated {
+                    game_code,
+                    player_token,
+                    full_key,
+                } => break (game_code, player_token, full_key.expect("Full key")),
+                ServerMessage::Error { message, .. } => panic!("create: {message}"),
+                _ => {}
+            }
+        };
+        let reconnect = |player_token: String| ClientMessage::Reconnect {
+            game_code: code.clone(),
+            player_token,
+            full_key: full_key.clone(),
+        };
+        let mut reconnects = vec![reconnect(token)];
+        let mut sockets = vec![Some(host)];
+        for seat in 1..seats - ai {
+            let mut guest = game_submission_tests::connect_and_hello(url.clone()).await;
+            send_test_message(
+                &mut guest,
+                &ClientMessage::JoinGameWithPassword {
+                    game_code: code.clone(),
+                    deck: DeckData::default(),
+                    display_name: format!("Guest {seat}"),
+                    password: None,
+                    reservation_token: None,
+                },
+                false,
+            )
+            .await;
+            let token = loop {
+                match recv_server_message(&mut guest).await {
+                    ServerMessage::SessionAttached { player_token, .. } => break player_token,
+                    ServerMessage::Error { message, .. } => panic!("join: {message}"),
+                    _ => {}
+                }
+            };
+            reconnects.push(reconnect(token));
+            sockets.push(Some(guest));
+        }
+        let table = Table {
+            url,
+            server,
+            _dir: dir,
+            app,
+            code,
+            sockets,
+            reconnects,
+        };
+        table.until(|session| session.game_started).await;
+        table
+    }
+
+    impl Table {
+        async fn until(&self, holds: impl Fn(&GameSession) -> bool) {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let done = holds(
+                        &*lock_session(&self.app.sessions, &self.code)
+                            .await
+                            .expect("session"),
+                    );
+                    if done {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the table reaches the awaited state");
+        }
+
+        async fn send(&mut self, seat: usize, message: ClientMessage) {
+            let socket = self.sockets[seat].as_mut().expect("seated");
+            send_test_message(socket, &message, false).await;
+        }
+
+        async fn concede(&mut self, seat: usize) {
+            let player_id = PlayerId(seat as u8);
+            self.send(
+                seat,
+                ClientMessage::Action {
+                    action: GameAction::Concede { player_id },
+                },
+            )
+            .await;
+            self.until(|session| session.state.players[seat].is_eliminated)
+                .await;
+        }
+
+        /// The seat loses by the engine's own elimination.
+        async fn lose(&self, seat: usize) {
+            let mut session = lock_session(&self.app.sessions, &self.code)
+                .await
+                .expect("session");
+            engine::game::elimination::eliminate_player(
+                &mut session.state,
+                PlayerId(seat as u8),
+                &mut Vec::new(),
+            );
+            assert!(session.state.players[seat].is_eliminated);
+        }
+
+        async fn close(&mut self, seat: usize) {
+            self.sockets[seat] = None;
+            self.until(|session| !session.connected[seat]).await;
+        }
+
+        /// Run `seat`'s grace out, where it has one.
+        async fn lapse(&self, seat: usize) {
+            let mut registry = self.app.sessions.lock().await;
+            let player = PlayerId(seat as u8);
+            if registry.reconnect.is_disconnected(&self.code, player) {
+                registry.reconnect.record_disconnect(
+                    &self.code,
+                    player,
+                    Duration::ZERO,
+                    Instant::now() - Duration::from_secs(1),
+                );
+            }
+        }
+
+        async fn sweep(&self) {
+            let app = &self.app;
+            sweep_full_disconnect_expiry(
+                &app.sessions,
+                &app.connections,
+                &app.game_spectators,
+                &app.lobby,
+                &app.lobby_subscribers,
+                &app.game_db,
+                &app.tournament_hosting,
+                None,
+            )
+            .await;
+        }
+
+        async fn running(&self) -> bool {
+            self.app.sessions.lock().await.contains_game(&self.code)
+        }
+
+        async fn has_timer(&self, seat: usize) -> bool {
+            self.app
+                .sessions
+                .lock()
+                .await
+                .reconnect
+                .is_disconnected(&self.code, PlayerId(seat as u8))
+        }
+
+        /// Every message `seat` holds up to the answer to its own ping.
+        async fn drain(&mut self, seat: usize) -> Vec<ServerMessage> {
+            self.send(seat, ClientMessage::Ping { timestamp: 7 }).await;
+            let socket = self.sockets[seat].as_mut().expect("seated");
+            let mut seen = Vec::new();
+            loop {
+                match recv_server_message(socket).await {
+                    ServerMessage::Pong { timestamp: 7 } => return seen,
+                    message => seen.push(message),
+                }
+            }
+        }
+
+        /// A new socket's return to `seat`: whether it was attached.
+        async fn returns(&mut self, seat: usize) -> bool {
+            let mut socket = game_submission_tests::connect_and_hello(self.url.clone()).await;
+            send_test_message(&mut socket, &self.reconnects[seat], false).await;
+            let attached = loop {
+                match recv_server_message(&mut socket).await {
+                    ServerMessage::SessionAttached { .. } | ServerMessage::GameStarted { .. } => {
+                        break true
+                    }
+                    ServerMessage::Error { .. } => break false,
+                    _ => {}
+                }
+            };
+            self.sockets[seat] = attached.then_some(socket);
+            attached
+        }
+    }
+
+    fn names_an_absence(messages: &[ServerMessage]) -> bool {
+        messages
+            .iter()
+            .any(|message| matches!(message, ServerMessage::OpponentDisconnected { .. }))
+    }
+
+    #[tokio::test]
+    async fn a_conceded_seat_that_leaves_does_not_end_the_game() {
+        let mut t = table(4, 0, None).await;
+        t.concede(1).await;
+        t.close(1).await;
+        t.lapse(1).await;
+        t.sweep().await;
+        assert!(t.running().await, "three players are still in");
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_seat_that_lost_and_leaves_does_not_end_the_game() {
+        let mut t = table(4, 0, None).await;
+        t.lose(2).await;
+        t.close(2).await;
+        t.lapse(2).await;
+        t.sweep().await;
+        assert!(t.running().await, "three players are still in");
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_seat_knocked_out_while_away_stops_being_timed() {
+        let mut t = table(4, 0, None).await;
+        t.close(2).await;
+        assert!(t.has_timer(2).await, "reach guard: a living seat is timed");
+        t.lose(2).await;
+        t.lapse(2).await;
+        t.sweep().await;
+        assert!(t.running().await, "three players are still in");
+        assert!(!t.has_timer(2).await, "the timer is gone");
+        t.server.abort();
+    }
+
+    /// The part left as it is: a seat still in the game that lapses ends it,
+    /// whatever else lapsed with it.
+    #[tokio::test]
+    async fn a_living_seat_that_lapses_still_ends_the_game() {
+        let mut t = table(4, 0, None).await;
+        t.concede(1).await;
+        t.close(1).await;
+        t.close(2).await;
+        t.lapse(1).await;
+        t.lapse(2).await;
+        t.sweep().await;
+        assert!(!t.running().await);
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_out_seat_lapsing_leaves_a_living_absence_running() {
+        let mut t = table(4, 0, None).await;
+        t.concede(1).await;
+        t.close(1).await;
+        t.close(2).await;
+        t.lapse(1).await;
+        t.sweep().await;
+        assert!(t.running().await, "seat 2 is still inside its grace");
+        assert!(t.has_timer(2).await, "and is still timed");
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_restart_times_only_the_seats_still_in() {
+        let t = table(4, 0, None).await;
+        t.lose(1).await;
+        {
+            let mut mgr = t.app.sessions.lock().await;
+            let mut lobby = t.app.lobby.lock().await;
+            publish_restored_full_session(&mut mgr, lobby.lobby_mut(), &t.code);
+        }
+        assert!(t.has_timer(2).await, "reach guard: the restore times seats");
+        assert!(!t.has_timer(1).await, "but not one that is out");
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_out_seat_is_not_reported_as_awaited() {
+        let mut t = table(4, 0, None).await;
+        t.concede(1).await;
+        t.drain(0).await;
+        t.close(1).await;
+        assert!(!names_an_absence(&t.drain(0).await));
+        t.close(2).await;
+        assert!(
+            names_an_absence(&t.drain(0).await),
+            "reach guard: a living seat's absence is announced"
+        );
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_out_seat_can_return_to_watch_after_the_grace() {
+        for swept in [false, true] {
+            let mut t = table(4, 0, None).await;
+            t.concede(1).await;
+            t.close(1).await;
+            t.lapse(1).await;
+            if swept {
+                t.sweep().await;
+                assert!(t.running().await, "three players are still in");
+            }
+            assert!(t.returns(1).await, "swept before the return: {swept}");
+            t.server.abort();
+        }
+    }
+
+    /// A takeback can put a lost seat back in the game. An absent one is then
+    /// awaited like any other.
+    #[tokio::test]
+    async fn a_takeback_that_revives_an_absent_seat_times_it_again() {
+        let mut t = table(4, 0, None).await;
+        let before = lock_session(&t.app.sessions, &t.code)
+            .await
+            .expect("session")
+            .state_revision;
+        t.send(
+            0,
+            ClientMessage::Action {
+                action: GameAction::MulliganDecision {
+                    choice: engine::types::actions::MulliganChoice::Keep,
+                },
+            },
+        )
+        .await;
+        t.until(|session| session.state_revision > before).await;
+        t.lose(3).await;
+        t.close(3).await;
+        t.lapse(3).await;
+        t.sweep().await;
+        assert!(t.running().await, "three players are still in");
+        t.drain(0).await;
+        t.send(0, ClientMessage::RequestTakeback(None)).await;
+        t.until(|session| session.pending_takeback_message().is_some())
+            .await;
+        for seat in [1, 2] {
+            t.send(seat, ClientMessage::RespondTakeback { approve: true })
+                .await;
+        }
+        t.until(|session| !session.state.players[3].is_eliminated)
+            .await;
+        assert!(names_an_absence(&t.drain(0).await), "the table is told");
+        assert!(t.has_timer(3).await);
+        t.server.abort();
+    }
+
+    /// With nobody but AI left in, the grace that reclaims the game still runs.
+    #[tokio::test]
+    async fn a_game_with_only_ai_left_in_is_still_reclaimed() {
+        let mut t = table(4, 3, None).await;
+        t.lose(0).await;
+        t.close(0).await;
+        t.lapse(0).await;
+        t.sweep().await;
+        assert!(!t.running().await);
+        t.server.abort();
+    }
+
+    /// Two-player games and Two-Headed Giant are decided by the elimination
+    /// itself; no seat of a finished game is set aside.
+    #[tokio::test]
+    async fn a_finished_game_keeps_every_seats_grace() {
+        for (seats, format) in [(2, None), (4, Some(FormatConfig::two_headed_giant()))] {
+            let t = table(seats, 0, format).await;
+            {
+                let mut session = lock_session(&t.app.sessions, &t.code)
+                    .await
+                    .expect("session");
+                engine::game::elimination::eliminate_player(
+                    &mut session.state,
+                    PlayerId(1),
+                    &mut Vec::new(),
+                );
+                assert!(
+                    matches!(session.state.waiting_for, WaitingFor::GameOver { .. })
+                        || session.state.match_phase == MatchPhase::Completed,
+                    "{seats} seats: the elimination ends the game"
+                );
+            }
+            t.server.abort();
+        }
+    }
+}
