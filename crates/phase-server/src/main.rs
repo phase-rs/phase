@@ -3807,7 +3807,7 @@ async fn attach_current_draft_match(
 
     drop(draft_manager);
     identity.set_session(game_code.clone(), game_player, player_token);
-    if was_disconnected && may_announce_return(&session, player) {
+    if was_disconnected {
         let players = connections
             .lock()
             .await
@@ -25066,7 +25066,7 @@ async fn handle_client_message(
                     info!(game = %game_code, player = ?player, "reconnect succeeded");
                     identity.set_session(game_code.clone(), player, player_token);
 
-                    let reconnect_senders = {
+                    let reconnect_senders = if may_announce_return(&lease, player) {
                         let conns = connections.lock().await;
                         conns
                             .get(&game_code)
@@ -25075,6 +25075,8 @@ async fn handle_client_message(
                             .filter(|(pid, _)| **pid != player)
                             .map(|(_, sender)| sender.clone())
                             .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
                     };
                     let reconnect_msg = ServerMessage::OpponentReconnected {
                         full_key: Some(full_key.clone()),
