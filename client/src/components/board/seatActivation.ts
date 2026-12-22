@@ -193,16 +193,21 @@ export function isPressCancel(event: Event): boolean {
   return pressCancels.has(event);
 }
 
-const replayedFrom = new WeakMap<Event, Event>();
+const replayedFrom = new WeakMap<Event, { original: Event; madeAt: number }>();
 
-/** Marks an event a seat replays from its still picture: it says what `original` did then, not now. */
-export function markSeatReplay(event: Event, original: Event): void {
-  replayedFrom.set(event, original);
+/** Marks an event a seat replays from its still picture: it says what `original` did at `madeAt` (`performance.now()`), not now. */
+export function markSeatReplay(event: Event, original: Event, madeAt = performance.now()): void {
+  replayedFrom.set(event, { original, madeAt });
 }
 
 /** The event on a seat's still picture that this one replays, if it is a replay. */
 export function seatReplayOf(event: Event): Event | undefined {
-  return replayedFrom.get(event);
+  return replayedFrom.get(event)?.original;
+}
+
+/** When the player made this event, on the clock of `performance.now()`. A seat can deliver one later than it was made. */
+export function madeAt(event: Event): number {
+  return replayedFrom.get(event)?.madeAt ?? performance.now();
 }
 
 const pictured = new WeakMap<Element, ReadonlyMap<string, string>>();

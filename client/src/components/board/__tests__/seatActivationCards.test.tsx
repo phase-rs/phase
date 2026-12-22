@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState } from "../../../adapter/types.ts";
@@ -8,7 +9,9 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
+import { PermanentCard } from "../PermanentCard.tsx";
 import { PlayerArea } from "../PlayerArea.tsx";
+import { useFitSeatZoom } from "../useFitSeatZoom.ts";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({ src: null, isLoading: false, isRotated: false, isFlip: false }),
@@ -296,4 +299,142 @@ describe("seat activation with a real PermanentCard attachment", () => {
       expect(useUiStore.getState().inspectedObjectId).not.toBeNull();
     },
   );
+});
+
+/** A real Grizzly Bears in a seat that keeps fitting itself, beside a land that lies past its row's edge and can be moved. */
+function RefitSeat() {
+  const ref = useRef<HTMLDivElement>(null);
+  useFitSeatZoom(ref, true, String(HOST_ID));
+  return (
+    <div data-play-surface="1" data-rect="0,0,200,200">
+      <div ref={ref} data-testid="content">
+        <div data-battlefield-row="creatures" data-rect="0,0,200,100"><PermanentCard objectId={HOST_ID} /></div>
+        <div data-battlefield-row="lands" data-rect="0,100,200,100"><div data-permanent-card="99" data-testid="land" data-rect="180,100,50,50" /></div>
+      </div>
+    </div>
+  );
+}
+
+describe.each(["mouse", "touch"])("a %s press on a real card that waits for the seat to stand still", (pointerType) => {
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const [x, y, width, height] = (this.getAttribute("data-rect") ?? "0,0,0,0").split(",").map(Number);
+      return new DOMRect(x, y, width, height);
+    });
+    const state = buildSeatState();
+    const bears = { ...state.objects[HOST_ID], attachments: [] };
+    useGameStore.setState({
+      gameState: { ...state, objects: { [HOST_ID]: bears }, battlefield: [HOST_ID] },
+      waitingFor: state.waiting_for, legalActions: [], spellCosts: {}, viewerInteraction: null,
+    });
+    useUiStore.getState().dismissPreview();
+    useUiStore.setState({ selectedObjectId: null, hoveredObjectId: null });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    useUiStore.getState().dismissPreview();
+    useUiStore.setState({ selectedObjectId: null, hoveredObjectId: null });
+    useGameStore.setState({ gameState: null, waitingFor: null, legalActions: [], spellCosts: {}, viewerInteraction: null });
+  });
+
+  /** Puts the picture up and returns what a player can do on the card in it. The land keeps moving until `stillAt`. */
+  async function onPicture(stillAt: number) {
+    const { container, getByTestId } = render(<RefitSeat />);
+    await pass(5000);
+    const card = container.querySelector<HTMLElement>(`[data-permanent-card="${HOST_ID}"]`)!;
+    getByTestId("land").parentElement!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+    const picture = hold.querySelector<HTMLElement>('[data-battlefield-row="creatures"] > *')!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(card);
+    const arrived: string[] = [];
+    for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) card.addEventListener(type, () => arrived.push(type));
+    let now = 0;
+    const until = async (at: number) => {
+      while (now < at) {
+        if (now < stillAt) getByTestId("land").setAttribute("data-rect", `${100 + now},100,50,50`);
+        await pass(5);
+        now += 5;
+      }
+    };
+    const send = (type: string, x = 5) => act(() => {
+      picture.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 81, pointerType, isPrimary: true, button: 0,
+        buttons: type === "pointerup" || type === "click" ? 0 : 1, clientX: x, clientY: 5, detail: type === "click" ? 1 : 0,
+      }));
+    });
+    const outcome = () => {
+      const { inspectedObjectId, previewSticky, selectedObjectId } = useUiStore.getState();
+      return { preview: previewSticky ? inspectedObjectId : null, selected: selectedObjectId };
+    };
+    return { until, send, outcome, arrived };
+  }
+
+  const TAP = ["pointerdown", "pointerup", "click"];
+
+  it.each([
+    ["the seat stands still at once", 0],
+    ["the card arrives after 250 ms", 250],
+    ["the card arrives at the last moment", 1000],
+  ])("opens the preview and gives no click when the card is held for 625 ms and %s", async (_, stillAt) => {
+    const { until, send, outcome, arrived } = await onPicture(stillAt);
+    send("pointerdown");
+    // The hold counts from the press, not from when it reaches the card.
+    await until(495);
+    expect(outcome()).toEqual({ preview: null, selected: null });
+    await until(510);
+    expect(outcome()).toEqual({ preview: HOST_ID, selected: null });
+    await until(625);
+    send("pointerup");
+    send("click");
+    await until(1200);
+    expect(arrived).toEqual(TAP);
+    expect(outcome()).toEqual({ preview: HOST_ID, selected: null });
+  });
+
+  it.each([["before", 100], ["after", 330]])("selects the card on a short tap that ends %s the press reaches it", async (_, liftAt) => {
+    const { until, send, outcome, arrived } = await onPicture(250);
+    send("pointerdown");
+    await until(liftAt);
+    send("pointerup");
+    send("click");
+    await until(1200);
+    expect(arrived).toEqual(TAP);
+    expect(outcome()).toEqual({ preview: null, selected: HOST_ID });
+  });
+
+  it.each([
+    ["is cancelled before the press reaches the card", 100, "pointercancel"],
+    ["is cancelled after the press reaches the card", 330, "pointercancel"],
+    ["moves away before the press reaches the card", 100, "pointermove"],
+    ["moves away after the press reaches the card", 330, "pointermove"],
+  ])("opens no preview when a hold %s", async (_, at, type) => {
+    const { until, send, outcome } = await onPicture(250);
+    send("pointerdown");
+    await until(at);
+    send(type, type === "pointermove" ? 45 : 5);
+    await until(1200);
+    expect(outcome()).toEqual({ preview: null, selected: null });
+  });
+
+  it("still opens the preview when a slow page delivers the press and the lift of a hold together", async () => {
+    const { send, outcome, arrived } = await onPicture(0);
+    const clock = vi.spyOn(performance, "now");
+    const start = performance.now();
+    clock.mockReturnValue(start);
+    send("pointerdown");
+    clock.mockReturnValue(start + 550);
+    send("pointerup");
+    send("click");
+    clock.mockReturnValue(start + 700);
+    await pass(60);
+    expect(arrived).toEqual(TAP);
+    expect(outcome()).toEqual({ preview: HOST_ID, selected: null });
+  });
 });

@@ -421,8 +421,8 @@ describe("useFitSeatZoom", () => {
       let hit: Element | null = null;
       vi.spyOn(document, "elementFromPoint").mockImplementation(() => hit);
       for (const type of TYPES) content.addEventListener(type, ({ target }) => seen.push(`${type}:${target === hit}`));
-      const send = (type: string, target: EventTarget = picture) => target.dispatchEvent(new PointerEvent(type, {
-        pointerId: 71, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX: 5, clientY: 5,
+      const send = (type: string, target: EventTarget = picture, clientX = 5, pointerId = 71) => target.dispatchEvent(new PointerEvent(type, {
+        pointerId, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX, clientY: 5,
       }));
       return { content, card, hold, seen, send, putUnderFinger: (element: Element | null) => { hit = element; } };
     }
@@ -517,6 +517,250 @@ describe("useFitSeatZoom", () => {
       }
     });
 
+    it("gives only the press made on the new decision to the rebuilt button when an older one still waits for it", async () => {
+      const { gameState, waitingFor } = useGameStore.getState();
+      const touched = { object_id: 9, incarnation: 1 };
+      const onDecision = (identity: string, revision: number, isOwnTouch = false) => {
+        const state = gameStateFactory.build({ waiting_for: { type: "Priority", data: { player: 0 } } });
+        useGameStore.setState({
+          waitingFor: state.waiting_for,
+          gameState: {
+            ...state, derived: {
+              ...state.derived, waiting_for_identity: identity, state_revision: revision,
+              own_touch: isOwnTouch ? { from_revision: revision - 1, target: touched } : undefined,
+            },
+          } as typeof state,
+        });
+      };
+      try {
+        onDecision("before", 1);
+        const { content, card, hold, seen, send, putUnderFinger } = await pictured();
+        const presses: number[] = [];
+        content.addEventListener("pointerdown", (event) => presses.push(event.clientX));
+        const click = (clientX: number) => {
+          for (const type of ["pointerdown", "pointerup", "click"]) send(type, undefined, clientX);
+        };
+        click(5);
+        putUnderFinger(button(rebuild(card)));
+        // The player's own touch of Vile Bile opens the next decision, and the picture goes on to it.
+        const origin = touchOrigin();
+        onDecision("after", 2, true);
+        carryPictures(touched, origin);
+        click(6);
+        await pass(1100);
+        expect(presses).toEqual([6]);
+        expect(seen).toEqual(["pointerdown:true", "pointerup:true", "click:true"]);
+        expect(hold.isConnected).toBe(false);
+      } finally {
+        useGameStore.setState({ gameState, waitingFor });
+      }
+    });
+
+    describe("while the cards still move", () => {
+      /** A press waiting for a land that never stands still, and an empty spot and another seat's button beside the seat. */
+      async function waiting() {
+        const scene = await pictured();
+        scene.putUnderFinger(button(scene.card));
+        const land = scene.content.querySelector('[data-permanent-card="2"]')!;
+        let x = 0;
+        const move = async (ms: number) => {
+          for (let passed = 0; passed < ms; passed += 10) {
+            land.setAttribute("data-rect", `${x++},100,50,50`);
+            await pass(10);
+          }
+        };
+        const outside = render(<Seat strayLand={false} surface="1" />).container.querySelector("button")!;
+        const heard: string[] = [];
+        for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) outside.addEventListener(type, () => heard.push(type));
+        return { ...scene, move, outside, heard };
+      }
+      const CLICK = ["pointerdown:true", "pointerup:true", "click:true"];
+
+      it.each(["an empty spot", "another seat's button"])("delivers a finished click once when the same pointer then presses %s", async (place) => {
+        const { seen, heard, send, move, outside } = await waiting();
+        for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+        await move(150);
+        expect(seen).toEqual([]);
+        const second = place === "an empty spot" ? document.body : outside;
+        send("pointerdown", second);
+        expect(seen, "delivered before the new press takes the pointer").toEqual(CLICK);
+        await move(200);
+        for (const type of ["pointerup", "click"]) send(type, second);
+        await move(1000);
+        expect(seen).toEqual(CLICK);
+        expect(heard).toEqual(place === "an empty spot" ? [] : ["pointerdown", "pointerup", "click"]);
+      });
+
+      it.each([
+        ["another pointer, and gives it once the card is back", 73, CLICK],
+        ["the same pointer, which calls it off", 71, []],
+      ])("does not give a finished click to a card that is not back yet when the seat is left for a press of %s", async (_, id, expected) => {
+        const { card, seen, heard, send, move, outside, putUnderFinger, content } = await waiting();
+        for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+        const row = card.parentElement!;
+        const again = card.cloneNode(true) as HTMLElement;
+        card.remove();
+        putUnderFinger(row);
+        await move(150);
+        for (const type of ["pointerdown", "pointerup", "click"]) send(type, outside, 5, id);
+        expect(seen).toEqual([]);
+        expect(heard).toEqual(["pointerdown", "pointerup", "click"]);
+        row.append(again);
+        putUnderFinger(button(again));
+        await move(100);
+        expect(content.contains(again)).toBe(true);
+        await pass(500);
+        expect(seen).toEqual(expected);
+        expect(heard).toEqual(["pointerdown", "pointerup", "click"]);
+      });
+
+      it("calls off a press without its click when the same pointer presses elsewhere", async () => {
+        const { seen, heard, send, move, outside } = await waiting();
+        send("pointerdown");
+        await move(150);
+        send("pointerdown", outside);
+        await move(1000);
+        expect(seen).toEqual([]);
+        expect(heard).toEqual(["pointerdown"]);
+      });
+
+      it.each(["presses elsewhere", "a key"])("delivers two pointers' finished clicks in the order they were made, before %s", async (what) => {
+        const { content, card, hold, send, move, outside } = await waiting();
+        const land = content.querySelector('[data-permanent-card="2"]')!;
+        const pictures: Record<number, Element> = { 71: hold.querySelector("button")!, 72: hold.querySelector('[data-battlefield-row="lands"] > *')! };
+        vi.spyOn(document, "elementFromPoint").mockImplementation((x) => (x < 50 ? button(card) : land));
+        const order: string[] = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          content.addEventListener(type, (event) => order.push(`${type}:${(event as PointerEvent).pointerId}`));
+        }
+        const made = ["pointerdown:71", "pointerdown:72", "pointerup:72", "click:72", "pointerup:71", "click:71"];
+        for (const entry of made) {
+          const [type, id] = entry.split(":");
+          send(type, pictures[Number(id)], id === "71" ? 5 : 60, Number(id));
+        }
+        await move(150);
+        expect(order).toEqual([]);
+        // A third pointer, or a shortcut that belongs to no seat.
+        if (what === "a key") document.body.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+        else send("pointerdown", outside, 5, 73);
+        expect(order).toEqual(made);
+        await move(1000);
+        expect(order).toEqual(made);
+      });
+
+      it("keeps a context menu waiting for its lift when a key is pressed", async () => {
+        const { content, send, move } = await waiting();
+        const order: string[] = [];
+        for (const type of ["pointerdown", "contextmenu", "pointerup"]) content.addEventListener(type, () => order.push(type));
+        for (const type of ["pointerdown", "contextmenu"]) send(type);
+        await move(150);
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true }));
+        expect(order).toEqual([]);
+        send("pointerup");
+        await move(1000);
+        expect(order).toEqual(["pointerdown", "contextmenu", "pointerup"]);
+      });
+
+      it("delivers the clicks that wait in two seats one after the other", async () => {
+        const { container } = render(<><Seat strayLand surface="0" /><Seat strayLand surface="1" /></>);
+        await pass(5000);
+        const seats = [...container.querySelectorAll<HTMLElement>("[data-play-surface]")];
+        const lands = seats.map((seat) => seat.querySelector<HTMLElement>('[data-permanent-card="2"]')!);
+        for (const land of lands) land.parentElement!.setAttribute("data-expanded-groups", "1");
+        await pass(910);
+        const buttons = seats.map((seat) => seat.querySelector<HTMLElement>('[data-testid="content"] button')!);
+        const pictures = seats.map((seat) => seat.querySelector<HTMLElement>("[data-seat-hold] button")!);
+        vi.spyOn(document, "elementFromPoint").mockImplementation((x) => buttons[x < 50 ? 0 : 1]);
+        const order: string[] = [];
+        buttons.forEach((live, seat) => {
+          for (const type of ["pointerdown", "pointerup", "click"]) live.addEventListener(type, () => order.push(`${type}:${seat}`));
+        });
+        pictures.forEach((picture, seat) => {
+          for (const type of ["pointerdown", "pointerup", "click"]) {
+            picture.dispatchEvent(new PointerEvent(type, {
+              pointerId: 74 + seat, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX: seat ? 60 : 5, clientY: 5,
+            }));
+          }
+        });
+        for (let x = 0; x < 15; x++) {
+          for (const land of lands) land.setAttribute("data-rect", `${x},100,50,50`);
+          await pass(10);
+        }
+        expect(order).toEqual([]);
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true }));
+        expect(order).toEqual(["pointerdown:0", "pointerup:0", "click:0", "pointerdown:1", "pointerup:1", "click:1"]);
+      });
+
+      it("delivers a finished click once when a key ends the wait", async () => {
+        const { seen, send, move, hold } = await waiting();
+        for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+        await move(150);
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+        expect(seen).toEqual(CLICK);
+        expect(hold.isConnected).toBe(false);
+        await move(1000);
+        expect(seen).toEqual(CLICK);
+      });
+    });
+
+    it("delivers the lift of a press whose context menu came before it", async () => {
+      const { card, content, hold, send, putUnderFinger } = await pictured();
+      putUnderFinger(button(card));
+      const order: string[] = [];
+      for (const type of ["pointerdown", "contextmenu", "pointerup"]) content.addEventListener(type, () => order.push(type));
+      for (const type of ["pointerdown", "contextmenu", "pointerup"]) send(type);
+      await pass(500);
+      expect(order).toEqual(["pointerdown", "contextmenu", "pointerup"]);
+      expect(hold.isConnected).toBe(false);
+    });
+
+    it("keeps a right press that waits with its menu and its lift when the same mouse presses the picture again", async () => {
+      const { card, content, send, putUnderFinger } = await pictured();
+      putUnderFinger(button(card));
+      const order: string[] = [];
+      for (const type of ["pointerdown", "contextmenu", "pointerup", "click"]) content.addEventListener(type, () => order.push(type));
+      const made = ["pointerdown", "contextmenu", "pointerup", "pointerdown", "pointerup", "click"];
+      for (const type of made) send(type);
+      await pass(500);
+      expect(order).toEqual(made);
+    });
+
+    it("starts the count over when a card moves between the last frame and the 50 ms", async () => {
+      const { content, card, seen, send, putUnderFinger } = await pictured();
+      putUnderFinger(button(card));
+      for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+      await pass(49);
+      content.querySelector('[data-permanent-card="2"]')!.setAttribute("data-rect", "7,100,50,50");
+      await pass(11);
+      expect(seen).toEqual([]);
+      await pass(40);
+      expect(seen).toEqual(["pointerdown:true", "pointerup:true", "click:true"]);
+    });
+
+    it("counts only frames as still: one at 50 ms is not enough, the next one is", async () => {
+      const { card, seen, send, putUnderFinger } = await pictured();
+      putUnderFinger(button(card));
+      // Thirty frames a second.
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => { delete frames[id - 1]; });
+      const frame = () => { for (const callback of frames.splice(0)) callback?.(performance.now()); };
+      try {
+        for (const type of ["pointerdown", "pointerup", "click"]) send(type);
+        await pass(33);
+        frame();
+        await pass(27);
+        expect(seen).toEqual([]);
+        await pass(6);
+        frame();
+        expect(seen).toEqual(["pointerdown:true", "pointerup:true", "click:true"]);
+        await pass(500);
+        expect(seen).toHaveLength(3);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it("waits while the cards still move, and goes on once they stand still", async () => {
       const { content, card, seen, send, putUnderFinger } = await pictured();
       putUnderFinger(button(card));
@@ -543,9 +787,9 @@ describe("useFitSeatZoom", () => {
           await pass(10);
         }
       };
-      await move(380);
+      await move(390);
       expect(seen).toEqual([]);
-      await move(40);
+      await move(10);
       expect(seen).toEqual(["pointerdown:true", "pointerup:true", "click:true"]);
     });
   });
