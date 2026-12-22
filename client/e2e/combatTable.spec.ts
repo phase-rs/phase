@@ -328,12 +328,14 @@ test("the mouse crossing nine cards fades no attack arrow; resting on an attacke
     if (await page.evaluate(() => (window as unknown as { __crossing: { longestPause: number } }).__crossing.longestPause) < 150) break;
   }
   const crossing = await page.evaluate(() => {
-    const seen = (window as unknown as { __crossing: { lowest: number; cards: Set<string>; stop: boolean } }).__crossing;
+    const seen = (window as unknown as { __crossing: { lowest: number; cards: Set<string>; stop: boolean; longestPause: number } }).__crossing;
     seen.stop = true;
-    return { lowest: seen.lowest, cards: Array.from(seen.cards, Number) };
+    return { lowest: seen.lowest, cards: Array.from(seen.cards, Number), longestPause: seen.longestPause };
   });
   expect(crossing.cards).toEqual(expect.arrayContaining(row));
+  expect(crossing.longestPause, "the mouse never stood still").toBeLessThan(150);
   expect(crossing.lowest).toBe(1);
+  expect(await arrow(100).evaluate((element) => getComputedStyle(element).transitionDuration)).toBe("0.15s");
 
   // A card without arrows says nothing about the others, however long the mouse stays.
   await page.mouse.move(stops[0].x, stops[0].y);

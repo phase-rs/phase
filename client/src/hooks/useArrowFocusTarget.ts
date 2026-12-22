@@ -73,12 +73,14 @@ function anchorOf(node: EventTarget | null): ArrowFocusTarget | null {
   return null;
 }
 
-/** Where the mouse or the held finger is, and what its last event named there. */
+/** Where the mouse or the held finger is, where its rest began, and what its
+ *  last event named there. */
 interface PointerSpot {
   id: number;
   touch: boolean;
   x: number;
   y: number;
+  restedFrom: { x: number; y: number };
   over: ArrowFocusTarget | null;
 }
 
@@ -141,6 +143,7 @@ function startPointerRest(): void {
   cancelPointerRest();
   // An arrow born on a card the pointer has since left must not light it up.
   if (pointerTarget && !hasArrow(pointerTarget)) pointerTarget = null;
+  const session = currentSession();
   pointerTimer = window.setTimeout(() => {
     pointerTimer = null;
     // A busy page delivers pointer moves late, but always before the next
@@ -148,6 +151,7 @@ function startPointerRest(): void {
     pointerFrame = window.requestAnimationFrame(() => {
       pointerFrame = null;
       enterSession();
+      if (session !== restedSession) return;
       // Events can name a card that has gone, or that merely captured the
       // finger, so ask what is under the pointer now.
       pointerTarget = spot && anchorOf(document.elementFromPoint(spot.x, spot.y));
@@ -162,14 +166,18 @@ function near(from: { x: number; y: number }, event: PointerEvent): boolean {
 
 function restAt(event: PointerEvent): void {
   const over = anchorOf(event.target);
-  if (spot && near(spot, event) && sameFocus(spot.over, over)) return;
-  spot = { id: event.pointerId, touch: event.pointerType === "touch", x: event.clientX, y: event.clientY, over };
+  const at = { x: event.clientX, y: event.clientY };
+  if (spot?.id === event.pointerId && near(spot.restedFrom, event) && sameFocus(spot.over, over)) {
+    Object.assign(spot, at);
+    return;
+  }
+  spot = { id: event.pointerId, touch: event.pointerType === "touch", ...at, restedFrom: at, over };
   startPointerRest();
 }
 
 function onPointerDown(event: PointerEvent): void {
-  // A second finger does not take over from the one that is resting.
-  if (event.pointerType === "touch" && spot?.touch) return;
+  // Nothing takes over from a finger that is resting.
+  if (spot?.touch && spot.id !== event.pointerId) return;
   liftedAt = null;
   restAt(event);
 }
@@ -195,10 +203,15 @@ function onPointerOut(event: PointerEvent): void {
 }
 
 // Touch has no hover-out, so the finger's own lift ends its rest.
-function onPointerEnd(event: PointerEvent): void {
+function onPointerUp(event: PointerEvent): void {
   if (event.pointerType !== "touch") return;
   liftedAt = { x: event.clientX, y: event.clientY };
   if (spot?.id === event.pointerId) endPointer();
+}
+
+function onPointerCancel(event: PointerEvent): void {
+  if (event.pointerType === "touch") onPointerUp(event);
+  else if (!spot?.touch) endPointer();
 }
 
 function cancelKeyboardRest(): void {
@@ -208,9 +221,11 @@ function cancelKeyboardRest(): void {
 
 function restKeyboard(next: ArrowFocusTarget | null): void {
   cancelKeyboardRest();
+  const session = currentSession();
   keyboardTimer = window.setTimeout(() => {
     keyboardTimer = null;
     enterSession();
+    if (session !== restedSession) return;
     keyboardTarget = next;
     emit();
   }, ARROW_FOCUS_REST_MS);
@@ -232,8 +247,8 @@ const EVENTS: readonly (readonly [string, (event: never) => void])[] = [
   ["pointermove", onPointerMove],
   ["pointerover", onPointerMove],
   ["pointerout", onPointerOut],
-  ["pointerup", onPointerEnd],
-  ["pointercancel", onPointerEnd],
+  ["pointerup", onPointerUp],
+  ["pointercancel", onPointerCancel],
   ["focusin", onFocusIn],
   ["focusout", onFocusOut],
 ];

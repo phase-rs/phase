@@ -277,6 +277,41 @@ describe("useArrowFocusTarget", () => {
     expect(result.current).toBeNull();
   });
 
+  it("asks at the finger's last place, even after a move too small to restart the rest", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    vi.mocked(document.elementFromPoint).mockImplementation((x) => (x <= 101 ? card : document.body));
+
+    dispatchPointer(card, "pointerdown", { pointerType: "touch", x: 100 });
+    dispatchPointer(card, "pointermove", { pointerType: "touch", x: 104 });
+    rest();
+    expect(result.current).toBeNull();
+  });
+
+  it("hands over to a finger that lands where the mouse was", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerover", { x: 100 });
+    dispatchPointer(card, "pointerdown", { pointerType: "touch", pointerId: 5, x: 102 });
+    rest();
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+
+    dispatchPointer(card, "pointerup", { pointerType: "touch", pointerId: 5, x: 102 });
+    rest();
+    expect(result.current).toBeNull();
+  });
+
+  it("lets go when the mouse's press is cancelled", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerover");
+    rest();
+
+    dispatchPointer(card, "pointercancel");
+    rest();
+    expect(result.current).toBeNull();
+  });
+
   it("keeps the first finger's card when a second one taps", () => {
     const card = mountCard("7");
     const other = mountCard("8");
@@ -343,6 +378,26 @@ describe("useArrowFocusTarget", () => {
         waitingFor: { type: "Priority", data: { player: 0 } },
       }));
     });
+    expect(result.current).toBeNull();
+  });
+
+  it("drops a rest that began in the game before", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    const nextGame = () => act(() => {
+      useGameStore.setState((state) => ({ gameSessionGeneration: state.gameSessionGeneration + 1 }));
+    });
+
+    dispatchPointer(card, "pointerover");
+    wait(ARROW_FOCUS_REST_MS / 2);
+    nextGame();
+    rest();
+    expect(result.current).toBeNull();
+
+    dispatchFocus(card, "focusin");
+    wait(ARROW_FOCUS_REST_MS / 2);
+    nextGame();
+    rest();
     expect(result.current).toBeNull();
   });
 
