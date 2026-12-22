@@ -5383,7 +5383,7 @@ mod viewer_priority_tests {
                     viewer,
                     viewer == PlayerId(0) || Some(viewer) == controller,
                     &sent["events"],
-                    &sent["state"],
+                    &sent["state"]["state"],
                 );
             }
         }
