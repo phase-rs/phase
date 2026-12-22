@@ -113,7 +113,7 @@ describe("GameCardPreview", () => {
     });
 
     expect(container.querySelector<HTMLElement>("[data-card-preview]")?.style.right).toBe(
-      "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px))",
+      "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px) + max(var(--game-log-width, 0px), var(--right-drawer-width, 0px)))",
     );
   });
 

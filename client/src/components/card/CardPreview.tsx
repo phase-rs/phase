@@ -710,18 +710,19 @@ function CardPreviewInner({
   const viewportHeight = viewport.height;
   const gap = 20;
   const margin = 16;
+  const dockRight = "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px) + max(var(--game-log-width, 0px), var(--right-drawer-width, 0px)))";
   const dockTop = "calc(env(safe-area-inset-top) + var(--game-top-overlay-offset, 0px) + 1rem)";
   const topInset = dockSide && dockPosition !== "middle-right" && !position ? dockTop : `${margin}px`;
   const defaultDesktopStyle: React.CSSProperties =
     dockSide && dockPosition === "middle-right"
       ? {
-          right: "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px))",
+          right: dockRight,
           ...(infoPanelHeight
             ? { top: "50%", translate: "0 -50%" }
             : { top: `calc(50% - ${previewHeight / 2}px)` }),
         }
       : {
-          right: "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px))",
+          right: dockRight,
           top: dockTop,
         };
 
@@ -1913,11 +1914,30 @@ type ActivateLabel = {
   loyalty: { amount: number; iconClasses: string | null; text: string } | null;
 };
 
+// A permanent can also be inspected inside a drawer. Leave scrolling with
+// that surface even when it has reached the beginning or end of its content.
+function ownsVerticalScroll(target: Element) {
+  if (target.closest("dialog, [role=dialog], [role=alertdialog]")) return true;
+  for (let el: Element | null = target; el && el !== document.body; el = el.parentElement) {
+    const { overflowY } = getComputedStyle(el);
+    if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight) return true;
+  }
+  return false;
+}
+
+function canPagePreview(panel: HTMLElement, target: EventTarget | null) {
+  if (!(target instanceof Element)) return true;
+  if (target instanceof HTMLElement && target.isContentEditable) return false;
+  if (target.closest("input, textarea, select, [role=region][tabindex]")) return false;
+  return panel.contains(target) || !ownsVerticalScroll(target);
+}
+
 /** The pointer often has to stay on the permanent to keep its preview open. */
 function PreviewInfoScroll({ objectId, children }: { objectId: number; children: React.ReactNode }) {
   const { t } = useTranslation("game");
   const isPresent = useIsPresent();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [showKeys, setShowKeys] = useState(false);
   const [overflow, setOverflow] = useState(false);
 
   useLayoutEffect(() => {
@@ -1926,13 +1946,22 @@ function PreviewInfoScroll({ objectId, children }: { objectId: number; children:
     const available = panel.parentElement!;
     // Include the space taken by the paging hint when deciding whether it
     // is still needed. Otherwise the hint can keep itself on screen.
-    const measure = () => setOverflow(panel.scrollHeight > available.clientHeight);
+    const updateKeys = () => setShowKeys(canPagePreview(panel, document.activeElement));
+    const measure = () => {
+      setOverflow(panel.scrollHeight > available.clientHeight);
+      updateKeys();
+    };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(available);
-    observer.observe(content);
-    return () => observer.disconnect();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(available);
+    observer?.observe(content);
+    document.addEventListener("focusin", updateKeys);
+    document.addEventListener("focusout", updateKeys);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("focusin", updateKeys);
+      document.removeEventListener("focusout", updateKeys);
+    };
   }, []);
 
   useEffect(() => {
@@ -1942,8 +1971,7 @@ function PreviewInfoScroll({ objectId, children }: { objectId: number; children:
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "PageDown" && event.key !== "PageUp") return;
       if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
-      const target = event.target;
-      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select, [role=dialog], [role=region][tabindex]"))) return;
+      if (!canPagePreview(panel, event.target)) return;
       event.preventDefault();
       panel.scrollTop += event.key === "PageDown" ? pageSize() : -pageSize();
     }
@@ -1951,7 +1979,9 @@ function PreviewInfoScroll({ objectId, children }: { objectId: number; children:
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (!panel.contains(target) && !target.closest(`[data-permanent-card="${objectId}"]`)) return;
+      if (!panel.contains(target)) {
+        if (!target.closest(`[data-permanent-card="${objectId}"]`) || ownsVerticalScroll(target)) return;
+      }
       // Keep the same wheel event from reaching the battlefield.
       event.preventDefault();
       event.stopPropagation();
@@ -1977,7 +2007,7 @@ function PreviewInfoScroll({ objectId, children }: { objectId: number; children:
       >
         {children}
       </div>
-      {overflow && (
+      {overflow && showKeys && (
         <kbd className="shrink-0 border-t border-gray-700 bg-gray-800 py-0.5 text-center text-[10px] text-gray-300">
           {t("preview.pageKeys")}
         </kbd>

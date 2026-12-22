@@ -1604,6 +1604,9 @@ describe("battlefield preview scrolling", () => {
       <>
         <div data-permanent-card={object.id} />
         <div role="region" tabIndex={0} aria-label="Game log" className="overflow-y-auto" />
+        <div role="dialog" tabIndex={-1}><div data-permanent-card={object.id} /></div>
+        <div role="alertdialog"><button>Concede</button></div>
+        <div style={{ overflowY: "auto" }}><button>Log filter</button></div>
         <input />
         <CardPreview cardName={object.name} objectId={object.id} dockSide />
       </>,
@@ -1627,19 +1630,29 @@ describe("battlefield preview scrolling", () => {
     expect(page("PageUp")).toBe(false);
     expect(info.scrollTop).toBe(0);
     const log = screen.getByRole("region", { name: "Game log" });
-    log.focus();
-    expect(fireEvent.keyDown(log, { key: "PageDown" })).toBe(true);
-    expect(fireEvent.keyDown(log, { key: "PageUp" })).toBe(true);
-    expect(info.scrollTop).toBe(0);
-    log.blur();
+    const filter = screen.getByRole("button", { name: "Log filter" });
+    Object.defineProperty(filter.parentElement, "scrollHeight", { value: 200 });
+    const drawer = screen.getByRole("dialog");
+    for (const control of [log, filter, screen.getByRole("button", { name: "Concede" }), drawer]) {
+      act(() => control.focus());
+      expect(fireEvent.keyDown(control, { key: "PageDown" })).toBe(true);
+      expect(fireEvent.keyDown(control, { key: "PageUp" })).toBe(true);
+      expect(info.scrollTop).toBe(0);
+      expect(screen.queryByText("PgUp / PgDn")).toBeNull();
+    }
+    act(() => drawer.blur());
+    expect(screen.getByText("PgUp / PgDn")).toBeVisible();
     expect(fireEvent.keyDown(screen.getByRole("textbox"), { key: "PageDown" })).toBe(true);
     expect(fireEvent.keyDown(window, { key: "PageDown", ctrlKey: true })).toBe(true);
     const wheel = (target: Element) => fireEvent.wheel(target, { deltaY: 40, cancelable: true });
     expect(wheel(document.body)).toBe(true);
+    expect(wheel(drawer.querySelector("[data-permanent-card]")!)).toBe(true);
     expect(info.scrollTop).toBe(0);
     const source = container.querySelector("[data-permanent-card]")!;
     expect(wheel(source)).toBe(false);
     expect(info.scrollTop).toBe(40);
+    expect(wheel(info)).toBe(false);
+    expect(info.scrollTop).toBe(80);
     resize(350);
     expect(screen.queryByText("PgUp / PgDn")).toBeNull();
     expect(page("PageDown")).toBe(true);

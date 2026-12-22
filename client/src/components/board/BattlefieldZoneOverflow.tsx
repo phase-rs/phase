@@ -871,11 +871,12 @@ function BattlefieldZoneDrawer({
       />
       <div
         ref={panelRef}
+        data-battlefield-drawer={side}
         role="dialog"
         aria-modal="true"
         aria-label={t(`battlefieldOverflow.${zone}.title`, { count: objectCount })}
         tabIndex={-1}
-        className={`absolute top-0 flex h-full w-[min(22rem,85vw)] flex-col border-white/10 bg-[#0b1020]/96 shadow-2xl backdrop-blur-md outline-none ${
+        className={`absolute top-0 flex h-full w-[var(--battlefield-drawer-width)] flex-col border-white/10 bg-[#0b1020]/96 shadow-2xl backdrop-blur-md outline-none ${
           side === "left" ? "left-0 border-r" : "right-0 border-l"
         }`}
       >
