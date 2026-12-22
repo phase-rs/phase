@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EngineAdapter, GameAction, GameEvent, LocalMutationResult } from "../../adapter/types";
 import { actionRejectionError } from "../../adapter/types";
 import { audioManager } from "../../audio/AudioManager";
-import { P2PHostAdapter } from "../../adapter/p2p-adapter";
 import { discardTimedOutLocalPublication, getLocalGameBinding, useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
@@ -252,50 +251,5 @@ describe("the sound follows the answer's own board", () => {
     await game.settle();
 
     expect(playSfx).not.toHaveBeenCalled();
-  });
-});
-
-describe("a native-engine P2P host's own answer", () => {
-  it("sounds once, from the board its sidecar publishes", async () => {
-    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
-    const state = buildGameState();
-    const legal = await buildEngineAdapterMock(state).getLegalActions();
-    const host = Object.create(P2PHostAdapter.prototype) as unknown as {
-      handleNativeRevision: (revision: number, reports: Map<number, unknown>) => Promise<void>;
-      onEvent: P2PHostAdapter["onEvent"];
-    };
-    // The reply, and the sidecar's own publication of the same revision.
-    Object.assign(host, {
-      nativeBridge: {}, listeners: [], concedingSeats: new Set(), gameRunState: "running",
-      authoritativeRevision: 1, sayingRevisions: new Set(), guestSessions: new Map(), nativeWithheldSeats: new Map(),
-      nativeInitialSetupPending: false,
-      ownsAuthority: () => true,
-      playerNamesForSeats: () => ({}),
-      recordNativeSeatOutcome: () => {},
-      scheduleSayPhraseExpiry: () => {},
-      commitTerminalIfComplete: async () => {},
-      broadcastStateUpdate: async () => {},
-      runAiLoop: async () => false,
-      persistAuthoritativeState: async () => {},
-      hostSubmissionResult: () => ({ events: [cast] }),
-      getSnapshot: () => buildEngineAdapterMock(state).getSnapshot(),
-      applyBrowserAction: async () => {
-        await host.handleNativeRevision(2, new Map([[0, {
-          kind: "view",
-          update: { snapshot: { ...(await buildEngineAdapterMock(state).getSnapshot()) }, events: [cast], logEntries: [] },
-        }]]));
-        return { result: { events: [cast] }, generation: 0 };
-      },
-    });
-    host.onEvent((event) => {
-      if (event.type === "stateChanged") void processRemoteUpdate({ state, legalResult: legal, seq: event.snapshot.seq }, event.events);
-    });
-    useGameStore.setState({ gameMode: "p2p-host", gameState: state, adapter: host as unknown as EngineAdapter });
-    const playSfx = cues();
-
-    await useGameStore.getState().dispatch({ type: "ChooseBranch", data: { index: 0 } });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast"]);
   });
 });

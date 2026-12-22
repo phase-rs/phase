@@ -1430,6 +1430,68 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(mocks.setAiDecisionDiagnosticsEnabled).toHaveBeenCalledWith(true);
   });
 
+  it("sounds a native host's own answered spell once, through the sidecar's correlated reply", async () => {
+    const [{ useGameStore }, { usePreferencesStore }, { processRemoteUpdate, abandonPendingDispatches }, { audioManager }] = await Promise.all([
+      import("../../stores/gameStore"), import("../../stores/preferencesStore"),
+      import("../../game/dispatch"), import("../../audio/AudioManager"),
+    ]);
+    nativeWebSocketMocks.real = true;
+    const { adapter, emitConnection } = makeNativeHost(2);
+    const fullKey = { game_code: "SOUND", generation: 1 };
+    const attach = async (pid: number) => {
+      await vi.waitFor(() => expect(AuditSocket.sockets).toHaveLength(pid + 1));
+      const socket = AuditSocket.sockets[pid];
+      await flushPromises(20);
+      socket.frame("ServerHello", { server_version: "0.0.0-test", build_commit: "testhash", protocol_version: PROTOCOL_VERSION, mode: "Full", command_correlation: "CommandIdV1" });
+      await vi.waitFor(() => expect(socket.sent.length).toBeGreaterThan(0));
+      socket.frame("SessionAttached", { game_code: "SOUND", player_id: pid, player_token: `sound-native-${pid}`, full_key: fullKey });
+      for (const s of AuditSocket.sockets) s.frame("PlayerSlotsUpdate", { slots: [], full_key: fullKey });
+    };
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    try {
+      const init = adapter.initialize();
+      await attach(0);
+      await init;
+      const joining = joinGuest(emitConnection, { type: "guest_deck", deckData: { player: { main_deck: ["Plains"], sideboard: [] } } });
+      await attach(1);
+      await joining;
+      const start = adapter.initializeGame();
+      await vi.waitFor(() => expect(AuditSocket.sockets[0].sent.some((m) => m.type === "SeatMutate")).toBe(true));
+      for (const [pid, s] of AuditSocket.sockets.entries()) {
+        s.frame("GameStarted", { state_revision: 1, state: remoteState("before the spell"), your_player: pid, full_key: fullKey });
+      }
+      AuditSocket.sockets[0].frame("PlayerSlotsUpdate", { slots: [], full_key: fullKey });
+      await start;
+      await flushPromises(30);
+
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      adapter.onEvent((event) => {
+        if (event.type === "stateChanged") void processRemoteUpdate(event.snapshot, event.events, event.logEntries);
+      });
+      useGameStore.setState({ gameMode: "p2p-host", gameState: remoteState("before the spell"), adapter });
+      const hostSocket = AuditSocket.sockets[0];
+      const answered = useGameStore.getState().dispatch({ type: "PassPriority" });
+      await vi.waitFor(() => expect(hostSocket.sent.some((m) => m.type === "Action")).toBe(true));
+      const commandId = hostSocket.sent.find((m) => m.type === "Action")!.command_id;
+      expect(commandId).toBeDefined();
+      const update = {
+        state_revision: 2, state: remoteState("after the spell"), log_entries: [], full_key: fullKey,
+        events: [{ type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } }],
+      };
+      AuditSocket.sockets[1].frame("StateUpdate", update);
+      hostSocket.frame("StateUpdate", update, commandId);
+      await answered;
+      await flushPromises(50);
+
+      expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast"]);
+    } finally {
+      playSfx.mockRestore();
+      abandonPendingDispatches();
+      useGameStore.getState().reset();
+      adapter.dispose();
+    }
+  });
+
   it("keeps an in-flight Concede pending slot through reconnect and duplicate requests", async () => {
     nativeWebSocketMocks.real = true;
     const { adapter, emitConnection } = makeNativeHost(3, { gameId: "audit18", roomCode: "ABCDE" });
