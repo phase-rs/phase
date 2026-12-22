@@ -25891,6 +25891,10 @@ pub fn start_game_with_starting_player(
     // CR 103.8 + CR 500.1: the first turn begins in its untap step, which game
     // setup places directly rather than through the turn machine's step entry.
     turns::record_step_begin(state, Phase::Untap);
+    // CR 801.2c: turn 1 bypasses `turns::start_next_turn` (see the
+    // `turns_taken` comment above), so its range determination is seeded
+    // here, after the seat rotation, before the turn is announced.
+    state.range_snapshot = super::range::snapshot(state);
 
     events.push(GameEvent::TurnStarted {
         player_id: starting_player,
@@ -25943,6 +25947,10 @@ pub fn start_game_skip_mulligan(state: &mut GameState) -> ActionResult {
     // CR 103.8 + CR 500.1: the first turn begins in its untap step, which game
     // setup places directly rather than through the turn machine's step entry.
     turns::record_step_begin(state, Phase::Untap);
+    // CR 801.2c: turn 1 bypasses `turns::start_next_turn` (see the
+    // `turns_taken` comment above), so its range determination is seeded
+    // here, before the turn is announced.
+    state.range_snapshot = super::range::snapshot(state);
 
     events.push(GameEvent::TurnStarted {
         player_id: starting_player,

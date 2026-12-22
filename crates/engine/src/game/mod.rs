@@ -190,6 +190,12 @@ pub mod printed_cards;
 pub mod priority;
 pub mod public_state;
 pub mod quantity;
+pub mod range;
+// Tests for `range` live in a sibling file (declared here, not in `range.rs`,
+// so `range.rs` stays implementation-only).
+#[cfg(test)]
+#[path = "range_tests.rs"]
+mod range_tests;
 pub mod replacement;
 pub mod replay;
 pub(crate) mod resolution_prompt;

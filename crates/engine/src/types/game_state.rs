@@ -121,6 +121,7 @@ use crate::analysis::resource::ResourceAxis;
 use crate::game::bracket_estimate::CommanderBracketTier;
 use crate::game::combat::{AttackTarget, BlockHistoryPair, CombatState};
 use crate::game::deck_loading::DeckEntry;
+use crate::game::range::RangeSnapshot;
 use crate::game::target_occurrences::{
     legacy_keyed_pins_to_positional, pins_align_with, TargetPinAlignmentError,
 };
@@ -41339,6 +41340,14 @@ declare_game_state! {
     pub seat_order: Vec<PlayerId>,
     #[serde(default = "FormatConfig::standard")]
     pub format_config: FormatConfig,
+    /// CR 801.2c: the per-observer in-range player sets, determined as each
+    /// turn begins. `None` ⟺ unlimited (no limited range configured); `Some`
+    /// is overwritten wholesale at every turn begin and never mutated
+    /// mid-turn. Compared by `impl PartialEq for GameState`: latched rules
+    /// state, constant within a turn, so comparing it can never suppress a
+    /// legitimate loop's detection.
+    #[serde(default)]
+    pub range_snapshot: Option<RangeSnapshot>,
     /// Nonzero remainder included in the original fixed-team deal. Absence
     /// preserves an even deal or a historical floor deal, never current life.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54930,6 +54939,7 @@ impl GameState {
             seat_order,
             fixed_team_seed_remainder: config.fixed_team_seed_remainder(),
             format_config: config,
+            range_snapshot: None,
             eliminated_players: Vec::new(),
             commander_damage: Vec::new(),
             priority_passes: BTreeSet::new(),
@@ -59894,6 +59904,7 @@ impl GameState {
             current_combat_attacker_restriction_source: _,
             seat_order: _,
             format_config: _,
+            range_snapshot: _,
             fixed_team_seed_remainder: _,
             eliminated_players: _,
             commander_damage: _,
@@ -61417,6 +61428,15 @@ fn _gamestate_partition_is_total(s: &GameState) {
         current_combat_attacker_restriction_source: _,
         seat_order: _,
         format_config: _,
+        // COMPARED (`impl PartialEq for GameState` conjunct): the CR 801.2c
+        // turn-begin range snapshot is latched rules state, not an
+        // accumulator — overwritten wholesale at each turn begin, constant
+        // within a turn, and a deterministic function of compared inputs
+        // (`format_config` radii, `seat_order`, `players` liveness).
+        // Within-turn loop frames share it; cross-turn frames already differ
+        // on `turn_number`; unlimited games hold `None`. Comparing it can
+        // never suppress a legitimate loop's detection.
+        range_snapshot: _,
         fixed_team_seed_remainder: _,
         eliminated_players: _,
         commander_damage: _,
@@ -62206,6 +62226,7 @@ impl PartialEq for GameState {
                 == other.current_combat_attacker_restriction_source
             && self.seat_order == other.seat_order
             && self.format_config == other.format_config
+            && self.range_snapshot == other.range_snapshot
             && self.fixed_team_seed_remainder == other.fixed_team_seed_remainder
             && self.eliminated_players == other.eliminated_players
             && self.commander_damage == other.commander_damage

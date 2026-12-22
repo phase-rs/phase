@@ -2448,6 +2448,12 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 u32::try_from(records.len()).unwrap_or(u32::MAX)
             });
     }
+    // CR 801.2c: the particular players within each player's range of
+    // influence are determined as each turn begins. This sits in the
+    // committed path — both turn-skip gates returned above, so a skipped
+    // turn (CR 614.10) is never begun and never snapshotted, while an extra
+    // turn re-enters this function and re-snapshots like any other turn.
+    state.range_snapshot = super::range::snapshot(state);
     // CR 500.1: Reset per-turn spell cast counters.
     state.spells_cast_this_turn = 0;
     // CR 700.13: crimes are a per-turn player record.
