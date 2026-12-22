@@ -710,7 +710,7 @@ describe("ArtCropCard on a board tile", () => {
     mockUseCardImage.mockReturnValue(ready("new.png"));
     view.rerender(<ArtCropCard objectId={101} keepsFace key="again" />);
 
-    expect(screen.getByTestId("card-art-fallback")).toBeInTheDocument();
+    expect(screen.queryByTestId("card-art-fallback")).not.toBeNull();
     await arrive(view.container.querySelector('img[src="new.png"]')!);
     expect(screen.queryByTestId("card-art-fallback")).toBeNull();
   });
