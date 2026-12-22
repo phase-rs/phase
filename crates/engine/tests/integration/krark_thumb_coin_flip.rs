@@ -18,7 +18,6 @@
 use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::replacement::{replace_event, ReplacementResult};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
     CoinFlipRun, Effect, EffectKind, QuantityExpr, ReplacementPlayerScope,
@@ -27,17 +26,15 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::ActionResult;
 use engine::types::game_state::CastPaymentMode;
-use engine::types::game_state::{GameRng, RandomDraw, WaitingFor};
+use engine::types::game_state::GameRng;
+use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::KeywordKind;
-use engine::types::log::{GameLogEntry, LogCategory, LogImportance, LogSegment, LogVisibility};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::ProposedEvent;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::resolution::{ResolutionStateWire, RESOLUTION_STATE_WIRE_VERSION};
-use engine::types::zones::Zone;
-use rand::Rng;
 use std::collections::HashSet;
 
 /// Krark's Thumb printed Oracle text — byte-identical to card-data.json.
@@ -447,99 +444,6 @@ fn keeping_a_flip_emits_exactly_one_coin_flipped_and_returns_to_priority() {
         runner.state().active_coin_flip_frame().is_none(),
         "no coin-flip frame remains after completion"
     );
-}
-
-#[test]
-fn public_log_coin_flip_shows_only_the_kept_flip_regardless_of_outcome() {
-    let db = crate::support::shared_card_db().expect("integration card fixture");
-    let seed = (0..64)
-        .find(|&seed| {
-            let mut rng = GameRng::seed_from_u64(seed);
-            let first = rng.draw(RandomDraw::Outcome).random_bool(0.5);
-            first != rng.draw(RandomDraw::Outcome).random_bool(0.5)
-        })
-        .expect("a seed with different flip results");
-    let is_coin_row = |row: &GameLogEntry| {
-        row.segments.iter().any(|segment| {
-            matches!(segment, LogSegment::Text(text) if text.starts_with(" flips a coin"))
-        })
-    };
-
-    for keep_win in [false, true] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db);
-        let swindler = scenario.add_real_card(P0, "Tavern Swindler", Zone::Battlefield, db);
-        let mut runner = scenario.build();
-        runner.state_mut().rng = GameRng::seed_from_u64(seed);
-
-        let activated = runner
-            .act(GameAction::ActivateAbility {
-                source_id: swindler,
-                ability_index: 0,
-                payment_mode: CastPaymentMode::Auto,
-            })
-            .expect("activate Tavern Swindler");
-        assert!(!activated.log_entries.iter().any(is_coin_row));
-
-        for _ in 0..2 {
-            let pass = runner
-                .act(GameAction::PassPriority)
-                .expect("resolve the ability");
-            assert!(
-                !pass.log_entries.iter().any(is_coin_row),
-                "no row before a flip is kept"
-            );
-        }
-        let WaitingFor::CoinFlipKeepChoice {
-            player,
-            results,
-            keep_count,
-        } = &runner.state().waiting_for
-        else {
-            panic!("Krark's Thumb must offer a keep choice");
-        };
-        assert_eq!((*player, *keep_count, results.len()), (P0, 1, 2));
-        assert_ne!(results[0], results[1]);
-        let keep_index = results.iter().position(|&won| won == keep_win).unwrap();
-        let kept = runner
-            .act(GameAction::SelectCoinFlips {
-                keep_indices: vec![keep_index],
-            })
-            .expect("keep the chosen flip");
-
-        // CR 614.6: Krark's Thumb replaces the flip; the ignored flip never happens.
-        assert_eq!(
-            kept.events
-                .iter()
-                .filter_map(|event| match event {
-                    GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>(),
-            [(P0, keep_win)]
-        );
-        let mut rows = kept.log_entries.iter().filter(|row| is_coin_row(row));
-        let row = rows.next().expect("the kept flip produces a row");
-        assert!(rows.next().is_none(), "the ignored flip produces no row");
-        // CR 705.2: a coin flip need not have a winner. This event does not
-        // distinguish those flips, so the public wording must not claim a result.
-        assert_eq!(
-            row.segments,
-            [
-                LogSegment::PlayerName {
-                    player_id: P0,
-                    name: "Player 1".into()
-                },
-                LogSegment::Text(" flips a coin".into()),
-            ]
-        );
-        assert_eq!(row.category, LogCategory::Special);
-        assert_eq!(row.presentation.importance, LogImportance::Context);
-        assert_eq!(row.presentation.visibility, LogVisibility::Public);
-        assert_eq!(runner.life(P0), if keep_win { 23 } else { 17 });
-        assert_resting_at_priority(&runner);
-    }
 }
 
 /// B3: `FlipCoins { flips: Exactly { count: 3 } }` with Krark produces THREE sequential

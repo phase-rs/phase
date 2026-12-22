@@ -459,7 +459,6 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::MonarchChanged { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::DieRolled { result: Some(_), .. }
-        | GameEvent::CoinFlipped { .. }
         | GameEvent::PlanarDieRolled { .. }
         | GameEvent::InitiativeTaken { .. }
         | GameEvent::CardNamed { .. }
@@ -549,6 +548,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::DieRolled { result: None, .. }
         | GameEvent::DieRollIgnored { .. }
         | GameEvent::StartingPlayerContest { .. }
+        | GameEvent::CoinFlipped { .. }
         | GameEvent::UnTellPerformed { .. }
         | GameEvent::PhraseSaid { .. }
         | GameEvent::GotchaSaid { .. }
@@ -2392,11 +2392,11 @@ fn format_segments_inner(
             num(*result as i32),
         ],
 
-        // CR 705.2: some effects care about a face, not a winner. The event
-        // uses the same boolean for both kinds and doesn't identify the call.
-        GameEvent::CoinFlipped { player_id, .. } => {
-            vec![player_seg(state, *player_id), text(" flips a coin")]
-        }
+        GameEvent::CoinFlipped { player_id, won } => vec![
+            player_seg(state, *player_id),
+            text(" flips a coin: "),
+            text(if *won { "wins" } else { "loses" }),
+        ],
 
         // Un-card actions (no CR entry): narrate the gestures and spoken phrases.
         GameEvent::UnTellPerformed { player, tell } => vec![
