@@ -416,6 +416,26 @@ const recoveredHost: PersistedDraftHostSession = {
   poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
 };
 
+/**
+ * Leads the stored host locator to a saved host, as that host's last progress
+ * write left it a minute ago, and returns the stored text.
+ */
+function storeLocatorOf(session: PersistedDraftHostSession): string {
+  saveActiveDraftPod({
+    id: session.persistenceId,
+    roomCode: session.roomCode,
+    kind: session.kind,
+    podSize: session.podSize,
+    hostDisplayName: session.hostDisplayName,
+    tournamentFormat: session.tournamentFormat,
+    podPolicy: session.podPolicy,
+    phase: "drafting",
+    pickCount: 0,
+    updatedAt: Date.now() - 60_000,
+  });
+  return localStorage.getItem(ACTIVE_DRAFT_POD_KEY)!;
+}
+
 /** The draft sessions saved under one persistence id, in order. */
 function savedUnder(persistenceId: string): (string | null)[] {
   const targetKey = `phase-draft-host:${persistenceId}`;
@@ -871,6 +891,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
     it("never lets the installed host save the recovering host's draft session", async () => {
       const { saveA } = await startInstalledHost();
+      storeLocatorOf(recoveredHost);
       const held = holdAfterImport();
       try {
         const outcome = recover();
@@ -1048,6 +1069,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     it("a second recovery started during the first's peer allocation supersedes it and keeps the installed host until its own commit", async () => {
       const initialized = vi.spyOn(DraftPodHostAdapter.prototype, "initialize");
       await startInstalledHost();
+      storeLocatorOf(recoveredHost);
       const held = holdNextRoom();
       const first = recover();
       await untilRoomRequests(2);
@@ -1092,6 +1114,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     it("a recovery's commit is seen whole once its synchronous block ends", async () => {
       await startInstalledHost();
       const installedRoomCode = useMultiplayerDraftStore.getState().roomCode;
+      storeLocatorOf(recoveredHost);
       const held = holdAfterImport();
       let sawRecovered = false;
       let roomCodeAtCommit: string | null | undefined;
@@ -1537,6 +1560,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     it("keeps a committed recovery installed and disposes its predecessor even when a post-commit subscriber throws", async () => {
       const initialized = vi.spyOn(DraftPodHostAdapter.prototype, "initialize");
       await startInstalledHost();
+      storeLocatorOf(recoveredHost);
       const adapterA = initialized.mock.contexts[0] as DraftPodHostAdapter;
       const disposeSpy = vi.spyOn(adapterA, "dispose");
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -1711,6 +1735,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       expect(useMultiplayerDraftStore.getState().pickInteractionLocked).toBe(true);
 
       // Failed recovery completes without waiting on pendingGuestPick and preserves the guest's pick lock.
+      storeLocatorOf(recoveredHost);
       wasmState.importFailure = new Error("restore failed");
       await expect(recover()).resolves.toBe("initializationFailure");
       expect(useMultiplayerDraftStore.getState()).toMatchObject({
@@ -2167,6 +2192,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
         wasmState.sessionJson = null;
         wasmState.importHook = null;
+        storeLocatorOf(recoveredHost);
         const originalSetItem = localStorage.setItem.bind(localStorage);
         const publishThrows = vi.spyOn(localStorage, "setItem").mockImplementation((key: string, value: string) => {
           originalSetItem(key, value);
@@ -2213,11 +2239,10 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     });
 
     /** A Bo1 room launch for the host's own seat, as a pairing's match launch carries it. */
-    function hostRoomLaunch() {
-      const binding = {
-        podId: "installed-owner", matchId: "r1-t0", round: 1, sessionKey: crypto.randomUUID(),
-        lease: crypto.randomUUID(), nonce: crypto.randomUUID(), revision: 0, matchAuthoritySeat: 0,
-      };
+    function hostRoomLaunch(binding = {
+      podId: "installed-owner", matchId: "r1-t0", round: 1, sessionKey: crypto.randomUUID(),
+      lease: crypto.randomUUID(), nonce: crypto.randomUUID(), revision: 0, matchAuthoritySeat: 0,
+    }) {
       const deck = { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] };
       return {
         type: "HumanHost" as const, matchId: "r1-t0", round: 1, localSeat: 0, opponentSeat: 1,
@@ -2284,19 +2309,23 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
     /**
      * Another context starts hosting `persistenceId` over the stored locator and
-     * stops right after its real locator publication, before its record lands.
+     * stops right after its real locator publication, before its record lands,
+     * until `release` settles (never, by default).
      */
-    async function stopHostInstallationAfterPublication(persistenceId: string) {
+    async function stopHostInstallationAfterPublication(
+      persistenceId: string,
+      release: Promise<void> = new Promise<never>(() => {}),
+    ) {
       vi.resetModules();
       let published = false;
       vi.doMock("../../services/draftPersistence", async (importOriginal) => {
         const real = await importOriginal<typeof import("../../services/draftPersistence")>();
         return {
           ...real,
-          publishDraftHostLocator: async (publication: Parameters<typeof real.publishDraftHostLocator>[0]) => {
-            await real.publishDraftHostLocator(publication);
+          publishDraftHostLocator: async (...args: Parameters<typeof real.publishDraftHostLocator>) => {
+            await real.publishDraftHostLocator(...args);
             published = true;
-            await new Promise<never>(() => {});
+            await release;
           },
         };
       });
@@ -2353,6 +2382,95 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       },
     );
 
+    it("keeps a newer pod's locator when a match route that resolved to the committed pod publishes after the newer record landed", async () => {
+      const route = new AbortController();
+      try {
+        const installed = await installOwner();
+        // The host binds its round-1 pairing (match authority seat 0) before it launches the match.
+        const binding = (Reflect.get(installed.hostA, "matchBindingFor") as (
+          pairing: { match_id: string; round: number },
+          matchAuthoritySeat: number,
+        ) => ReturnType<typeof hostRoomLaunch>["binding"]).call(installed.hostA, { match_id: "r1-t0", round: 1 }, 0);
+        const launch = hostRoomLaunch(binding);
+        await (Reflect.get(installed.hostA, "sendMatchLaunch") as (seat: number, sent: unknown) => Promise<void>)
+          .call(installed.hostA, 0, launch);
+        const record = idbState.store.get("phase-draft-host:installed-owner") as PersistedDraftHostSession | undefined;
+        expect(record?.matchLaunches?.some(({ seat, launch: saved }) =>
+          seat === 0 && draftMatchGameId(saved) === draftMatchGameId(launch))).toBe(true);
+        expect(record?.matchBindings).toEqual([binding]);
+        let releaseB!: () => void;
+        await stopHostInstallationAfterPublication("pod-B", new Promise<void>((resolve) => { releaseB = resolve; }));
+
+        vi.resetModules();
+        let releaseResolution!: () => void;
+        const resolutionHeld = new Promise<void>((resolve) => { releaseResolution = resolve; });
+        let resolutions = 0;
+        const publications: Array<{ next: string }> = [];
+        let publicationSettled: unknown = null;
+        let storedAfterPublication: string | undefined;
+        vi.doMock("../../services/draftPersistence", async (importOriginal) => {
+          const real = await importOriginal<typeof import("../../services/draftPersistence")>();
+          return {
+            ...real,
+            resolveActiveDraftPod: async (...args: Parameters<typeof real.resolveActiveDraftPod>) => {
+              const result = await real.resolveActiveDraftPod(...args);
+              resolutions += 1;
+              if (resolutions === 1) await resolutionHeld;
+              return result;
+            },
+            publishDraftHostLocator: async (...args: Parameters<typeof real.publishDraftHostLocator>) => {
+              publications.push(args[0]);
+              try {
+                await real.publishDraftHostLocator(...args);
+                publicationSettled = "resolved";
+              } catch (error) {
+                publicationSettled = error;
+                throw error;
+              } finally {
+                storedAfterPublication = real.loadActiveDraftPod()?.id;
+              }
+            },
+          };
+        });
+        let matchRoute: typeof useMultiplayerDraftStore;
+        try {
+          matchRoute = (await import("../multiplayerDraftStore")).useMultiplayerDraftStore;
+        } finally {
+          vi.doUnmock("../../services/draftPersistence");
+        }
+        const recovering = matchRoute.getState().recoverDraftMatch(draftMatchGameId(launch), route.signal);
+        await vi.waitFor(() => expect(resolutions).toBe(1));
+        releaseB();
+        await vi.waitFor(() => {
+          expect(idbState.store.has("phase-draft-host:pod-B")).toBe(true);
+          const stored = JSON.parse(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)!) as Record<string, unknown>;
+          expect(stored.id).toBe("pod-B");
+          expect(stored).not.toHaveProperty("predecessor");
+        }, { timeout: 30_000 });
+        releaseResolution();
+        await vi.waitFor(() => expect(publicationSettled).not.toBeNull(), { timeout: 20_000 });
+
+        // Reach: the route got past its launch check and reached its installation's publication.
+        expect(publications).toHaveLength(1);
+        expect((JSON.parse(publications[0]!.next) as { id: string }).id).toBe("installed-owner");
+        expect(storedAfterPublication).toBe("pod-B");
+        expect(publicationSettled).toMatchObject({ message: "Draft host locator changed" });
+        await expect(recovering).resolves.toEqual({ status: "unavailable" });
+        expect(loadActiveDraftPod()?.id).toBe("pod-B");
+
+        vi.resetModules();
+        const reader = await import("../draftPodStore");
+        await expect(reader.useDraftPodStore.getState().resumeHostedPod({ entry: "host", routeToken: 1 }))
+          .resolves.toBe("resumed");
+        expect((await import("../multiplayerDraftStore")).useMultiplayerDraftStore.getState().hostPersistenceId)
+          .toBe("pod-B");
+      } finally {
+        route.abort();
+        vi.doUnmock("../../services/draftPersistence");
+        vi.resetModules();
+      }
+    }, 60_000);
+
     it("refuses the saved-host entry whose locator leads back to a blocked installed owner", async () => {
       try {
         const { store } = await blockInstalledOwner();
@@ -2395,6 +2513,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
         wasmState.sessionJson = null;
         wasmState.importHook = null;
+        storeLocatorOf(recoveredHost);
         const originalSetItem = localStorage.setItem.bind(localStorage);
         const publishThrows = vi.spyOn(localStorage, "setItem").mockImplementation((key: string, value: string) => {
           originalSetItem(key, value);
@@ -2597,6 +2716,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     }) {
       const attempt = options.attempt ?? new AbortController();
       const route = options.route ?? new AbortController();
+      const stored = storeLocatorOf(recoveredHost);
       const outcome = useMultiplayerDraftStore.getState().resumeHostedDraft({
         config: {
           poolInput: recoveredHost.poolInput,
@@ -2612,7 +2732,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         },
         // As the pod store's: the attempt is current only until the recovery's
         // own locator has been published.
-        isCurrent: options.isCurrent ?? (() => inspectActiveDraftPod().type === "absent"),
+        isCurrent: options.isCurrent ?? (() => localStorage.getItem(ACTIVE_DRAFT_POD_KEY) === stored),
         ...(options.withoutRoute ? {} : { routeSignal: route.signal }),
         ...(options.onCommitted ? { onCommitted: options.onCommitted } : {}),
       });

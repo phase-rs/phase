@@ -460,10 +460,13 @@ describe("host locator across contexts", () => {
     installFifoWebLocks();
     try {
       const fresh = (id: string) => ({ ...metaFor(id), updatedAt: Date.now() });
-      const first = a.prepareDraftHostLocator(null, fresh("pod-x"), fresh("pod-prior"));
-      await a.publishDraftHostLocator(first);
-      const second = b.prepareDraftHostLocator(first.next, fresh("pod-x"), fresh("pod-prior"));
-      await b.publishDraftHostLocator(second);
+      await a.saveDraftHostSession("pod-prior", sessionFor("pod-prior", "prior"));
+      const prior = a.prepareDraftHostLocator(null, fresh("pod-prior"));
+      await a.publishDraftHostLocator(prior);
+      let first = a.prepareDraftHostLocator(prior.next, fresh("pod-x"), fresh("pod-prior"));
+      await a.publishDraftHostLocator(first, (written) => { first = written; });
+      let second = b.prepareDraftHostLocator(first.next, fresh("pod-x"), fresh("pod-prior"));
+      await b.publishDraftHostLocator(second, (written) => { second = written; });
 
       await expect(a.settleDraftHostLocator(first)).resolves.toBeUndefined();
 
@@ -482,8 +485,10 @@ describe("host locator across contexts", () => {
     installFifoWebLocks();
     try {
       const fresh = (id: string) => ({ ...metaFor(id), updatedAt: Date.now() });
-      const publication = b.prepareDraftHostLocator(null, fresh("pod-x"), fresh("pod-prior"));
-      await b.publishDraftHostLocator(publication);
+      const prior = b.prepareDraftHostLocator(null, fresh("pod-prior"));
+      await b.publishDraftHostLocator(prior);
+      let publication = b.prepareDraftHostLocator(prior.next, fresh("pod-x"), fresh("pod-prior"));
+      await b.publishDraftHostLocator(publication, (written) => { publication = written; });
       const current = b.loadActiveDraftPod()!;
       b.saveActiveDraftPod({ ...current, updatedAt: current.updatedAt + 1 });
       const progressed = JSON.parse(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)!) as Record<string, unknown>;
@@ -534,6 +539,107 @@ describe("host locator across contexts", () => {
       } finally {
         trigger.restore();
       }
+    } finally {
+      uninstallWebLocks();
+    }
+  });
+
+  /**
+   * A context whose IndexedDB reads of `heldKey` are held once armed: never
+   * answered, or answered only once the returned release is called.
+   */
+  async function contextHoldingReads(heldKey: string, answer: "never" | "on release") {
+    const reads = { armed: false, held: 0 };
+    let release!: () => void;
+    const released = answer === "never" ? new Promise<never>(() => {}) : new Promise<void>((resolve) => { release = resolve; });
+    vi.resetModules();
+    vi.doMock("idb-keyval", async (importOriginal) => {
+      const real = await importOriginal<typeof import("idb-keyval")>();
+      const heldGet = async (...args: Parameters<typeof real.get>) => {
+        if (reads.armed && args[0] === heldKey) {
+          reads.held += 1;
+          await released;
+        }
+        return real.get(...args);
+      };
+      return { ...real, get: heldGet as typeof real.get };
+    });
+    try {
+      const context = await vi.importActual<PersistenceModule>("../draftPersistence");
+      return { context, reads, release: () => release() };
+    } finally {
+      vi.doUnmock("idb-keyval");
+    }
+  }
+
+  /** Publishes `pod-b` with `pod-a` as its recorded predecessor, as a start over `pod-a`'s locator. */
+  async function publishStartOverCommitted(ctx: PersistenceModule) {
+    const podA = { ...metaFor("pod-a"), updatedAt: Date.now() };
+    const committed = ctx.prepareDraftHostLocator(null, podA);
+    await ctx.publishDraftHostLocator(committed);
+    let start = ctx.prepareDraftHostLocator(committed.next, { ...metaFor("pod-b"), updatedAt: Date.now() }, podA);
+    await ctx.publishDraftHostLocator(start, (written) => { start = written; });
+    return start;
+  }
+
+  it("refuses a recovery publication whose guarded read does not answer, and the next locator step in another context proceeds", async () => {
+    const held = await contextHoldingReads("phase-draft-host:pod-b", "never");
+    const p = held.context;
+    vi.resetModules();
+    const q = await vi.importActual<PersistenceModule>("../draftPersistence");
+    const qTransactions = await vi.importActual<typeof import("../crossTabTransaction")>("../crossTabTransaction");
+    installFifoWebLocks();
+    try {
+      const start = await publishStartOverCommitted(q);
+      const stored = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+      held.reads.armed = true;
+      let storedWhenSettled: string | null | undefined;
+      const publishing = outcomeOf(p.publishDraftHostLocator(
+        p.prepareDraftHostLocator(stored, metaFor("pod-a"), null, "recovery"),
+      ).finally(() => { storedWhenSettled = localStorage.getItem(ACTIVE_DRAFT_POD_KEY); }));
+      await vi.waitFor(() => expect(held.reads.held > 0 || storedWhenSettled !== undefined).toBe(true));
+      qTransactions.setCrossTabTxnLockWaitForTests(3000);
+
+      await expect(q.settleDraftHostLocator(start)).resolves.toBeUndefined();
+      const refused = await publishing;
+      expect(refused).toBeInstanceOf(Error);
+      expect((refused as Error).message).toBe("Draft host locator read unanswered");
+      expect(storedWhenSettled).toBe(stored);
+      // Reach: the publication's guarded read of the stored locator's own record was held.
+      expect(held.reads.held).toBe(1);
+      expect(JSON.parse(stored!)).toHaveProperty("predecessor.pod.id", "pod-a");
+    } finally {
+      qTransactions.setCrossTabTxnLockWaitForTests(null);
+      uninstallWebLocks();
+    }
+  }, 15_000);
+
+  it("refuses a publication when an unlocked progress write changed the locator during its guarded read", async () => {
+    const held = await contextHoldingReads("phase-draft-host:pod-b", "on release");
+    const p = held.context;
+    installFifoWebLocks();
+    try {
+      await p.saveDraftHostSession("pod-a", sessionFor("pod-a", "committed"));
+      await publishStartOverCommitted(p);
+      const stored = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+      held.reads.armed = true;
+      let settled = false;
+      const publishing = outcomeOf(p.publishDraftHostLocator(
+        p.prepareDraftHostLocator(stored, metaFor("pod-a"), null, "recovery"),
+      ).finally(() => { settled = true; }));
+      await vi.waitFor(() => expect(held.reads.held > 0 || settled).toBe(true));
+      const current = p.loadActiveDraftPod()!;
+      p.saveActiveDraftPod({ ...current, updatedAt: current.updatedAt + 1 });
+      const progressed = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+      held.release();
+      const outcome = await publishing;
+
+      expect(outcome).toBeInstanceOf(Error);
+      expect((outcome as Error).message).toBe("Draft host locator changed");
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(progressed);
+      // Reach: the guarded read was held while the progress write landed.
+      expect(held.reads.held).toBe(1);
+      expect(progressed).not.toBe(stored);
     } finally {
       uninstallWebLocks();
     }

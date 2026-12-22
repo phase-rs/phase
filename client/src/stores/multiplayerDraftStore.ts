@@ -3399,7 +3399,7 @@ async function installP2PHostThroughTransaction(input: {
           phase: publication.view ? activePhaseForDraftView(publication.view) ?? "lobby" : "lobby",
           pickCount: publication.view?.pool.length ?? 0,
           updatedAt: Date.now(),
-        }, expectedPredecessor)
+        }, expectedPredecessor, config.recovery ? "recovery" : "start")
       : null;
 
     phase = "publication-attempted";

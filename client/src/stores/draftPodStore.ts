@@ -28,6 +28,7 @@ import { openBrokerClient, type BrokerClient } from "../services/brokerClient";
 import {
   canonicalNativeDraftEndpoint,
   clearActiveDraftPodIfCurrent,
+  clearActiveDraftPodIfUnresumable,
   inspectActiveDraftPod,
   loadDraftHostSession,
   resolveActiveDraftPod,
@@ -1465,6 +1466,16 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
             return { type: "readFailure", error };
           }
         };
+        // A clear that keeps the locator, because it now leads to a pod or
+        // cannot tell, ends with a connection failure recorded against the
+        // locator it kept, so its retry resolves that locator again.
+        const keptLocatorFailure = (kept: ActiveDraftPodMetaCapture): HostedPodResumeOutcome => {
+          set({
+            hostRecoveryFailure: failure("initializationFailure", kept),
+            configError: DRAFT_RECOVERY_CONNECTION_ERROR,
+          });
+          return "initializationFailure";
+        };
         const resolution = await resolveActiveDraftPod(meta, loadRecord);
         pod = resolution.pod;
         const loaded = resolution.loaded;
@@ -1486,20 +1497,26 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           return "readFailure";
         }
         if (loaded.type === "absent") {
-          clearActiveDraftPodIfCurrent(capture);
+          const clear = await clearActiveDraftPodIfUnresumable(capture, loadRecord);
+          if (!isCurrentAttempt()) return "superseded";
+          if (clear.type === "kept") return keptLocatorFailure(clear.capture);
           if (!options.silent) set({ configError: "Saved draft pod was not found" });
           return "absent";
         }
         if (loaded.type === "invalid" || loaded.type === "terminal") {
           const terminal = loaded.type === "terminal";
-          clearActiveDraftPodIfCurrent(capture);
+          const clear = await clearActiveDraftPodIfUnresumable(capture, loadRecord);
+          if (!isCurrentAttempt()) return "superseded";
+          if (clear.type === "kept") return keptLocatorFailure(clear.capture);
           if (!options.silent) set({ configError: terminal ? "Saved draft pod is complete" : "Saved draft pod is invalid" });
           return terminal ? "terminal" : "invalid";
         }
 
         const persisted = loaded.session;
         if (persisted.persistenceId !== pod.id || persisted.roomCode !== pod.roomCode) {
-          clearActiveDraftPodIfCurrent(capture);
+          const clear = await clearActiveDraftPodIfUnresumable(capture, loadRecord);
+          if (!isCurrentAttempt()) return "superseded";
+          if (clear.type === "kept") return keptLocatorFailure(clear.capture);
           if (!options.silent) set({ configError: "Saved draft pod is invalid" });
           return "invalid";
         }

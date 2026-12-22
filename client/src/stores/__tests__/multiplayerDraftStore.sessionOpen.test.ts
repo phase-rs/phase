@@ -148,6 +148,7 @@ import {
   inspectActiveDraftPod,
   publishDraftHostLocator,
   restoreDraftHostLocator,
+  saveActiveDraftPod,
 } from "../../services/draftPersistence";
 
 function joinResult(code: string): JoinResult {
@@ -220,6 +221,22 @@ function recoveryOf(persistenceId: string, isCurrent: () => boolean = () => true
     config: { ...hostConfig, persistenceId, recovery: { session: { persistenceId } } },
     isCurrent,
   } as unknown as Parameters<DraftStore["resumeHostedDraft"]>[0];
+}
+
+/** Leads the stored host locator to a saved pod, as that pod's last progress write left it a minute ago. */
+function storeLocatorOf(persistenceId: string): void {
+  saveActiveDraftPod({
+    id: persistenceId,
+    roomCode: "ABCDE",
+    kind: "Premier",
+    podSize: 8,
+    hostDisplayName: "Host",
+    tournamentFormat: "Swiss",
+    podPolicy: "Competitive",
+    phase: "lobby",
+    pickCount: 0,
+    updatedAt: Date.now() - 60_000,
+  });
 }
 
 const savedSeat = { roomCode: "OLD", displayName: "A", hostPeerId: "phase2-OLD", timestamp: 1 };
@@ -670,6 +687,7 @@ describe("session-open outcome of a superseded attempt", () => {
         commits++;
       });
 
+      storeLocatorOf("REC-POD");
       await expect(useMultiplayerDraftStore.getState().resumeHostedDraft(recoveryOf("REC-POD"))).resolves.toBe("resumed");
       await flush();
       // Reach: the recovery's transaction committed once, on the one host built.
@@ -793,6 +811,7 @@ describe("session-open outcome of a superseded attempt", () => {
         await driveHostInstallation(config, installation);
         commits++;
       });
+      storeLocatorOf("C-POD");
       const recovering = useMultiplayerDraftStore.getState().resumeHostedDraft(recoveryOf("C-POD"));
       // Reach: C built its provisional host right after its sweep, before A's release.
       await vi.waitFor(() => expect(hosts.instances).toHaveLength(2));
@@ -1327,6 +1346,7 @@ describe("a resume that a reset overtakes", () => {
     let starting: Promise<unknown> | null = null;
     if (hold === "the recovery check") {
       hosts.preflightGate = gate.promise;
+      storeLocatorOf("R-POD");
       recovering = store().resumeHostedDraft(recoveryOf("R-POD"));
       await flush();
     } else {
@@ -1335,6 +1355,7 @@ describe("a resume that a reset overtakes", () => {
       starting = store().hostDraft({ ...hostConfig, persistenceId: "B-POD" });
       // Reach: the earlier host is retired and its teardown is held.
       await vi.waitFor(() => expect(hosts.instances[0]!.dispose).toHaveBeenCalledTimes(1));
+      storeLocatorOf("R-POD");
       recovering = store().resumeHostedDraft(recoveryOf("R-POD"));
       await flush();
     }
@@ -1388,11 +1409,14 @@ describe("a resume that a reset overtakes", () => {
   }
 
   it.each([
-    ["the same persistence id", "H-POD"],
-    ["another persistence id", "R-POD"],
-  ] as const)("a host recovery registered during a host start's installation, for %s, resumes after that host commits", async (_label, recoveryId) => {
+    ["the same persistence id", "resumes", "H-POD"],
+    ["another persistence id", "is refused at its publication", "R-POD"],
+  ] as const)("a host recovery registered during a host start's installation, for %s, %s after that host commits", async (_label, _ending, recoveryId) => {
+    // The host start publishes its own readable locator over none, so the
+    // stored locator leads to that host once it commits.
+    localStorage.clear();
     const releaseHost = holdNextHostBeforeTurn();
-    const hosting = store().hostDraft({ ...hostConfig, persistenceId: "H-POD" });
+    const hosting = store().hostDraft({ ...hostConfig, persistenceId: "H-POD", preferredRoomCode: "ABCDE" });
     await flush();
     const gate = held();
     hosts.preflightGate = gate.promise;
@@ -1405,7 +1429,19 @@ describe("a resume that a reset overtakes", () => {
     expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
     gate.resolve();
 
-    await expect(recovering).resolves.toBe("resumed");
+    if (recoveryId === "H-POD") {
+      await expect(recovering).resolves.toBe("resumed");
+    } else {
+      // The stored locator leads to the host that committed after this
+      // recovery was registered, so the recovery writes nothing over it.
+      await expect(recovering).resolves.toBe("initializationFailure");
+      // Reach: the recovery built its own host, which ended at its refused publication.
+      expect(hosts.instances).toHaveLength(2);
+      expect(hosts.instances[1]!.dispose).toHaveBeenCalledTimes(1);
+      expect(hosts.instances[0]!.dispose).not.toHaveBeenCalled();
+      expect(store().hostPersistenceId).toBe("H-POD");
+      expect(inspectActiveDraftPod()).toMatchObject({ type: "present", capture: { id: "H-POD" } });
+    }
     expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
   });
 

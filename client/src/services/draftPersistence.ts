@@ -513,10 +513,12 @@ export interface DraftHostSessionTransfer {
    * Lands the staged write (if any) through the one conditional write.
    * `beforeLand` runs synchronously inside that write's decision, once the
    * write is certain to land; it is the point of no return for the caller.
+   * A `landingMark` (the predecessor token of the locator publication this
+   * record lands for) is written as the landing mark with a landing put.
    * Rejects with {@link DraftHostRecordConflictError} when the stored record is
    * no longer the checkpoint.
    */
-  promote(beforeLand: () => void): Promise<void>;
+  promote(beforeLand: () => void, landingMark?: string | null): Promise<void>;
   prepareRollback(): Promise<DraftHostSessionRollback>;
   rollback(): Promise<DraftHostSessionOwner | null>;
 }
@@ -590,12 +592,15 @@ function stampsMatch(expected: HostRecordStamp, actual: HostRecordStamp): boolea
  * write until the moment it lands. `beforeLand` runs inside the decision on
  * every path that goes on to put or delete (including a delete over an absent
  * key) and on no path that keeps the record; if it throws, nothing is written.
+ * A put with a `landingMark` writes it as the landing mark in the same
+ * transaction.
  */
 async function writeHostRecordIf(
   key: string,
   expected: HostRecordStamp | "stored",
   planned: HostRecordWrite | (() => HostRecordWrite),
   beforeLand?: () => void,
+  landingMark: string | null = null,
 ): Promise<HostRecordStamp | null> {
   let result: HostRecordStamp | null = null;
   await mutateDraftRecordIf(key, (stored) => {
@@ -624,7 +629,9 @@ async function writeHostRecordIf(
       value.generation = generation;
       result = { type: "record", generation };
     }
-    return { type: "put", value };
+    return landingMark
+      ? { type: "put", value, beside: { key: ACTIVE_DRAFT_POD_LANDING_KEY, value: landingMark } }
+      : { type: "put", value };
   });
   return result;
 }
@@ -856,7 +863,7 @@ export function prepareDraftHostSessionTransfer(
           assertReady(): void {
             requireActive();
           },
-          promote(beforeLand: () => void): Promise<void> {
+          promote(beforeLand: () => void, landingMark: string | null = null): Promise<void> {
             try {
               requireActive();
               if (promotion !== "none") throw new Error("Draft host transfer is already promoting");
@@ -875,7 +882,7 @@ export function prepareDraftHostSessionTransfer(
                 if (staged === null) {
                   decide();
                 } else {
-                  const landed = await writeHostRecordIf(lane.key, checkpointStamp, () => staged!, decide);
+                  const landed = await writeHostRecordIf(lane.key, checkpointStamp, () => staged!, decide, landingMark);
                   if (landed === null) throw new DraftHostRecordConflictError();
                   recordStamp = landed;
                 }
@@ -1088,11 +1095,19 @@ export async function clearDraftHostSession(id: string): Promise<void> {
 
 // ── Active Host Meta ──────────────────────────────────────────────────
 
+/**
+ * Why a locator is published: a start installs a pod over whatever the stored
+ * locator leads to; a recovery reinstalls the pod the stored locator led to
+ * when it was resolved.
+ */
+export type DraftHostLocatorPurpose = "start" | "recovery";
+
 export interface DraftHostLocatorPublication {
   readonly previous: string | null;
   readonly next: string;
   /** The token of the predecessor this publication records, or `null` when it records none. */
   readonly predecessorToken: string | null;
+  readonly purpose: DraftHostLocatorPurpose;
 }
 
 export function captureDraftHostLocator(): string | null {
@@ -1102,22 +1117,37 @@ export function captureDraftHostLocator(): string | null {
 /**
  * Prepares a locator publication. With a `predecessor`, the published locator
  * also records the last committed pod it replaces, under a token fresh to this
- * publication, until the publication is settled.
+ * publication, until the publication is settled. The predecessor written is
+ * decided again when the publication is written.
  */
 export function prepareDraftHostLocator(
   previous: string | null,
   meta: ActiveDraftPodMeta,
   predecessor: ActiveDraftPodMeta | null = null,
+  purpose: DraftHostLocatorPurpose = "start",
 ): DraftHostLocatorPublication {
-  if (predecessor === null) {
-    return Object.freeze({ previous, next: JSON.stringify(meta), predecessorToken: null });
+  return locatorPublication(
+    previous,
+    meta,
+    predecessor === null ? null : { token: crypto.randomUUID(), pod: withoutPredecessor(predecessor) },
+    purpose,
+  );
+}
+
+function locatorPublication(
+  previous: string | null,
+  meta: ActiveDraftPodMeta,
+  recorded: DraftHostLocatorPredecessor | null,
+  purpose: DraftHostLocatorPurpose,
+): DraftHostLocatorPublication {
+  if (recorded === null) {
+    return Object.freeze({ previous, next: JSON.stringify(meta), predecessorToken: null, purpose });
   }
-  const token = crypto.randomUUID();
-  const recorded: DraftHostLocatorPredecessor = { token, pod: withoutPredecessor(predecessor) };
   return Object.freeze({
     previous,
     next: JSON.stringify({ ...withoutPredecessor(meta), predecessor: recorded }),
-    predecessorToken: token,
+    predecessorToken: recorded.token,
+    purpose,
   });
 }
 
@@ -1135,21 +1165,91 @@ export class DraftHostLocatorUnavailable extends Error {
  * change the locator outside this transaction. A skipped body wrote nothing and
  * throws `DraftHostLocatorUnavailable`.
  */
-async function withDraftHostLocator(body: () => void): Promise<void> {
+async function withDraftHostLocator<T>(body: () => T | Promise<T>): Promise<T> {
   const result = await runCrossTabTransaction(ACTIVE_DRAFT_POD_RESOURCE, body, "run-unguarded");
   if (result.status === "skipped") throw new DraftHostLocatorUnavailable(result.reason);
+  return result.value;
 }
 
-export function publishDraftHostLocator(publication: DraftHostLocatorPublication): Promise<void> {
+/**
+ * How long a record read taken inside the host locator's transaction may go
+ * unanswered. With the transaction's own storage steps it stays inside the
+ * lock wait of the next waiting step.
+ */
+export const DRAFT_HOST_LOCATOR_READ_BOUND_MS = 1000;
+
+/**
+ * Bounds a read taken inside the host locator's transaction. A read that does
+ * not answer in time rejects; it is never read as an absent record.
+ */
+function boundDraftHostLocatorRead<T>(read: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unanswered = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("Draft host locator read unanswered")), DRAFT_HOST_LOCATOR_READ_BOUND_MS);
+  });
+  return Promise.race([read, unanswered]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Writes a prepared locator publication. Inside the locator's transaction the
+ * stored locator is resolved again, at the moment of the write: a recovery is
+ * written only while the stored locator still leads to the pod it recovers,
+ * and every publication records as its predecessor what the stored locator
+ * leads to then, not what it led to when the publication was prepared. A
+ * record read that fails or does not answer refuses the publication. The
+ * stored text is compared again right before the write, because progress
+ * writes do not take the transaction. `onWrite` receives the publication as
+ * written, before the write.
+ */
+export function publishDraftHostLocator(
+  publication: DraftHostLocatorPublication,
+  onWrite?: (written: DraftHostLocatorPublication) => void,
+): Promise<void> {
   return withDraftHostLocator(() => {
     if (captureDraftHostLocator() !== publication.previous) {
       throw new Error("Draft host locator changed");
     }
-    localStorage.setItem(ACTIVE_DRAFT_POD_KEY, publication.next);
-    if (captureDraftHostLocator() !== publication.next) {
-      throw new Error("Draft host locator changed during publication");
-    }
+    const lead = leadOfStoredLocator(
+      publication.previous,
+      (meta) => boundDraftHostLocatorRead(resolveActiveDraftPod(meta, loadDraftHostSession)),
+    );
+    // A locator without a recorded predecessor is decided without a read, so
+    // the write stays synchronous.
+    if (lead instanceof Promise) return lead.then((resolved) => writeDraftHostLocator(publication, resolved, onWrite));
+    return writeDraftHostLocator(publication, lead, onWrite);
   });
+}
+
+function writeDraftHostLocator(
+  publication: DraftHostLocatorPublication,
+  lead: StoredLocatorLead,
+  onWrite: ((written: DraftHostLocatorPublication) => void) | undefined,
+): void {
+  const next = JSON.parse(publication.next) as ActiveDraftPodMeta;
+  if (publication.purpose === "recovery" && (lead === null || lead.pod.id !== next.id)) {
+    throw new Error("Draft host locator changed");
+  }
+  const recorded = lead?.recorded ?? null;
+  const prepared = publication.predecessorToken === null ? null : locatorPredecessor(next)?.pod ?? null;
+  const unchanged = prepared === null || recorded === null
+    ? prepared === recorded
+    : prepared.id === recorded.id && prepared.roomCode === recorded.roomCode && prepared.updatedAt === recorded.updatedAt;
+  const written = unchanged
+    ? publication
+    : locatorPublication(
+      publication.previous,
+      withoutPredecessor(next),
+      recorded === null ? null : { token: publication.predecessorToken ?? crypto.randomUUID(), pod: recorded },
+      publication.purpose,
+    );
+  if (captureDraftHostLocator() !== publication.previous) {
+    throw new Error("Draft host locator changed");
+  }
+  onWrite?.(written);
+  localStorage.setItem(ACTIVE_DRAFT_POD_KEY, written.next);
+  if (captureDraftHostLocator() !== written.next) {
+    throw new Error("Draft host locator changed during publication");
+  }
 }
 
 /** Restores the previous locator only when the stored value is the one this installation wrote. */
@@ -1192,7 +1292,10 @@ export interface ActiveDraftPodResolution {
  * predecessor lead, and only when its own record is admitted and names it, or
  * cannot be read (a read failure keeps it as the recovery source). An ended or
  * invalid record behind a locator is that pod's end, never an unfinished
- * publication, and an ended predecessor is never followed.
+ * publication, and an ended predecessor is never followed. A locator whose
+ * own record is absent after landing under its recorded predecessor's token
+ * (the landing mark) belongs to a pod that ended, so its predecessor is not
+ * followed either.
  */
 export async function resolveActiveDraftPod(
   meta: ActiveDraftPodMeta,
@@ -1200,11 +1303,23 @@ export async function resolveActiveDraftPod(
 ): Promise<ActiveDraftPodResolution> {
   const own = await load(meta.id);
   const unfinished = own.type === "absent" || (own.type === "admitted" && !recordNamesPod(own, meta));
-  const predecessor = unfinished ? locatorPredecessorPod(meta) : null;
+  const predecessor = unfinished ? locatorPredecessor(meta) : null;
   if (predecessor !== null) {
-    const prior = await load(predecessor.id);
-    if (prior.type === "readFailure" || recordNamesPod(prior, predecessor)) {
-      return { pod: predecessor, loaded: prior, via: "predecessor" };
+    if (own.type === "absent") {
+      // A record that landed under this predecessor's token and is now
+      // absent ended; its publication is not unfinished. A mark that cannot
+      // be read is a read failure of the locator's own pod.
+      let mark: unknown;
+      try {
+        mark = await get<unknown>(ACTIVE_DRAFT_POD_LANDING_KEY, getDraftStore());
+      } catch (error) {
+        return { pod: meta, loaded: { type: "readFailure", error }, via: "locator" };
+      }
+      if (mark === predecessor.token) return { pod: meta, loaded: own, via: "locator" };
+    }
+    const prior = await load(predecessor.pod.id);
+    if (prior.type === "readFailure" || recordNamesPod(prior, predecessor.pod)) {
+      return { pod: predecessor.pod, loaded: prior, via: "predecessor" };
     }
   }
   return { pod: meta, loaded: own, via: "locator" };
@@ -1221,20 +1336,42 @@ export async function resolveDraftHostLocatorPredecessor(
   previous: string | null,
   load: DraftHostSessionLoader,
 ): Promise<ActiveDraftPodMeta | null> {
-  if (previous === null) return null;
+  const lead = await leadOfStoredLocator(previous, (meta) => resolveActiveDraftPod(meta, load));
+  return lead?.recorded ?? null;
+}
+
+/** The pod a stored locator leads to, and the predecessor a publication over it records. */
+type StoredLocatorLead = { pod: ActiveDraftPodMeta; recorded: ActiveDraftPodMeta | null } | null;
+
+/**
+ * What a stored locator leads to. Absent or unreadable text leads nowhere. A
+ * locator without a recorded predecessor leads to its own pod and is recorded
+ * as it is, without reading its record, and is answered at once. Only a
+ * locator that carries a predecessor is resolved by the one rule through
+ * `resolve`; it is recorded only when that pod's record is admitted and names
+ * it, and a read failure there throws.
+ */
+function leadOfStoredLocator(
+  text: string | null,
+  resolve: (meta: ActiveDraftPodMeta) => Promise<ActiveDraftPodResolution>,
+): StoredLocatorLead | Promise<StoredLocatorLead> {
+  if (text === null) return null;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(previous);
+    parsed = JSON.parse(text);
   } catch {
     return null;
   }
   if (!readableActiveDraftPodMeta(parsed)) return null;
-  if (!isRecord((parsed as ActiveDraftPodMeta & { predecessor?: unknown }).predecessor)) return parsed;
-  const { pod, loaded } = await resolveActiveDraftPod(parsed, load);
-  if (loaded.type === "readFailure") {
-    throw loaded.error instanceof Error ? loaded.error : new Error(String(loaded.error));
+  if (!isRecord((parsed as ActiveDraftPodMeta & { predecessor?: unknown }).predecessor)) {
+    return { pod: parsed, recorded: parsed };
   }
-  return recordNamesPod(loaded, pod) ? withoutPredecessor(pod) : null;
+  return resolve(parsed).then(({ pod, loaded }) => {
+    if (loaded.type === "readFailure") {
+      throw loaded.error instanceof Error ? loaded.error : new Error(String(loaded.error));
+    }
+    return { pod, recorded: recordNamesPod(loaded, pod) ? withoutPredecessor(pod) : null };
+  });
 }
 
 /**
@@ -1271,12 +1408,12 @@ function storedLocatorCarrying(pod: ActiveDraftPodMeta, token: string): Record<s
 }
 
 /** A locator's recorded predecessor, when it is well formed, readable and settled itself. */
-function locatorPredecessorPod(meta: ActiveDraftPodMeta): ActiveDraftPodMeta | null {
+function locatorPredecessor(meta: ActiveDraftPodMeta): DraftHostLocatorPredecessor | null {
   const field: unknown = (meta as ActiveDraftPodMeta & { predecessor?: unknown }).predecessor;
   if (!isRecord(field) || !isNonEmptyString(field.token)) return null;
   const pod = field.pod;
   if (!readableActiveDraftPodMeta(pod) || Object.prototype.hasOwnProperty.call(pod, "predecessor")) return null;
-  return pod;
+  return { token: field.token, pod };
 }
 
 function withoutPredecessor(meta: ActiveDraftPodMeta): ActiveDraftPodMeta {
@@ -1535,6 +1672,59 @@ export function clearActiveDraftPodIfCurrent(capture: ActiveDraftPodMetaCapture)
   } catch {
     // A malformed replacement is not evidence that this caller owns it.
   }
+}
+
+/** What a reader's guarded clear did with the stored host locator. */
+export type DraftHostLocatorClear =
+  | { type: "cleared" }
+  | { type: "missing" }
+  | { type: "kept"; capture: ActiveDraftPodMetaCapture };
+
+/**
+ * Clears the stored host locator a reader found nothing to resume behind,
+ * deciding again inside the locator's transaction. The locator stays when it
+ * is no longer the one the reader captured, when the one rule now leads to an
+ * admitted record that names its pod (its record landed since), or when that
+ * question cannot be answered (a read failure, a read that does not answer
+ * within the bound, or a refused transaction). A kept result carries the
+ * stored locator as read right before returning; a locator that is gone by
+ * then is reported missing, and nothing is removed for it.
+ */
+export async function clearActiveDraftPodIfUnresumable(
+  capture: ActiveDraftPodMetaCapture,
+  load: DraftHostSessionLoader,
+): Promise<DraftHostLocatorClear> {
+  try {
+    return await withDraftHostLocator(async (): Promise<DraftHostLocatorClear> => {
+      const read = inspectActiveDraftPod();
+      if (
+        read.type !== "present"
+        || read.capture.id !== capture.id
+        || read.capture.roomCode !== capture.roomCode
+        || read.capture.updatedAt !== capture.updatedAt
+      ) {
+        return storedLocatorKept();
+      }
+      const text = captureDraftHostLocator();
+      try {
+        const { pod, loaded } = await boundDraftHostLocatorRead(resolveActiveDraftPod(read.meta, load));
+        if (loaded.type === "readFailure" || recordNamesPod(loaded, pod)) return storedLocatorKept();
+      } catch {
+        return storedLocatorKept();
+      }
+      if (captureDraftHostLocator() !== text) return storedLocatorKept();
+      localStorage.removeItem(ACTIVE_DRAFT_POD_KEY);
+      return { type: "cleared" };
+    });
+  } catch {
+    return storedLocatorKept();
+  }
+}
+
+/** The stored host locator as a clear that removes nothing leaves it. */
+function storedLocatorKept(): DraftHostLocatorClear {
+  const stored = inspectActiveDraftPod();
+  return stored.type === "present" ? { type: "kept", capture: stored.capture } : { type: "missing" };
 }
 
 /**
@@ -1932,13 +2122,17 @@ export async function loadDraftGuestCapability(
 }
 
 /** What {@link mutateDraftRecordIf} does with the record it read. */
-type DraftRecordChange = { type: "put"; value: unknown } | { type: "delete" } | { type: "keep" };
+type DraftRecordChange =
+  | { type: "put"; value: unknown; beside?: { key: string; value: unknown } }
+  | { type: "delete" }
+  | { type: "keep" };
 
 /**
  * The one authority for changing a draft record only if what is stored still
  * allows it: one read-write transaction reads `key`, `decide` answers what to
  * do with that value, and the write lands in the same transaction, so a record
- * written in between is never replaced or erased by a stale decision. Resolves
+ * written in between is never replaced or erased by a stale decision. A put
+ * may carry one companion value `beside` it, put in the same transaction. Resolves
  * with the change made once its transaction completes (at once for `keep`).
  * Every failure rejects: a failed read, a `decide` that throws, a write that
  * throws, and a transaction that errors or aborts (an explicit abort carries
@@ -1961,8 +2155,12 @@ function mutateDraftRecordIf(
         }
         // Guarded: a write that throws here would otherwise leave this
         // promise pending while its transaction aborts.
-        if (change.type === "put") store.put(change.value, key);
-        else store.delete(key);
+        if (change.type === "put") {
+          store.put(change.value, key);
+          if (change.beside) store.put(change.beside.value, change.beside.key);
+        } else {
+          store.delete(key);
+        }
       } catch (error) {
         reject(error);
         return;
@@ -2035,6 +2233,14 @@ const ACTIVE_DRAFT_POINTER_RECORD_KEY = "phase-active-draft-pointer-record";
 
 /** The host locator's generation counter, kept beside the draft records and in `localStorage`. */
 const ACTIVE_DRAFT_POD_GENERATION_KEY = "phase-active-draft-pod-generation";
+
+/**
+ * The landing mark: the predecessor token of the latest host record that
+ * landed for a publication recording a predecessor. It is written in that
+ * record's own transaction and never removed, so a locator whose record is
+ * absent and whose predecessor carries this token belongs to a pod that ended.
+ */
+export const ACTIVE_DRAFT_POD_LANDING_KEY = "phase-active-draft-pod-landing";
 
 const ACTIVE_DRAFT_POD_RESOURCE: CrossTabResource = {
   lockName: "phase-active-draft-pod",

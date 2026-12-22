@@ -45,11 +45,13 @@ vi.mock("idb-keyval", () => {
 });
 
 import {
+  ACTIVE_DRAFT_POD_LANDING_KEY,
   DraftHostRecordConflictError,
   captureDraftHostLocator,
   clearActiveDraftPod,
   clearActiveDraftPodFor,
   clearActiveDraftPodIfCurrent,
+  clearActiveDraftPodIfUnresumable,
   clearDraftHostSession,
   clearOwnedDraftHostSession,
   loadActiveDraftPod,
@@ -1083,9 +1085,13 @@ describe("draftPersistence", () => {
       await expect(publishDraftHostLocator(secondPub)).rejects.toThrow("Draft host locator changed");
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(concurrent);
 
-      // Restore after third-party overwrite preserves third-party value
-      const thirdPartyPub = prepareDraftHostLocator(concurrent, makeMeta("pod-3", "DDDDD"));
-      await publishDraftHostLocator(thirdPartyPub);
+      // Restore after third-party overwrite preserves third-party value. The
+      // receipt is the publication as written: it records the plain locator
+      // it replaced as its predecessor, decided at the write.
+      let thirdPartyPub = prepareDraftHostLocator(concurrent, makeMeta("pod-3", "DDDDD"));
+      await publishDraftHostLocator(thirdPartyPub, (written) => { thirdPartyPub = written; });
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(thirdPartyPub.next);
+      expect(JSON.parse(thirdPartyPub.next).predecessor?.pod).toEqual(JSON.parse(concurrent));
       const newerThirdParty = JSON.stringify(makeMeta("pod-newer", "EEEEE"));
       localStorage.setItem(ACTIVE_DRAFT_POD_KEY, newerThirdParty);
       await restoreDraftHostLocator(thirdPartyPub);
@@ -1094,14 +1100,16 @@ describe("draftPersistence", () => {
       // Write-then-throw on setItem restores prior string value
       const priorString = captureDraftHostLocator();
       expect(priorString).toBe(newerThirdParty);
-      const writeThrowPub = prepareDraftHostLocator(priorString, makeMeta("pod-4", "FFFFF"));
+      let writeThrowPub = prepareDraftHostLocator(priorString, makeMeta("pod-4", "FFFFF"));
       const origSetItem = localStorage.setItem.bind(localStorage);
       const setItemSpy = vi.spyOn(localStorage, "setItem").mockImplementationOnce((key: string, value: string) => {
         origSetItem(key, value);
         throw new Error("quota after write");
       });
-      await expect(publishDraftHostLocator(writeThrowPub)).rejects.toThrow("quota after write");
+      await expect(publishDraftHostLocator(writeThrowPub, (written) => { writeThrowPub = written; }))
+        .rejects.toThrow("quota after write");
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(writeThrowPub.next);
+      expect(JSON.parse(writeThrowPub.next).predecessor?.pod).toEqual(JSON.parse(priorString!));
       setItemSpy.mockRestore();
       await restoreDraftHostLocator(writeThrowPub);
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(priorString);
@@ -1120,9 +1128,11 @@ describe("draftPersistence", () => {
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBeNull();
 
       // Readback mismatch during restore throws compensation failure
-      const mismatchPub = prepareDraftHostLocator(priorString, makeMeta("pod-6", "HHHHH"));
+      let mismatchPub = prepareDraftHostLocator(priorString, makeMeta("pod-6", "HHHHH"));
       localStorage.setItem(ACTIVE_DRAFT_POD_KEY, priorString!);
-      await publishDraftHostLocator(mismatchPub);
+      await publishDraftHostLocator(mismatchPub, (written) => { mismatchPub = written; });
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(mismatchPub.next);
+      expect(JSON.parse(mismatchPub.next).predecessor?.pod).toEqual(JSON.parse(priorString!));
       const noopRestore = vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => {});
       await expect(restoreDraftHostLocator(mismatchPub)).rejects.toThrow(
         "Draft host locator compensation failed",
@@ -1214,8 +1224,11 @@ describe("draftPersistence", () => {
 
       it("keeps a locator that carries a predecessor readable and clearable by its capture", async () => {
         const unfinished = podMeta("pod-B", "BBBBB");
-        const publication = prepareDraftHostLocator(null, unfinished, podMeta("pod-A", "AAAAA"));
-        await publishDraftHostLocator(publication);
+        const committed = prepareDraftHostLocator(null, podMeta("pod-A", "AAAAA"));
+        await publishDraftHostLocator(committed);
+        let publication = prepareDraftHostLocator(committed.next, unfinished, podMeta("pod-A", "AAAAA"));
+        await publishDraftHostLocator(publication, (written) => { publication = written; });
+        expect(captureDraftHostLocator()).toBe(publication.next);
 
         const active = inspectActiveDraftPod();
         expect(active).toMatchObject({
@@ -1230,7 +1243,9 @@ describe("draftPersistence", () => {
       it("reads an ended record behind a locator as that pod's end, not as an unfinished publication", async () => {
         await saveDraftHostSession("pod-B", sessionNaming("pod-B", "BBBBB", '{"status":"Complete"}'));
         await saveDraftHostSession("pod-A", sessionNaming("pod-A", "AAAAA"));
-        await publishDraftHostLocator(prepareDraftHostLocator(null, podMeta("pod-B", "BBBBB"), podMeta("pod-A", "AAAAA")));
+        const committed = prepareDraftHostLocator(null, podMeta("pod-A", "AAAAA"));
+        await publishDraftHostLocator(committed);
+        await publishDraftHostLocator(prepareDraftHostLocator(committed.next, podMeta("pod-B", "BBBBB"), podMeta("pod-A", "AAAAA")));
         const active = inspectActiveDraftPod();
         expect(active.type).toBe("present");
         if (active.type !== "present") return;
@@ -1240,6 +1255,117 @@ describe("draftPersistence", () => {
 
         expect(resolution.via).toBe("locator");
         expect(resolution.loaded.type).toBe("terminal");
+      });
+
+      /** A locator recording `pod-A` as the predecessor of the unfinished `pod-B`, with `pod-A` committed. */
+      async function unfinishedOverCommitted() {
+        await saveDraftHostSession("pod-A", sessionNaming("pod-A", "AAAAA"));
+        const publication = prepareDraftHostLocator(null, podMeta("pod-B", "BBBBB"), podMeta("pod-A", "AAAAA"));
+        return JSON.parse(publication.next) as Parameters<typeof resolveActiveDraftPod>[0];
+      }
+
+      it("follows a recorded predecessor when no landing is marked, as for a locator an earlier build wrote", async () => {
+        const meta = await unfinishedOverCommitted();
+        expect(mockStore.has(ACTIVE_DRAFT_POD_LANDING_KEY)).toBe(false);
+
+        await expect(resolveActiveDraftPod(meta, loadDraftHostSession)).resolves.toMatchObject({
+          via: "predecessor",
+          pod: { id: "pod-A" },
+          loaded: { type: "admitted" },
+        });
+      });
+
+      it.each([
+        ["a number", 42],
+        ["an object", {}],
+        ["an empty string", ""],
+      ])("reads a landing mark holding %s as no mark and follows the predecessor", async (_label, value) => {
+        const meta = await unfinishedOverCommitted();
+        mockStore.set(ACTIVE_DRAFT_POD_LANDING_KEY, value);
+
+        await expect(resolveActiveDraftPod(meta, loadDraftHostSession)).resolves.toMatchObject({
+          via: "predecessor",
+          pod: { id: "pod-A" },
+          loaded: { type: "admitted" },
+        });
+      });
+
+      it("reads an unreadable landing mark as a read failure of the locator's own pod", async () => {
+        const meta = await unfinishedOverCommitted();
+        const unreadable = new Error("mark unreadable");
+        idb.get.mockImplementation((key) => key === ACTIVE_DRAFT_POD_LANDING_KEY
+          ? Promise.reject(unreadable)
+          : Promise.resolve(mockStore.get(key) ?? undefined));
+
+        await expect(resolveActiveDraftPod(meta, loadDraftHostSession)).resolves.toEqual({
+          pod: meta,
+          loaded: { type: "readFailure", error: unreadable },
+          via: "locator",
+        });
+      });
+
+      describe("the reader's guarded clear", () => {
+        const captureOf = (meta: { id: string; roomCode: string; updatedAt: number }) => ({
+          id: meta.id,
+          roomCode: meta.roomCode,
+          updatedAt: meta.updatedAt,
+        });
+        const storedCapture = () => {
+          const active = inspectActiveDraftPod();
+          return active.type === "present" ? active.capture : null;
+        };
+
+        it.each([
+          ["ended", sessionNaming("pod-B", "BBBBB", '{"status":"Complete"}')],
+          ["naming another pod", sessionNaming("pod-B", "CCCCC")],
+        ])("clears a locator whose record is %s", async (_label, session) => {
+          const meta = podMeta("pod-B", "BBBBB");
+          saveActiveDraftPod(meta);
+          await saveDraftHostSession("pod-B", session);
+
+          await expect(clearActiveDraftPodIfUnresumable(captureOf(meta), loadDraftHostSession))
+            .resolves.toEqual({ type: "cleared" });
+          expect(captureDraftHostLocator()).toBeNull();
+        });
+
+        it("keeps a locator whose record landed since, with the locator's capture", async () => {
+          const meta = podMeta("pod-B", "BBBBB");
+          saveActiveDraftPod(meta);
+          await saveDraftHostSession("pod-B", sessionNaming("pod-B", "BBBBB"));
+
+          await expect(clearActiveDraftPodIfUnresumable(captureOf(meta), loadDraftHostSession))
+            .resolves.toEqual({ type: "kept", capture: storedCapture() });
+          expect(captureDraftHostLocator()).toBe(JSON.stringify(meta));
+        });
+
+        it("keeps a locator that replaced the captured one, with the replacement's capture", async () => {
+          const meta = podMeta("pod-B", "BBBBB");
+          const replacement = podMeta("pod-C", "CCCCC");
+          saveActiveDraftPod(replacement);
+
+          await expect(clearActiveDraftPodIfUnresumable(captureOf(meta), loadDraftHostSession))
+            .resolves.toEqual({ type: "kept", capture: captureOf(replacement) });
+          expect(storedCapture()).toEqual(captureOf(replacement));
+        });
+
+        it("reports a missing locator and removes nothing", async () => {
+          const meta = podMeta("pod-B", "BBBBB");
+
+          await expect(clearActiveDraftPodIfUnresumable(captureOf(meta), loadDraftHostSession))
+            .resolves.toEqual({ type: "missing" });
+          expect(captureDraftHostLocator()).toBeNull();
+        });
+
+        it("keeps the locator when its record read does not answer within the bound", async () => {
+          const meta = podMeta("pod-B", "BBBBB");
+          saveActiveDraftPod(meta);
+          const unanswered = vi.fn(() => new Promise<DraftHostSessionLoadResult>(() => {}));
+
+          await expect(clearActiveDraftPodIfUnresumable(captureOf(meta), unanswered))
+            .resolves.toEqual({ type: "kept", capture: storedCapture() });
+          expect(unanswered).toHaveBeenCalledWith("pod-B");
+          expect(captureDraftHostLocator()).toBe(JSON.stringify(meta));
+        });
       });
     });
   });

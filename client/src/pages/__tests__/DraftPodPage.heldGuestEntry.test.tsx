@@ -226,6 +226,11 @@ describe("DraftPodPage entry with a held session", () => {
 
   it("with no held session, auto entry resumes the saved host record", async () => {
     presentHostRecord();
+    // The stored locator leads to the saved hosted pod the reader shows (under
+    // a canonical room code: the fixture's own code is not one, so a locator
+    // carrying it would not be readable).
+    const { saveActiveDraftPod } = await import("../../services/draftPersistence");
+    saveActiveDraftPod({ ...hostMeta, roomCode: "HSTDA" } as Parameters<typeof saveActiveDraftPod>[0]);
     await arrive("/draft-pod");
 
     expect(hostAd.ctor).toHaveBeenCalledTimes(1);
@@ -246,6 +251,11 @@ describe("DraftPodPage entry with a held session", () => {
 
   it("explicit host entry with a held guest switches to the saved hosted pod", async () => {
     presentHostRecord();
+    // The stored locator leads to the saved hosted pod the reader shows (under
+    // a canonical room code: the fixture's own code is not one, so a locator
+    // carrying it would not be readable).
+    const { saveActiveDraftPod } = await import("../../services/draftPersistence");
+    saveActiveDraftPod({ ...hostMeta, roomCode: "HSTDA" } as Parameters<typeof saveActiveDraftPod>[0]);
     await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
     await arrive("/draft-pod?entry=host");
 
@@ -258,6 +268,11 @@ describe("DraftPodPage entry with a held session", () => {
     useDraftPodStore.getState().reset();
     expect(useDraftPodStore.getState().config).toMatchObject({ setCode: "", packs: [] });
     presentHostRecord();
+    // The stored locator leads to the saved hosted pod the reader shows (under
+    // a canonical room code: the fixture's own code is not one, so a locator
+    // carrying it would not be readable).
+    const { saveActiveDraftPod } = await import("../../services/draftPersistence");
+    saveActiveDraftPod({ ...hostMeta, roomCode: "HSTDA" } as Parameters<typeof saveActiveDraftPod>[0]);
     await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
     await arrive("/draft-pod?entry=host");
 

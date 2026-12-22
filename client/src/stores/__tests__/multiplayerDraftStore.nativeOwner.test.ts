@@ -413,6 +413,7 @@ import { Draft27IncompatibilityError } from "../../adapter/draft-compatibility";
 import {
   getDraftStore,
   publishActiveNativeDraft,
+  saveActiveDraftPod,
   saveNativeDraftCapability,
   withActiveDraftPointer,
 } from "../../services/draftPersistence";
@@ -490,6 +491,22 @@ function recoveryOf(persistenceId: string): Parameters<DraftStore["resumeHostedD
     config: { ...hostConfig, persistenceId, recovery: { session: { persistenceId } } },
     isCurrent: () => true,
   } as unknown as Parameters<DraftStore["resumeHostedDraft"]>[0];
+}
+
+/** Leads the stored host locator to a saved pod, as that pod's last progress write left it a minute ago. */
+function storeLocatorOf(persistenceId: string): void {
+  saveActiveDraftPod({
+    id: persistenceId,
+    roomCode: "ABCDE",
+    kind: "Premier",
+    podSize: 8,
+    hostDisplayName: "Host",
+    tournamentFormat: "Swiss",
+    podPolicy: "Competitive",
+    phase: "lobby",
+    pickCount: 0,
+    updatedAt: Date.now() - 60_000,
+  });
 }
 
 const store = () => useMultiplayerDraftStore.getState();
@@ -1792,6 +1809,7 @@ describe("the native draft owner", () => {
             await restoreC.promise;
             await driveHostInstallation(config, installation);
           });
+          storeLocatorOf("C-POD");
           recovering = store().resumeHostedDraft(recoveryOf("C-POD"));
           // Reach: C's provisional host began initializing before A's release.
           await vi.waitFor(() => expect(hosts.instances).toHaveLength(2));

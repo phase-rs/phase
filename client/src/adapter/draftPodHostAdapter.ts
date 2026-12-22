@@ -612,7 +612,10 @@ export class DraftPodHostAdapter {
               if (prepared.locator) {
                 locator = prepared.locator;
                 try {
-                  await publishDraftHostLocator(locator);
+                  // The publication decides its recorded predecessor as it writes.
+                  await publishDraftHostLocator(locator, (written) => {
+                    locator = written;
+                  });
                 } catch (publishError) {
                   // A refused transaction wrote nothing, so there is nothing to restore.
                   if (publishError instanceof DraftHostLocatorUnavailable) locator = null;
@@ -635,7 +638,7 @@ export class DraftPodHostAdapter {
                 this.pendingDispose = null;
               };
               if (transfer) {
-                await transfer.promote(decideCommit);
+                await transfer.promote(decideCommit, locator?.predecessorToken ?? null);
               } else {
                 decideCommit();
               }
