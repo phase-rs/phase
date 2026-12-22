@@ -5930,6 +5930,146 @@ fn pending_whole_redirect_can_add_a_dealer_to_a_fully_covered_recipient() {
     assert_eq!(life(&runner, P1), 20);
 }
 
+/// CR 509.2 + CR 614.9: set up the shield and redirect after blocks.
+fn guard_after_blocks(name: &str, text: &str) -> (GameRunner, ObjectId, ObjectId, [ObjectId; 3]) {
+    let mut scenario = scenario();
+    let [first, second] = [(); 2].map(|()| {
+        scenario
+            .add_creature(P0, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id()
+    });
+    let rats = scenario
+        .add_creature(P0, "Typhoid Rats", 1, 1)
+        .with_subtypes(vec!["Rat"])
+        .from_oracle_text_with_keywords(
+            &["Deathtouch"],
+            "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)",
+        )
+        .id();
+    let guard = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Palace Guard",
+            1,
+            4,
+            "This creature can block any number of creatures.",
+        )
+        .with_subtypes(vec!["Human", "Soldier"])
+        .id();
+    let nomads = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Nomads en-Kor",
+            1,
+            1,
+            "{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead.",
+        )
+        .with_subtypes(vec!["Kor", "Nomad", "Soldier"])
+        .id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P1, name, true, text)
+        .id();
+    let mut runner = scenario.build();
+    let attackers = [first, second, rats];
+    runner.pass_both_players();
+    runner
+        .declare_attackers(&attackers.map(|id| (id, AttackTarget::Player(P1))))
+        .unwrap();
+    runner.pass_both_players();
+    runner
+        .declare_blockers(&[(guard, first), (guard, second), (nomads, rats)])
+        .unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(spell).target_object(guard).resolve();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.activate(nomads, 0).target_object(guard).resolve();
+    assert_at_rest(&runner);
+    (runner, guard, nomads, attackers)
+}
+
+/// CR 510.2 + CR 615.7: all five points fit, including the Rats' point.
+#[test]
+fn redirect_into_guard_hold_at_bay_covers_combat_without_a_prompt() {
+    let (mut runner, guard, nomads, _) = guard_after_blocks(
+        "Hold at Bay",
+        "Prevent the next 7 damage that would be dealt to any target this turn.",
+    );
+    let outcome = runner.combat_damage();
+    assert_at_rest(&runner);
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+    assert_eq!(zone(&runner, guard), Zone::Battlefield);
+    assert_eq!(zone(&runner, nomads), Zone::Battlefield);
+    assert_eq!(damage(&runner, guard), 0);
+    let prevented: u32 = outcome
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented { target, amount, .. }
+                if *target == object_target(guard) =>
+            {
+                Some(*amount)
+            }
+            _ => None,
+        })
+        .sum();
+    assert_eq!(prevented, 5);
+    let [shield] = runner.state().objects[&guard]
+        .replacement_definitions
+        .as_slice()
+    else {
+        panic!("expected one Hold at Bay shield on Palace Guard");
+    };
+    assert!(!shield.is_consumed);
+    assert_eq!(
+        shield.shield_kind,
+        ShieldKind::Prevention {
+            amount: PreventionAmount::Next(2)
+        }
+    );
+}
+
+/// CR 615.7 + CR 616.1f: redirect first, then spend one point on the Rats.
+#[test]
+fn redirect_into_guard_mending_hands_offers_all_three_dealers() {
+    let (mut runner, guard, nomads, [first, second, rats]) =
+        guard_after_blocks("Mending Hands", MENDING_HANDS);
+    let mut events = runner.combat_damage().events().to_vec();
+    assert_damage_chooser(&runner, P1);
+    choose(&mut runner, &mut events, |candidate| {
+        candidate.damage.as_ref().is_some_and(|damage| {
+            damage
+                .rows
+                .iter()
+                .any(|row| row.recipient == object_target(nomads) && row.source == Some(rats))
+        })
+    });
+    prevent_point(
+        &mut runner,
+        &mut events,
+        object_target(guard),
+        &[first, second, rats],
+        rats,
+    );
+    for chosen in [first, second, first] {
+        prevent_point(
+            &mut runner,
+            &mut events,
+            object_target(guard),
+            &[first, second],
+            chosen,
+        );
+    }
+    assert_at_rest(&runner);
+    assert_eq!(zone(&runner, guard), Zone::Battlefield);
+    assert_eq!(damage(&runner, guard), 1);
+    assert!(runner.state().objects[&guard]
+        .replacement_definitions
+        .as_slice()
+        .iter()
+        .all(|shield| shield.is_consumed));
+}
+
 /// CR 510.2 + CR 615.7 + CR 616.1 + CR 616.2: Pariah and Nomads can
 /// bring a third dealer to the Guard before either Bear spends its shield.
 #[test]
