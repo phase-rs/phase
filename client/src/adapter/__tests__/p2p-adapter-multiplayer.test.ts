@@ -8561,6 +8561,56 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       );
       adapter.dispose();
     });
+
+    it.each([
+      ["Tournament", {}, 1],
+      ["Interactive", { 1: "AllTurns" }, 0],
+      ["Off", { 1: "AllTurns" }, 0],
+    ] as const)("acknowledges a guest that reconnects before the mode read answers with its key released (%s)", async (mode, ackKeys, releases) => {
+      const { adapter, emitConnection } = makeHost(3, 5_000, undefined, undefined, {
+        match_type: "Bo1",
+        loop_detection: { type: "Off" },
+      });
+      const resumed: string[] = [];
+      adapter.onEvent((e) => { if (e.type === "gameResumed") resumed.push("RESUMED"); });
+      await adapter.initialize();
+      const guest = await joinGuest(emitConnection, EMPTY_DECK);
+      await joinGuest(emitConnection, EMPTY_DECK);
+      await adapter.initializeGame();
+      await flushPromises(20);
+      const setup = (await guest.getSentMessages()).find((m) => (m as P2PMessage).type === "game_setup") as Extract<P2PMessage, { type: "game_setup" }>;
+
+      // The engine worker runs posted calls in post order, each answering on a later macrotask.
+      let keyHeld = true;
+      let worker: Promise<unknown> = Promise.resolve();
+      const fifo = <T,>(run: () => T): Promise<T> => {
+        const answer = worker.then(() => new Promise<T>((resolve) => setTimeout(() => resolve(run()), 0)));
+        worker = answer.then(() => undefined, () => undefined);
+        return answer;
+      };
+      const held = () => (keyHeld ? { 1: "AllTurns" } : {});
+      const submitImpl = mockSubmitAction.getMockImplementation();
+      mocks.getState.mockImplementation(() => fifo(() => ({ ...remoteState("live"), loop_detection: { type: mode }, loop_keys_held: held() })) as never);
+      mockGetViewerSnapshot.mockImplementation((pid: number) => fifo(() => ({ state: { filteredFor: pid, players: [], loop_keys_held: held() }, actions: [], autoPassRecommended: false })) as never);
+      mockSubmitAction.mockClear();
+      mockSubmitAction.mockImplementation(((action: GameAction) => fifo(() => {
+        if (action.type === "SetLoopRecordingKey") keyHeld = false;
+        return { events: [], log_entries: [] };
+      })) as never);
+      mocks.pendingTakeback.mockImplementation(() => fifo(() => null));
+      try {
+        guest.simulateClose();
+        const returning = await joinGuest(emitConnection, { type: "reconnect", playerToken: setup.playerToken! });
+        await vi.waitFor(() => expect(resumed).toContain("RESUMED"), { timeout: 3000 });
+
+        const ack = (await returning.getSentMessages()).find((m) => (m as P2PMessage).type === "reconnect_ack") as { state: { loop_keys_held?: unknown } };
+        expect(ack.state.loop_keys_held).toEqual(ackKeys);
+        expect(mockSubmitAction.mock.calls.filter(([action]) => (action as GameAction).type === "SetLoopRecordingKey")).toHaveLength(releases);
+      } finally {
+        mockSubmitAction.mockImplementation(submitImpl!);
+        adapter.dispose();
+      }
+    });
   });
 });
 

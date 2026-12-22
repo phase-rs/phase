@@ -7136,15 +7136,18 @@ export class P2PHostAdapter implements EngineAdapter {
   private releaseAwaySeatLoopKey(pid: PlayerId): void {
     if (this.nativeBridge) return;
     const release: GameAction = { type: "SetLoopRecordingKey", data: { key: "Released" } };
-    // The engine owns the mode; a resumed host's `matchConfig` comes from a URL that may omit it.
-    void (async () => {
-      if ((await this.wasm.getState())?.loop_detection?.type !== "Tournament") return;
-      await this.applyBrowserMutation(() => this.wasm.submitAction(release, pid));
-    })().catch((err) => {
+    const traceError = (err: unknown) => {
       traceAdapter("Host", "away-seat-loop-key-release-error", {
         error: err instanceof Error ? err.message : String(err),
       });
-    });
+    };
+    // Queued so a reconnect handoff for this seat, which queues behind it, reads the engine after the release is posted.
+    void this.enqueueDelivery(async () => {
+      // The engine owns the mode; a resumed host's `matchConfig` comes from a URL that may omit it.
+      if ((await this.wasm.getState())?.loop_detection?.type !== "Tournament") return;
+      // Posted here but not awaited: `applyBrowserMutation` can enqueue a delivery, which would wait on this one.
+      void this.applyBrowserMutation(() => this.wasm.submitAction(release, pid)).catch(traceError);
+    }).catch(traceError);
   }
 
   publishPendingDisconnect(listener: P2PAdapterEventListener): void {
