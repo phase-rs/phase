@@ -143,8 +143,9 @@ pub fn snapshot(state: &GameState) -> Option<RangeSnapshot> {
 /// CR 801.2d + CR 108.4/108.4a: the players whose range decides whether
 /// `object_id` is within an observer's range of influence — the controller
 /// on the battlefield (CR 110.2) or the stack (CR 112.2), else the owner —
-/// plus a battle's protector (CR 801.2d, second sentence). Empty when the id
-/// names neither a known object nor a stack entry.
+/// plus a battlefield battle's protector (CR 801.2d, second sentence; CR
+/// 400.7 admits no off-battlefield protector). Empty when the id names
+/// neither a known object nor a stack entry.
 pub fn object_authorities(state: &GameState, object_id: ObjectId) -> Vec<PlayerId> {
     let mut authorities = Vec::new();
     if state.battlefield.contains(&object_id) {
@@ -160,13 +161,21 @@ pub fn object_authorities(state: &GameState, object_id: ObjectId) -> Vec<PlayerI
     } else if let Some(object) = state.objects.get(&object_id) {
         authorities.push(object.owner);
     }
-    if let Some(protector) = state
-        .objects
-        .get(&object_id)
-        .and_then(|object| object.protector())
-    {
-        if !authorities.contains(&protector) {
-            authorities.push(protector);
+    // CR 400.7 + CR 310.9a: the protector is designated as the battle
+    // enters the battlefield, and a zone change makes a new object with no
+    // memory of its previous existence. `protector()` reads unzoned chosen
+    // attributes the zone pipeline clears only on battlefield entry, so an
+    // off-battlefield battle would report a phantom protector — gate on
+    // battlefield membership.
+    if state.battlefield.contains(&object_id) {
+        if let Some(protector) = state
+            .objects
+            .get(&object_id)
+            .and_then(|object| object.protector())
+        {
+            if !authorities.contains(&protector) {
+                authorities.push(protector);
+            }
         }
     }
     authorities

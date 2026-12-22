@@ -265,7 +265,8 @@ fn turn_one_snapshot_seeded_on_skip_mulligan_path() {
 }
 
 /// V-04 negative siblings + V-10: unlimited config leaves the snapshot
-/// `None` on both start paths while the game proceeds normally.
+/// `None` on both start paths and across `start_next_turn` while the game
+/// proceeds normally.
 #[test]
 fn unlimited_config_leaves_snapshot_none_on_both_start_paths() {
     for entry in [0, 1] {
@@ -287,6 +288,16 @@ fn unlimited_config_leaves_snapshot_none_on_both_start_paths() {
             matches!(result.waiting_for, WaitingFor::Priority { .. }),
             "path {entry}: must settle at Priority, got {:?}",
             result.waiting_for
+        );
+        let mut turn_events = Vec::new();
+        turns::start_next_turn(runner.state_mut(), &mut turn_events);
+        assert!(
+            turn_started(&turn_events, PlayerId(1), 2),
+            "path {entry}: turn 2 must begin"
+        );
+        assert!(
+            runner.state().range_snapshot.is_none(),
+            "path {entry}: unlimited must not snapshot at turn 2"
         );
     }
 }
@@ -596,6 +607,63 @@ fn battle_object_authority_adds_its_protector() {
         "P4 reaches neither controller P2 nor protector P1"
     );
     assert_eq!(range::object_authorities(state, lonely), vec![PlayerId(1)]);
+}
+
+/// V-09d hostile: a battle off the battlefield has no protector (CR 400.7
+/// + CR 310.9a) — a graveyard battle with a stale protector attribute
+/// reports owner-only authorities. Witness shape: Noxious Revival ("Put
+/// target card from a graveyard on top of its owner's library") naming a
+/// battle card whose owner P2 is out of P0's range while the stale
+/// protector P1 is in range. Revert-failing: drop the battlefield gate and
+/// the stale P1 protector leaks into the authorities.
+#[test]
+fn graveyard_battle_with_stale_protector_is_owner_only() {
+    let mut scenario = five_seat_limited(1);
+    let fallen_siege = scenario
+        .add_creature_to_graveyard(PlayerId(2), "Fallen Siege", 0, 5)
+        .id();
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        let obj = state.objects.get_mut(&fallen_siege).expect("staged siege");
+        obj.card_types.core_types.push(CoreType::Battle);
+        obj.base_card_types = obj.card_types.clone();
+        // Stale: the protector designated when this battle was last on the
+        // battlefield (CR 310.9a); the zone pipeline clears chosen
+        // attributes only on battlefield entry, so it survives off it.
+        obj.chosen_attributes
+            .push(ChosenAttribute::Player(PlayerId(1)));
+    }
+    let started = engine::start_game_skip_mulligan(runner.state_mut());
+    assert!(
+        turn_started(&started.events, PlayerId(0), 1),
+        "turn 1 must begin for the starting player"
+    );
+    let state = runner.state();
+    assert!(
+        !state.battlefield.contains(&fallen_siege),
+        "fixture must be off the battlefield"
+    );
+    // Reach-guard: the stale attribute survived setup, so the test reaches
+    // the gated arm rather than the no-protector path.
+    assert_eq!(
+        state
+            .objects
+            .get(&fallen_siege)
+            .expect("staged siege")
+            .protector(),
+        Some(PlayerId(1)),
+        "stale protector attribute must survive to the assertion"
+    );
+    let snapshot = state.range_snapshot.as_ref().expect("snapshot");
+    assert_eq!(
+        range::object_authorities(state, fallen_siege),
+        vec![PlayerId(2)]
+    );
+    assert!(
+        !range::object_in_range(state, snapshot, PlayerId(0), fallen_siege),
+        "owner P2 is out of P0's range; stale protector P1 must not decide"
+    );
 }
 
 /// An id naming neither a known object nor a stack entry has no authority
