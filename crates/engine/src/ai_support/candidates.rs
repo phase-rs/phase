@@ -5348,7 +5348,10 @@ fn priority_actions_with_probe_inner(
                             // CR 602.5 + CR 702.122a: Do not offer Crew when a
                             // `CantActivateDuring` static blocks this Vehicle's abilities.
                             if casting::non_mana_keyword_activation_block_reason(
-                                state, player, obj_id,
+                                state,
+                                player,
+                                obj_id,
+                                split_second_active,
                             )
                             .is_some()
                             {
@@ -5404,8 +5407,13 @@ fn priority_actions_with_probe_inner(
                     }
                     // CR 602.5 + CR 702.171a: Do not offer Saddle when blocked by
                     // a `CantActivateDuring` static.
-                    if casting::non_mana_keyword_activation_block_reason(state, player, obj_id)
-                        .is_some()
+                    if casting::non_mana_keyword_activation_block_reason(
+                        state,
+                        player,
+                        obj_id,
+                        split_second_active,
+                    )
+                    .is_some()
                     {
                         continue;
                     }
@@ -5446,8 +5454,13 @@ fn priority_actions_with_probe_inner(
                     }
                     // CR 602.5 + CR 702.184a: Do not offer Station when blocked by
                     // a `CantActivateDuring` static.
-                    if casting::non_mana_keyword_activation_block_reason(state, player, obj_id)
-                        .is_some()
+                    if casting::non_mana_keyword_activation_block_reason(
+                        state,
+                        player,
+                        obj_id,
+                        split_second_active,
+                    )
+                    .is_some()
                     {
                         continue;
                     }
@@ -5517,8 +5530,13 @@ fn priority_actions_with_probe_inner(
         for (ninjutsu_object_id, _card_id, variant, cost) in &family_cards {
             // CR 602.5 + CR 702.49a: Do not offer Ninjutsu when blocked by a
             // `CantActivateDuring` static.
-            if casting::non_mana_keyword_activation_block_reason(state, player, *ninjutsu_object_id)
-                .is_some()
+            if casting::non_mana_keyword_activation_block_reason(
+                state,
+                player,
+                *ninjutsu_object_id,
+                split_second_active,
+            )
+            .is_some()
             {
                 continue;
             }

@@ -175,13 +175,21 @@ pub fn object_has_effective_keyword_kind(
 
 /// CR 702.61a: True when any spell on the stack has split second. While true,
 /// players can't cast spells or activate abilities that aren't mana abilities.
+///
+/// CR 608.2n: a resolving spell stays on the stack until the final part of its
+/// resolution, although its entry was popped from `state.stack` as it began.
 pub fn stack_has_split_second(state: &GameState) -> bool {
-    state.stack.iter().any(|entry| {
+    let has_split_second = |id: ObjectId| {
         state
             .objects
-            .get(&entry.id)
+            .get(&id)
             .is_some_and(|obj| has_keyword(obj, &Keyword::SplitSecond))
-    })
+    };
+    state.stack.iter().any(|entry| has_split_second(entry.id))
+        || state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+            has_split_second(entry.id)
+                && super::stack::resolving_spell_is_still_on_the_stack(state, entry.id)
+        })
 }
 
 pub fn effective_flashback_cost(state: &GameState, object_id: ObjectId) -> Option<FlashbackCost> {
@@ -2087,7 +2095,12 @@ pub fn activate_ninjutsu(
     // activate abilities that aren't mana abilities. CR 702.49a: ninjutsu (and every
     // ninjutsu-family variant routed here) is an activated ability that isn't a mana ability.
     // CR 602.5: time-scoped `CantActivateDuring` statics prohibit it too.
-    match super::casting::non_mana_keyword_activation_block_reason(state, player, ninjutsu_obj_id) {
+    match super::casting::non_mana_keyword_activation_block_reason(
+        state,
+        player,
+        ninjutsu_obj_id,
+        stack_has_split_second(state),
+    ) {
         None => {}
         Some(super::casting::NonManaKeywordActivationBlock::SplitSecond) => {
             return Err(
@@ -2505,9 +2518,11 @@ pub fn ninjutsu_family_activatable_sources(
 
 /// Enumerates the Priority holder's finite Ninjutsu-family primers through the
 /// existing source, timing, cost, and return-creature authorities.
+/// `split_second_active` is this window's [`stack_has_split_second`].
 pub(in crate::game) fn priority_ninjutsu_announcements(
     state: &GameState,
     principal: &PriorityPrincipal,
+    split_second_active: bool,
 ) -> Vec<PriorityNinjutsuAnnouncement> {
     let player = principal.semantic_holder();
     ninjutsu_family_activatable_sources(state, player)
@@ -2521,6 +2536,7 @@ pub(in crate::game) fn priority_ninjutsu_announcements(
                     state,
                     player,
                     ninjutsu_object_id,
+                    split_second_active,
                 )
                 .is_none()
                 && crate::game::casting::can_pay_ability_mana_cost_after_auto_tap(
@@ -3994,7 +4010,8 @@ mod tests {
             .expect("an active-team priority holder has a principal");
 
         assert_eq!(
-            priority_ninjutsu_announcements(&state, &principal).len(),
+            priority_ninjutsu_announcements(&state, &principal, stack_has_split_second(&state))
+                .len(),
             1,
             "a teammate of the active player may take ninjutsu during the team's priority"
         );

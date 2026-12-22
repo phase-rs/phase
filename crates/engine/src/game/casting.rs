@@ -45193,12 +45193,17 @@ pub(crate) enum NonManaKeywordActivationBlock {
 /// `activating_source_id` that does not construct an `AbilityDefinition`.
 /// [`split_second_prevents_activation`] is the split-second check for
 /// activations that do.
+///
+/// `split_second_active` is [`super::keywords::stack_has_split_second`] for this
+/// state. A priority window reads it once for all its offers; the reducer and a
+/// stored prompt read it live.
 pub(crate) fn non_mana_keyword_activation_block_reason(
     state: &GameState,
     activator: PlayerId,
     activating_source_id: ObjectId,
+    split_second_active: bool,
 ) -> Option<NonManaKeywordActivationBlock> {
-    if super::keywords::stack_has_split_second(state) {
+    if split_second_active {
         return Some(NonManaKeywordActivationBlock::SplitSecond);
     }
     // CR 604.1: O(1) presence gate — no CantActivateDuring static means no restriction.

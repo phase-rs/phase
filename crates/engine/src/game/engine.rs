@@ -614,7 +614,8 @@ fn priority_preflight_candidates(
         );
 
         let (crew_announcements, station_announcements, saddle_announcements) =
-            crew_payment::priority_tap_payment_announcements(state, principal).into_partitioned();
+            crew_payment::priority_tap_payment_announcements(state, principal, split_second_active)
+                .into_partitioned();
         candidates.extend(
             crew_announcements
                 .into_iter()
@@ -642,7 +643,7 @@ fn priority_preflight_candidates(
         );
 
         candidates.extend(
-            keywords::priority_ninjutsu_announcements(state, principal)
+            keywords::priority_ninjutsu_announcements(state, principal, split_second_active)
                 .into_iter()
                 .map(PriorityAnnouncement::ActivateNinjutsu)
                 .map(PriorityPreflightCandidate::Announcement),
@@ -825,10 +826,19 @@ pub fn keyword_priority_preflight_for_tests(state: &GameState) -> KeywordPriorit
     let (crew, station, saddle, ninjutsu, play_face_down) =
         match priority_principal_for_preflight(state) {
             Ok(principal) => {
+                let split_second_active = super::keywords::stack_has_split_second(state);
                 let (crew, station, saddle) =
-                    super::crew_payment::priority_tap_payment_announcements(state, &principal)
-                        .into_partitioned();
-                let ninjutsu = super::keywords::priority_ninjutsu_announcements(state, &principal);
+                    super::crew_payment::priority_tap_payment_announcements(
+                        state,
+                        &principal,
+                        split_second_active,
+                    )
+                    .into_partitioned();
+                let ninjutsu = super::keywords::priority_ninjutsu_announcements(
+                    state,
+                    &principal,
+                    split_second_active,
+                );
                 let play_face_down =
                     super::morph::priority_play_face_down_announcements(state, &principal);
                 (
@@ -23883,7 +23893,12 @@ fn check_keyword_activation_allowed(
 ) -> Result<(), EngineError> {
     use super::casting::NonManaKeywordActivationBlock;
 
-    match super::casting::non_mana_keyword_activation_block_reason(state, player, source_id) {
+    match super::casting::non_mana_keyword_activation_block_reason(
+        state,
+        player,
+        source_id,
+        super::keywords::stack_has_split_second(state),
+    ) {
         None => Ok(()),
         Some(NonManaKeywordActivationBlock::SplitSecond) => Err(EngineError::ActionNotAllowed(
             "Split second prevents activating a non-mana ability".to_string(),
@@ -23990,6 +24005,66 @@ pub(super) fn refresh_equip_target_offer(state: &mut GameState) {
             valid_targets,
         });
     }
+}
+
+/// CR 602.5 + CR 702.61a: a crew, saddle or station prompt can outlive the
+/// moment its activation was allowed — a save made while split second didn't stop
+/// crew yet, or a prohibition that began with a concession. The announcement
+/// would refuse every creature, so the prompt lists none; nothing has been paid
+/// (CR 602.2b), so it can still be canceled. Equip has its own refresh,
+/// [`refresh_equip_target_offer`], and a ninjutsu-family activation has no prompt
+/// before it is announced.
+pub(super) fn withdraw_prohibited_tap_payment_offer(state: &mut GameState) {
+    let (player, source_id) = match &state.waiting_for {
+        WaitingFor::CrewVehicle {
+            player,
+            vehicle_id: source_id,
+            eligible_creatures,
+            ..
+        }
+        | WaitingFor::SaddleMount {
+            player,
+            mount_id: source_id,
+            eligible_creatures,
+            ..
+        }
+        | WaitingFor::StationTarget {
+            player,
+            spacecraft_id: source_id,
+            eligible_creatures,
+        } if !eligible_creatures.is_empty() => (*player, *source_id),
+        _ => return,
+    };
+    let split_second_active = super::keywords::stack_has_split_second(state);
+    if super::casting::non_mana_keyword_activation_block_reason(
+        state,
+        player,
+        source_id,
+        split_second_active,
+    )
+    .is_none()
+    {
+        return;
+    }
+    state.edit_waiting_for(|waiting_for| match waiting_for {
+        WaitingFor::CrewVehicle {
+            eligible_creatures,
+            contributions,
+            ..
+        }
+        | WaitingFor::SaddleMount {
+            eligible_creatures,
+            contributions,
+            ..
+        } => {
+            eligible_creatures.clear();
+            contributions.clear();
+        }
+        WaitingFor::StationTarget {
+            eligible_creatures, ..
+        } => eligible_creatures.clear(),
+        _ => {}
+    });
 }
 
 fn handle_equip_activation(
@@ -24504,14 +24579,6 @@ fn handle_station_announcement(
     creature_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 702.184a: Re-validate the chosen creature is still eligible (pending-effect
-    // time gap between activation and resolution). Mirrors the HarmonizeTap idiom.
-    if !eligible_creatures.contains(&creature_id) {
-        return Err(EngineError::InvalidAction(
-            "Creature not in eligible list".to_string(),
-        ));
-    }
-
     let spacecraft = state
         .objects
         .get(&spacecraft_id)
@@ -24523,6 +24590,14 @@ fn handle_station_announcement(
     }
     // CR 702.184a + CR 602.5: Re-check activation prohibitions at announcement.
     check_keyword_activation_allowed(state, player, spacecraft_id, "CR 702.184a")?;
+
+    // CR 702.184a: Re-validate the chosen creature is still eligible (pending-effect
+    // time gap between activation and resolution). Mirrors the HarmonizeTap idiom.
+    if !eligible_creatures.contains(&creature_id) {
+        return Err(EngineError::InvalidAction(
+            "Creature not in eligible list".to_string(),
+        ));
+    }
 
     let creature = state
         .objects
