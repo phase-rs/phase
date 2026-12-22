@@ -7741,8 +7741,11 @@ fn migrate_legacy_token_batch_applied_sets(value: &mut Value, version: u64) {
     }
 }
 
-/// CR 705.1 + CR 614.1a: a coin keep prompt written up to v26 holds one flip's coins as
-/// booleans (`results`, true = won) with `keep_count: 1`; it is a prompt with one set.
+/// CR 614.1a: a coin keep prompt written up to v26 holds one flip's coins as booleans
+/// (`results`, true = won) with `keep_count: 1`; it is a prompt with one set.
+///
+/// Visits the whole payload: besides the open prompt, this turn's rules journal keeps
+/// every prompt it opened, answered or not.
 ///
 /// Keyed on the old field names as well as the version, because an undeclared raw
 /// payload is dated by other evidence. Every shipped writer kept exactly one coin, so
@@ -7751,30 +7754,40 @@ fn migrate_legacy_coin_keep_prompt(value: &mut Value, version: u64) -> Result<()
     if version > LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION {
         return Ok(());
     }
-    let Some(prompt) = value
-        .get_mut("waiting_for")
-        .filter(|prompt| prompt["type"] == "CoinFlipKeepChoice")
-        .and_then(|prompt| prompt.get_mut("data"))
-        .and_then(Value::as_object_mut)
-        .filter(|prompt| prompt.contains_key("results"))
-    else {
+    match value {
+        Value::Array(values) => values
+            .iter_mut()
+            .try_for_each(|value| migrate_legacy_coin_keep_prompt(value, version)),
+        Value::Object(object) => {
+            if object.get("type").and_then(Value::as_str) == Some("CoinFlipKeepChoice") {
+                if let Some(prompt) = object.get_mut("data").and_then(Value::as_object_mut) {
+                    migrate_legacy_coin_keep_prompt_data(prompt)?;
+                }
+                return Ok(());
+            }
+            object
+                .values_mut()
+                .try_for_each(|value| migrate_legacy_coin_keep_prompt(value, version))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// One prompt of [`migrate_legacy_coin_keep_prompt`].
+fn migrate_legacy_coin_keep_prompt_data(
+    prompt: &mut serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    let Some(results) = prompt.remove("results") else {
         return Ok(());
     };
-    if prompt.get("keep_count") != Some(&Value::from(1)) {
+    if prompt.remove("keep_count") != Some(Value::from(1)) {
         return Err("a legacy coin keep prompt must keep exactly one coin".to_string());
     }
-    let coins = prompt
-        .get("results")
-        .cloned()
-        .map(serde_json::from_value::<Vec<bool>>)
-        .transpose()
+    let coins = serde_json::from_value::<Vec<bool>>(results)
         .map_err(|error| format!("invalid legacy coin keep prompt: {error}"))?
-        .unwrap_or_default()
         .into_iter()
         .map(CoinFlipResult::from_won)
         .collect::<Vec<_>>();
-    prompt.remove("results");
-    prompt.remove("keep_count");
     prompt.insert(
         "sets".to_string(),
         serde_json::to_value([coins]).map_err(|error| error.to_string())?,
