@@ -2305,6 +2305,14 @@ pub(crate) enum PutImperativeAst {
         /// only for the iteration member of a per-member for-each
         /// (`ParseContext::iterated_member_ref`); lowered as an `Attach` sub.
         attach_host: Option<TargetFilter>,
+        /// CR 608.2c: the grammatical number of a tracked-set noun phrase.
+        /// `Singular` is an indefinite "a/an/one <type> card … this way" or
+        /// "… from among them/those cards" (Anzrag's Rampage: "put a creature
+        /// card exiled this way onto the battlefield"), which names ONE member
+        /// of the set, chosen as the instruction is followed. `Plural` ("put
+        /// them", "put those cards", and every non-anaphoric put) keeps the
+        /// whole-set reading the lowering gives a tracked-set target.
+        tracked_set_number: AnaphorNumber,
     },
     /// CR 400.7 + CR 110.2a: Mass put effects ("put all creature cards from all
     /// graveyards onto the battlefield") lower to `Effect::ChangeZoneAll`.

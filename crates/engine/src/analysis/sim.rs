@@ -351,6 +351,7 @@ mod tests {
             GameEvent::PermanentSacrificed {
                 object_id: ObjectId(23),
                 player_id: PlayerId(0),
+                incarnation: None,
             },
             GameEvent::PlayerPerformedAction {
                 player_id: PlayerId(0),

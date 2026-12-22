@@ -8,7 +8,9 @@
 use engine::game::object_reads::Reader;
 use std::collections::BTreeMap;
 
-use engine::ai_support::{legal_actions, legal_actions_full};
+use engine::ai_support::{
+    legal_actions, legal_actions_for_viewer, legal_actions_full, LegalActionsFull,
+};
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::{CountedTake, ShortcutResponse, UnperformableCause, WinKind};
 use engine::analysis::repetition_delta::{
@@ -18,6 +20,7 @@ use engine::analysis::repetition_delta::{
 use engine::analysis::resource::{
     ObjectGrowthVerdict, PeriodSignature, ResourceAxis, SignatureScope,
 };
+use engine::game::derived_views::derive_filtered_views;
 use engine::game::engine::{apply, EngineError};
 use engine::game::game_object::{AttachTarget, GameObject};
 use engine::game::interaction::{
@@ -32,23 +35,24 @@ use engine::game::period_confirm::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::visibility::filter_state_for_viewer;
+use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
 use engine::game::NamingCause;
 use engine::types::ability::{ChosenAttribute, ResolvedAbility, TargetRef};
 use engine::types::actions::{GameAction, PriorityYieldOp, ReplacementAutoChoice};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameRng, GameState, LoopDecision,
-    LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState, PriorityPassingMode,
-    RandomDraw, StackEntryKind, WaitingFor, YieldScope,
+    ActionResult, AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameRng, GameState,
+    LoopDecision, LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState,
+    PriorityPassingMode, RandomDraw, StackEntryKind, WaitingFor, YieldScope,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionAvailability, InteractionOpportunityResponse, InteractionResponse,
     InteractionResponseSpec, InteractionSessionId, InteractionShortcutCountSpec,
-    InteractionShortcutDecision, InteractionSubmission,
+    InteractionShortcutDecision, InteractionSubmission, ViewerInteraction,
 };
+use engine::types::log::GameLogEntry;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::{PlayerCounterKind, PlayerId};
@@ -154,6 +158,9 @@ struct Board {
     p0_cards: &'static [&'static str],
     /// Real cards on P1's battlefield; Grief Tyrant enters with its four -1/-1 counters.
     p1_cards: &'static [&'static str],
+    /// Creatures on P1's battlefield built from their verbatim Oracle text: name, power,
+    /// toughness, text.
+    p1_from_oracle: &'static [(&'static str, i32, i32, &'static str)],
     /// A textless P1 creature token of this toughness.
     p1_token: Option<i32>,
     /// Grizzly Bears on P1's battlefield.
@@ -186,6 +193,8 @@ struct Board {
     p1_library: (usize, &'static [&'static str]),
     /// The life P1 starts with.
     p1_life: i32,
+    /// The life P0 starts with.
+    p0_life: i32,
     /// Synthetic prevention-shield creature on P0's battlefield; not a printed-card witness.
     synthetic_shield: bool,
     /// Gibbering Fiend on P0's battlefield and Shieldmate's Blessing cast at P1 before kickoff.
@@ -193,6 +202,8 @@ struct Board {
     /// Two Shocks P0 casts at P1 before kickoff, so the turn's damage journal holds two real
     /// rows when the loop begins.
     shocks: bool,
+    /// The seats in the game.
+    seats: u8,
 }
 
 #[derive(Debug, PartialEq)]
@@ -280,7 +291,10 @@ struct Built {
 /// Bears), or Polyraptor.
 fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
     let db = shared_card_db()?;
-    let mut scenario = GameScenario::new();
+    let mut scenario = match board.seats {
+        2 => GameScenario::new(),
+        seats => GameScenario::new_n_player(seats, 42),
+    };
     scenario.at_phase(Phase::PreCombatMain);
     let kickoff = if board.raptor {
         scenario.add_real_card(P0, "Marauding Raptor", Zone::Battlefield, db);
@@ -387,6 +401,9 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
             scenario.add_real_card(seat, name, Zone::Battlefield, db);
         }
     }
+    for &(name, power, toughness, text) in board.p1_from_oracle {
+        scenario.add_creature_from_oracle(P1, name, power, toughness, text);
+    }
     let token = board
         .p1_token
         .map(|toughness| scenario.add_creature(P1, "Token", 4, toughness).id());
@@ -429,6 +446,7 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = mode;
     runner.state_mut().players[0].poison_counters = board.p0_poison;
+    runner.state_mut().players[0].life = board.p0_life;
     runner.state_mut().players[1].life = board.p1_life;
     if let Some(seed) = board.seed {
         runner.state_mut().rng = GameRng::seed_from_u64(seed);
@@ -549,12 +567,30 @@ fn run_observed(
     beats: usize,
     mut observe: impl FnMut(&GameState),
 ) -> Option<Run> {
+    Some(drive_built(
+        build(board, mode)?,
+        board,
+        drive,
+        beats,
+        |state, _| observe(state),
+    ))
+}
+
+/// Drives `built`, laid from `board`, for at most `beats` actions, showing `observe` every frame
+/// before it is answered, with the result of the action that produced it (`None` at the first).
+fn drive_built(
+    built: Built,
+    board: Board,
+    drive: Drive,
+    beats: usize,
+    mut observe: impl FnMut(&GameState, Option<&ActionResult>),
+) -> Run {
     let Built {
         mut runner,
         watched: target,
         animate,
         p0_mountain,
-    } = build(board, mode)?;
+    } = built;
 
     let (mut entries, mut entries_at_half, mut reveals, mut reveals_at_half) = (0, 0, 0, 0);
     let mut token_entries = 0;
@@ -564,12 +600,13 @@ fn run_observed(
     let mut prompts = BTreeMap::new();
     let mut replays = Vec::new();
     let mut terminal = Terminal::BeatsExhausted;
+    let mut produced: Option<ActionResult> = None;
     for beat in 0..beats {
         if beat == beats / 2 {
             (entries_at_half, reveals_at_half) = (entries, reveals);
         }
         let state = runner.state();
-        observe(state);
+        observe(state, produced.as_ref());
         let mut yield_first = None;
         max_shields = max_shields.max(
             state
@@ -759,8 +796,9 @@ fn run_observed(
                 )
             })
             .count();
+        produced = Some(result);
     }
-    Some(Run {
+    Run {
         terminal,
         runner,
         target,
@@ -774,7 +812,7 @@ fn run_observed(
         out_beats,
         max_shields,
         replays,
-    })
+    }
 }
 
 fn until_turn_boundary() -> GameAction {
@@ -813,6 +851,7 @@ const PLAIN: Board = Board {
     lumberknot: false,
     p0_cards: &[],
     p1_cards: &[],
+    p1_from_oracle: &[],
     p1_token: None,
     p1_bears: false,
     archer: false,
@@ -829,9 +868,11 @@ const PLAIN: Board = Board {
     p0_poison: 0,
     p1_library: (10, &["Swamp"]),
     p1_life: 20,
+    p0_life: 20,
     synthetic_shield: false,
     finite_prevention: false,
     shocks: false,
+    seats: 2,
 };
 
 const ANCHOR: Board = Board {
@@ -4435,6 +4476,88 @@ fn a_coin_flip_beside_an_out_is_offered() {
     );
 }
 
+/// CR 732.2a + CR 104.3a + CR 800.4a + CR 705.1: three seats. Animate Dead ("Return enchanted
+/// creature card to the battlefield under your control and attach this Aura to it. When this Aura
+/// leaves the battlefield, that creature's controller sacrifices it.") returns Worldgorger Dragon
+/// ("When this creature enters, exile all other permanents you control. When this creature leaves
+/// the battlefield, return the exiled cards to the battlefield under their owners' control."), and
+/// Crazed Firecat ("When this creature enters, flip a coin until you lose a flip.") flips with each
+/// return, so each repetition returns the Dragon once. Beside P1's Lightning Bolt ("Lightning Bolt
+/// deals 3 damage to any target.") and untapped Mountain, an out, the mandatory loop is offered, not
+/// drawn, and a take of 3 performs three repetitions. P2 owns and controls nothing the period uses;
+/// its concession while the offer stands still changes the board the offer was made on, so the
+/// offer is withdrawn: the take of 3 commits nothing and P0 gets priority. Passing plays the loop on,
+/// and it is offered again on the board the concession left: a take of 3 performs three
+/// repetitions.
+#[test]
+fn a_concession_withdraws_a_mandatory_offer_and_the_loop_is_offered_again() {
+    let p2 = PlayerId(2);
+    let board = Board {
+        optional: true,
+        seats: 3,
+        ..FIRECAT
+    };
+    // P0's `Fixed(n)` at `offered`, accepted by every responder: the board after and the
+    // repetitions the take performed.
+    let taken = |offered: &GameState, n: u32, leg: &str| {
+        let (mut state, mut events) = admitted(offered, P0, declare(IterationCount::Fixed(n)), leg);
+        while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for {
+            let accept = GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            };
+            let (next, more) = admitted(&state, player, accept, leg);
+            (state, events) = (next, [events, more].concat());
+        }
+        let performed = repetitions(&events);
+        (state, performed)
+    };
+    let Some(built) = build(board, LoopDetectionMode::Interactive) else {
+        return;
+    };
+    let (watched, animate, p0_mountain) = (built.watched, built.animate, built.p0_mountain);
+    let offered = drive_built(built, board, Drive::Pass, 60, |_, _| {});
+    assert_out_offer(&offered, "offered");
+    assert_eq!(offered.state().players.len(), 3, "reach: three seats");
+    assert_eq!(counted_take(offered.state()), CountedTake::Performs);
+    let (state, performed) = taken(offered.state(), 3, "unconceded");
+    assert_eq!(
+        (performed, &state.waiting_for),
+        (3, &WaitingFor::Priority { player: P0 }),
+        "unconceded"
+    );
+    let mut conceded = offered.state().clone();
+    apply(&mut conceded, p2, GameAction::Concede { player_id: p2 }).expect("P2 concedes");
+    assert!(
+        matches!(conceded.waiting_for, WaitingFor::LoopShortcut { .. }),
+        "the offer stays open"
+    );
+    let (refused, performed) = taken(&conceded, 3, "withdrawn");
+    assert_eq!(
+        (performed, &refused.waiting_for),
+        (0, &WaitingFor::Priority { player: P0 }),
+        "withdrawn"
+    );
+    let again = drive_built(
+        Built {
+            runner: GameRunner::from_state(refused),
+            watched,
+            animate,
+            p0_mountain,
+        },
+        board,
+        Drive::Pass,
+        60,
+        |_, _| {},
+    );
+    assert_out_offer(&again, "offered again");
+    let (state, performed) = taken(again.state(), 3, "offered again");
+    assert_eq!(
+        (performed, &state.waiting_for),
+        (3, &WaitingFor::Priority { player: P0 }),
+        "the take of the offer made again"
+    );
+}
+
 /// CR 732.2a + CR 705.1: Crazed Firecat ("When this creature enters, flip a coin until you lose a
 /// flip. Put a +1/+1 counter on this creature for each flip you won.") beside Simic Ascendancy
 /// ("Whenever one or more +1/+1 counters are put on a creature you control, put that many growth
@@ -5726,33 +5849,49 @@ fn per_cycle_life(state: &GameState) -> BTreeMap<PlayerId, i64> {
 }
 
 /// Asserts `board`'s loop replays a period, runs past P1 library 58, where the board without its
-/// additions is offered, is never offered, and is refused by the cover.
-fn assert_mill_loop_refused(board: Board, leg: &str) {
-    let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 40) else {
-        return;
-    };
+/// additions is offered, and is never offered, every period it replays refused; returns the run.
+fn assert_mill_loop_never_offered(board: Board, leg: &str) -> Option<Run> {
+    let played = run(board, LoopDetectionMode::Interactive, Drive::Pass, 40)?;
     assert_eq!(played.terminal, Terminal::BeatsExhausted, "{leg}");
     assert!(
         played.replays.iter().any(|&(_, _, replays)| replays > 0)
             && played.state().library_of(P1).len() < 58,
         "{leg}: reach: a period was replayed and the loop ran past the control's ask"
     );
-    let verdicts: Vec<_> = confirm_for_tests(played.state())
+    let verdicts = mill_loop_verdicts(&played);
+    assert!(
+        !verdicts.is_empty() && verdicts.iter().all(Result::is_err),
+        "{leg}: {verdicts:?}"
+    );
+    Some(played)
+}
+
+fn mill_loop_verdicts(played: &Run) -> Vec<Result<(), OfferRefusal>> {
+    confirm_for_tests(played.state())
         .into_iter()
-        .map(|(_, verdict)| verdict)
-        .collect();
+        .map(|(_, verdict)| verdict.map(|_| ()))
+        .collect()
+}
+
+/// [`assert_mill_loop_never_offered`], with the cover refusing a period.
+fn assert_mill_loop_refused(board: Board, leg: &str) -> Option<Run> {
+    let played = assert_mill_loop_never_offered(board, leg)?;
+    let verdicts = mill_loop_verdicts(&played);
     assert!(
         verdicts.contains(&Err(OfferRefusal::Cover(
             ObjectGrowthVerdict::ResourceRecurrence(None)
-        ))) && verdicts.iter().all(Result::is_err),
+        ))),
         "{leg}: {verdicts:?}"
     );
+    Some(played)
 }
 
 /// CR 701.17a + CR 701.17b + CR 104.4b: Altar of the Brood mills P1 two cards each repetition
 /// (the Dragon and Animate Dead enter), and nothing on the board makes a player lose. Milling an
 /// empty library does nothing and loses no one, so once P1's library is empty the loop repeats
-/// with nothing changing: the mandatory loop is a draw on either library.
+/// with nothing changing: the mandatory loop is a draw on either library. Each repetition mills a
+/// card no player may look at (CR 401.2), so the engine rules the draw only once P1's library is
+/// milled out (CR 104.4b + CR 732.2a).
 #[test]
 fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
     for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
@@ -5761,14 +5900,18 @@ fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
             p1_library: library,
             ..ALTAR_MILL
         };
-        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 120) else {
+        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 600) else {
             return;
         };
         assert!(
             played.state().library_of(P1).len() < 60,
             "{leg}: reach: Altar milled P1"
         );
-        assert_eq!(played.terminal, Terminal::GameOver(None), "{leg}");
+        assert_eq!(
+            (&played.terminal, played.state().library_of(P1).len()),
+            (&Terminal::GameOver(None), 0),
+            "{leg}"
+        );
     }
 }
 
@@ -5776,7 +5919,9 @@ fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
 /// creature deals combat damage to a player, they get four rad counters. / Whenever a player mills
 /// a nonland card, you gain 1 life.") under P1 gains P1 1 life for each nonland card Altar of the
 /// Brood mills. That gain moves no player toward losing, so the mandatory mill loop is a draw on
-/// either library, as it is without Glowing One.
+/// either library, as it is without Glowing One. Each repetition mills a card no player may look at
+/// (CR 401.2), so the engine rules the draw only once P1's library is milled out (CR 104.4b +
+/// CR 732.2a).
 #[test]
 fn a_mill_observer_that_only_gains_its_controller_life_is_a_draw() {
     for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
@@ -5786,7 +5931,7 @@ fn a_mill_observer_that_only_gains_its_controller_life_is_a_draw() {
             p1_library: library,
             ..ALTAR_MILL
         };
-        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 120) else {
+        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 600) else {
             return;
         };
         assert!(
@@ -5799,8 +5944,46 @@ fn a_mill_observer_that_only_gains_its_controller_life_is_a_draw() {
                 "{leg}: reach: Glowing One gained P1 life for a milled Bolt"
             );
         }
-        assert_eq!(played.terminal, Terminal::GameOver(None), "{leg}");
+        assert_eq!(
+            (&played.terminal, played.state().library_of(P1).len()),
+            (&Terminal::GameOver(None), 0),
+            "{leg}"
+        );
     }
+}
+
+/// CR 401.2 + CR 104.4b + CR 702.34a: Altar of the Brood mills P1's library, where Coffin Purge
+/// ("Exile target card from a graveyard. / Flashback {B}") is third and every fourth card after,
+/// and P1 has a Swamp. P1's out is Coffin Purge's flashback, which no player can see while the
+/// card is in P1's library, so the loop is not drawn before Coffin Purge is public, and is offered
+/// once it is in P1's graveyard.
+#[test]
+fn an_out_a_milled_card_makes_is_offered_once_that_card_is_public() {
+    let board = Board {
+        p1_cards: &["Swamp"],
+        p1_library: (60, &["Swamp", "Swamp", "Coffin Purge", "Swamp"]),
+        ..ALTAR_MILL
+    };
+    let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 120) else {
+        return;
+    };
+    let state = played.state();
+    assert!(
+        matches!(played.terminal, Terminal::Offer { .. }) && state.library_of(P1).len() == 57,
+        "{:?} at P1 library {}",
+        played.terminal,
+        state.library_of(P1).len()
+    );
+    assert_eq!(
+        in_graveyard(state, P1, "Coffin Purge"),
+        1,
+        "reach: Coffin Purge is public at the offer"
+    );
+    assert!(
+        matches!(offered_count(state), IterationCount::Fixed(_)),
+        "{:?}",
+        offered_count(state)
+    );
 }
 
 /// CR 120.3a + CR 401.2 + CR 732.2a: with Impact Tremors ("Whenever a creature you control
@@ -5818,16 +6001,1072 @@ fn a_relieved_mill_observer_beside_other_life_motion_is_refused() {
     );
 }
 
-/// CR 603.2 + CR 401.2: Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter on this
-/// creature.") under P1 reads each of Glowing One's gains, so its counters rest on hidden cards.
+/// CR 104.4b + CR 732.4: a mandatory loop is a draw only when it repeats a sequence of events
+/// with no way to stop. Slogurk, the Overslime ("Whenever a land card is put into your graveyard
+/// from anywhere, put a +1/+1 counter on Slogurk.") beside Shalai and Hallar ("Whenever one or more
+/// +1/+1 counters are put on a creature you control, Shalai and Hallar deals that much damage to
+/// target opponent."), or Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter on this
+/// creature.") beside Glowing One ("Deathtouch / Whenever this creature deals combat damage to a
+/// player, they get four rad counters. / Whenever a player mills a nonland card, you gain 1
+/// life."), grows on the cards Altar of the Brood mills from P1's library, which the two cycles
+/// read cannot show; so with P0 holding no out the loop is played on, not ruled a draw.
 #[test]
-fn a_relieved_mill_observer_whose_gain_is_read_is_refused() {
+fn a_forced_loop_is_not_drawn_on_a_relieved_counter_writer() {
+    for (cards, library) in [
+        (
+            &["Slogurk, the Overslime", "Shalai and Hallar"][..],
+            BOLTS_ON_SWAMPS,
+        ),
+        (
+            &["Slogurk, the Overslime", "Shalai and Hallar"],
+            SIXTY_BOLTS,
+        ),
+        (&["Glowing One", "Ajani's Pridemate"], BOLTS_AND_SWAMPS),
+        (&["Glowing One", "Ajani's Pridemate"], SIXTY_SWAMPS),
+    ] {
+        let leg = format!("{cards:?} on {library:?}");
+        let board = Board {
+            p1_cards: cards,
+            p1_library: library,
+            ..ALTAR_MILL
+        };
+        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 21) else {
+            return;
+        };
+        assert!(
+            played.state().players[1].graveyard.len() >= 2
+                && played.replays.iter().any(|&(_, _, replays)| replays > 0),
+            "{leg}: reach: Altar milled P1 and a period was replayed"
+        );
+        assert_eq!(played.terminal, Terminal::BeatsExhausted, "{leg}");
+    }
+}
+
+/// Sixty Lightning Bolts in P1's library: no card a land observer matches.
+const SIXTY_BOLTS: (usize, &[&str]) = (60, &["Lightning Bolt"]);
+
+/// `board`'s Altar mill loop on `library`, offered after its first repetition.
+fn offered_mill_loop(board: Board, library: (usize, &'static [&'static str])) -> Option<GameState> {
+    let board = Board {
+        p1_library: library,
+        ..board
+    };
+    let played = run(board, LoopDetectionMode::Interactive, Drive::Pass, 40)?;
+    assert!(
+        matches!(played.terminal, Terminal::Offer { .. }),
+        "{board:?}: {:?}",
+        played.terminal
+    );
+    Some(played.state().clone())
+}
+
+/// What a take of 10 from `offered` moved: P1's library and graveyard sizes, P1's life, and the
+/// +1/+1 counters on `writer`.
+fn take_of_ten(offered: &GameState, writer: &str) -> (usize, usize, i32, u32) {
+    let plus_ones = |state: &GameState| {
+        state
+            .battlefield
+            .iter()
+            .filter_map(|id| state.objects.get(id))
+            .find(|object| object.name == writer)
+            .map_or(0, |object| {
+                object
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Plus1Plus1)
+                    .copied()
+                    .unwrap_or(0)
+            })
+    };
+    let (taken, _) = accepted_take(offered, 10, writer);
+    let (before, after) = (&offered.players[1], &taken.players[1]);
+    (
+        before.library.len() - after.library.len(),
+        after.graveyard.len() - before.graveyard.len(),
+        after.life - before.life,
+        plus_ones(&taken) - plus_ones(offered),
+    )
+}
+
+/// CR 701.17a + CR 603.2c + CR 401.2 + CR 732.2a: Slogurk, the Overslime and Countryside Crusher
+/// ("Whenever a land card is put into your graveyard from anywhere, put a +1/+1 counter on
+/// [this creature].") under P1 grow by one for each land card Altar of the Brood mills, which
+/// writes nothing a player reads, so the loop is offered on either hidden library. Each repetition
+/// mills 3 (the Dragon, Animate Dead and P0's Mountain enter), so a take of 10 mills 30, a counter
+/// for each Swamp and none for a Bolt.
+#[test]
+fn a_mill_observer_that_only_grows_its_own_counters_is_offered_and_taken() {
+    for library in [SIXTY_SWAMPS, SIXTY_BOLTS] {
+        let control = Board {
+            p0_out: true,
+            ..ALTAR_MILL
+        };
+        if offered_mill_loop(control, library).is_none() {
+            return;
+        }
+        let grown = if library == SIXTY_SWAMPS { 30 } else { 0 };
+        for cards in [&["Slogurk, the Overslime"][..], &["Countryside Crusher"]] {
+            let board = Board {
+                p1_cards: cards,
+                ..control
+            };
+            let offered = offered_mill_loop(board, library).expect("the board builds");
+            assert_eq!(
+                take_of_ten(&offered, cards[0]),
+                (30, 30, 0, grown),
+                "{cards:?} on {library:?}"
+            );
+        }
+    }
+}
+
+/// CR 701.17a + CR 119.3 + CR 603.2c + CR 401.2: Glowing One ("Whenever a player mills a nonland
+/// card, you gain 1 life.") and Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter on
+/// this creature.") under P1 gain P1 1 life and the Pridemate one counter (it triggers once per
+/// life-gaining event) for each nonland card milled, so a take of 10 gains 30 and 30 on Bolts and
+/// nothing on Swamps. Every such counter is the hidden cards' (CR 401.2), so the offer states no
+/// change on the Pridemate.
+#[test]
+fn a_life_gain_reader_that_only_grows_its_own_counters_is_offered_and_taken() {
+    for (library, grown) in [(SIXTY_SWAMPS, 0), (SIXTY_BOLTS, 30)] {
+        let alone = Board {
+            p1_cards: &["Glowing One"],
+            p0_out: true,
+            ..ALTAR_MILL
+        };
+        if offered_mill_loop(alone, library).is_none() {
+            return;
+        }
+        let board = Board {
+            p1_cards: &["Glowing One", "Ajani's Pridemate"],
+            ..alone
+        };
+        let offered = offered_mill_loop(board, library).expect("the board builds");
+        let WaitingFor::LoopShortcut { certificate, .. } = &offered.waiting_for else {
+            panic!("{:?}", offered.waiting_for);
+        };
+        let pridemate = (offered.battlefield.iter())
+            .find(|id| offered.objects[*id].name == "Ajani's Pridemate")
+            .expect("the Pridemate");
+        assert!(
+            (certificate.period_objects.changes.iter()).all(|change| change.object != *pridemate),
+            "{library:?}: {:?}",
+            certificate.period_objects.changes
+        );
+        assert_eq!(
+            take_of_ten(&offered, "Ajani's Pridemate"),
+            (30, 30, grown as i32, grown),
+            "{library:?}"
+        );
+    }
+}
+
+/// CR 401.2: what each player sees of the offer is the same whether P1's hidden library is all
+/// Swamps or all Bolts, beside a land counter writer or a life-gain counter writer.
+#[test]
+fn an_own_counter_writer_offer_is_identical_across_hidden_libraries() {
+    for cards in [
+        &["Slogurk, the Overslime"][..],
+        &["Countryside Crusher"],
+        &["Glowing One", "Ajani's Pridemate"],
+    ] {
+        let board = Board {
+            p1_cards: cards,
+            p0_out: true,
+            ..ALTAR_MILL
+        };
+        let Some(swamps) = offered_mill_loop(board, SIXTY_SWAMPS) else {
+            return;
+        };
+        let bolts = offered_mill_loop(board, SIXTY_BOLTS).expect("the board builds");
+        for viewer in [P0, P1] {
+            let seen = |state: &GameState| {
+                format!("{:?}", filter_state_for_viewer(state, viewer).waiting_for)
+            };
+            assert!(seen(&swamps).starts_with("LoopShortcut"), "reach");
+            assert_eq!(seen(&swamps), seen(&bolts), "{cards:?} to {viewer:?}");
+        }
+    }
+}
+
+/// Sixty card names: `bolts` Lightning Bolts on top, then Swamps.
+const fn bolts_on_swamps(bolts: usize) -> [&'static str; 60] {
+    let mut names = ["Swamp"; 60];
+    let mut at = 0;
+    while at < bolts {
+        names[at] = "Lightning Bolt";
+        at += 1;
+    }
+    names
+}
+
+/// Sixty cards in P1's library: twelve Lightning Bolts on top, then Swamps.
+const BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &bolts_on_swamps(12));
+
+/// Sixty cards in P1's library: three Lightning Bolts on top, then Swamps.
+const THREE_BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &bolts_on_swamps(3));
+
+/// Sixty cards in P1's library: five Lightning Bolts on top, then Swamps.
+const FIVE_BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &bolts_on_swamps(5));
+
+/// P0's `Fixed(n)` at `offered`, accepted by P1: the board after and the repetitions the take
+/// committed, after asserting it gave P0 priority (CR 732.2a).
+fn committed_take(offered: &GameState, n: u32, leg: &str) -> (GameState, u32) {
+    let (proposed, _) = admitted(offered, P0, declare(IterationCount::Fixed(n)), leg);
+    let (taken, events) = admitted(
+        &proposed,
+        P1,
+        GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        },
+        leg,
+    );
+    assert!(priority_to(&taken, P0), "{leg}: {:?}", taken.waiting_for);
+    (taken, repetitions(&events))
+}
+
+/// How many cards named `name` are in `seat`'s graveyard.
+fn in_graveyard(state: &GameState, seat: PlayerId, name: &str) -> usize {
+    (state.players[seat.0 as usize].graveyard.iter())
+        .filter(|id| state.objects[*id].name == name)
+        .count()
+}
+
+/// The counters of `kind` on the battlefield object named `name`.
+fn named_counters(state: &GameState, name: &str, kind: CounterType) -> u32 {
+    (state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id)))
+    .find(|object| object.name == name)
+    .and_then(|object| object.counters(Reader::Outside).get(&kind).copied())
+    .unwrap_or(0)
+}
+
+/// The cards `state` holds at `ids`, by name.
+fn names_of<'a>(state: &GameState, ids: impl IntoIterator<Item = &'a ObjectId>) -> Vec<String> {
+    ids.into_iter()
+        .map(|id| state.objects[id].name.clone())
+        .collect()
+}
+
+/// The source of the top entry of `state`'s stack, by name.
+fn top_of_stack(state: &GameState) -> Option<&str> {
+    let entry = state.stack.last()?;
+    Some(state.objects[&entry.source_id].name.as_str())
+}
+
+/// CR 732.2a + CR 401.2 + CR 603.2c: Slogurk, the Overslime ("Whenever a land card is put into
+/// your graveyard from anywhere, put a +1/+1 counter on Slogurk.") under P1 grows by one for each
+/// land card Altar of the Brood ("Whenever another permanent you control enters, each opponent
+/// mills a card.") mills, three a repetition. Shalai and Hallar ("Whenever one or more +1/+1
+/// counters are put on a creature you control, Shalai and Hallar deals that much damage to target
+/// opponent.") or Simic Ascendancy ("Whenever one or more +1/+1 counters are put on a creature you
+/// control, put that many growth counters on this enchantment.") beside it fires on that growth.
+/// P0 cannot see P1's library, so the offer is the same on each of these library orders, names a
+/// count, and is no draw; a take is performed until the first milled Swamp is public and stops at
+/// P0's next priority, Slogurk's trigger on the stack. Slogurk alone never stops a take.
+#[test]
+fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
+    let shalai: &'static [&'static str] = &["Slogurk, the Overslime", "Shalai and Hallar"];
+    let board = |cards: &'static [&'static str]| Board {
+        p1_cards: cards,
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    let slogurk = |state: &GameState| {
+        named_counters(state, "Slogurk, the Overslime", CounterType::Plus1Plus1)
+    };
+    let lives = |state: &GameState| (state.players[0].life, state.players[1].life);
+    let mut offers = Vec::new();
+    for (name, library) in [
+        ("12 Bolts on Swamps", BOLTS_ON_SWAMPS),
+        ("3 Bolts on Swamps", THREE_BOLTS_ON_SWAMPS),
+        ("all Bolts", SIXTY_BOLTS),
+    ] {
+        let Some(offered) = offered_mill_loop(board(shalai), library) else {
+            return;
+        };
+        offers.push((name, offered));
+    }
+
+    // (a) CR 401.2: the published offer is a function of the public board.
+    let public = |state: &GameState| {
+        let seen = filter_state_for_viewer(state, P1);
+        let graveyards: Vec<Vec<String>> = (seen.players.iter())
+            .map(|player| names_of(&seen, player.graveyard.iter()))
+            .collect();
+        (graveyards, lives(&seen), slogurk(&seen))
+    };
+    let (_, reference) = &offers[0];
+    for (name, offered) in &offers {
+        assert_eq!(
+            in_graveyard(offered, P1, "Lightning Bolt"),
+            3,
+            "{name}: reach"
+        );
+        assert!(
+            matches!(offered.waiting_for, WaitingFor::LoopShortcut { .. }),
+            "{name}: reach: {:?}",
+            offered.waiting_for
+        );
+        for seat in [P0, P1] {
+            assert_eq!(
+                filter_state_for_viewer(offered, seat).waiting_for,
+                filter_state_for_viewer(reference, seat).waiting_for,
+                "{name} to {seat:?}"
+            );
+        }
+        assert_eq!(public(offered), public(reference), "{name}");
+    }
+
+    // (a′) CR 732.2a: a repetition that mills P1's hidden library has no predictable result past
+    // the card it shows, so the offer names a count and declaring "without end" is refused.
+    for (name, offered) in &offers {
+        assert!(
+            matches!(offered_count(offered), IterationCount::Fixed(_)),
+            "{name}: {:?}",
+            offered_count(offered)
+        );
+        let mut declared = offered.clone();
+        apply(&mut declared, P0, DECLARE_WITHOUT_END)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert!(
+            priority_to(&declared, P0),
+            "{name}: {:?}",
+            declared.waiting_for
+        );
+    }
+
+    // (e) CR 732.2b + CR 732.2c: a Shorten is decided on what P1 and P0 can see, which shows P1
+    // no choice, and a refused one performs only the repetitions that decide it.
+    let repetitions_run = |before: perf_counters::PeriodBatchCounters| {
+        let ran = perf_counters::period_batch_counters().since(before);
+        ran.performed + ran.applied
+    };
+    for (name, offered) in &offers {
+        let (proposed, _) = admitted(offered, P0, declare(IterationCount::Fixed(10)), name);
+        for place in [1, 4, 9] {
+            let mut shortened = proposed.clone();
+            let before = perf_counters::period_batch_counters();
+            match apply(&mut shortened, P1, shorten_at(place)) {
+                Err(EngineError::InvalidAction(message))
+                    if message.contains(
+                        engine::game::engine::ShortenRefusal::NoDifferentChoice.reason(),
+                    ) => {}
+                other => panic!("{name} at {place}: {other:?}"),
+            }
+            assert_eq!(
+                repetitions_run(before),
+                u64::from(place),
+                "{name} at {place}"
+            );
+        }
+    }
+    // An admitted Shorten is performed on the game: P1, holding a Lightning Bolt, is asked.
+    let optional = offered_mill_loop(
+        Board {
+            optional: true,
+            ..board(shalai)
+        },
+        SIXTY_BOLTS,
+    )
+    .expect("the board builds");
+    let (proposed, _) = admitted(
+        &optional,
+        P0,
+        declare(IterationCount::Fixed(10)),
+        "optional",
+    );
+    let before = perf_counters::period_batch_counters();
+    let (shortened, events) = admitted(&proposed, P1, shorten_at(4), "optional");
+    assert_eq!(
+        (
+            repetitions(&events),
+            priority_to(&shortened, P1),
+            repetitions_run(before)
+        ),
+        (4, true, 8),
+        "optional"
+    );
+
+    // (f) The AI proposer declares the offered count.
+    for (name, offered) in &offers {
+        let declares: Vec<GameAction> = legal_actions(offered)
+            .into_iter()
+            .filter(|action| matches!(action, GameAction::DeclareShortcut { .. }))
+            .collect();
+        assert_eq!(
+            declares,
+            vec![declare(offered_count(offered).clone())],
+            "{name}"
+        );
+    }
+
+    // (b) + (c) CR 732.2a: a take is performed up to P0's first priority after the card that
+    // diverges it is public, and no further.
+    let simic = offered_mill_loop(
+        board(&["Slogurk, the Overslime", "Simic Ascendancy"]),
+        BOLTS_ON_SWAMPS,
+    )
+    .expect("the board builds");
+    let growth = |state: &GameState| {
+        named_counters(
+            state,
+            "Simic Ascendancy",
+            CounterType::Generic("growth".into()),
+        )
+    };
+    let (_, all_bolts) = &offers[2];
+    let bolts_library = names_of(all_bolts, all_bolts.players[1].library.iter());
+    let (bolts_taken, bolts_count) = committed_take(all_bolts, 10, "all Bolts");
+    let bolts_milled = names_of(
+        &bolts_taken,
+        (bolts_taken.players[1].graveyard.iter()).skip(all_bolts.players[1].graveyard.len()),
+    );
+    assert_eq!((bolts_count, bolts_milled.len()), (10, 30), "all Bolts");
+    for (name, offered, committed, milled, damages) in [
+        (offers[0].0, &offers[0].1, 3, 10, true),
+        (offers[1].0, &offers[1].1, 0, 1, false),
+        ("Simic on 12 Bolts on Swamps", &simic, 3, 10, false),
+    ] {
+        let (taken, taken_count) = committed_take(offered, 10, name);
+        let library = names_of(offered, offered.players[1].library.iter());
+        let diverges = (library.iter().zip(&bolts_library))
+            .position(|(card, bolt)| card != bolt)
+            .expect("the library is not all Bolts");
+        let taken_cards = names_of(
+            &taken,
+            (taken.players[1].graveyard.iter()).skip(offered.players[1].graveyard.len()),
+        );
+        assert_eq!(
+            taken_cards[..diverges],
+            bolts_milled[..diverges],
+            "{name}: (b)"
+        );
+        assert!(taken_cards.len() > diverges, "{name}: (b) {taken_cards:?}");
+        assert!(
+            bolts_milled.len() > diverges,
+            "{name}: (b) {bolts_milled:?}"
+        );
+        assert_eq!(
+            (taken_count, taken_cards.len()),
+            (committed, milled),
+            "{name}"
+        );
+        assert_eq!(
+            taken_cards.last().map(String::as_str),
+            Some("Swamp"),
+            "{name}"
+        );
+        assert_eq!(
+            top_of_stack(&taken),
+            Some("Slogurk, the Overslime"),
+            "{name}"
+        );
+        assert_eq!(slogurk(&taken), slogurk(offered), "{name}");
+        assert_eq!(lives(&taken), lives(offered), "{name}");
+        assert_eq!(growth(&taken), growth(offered), "{name}");
+        if damages {
+            // CR 405.5: passing resolves Slogurk's counter, and then Shalai and Hallar's damage.
+            let mut after = taken.clone();
+            for _ in 0..8 {
+                if lives(&after) != lives(&taken) {
+                    break;
+                }
+                let WaitingFor::Priority { player } = after.waiting_for else {
+                    panic!("{name}: {:?}", after.waiting_for);
+                };
+                apply(&mut after, player, GameAction::PassPriority)
+                    .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            }
+            assert_eq!(slogurk(&after), slogurk(&taken) + 1, "{name}");
+            assert_eq!(
+                lives(&after),
+                (taken.players[0].life - 1, taken.players[1].life),
+                "{name}"
+            );
+        }
+    }
+
+    // (f) The AI's declaration is taken to the same stop.
+    let (_, offered) = &offers[0];
+    let (proposed, _) = admitted(
+        offered,
+        P0,
+        declare(offered_count(offered).clone()),
+        "AI declaration",
+    );
+    let (taken, events) = admitted(
+        &proposed,
+        P1,
+        GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        },
+        "AI declaration",
+    );
+    assert!(priority_to(&taken, P0), "{:?}", taken.waiting_for);
+    assert_eq!(
+        (
+            repetitions(&events),
+            taken.players[1].graveyard.len() - offered.players[1].graveyard.len()
+        ),
+        (3, 10)
+    );
+
+    // (d) Slogurk alone reads no growth, so nothing diverges.
+    let alone = offered_mill_loop(board(&["Slogurk, the Overslime"]), BOLTS_ON_SWAMPS)
+        .expect("the board builds");
+    assert_eq!(committed_take(&alone, 10, "Slogurk alone").1, 10);
+}
+
+/// What `seat` is sent at a frame: its view of the board, the events and log of the action that
+/// produced the frame, its derived views, its legal actions and its interaction.
+struct SeatFrame {
+    state: serde_json::Value,
+    derived: serde_json::Value,
+    events: Option<Vec<GameEvent>>,
+    log: Option<Vec<GameLogEntry>>,
+    legal: LegalActionsFull,
+    interaction: ViewerInteraction,
+}
+
+impl SeatFrame {
+    fn at(state: &GameState, produced: Option<&ActionResult>, seat: PlayerId) -> Self {
+        let mut bound = state.clone();
+        bind_interaction_authority(&mut bound, InteractionSessionId("seat-frame".into()))
+            .expect("bind");
+        let view = filter_state_for_viewer(&bound, seat);
+        Self {
+            state: serde_json::to_value(&view).expect("a view serializes"),
+            derived: serde_json::to_value(derive_filtered_views(&bound, &view, Some(seat)))
+                .expect("derived views serialize"),
+            events: produced.map(|result| filter_events_for_viewer(&result.events, state, seat)),
+            log: produced.map(|result| result.log_entries.clone()),
+            legal: legal_actions_for_viewer(state, seat),
+            interaction: derive_viewer_interaction(&bound, &view, seat),
+        }
+    }
+
+    /// The parts of what `self` and `other` send that differ.
+    fn differs(&self, other: &Self) -> Vec<&'static str> {
+        [
+            ("state", self.state == other.state),
+            ("derived", self.derived == other.derived),
+            ("events", self.events == other.events),
+            ("log", self.log == other.log),
+            ("legal", self.legal == other.legal),
+            ("interaction", self.interaction == other.interaction),
+        ]
+        .into_iter()
+        .filter_map(|(part, equal)| (!equal).then_some(part))
+        .collect()
+    }
+}
+
+/// Each seat's parts that differ between two frames.
+fn seats_differ(
+    seats: &[SeatFrame; 2],
+    other_seats: &[SeatFrame; 2],
+) -> Vec<(PlayerId, &'static str)> {
+    [P0, P1]
+        .into_iter()
+        .zip(seats.iter().zip(other_seats))
+        .flat_map(|(seat, (sent, other_sent))| {
+            sent.differs(other_sent)
+                .into_iter()
+                .map(move |part| (seat, part))
+        })
+        .collect()
+}
+
+/// CR 401.2 + CR 732.2a: Altar of the Brood ("Whenever another permanent you control enters, each
+/// opponent mills a card.") under P0 mills P1's library three a repetition; under P1, Slogurk, the
+/// Overslime ("Trample" / "Whenever a land card is put into your graveyard from anywhere, put a
+/// +1/+1 counter on Slogurk." / "Remove three +1/+1 counters from Slogurk: Return it to its
+/// owner's hand." / "When Slogurk leaves the battlefield, return up to three target land cards
+/// from your graveyard to your hand.") grows on each milled land, and Shalai and Hallar ("Flying,
+/// vigilance" / "Whenever one or more +1/+1 counters are put on a creature you control, Shalai
+/// and Hallar deals that much damage to target opponent.") deals P0, at 1 life, that much. Whether
+/// the first Swamp under the Lightning Bolts on top is milled within the next two repetitions is
+/// hidden from P0, so each seat is sent the same frames and the same offer on three, five or
+/// twelve Bolts, and a take stops at P0's priority once that Swamp is public. With the Lightning
+/// Bolt in P1's hand in place of P0's, each seat is sent the same frames and offer too: whether a
+/// player can stop the loop is read on a view that blanks the library and keeps both hands.
+#[test]
+fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
+    let shalai = Board {
+        p1_cards: &["Slogurk, the Overslime", "Shalai and Hallar"],
+        p0_life: 1,
+        ..ALTAR_MILL
+    };
+    assert_one_life_offer_reads_no_hidden_card(
+        Board {
+            p0_out: true,
+            ..shalai
+        },
+        3,
+    );
+    assert_one_life_offer_reads_no_hidden_card(
+        Board {
+            optional: true,
+            ..shalai
+        },
+        2,
+    );
+}
+
+/// [`a_shortcut_offer_at_one_life_reads_no_hidden_card`] on `out` over three, five and twelve
+/// Bolts on Swamps, each offered once `milled` Bolts are milled.
+fn assert_one_life_offer_reads_no_hidden_card(out: Board, milled: usize) {
+    let leg = if out.p0_out { "P0 out" } else { "P1 out" };
+    let mut legs = Vec::new();
+    for (library, diverges) in [
+        (THREE_BOLTS_ON_SWAMPS, 3),
+        (FIVE_BOLTS_ON_SWAMPS, 5),
+        (BOLTS_ON_SWAMPS, 12),
+    ] {
+        let board = Board {
+            p1_library: library,
+            ..out
+        };
+        let Some(built) = build(board, LoopDetectionMode::Interactive) else {
+            return;
+        };
+        let mut frames = Vec::new();
+        let run = drive_built(built, board, Drive::Pass, 40, |state, produced| {
+            frames.push((
+                state.players[1].graveyard.len(),
+                [P0, P1].map(|seat| SeatFrame::at(state, produced, seat)),
+            ));
+        });
+        legs.push((diverges, frames, run));
+    }
+
+    // Frames are compared while neither run has milled the first card on which their libraries
+    // differ.
+    for (at, (bolts, frames, _)) in legs.iter().enumerate() {
+        for (other, other_frames, _) in &legs[at + 1..] {
+            let diverges = (*bolts).min(*other);
+            let mut compared = 0;
+            for (frame, ((milled, seats), (other_milled, other_seats))) in
+                frames.iter().zip(other_frames).enumerate()
+            {
+                if *milled > diverges || *other_milled > diverges {
+                    break;
+                }
+                let differs = seats_differ(seats, other_seats);
+                assert!(
+                    differs.is_empty(),
+                    "{leg}, {bolts} vs {other} Bolts, frame {frame}: {differs:?}"
+                );
+                compared += 1;
+            }
+            assert!(compared > 0, "{leg}, {bolts} vs {other} Bolts: reach");
+        }
+    }
+    for (bolts, frames, run) in &legs {
+        let offered = run.state();
+        let (_, [holder, _]) = frames.last().expect("a frame");
+        assert!(
+            matches!(run.terminal, Terminal::Offer { .. })
+                && in_graveyard(offered, P1, "Lightning Bolt") == milled
+                && offered.players[1].graveyard.len() == milled
+                && holder.interaction.availability == InteractionAvailability::InputRequired
+                && holder.interaction.opportunities.len() == 1,
+            "{leg}, {bolts} Bolts: reach: {:?}",
+            run.terminal
+        );
+        assert_eq!(frames.len(), legs[0].1.len(), "{leg}, {bolts} Bolts");
+    }
+
+    // CR 732.2a: P0 declares the offered count, P1 accepts, and the take stops at P0's priority
+    // after the first Swamp is public.
+    let mut declarations = Vec::new();
+    for (bolts, _, run) in &legs {
+        let offered = run.state();
+        let mut proposed = offered.clone();
+        let declared = apply(&mut proposed, P0, declare(offered_count(offered).clone()))
+            .unwrap_or_else(|error| panic!("{leg}, {bolts} Bolts: {error:?}"));
+        declarations.push((
+            bolts,
+            [P0, P1].map(|seat| SeatFrame::at(&proposed, Some(&declared), seat)),
+        ));
+        let (taken, _) = admitted(
+            &proposed,
+            P1,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+            "accept",
+        );
+        let milled = names_of(&taken, taken.players[1].graveyard.iter());
+        assert_eq!(
+            (
+                milled.len(),
+                milled.last().map(String::as_str),
+                top_of_stack(&taken),
+                &taken.waiting_for,
+                taken.players[0].life,
+            ),
+            (
+                bolts + 1,
+                Some("Swamp"),
+                Some("Slogurk, the Overslime"),
+                &WaitingFor::Priority { player: P0 },
+                1,
+            ),
+            "{leg}, {bolts} Bolts"
+        );
+    }
+    let (first, first_seats) = &declarations[0];
+    for (bolts, seats) in &declarations[1..] {
+        let differs = seats_differ(first_seats, seats);
+        assert!(
+            differs.is_empty(),
+            "{leg}, {first} vs {bolts} Bolts, declaration: {differs:?}"
+        );
+    }
+}
+
+/// CR 732.2a: an offer's first repetition is its forecast's first cycle, so when Altar of the
+/// Brood ("Whenever another permanent you control enters, each opponent mills a card.") mills the
+/// last cards of P1's library in it, P0 is shown cards hidden at the offer and the offer names a
+/// count, and declaring "without end" is refused. Beside Slogurk, the Overslime ("Trample" /
+/// "Whenever a land card is put into your graveyard from anywhere, put a +1/+1 counter on
+/// Slogurk." / "Remove three +1/+1 counters from Slogurk: Return it to its owner's hand." / "When
+/// Slogurk leaves the battlefield, return up to three target land cards from your graveyard to
+/// your hand.") and Shalai and Hallar ("Flying, vigilance" / "Whenever one or more +1/+1 counters
+/// are put on a creature you control, Shalai and Hallar deals that much damage to target
+/// opponent.") with P0 at 1 life, a take stops at P0's priority after the first Swamp is public.
+#[test]
+fn an_offer_whose_first_repetition_mills_the_last_cards_names_a_count() {
+    let readerless = Board {
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    let shalai = Board {
+        p1_cards: &["Slogurk, the Overslime", "Shalai and Hallar"],
+        p0_life: 1,
+        ..readerless
+    };
+    let Some(offered) = offered_mill_loop(shalai, (6, THREE_BOLTS_ON_SWAMPS.1)) else {
+        return;
+    };
+    let mut declared = offered.clone();
+    apply(&mut declared, P0, DECLARE_WITHOUT_END)
+        .unwrap_or_else(|error| panic!("without end: {error:?}"));
+    let (proposed, _) = admitted(
+        &offered,
+        P0,
+        declare(offered_count(&offered).clone()),
+        "declare",
+    );
+    let (taken, _) = admitted(
+        &proposed,
+        P1,
+        GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        },
+        "accept",
+    );
+    let milled = names_of(&taken, taken.players[1].graveyard.iter());
+    assert_eq!(
+        (
+            offered.players[1].library.len(),
+            matches!(offered_count(&offered), IterationCount::Fixed(_)),
+            &declared.waiting_for,
+            &taken.waiting_for,
+            milled.last().map(String::as_str),
+            top_of_stack(&taken),
+            taken.players[0].life,
+        ),
+        (
+            3,
+            true,
+            &WaitingFor::Priority { player: P0 },
+            &WaitingFor::Priority { player: P0 },
+            Some("Swamp"),
+            Some("Slogurk, the Overslime"),
+            1,
+        ),
+        "Shalai: {:?}",
+        offered_count(&offered)
+    );
+
+    let offered = offered_mill_loop(readerless, (6, SIXTY_BOLTS.1)).expect("the board builds");
+    let mut declared = offered.clone();
+    apply(&mut declared, P0, DECLARE_WITHOUT_END)
+        .unwrap_or_else(|error| panic!("without end: {error:?}"));
+    assert_eq!(
+        (
+            offered.players[1].library.len(),
+            matches!(offered_count(&offered), IterationCount::Fixed(_)),
+            &declared.waiting_for,
+        ),
+        (3, true, &WaitingFor::Priority { player: P0 }),
+        "six Bolts: {:?}",
+        offered_count(&offered)
+    );
+}
+
+/// CR 732.1b + CR 401.2: Altar of the Brood ("Whenever another permanent you control enters, each
+/// opponent mills a card.") mills P1's library of Swamps three a repetition, and Slogurk, the
+/// Overslime ("Whenever a land card is put into your graveyard from anywhere, put a +1/+1 counter
+/// on Slogurk.") grows by one for each. Every repetition that mills shows P0 a card, so it is
+/// performed; once the library is empty a repetition shows nothing, and the rest of the take is
+/// applied, ending where performing every repetition ends.
+#[test]
+fn a_take_applies_its_repetitions_after_the_last_reveal() {
+    let board = Board {
+        p1_cards: &["Slogurk, the Overslime"],
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    let Some(offered) = offered_mill_loop(board, SIXTY_SWAMPS) else {
+        return;
+    };
+    let library = offered.players[1].library.len();
+    assert!(library > 0, "reach: P1's library is not empty at the offer");
+    let (taken, (committed, milled_performing), records) =
+        crate::loop_shortcut::taken_both_ways(&offered, |state| {
+            take_repetition_captures();
+            arm_repetition_capture();
+            let (taken, committed) = committed_take(state, 30, "Slogurk on Swamps");
+            *state = taken;
+            let milled: usize = (take_repetition_captures().iter())
+                .map(|capture| {
+                    capture.start.players[1].library.len() - capture.end.players[1].library.len()
+                })
+                .sum();
+            (committed, milled)
+        });
+    assert_eq!(committed, 30);
+    assert!(
+        records.iter().any(|take| take.applied > 0),
+        "reach: the take applies repetitions: {records:?}"
+    );
+    assert_eq!(milled_performing, library);
+    assert!(taken.players[1].library.is_empty());
+    assert_eq!(
+        names_of(&taken, taken.players[1].graveyard.iter()),
+        vec!["Swamp".to_string(); 60]
+    );
+    assert_eq!(
+        named_counters(&taken, "Slogurk, the Overslime", CounterType::Plus1Plus1),
+        60
+    );
+    assert_eq!((taken.players[0].life, taken.players[1].life), (20, 20));
+    assert!(priority_to(&taken, P0), "{:?}", taken.waiting_for);
+}
+
+/// CR 603.2 + CR 401.2 + CR 119.3: beside Glowing One ("Whenever a player mills a nonland card,
+/// you gain 1 life."), Exemplar of Light ("Whenever you gain life, put a +1/+1 counter on this
+/// creature. / Whenever you put one or more +1/+1 counters on this creature, draw a card. This
+/// ability triggers only once each turn.") under P1 drew before the offer, so on the alternating
+/// library a take of 10 commits 10, P1 draws nothing, and Exemplar grows by one for each Bolt
+/// milled. On all Swamps its draw would be the replay's, so the loop is never offered.
+#[test]
+fn an_exemplar_of_light_whose_draw_is_spent_is_taken() {
+    let board = Board {
+        p1_cards: &["Glowing One", "Exemplar of Light"],
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    let Some(offered) = offered_mill_loop(board, BOLTS_AND_SWAMPS) else {
+        return;
+    };
+    let (taken, committed) = committed_take(&offered, 10, "alternating");
+    assert_eq!(committed, 10);
+    assert_eq!(taken.players[1].hand.len(), offered.players[1].hand.len());
+    let bolts =
+        in_graveyard(&taken, P1, "Lightning Bolt") - in_graveyard(&offered, P1, "Lightning Bolt");
+    assert_eq!(bolts, 15, "reach: half of thirty milled are Bolts");
+    assert_eq!(
+        named_counters(&taken, "Exemplar of Light", CounterType::Plus1Plus1)
+            - named_counters(&offered, "Exemplar of Light", CounterType::Plus1Plus1),
+        bolts as u32
+    );
+    let played = assert_mill_loop_never_offered(
+        Board {
+            p1_library: SIXTY_SWAMPS,
+            ..board
+        },
+        "Exemplar of Light on Swamps",
+    )
+    .expect("the board builds");
+    assert!(
+        mill_loop_verdicts(&played).iter().any(|verdict| matches!(
+            verdict,
+            Err(OfferRefusal::Cover(
+                ObjectGrowthVerdict::ResourceRecurrence(_)
+            ))
+        )),
+        "{:?}",
+        mill_loop_verdicts(&played)
+    );
+}
+
+/// CR 119.3 + CR 119.9 + CR 611.3a + CR 401.2: Essence Channeler ("As long as you've lost life
+/// this turn, this creature has flying and vigilance. / Whenever you gain life, put a +1/+1 counter
+/// on this creature.") beside Glowing One ("Whenever a player mills a nonland card, you gain 1
+/// life.") under P1 reads P1's life only through gains the offer relieves, so the loop is offered
+/// alike on either hidden library with no per-cycle counter or life motion, and a take of 10
+/// commits 10: P1 gains 1 life and the Channeler one counter for each nonland card milled. P1 lost
+/// no life this turn, so it has neither keyword; after two Shocks at P1 it has both, before and
+/// after the take.
+#[test]
+fn a_life_reader_beside_a_relieved_mill_observer_is_offered_and_taken() {
+    let board = Board {
+        p1_cards: &["Glowing One", "Essence Channeler"],
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    let Some(alternating) = offered_mill_loop(board, BOLTS_AND_SWAMPS) else {
+        return;
+    };
+    let swamps = offered_mill_loop(board, SIXTY_SWAMPS).expect("the board builds");
+    for viewer in [P0, P1] {
+        let seen =
+            |state: &GameState| format!("{:?}", filter_state_for_viewer(state, viewer).waiting_for);
+        assert_eq!(seen(&alternating), seen(&swamps), "{viewer:?}");
+    }
+    let period = &offered_signature(&alternating)
+        .expect("the offer states its period")
+        .period;
+    assert!(
+        period.delta.counters.is_empty() && period.delta.life.is_empty(),
+        "{period:?}"
+    );
+    let keywords = |state: &GameState| {
+        let channeler = (state.battlefield.iter().map(|id| &state.objects[id]))
+            .find(|object| object.name == "Essence Channeler")
+            .expect("the Channeler");
+        (
+            channeler.has_keyword(&engine::types::keywords::Keyword::Flying),
+            channeler.has_keyword(&engine::types::keywords::Keyword::Vigilance),
+        )
+    };
+    for (offered, nonland) in [(&alternating, 15), (&swamps, 0)] {
+        let (taken, committed) = committed_take(offered, 10, "Channeler");
+        assert_eq!(committed, 10);
+        assert_eq!(
+            in_graveyard(&taken, P1, "Lightning Bolt")
+                - in_graveyard(offered, P1, "Lightning Bolt"),
+            nonland,
+            "reach"
+        );
+        assert_eq!(
+            taken.players[1].life - offered.players[1].life,
+            nonland as i32
+        );
+        assert_eq!(
+            named_counters(&taken, "Essence Channeler", CounterType::Plus1Plus1)
+                - named_counters(offered, "Essence Channeler", CounterType::Plus1Plus1),
+            nonland as u32
+        );
+        assert_eq!(keywords(&taken), (false, false));
+    }
+    let shocked = offered_mill_loop(
+        Board {
+            shocks: true,
+            ..board
+        },
+        BOLTS_AND_SWAMPS,
+    )
+    .expect("the board builds");
+    assert_eq!(keywords(&shocked), (true, true));
+    let (taken, committed) = committed_take(&shocked, 10, "shocks");
+    assert_eq!((committed, keywords(&taken)), (10, (true, true)));
+}
+
+/// CR 732.2a + CR 119.3 + CR 401.2: Sanguine Bond ("Whenever you gain life, target opponent loses
+/// that much life.") beside Glowing One under P1 drains P0, the proposer, for each nonland card
+/// milled, so the offer is counted; with twelve Bolts on top the take stops in the first Swamp
+/// repetition, and a counted take that stops keeps its whole repetitions and performs the stopped
+/// one until the Swamps it mills are public. On all Bolts it commits its whole count.
+#[test]
+fn a_counted_take_a_divergence_stops_commits_its_prefix() {
+    let board = Board {
+        p1_cards: &["Glowing One", "Sanguine Bond"],
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    for (leg, library, committed, milled) in [
+        ("12 Bolts on Swamps", BOLTS_ON_SWAMPS, 3, 12),
+        ("all Bolts", SIXTY_BOLTS, 5, 15),
+    ] {
+        let Some(offered) = offered_mill_loop(board, library) else {
+            return;
+        };
+        assert_eq!(offered_count(&offered), &IterationCount::Fixed(5), "{leg}");
+        let (taken, taken_count) = committed_take(&offered, 5, leg);
+        let taken_cards: Vec<&str> = (taken.players[1].graveyard.iter())
+            .skip(offered.players[1].graveyard.len())
+            .map(|id| taken.objects[id].name.as_str())
+            .collect();
+        assert_eq!(
+            (taken_count, taken_cards.len()),
+            (committed, milled),
+            "{leg}"
+        );
+        if library == BOLTS_ON_SWAMPS {
+            assert_eq!(taken_cards.last(), Some(&"Swamp"), "{leg}");
+        }
+    }
+}
+
+/// CR 614.1a + CR 119.9: Rhox Faithmender ("If you would gain life, you gain twice that much life
+/// instead.") doubles each of Glowing One's gains under P1, one life-gain event each, so the relief
+/// omits the doubled gains and the loop is offered: a take of 10 gains P1 two life and puts one
+/// counter on Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter on this creature.")
+/// for each nonland card milled; on all Swamps neither grows.
+#[test]
+fn a_doubled_relieved_gain_is_offered_and_taken() {
+    let board = Board {
+        p1_cards: &["Glowing One", "Rhox Faithmender", "Ajani's Pridemate"],
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    for (library, nonland) in [(BOLTS_AND_SWAMPS, 15), (SIXTY_SWAMPS, 0)] {
+        let leg = format!("{nonland} nonland");
+        let Some(offered) = offered_mill_loop(board, library) else {
+            return;
+        };
+        assert!(per_cycle_life(&offered).is_empty(), "{leg}");
+        let (taken, committed) = committed_take(&offered, 10, &leg);
+        assert_eq!(committed, 10, "{leg}");
+        assert_eq!(
+            in_graveyard(&taken, P1, "Lightning Bolt")
+                - in_graveyard(&offered, P1, "Lightning Bolt"),
+            nonland,
+            "{leg}: reach"
+        );
+        assert_eq!(
+            taken.players[1].life - offered.players[1].life,
+            2 * nonland as i32,
+            "{leg}"
+        );
+        assert_eq!(
+            named_counters(&taken, "Ajani's Pridemate", CounterType::Plus1Plus1)
+                - named_counters(&offered, "Ajani's Pridemate", CounterType::Plus1Plus1),
+            nonland as u32,
+            "{leg}"
+        );
+    }
+}
+
+/// CR 400.7 + CR 603.6a: with Glowing One and Ajani's Pridemate under P0 beside Impact Tremors, the
+/// Dragon exiles and returns the Pridemate each repetition, so the writer is a new object every
+/// repetition and the loop is refused.
+#[test]
+fn an_own_counter_writer_the_loop_blinks_is_refused() {
     assert_mill_loop_refused(
         Board {
-            p1_cards: &["Glowing One", "Ajani's Pridemate"],
+            p0_cards: &["Altar of the Brood", "Glowing One", "Ajani's Pridemate"],
+            tremors: true,
             ..ALTAR_MILL
         },
-        "Ajani's Pridemate",
+        "Ajani's Pridemate under P0",
     );
 }
 
@@ -7132,4 +8371,459 @@ fn a_grouped_rebase_refuses_a_carried_value_paired_with_two() {
         source.timestamp += 1000;
     });
     assert_eq!(members.rebase(&live), Err(BatchRefusal::Unrepresentable));
+}
+
+/// CR 401.2 + CR 701.20e + CR 732.2a: Altar of the Brood under P0 mills P1's library, and P1 has
+/// a Swamp and Vizier of the Menagerie ("You may look at the top card of your library any time. /
+/// You may cast creature spells from the top of your library. / You can spend mana of any type to
+/// cast creature spells."). Coffin Purge ("Exile target card from a graveyard. / Flashback {B}")
+/// is third or fourth in P1's library. Only P1 may look at its top card, so P0 is sent the same
+/// frames whichever is third until it is milled, and once Coffin Purge is in P1's graveyard P1 can
+/// cast it (CR 702.34a).
+#[test]
+fn a_library_card_one_player_may_look_at_decides_no_offer() {
+    let mut legs = Vec::new();
+    for library in [
+        (60, &["Swamp", "Swamp", "Coffin Purge", "Swamp"][..]),
+        (60, &["Swamp", "Swamp", "Swamp", "Coffin Purge"]),
+    ] {
+        let board = Board {
+            p1_cards: &["Swamp", "Vizier of the Menagerie"],
+            p1_library: library,
+            ..ALTAR_MILL
+        };
+        let Some(built) = build(board, LoopDetectionMode::Interactive) else {
+            return;
+        };
+        let mut frames = Vec::new();
+        let run = drive_built(built, board, Drive::Pass, 120, |state, produced| {
+            frames.push((
+                60 - state.library_of(P1).len(),
+                SeatFrame::at(state, produced, P0),
+            ));
+        });
+        legs.push((frames, run));
+    }
+    let mut compared = 0;
+    for (frame, ((milled, sent), (other_milled, other_sent))) in
+        legs[0].0.iter().zip(&legs[1].0).enumerate()
+    {
+        if *milled >= 3 || *other_milled >= 3 {
+            break;
+        }
+        assert_eq!(
+            sent.differs(other_sent),
+            Vec::<&str>::new(),
+            "frame {frame}"
+        );
+        compared += 1;
+    }
+    assert!(compared > 0, "reach");
+    for (frames, run) in &legs {
+        let state = run.state();
+        assert_eq!(
+            (
+                matches!(run.terminal, Terminal::Offer { .. }),
+                state.library_of(P1).len(),
+                names_of(state, state.players[1].graveyard.iter()),
+                frames.len(),
+            ),
+            (
+                true,
+                58,
+                vec!["Swamp".to_string(), "Swamp".to_string()],
+                legs[0].0.len()
+            ),
+            "{:?}",
+            run.terminal
+        );
+    }
+
+    // P0 declares the offered count, P1 accepts, and once P1 holds priority it may cast the
+    // milled Coffin Purge.
+    for (_, run) in &legs {
+        let offered = run.state();
+        let (proposed, _) = admitted(
+            offered,
+            P0,
+            declare(offered_count(offered).clone()),
+            "declare",
+        );
+        let (mut taken, _) = admitted(
+            &proposed,
+            P1,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+            "accept",
+        );
+        for _ in 0..4 {
+            if taken.waiting_for != (WaitingFor::Priority { player: P0 }) {
+                break;
+            }
+            apply(&mut taken, P0, GameAction::PassPriority).expect("P0 passes");
+        }
+        assert_eq!(taken.waiting_for, WaitingFor::Priority { player: P1 });
+        let coffin = taken.players[1]
+            .graveyard
+            .iter()
+            .copied()
+            .find(|id| taken.objects[id].name == "Coffin Purge")
+            .expect("Coffin Purge is in P1's graveyard");
+        assert!(
+            legal_actions(&taken).iter().any(|action| matches!(
+                action,
+                GameAction::CastSpell { object_id, .. } if *object_id == coffin
+            )),
+            "P1 may cast Coffin Purge"
+        );
+    }
+}
+
+/// A board and the setup applied to its built game.
+type Leg<'a> = (Board, &'a dyn Fn(&mut GameState));
+
+/// Each `(board, setup)` built, `setup` applied to the built game, and driven 40 beats, with what
+/// P0 is sent at each frame.
+fn p0_frames(legs: [Leg; 2]) -> Option<Vec<(Run, Vec<SeatFrame>)>> {
+    legs.into_iter()
+        .map(|(board, setup)| {
+            let mut built = build(board, LoopDetectionMode::Interactive)?;
+            setup(built.runner.state_mut());
+            let mut frames = Vec::new();
+            let run = drive_built(built, board, Drive::Pass, 40, |state, produced| {
+                frames.push(SeatFrame::at(state, produced, P0));
+            });
+            Some((run, frames))
+        })
+        .collect()
+}
+
+/// How `run` ended: its terminal, and the count an open offer names.
+fn ending(run: &Run) -> (&Terminal, Option<&IterationCount>) {
+    (
+        &run.terminal,
+        matches!(run.terminal, Terminal::Offer { .. }).then(|| offered_count(run.state())),
+    )
+}
+
+const OFFERED_WITHOUT_END: (&Terminal, Option<&IterationCount>) = (
+    &Terminal::Offer {
+        predicted_winner: None,
+        mandatory: false,
+    },
+    Some(&IterationCount::WithoutEnd),
+);
+
+const DRAWN: (&Terminal, Option<&IterationCount>) = (&Terminal::GameOver(None), None);
+
+/// Both legs end `expected`, and P0 is sent the same frames throughout.
+fn assert_p0_sent_the_same(
+    legs: &[(Run, Vec<SeatFrame>)],
+    expected: (&Terminal, Option<&IterationCount>),
+) {
+    for (run, frames) in legs {
+        assert_eq!(ending(run), expected);
+        assert_eq!(frames.len(), legs[0].1.len());
+    }
+    for (frame, (sent, other_sent)) in legs[0].1.iter().zip(&legs[1].1).enumerate() {
+        assert_eq!(
+            sent.differs(other_sent),
+            Vec::<&str>::new(),
+            "frame {frame}"
+        );
+    }
+}
+
+/// `board` with each of `libraries` as P1's library.
+fn with_libraries(board: Board, libraries: [&'static [&'static str]; 2]) -> [Leg<'static>; 2] {
+    libraries.map(|library| {
+        (
+            Board {
+                p1_library: (10, library),
+                ..board
+            },
+            &no_setup as &'static dyn Fn(&mut GameState),
+        )
+    })
+}
+
+fn no_setup(_: &mut GameState) {}
+
+/// CR 601.3 + CR 401.2 + CR 104.4b: P1 controls Bolas's Citadel ("You may look at the top card of
+/// your library any time. / You may play lands and cast spells from the top of your library. If
+/// you cast a spell this way, pay life equal to its mana value rather than pay its mana cost. /
+/// {T}, Sacrifice ten nonland permanents: Each opponent loses 10 life."). Whether its top card is
+/// a Lightning Bolt P1 can cast or a Swamp, the grant is a way to stop the loop, so both are
+/// offered and P0 is sent the same frames.
+#[test]
+fn a_library_top_its_owner_may_cast_is_an_out() {
+    let Some(legs) = p0_frames(with_libraries(
+        Board {
+            p1_cards: &["Bolas's Citadel"],
+            ..PLAIN
+        },
+        [&["Lightning Bolt", "Swamp"], &["Swamp", "Lightning Bolt"]],
+    )) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
+}
+
+/// CR 305.9 + CR 305.1 + CR 104.4b: P1 controls Ka-Zar of the Savage Land ("You may look at the
+/// top card of your library any time. / You may play lands from the top of your library. / When
+/// Ka-Zar enters, create Zabu, …"). A land is played, never cast, and not mid-loop, so the grant is
+/// no way to stop the loop whether a Lightning Bolt or a Swamp is on top.
+#[test]
+fn a_land_only_library_grant_is_no_out() {
+    let Some(legs) = p0_frames(with_libraries(
+        Board {
+            p1_cards: &["Ka-Zar of the Savage Land"],
+            ..PLAIN
+        },
+        [&["Lightning Bolt", "Swamp"], &["Swamp", "Lightning Bolt"]],
+    )) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, DRAWN);
+}
+
+/// The object named `name` that `owner` owns in `zone`.
+fn owned_in(state: &GameState, owner: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    *state
+        .objects
+        .iter()
+        .find(|(_, object)| object.owner == owner && object.name == name && object.zone == zone)
+        .unwrap_or_else(|| panic!("{name} in {zone:?}"))
+        .0
+}
+
+fn p1_top(state: &GameState) -> ObjectId {
+    *state.library_of(P1).front().expect("a top card")
+}
+
+/// CR 708.7 + CR 116.2b + CR 701.40a: P1's top card is manifested with a Forest as its source. A
+/// manifested Grizzly Bears may be turned face up for {1}{G}; a manifested Swamp may not. P0 can't
+/// see which, so both loops are offered and P0 is sent the same frames.
+#[test]
+fn a_face_down_permanent_its_controller_may_turn_up_is_an_out() {
+    let manifest = |state: &mut GameState| {
+        let top = p1_top(state);
+        let forest = owned_in(state, P1, "Forest", Zone::Battlefield);
+        engine::game::morph::manifest_card(
+            state,
+            P1,
+            top,
+            forest,
+            engine::types::ability::FaceDownProfile::vanilla_2_2(),
+            None,
+            &mut Vec::new(),
+        )
+        .expect("manifest");
+        assert!(state.objects[&top].face_down, "reach: manifested");
+    };
+    let board = Board {
+        p1_cards: &["Forest", "Forest"],
+        ..PLAIN
+    };
+    let Some(legs) = p0_frames([
+        (
+            Board {
+                p1_library: (10, &["Grizzly Bears", "Swamp"]),
+                ..board
+            },
+            &manifest,
+        ),
+        (
+            Board {
+                p1_library: (10, &["Swamp", "Grizzly Bears"]),
+                ..board
+            },
+            &manifest,
+        ),
+    ]) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
+}
+
+/// CR 702.143a + CR 406.3: P1's top card is foretold on the turn before: exiled face down with the
+/// permission the foretell action writes. Surge of Brilliance ("Paradox — Draw a card for each
+/// spell you've cast this turn from anywhere other than your hand. / Foretell {1}{U}") is an
+/// instant P1 can pay for; Delayed Blast Fireball ("Delayed Blast Fireball deals 2 damage to each
+/// opponent and each creature they control. If this spell was cast from exile, it deals 5 damage
+/// to each opponent and each creature they control instead. / Foretell {4}{R}{R}") is not. P0
+/// can't see which, so both loops are offered and P0 is sent the same frames.
+#[test]
+fn a_foretold_card_its_owner_may_cast_is_an_out() {
+    let foretell = |state: &mut GameState| {
+        let top = p1_top(state);
+        engine::game::zone_pipeline::move_object_for_test(
+            state,
+            engine::game::zone_pipeline::ZoneMoveRequest::effect(top, Zone::Exile, top),
+            &mut Vec::new(),
+        );
+        let turn_foretold = state.turn_number - 1;
+        let card = state.objects.get_mut(&top).expect("exiled");
+        let cost = card
+            .keywords
+            .iter()
+            .find_map(|keyword| match keyword {
+                engine::types::keywords::Keyword::Foretell(cost) => Some(cost.clone()),
+                _ => None,
+            })
+            .expect("a foretell cost");
+        card.face_down = true;
+        card.foretold = true;
+        card.casting_permissions
+            .push(engine::types::ability::CastingPermission::Foretold {
+                cost,
+                turn_foretold,
+            });
+    };
+    let board = Board {
+        p1_cards: &["Island", "Island", "Swamp", "Swamp"],
+        ..PLAIN
+    };
+    let Some(legs) = p0_frames([
+        (
+            Board {
+                p1_library: (10, &["Surge of Brilliance", "Delayed Blast Fireball"]),
+                ..board
+            },
+            &foretell,
+        ),
+        (
+            Board {
+                p1_library: (10, &["Delayed Blast Fireball", "Surge of Brilliance"]),
+                ..board
+            },
+            &foretell,
+        ),
+    ]) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
+}
+
+/// CR 406.3a + CR 601.3 + CR 716.2a + CR 104.4b: Rogue Class at level 3 ("… exile the top card of
+/// that player's library face down. You may look at it for as long as it remains exiled. / … /
+/// You may play cards exiled with this Class, and you may spend mana as though it were mana of any
+/// color to cast those spells.") holds P1's top card exiled face down. A Lightning Bolt ("Lightning
+/// Bolt deals 3 damage to any target.") there is a spell P1 can cast with its Mountain; a Swamp is
+/// not. P0 can't see which, so both loops are offered and P0 is sent the same frames.
+#[test]
+fn a_card_exiled_face_down_its_holder_may_play_is_an_out() {
+    let exile = |state: &mut GameState| {
+        use engine::types::game_state::{ExileLink, ExileLinkKind};
+        let rogue = owned_in(state, P1, "Rogue Class", Zone::Battlefield);
+        state
+            .objects
+            .get_mut(&rogue)
+            .expect("Rogue Class")
+            .class_level = Some(3);
+        let top = p1_top(state);
+        engine::game::zone_pipeline::move_object_for_test(
+            state,
+            engine::game::zone_pipeline::ZoneMoveRequest::effect(top, Zone::Exile, rogue),
+            &mut Vec::new(),
+        );
+        state.objects.get_mut(&top).expect("exiled").face_down = true;
+        state.exile_links.push(ExileLink {
+            exiled_id: top,
+            source_id: rogue,
+            kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
+        });
+        engine::game::layers::mark_layers_full(state);
+    };
+    let board = Board {
+        p1_cards: &["Rogue Class", "Mountain"],
+        ..PLAIN
+    };
+    let Some(legs) = p0_frames([
+        (
+            Board {
+                p1_library: (10, &["Lightning Bolt", "Swamp"]),
+                ..board
+            },
+            &exile,
+        ),
+        (
+            Board {
+                p1_library: (10, &["Swamp", "Lightning Bolt"]),
+                ..board
+            },
+            &exile,
+        ),
+    ]) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
+}
+
+/// CR 901.4 + CR 702.106c + CR 104.4b: a face-down planar deck card, Akoum ("Players may cast enchantment
+/// spells as though they had flash. / Whenever chaos ensues, destroy target creature that isn't
+/// enchanted."), is a card no player may turn face up, so the plain loop beside it is a draw. A
+/// face-down Brago's Favor ("Hidden agenda (… You may turn this conspiracy face up any time and
+/// reveal that name.) / Spells with the chosen name you cast cost {1} less to cast.") is one its
+/// owner may turn face up, so the loop is offered whichever name P1 chose, and P0 is sent the same
+/// frames.
+#[test]
+fn a_face_down_command_zone_card_is_an_out_only_when_its_owner_may_turn_it_up() {
+    let plane = |state: &mut GameState| {
+        let face = shared_card_db()
+            .expect("the card database")
+            .get_face_by_name("Akoum")
+            .expect("Akoum")
+            .clone();
+        let akoum = engine::game::deck_loading::create_planar_deck_card(state, &face, P0);
+        state.planar_controller = Some(P0);
+        let hidden =
+            |seat| filter_state_for_viewer(state, seat).objects[&akoum].name == "Hidden Card";
+        assert!(
+            state.planar_deck.contains(&akoum)
+                && state.objects[&akoum].face_down
+                && hidden(P0)
+                && hidden(P1),
+            "reach: Akoum is a face-down planar deck card no seat may look at"
+        );
+    };
+    let Some(mut built) = build(PLAIN, LoopDetectionMode::Interactive) else {
+        return;
+    };
+    plane(built.runner.state_mut());
+    let run = drive_built(built, PLAIN, Drive::Pass, 40, |_, _| {});
+    assert_eq!(ending(&run), DRAWN);
+
+    fn agenda(state: &mut GameState, chosen: &str) {
+        let favor = owned_in(state, P1, "Brago's Favor", Zone::Battlefield);
+        state.battlefield.retain(|id| *id != favor);
+        state
+            .objects
+            .get_mut(&favor)
+            .expect("Brago's Favor")
+            .secret_chosen_names = vec![chosen.to_string()];
+        engine::game::conspiracy::start_with_conspiracy(state, favor, true);
+        engine::game::layers::mark_layers_full(state);
+        assert!(
+            state.command_zone.contains(&favor) && state.objects[&favor].face_down,
+            "reach: Brago's Favor is face down in the command zone"
+        );
+    }
+    let board = Board {
+        p1_cards: &["Brago's Favor"],
+        ..PLAIN
+    };
+    let Some(legs) = p0_frames([
+        (board, &|state: &mut GameState| {
+            agenda(state, "Worldgorger Dragon")
+        }),
+        (board, &|state: &mut GameState| {
+            agenda(state, "Lightning Bolt")
+        }),
+    ]) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
 }

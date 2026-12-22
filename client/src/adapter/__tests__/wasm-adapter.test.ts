@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { onTestFinished, describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_dig_choice.json";
 import {
   WasmAdapter,
@@ -1039,12 +1039,18 @@ describe("WasmAdapter", () => {
     });
   });
 
-  it.each(["worker", "main thread"])("retains kicker answers and viewer filtering on %s", async (path) => {
-    const { kickerActions, kickerCases, kickerProjection } = await import("./kickerFixture");
+  it.each(["worker", "main thread"])("retains optional cost answers and viewer filtering on %s", async (path) => {
+    const { kickerActions } = await import("./kickerFixture");
+    const { declarationCases, declarationProjection } = await import("./buybackFixture");
     if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
     await adapter.initialize();
-    for (const name of kickerCases) {
-      const { deriveChoice, expectChoice, chooser } = kickerProjection(name);
+    const submit = path === "worker" ? mockWorkerClient.submitAction : submitActionJs;
+    if (path !== "worker") {
+      submitActionJs.mockReturnValue({ status: "applied", result: { events: [], log_entries: [] } });
+      onTestFinished(() => { submitActionJs.mockReset(); });
+    }
+    for (const name of declarationCases) {
+      const { deriveChoice, expectChoice, chooser } = declarationProjection(name);
       const envelope = { state: buildGameState(), derived: deriveChoice(0) };
       const transition = { state: { state: buildGameState(), derived: deriveChoice(1) },
         actions: [], autoPassRecommended: false, events: [] };
@@ -1057,11 +1063,11 @@ describe("WasmAdapter", () => {
       }
       expectChoice(await adapter.getState(), chooser === 0);
       expectChoice((await adapter.getViewerTransitionSnapshot(1, [])).state, chooser === 1);
-    }
-    for (const action of kickerActions) {
-      if (path !== "worker") submitActionJs.mockReturnValueOnce({ status: "applied", result: { events: [], log_entries: [] } });
-      await adapter.submitAction(action, 0);
-      expect(path === "worker" ? mockWorkerClient.submitAction : submitActionJs).toHaveBeenLastCalledWith(0, action);
+      for (const action of kickerActions) {
+        const before = submit.mock.calls.length;
+        await adapter.submitAction(action, chooser);
+        expect(submit.mock.calls.slice(before), name).toEqual([[chooser, action]]);
+      }
     }
   });
 
@@ -2026,6 +2032,30 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     // Characterization: the merge passes whole-object derived payloads, so a
     // populated map survives; the projection itself is proven engine-side.
     expect(result.state.derived?.teammates).toEqual(teammates);
+  });
+
+  it("carries own_touch unchanged through the worker and main-thread boundaries", async () => {
+    const rawState = buildGameState({ turn_number: 6, phase: "PreCombatMain" });
+    const ownTouch = { target: { object_id: 7, incarnation: 0 }, from_revision: 10 };
+    const snapshot = {
+      state: { state: rawState, derived: { state_revision: 11, own_touch: ownTouch } },
+      actions: [],
+      autoPassRecommended: false,
+      events: viewerTransitionEvents,
+    };
+    mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValue(snapshot);
+    const adapter = new WasmAdapter();
+    await adapter.initialize();
+
+    const worker = await adapter.getViewerTransitionSnapshot(0, viewerTransitionEvents);
+    expect(worker.state.derived?.own_touch).toEqual(ownTouch);
+
+    getViewerTransitionSnapshotJs.mockReturnValue(snapshot);
+    mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    const fallback = new WasmAdapter();
+    await fallback.initialize();
+    const mainThread = await fallback.getViewerTransitionSnapshot(0, viewerTransitionEvents);
+    expect(mainThread.state.derived?.own_touch).toEqual(ownTouch);
   });
 
   it("uses the same typed boundary on the main-thread fallback", async () => {

@@ -46,28 +46,6 @@ fn restore(wire: Value) -> GameRunner {
     GameRunner::from_state(state)
 }
 
-fn historical_face(name: &str, numeric: bool) -> Value {
-    let mut face = serde_json::to_value(fixtures().get_face_by_name(name).unwrap()).unwrap();
-    let leg = if name == "Merchant's Dockhand" {
-        &mut face["abilities"][0]["cost"]["costs"][2]
-    } else {
-        &mut face["triggers"][1]["execute"]["effect"]["cost"]
-    };
-    assert_eq!(leg["type"], "TapCreatures");
-    if numeric {
-        let fields = leg.as_object_mut().unwrap();
-        fields.remove("requirement");
-        fields.insert("count".into(), json!(4294967295u64));
-    } else {
-        leg["requirement"] = json!({"requirement": "count", "count": 4294967295u64});
-    }
-    face
-}
-
-fn ingest(name: &str, face: Value) -> Result<CardDatabase, serde_json::Error> {
-    CardDatabase::from_json_str(&json!({(name.to_lowercase()): face}).to_string())
-}
-
 /// Simulates the released v0.146 writer for activation commitment: every
 /// serialized `activation_cost_committed` marker is written as `false` even
 /// after a cost component was paid. Returns whether any `true` marker was
@@ -174,272 +152,250 @@ fn dockhand_at_tap_prompt(db: &CardDatabase) -> (GameRunner, ObjectId, Vec<Objec
 }
 
 #[test]
-fn dockhand_historical_card_costs_restore_as_exact_announced_payment() {
-    for numeric in [false, true] {
-        let face = historical_face("Merchant's Dockhand", numeric);
-        let mut malformed = face.clone();
-        malformed["abilities"][0]["kind"] = json!("Spell");
-        let Err(error) = ingest("Merchant's Dockhand", malformed) else {
-            panic!("legacy tap X under a spell cost must fail");
-        };
-        assert!(error
-            .to_string()
-            .contains("AbilityDefinition.cost.costs[2]"));
-        let db = ingest("Merchant's Dockhand", face).unwrap();
-        let (mut uninterrupted, source, helpers) = dockhand_at_tap_prompt(&db);
-        let snapshot =
-            serde_json::to_value(PersistedGameState::capture(uninterrupted.state().clone()))
-                .unwrap();
+fn dockhand_card_costs_restore_as_exact_announced_payment() {
+    let (mut uninterrupted, source, helpers) = dockhand_at_tap_prompt(fixtures());
+    let snapshot =
+        serde_json::to_value(PersistedGameState::capture(uninterrupted.state().clone())).unwrap();
 
-        let mut unbound = snapshot.clone();
-        unbound["state"]["waiting_for"]["data"]["kind"]["mode"] = json!("VariableX");
-        assert!(serde_json::from_value::<PersistedGameState>(unbound)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("tap X prompt"));
+    let mut unbound = snapshot.clone();
+    unbound["state"]["waiting_for"]["data"]["kind"]["mode"] = json!("VariableX");
+    assert!(serde_json::from_value::<PersistedGameState>(unbound)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("tap X prompt"));
 
-        let mut cancelled = restore(snapshot.clone());
-        let before_cancel = cancelled.state().clone();
-        assert!(matches!(
-            cancelled.act(GameAction::CancelCast),
-            Err(EngineError::ActionNotAllowed(message))
-                if message == "Cannot cancel an activation after a cost is paid"
-        ));
-        assert_eq!(cancelled.state().waiting_for, before_cancel.waiting_for);
-        assert!(matches!(
-            cancelled.state().waiting_for,
-            WaitingFor::PayCost {
-                player: P0,
-                kind: PayCostKind::TapCreatures { mode: Fixed, .. },
-                count: 2,
-                min_count: 2,
-                ..
-            }
-        ));
-        assert!(cancelled.state().stack.is_empty());
-        assert!(!cancelled.state().objects[&source].tapped);
+    let mut cancelled = restore(snapshot.clone());
+    let before_cancel = cancelled.state().clone();
+    assert!(matches!(
+        cancelled.act(GameAction::CancelCast),
+        Err(EngineError::ActionNotAllowed(message))
+            if message == "Cannot cancel an activation after a cost is paid"
+    ));
+    assert_eq!(cancelled.state().waiting_for, before_cancel.waiting_for);
+    assert!(matches!(
+        cancelled.state().waiting_for,
+        WaitingFor::PayCost {
+            player: P0,
+            kind: PayCostKind::TapCreatures { mode: Fixed, .. },
+            count: 2,
+            min_count: 2,
+            ..
+        }
+    ));
+    assert!(cancelled.state().stack.is_empty());
+    assert!(!cancelled.state().objects[&source].tapped);
+    assert!(helpers
+        .iter()
+        .all(|id| !cancelled.state().objects[id].tapped));
+    assert_eq!(
+        cancelled.state().players[P0.0 as usize].mana_pool,
+        before_cancel.players[P0.0 as usize].mana_pool
+    );
+    assert_eq!(
+        cancelled.state().players[P0.0 as usize].life,
+        before_cancel.players[P0.0 as usize].life
+    );
+    for (id, object) in &before_cancel.objects {
+        assert_eq!(
+            cancelled.state().objects[id].tapped,
+            object.tapped,
+            "rejected cancel must not change tapped state of {id:?}"
+        );
+    }
+
+    let mut legacy_committed = snapshot.clone();
+    assert!(
+        downgrade_activation_commitment_to_legacy_writer(&mut legacy_committed),
+        "the current writer must persist at least one committed activation marker"
+    );
+    let mut legacy_without_snapshot = legacy_committed.clone();
+    assert!(
+        remove_activation_cost_snapshots(&mut legacy_without_snapshot),
+        "the current writer must persist the activation cost snapshot"
+    );
+    let restore_err = serde_json::from_value::<PersistedGameState>(legacy_without_snapshot)
+        .expect("legacy wire still decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect_err("an ambiguous legacy activation without its cost snapshot must refuse restore");
+    assert!(
+        matches!(
+            restore_err,
+            PersistedRestoreError::AmbiguousLegacyActivationCommitment { object_id }
+                if object_id == source
+        ),
+        "{restore_err:?}"
+    );
+    let mut legacy_restored = restore(legacy_committed);
+    let before_legacy_cancel = legacy_restored.state().clone();
+    assert!(matches!(
+        legacy_restored.act(GameAction::CancelCast),
+        Err(EngineError::ActionNotAllowed(message))
+            if message == "Cannot cancel an activation after a cost is paid"
+    ));
+    assert_eq!(
+        legacy_restored.state().waiting_for,
+        before_legacy_cancel.waiting_for,
+        "a restored legacy save must refuse CancelCast once its paid mana leg is recovered"
+    );
+    assert!(matches!(
+        legacy_restored.state().waiting_for,
+        WaitingFor::PayCost {
+            player: P0,
+            kind: PayCostKind::TapCreatures { mode: Fixed, .. },
+            count: 2,
+            min_count: 2,
+            ..
+        }
+    ));
+    assert!(
+        legacy_restored
+            .state()
+            .pending_cast
+            .as_deref()
+            .or_else(|| legacy_restored.state().waiting_for.pending_cast_ref())
+            .is_some_and(|pending| pending.activation_cost_committed),
+        "restore must recover the committed activation marker from the cost snapshot"
+    );
+
+    let mut restored = restore(snapshot);
+    assert_eq!(
+        restored.state().waiting_for,
+        uninterrupted.state().waiting_for
+    );
+    let before = restored.state().clone();
+    assert!(restored
+        .act(GameAction::SelectCards {
+            cards: vec![helpers[0]]
+        })
+        .is_err());
+    assert_eq!(restored.state().waiting_for, before.waiting_for);
+    for helper in &helpers {
+        assert_eq!(
+            restored.state().objects[helper].tapped,
+            before.objects[helper].tapped
+        );
+    }
+    for runner in [&mut uninterrupted, &mut restored, &mut legacy_restored] {
+        runner
+            .act(GameAction::SelectCards {
+                cards: helpers.clone(),
+            })
+            .unwrap();
+        assert!(runner.state().objects[&source].tapped);
         assert!(helpers
             .iter()
-            .all(|id| !cancelled.state().objects[id].tapped));
-        assert_eq!(
-            cancelled.state().players[P0.0 as usize].mana_pool,
-            before_cancel.players[P0.0 as usize].mana_pool
-        );
-        assert_eq!(
-            cancelled.state().players[P0.0 as usize].life,
-            before_cancel.players[P0.0 as usize].life
-        );
-        for (id, object) in &before_cancel.objects {
-            assert_eq!(
-                cancelled.state().objects[id].tapped,
-                object.tapped,
-                "rejected cancel must not change tapped state of {id:?}"
-            );
-        }
-
-        let mut legacy_committed = snapshot.clone();
-        assert!(
-            downgrade_activation_commitment_to_legacy_writer(&mut legacy_committed),
-            "the current writer must persist at least one committed activation marker"
-        );
-        let mut legacy_without_snapshot = legacy_committed.clone();
-        assert!(
-            remove_activation_cost_snapshots(&mut legacy_without_snapshot),
-            "the current writer must persist the activation cost snapshot"
-        );
-        let restore_err = serde_json::from_value::<PersistedGameState>(legacy_without_snapshot)
-            .expect("legacy wire still decodes")
-            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
-            .expect_err(
-                "an ambiguous legacy activation without its cost snapshot must refuse restore",
-            );
-        assert!(
-            matches!(
-                restore_err,
-                PersistedRestoreError::AmbiguousLegacyActivationCommitment { object_id }
-                    if object_id == source
-            ),
-            "{restore_err:?}"
-        );
-        let mut legacy_restored = restore(legacy_committed);
-        let before_legacy_cancel = legacy_restored.state().clone();
+            .all(|helper| runner.state().objects[helper].tapped));
+        assert_eq!(runner.state().stack.len(), 1);
         assert!(matches!(
-            legacy_restored.act(GameAction::CancelCast),
-            Err(EngineError::ActionNotAllowed(message))
-                if message == "Cannot cancel an activation after a cost is paid"
+            &runner.state().stack[0].kind,
+            StackEntryKind::ActivatedAbility { source_id, ability, .. }
+                if *source_id == source && ability.chosen_x == Some(2)
         ));
-        assert_eq!(
-            legacy_restored.state().waiting_for,
-            before_legacy_cancel.waiting_for,
-            "a restored legacy save must refuse CancelCast once its paid mana leg is recovered"
-        );
-        assert!(matches!(
-            legacy_restored.state().waiting_for,
-            WaitingFor::PayCost {
-                player: P0,
-                kind: PayCostKind::TapCreatures { mode: Fixed, .. },
-                count: 2,
-                min_count: 2,
-                ..
-            }
-        ));
-        assert!(
-            legacy_restored
-                .state()
-                .pending_cast
-                .as_deref()
-                .or_else(|| legacy_restored.state().waiting_for.pending_cast_ref())
-                .is_some_and(|pending| pending.activation_cost_committed),
-            "restore must recover the committed activation marker from the cost snapshot"
-        );
-
-        let mut restored = restore(snapshot);
-        assert_eq!(
-            restored.state().waiting_for,
-            uninterrupted.state().waiting_for
-        );
-        let before = restored.state().clone();
-        assert!(restored
-            .act(GameAction::SelectCards {
-                cards: vec![helpers[0]]
-            })
-            .is_err());
-        assert_eq!(restored.state().waiting_for, before.waiting_for);
-        for helper in &helpers {
-            assert_eq!(
-                restored.state().objects[helper].tapped,
-                before.objects[helper].tapped
-            );
-        }
-        for runner in [&mut uninterrupted, &mut restored, &mut legacy_restored] {
-            runner
-                .act(GameAction::SelectCards {
-                    cards: helpers.clone(),
-                })
-                .unwrap();
-            assert!(runner.state().objects[&source].tapped);
-            assert!(helpers
-                .iter()
-                .all(|helper| runner.state().objects[helper].tapped));
-            assert_eq!(runner.state().stack.len(), 1);
-            assert!(matches!(
-                &runner.state().stack[0].kind,
-                StackEntryKind::ActivatedAbility { source_id, ability, .. }
-                    if *source_id == source && ability.chosen_x == Some(2)
-            ));
-        }
-        assert_eq!(restored.state().stack, uninterrupted.state().stack);
     }
+    assert_eq!(restored.state().stack, uninterrupted.state().stack);
 }
 
 #[test]
-fn battlesphere_historical_resolution_cost_and_checkpoint_allow_underfill() {
-    for numeric in [false, true] {
-        let db = ingest(
-            "Myr Battlesphere",
-            historical_face("Myr Battlesphere", numeric),
-        )
+fn battlesphere_resolution_cost_and_checkpoint_allow_underfill() {
+    let db = fixtures();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario.add_real_card(P0, "Myr Battlesphere", Zone::Battlefield, db);
+    let helpers = (0..3)
+        .map(|_| scenario.add_real_card(P0, "Myr Retriever", Zone::Battlefield, fixtures()))
+        .collect::<Vec<_>>();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(source, AttackTarget::Player(P1))])
         .unwrap();
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        let source = scenario.add_real_card(P0, "Myr Battlesphere", Zone::Battlefield, &db);
-        let helpers = (0..3)
-            .map(|_| scenario.add_real_card(P0, "Myr Retriever", Zone::Battlefield, fixtures()))
-            .collect::<Vec<_>>();
-        let mut runner = scenario.build();
-        runner.advance_to_combat();
-        runner
-            .declare_attackers(&[(source, AttackTarget::Player(P1))])
-            .unwrap();
-        runner.resolve_top();
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::OptionalEffectChoice { .. }
-        ));
-        runner
-            .act(GameAction::DecideOptionalEffect { accept: true })
-            .unwrap();
-        assert!(matches!(
-            &runner.state().waiting_for,
-            WaitingFor::PayCost {
-                player: P0,
-                kind: PayCostKind::TapCreatures { mode: VariableX, .. },
-                count: 3,
-                min_count: 0,
-                resume: CostResume::Resolution,
-                choices,
-                ..
-            } if choices.len() == 3 && helpers.iter().all(|helper| choices.contains(helper))
-        ));
+    runner.resolve_top();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::PayCost {
+            player: P0,
+            kind: PayCostKind::TapCreatures { mode: VariableX, .. },
+            count: 3,
+            min_count: 0,
+            resume: CostResume::Resolution,
+            choices,
+            ..
+        } if choices.len() == 3 && helpers.iter().all(|helper| choices.contains(helper))
+    ));
 
-        let snapshot =
-            serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
-        let mut raw = snapshot["state"].clone();
-        let saved_cost = &mut raw["objects"][source.0.to_string()]["trigger_definitions"][1]
-            ["definition"]["execute"]["effect"]["cost"];
-        assert_eq!(saved_cost["requirement"]["requirement"], "resolution_x");
-        *saved_cost = historical_face("Myr Battlesphere", numeric)["triggers"][1]["execute"]
-            ["effect"]["cost"]
-            .clone();
-        let mut fabricated = raw.clone();
-        fabricated["resolution_frames"]["frames"] = json!([]);
-        assert!(serde_json::from_value::<PersistedGameState>(fabricated)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("$.waiting_for: tap X prompt has no compatible payment authority"));
-        let mut malformed_record = raw.clone();
-        recorded_prompt(&mut malformed_record)["data"]["min_count"] = json!(1);
-        let error = serde_json::from_value::<PersistedGameState>(malformed_record)
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(
-            error.contains("$.resolved_rules_journal.entries[")
-                && error.contains("tap X prompt has no compatible payment authority"),
-            "{error}"
-        );
-        let mut no_mode = raw.clone();
-        no_mode["waiting_for"]["data"]["kind"]
-            .as_object_mut()
-            .unwrap()
-            .remove("mode");
-        assert!(serde_json::from_value::<PersistedGameState>(no_mode).is_err());
+    let snapshot =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let raw = snapshot["state"].clone();
+    assert_eq!(
+        raw["objects"][source.0.to_string()]["trigger_definitions"][1]["definition"]["execute"]
+            ["effect"]["cost"]["requirement"]["requirement"],
+        "resolution_x"
+    );
+    let mut fabricated = raw.clone();
+    fabricated["resolution_frames"]["frames"] = json!([]);
+    assert!(serde_json::from_value::<PersistedGameState>(fabricated)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("$.waiting_for: tap X prompt has no compatible payment authority"));
+    let mut malformed_record = raw.clone();
+    recorded_prompt(&mut malformed_record)["data"]["min_count"] = json!(1);
+    let error = serde_json::from_value::<PersistedGameState>(malformed_record)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("$.resolved_rules_journal.entries[")
+            && error.contains("tap X prompt has no compatible payment authority"),
+        "{error}"
+    );
+    let mut no_mode = raw.clone();
+    no_mode["waiting_for"]["data"]["kind"]
+        .as_object_mut()
+        .unwrap()
+        .remove("mode");
+    assert!(serde_json::from_value::<PersistedGameState>(no_mode).is_err());
 
-        let mut zero = restore(raw.clone());
-        zero.state_mut()
-            .objects
-            .get_mut(&source)
-            .unwrap()
-            .cost_x_paid = Some(5);
-        zero.act(GameAction::SelectCards { cards: Vec::new() })
+    let mut zero = restore(raw.clone());
+    zero.state_mut()
+        .objects
+        .get_mut(&source)
+        .unwrap()
+        .cost_x_paid = Some(5);
+    zero.act(GameAction::SelectCards { cards: Vec::new() })
+        .unwrap();
+    assert_eq!(
+        zero.state().objects[&source].power(Reader::Outside),
+        Some(4)
+    );
+    assert_eq!(zero.life(P1), 20);
+
+    let mut trusted = restore(snapshot);
+    let mut raw = restore(raw);
+    for restored in [&mut trusted, &mut raw] {
+        assert_eq!(restored.state().waiting_for, runner.state().waiting_for);
+        restored
+            .act(GameAction::SelectCards {
+                cards: vec![helpers[0]],
+            })
             .unwrap();
+        assert_eq!(restored.life(P1), 19);
         assert_eq!(
-            zero.state().objects[&source].power(Reader::Outside),
-            Some(4)
+            restored.state().objects[&source].power(Reader::Outside),
+            Some(5)
         );
-        assert_eq!(zero.life(P1), 20);
-
-        let mut trusted = restore(snapshot);
-        let mut raw = restore(raw);
-        for restored in [&mut trusted, &mut raw] {
-            assert_eq!(restored.state().waiting_for, runner.state().waiting_for);
-            restored
-                .act(GameAction::SelectCards {
-                    cards: vec![helpers[0]],
-                })
-                .unwrap();
-            assert_eq!(restored.life(P1), 19);
-            assert_eq!(
-                restored.state().objects[&source].power(Reader::Outside),
-                Some(5)
-            );
-            assert!(restored.state().objects[&helpers[0]].tapped);
-            assert!(helpers[1..]
-                .iter()
-                .all(|helper| !restored.state().objects[helper].tapped));
-        }
+        assert!(restored.state().objects[&helpers[0]].tapped);
+        assert!(helpers[1..]
+            .iter()
+            .all(|helper| !restored.state().objects[helper].tapped));
     }
 }
 

@@ -5066,6 +5066,78 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn state_update_publishes_own_touch_only_to_the_touch_actor() {
+        use engine::game::game_object::GameObject;
+        use engine::types::game_state::{GameState, TouchReceipt, WaitingFor};
+        use engine::types::identifiers::{CardId, ObjectIncarnationRef};
+        use engine::types::phase::Phase;
+        use engine::types::player::PlayerId;
+        use engine::types::zones::Zone;
+
+        const P0: PlayerId = PlayerId(0);
+        const P1: PlayerId = PlayerId(1);
+
+        let mut raw_state = GameState::new_two_player(42);
+        raw_state.phase = Phase::PreCombatMain;
+        raw_state.waiting_for = WaitingFor::Priority { player: P0 };
+        raw_state.priority_player = P0;
+        let obj = engine::types::identifiers::ObjectId(raw_state.next_object_id);
+        raw_state.next_object_id += 1;
+        raw_state.objects.insert(
+            obj,
+            GameObject::new(
+                obj,
+                CardId(1),
+                P0,
+                "Vile Bile".to_string(),
+                Zone::Battlefield,
+            ),
+        );
+        raw_state.battlefield.push_back(obj);
+        let target = ObjectIncarnationRef::of(obj, raw_state.objects[&obj].incarnation);
+        raw_state.state_revision = 11;
+        raw_state.touch_receipt = Some(TouchReceipt {
+            actor: P0,
+            target,
+            from_revision: 10,
+            at_revision: 11,
+        });
+
+        let (legal_actions, spell_costs, by_object) =
+            engine::ai_support::legal_actions_full(&raw_state);
+        let result: server_core::session::ActionResult = (
+            raw_state,
+            Vec::new(),
+            legal_actions,
+            Vec::new(),
+            false,
+            spell_costs,
+            by_object,
+        );
+        let full_key = server_core::FullSessionKey {
+            game_code: "GAME01".to_string(),
+            generation: 1,
+        };
+        let source = crate::game_executor::StateUpdateSource::from_result(&result, 11)
+            .guarded("GAME01")
+            .expect("the snapshot guard admits this small board");
+        let own_touch_for = |player| match build_state_update_message(
+            &source,
+            &full_key,
+            player,
+            Vec::new(),
+            &[],
+        ) {
+            ServerMessage::StateUpdate { derived, .. } => derived.own_touch,
+            other => panic!("expected a StateUpdate, got {other:?}"),
+        };
+        let actor = own_touch_for(P0).expect("the touch actor receives the receipt");
+        assert_eq!(actor.target, target);
+        assert_eq!(actor.from_revision, 10);
+        assert!(own_touch_for(P1).is_none(), "other seats receive none");
+    }
+
+    #[test]
     fn bind_flag_defaults_to_lan_and_accepts_loopback() {
         let default = Cli::try_parse_from(["phase-server"]).expect("default CLI parses");
         assert_eq!(default.bind.to_string(), "0.0.0.0");
@@ -59710,8 +59782,14 @@ mod auto_pass_refusal_wire_tests {
         use engine::types::phase::Phase;
         use engine::types::zones::Zone;
 
-        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let db = std::sync::Arc::new(
+            engine::database::card_db::CardDatabase::from_integration_fixture().unwrap(),
+        );
         for (name, mana, controller, casualty) in [
+            ("Agate Instigator", ManaColor::Red, P0, false),
+            ("Agate Instigator", ManaColor::Red, P1, false),
+            ("Whispers of the Muse", ManaColor::Blue, P0, false),
+            ("Whispers of the Muse", ManaColor::Blue, P1, false),
             ("Pouncing Kavu", ManaColor::Red, P0, false),
             ("Burst Lightning", ManaColor::Red, P0, false),
             ("Burst Lightning", ManaColor::Red, P0, true),
@@ -59721,7 +59799,24 @@ mod auto_pass_refusal_wire_tests {
             ("Everflowing Chalice", ManaColor::Blue, P0, false),
             ("Pouncing Kavu", ManaColor::Red, P1, false),
         ] {
-            let mut scenario = if controller == P0 {
+            let fixed = match name {
+                "Agate Instigator" => Some((
+                    "Offspring",
+                    "{1}{R}",
+                    engine::types::ability::AdditionalCostOrigin::Offspring,
+                    4,
+                    2,
+                )),
+                "Whispers of the Muse" => Some((
+                    "Buyback",
+                    "{5}",
+                    engine::types::ability::AdditionalCostOrigin::Other,
+                    6,
+                    1,
+                )),
+                _ => None,
+            };
+            let mut scenario = if controller == P0 && fixed.is_none() {
                 GameScenario::new()
             } else {
                 GameScenario::new_n_player(3, 42)
@@ -59729,7 +59824,7 @@ mod auto_pass_refusal_wire_tests {
             scenario.at_phase(Phase::PreCombatMain);
             let object_id = scenario.add_real_card(P0, name, Zone::Hand, &db);
             for color in [mana, mana, mana, mana, ManaColor::Red, ManaColor::Black] {
-                scenario.add_basic_land(P0, color);
+                scenario.add_basic_land(P0, if fixed.is_some() { mana } else { color });
             }
             let sacrifice = casualty.then(|| {
                 scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, &db);
@@ -59758,6 +59853,7 @@ mod auto_pass_refusal_wire_tests {
             });
             let mut runner = scenario.build();
             engine::game::rehydrate_game_from_card_db(runner.state_mut(), &db);
+            engine::game::install_card_db(runner.state_mut(), db.clone());
             engine::game::interaction::bind_interaction_authority(
                 runner.state_mut(),
                 InteractionSessionId("wire".into()),
@@ -59879,6 +59975,17 @@ mod auto_pass_refusal_wire_tests {
                 .unwrap();
             }
             let state = &session.state.clone();
+            let key = server_core::FullSessionKey {
+                game_code: "COST".into(),
+                generation: 1,
+            };
+            let spectator = serde_json::to_value(
+                build_spectator_state_update_message(&key, state, &[], &[], 1).unwrap(),
+            )
+            .unwrap();
+            assert!(spectator["data"]["derived"]
+                .get("choice_presentation")
+                .is_none());
             for player in &state.players {
                 let seat = player.id;
                 let reference =
@@ -59897,9 +60004,18 @@ mod auto_pass_refusal_wire_tests {
                             serde_json::from_value(label.clone()).unwrap();
                         assert_eq!(&serde_json::to_value(decoded).unwrap(), label);
                     }
-                    assert_eq!(expected["question"]["type"], "PayKicker");
+                    if let Some((keyword, price, ..)) = fixed {
+                        assert_eq!(
+                            expected["question"],
+                            serde_json::json!({"type":"PayKeywordCost","keyword":keyword,"cost":engine::types::mana::parse_mtgjson_mana_cost(price)})
+                        );
+                        assert_eq!(expected["outcomes"][0]["label"]["type"], "Accept");
+                        assert_eq!(expected["outcomes"][1]["label"]["type"], "Decline");
+                    } else {
+                        assert_eq!(expected["question"]["type"], "PayKicker");
+                        assert_eq!(expected["outcomes"][1]["label"]["type"], "DeclineKicker");
+                    }
                     assert!(expected["interaction_id"].is_string());
-                    assert_eq!(expected["outcomes"][1]["label"]["type"], "DeclineKicker");
                 }
                 let (wire, decoded) = sent_frame(state, seat);
                 if multikicker {
@@ -59987,6 +60103,11 @@ mod auto_pass_refusal_wire_tests {
                         vec![]
                     };
                 let fork = &session.state;
+                for player in &fork.players {
+                    let (wire, decoded) = sent_frame(fork, player.id);
+                    assert!(wire["data"]["derived"].get("choice_presentation").is_none());
+                    assert!(decoded.choice_presentation.is_none());
+                }
                 assert_eq!(fork.waiting_for, WaitingFor::Priority { player: P0 });
                 assert!(fork.pending_cast.is_none());
                 let spell = &fork.objects[&object_id];
@@ -59996,19 +60117,44 @@ mod auto_pass_refusal_wire_tests {
                     assert!(fork.stack.is_empty());
                     continue;
                 }
-                let expected: &[_] = match (name == "Archangel of Wrath", accepted) {
-                    (true, true) => &[First, Second],
-                    (true, false) | (false, true) => &[First],
-                    (false, false) => &[],
-                };
+                let expected: &[_] =
+                    match (name == "Archangel of Wrath", accepted && fixed.is_none()) {
+                        (true, true) => &[First, Second],
+                        (true, false) | (false, true) => &[First],
+                        (false, false) => &[],
+                    };
                 assert_eq!(spell.zone, Zone::Stack);
                 assert_eq!(spell.kickers_paid, expected);
                 assert_eq!(fork.stack.len(), 1);
                 let entry = &fork.stack[0];
                 assert_eq!(entry.source_id, object_id);
-                let StackEntryKind::Spell { ability, .. } = &entry.kind else {
+                let StackEntryKind::Spell {
+                    ability,
+                    actual_mana_spent,
+                    ..
+                } = &entry.kind
+                else {
                     panic!("expected spell")
                 };
+                if let Some((_, _, origin, yes, no)) = fixed {
+                    assert_eq!(*actual_mana_spent, if accepted { yes } else { no });
+                    if origin == engine::types::ability::AdditionalCostOrigin::Other {
+                        assert!(ability.is_some(), "draw spell has an ability");
+                    }
+                    if let Some(resolved) = ability {
+                        assert_eq!(
+                            resolved.context.additional_cost_payments,
+                            spell.additional_cost_payments
+                        );
+                    }
+                    assert_eq!(spell.additional_cost_payments.len(), usize::from(accepted));
+                    if accepted {
+                        assert_eq!(
+                            spell.additional_cost_payments[0],
+                            engine::types::ability::AdditionalCostInstancePayment::new(origin, 1)
+                        );
+                    }
+                }
                 if let Some(ability) = ability {
                     assert_eq!(ability.context.kickers_paid, expected);
                 }
