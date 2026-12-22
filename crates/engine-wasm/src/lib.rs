@@ -8038,7 +8038,10 @@ mod restored_card_db_requirements_tests {
             game_one.iter().all(|entry| entry.turn == 0),
             "game 1 ended before its first turn: {game_one:?}"
         );
-        assert!(logs_text(&game_one, "is eliminated"), "{game_one:?}");
+        assert!(
+            logs_text(&game_one, "loses the game: concession"),
+            "{game_one:?}"
+        );
         assert!(logs_text(&game_one, "Game over"), "{game_one:?}");
 
         // The loser's play/draw choice is made on game 1's position, so it
@@ -8065,7 +8068,10 @@ mod restored_card_db_requirements_tests {
         let prompt = user_prompt_of(&next_game);
         assert_eq!(prompt.matches("Game started").count(), 1, "{prompt}");
         assert!(!prompt.contains("Game over"), "game 1 leaked: {prompt}");
-        assert!(!prompt.contains("is eliminated"), "game 1 leaked: {prompt}");
+        assert!(
+            !prompt.contains("loses the game"),
+            "game 1 leaked: {prompt}"
+        );
 
         clear_game_state();
     }

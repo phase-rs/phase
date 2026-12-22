@@ -1571,7 +1571,7 @@ fn format_segments_inner(
         GameEvent::StackResolved { object_id, outcome } => {
             use StackResolutionOutcome as Outcome;
             match outcome {
-                // CR 608.2b: only all-illegal targets stop resolution.
+                // CR 608.2b: every target was illegal, so it didn't resolve.
                 Outcome::AllTargetsIllegal => {
                     let (subject, suffix) = match stack_failure_subject(before, state, *object_id) {
                         Some((source, StackObjectClass::Ability(_))) => (
@@ -1593,12 +1593,12 @@ fn format_segments_inner(
                     let (subject, suffix) = match stack_failure_subject(before, state, *object_id) {
                         Some((source, StackObjectClass::Ability(_))) => (
                             source,
-                            "'s ability doesn't resolve: its trigger condition is no longer true",
+                            "'s ability doesn't resolve: its trigger condition isn't true",
                         ),
                         Some((_, StackObjectClass::Spell | StackObjectClass::CombatDamage))
                         | None => (
                             text("A triggered ability"),
-                            " doesn't resolve: its trigger condition is no longer true",
+                            " doesn't resolve: its trigger condition isn't true",
                         ),
                     };
                     vec![subject, text(suffix)]
@@ -2295,7 +2295,14 @@ fn format_segments_inner(
         }
 
         GameEvent::PlayerLost { player_id, reasons } => {
-            let mut message = String::from(" loses the game");
+            // CR 810.8a: a team that shares a life total loses as one, so a row
+            // must not blame one member for what the other did.
+            let mut message =
+                String::from(if super::topology::has_shared_life(state, *player_id) {
+                    "'s team loses the game"
+                } else {
+                    " loses the game"
+                });
             if !reasons.is_empty() {
                 message.push_str(": ");
                 message.push_str(&super::elimination::public_loss_reasons(reasons));

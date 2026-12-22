@@ -17,6 +17,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     ActionResult, AutoPassRequest, CastPaymentMode, CastingVariant, ExileLinkKind, FaceState,
     GameState, LookGrant, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
@@ -3611,4 +3612,64 @@ fn face_down_search_exiles_come_only_from_the_library() {
         }
     }
     assert!(face_down_exiles > 0);
+}
+
+/// CR 810.8a: P0 is the player whose draw fails (CR 704.5b), but the team loses
+/// as one. Its teammate still has cards, so a row must not say that P1 tried to
+/// draw from an empty library.
+#[test]
+fn a_shared_life_loss_is_reported_for_the_team() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P1, P2, PlayerId(3)] {
+        scenario.with_library_top(player, &["Card 1", "Card 2", "Card 3"]);
+    }
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P2,
+            "Sign in Blood",
+            false,
+            "Target player draws two cards and loses 2 life.",
+        )
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut state = scenario.build().state().clone();
+    state.active_player = P2;
+    state.priority_player = P2;
+    state.waiting_for = WaitingFor::Priority { player: P2 };
+    let mut runner = GameRunner::from_state(state);
+
+    runner.cast(spell).target_player(P0).commit();
+    let mut losses = Vec::new();
+    for _ in 0..4 {
+        if runner.state().players[1].is_eliminated {
+            break;
+        }
+        let result = runner.act(GameAction::PassPriority).expect("pass priority");
+        losses.extend(
+            result
+                .log_entries
+                .into_iter()
+                .filter(|entry| {
+                    entry.segments.iter().any(|segment| {
+                        matches!(segment, LogSegment::Text(text) if text.contains("loses the game") || text.contains("is eliminated"))
+                    })
+                })
+                .map(|entry| entry.segments),
+        );
+    }
+
+    assert!(!runner.state().players[1].library.is_empty());
+    let row = |player: PlayerId, name: &str| {
+        vec![
+            LogSegment::PlayerName {
+                name: name.into(),
+                player_id: player,
+            },
+            LogSegment::Text(
+                "'s team loses the game: attempted to draw from an empty library".into(),
+            ),
+        ]
+    };
+    assert_eq!(losses, [row(P0, "Player 1"), row(P1, "Player 2")]);
 }

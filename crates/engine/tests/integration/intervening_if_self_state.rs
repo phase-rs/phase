@@ -488,9 +488,7 @@ fn krond_loses_its_aura_in_response_and_exiles_nothing() {
                 object_id: krond,
                 name: "Krond the Dawn-Clad".into()
             },
-            LogSegment::Text(
-                "'s ability doesn't resolve: its trigger condition is no longer true".into()
-            ),
+            LogSegment::Text("'s ability doesn't resolve: its trigger condition isn't true".into()),
         ]
     );
 
