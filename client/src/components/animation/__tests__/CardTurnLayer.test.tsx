@@ -280,14 +280,13 @@ describe("CardTurnLayer", () => {
     expect(pictures.failed).toHaveBeenCalledWith(`/${BACK}.png`);
   });
 
-  it("keeps waiting while the tile still paints the old picture", async () => {
-    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
-    pictures.stale = FRONT;
-    commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
-    await pass(500);
+  it("turns a flip card at once, both of whose faces are one picture", async () => {
+    pictures.stale = "Nezumi Graverobber";
+    await board(stateOf(card(1, "Nezumi Graverobber")), [{ id: 1 }]);
+    commit(stateOf(card(1, "Nighteyes the Desecrator", { transformed: true })), [transformed(1)]);
+    await pass(100);
 
-    expect(copies()).toHaveLength(1);
-    expect(played).toHaveLength(0);
+    expect(rotations("y 0deg").length).toBeGreaterThan(0);
   });
 
   it("holds the copy to the file the tile painted, not a new choice from its sizes", async () => {
@@ -537,6 +536,59 @@ describe("CardTurnLayer", () => {
     await pass(50);
 
     expectAtRest();
+  });
+
+  it("ends a turn when a pile member comes back as a new object while closing", async () => {
+    const view = await board(stateOf(card(1, FRONT), card(2, FRONT)), [{ id: 1, members: [1, 2] }]);
+    bothTransform();
+    await pass(1600);
+    expect(rotations("y 0deg").length).toBeGreaterThan(0);
+
+    // Card 2 left and returned: the same id, on the tile again, as another object.
+    act(() => {
+      useGameStore.setState({
+        gameState: stateOf(card(1, BACK, { transformed: true }), card(2, BACK, { transformed: true, incarnation: 2 })),
+      });
+    });
+    view.regroup([{ id: 1, members: [1, 2] }]);
+    await pass(50);
+
+    expectAtRest();
+  });
+
+  it("ends a pile's turn on a new turn of any card under it, and starts none there", async () => {
+    await board(stateOf(card(1, FRONT), card(2, FRONT)), [{ id: 1, members: [1, 2] }]);
+    bothTransform();
+    await pass(50);
+    expect(copies()).toHaveLength(1);
+
+    commit(stateOf(card(1, BACK, { transformed: true }), card(2, FRONT)), [transformed(2)]);
+    await pass(100);
+
+    expectAtRest();
+  });
+
+  it("starts no turn while an undo is pending", async () => {
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    act(() => { useGameStore.setState({ pendingUndoId: 1 }); });
+    commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
+    await pass(100);
+
+    expect(copies()).toHaveLength(0);
+    expect(played).toHaveLength(0);
+  });
+
+  it.each([
+    ["an undo is pending", () => useGameStore.setState({ pendingUndoId: 1 })],
+    ["its update has committed", () => useGameStore.setState({ lastCommittedSeq: 1 })],
+    ["its update was abandoned", () => useAnimationStore.setState({ abandonedSnapshotSeq: 1 })],
+  ])("preloads nothing for a step that starts after %s", async (_name, first) => {
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    act(() => { first(); });
+    offer([transformed(1)], stateOf(card(1, BACK, { transformed: true })));
+
+    expect(probe()).toBeNull();
+    expect(requestedNames()).not.toContain(BACK);
   });
 
   it("turns two cards at once, each waiting only for its own picture", async () => {

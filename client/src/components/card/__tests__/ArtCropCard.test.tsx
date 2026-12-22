@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameObject } from "../../../adapter/types.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { tilePictureRequest } from "../../../animation/cardTurn.ts";
+import { cardImageLookup } from "../../../services/cardImageLookup.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { ArtCropCard } from "../ArtCropCard.tsx";
+import { CardImage } from "../CardImage.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: vi.fn(() => ({ src: "card-back.png", isLoading: false })),
@@ -16,6 +18,7 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 const localizedNames = vi.hoisted(() => new Map<string, string>());
 
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
   useLocalizedCardName: (name: string | null) => localizedNames.get(name ?? "") ?? name,
 }));
 
@@ -763,11 +766,18 @@ describe("ArtCropCard on a board tile", () => {
     const permanent = { ...transformedPermanent(), incarnation };
     const request = tilePictureRequest(permanent, display);
 
-    expect(request.options.size).toBe(display === "art_crop" ? "art_crop" : "small");
-    if (display !== "art_crop") return;
     mockUseCardImage.mockReturnValue(loading);
     mockUseCardImage.mockClear();
-    render(<ArtCropCard objectId={101} />);
+    if (display === "art_crop") {
+      render(<ArtCropCard objectId={101} />);
+    } else {
+      // The props `PermanentCard` hands the full card.
+      const { name, faceIndex, oracleId, faceName, ownerPrinting } = cardImageLookup(permanent);
+      render(
+        <CardImage cardName={name} faceIndex={faceIndex} oracleId={oracleId} faceName={faceName}
+          ownerPrinting={ownerPrinting} size="small" isToken={false} tokenImageRef={permanent.token_image_ref} />,
+      );
+    }
     expect(mockUseCardImage).toHaveBeenLastCalledWith(request.cardName, request.options);
   });
 });

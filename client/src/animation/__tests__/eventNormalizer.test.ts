@@ -296,6 +296,17 @@ describe("normalizeEvents", () => {
   });
 
   describe("turns", () => {
+    it("lets transforms and turnings face up share one step", () => {
+      const steps = normalizeEvents([
+        { type: "Transformed", data: { object_id: 1 } },
+        { type: "TurnedFaceUp", data: { object_id: 2 } },
+        { type: "Transformed", data: { object_id: 3 } },
+      ]);
+
+      expect(steps).toHaveLength(1);
+      expect(steps[0].effects).toHaveLength(3);
+    });
+
     it.each(["Transformed", "TurnedFaceUp"] as const)("presents ten %s events in one step", (type) => {
       const events = Array.from({ length: 10 }, (_, id): GameEvent => ({ type, data: { object_id: id } }));
       const steps = normalizeEvents(events);
@@ -372,6 +383,7 @@ describe("normalizeEvents", () => {
           }),
           buildGameObject({ id: 11, zone: "Battlefield" }),
         ),
+        battlefield: [10, 11],
       });
       const exiles: GameEvent[] = meldSequence.slice(0, 2);
       const answer: GameEvent[] = [meldSequence[2], melded];
@@ -395,6 +407,7 @@ describe("normalizeEvents", () => {
             buildGameObject({ id: 10, zone: "Battlefield", incarnation: 1 }),
             buildGameObject({ id: 11, zone: "Battlefield", incarnation: 1 }),
           ),
+          battlefield: [10, 11],
         });
         const meldedState = (tapped: boolean) => buildGameState({
           objects: buildObjectMap(
@@ -403,6 +416,7 @@ describe("normalizeEvents", () => {
             }),
             buildGameObject({ id: 11, zone: "Exile", incarnation: 2 }),
           ),
+          battlefield: [10],
         });
         const shown = meldedState(false);
         const answered = meldedState(true);
@@ -415,6 +429,13 @@ describe("normalizeEvents", () => {
         expect(half([], answered, before)).toEqual([]);
         expect(half(exiles, before, shown)).toEqual([[melded]]);
         expect(half(answer, shown, answered)).toEqual([]);
+      });
+
+      it("leaves the moves visible when the meld is gone again, though it was there before", () => {
+        const steps = normalizeEvents(meldSequence, { preEventState: pair(true), postEventState: pair(false) });
+        const shown = steps.flatMap((step) => step.effects.map(({ event }) => event));
+
+        expect(shown).toEqual(meldSequence.slice(0, 3));
       });
 
       it("leaves the pair's moves visible when no meld is there afterwards", () => {

@@ -7,6 +7,7 @@ import { presentMelded } from "../../../animation/choreography/melded.ts";
 import type { ForgeCues, MeldForgeRequest } from "../../../animation/presenters/types.ts";
 import { cancelDrawTails, cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
+import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -17,7 +18,7 @@ import { MeldForgeAnimation } from "../MeldForgeAnimation.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: () => ({ src: "/back.png", isLoading: false }),
-  useCardImage: (name: string) => ({ src: `/${name}.png`, isLoading: false, advanceFailedSource: () => {} }),
+  useCardImage: vi.fn((name: string) => ({ src: `/${name}.png`, isLoading: false, advanceFailedSource: () => {} })),
 }));
 
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
@@ -294,8 +295,33 @@ describe("MeldForgeAnimation handoff", () => {
     expect(ring).toHaveBeenCalledTimes(3);
   });
 
-  it("asks for no picture of a face-down result", () => {
-    expect(present().request.tileRequest).not.toBeNull();
-    expect(present(melded({ face_down: true })).request.tileRequest).toBeNull();
+  it("releases both cards at once when mounted after its signal aborted", () => {
+    const lifetime = new AbortController();
+    lifetime.abort();
+    const { onComplete, cues } = forge(vi.fn(), lifetime.signal);
+
+    expect(veiled()).toEqual([]);
+    expect(onComplete).toHaveBeenCalled();
+    expect(cues.cancelled).toBe(true);
+  });
+
+  it("shows and looks up nothing of face-down cards", () => {
+    const hidden = (id: number, name: string) =>
+      buildGameObject({ id, name, zone: "Battlefield", face_down: true, display_visible_to_viewer: true });
+    useGameStore.setState({
+      gameState: buildGameState({
+        objects: buildObjectMap(hidden(SURVIVOR, "Secret Survivor"), hidden(PARTNER, "Secret Partner")),
+        battlefield: [SURVIVOR, PARTNER],
+      }),
+    });
+    const { request } = present(melded({ face_down: true }));
+    vi.mocked(useCardImage).mockClear();
+
+    const view = render(<MeldForgeAnimation {...request} onComplete={() => {}} />);
+
+    expect(view.container.innerHTML).not.toContain("Secret");
+    expect(view.container.innerHTML).not.toContain(RESULT);
+    const looked = vi.mocked(useCardImage).mock.calls.map(([name]) => name);
+    expect(looked.filter((name) => name === RESULT || name.startsWith("Secret"))).toEqual([]);
   });
 });
