@@ -4455,15 +4455,13 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 def = def.target_constraint(constraint);
             }
         }
-        if let Some((constraint, up_to_one_per_type)) = parse_distinct_card_types_target_constraint(
+        if let Some((categories, up_to_one_per_type)) = parse_distinct_card_types_target_constraint(
             clause_ir.source.fragment().unwrap_or_default(),
             def.effect.target_filter(),
         ) {
-            let max_targets = match &constraint {
-                TargetSelectionConstraint::DistinctCardTypes { categories } => categories.len(),
-                _ => 0,
-            };
-            def = def.target_constraint(constraint);
+            let max_targets = categories.len();
+            def =
+                def.target_constraint(TargetSelectionConstraint::DistinctCardTypes { categories });
             if up_to_one_per_type && max_targets > 0 {
                 // CR 115.1 + CR 601.2c: "up to one target [filter] of each card
                 // type" permits 0..=categories.len() targets, overriding the

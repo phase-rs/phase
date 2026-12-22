@@ -35,6 +35,7 @@ const DIVINATION: &str = "Draw two cards.";
 const SOL_RING: &str = "{T}: Add {C}{C}.";
 const CLING_TO_DUST: &str = "Exile target card from a graveyard. If it was a creature card, you gain 3 life. Otherwise, you draw a card.\nEscape—{3}{B}, Exile five other cards from your graveyard.";
 const ZOMBIFY: &str = "Return target creature card from your graveyard to the battlefield.";
+const AETHERSNATCH: &str = "Gain control of target spell. You may choose new targets for it. (If that spell becomes a permanent, it enters under your control.)";
 
 fn uldaros_mana_cost() -> ManaCost {
     ManaCost::Cost {
@@ -213,6 +214,112 @@ fn uldaros_theorix_trigger_fires_only_when_cast() {
             "graveyard card must stay untouched when intervening-if fails"
         );
     }
+}
+
+/// CR 109.5 + CR 603.4 + CR 601.2: Active-voice "if you cast him" scopes the
+/// caster to the trigger's controller ("you"). When P0 casts Uldaros Theorix
+/// and P1 steals it on the stack with Aethersnatch, Uldaros enters under P1's
+/// control, so P1 did not cast it and the ETB trigger must NOT fire.
+/// Paired positive reach-guard: `uldaros_theorix_trigger_fires_only_when_cast`
+/// (part a) confirms normal P0 cast opens `TriggerTargetSelection` for P0.
+#[test]
+fn uldaros_theorix_stolen_by_aethersnatch_does_not_trigger() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_mana_pool(P0, uldaros_mana_pool());
+    sc.with_mana_pool(
+        P1,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+        ],
+    );
+    let uldaros = add_uldaros_to_hand(&mut sc, P0);
+    let snatch = sc
+        .add_spell_to_hand_from_oracle(P1, "Aethersnatch", true, AETHERSNATCH)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+            generic: 4,
+        })
+        .id();
+    let p0_bear = sc
+        .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .id();
+    let p1_bear = sc
+        .add_creature_to_graveyard(P1, "Grizzly Bears", 2, 2)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .id();
+    let mut runner = sc.build();
+
+    // P0 casts Uldaros Theorix and passes priority so P1 can respond.
+    cast_from_hand(&mut runner, uldaros);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to P1");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ),
+        "expected P1 priority window to respond with Aethersnatch, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P1 casts Aethersnatch targeting Uldaros Theorix, resolves it, and
+    // declines choosing new targets (creature spell has no targets).
+    runner.cast(snatch).target_object(uldaros).commit();
+    advance_to_prompt_or_empty_stack(&mut runner);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P1, .. }
+        ),
+        "Aethersnatch must offer optional new-targets choice to P1, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("P1 declines choosing new targets");
+
+    // Reach-guard: Aethersnatch resolved and transferred Uldaros on the stack to P1.
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(
+        runner.state().objects[&uldaros].controller,
+        P1,
+        "reach-guard: Aethersnatch must transfer control of Uldaros Theorix spell to P1"
+    );
+
+    // Resolve Uldaros Theorix; it enters under P1's control and must NOT trigger.
+    advance_to_prompt_or_empty_stack(&mut runner);
+    assert_eq!(runner.state().objects[&uldaros].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&uldaros].controller, P1);
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "stolen Uldaros Theorix must NOT open TriggerTargetSelection, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().objects[&p1_bear].zone,
+        Zone::Graveyard,
+        "P1's graveyard card must remain untouched"
+    );
+    assert_eq!(
+        runner.state().objects[&p0_bear].zone,
+        Zone::Graveyard,
+        "P0's graveyard card must remain untouched"
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -127289,7 +127289,7 @@ fn uldaros_theorix_parses_cleanly_with_zero_swallowed_clauses() {
         trigger.condition,
         Some(TriggerCondition::WasCast {
             zone: None,
-            controller: None,
+            controller: Some(ControllerRef::You),
             owner: None,
         })
     );
@@ -127400,13 +127400,46 @@ fn atraxa_and_distinct_card_types_share_single_authority_including_kindred() {
     assert!(categories.contains(&CoreType::Land));
 }
 
-/// CR 115.1 + CR 205.2a: Stripping and attaching "of each card type" works
-/// across return-from-graveyard and put-onto-battlefield seams, while rejecting
-/// untargeted resolution-time clauses (Grime Gorger).
+/// CR 115.1 + CR 205.2a: Stripping and attaching "of each card type" covers
+/// verbatim Uldaros Theorix (nonland, 8 categories), synthetic cross-seam
+/// return/put probes (nearest printed cards: Uldaros Theorix and Eerie
+/// Ultimatum), and rejects untargeted resolution-time clauses (verbatim Grime
+/// Gorger).
 #[test]
 fn distinct_card_types_target_constraint_strips_across_seams_and_rejects_untargeted() {
     use crate::types::game_state_kinds::TargetSelectionConstraint;
 
+    // Positive (verbatim Uldaros Theorix exile clause, MTGJSON 5.3.0+20261217).
+    let exile_nonland = parse_effect_chain(
+        "Exile up to one target nonland card of each card type from your graveyard.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        !matches!(exile_nonland.effect.as_ref(), Effect::Unimplemented { .. }),
+        "got {:?}",
+        exile_nonland.effect
+    );
+    assert!(matches!(
+        &*exile_nonland.effect,
+        Effect::ChangeZone {
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Exile,
+            ..
+        }
+    ));
+    assert!(matches!(
+        exile_nonland.target_constraints.as_slice(),
+        [TargetSelectionConstraint::DistinctCardTypes { categories }] if categories.len() == 8
+    ));
+    assert_eq!(
+        exile_nonland.multi_target,
+        Some(MultiTargetSpec::fixed(0, 8))
+    );
+
+    // Synthetic cross-seam building-block probe (nearest printed cards:
+    // Uldaros Theorix for "up to one target nonland card of each card type"
+    // and Eerie Ultimatum for multi-type graveyard return): verifies the
+    // return-to-hand seam strips and attaches 8 nonland categories.
     let ret = parse_effect_chain(
         "Return up to one target nonland card of each card type from your graveyard to your hand.",
         AbilityKind::Spell,
@@ -127430,6 +127463,9 @@ fn distinct_card_types_target_constraint_strips_across_seams_and_rejects_untarge
     ));
     assert_eq!(ret.multi_target, Some(MultiTargetSpec::fixed(0, 8)));
 
+    // Synthetic cross-seam building-block probe (nearest printed cards:
+    // Uldaros Theorix and Eerie Ultimatum): verifies the put-onto-battlefield
+    // seam keeps all 9 categories when lands are not excluded.
     let put = parse_effect_chain(
         "Put up to one target permanent card of each card type from your graveyard onto the battlefield.",
         AbilityKind::Spell,
@@ -127453,8 +127489,29 @@ fn distinct_card_types_target_constraint_strips_across_seams_and_rejects_untarge
     ));
     assert_eq!(put.multi_target, Some(MultiTargetSpec::fixed(0, 9)));
 
-    // Negative: untargeted "up to one card of each card type" (Grime Gorger)
+    // Negative (verbatim Grime Gorger, MTGJSON 5.3.0+20261217): untargeted
+    // "exile up to one card of each card type from defending player's graveyard"
     // must NOT attach TargetSelectionConstraint::DistinctCardTypes.
+    let grime_gorger = parse_oracle_text(
+        "Menace\nWhenever this creature attacks, exile up to one card of each card type from defending player's graveyard. Put a +1/+1 counter on this creature for each card exiled this way.",
+        "Grime Gorger",
+        &["Menace".to_string()],
+        &["Creature".to_string()],
+        &["Ooze".to_string()],
+    );
+    assert_eq!(grime_gorger.triggers.len(), 1);
+    let grime_execute = grime_gorger.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Grime Gorger attack trigger body");
+    assert!(
+        !grime_execute
+            .target_constraints
+            .iter()
+            .any(|c| matches!(c, TargetSelectionConstraint::DistinctCardTypes { .. })),
+        "untargeted Grime Gorger trigger must not receive a target constraint, got {:?}",
+        grime_execute.target_constraints
+    );
     let untargeted = parse_effect_chain(
         "Exile up to one card of each card type from defending player's graveyard.",
         AbilityKind::Spell,

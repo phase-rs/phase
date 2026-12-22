@@ -14229,18 +14229,17 @@ struct ConstraintMember<'a> {
     // Legacy mana-value comparisons have a successor fallback when no exit
     // record exists. Other properties read only the announced incarnation.
     legacy_mana_value: Option<i32>,
-    // CR 608.2h: Departed graveyard/hand/library cards keep no exit LKI record,
-    // so distinct-card-type re-checks fall back to their printed base card types.
-    legacy_core_types: Option<&'a [CoreType]>,
 }
 
 /// CR 400.7 + CR 608.2h: the single reader for an object target occurrence's
 /// group-restriction characteristics. The live object answers only while it is
 /// the announced incarnation; a departed occurrence answers with that exact
-/// incarnation's exit last known information, never with a later object that
+/// incarnation's exit last known information (including `Zone::Graveyard`,
+/// which records `ExitLkiScope::IncarnationOnly` exit LKI — with card types —
+/// in `zones.rs::apply_zone_exit_cleanup`), never with a later object that
 /// reuses its id (a blinked creature returned under another controller). An
-/// occurrence that left a zone which keeps no exit record (a graveyard, a
-/// library, a hand) was neither a permanent nor a spell there, so its
+/// occurrence that left a zone which keeps no exit record (`Zone::Hand` or
+/// `Zone::Library`) was neither a permanent nor a spell there, so its
 /// controller is its owner (CR 108.4a), and its owner is a property of the card
 /// that the move does not change (CR 108.3).
 fn constraint_member(
@@ -14258,7 +14257,6 @@ fn constraint_member(
             zone: Some(object.zone),
             characteristics: Some(CharacteristicView::Object(object)),
             legacy_mana_value: None,
-            legacy_core_types: None,
         });
     }
     let pin = pin?;
@@ -14269,7 +14267,6 @@ fn constraint_member(
             zone: None,
             characteristics: Some(CharacteristicView::Lki(lki)),
             legacy_mana_value: None,
-            legacy_core_types: None,
         });
     }
     live.map(|card| ConstraintMember {
@@ -14278,7 +14275,6 @@ fn constraint_member(
         zone: None,
         characteristics: None,
         legacy_mana_value: Some(card.effective_mana_value() as i32),
-        legacy_core_types: Some(&card.base_card_types.core_types),
     })
 }
 
@@ -14452,10 +14448,11 @@ fn validate_occurrence_constraints(
                 let Some(state) = state else {
                     continue;
                 };
-                // CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c + CR 608.2b:
+                // CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c + CR 608.2b + CR 608.2h:
                 // Every chosen object target must cover a distinct card type
-                // from `categories`. Departed graveyard/hand/library cards fall
-                // back to `legacy_core_types` (CR 608.2h).
+                // from `categories`. Departed graveyard targets read their
+                // recorded `ExitLkiScope::IncarnationOnly` exit LKI captured
+                // by `zones.rs::apply_zone_exit_cleanup`.
                 let members = constraint_members(state, occurrences)?;
                 let Some(core_types) = members
                     .iter()
@@ -14464,7 +14461,6 @@ fn validate_occurrence_constraints(
                             .characteristics
                             .as_ref()
                             .map(CharacteristicView::core_types)
-                            .or(member.legacy_core_types)
                     })
                     .collect::<Option<Vec<_>>>()
                 else {
@@ -36832,11 +36828,11 @@ mod tests {
         }
     }
 
-    /// CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c + CR 608.2b + CR 115.7e:
+    /// CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c + CR 608.2b + CR 608.2h + CR 115.7e:
     /// `TargetSelectionConstraint::DistinctCardTypes` supports multi-type
     /// bipartite matching, prefix pruning on saturation, CR 608.2h departed
-    /// graveyard card fallback via `legacy_core_types`, and CR 115.7e retarget
-    /// rejection when two mono-type cards collide.
+    /// graveyard card checks via recorded `IncarnationOnly` exit LKI, and
+    /// CR 115.7e retarget rejection when two mono-type cards collide.
     #[test]
     fn distinct_card_types_target_constraint_bipartite_pruning_departure_and_retarget() {
         use crate::types::identifiers::CardId;
@@ -36895,12 +36891,19 @@ mod tests {
         )
         .is_err());
 
-        // CR 608.2b + CR 608.2h: Pin Creature + Artifact, then move Creature
-        // out of graveyard (no battlefield exit LKI). `legacy_core_types` lets
-        // the departed graveyard card still participate so the group stays valid.
+        // CR 608.2b + CR 608.2h + CR 400.7: Pin Creature + Artifact, then move
+        // Creature out of graveyard so `zones.rs` records `IncarnationOnly`
+        // exit LKI. Mutate the live object in exile to Artifact so the check
+        // passes ONLY if recorded exit LKI (`Creature`) is read.
         let bear_pin = ObjectIncarnationRef::of(bear, state.objects[&bear].incarnation);
         let ring_pin = ObjectIncarnationRef::of(ring, state.objects[&ring].incarnation);
         crate::game::zones::move_to_zone(&mut state, bear, Zone::Exile, &mut Vec::new());
+        let lki = crate::game::filter::exit_lki_for_incarnation(&state, bear, bear_pin.incarnation)
+            .expect("departing graveyard card must record IncarnationOnly exit LKI");
+        assert_eq!(lki.card_types, vec![CoreType::Creature]);
+        let exiled_bear = state.objects.get_mut(&bear).unwrap();
+        exiled_bear.base_card_types.core_types = vec![CoreType::Artifact];
+        exiled_bear.card_types.core_types = vec![CoreType::Artifact];
         let bear_ref = TargetRef::Object(bear);
         let ring_ref = TargetRef::Object(ring);
         let occurrences = vec![(&bear_ref, Some(bear_pin)), (&ring_ref, Some(ring_pin))];
@@ -36913,7 +36916,8 @@ mod tests {
         .is_ok());
 
         // CR 115.7e retarget check: replacing Sol Ring with Llanowar Elves
-        // alongside departed Grizzly Bears violates DistinctCardTypes.
+        // alongside departed Grizzly Bears violates DistinctCardTypes because
+        // recorded exit LKI still sees Grizzly Bears as a Creature.
         let elf_pin = ObjectIncarnationRef::of(elf, state.objects[&elf].incarnation);
         let elf_ref = TargetRef::Object(elf);
         let bad_retarget = vec![(&bear_ref, Some(bear_pin)), (&elf_ref, Some(elf_pin))];

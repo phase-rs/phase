@@ -1722,7 +1722,7 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
         // subjects; the zone is the shared owner-specific/exile alternation.
         let (input, _) = (
             alt((tag("if you didn't cast "), tag("if you didn’t cast "))),
-            alt((tag("them"), tag("him"), tag("her"), tag("it"))),
+            nom_primitives::parse_object_recipient_pronoun,
             tag(" from "),
         )
             .parse(input)?;
@@ -1740,7 +1740,7 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
     if let Some((zone, rest)) = nom_on_lower(text, &lower, |input| {
         let (input, _) = (
             tag("if you cast "),
-            alt((tag("them"), tag("him"), tag("her"), tag("it"))),
+            nom_primitives::parse_object_recipient_pronoun,
             tag(" from "),
         )
             .parse(input)?;
@@ -19986,6 +19986,60 @@ mod tests {
             cast_origin_zone("a graveyard").is_err(),
             "only your hand / your graveyard / exile"
         );
+    }
+
+    /// CR 603.4 + CR 601.2: `strip_cast_from_zone_conditional` delegates pronoun
+    /// recognition to the shared `nom_primitives::parse_object_recipient_pronoun`
+    /// building block, accepting all four object pronouns while rejecting
+    /// word-boundary collisions ("hero", "item", "it's").
+    #[test]
+    fn cast_from_zone_conditional_delegates_to_shared_object_pronoun_combinator() {
+        // Positive reach-guards: all four object pronouns parse cleanly in both
+        // positive and negated effect-condition arms.
+        for pronoun in ["it", "him", "her", "them"] {
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "if you cast {pronoun} from your hand, Draw a card"
+                )),
+                (
+                    Some(AbilityCondition::WasCast {
+                        zone: Some(Zone::Hand)
+                    }),
+                    "Draw a card".to_string()
+                ),
+                "positive pronoun {pronoun}"
+            );
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "if you didn't cast {pronoun} from your hand, Draw a card"
+                )),
+                (
+                    Some(AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::WasCast {
+                            zone: Some(Zone::Hand)
+                        }),
+                    }),
+                    "Draw a card".to_string()
+                ),
+                "negated pronoun {pronoun}"
+            );
+        }
+
+        // Negative word-boundary probes: prefix collisions must not match.
+        for bad in ["hero", "item", "it's"] {
+            let pos_input = format!("if you cast {bad} from your hand, Draw a card");
+            assert_eq!(
+                strip_cast_from_zone_conditional(&pos_input),
+                (None, pos_input.clone()),
+                "word-boundary guard must reject positive '{bad}'"
+            );
+            let neg_input = format!("if you didn't cast {bad} from your hand, Draw a card");
+            assert_eq!(
+                strip_cast_from_zone_conditional(&neg_input),
+                (None, neg_input.clone()),
+                "word-boundary guard must reject negated '{bad}'"
+            );
+        }
     }
 
     /// CR 608.2c: ETB base draw + library-origin instead override chain.
