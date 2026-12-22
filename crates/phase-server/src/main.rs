@@ -60762,17 +60762,17 @@ mod eliminated_seat_grace_tests {
                 .is_disconnected(&self.code, PlayerId(seat as u8))
         }
 
-        /// Every message `seat` holds up to the answer to its own ping.
+        /// Every message `seat` is sent until its socket falls quiet. A ping's
+        /// answer would not mark the end: it can overtake queued broadcasts.
         async fn drain(&mut self, seat: usize) -> Vec<ServerMessage> {
-            self.send(seat, ClientMessage::Ping { timestamp: 7 }).await;
             let socket = self.sockets[seat].as_mut().expect("seated");
             let mut seen = Vec::new();
-            loop {
-                match recv_server_message(socket).await {
-                    ServerMessage::Pong { timestamp: 7 } => return seen,
-                    message => seen.push(message),
-                }
+            while let Ok(message) =
+                tokio::time::timeout(Duration::from_millis(500), recv_server_message(socket)).await
+            {
+                seen.push(message);
             }
+            seen
         }
 
         /// A new socket's return to `seat`: whether it was attached.
