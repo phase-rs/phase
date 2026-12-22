@@ -214,7 +214,7 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // straight through.
   const isManaPayment = waitingFor?.type === "ManaPayment";
   const peekable = anchored && (!clickThrough || isManaPayment);
-  const showPeekTab = peeked && peekable && !answered;
+  const showPeekTab = peeked && peekable;
 
   const ctxValue = useMemo<DialogPeekContext>(
     () => ({

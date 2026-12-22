@@ -495,6 +495,16 @@ describe("DialogHost around an answered prompt", () => {
     expect(shown().className).toContain("invisible");
   });
 
+  it("leaves a board-target prompt's overlay as it was", () => {
+    const targeting = { type: "TargetSelection", data: { player: 0 } } as unknown as WaitingFor;
+    setWaitingFor(targeting);
+    mount();
+
+    act(() => useUiStore.setState({ answeredPrompt: targeting }));
+
+    expect(shown().className).not.toContain("invisible");
+  });
+
   it("forgets the answer after the exit, however fast the prompts change", () => {
     vi.useFakeTimers();
     try {
