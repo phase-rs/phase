@@ -11,6 +11,9 @@ import { useCanActForWaitingState } from "./usePlayerId.ts";
 /** How long the pointer must hold still, or keyboard focus stay, before the
  *  arrows answer. */
 export const ARROW_FOCUS_REST_MS = 200;
+/** A card the pointer has left lets go after this long, however busily the pointer moves
+ *  on. Longer than a rest, so going straight to another card does not let go in between. */
+const LEAVE_MS = 2 * ARROW_FOCUS_REST_MS;
 /** A resting hand still trembles; only travel beyond this counts as moving. */
 const REST_SLOP_PX = 6;
 
@@ -98,6 +101,7 @@ let keyboardTarget: ArrowFocusTarget | null = null;
 let restedSession = 0;
 let pointerTimer: number | null = null;
 let pointerFrame: number | null = null;
+let leaveTimer: number | null = null;
 let keyboardTimer: number | null = null;
 
 const currentSession = () => useGameStore.getState().gameSessionGeneration;
@@ -137,12 +141,31 @@ function cancelPointerRest(): void {
   pointerFrame = null;
 }
 
+function cancelLeaving(): void {
+  if (leaveTimer !== null) window.clearTimeout(leaveTimer);
+  leaveTimer = null;
+}
+
+/** Starts letting go when the pointer leaves the card it rested on, once. */
+function noteLeaving(): void {
+  if (!pointerTarget || sameFocus(pointerTarget, spot?.over ?? null)) {
+    cancelLeaving();
+    return;
+  }
+  leaveTimer ??= window.setTimeout(() => {
+    leaveTimer = null;
+    pointerTarget = null;
+    emit();
+  }, LEAVE_MS);
+}
+
 /** Leaving counts the same as arriving, so moving from one card to the next
  *  does not bring every arrow back in between. */
 function startPointerRest(): void {
   cancelPointerRest();
   // An arrow born on a card the pointer has since left must not light it up.
   if (pointerTarget && !hasArrow(pointerTarget)) pointerTarget = null;
+  noteLeaving();
   const session = currentSession();
   pointerTimer = window.setTimeout(() => {
     pointerTimer = null;
@@ -155,6 +178,7 @@ function startPointerRest(): void {
       // Events can name a card that has gone, or that merely captured the
       // finger, so ask what is under the pointer now.
       pointerTarget = spot && anchorOf(document.elementFromPoint(spot.x, spot.y));
+      cancelLeaving();
       emit();
     });
   }, ARROW_FOCUS_REST_MS);
@@ -165,13 +189,15 @@ function near(from: { x: number; y: number }, event: PointerEvent): boolean {
 }
 
 function restAt(event: PointerEvent): void {
-  const over = anchorOf(event.target);
+  const touch = event.pointerType === "touch";
+  // The element a finger landed on goes on receiving its events wherever it slides.
+  const over = anchorOf(touch ? document.elementFromPoint(event.clientX, event.clientY) : event.target);
   const at = { x: event.clientX, y: event.clientY };
   if (spot?.id === event.pointerId && near(spot.restedFrom, event) && sameFocus(spot.over, over)) {
     Object.assign(spot, at);
     return;
   }
-  spot = { id: event.pointerId, touch: event.pointerType === "touch", ...at, restedFrom: at, over };
+  spot = { id: event.pointerId, touch, ...at, restedFrom: at, over };
   startPointerRest();
 }
 
@@ -263,6 +289,7 @@ function subscribe(listener: () => void): () => void {
     if (listeners.size > 0) return;
     for (const [type, handler] of EVENTS) document.removeEventListener(type, handler as EventListener, true);
     cancelPointerRest();
+    cancelLeaving();
     cancelKeyboardRest();
     spot = null;
     liftedAt = null;
