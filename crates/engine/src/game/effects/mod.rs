@@ -15797,6 +15797,7 @@ fn keyword_reads_filter_population(
         | Keyword::Increment
         | Keyword::Specialize(..)
         | Keyword::Offering(..)
+        | Keyword::SpaceSculptor
         | Keyword::Unknown(..) => false,
     }
 }

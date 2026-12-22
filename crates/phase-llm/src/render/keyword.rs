@@ -469,6 +469,7 @@ pub fn keyword_text(keyword: &Keyword) -> String {
         | Keyword::ForMirrodin
         | Keyword::Increment
         | Keyword::Offering(_)
+        | Keyword::SpaceSculptor
         | Keyword::Unknown(_) => name,
 
         // The parameter is a filter, a non-mana cost or a deck condition,

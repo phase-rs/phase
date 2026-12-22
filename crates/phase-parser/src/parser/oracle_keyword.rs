@@ -3134,6 +3134,7 @@ pub fn keyword_display_name(keyword: &Keyword) -> String {
                 format!("reinforce {count}")
             }
         }
+        Keyword::SpaceSculptor => "space sculptor".to_string(),
         Keyword::Unknown(s) => s.to_lowercase(),
     }
 }

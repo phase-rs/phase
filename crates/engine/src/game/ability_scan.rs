@@ -9003,7 +9003,8 @@ pub(crate) fn keyword_cost_reads_growing_class(kw: &Keyword) -> bool {
         | Keyword::Surge(_)
         | Keyword::Totem
         | Keyword::Toxic(_)
-        | Keyword::WebSlinging(_) => false,
+        | Keyword::WebSlinging(_)
+        | Keyword::SpaceSculptor => false,
     }
 }
 
@@ -9375,6 +9376,7 @@ fn scan_keyword(kw: &Keyword, mode: ScanMode) -> Axes<'_> {
         | Keyword::Increment
         | Keyword::Specialize(_)
         | Keyword::Offering(_)
+        | Keyword::SpaceSculptor
         | Keyword::Unknown(_) => Axes::NONE,
         // CR 702.187b: a mayhem cast reads whether the card was discarded this turn.
         Keyword::Mayhem(_) => Axes::history_of(HistoryMember::TurnNumber),

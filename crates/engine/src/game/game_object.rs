@@ -878,6 +878,7 @@ fn art_keyword_family_name(keyword: &Keyword) -> String {
         Keyword::Totem => "Totem".to_owned(),
         Keyword::Toxic(_) => "Toxic".to_owned(),
         Keyword::WebSlinging(_) => "WebSlinging".to_owned(),
+        Keyword::SpaceSculptor => "SpaceSculptor".to_owned(),
     }
 }
 
@@ -2590,6 +2591,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         is_suspected: _,
         monstrous: _,
         harnessed: _,
+        sector: _,
         prepared: _,
         prepared_copy_source: _,
         is_saddled: _,

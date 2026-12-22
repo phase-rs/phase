@@ -61159,6 +61159,10 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         && x.class_level == y.class_level // CR 717.3 level-up accumulator
         && x.contraption_sprocket == y.contraption_sprocket
         && x.is_suspected == y.is_suspected // CR 701.60a designation
+        // CR 702.158b: sector designation — the SBA wipe moves it on a
+        // stable battlefield object without changing zone or objects.len();
+        // a re-designatable designation, not a one-way latch like monstrous.
+        && x.sector == y.sector
         && x.prepared == y.prepared // SOS prepare/unprepare toggle
         && x.prepared_copy_source == y.prepared_copy_source // CR 723.3c linked exile copy
         && x.room_unlocks == y.room_unlocks // CR 709.5c door lock/unlock

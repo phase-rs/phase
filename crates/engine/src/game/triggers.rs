@@ -65751,6 +65751,7 @@ pub mod tests {
             | Keyword::Freerunning(_)
             | Keyword::Specialize(_)
             | Keyword::Offering(_)
+            | Keyword::SpaceSculptor
             | Keyword::Unknown(_) => false,
         }
     }
