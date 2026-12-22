@@ -63,8 +63,7 @@ import { isCardGestureHeld, useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
 import { currentPass, currentPassTurn, needsBoundPass } from "../viewmodel/passAdmission";
-import { isGameVictory, isOnSameSide } from "../viewmodel/gameResult";
-import { joinSeatNames } from "../viewmodel/seatList";
+import { isGameVictory } from "../viewmodel/gameResult";
 import { turnDisplayFor } from "../viewmodel/stateDisplay";
 
 /** Localized, upper-cased turn-banner headline. The whole template goes
@@ -83,19 +82,13 @@ function flashTurnBanner(state: GameState, { player_id, turn_number }: Extract<G
   const { turn, turnOwner, turnSeats } = turnDisplayFor(state, me, spectating);
   if (turn === "none") return;
   const mine = turn === "mine" || (turn === "beforeGame" && !spectating && player_id === me);
-  const text = turnOwner?.type !== "Team"
-    ? turnBannerText(turnSeats[0] ?? player_id, mine)
-    : (mine
-        ? i18n.t("game:stateDisplay.turn.yourTeam")
-        : i18n.t("game:stateDisplay.turn.teamNamed", {
-            team: joinSeatNames(turnSeats.map(getOpponentDisplayName), i18n.language),
-          })).toLocaleUpperCase(i18n.language);
-  // CR 500: the engine increments the representative's turns_taken before TurnStarted. A shared turn
-  // counts for one seat only, and a side can change its representative (two Horde commanders).
-  const counted = state.players.filter(({ id }) => id === player_id
-    || (turnOwner?.type === "Team" && isOnSameSide(player_id, id, state.derived)));
-  const turnNumber = counted.reduce((total, player) => total + player.turns_taken, 0) || 1;
-  useUiStore.getState().flashTurnBanner(text, turnNumber, mine, () => {
+  // A side of one (an archenemy) reads "Your turn", as in the status bar. Another side is named by the
+  // seat whose turn count the banner shows.
+  const text = mine && turnOwner?.type === "Team" && turnSeats.length > 1
+    ? i18n.t("game:stateDisplay.turn.yourTeam").toLocaleUpperCase(i18n.language)
+    : turnBannerText(player_id, mine);
+  // CR 500: the engine increments the representative's turns_taken before TurnStarted.
+  useUiStore.getState().flashTurnBanner(text, state.players[player_id]?.turns_taken ?? 1, mine, () => {
     const committed = useGameStore.getState().gameState;
     return committed?.turn_number === turn_number && committed.active_player === player_id;
   });

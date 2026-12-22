@@ -4208,7 +4208,7 @@ export function GameOverScreen({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col items-center overflow-y-auto px-4 [justify-content:safe_center]"
+      className="fixed inset-0 z-50 flex flex-col items-center overflow-x-hidden overflow-y-auto px-4 [justify-content:safe_center]"
       style={{ background: bgGradient }}
     >
       {isVictory && <VictoryParticles />}

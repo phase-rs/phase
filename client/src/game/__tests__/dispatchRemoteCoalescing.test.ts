@@ -1117,25 +1117,22 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(banner).toHaveBeenCalledWith("YOUR TEAM'S TURN", 1, true, expect.any(Function));
   });
 
-  it("counts a side's shared turns across its representatives", async () => {
+  it.each([
+    ["an archenemy alone on their side", { active: 0, side: [0] }, "YOUR TURN", true],
+    ["another side's shared turn", { active: 3, side: [2, 3] }, expect.not.stringContaining("TEAM"), false],
+  ])("words the banner for %s", async (_name, { active, side }, text, mine) => {
     const banner = vi.spyOn(useUiStore.getState(), "flashTurnBanner");
     const next = snapshot(2);
-    // Two Horde commanders take the side's turns in alternation: this is the second one.
-    next.state.players = buildPlayers([
-      { id: 0, turns_taken: 4 }, { id: 1, turns_taken: 4 }, { id: 2, turns_taken: 1 }, { id: 3, turns_taken: 1 },
-    ]);
-    next.state.active_player = 3;
-    next.state.derived = {
-      turn: { owner: { type: "Team", data: [2, 3] } },
-      teammates: { 0: [1], 1: [0], 2: [3], 3: [2] },
-    };
+    next.state.players = buildPlayers([0, 1, 2, 3].map((id) => ({ id, turns_taken: id === active ? 2 : 1 })));
+    next.state.active_player = active;
+    next.state.derived = { turn: { owner: { type: "Team", data: side } } };
     useGameStore.setState({ gameMode: "ai" });
 
-    const updated = processRemoteUpdate(next, [turnStarted(3)]);
+    const updated = processRemoteUpdate(next, [turnStarted(active)]);
     await vi.runAllTimersAsync();
     await updated;
 
-    expect(banner).toHaveBeenCalledWith(expect.any(String), 2, false, expect.any(Function));
+    expect(banner).toHaveBeenCalledExactlyOnceWith(text, 2, mine, expect.any(Function));
   });
 
   it("plays the end-game stinger for an accepted remote update only, not one the revision gate rejects", async () => {
