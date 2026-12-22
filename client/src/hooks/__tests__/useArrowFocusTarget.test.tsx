@@ -209,6 +209,21 @@ describe("useArrowFocusTarget", () => {
       useGameStore.setState({ waitingFor: { type, data: { player: 0 } } as never });
     });
     expect(result.current).toBeNull();
+
+    // The last card picked, and the way to the confirming button, are no look at arrows.
+    dispatchPointer(card, "pointermove", { x: 40 });
+    rest();
+    dispatchPointer(document.body, "pointermove", { x: 400 });
+    act(() => {
+      useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 0 } } });
+    });
+    expect(result.current).toBeNull();
+    wait(1000);
+    expect(result.current).toBeNull();
+
+    dispatchPointer(card, "pointermove", { x: 40 });
+    rest();
+    expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 
   it("covers every member a collapsed group's representative stands for", () => {
@@ -288,6 +303,18 @@ describe("useArrowFocusTarget", () => {
     wait(ARROW_FOCUS_REST_MS - 10);
     expect(result.current).toBeNull();
     wait(10 + FRAME_MS);
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+  });
+
+  it("gives a card that slides under a still finger its own full rest", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(document.body, "pointerdown", { pointerType: "touch", x: 100 });
+    wait(ARROW_FOCUS_REST_MS - 10);
+    under = card;
+    wait(10 + FRAME_MS);
+    expect(result.current).toBeNull();
+    rest();
     expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 

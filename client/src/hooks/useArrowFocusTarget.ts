@@ -99,6 +99,8 @@ let liftedAt: { x: number; y: number } | null = null;
 let pointerTarget: ArrowFocusTarget | null = null;
 let keyboardTarget: ArrowFocusTarget | null = null;
 let restedSession = 0;
+/** Layers on screen while the viewer is making a choice. */
+let choosing = 0;
 let pointerTimer: number | null = null;
 let pointerFrame: number | null = null;
 let leaveTimer: number | null = null;
@@ -174,10 +176,17 @@ function startPointerRest(): void {
     pointerFrame = window.requestAnimationFrame(() => {
       pointerFrame = null;
       enterSession();
-      if (session !== restedSession) return;
+      if (session !== restedSession || choosing > 0) return;
       // Events can name a card that has gone, or that merely captured the
       // finger, so ask what is under the pointer now.
-      pointerTarget = spot && anchorOf(document.elementFromPoint(spot.x, spot.y));
+      const over = spot && anchorOf(document.elementFromPoint(spot.x, spot.y));
+      if (spot && over && !sameFocus(spot.over, over)) {
+        // The card came to the pointer, without an event: it gets a rest of its own.
+        spot.over = over;
+        startPointerRest();
+        return;
+      }
+      pointerTarget = over;
       cancelLeaving();
       emit();
     });
@@ -251,7 +260,7 @@ function restKeyboard(next: ArrowFocusTarget | null): void {
   keyboardTimer = window.setTimeout(() => {
     keyboardTimer = null;
     enterSession();
-    if (session !== restedSession) return;
+    if (session !== restedSession || choosing > 0) return;
     keyboardTarget = next;
     emit();
   }, ARROW_FOCUS_REST_MS);
@@ -266,6 +275,26 @@ function onFocusIn(event: FocusEvent): void {
 
 function onFocusOut(): void {
   restKeyboard(null);
+}
+
+/** A pointer that picks cards ends its choice on one of them, or on its way to the button.
+ *  Neither is a look at arrows, so nothing from before or during a choice counts after it. */
+function forgetRests(): void {
+  cancelPointerRest();
+  cancelLeaving();
+  cancelKeyboardRest();
+  spot = null;
+  pointerTarget = null;
+  keyboardTarget = null;
+}
+
+function startChoosing(): () => void {
+  choosing += 1;
+  forgetRests();
+  return () => {
+    choosing -= 1;
+    forgetRests();
+  };
 }
 
 const EVENTS: readonly (readonly [string, (event: never) => void])[] = [
@@ -322,7 +351,7 @@ export function useArrowFocusTarget(arrows: readonly ArrowEndpoints[]): ArrowFoc
   const layer = useId();
   const enabled = arrows.length > 0;
   const waitingType = useGameStore((s) => s.waitingFor?.type);
-  const choosing = useCanActForWaitingState() && waitingType !== "Priority";
+  const isChoosing = useCanActForWaitingState() && waitingType !== "Priority";
   const target = useSyncExternalStore(enabled ? subscribe : subscribeToNothing, restedOnArrow);
 
   useEffect(() => {
@@ -335,5 +364,7 @@ export function useArrowFocusTarget(arrows: readonly ArrowEndpoints[]): ArrowFoc
     };
   }, [arrows, layer]);
 
-  return enabled && !choosing ? target : null;
+  useEffect(() => (isChoosing ? startChoosing() : undefined), [isChoosing]);
+
+  return enabled && !isChoosing ? target : null;
 }
