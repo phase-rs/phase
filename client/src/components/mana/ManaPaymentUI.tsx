@@ -12,7 +12,7 @@ import type {
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { dispatchActionRun } from "../../game/dispatch.ts";
-import { useGameStore } from "../../stores/gameStore.ts";
+import { useGameStore, type GameStore } from "../../stores/gameStore.ts";
 import {
   abilityCostToManaShards,
   manaCostToShards,
@@ -32,6 +32,13 @@ import {
 import type { ManaRestriction, ManaSpellGrant } from "../../adapter/types.ts";
 
 const MANA_ORDER: ManaType[] = ["White", "Blue", "Black", "Red", "Green", "Colorless"];
+
+/** The pool-unit payment on screen: its prompt, payer, spell and mana ability; `undefined` outside one. */
+function paymentIdentity({ gameSessionGeneration, waitingFor, gameState }: GameStore): string | undefined {
+  if (waitingFor?.type !== "ManaPayment" && waitingFor?.type !== "ManaAbilityManaPayment") return undefined;
+  return JSON.stringify([gameSessionGeneration, waitingFor.type, waitingFor.data.player,
+    gameState?.pending_cast?.object_id, gameState?.derived?.mana_ability_payment?.source_id]);
+}
 
 // Hybrid/Phyrexian shards still resolve interactively during ManaPayment.
 // X no longer appears here — `ChooseXValueUI` handles X selection before
@@ -247,11 +254,19 @@ export function ManaPaymentUI() {
   // the engine spends pinned units first only up to the cost (CR 118.3a), so any
   // extra pinned mana simply stays in the pool at finalize.
   const pinPips = useCallback((pipIds: number[]) => {
-    // One queue place for the whole fill: each pin answers the decision the previous one left.
+    // One queue place for the whole fill; each read skips a unit the engine
+    // already reports pinned, and the fill ends once its payment has closed.
+    const payment = paymentIdentity(useGameStore.getState());
     const pending = [...pipIds];
     const next = (): GameAction | undefined => {
-      const pipId = pending.shift();
-      return pipId === undefined ? undefined : { type: "SpendPoolMana", data: { pip_id: pipId } };
+      const live = useGameStore.getState();
+      if (payment === undefined || paymentIdentity(live) !== payment) return undefined;
+      const { gameState: g } = live;
+      const pinned = g?.derived?.mana_ability_payment?.pinned_pool_units ?? g?.pending_cast?.pinned_pool_units ?? [];
+      for (let pipId = pending.shift(); pipId !== undefined; pipId = pending.shift()) {
+        if (!pinned.includes(pipId)) return { type: "SpendPoolMana", data: { pip_id: pipId } };
+      }
+      return undefined;
     };
     void dispatchActionRun(next).catch(() => {
       // dispatchActionRun reports engine failures.

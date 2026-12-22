@@ -15,7 +15,8 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
-import { dispatchActionForGameSession, isDispatchIdle } from "../dispatch";
+import { useAppNotificationStore } from "../../stores/appToastStore";
+import { dispatchAction, dispatchActionForGameSession, isDispatchIdle } from "../dispatch";
 
 let adapter: WasmAdapter;
 type KeyEdge = Extract<GameAction, { type: "SetLoopRecordingKey" }>;
@@ -248,4 +249,108 @@ it("sends every tap of the T mana shortcut ahead of a Pay made while its first t
   }
 
   expect(hold.sent).toEqual(["TapLandForMana", "TapLandForMana", "PassPriority"]);
+}, 60_000);
+
+const mindStoneBoard = () => castMindStone([["Wastes", "Battlefield"], ["Sol Ring", "Battlefield"], ["Mind Stone", "Hand"]], ["Wastes", "Sol Ring"]);
+
+/** Uses `first`, then `later` while first's engine reply is held, lets it settle, then uses `after`; returns every sent action. */
+async function holdFirstThen(first: () => void, later: () => void, after = () => {}) {
+  useAppNotificationStore.getState().clearNotification();
+  const hold = holdThePress();
+  try {
+    act(() => first());
+    await within(hold.reached, "the first action reaching the engine");
+    act(() => later());
+    hold.release();
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    act(() => after());
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+  } finally {
+    hold.restore();
+  }
+  return hold.sent;
+}
+
+it("pays with both Sol Ring mana when its chip is Shift-clicked while a click on it awaits its reply", async () => {
+  mindStoneBoard();
+  await expect(useGameStore.getState().resumeGame("controls-click-fill", adapter, trusted())).resolves.toBe("installed");
+  render(<ManaPaymentUI />);
+
+  const sent = await holdFirstThen(() => fireEvent.click(screen.getByTitle("Sol Ring")), () => {
+    fireEvent.click(screen.getByTitle("Sol Ring"), { shiftKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
+  });
+
+  expect(sent).toEqual(["SpendPoolMana", "SpendPoolMana", "PassPriority"]);
+  expect(poolSources()).toEqual(["Wastes"]);
+  expect(objects()[named("Mind Stone")].zone).toBe("Stack");
+}, 60_000);
+
+it("pays with a Sol Ring unit clicked first and the other picked by a later fill, each sent once", async () => {
+  mindStoneBoard();
+  await expect(useGameStore.getState().resumeGame("controls-later-pin", adapter, trusted())).resolves.toBe("installed");
+  render(<ManaPaymentUI />);
+  const solRing = named("Sol Ring");
+  const solRingPips = useGameStore.getState().gameState!.players[0].mana_pool.mana
+    .filter((unit) => unit.source_id === solRing).map((unit) => unit.pip_id);
+  expect(solRingPips).toHaveLength(2);
+
+  const sent = await holdFirstThen(
+    () => { void dispatchAction({ type: "SpendPoolMana", data: { pip_id: solRingPips[1] } }); },
+    () => fireEvent.click(screen.getByTitle("Sol Ring"), { shiftKey: true }),
+    () => fireEvent.click(screen.getByRole("button", { name: "Pay" })),
+  );
+
+  expect(sent).toEqual(["SpendPoolMana", "SpendPoolMana", "PassPriority"]);
+  expect(poolSources()).toEqual(["Wastes"]);
+  expect(objects()[named("Mind Stone")].zone).toBe("Stack");
+  expect(useAppNotificationStore.getState().notification).toBeNull();
+}, 60_000);
+
+it("pins every pool unit when a Sol Ring fill is Shift-clicked while a click on the Wastes chip awaits its reply", async () => {
+  mindStoneBoard();
+  await expect(useGameStore.getState().resumeGame("controls-cross-fill", adapter, trusted())).resolves.toBe("installed");
+  render(<ManaPaymentUI />);
+  const poolPips = useGameStore.getState().gameState!.players[0].mana_pool.mana.map((unit) => unit.pip_id);
+
+  const sent = await holdFirstThen(
+    () => fireEvent.click(screen.getByTitle("Wastes")),
+    () => fireEvent.click(screen.getByTitle("Sol Ring"), { shiftKey: true }),
+  );
+
+  expect(sent).toEqual(["SpendPoolMana", "SpendPoolMana", "SpendPoolMana"]);
+  expect(new Set(pinnedUnits())).toEqual(new Set(poolPips));
+}, 60_000);
+
+it.each([
+  { name: "Pay", stone: "Stack" },
+  { name: "Cancel", stone: "Hand" },
+])("sends nothing of a Sol Ring fill Shift-clicked while $name awaits its reply", async ({ name, stone }) => {
+  mindStoneBoard();
+  await expect(useGameStore.getState().resumeGame(`controls-fill-after-${name}`, adapter, trusted())).resolves.toBe("installed");
+  render(<ManaPaymentUI />);
+
+  const sent = await holdFirstThen(
+    () => fireEvent.click(screen.getByRole("button", { name })),
+    () => fireEvent.click(screen.getByTitle("Sol Ring"), { shiftKey: true }),
+  );
+
+  expect(sent).toEqual([name === "Pay" ? "PassPriority" : "CancelCast"]);
+  expect(useAppNotificationStore.getState().notification).toBeNull();
+  expect(objects()[named("Mind Stone")].zone).toBe(stone);
+}, 60_000);
+
+it("sends the rest of the T mana shortcut pressed while a board tap awaits its reply", async () => {
+  castMindStone([["Wastes", "Battlefield"], ["Wastes", "Battlefield"], ["Sol Ring", "Battlefield"], ["Mind Stone", "Hand"]], []);
+  await expect(useGameStore.getState().resumeGame("controls-tap-then-t", adapter, trusted())).resolves.toBe("installed");
+  const boardTap = useGameStore.getState().legalActionsByObject[named("Wastes")]?.[0];
+  expect(boardTap?.type).toBe("TapLandForMana");
+  render(<><KeyboardHarness /><ManaPaymentUI /></>);
+
+  const sent = await holdFirstThen(() => { void dispatchAction(boardTap!); }, () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "T" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
+  });
+
+  expect(sent).toEqual(["TapLandForMana", "TapLandForMana", "PassPriority"]);
 }, 60_000);

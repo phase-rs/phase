@@ -16,6 +16,7 @@ const STOPS_A = { type: "SetPhaseStops", data: { stops: ["Upkeep"] } } as unknow
 const STOPS_B = { type: "SetPhaseStops", data: { stops: [] } } as unknown as GameAction;
 const ABILITY = { type: "ActivateAbility", data: { source_id: 7, ability_index: 0 } } as unknown as GameAction;
 const UNLISTED = { type: "ActivateAbility", data: { source_id: 9, ability_index: 0 } } as unknown as GameAction;
+const UNLISTED2 = { type: "ActivateAbility", data: { source_id: 11, ability_index: 0 } } as unknown as GameAction;
 const PASS: GameAction = { type: "PassPriority" };
 
 beforeEach(() => {
@@ -235,4 +236,33 @@ it.each([false, true])("settles a run and sends nothing more once a dispatch bou
 
   expect(settled).toBe(true);
   expect(h.sentActions()).toEqual(abandon ? [ABILITY] : [ABILITY, UNLISTED]);
+});
+
+it.each([
+  ["duplicates the click", [ABILITY, UNLISTED]],
+  ["answers the decision the click ends", [UNLISTED, UNLISTED2]],
+] as const)("sends a whole run admitted behind a click in flight whose first action %s", async (_label, actions) => {
+  const h = harness({ rotate: true });
+  const click = dispatchAction(ABILITY, h.viewer);
+  await vi.waitFor(() => expect(h.submitAction).toHaveBeenCalledTimes(1));
+  const pending = [...actions];
+  let settled = false;
+  const run = dispatchActionRun(() => pending.shift(), h.viewer).then(() => { settled = true; });
+  await h.drain([click, run]);
+
+  expect(settled).toBe(true);
+  expect(h.sentActions()).toEqual([ABILITY, ...actions]);
+});
+
+it("settles a spectator's run without reading or sending it", async () => {
+  const h = harness({ rotate: true });
+  useGameStore.setState({ gameMode: "spectate" });
+  const pending = [ABILITY];
+  let settled = false;
+  const run = dispatchActionRun(() => pending.shift(), h.viewer).then(() => { settled = true; });
+  await h.drain([run]);
+
+  expect(settled).toBe(true);
+  expect(h.sentActions()).toEqual([]);
+  expect(pending).toEqual([ABILITY]);
 });

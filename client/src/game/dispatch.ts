@@ -180,7 +180,7 @@ interface PendingLocalAction {
    * wanted is dropped, never sent.
    */
   stillWanted?: () => boolean;
-  /** The next action of a run holding this entry's place (`dispatchActionRun`), read once this one is processed. */
+  /** The next action of the run this entry belongs to (`dispatchActionRun`), read once this one is processed. */
   run?: () => GameAction | undefined;
   /** The one settlement of this action. Called exactly once, by the queue. */
   settle: (outcome: DispatchOutcome) => void;
@@ -249,7 +249,16 @@ interface DispatchRetry {
   position: string;
 }
 
-type PendingWork = PendingLocalAction | PendingRemoteUpdate;
+/** A run's place in the queue: its first action is read when the queue reaches it (`dispatchActionRun`). */
+interface PendingRun {
+  kind: "run";
+  actor: number;
+  run: () => GameAction | undefined;
+  settle: (outcome: DispatchOutcome) => void;
+  reject: (err: unknown) => void;
+}
+
+type PendingWork = PendingLocalAction | PendingRemoteUpdate | PendingRun;
 type IssuedLocalAction = Pick<PendingLocalAction, "action" | "actor" | "session" | "waitingFor" | "decision" | "automated">;
 
 export type BoundGameSession = {
@@ -452,8 +461,8 @@ export function abandonPendingDispatches({
   isAnimating = false;
   while (pendingQueue.length > 0) {
     const discarded = pendingQueue.shift()!;
-    if (discarded.kind === "local") discarded.settle({ status: "superseded", cause });
-    else discarded.resolve();
+    if (discarded.kind === "remote") discarded.resolve();
+    else discarded.settle({ status: "superseded", cause });
   }
   // Queued callers settled above, in order, ahead of the active one.
   clearAutomaticPassHolds();
@@ -1271,11 +1280,11 @@ function admissionContext(action: DispatchCommand, actor: number) {
   };
 }
 
-/** Queues a run's next action at the head, ahead of work admitted behind the run; false once the run is over. */
-function continueRun(entry: PendingLocalAction): boolean {
-  const action = entry.run?.();
+/** Queues a run's next action at the head, admitted against the decision it answers now; false once the run is over. */
+function continueRun({ actor, run, settle, reject }: PendingLocalAction | PendingRun): boolean {
+  const action = run?.();
   if (!action) return false;
-  pendingQueue.unshift({ ...entry, ...admissionContext(action, entry.actor) });
+  pendingQueue.unshift({ kind: "local", actor, session: null, automated: false, quiet: false, run, settle, reject, ...admissionContext(action, actor) });
   return true;
 }
 
@@ -1283,6 +1292,10 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
   while (isCurrentDispatchGeneration(generation) && pendingQueue.length > 0) {
     const next = pendingQueue.shift()!;
     try {
+      if (next.kind === "run") {
+        if (!continueRun(next)) next.settle({ status: "superseded", cause: "queue-dropped" });
+        continue;
+      }
       if (next.kind === "local") {
         const cause = queuedLocalActionDropCause(next);
         if (cause) {
@@ -1347,8 +1360,8 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
       next.resolve();
     } catch (err) {
       if (!isCurrentDispatchGeneration(generation)) {
-        if (next.kind === "local") next.settle({ status: "superseded", cause: lostContextCause() });
-        else next.resolve();
+        if (next.kind === "remote") next.resolve();
+        else next.settle({ status: "superseded", cause: lostContextCause() });
         return;
       }
       debugLog(`processQueue error (${next.kind}): ${err instanceof Error ? err.message : String(err)}`);
@@ -1417,15 +1430,38 @@ async function dispatchActionInternal(
   quiet = false,
   observer?: OutcomeObserver,
   stillWanted?: () => boolean,
-  run?: () => GameAction | undefined,
 ): Promise<DispatchOutcome> {
   try {
-    return await admitAction(action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer, stillWanted, run);
+    return await admitAction(action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer, stillWanted);
   } catch (error) {
     // Also covers a failure before active processing begins.
     observer?.({ status: "refused", error });
     throw error;
   }
+}
+
+/** The refusals a local command meets on entry, before the decision it answers is read. */
+function entryRefusal(action: DispatchCommand | undefined, actor: number, session: BoundGameSession | null): DispatchOutcome | undefined {
+  if (!isBoundGameSessionCurrent(session)) return { status: "superseded", cause: "abandoned" };
+  const { gameMode, pendingUndoId } = useGameStore.getState();
+  const engineRecovering = isEngineRecovering(useGameStore.getState());
+  if (gameMode === "spectate" || actor === SPECTATOR_PLAYER_ID) return { status: "superseded", cause: "abandoned" };
+  // An action chosen on the board an undo is taking back must not reach the
+  // engine, which may already hold the restored game (see `undoLastAction`).
+  // Session-bound preferences on legacy adapters still go through. The local
+  // adapter admits them after release of the owned Undo fence.
+  const boardBound = session === null || (action !== undefined && isInteractionCommand(action));
+  if (pendingUndoId !== null && boardBound) {
+    debugLog(`dispatch refused during an undo: ${action?.type ?? "run"}`, "info");
+    return { status: "superseded", cause: "undo" };
+  }
+  // The same holds while recovery restores a save: the engine already holds
+  // the restored game and a click on the old board would be dropped with it.
+  if (engineRecovering && boardBound) {
+    debugLog(`dispatch refused during engine recovery: ${action?.type ?? "run"}`, "info");
+    return { status: "superseded", cause: "recovery" };
+  }
+  return undefined;
 }
 
 async function admitAction(
@@ -1439,29 +1475,10 @@ async function admitAction(
   quiet: boolean,
   observer: OutcomeObserver | undefined,
   stillWanted: (() => boolean) | undefined,
-  run: (() => GameAction | undefined) | undefined,
 ): Promise<DispatchOutcome> {
   const decide = (outcome: DispatchOutcome) => publishOutcome(outcome, observer);
-  if (!isBoundGameSessionCurrent(session)) return decide({ status: "superseded", cause: "abandoned" });
-  const { gameMode, pendingUndoId } = useGameStore.getState();
-  const engineRecovering = isEngineRecovering(useGameStore.getState());
-  if (gameMode === "spectate" || actor === SPECTATOR_PLAYER_ID) {
-    return decide({ status: "superseded", cause: "abandoned" });
-  }
-  // An action chosen on the board an undo is taking back must not reach the
-  // engine, which may already hold the restored game (see `undoLastAction`).
-  // Session-bound preferences on legacy adapters still go through. The local
-  // adapter admits them after release of the owned Undo fence.
-  if (pendingUndoId !== null && (session === null || isInteractionCommand(action))) {
-    debugLog(`dispatch refused during an undo: ${action.type}`, "info");
-    return decide({ status: "superseded", cause: "undo" });
-  }
-  // The same holds while recovery restores a save: the engine already holds
-  // the restored game and a click on the old board would be dropped with it.
-  if (engineRecovering && (session === null || isInteractionCommand(action))) {
-    debugLog(`dispatch refused during engine recovery: ${action.type}`, "info");
-    return decide({ status: "superseded", cause: "recovery" });
-  }
+  const refused = entryRefusal(action, actor, session);
+  if (refused) return decide(refused);
 
   // Snapshot the decision that caused this action. The same action from the
   // same actor is a duplicate only while it answers the same decision.
@@ -1485,8 +1502,7 @@ async function admitAction(
     return decide({ status: "superseded", cause: "queue-dropped" });
   }
 
-  // A run always enters through the queue, where each of its actions is processed.
-  if (isAnimating || run) {
+  if (isAnimating) {
     if (submittedAction.type === "SayPhrase") {
       return processAction(
         submittedAction,
@@ -1529,7 +1545,6 @@ async function admitAction(
         observer,
         quiet,
         stillWanted,
-        run,
         // The decision reaches an outcome caller before the promise settles.
         settle: (outcome) => {
           observer?.(outcome);
@@ -1585,13 +1600,19 @@ export async function dispatchAction(
   if (outcome.status === "superseded" && outcome.cause === "card-gesture-held") opts?.onCardGestureDrop?.();
 }
 
-/** Dispatches the actions `next` yields, one per processed predecessor, in one queue place that settles with the run. */
-export async function dispatchActionRun(
+/** Dispatches the actions `next` yields, each read when the queue reaches it, in one queue place that settles with the run. */
+export function dispatchActionRun(
   next: () => GameAction | undefined,
   actor: number = getPlayerId(),
 ): Promise<void> {
-  const first = next();
-  if (first) await dispatchActionInternal(first, actor, null, undefined, undefined, false, undefined, false, undefined, undefined, next);
+  if (entryRefusal(undefined, actor, null)) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    pendingQueue.push({ kind: "run", actor, run: next, settle: () => resolve(), reject });
+    if (!isAnimating) {
+      isAnimating = true;
+      releaseDispatchMutex(dispatchGeneration);
+    }
+  });
 }
 
 /**
