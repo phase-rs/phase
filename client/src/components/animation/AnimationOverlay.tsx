@@ -778,7 +778,10 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           partnerId={forge.partnerId}
           snapshotSeq={forge.snapshotSeq}
           signal={forge.signal}
+          survivorIncarnation={forge.survivorIncarnation}
+          tileFace={forge.tileFace}
           tileRequest={forge.tileRequest}
+          cues={forge.cues}
           onComplete={() => handleMeldForgeComplete(forge.id)}
         />
       ))}

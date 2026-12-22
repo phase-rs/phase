@@ -7,6 +7,7 @@ import type { CardPrinting, FaceDownCause, PrintedRef, TokenImageRef } from "../
 import { faceDownMarkerName, faceDownMarkerRef } from "./faceDownMarker.ts";
 import { getBevelBorderStyle } from "./cardFrame.ts";
 import { getCardImageSrcSetProps } from "./cardImageSrcSet.ts";
+import { useTileFace, type TileFace } from "./useTileFace.ts";
 import { CardArtFallback } from "./CardArtFallback.tsx";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { UnimplementedMechanicsBadge } from "./UnimplementedMechanicsBadge.tsx";
@@ -56,6 +57,8 @@ interface CardImageProps {
    * to load. If omitted, the component looks it up via the engine card database.
    */
   oracleText?: string;
+  /** Set by a board tile: the card then marks the face it has painted. */
+  tileFace?: TileFace;
 }
 
 export function CardImage({
@@ -81,6 +84,7 @@ export function CardImage({
   foilObjectId,
   foilTilt,
   oracleText,
+  tileFace: board,
 }: CardImageProps) {
   const { t } = useTranslation("game");
   // A face-down permanent shows the marker token for the ability that turned it
@@ -109,6 +113,13 @@ export function CardImage({
   );
   const resolvedOracleText = oracleText ?? fallbackData?.oracle_text ?? undefined;
 
+  const tileFace = useTileFace(
+    board,
+    src,
+    faceDown ? !(faceDownMarker && src) : !src && !isLoading,
+    advanceFailedSource,
+  );
+
   const tappedStyle = tapped ? "rotate-[90deg] origin-center" : "";
   const baseClasses = `w-[var(--card-w)] h-[var(--card-h)] rounded-lg transition-transform duration-200 ${tappedStyle} ${className}`;
 
@@ -119,7 +130,7 @@ export function CardImage({
   // Genuinely still resolving art: pulse until the async lookup settles. A
   // card re-resolving its art (a reload of the same card elsewhere, a printings
   // fetch) keeps showing its last good image, which the hook hands back as `src`.
-  if (!faceDown && isLoading && !src) {
+  if (!faceDown && isLoading && !src && !tileFace.holding) {
     return (
       <div
         className={`${baseClasses} bg-gray-700 shadow-md animate-pulse`}
@@ -134,14 +145,14 @@ export function CardImage({
     : cardName;
 
   return (
-    <div className="relative inline-block w-fit select-none">
+    <div className="relative inline-block w-fit select-none" data-painted-face={tileFace.painted}>
       {faceDown && (!faceDownMarker || !src) ? (
         <CardBackFallback
           sleeve={sleeve}
           className={`${baseClasses} shadow-lg`}
           style={borderStyle ?? { border: "1px solid #4b5563" }}
         />
-      ) : showArtFallback ? (
+      ) : !src ? (
         // Swapped in place of the `<img>` rather than early-returned, so the
         // overlay badges below stay on screen: an artless card must not also
         // lose its unimplemented-mechanics warning.
@@ -152,19 +163,32 @@ export function CardImage({
           style={borderStyle ?? { border: "1px solid #4b5563" }}
         />
       ) : (
+        <>
+        {tileFace.hidePicture && (
+          <CardArtFallback
+            name={cardName}
+            className={`${baseClasses} absolute left-0 top-0`}
+            style={borderStyle ?? { border: "1px solid #4b5563" }}
+          />
+        )}
         <CardFoilImage
           ownerFace={ownerFace}
           foilHidden={foilHidden}
           foilObjectId={foilObjectId}
           foilTilt={foilTilt}
-          src={src!}
+          src={src}
           {...getCardImageSrcSetProps(src, rungs)}
           alt={renderedAlt}
           draggable={false}
-          onError={() => advanceFailedSource?.(src!)}
+          onLoad={tileFace.onLoad}
+          onError={() => advanceFailedSource?.(src)}
           className={`${baseClasses} shadow-lg object-cover`}
-          style={borderStyle ?? { border: "1px solid #4b5563" }}
+          style={{
+            ...(borderStyle ?? { border: "1px solid #4b5563" }),
+            ...(tileFace.hidePicture ? { opacity: 0 } : undefined),
+          }}
         />
+        </>
       )}
       <UnimplementedMechanicsBadge mechanics={unimplementedMechanics} variant="overlay" />
       {tapIndicator && (

@@ -3,7 +3,7 @@ import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimati
 import { FORGE_YELLOW } from "../../components/animation/particleEffects.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { tilePictureRequest } from "../cardTurn.ts";
+import { faceKey, tilePictureRequest } from "../cardTurn.ts";
 import { tileAngle, tileZoom } from "../tilePose.ts";
 import { MELD_FORGE_PHASES } from "../types.ts";
 import type { Choreography } from "../presenters/types.ts";
@@ -32,8 +32,10 @@ export const presentMelded: Choreography = (effect, context) => {
       }
     : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
   // How each card stands now, so it leaves the board at its tile's angle and size.
+  // A card in a collapsed pile stands where the pile's tile does, as its rect does.
   const pose = (objectId: number) => {
-    const tile = document.querySelector<HTMLElement>(`[data-permanent-card="${objectId}"]`);
+    const tile = document.querySelector<HTMLElement>(`[data-permanent-card="${objectId}"]`)
+      ?? document.querySelector<HTMLElement>(`[data-permanent-card][data-grouped-ids~="${objectId}"]`);
     if (!tile?.offsetWidth) return null;
     const zoom = tileZoom(tile);
     return { tilt: tileAngle(tile), width: tile.offsetWidth * zoom, height: tile.offsetHeight * zoom };
@@ -61,16 +63,24 @@ export const presentMelded: Choreography = (effect, context) => {
     };
   };
   const result = visiblePostEventSnapshot(object_id);
-  const melded = useAnimationStore.getState().animationNewState?.objects[object_id];
+  const after = useAnimationStore.getState().animationNewState?.objects[object_id];
+  const melded = after?.zone === "Battlefield" && after.merge_kind === "Meld" ? after : null;
+  // Set by the forge when it is cancelled; its blows still to come check it.
+  const cues = { cancelled: false };
+  const cancelled = () => cues.cancelled || context.presentationLifetime?.aborted === true;
   // The forge holds both board cards hidden until the update has committed.
   classic.spawnMeldForge({
     survivorId: object_id,
     partnerId: partner_id,
     snapshotSeq: context.snapshotSeq,
     signal: context.presentationLifetime,
-    tileRequest: result && melded
+    survivorIncarnation: melded ? melded.incarnation ?? 0 : null,
+    tileFace: melded ? faceKey(melded) : null,
+    // A face-down card's picture is never asked for.
+    tileRequest: result && melded && !melded.face_down
       ? tilePictureRequest(melded, usePreferencesStore.getState().battlefieldCardDisplay)
       : null,
+    cues,
     center,
     cardSize,
     source: piece(object_id, sourceRect, -1),
@@ -86,17 +96,21 @@ export const presentMelded: Choreography = (effect, context) => {
   const at = (fraction: number) => fraction * owningStepMs;
   if (animatesVfx) {
     classic.scheduleStepTimeout(
-      () => classic.particles.forgeHeat(
-        center.x,
-        center.y,
-        at(MELD_FORGE_PHASES.fused - MELD_FORGE_PHASES.gathered),
-      ),
+      () => {
+        if (cancelled()) return;
+        classic.particles.forgeHeat(
+          center.x,
+          center.y,
+          at(MELD_FORGE_PHASES.fused - MELD_FORGE_PHASES.gathered),
+        );
+      },
       at(MELD_FORGE_PHASES.gathered),
     );
   }
   MELD_FORGE_PHASES.strikes.forEach((strikeAt, blow) => {
     const isFinalBlow = blow === MELD_FORGE_PHASES.strikes.length - 1;
     classic.scheduleStepTimeout(() => {
+      if (cancelled()) return;
       audioManager.playSfx("DamageDealt", isFinalBlow ? 1 : 0.7);
       if (!animatesVfx) return;
       classic.particles.forgeStrike(
@@ -111,7 +125,9 @@ export const presentMelded: Choreography = (effect, context) => {
   });
   if (animatesVfx) {
     classic.scheduleStepTimeout(
-      () => classic.particles.summonBurst(center.x, center.y, FORGE_YELLOW),
+      () => {
+        if (!cancelled()) classic.particles.summonBurst(center.x, center.y, FORGE_YELLOW);
+      },
       at(MELD_FORGE_PHASES.flipped),
     );
   }

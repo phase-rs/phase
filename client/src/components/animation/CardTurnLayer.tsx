@@ -12,7 +12,7 @@ import {
   liftTileParts,
   TURN_PICTURE_WAIT_MS,
   tileMembers,
-  tilePaints,
+  tilePaintsFace,
   tilePictureRequest,
   transformsInView,
   turningObjects,
@@ -32,30 +32,28 @@ const OPEN_EASING = "cubic-bezier(0,0.5,0.4,1)";
 interface Turn extends TurningObject {
   /** The old side, taken before React repainted. */
   copy: HTMLElement;
-  /** The new face's picture request. */
-  key: string;
   /** The face being turned to. */
   face: string;
   timing: { closeMs: number; openMs: number };
   /** Every object turning in this update. A pile turns only if all of it does. */
   batch: ReadonlySet<ObjectId>;
-  /** The tile the copy lies on, once the update has repainted. */
+  /** The tile this turn owns, once the update has repainted. */
   tile: HTMLElement | null;
+  /** The picture wait is over and the tile's parts are moving. */
+  moving: boolean;
   frame?: number;
   animations: Animation[];
 }
 
+/** A transform's new face, loading ahead of the update that shows it. */
 interface Probe {
   key: string;
   request: TilePictureRequest;
-}
-
-function probeFor(id: ObjectId): Probe | null {
-  const object = useAnimationStore.getState().animationNewState?.objects[id]
-    ?? useGameStore.getState().gameState?.objects[id];
-  if (!object) return null;
-  const request = tilePictureRequest(object, usePreferencesStore.getState().battlefieldCardDisplay);
-  return { key: JSON.stringify([id, request]), request };
+  /** The tile picture's box, so a responsive source is chosen as the tile will. */
+  width: number;
+  height: number;
+  /** The update it was offered for; the probe goes when that update does. */
+  snapshotSeq: number;
 }
 
 /** Runs `done` when the last of `animations` ends; at once where there are none. */
@@ -68,36 +66,45 @@ function whenEnded(animations: Animation[], done: () => void) {
 /**
  * Turns over the board tiles of cards that transformed or were turned face up.
  * The old side is copied when the update reaches the store, before React
- * repaints; the turn starts once the new face's picture can be painted.
+ * repaints; the turn starts once the tile says it paints the new face.
  */
 export function CardTurnLayer() {
   const events = useGameStore((s) => s.events);
+  const gameState = useGameStore((s) => s.gameState);
   const [probes, setProbes] = useState<Probe[]>([]);
-  const pictures = useRef(new Map<string, string | null>());
   const place = useRef<() => void>(() => {});
+  const verify = useRef<() => void>(() => {});
 
   useLayoutEffect(() => {
     const turns = new Map<ObjectId, Turn>();
-    const loaded = pictures.current;
+    /** One turn to a tile. */
+    const owners = new Map<HTMLElement, Turn>();
 
     const load = (probe: Probe) => setProbes((current) =>
       current.some(({ key }) => key === probe.key) ? current : [...current, probe]);
-    const unloadUnused = () => setProbes((current) => {
-      const used = new Set([...turns.values()].map(({ key }) => key));
-      const kept = current.filter(({ key }) => used.has(key));
-      for (const { key } of current) if (!used.has(key)) loaded.delete(key);
+    const retireProbes = (retired: (snapshotSeq: number) => boolean) => setProbes((current) => {
+      const kept = current.filter(({ snapshotSeq }) => !retired(snapshotSeq));
       return kept.length === current.length ? current : kept;
     });
 
-    const cover = (turn: Turn, tile: HTMLElement) => {
+    /** Lays the copy on a tile no other turn owns. */
+    const cover = (turn: Turn, tile: HTMLElement): boolean => {
+      if (owners.has(tile) && owners.get(tile) !== turn) return false;
+      owners.set(tile, turn);
       turn.tile = tile;
       if (tileMembers(tile).length === 1) dropPileParts(turn.copy);
       tile.append(turn.copy);
       tile.setAttribute(TURNING_ATTRIBUTE, "");
+      return true;
     };
     const uncover = (turn: Turn) => {
       turn.copy.remove();
-      turn.tile?.removeAttribute(TURNING_ATTRIBUTE);
+      if (turn.tile && owners.get(turn.tile) === turn) turn.tile.removeAttribute(TURNING_ATTRIBUTE);
+    };
+    const disown = (turn: Turn) => {
+      uncover(turn);
+      if (turn.tile && owners.get(turn.tile) === turn) owners.delete(turn.tile);
+      turn.tile = null;
     };
 
     /** Ends a turn, finished or not: the tile shows the current card. */
@@ -106,12 +113,33 @@ export function CardTurnLayer() {
       turns.delete(turn.id);
       if (turn.frame !== undefined) cancelAnimationFrame(turn.frame);
       for (const animation of turn.animations) animation.cancel();
-      uncover(turn);
-      unloadUnused();
+      disown(turn);
     };
     const releaseAll = () => {
       for (const turn of [...turns.values()]) release(turn);
-      unloadUnused();
+    };
+
+    /**
+     * Whether a placed turn may go on. Its card must still be on a tile it
+     * owns, with every card under that tile turning. Before the parts move,
+     * the tile may be rebuilt in another row and the copy follows it.
+     */
+    const check = (turn: Turn): boolean => {
+      const tile = findTurnTile(turn);
+      if (tile && tileMembers(tile).every((id) => turn.batch.has(id))) {
+        if (tile === turn.tile) return true;
+        if (!turn.moving) {
+          disown(turn);
+          if (cover(turn, tile)) return true;
+        }
+      }
+      release(turn);
+      return false;
+    };
+    verify.current = () => {
+      for (const turn of [...turns.values()]) {
+        if (turn.tile) check(turn);
+      }
     };
 
     const open = (turn: Turn, tile: HTMLElement, closing: Animation[]) => {
@@ -125,6 +153,7 @@ export function CardTurnLayer() {
     };
     const close = (turn: Turn, tile: HTMLElement) => {
       const { closeMs, openMs } = turn.timing;
+      turn.moving = true;
       const closing = animateTileParts(tile, "rotate", ["y 0deg", "y 90deg"], {
         duration: closeMs, easing: CLOSE_EASING, fill: "forwards",
       });
@@ -136,29 +165,19 @@ export function CardTurnLayer() {
       whenEnded(closing, () => open(turn, tile, closing));
     };
 
-    /** Holds the old side until the tile paints the new picture. */
-    const waitForPicture = (turn: Turn) => {
+    /** Holds the old side until the tile says it paints the new face, then
+     *  keeps checking the turn until it ends. */
+    const watch = (turn: Turn) => {
       const deadline = performance.now() + TURN_PICTURE_WAIT_MS;
-      const check = () => {
-        // The tile may be rebuilt in another row while we wait.
-        const tile = findTurnTile(turn);
-        if (!tile || !tileMembers(tile).every((id) => turn.batch.has(id))) {
-          release(turn);
-          return;
-        }
-        if (tile !== turn.tile) {
-          uncover(turn);
-          cover(turn, tile);
-        }
-        const src = loaded.get(turn.key);
-        if ((src !== undefined && tilePaints(tile, src)) || performance.now() >= deadline) {
-          turn.frame = undefined;
+      const frame = () => {
+        if (!check(turn)) return;
+        const tile = turn.tile!;
+        if (!turn.moving && (tilePaintsFace(tile, turn.face) || performance.now() >= deadline)) {
           close(turn, tile);
-          return;
         }
-        turn.frame = requestAnimationFrame(check);
+        if (turns.get(turn.id) === turn) turn.frame = requestAnimationFrame(frame);
       };
-      turn.frame = requestAnimationFrame(check);
+      turn.frame = requestAnimationFrame(frame);
     };
 
     place.current = () => {
@@ -173,19 +192,21 @@ export function CardTurnLayer() {
       for (const [tile, turn] of placed) {
         // An attachment turns with its host, not a second time inside it.
         if ([...placed.keys()].some((host) => host !== tile && host.contains(tile))) release(turn);
-        else {
-          cover(turn, tile);
-          waitForPicture(turn);
-        }
+        else if (cover(turn, tile)) watch(turn);
+        else release(turn);
       }
-      unloadUnused();
     };
 
     const unsubscribeGame = useGameStore.subscribe((next, previous) => {
       if (next.gameSessionGeneration !== previous.gameSessionGeneration
-        || next.rewindCount !== previous.rewindCount) {
+        || next.rewindCount !== previous.rewindCount
+        || (next.pendingUndoId !== previous.pendingUndoId && next.pendingUndoId !== null)) {
         releaseAll();
+        retireProbes(() => true);
         return;
+      }
+      if (next.lastCommittedSeq !== previous.lastCommittedSeq) {
+        retireProbes((snapshotSeq) => snapshotSeq <= next.lastCommittedSeq);
       }
       const published = next.events !== previous.events && next.eventsPresented;
       // A second turn of a card still turning just shows the card. Found first:
@@ -215,37 +236,53 @@ export function CardTurnLayer() {
         const tile = findTurnTile(object);
         // A tile another presentation has hidden has nothing to copy.
         if (again.has(object.id) || !tile || tile.classList.contains("invisible")) continue;
-        const shown = next.gameState.objects[object.id];
-        const request = tilePictureRequest(
-          shown,
-          usePreferencesStore.getState().battlefieldCardDisplay,
-        );
-        const key = JSON.stringify([object.id, request]);
         turns.set(object.id, {
-          ...object, copy: copyTileFace(tile), key, face: faceKey(shown), timing, batch, tile: null, animations: [],
+          ...object, copy: copyTileFace(tile), face: faceKey(next.gameState.objects[object.id]),
+          timing, batch, tile: null, moving: false, animations: [],
         });
-        load({ key, request });
       }
     });
 
     // Start loading a transform's new face when its step starts. Only for a card
     // face up before and after: nothing hidden is requested ahead of the update.
     const unsubscribeSteps = useAnimationStore.subscribe((next, previous) => {
-      if (next.activeStep === previous.activeStep || !next.activeStep || !turnTiming()) return;
+      if (next.presentationCancellationGeneration !== previous.presentationCancellationGeneration
+        || (!next.activeStep && next.queue.length === 0)) {
+        retireProbes(() => true);
+        return;
+      }
+      if (next.abandonedSnapshotSeq !== previous.abandonedSnapshotSeq) {
+        retireProbes((snapshotSeq) => snapshotSeq <= next.abandonedSnapshotSeq);
+      }
+      const step = next.activeStep;
+      if (step === previous.activeStep || !step || !turnTiming()) return;
       const before = useGameStore.getState().gameState;
-      for (const { event } of next.activeStep.effects) {
+      for (const { event } of step.effects) {
         if (event.type !== "Transformed") continue;
         const id = event.data.object_id;
         const old = before?.objects[id];
         const now = next.animationNewState?.objects[id];
         if (old?.zone !== "Battlefield" || now?.zone !== "Battlefield" || !transformsInView(old, now)) continue;
-        const probe = probeFor(id);
-        if (probe) load(probe);
+        const incarnation = now.incarnation ?? 0;
+        if ((old.incarnation ?? 0) !== incarnation) continue;
+        const tile = findTurnTile({ id, incarnation });
+        if (!tile) continue;
+        const picture = tile.querySelector<HTMLElement>("[data-painted-face] img");
+        const request = tilePictureRequest(now, usePreferencesStore.getState().battlefieldCardDisplay);
+        load({
+          key: JSON.stringify([id, request]),
+          request,
+          width: picture?.offsetWidth || tile.offsetWidth,
+          height: picture?.offsetHeight || tile.offsetHeight,
+          snapshotSeq: step.snapshotSeq,
+        });
       }
     });
 
     const stopIfStill = () => {
-      if (!turnTiming()) releaseAll();
+      if (turnTiming()) return;
+      releaseAll();
+      retireProbes(() => true);
     };
     const unsubscribePreferences = usePreferencesStore.subscribe(stopIfStill);
     const unsubscribeMotion = subscribeDrawMotion(stopIfStill);
@@ -261,17 +298,15 @@ export function CardTurnLayer() {
     };
   }, []);
 
-  // Runs in the commit that repainted the tiles, before the browser shows it.
+  // Both run in the commit that repainted the tiles, before the browser shows it:
+  // a regrouped pile must not paint under another card's copy.
   useLayoutEffect(() => place.current(), [events]);
+  useLayoutEffect(() => verify.current(), [gameState]);
 
   return (
     <>
-      {probes.map(({ key, request }) => (
-        <TilePictureProbe
-          key={key}
-          request={request}
-          onPicture={(src) => pictures.current.set(key, src)}
-        />
+      {probes.map(({ key, request, width, height }) => (
+        <TilePictureProbe key={key} request={request} width={width} height={height} />
       ))}
     </>
   );

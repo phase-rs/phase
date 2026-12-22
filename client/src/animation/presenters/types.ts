@@ -233,7 +233,10 @@ export interface ActiveMeldForge {
   partnerId: ObjectId;
   snapshotSeq: number;
   signal?: AbortSignal;
+  survivorIncarnation: number | null;
+  tileFace: string | null;
   tileRequest: TilePictureRequest | null;
+  cues: ForgeCues;
 }
 
 export interface PendingDeath {
@@ -271,8 +274,18 @@ export interface MeldForgeRequest {
   /** The update that shows the melded permanent; 0 for none. */
   snapshotSeq: number;
   signal?: AbortSignal;
-  /** What the melded permanent's tile will load. */
+  /** The melded permanent's incarnation after the update; `null` for none. */
+  survivorIncarnation: number | null;
+  /** The face its tile will say it painted; see `faceKey`. */
+  tileFace: string | null;
+  /** What that tile will load, to warm the cache. */
   tileRequest: TilePictureRequest | null;
+  cues: ForgeCues;
+}
+
+/** Shared by a forge and the sounds and particles scheduled beside it. */
+export interface ForgeCues {
+  cancelled: boolean;
 }
 
 export type ScreenShakeIntensity = "light" | "medium" | "heavy";

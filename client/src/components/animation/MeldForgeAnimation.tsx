@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 
 import type { ObjectId } from "../../adapter/types.ts";
-import { TURN_PICTURE_WAIT_MS, tilePaints, type TilePictureRequest } from "../../animation/cardTurn.ts";
+import { findTurnTile, TURN_PICTURE_WAIT_MS, tilePaintsFace, type TilePictureRequest } from "../../animation/cardTurn.ts";
+import type { ForgeCues } from "../../animation/presenters/types.ts";
 import { holdFlightVeil, releaseFlightVeilOnCommit } from "../../animation/presenters/flightVeilHold.ts";
 import { trackFlight } from "../../animation/presentationTail.ts";
 import { tileZoom } from "../../animation/tilePose.ts";
@@ -42,7 +43,12 @@ interface MeldForgeAnimationProps {
   partnerId: ObjectId;
   snapshotSeq: number;
   signal?: AbortSignal;
+  /** The melded permanent after the update, and the face its tile will paint. */
+  survivorIncarnation: number | null;
+  tileFace: string | null;
+  /** What that tile will load, to warm the cache. */
   tileRequest: TilePictureRequest | null;
+  cues: ForgeCues;
   onComplete: () => void;
 }
 
@@ -52,6 +58,8 @@ const PRESS_OFFSET = 0.32;
 const RADIUS = 6;
 const HANDOFF_FADE_MS = 160;
 const LANDING_MS = 340;
+/** How long past its own length a forge waits for its update to commit. */
+const UNCOMMITTED_LIMIT_MS = 5000;
 
 function css({ r, g, b }: RGB, alpha = 1): string {
   return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${alpha})`;
@@ -179,7 +187,10 @@ export function MeldForgeAnimation({
   partnerId,
   snapshotSeq,
   signal,
+  survivorIncarnation,
+  tileFace,
   tileRequest,
+  cues,
   onComplete,
 }: MeldForgeAnimationProps) {
   const reduceMotion = useReducedMotion();
@@ -189,15 +200,17 @@ export function MeldForgeAnimation({
     height: cardSize.height * MELDED_CARD_SCALE,
   };
   const root = useRef<HTMLDivElement>(null);
-  /** The melded tile's picture once loaded; `null` for its text fallback. */
-  const picture = useRef<string | null | undefined>(undefined);
-  const latest = useRef({ center, resultSize, reduceMotion, tileRequest, onComplete });
+  const latest = useRef({
+    center, resultSize, reduceMotion, durationMs, survivorIncarnation, tileFace, cues, onComplete,
+  });
   useLayoutEffect(() => {
-    latest.current = { center, resultSize, reduceMotion, tileRequest, onComplete };
+    latest.current = {
+      center, resultSize, reduceMotion, durationMs, survivorIncarnation, tileFace, cues, onComplete,
+    };
   });
 
   // The forge outlives its step: both board cards stay hidden until the update
-  // commits, and the finished card stays until the melded tile can show it.
+  // commits, and the finished card stays until the melded tile says it paints it.
   useLayoutEffect(() => {
     const veils = [holdFlightVeil(survivorId), holdFlightVeil(partnerId)];
     const unveil = () => {
@@ -208,13 +221,15 @@ export function MeldForgeAnimation({
     let stopWaiting = () => {};
     let untrack = () => {};
     let stopped = false;
+    let limit: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
       if (stopped) return;
       stopped = true;
       stopWaiting();
+      clearTimeout(limit);
       if (frame !== undefined) cancelAnimationFrame(frame);
       for (const animation of handoff) animation.cancel();
-      signal?.removeEventListener("abort", end);
+      signal?.removeEventListener("abort", cut);
       unveil();
       untrack();
     };
@@ -222,6 +237,11 @@ export function MeldForgeAnimation({
       if (stopped) return;
       stop();
       latest.current.onComplete();
+    };
+    /** Ends a forge that was cancelled: its blows still to come stay silent. */
+    const cut = () => {
+      latest.current.cues.cancelled = true;
+      end();
     };
 
     /** Fades the finished card as the real tile moves from under it to its place. */
@@ -251,15 +271,26 @@ export function MeldForgeAnimation({
       move.onfinish = end;
     };
 
+    /** The melded permanent this update brought, while it is still that one. */
+    const melded = () => {
+      const incarnation = latest.current.survivorIncarnation;
+      const object = useGameStore.getState().gameState?.objects[survivorId];
+      return incarnation !== null && object?.zone === "Battlefield" && object.merge_kind === "Meld"
+        && (object.incarnation ?? 0) === incarnation
+        ? { id: survivorId, incarnation }
+        : null;
+    };
     const waitForPicture = () => {
       const deadline = performance.now() + TURN_PICTURE_WAIT_MS;
       const check = () => {
-        const tile = document.querySelector<HTMLElement>(
-          `[data-permanent-card="${survivorId}"], [data-permanent-card][data-grouped-ids~="${survivorId}"]`,
-        );
-        const src = picture.current;
-        const painted = tile !== null
-          && (latest.current.tileRequest === null || (src !== undefined && tilePaints(tile, src)));
+        const card = melded();
+        if (!card) {
+          end();
+          return;
+        }
+        const tile = findTurnTile(card);
+        const face = latest.current.tileFace;
+        const painted = tile !== null && face !== null && tilePaintsFace(tile, face);
         if (painted || performance.now() >= deadline) land(tile);
         else frame = requestAnimationFrame(check);
       };
@@ -267,20 +298,24 @@ export function MeldForgeAnimation({
     };
 
     const initial = useGameStore.getState();
-    signal?.addEventListener("abort", end, { once: true });
-    untrack = trackFlight(snapshotSeq, end);
+    signal?.addEventListener("abort", cut, { once: true });
+    untrack = trackFlight(snapshotSeq, cut);
     if (snapshotSeq > 0) {
+      // An update that never commits must not keep the pair off the board.
+      limit = setTimeout(end, latest.current.durationMs + UNCOMMITTED_LIMIT_MS);
       stopWaiting = releaseFlightVeilOnCommit(snapshotSeq, () => {
+        clearTimeout(limit);
         const game = useGameStore.getState();
         // The same call reports a commit and every way of never getting one.
         const committed = !signal?.aborted && game.lastCommittedSeq >= snapshotSeq
           && useAnimationStore.getState().abandonedSnapshotSeq < snapshotSeq
           && game.gameSessionGeneration === initial.gameSessionGeneration
           && game.rewindCount === initial.rewindCount && game.pendingUndoId === initial.pendingUndoId;
+        if (!committed) cut();
         // Under reduced motion the cross-fade has left by now: waiting for the
         // picture would leave the card's place empty.
-        if (committed && !latest.current.reduceMotion) waitForPicture();
-        else end();
+        else if (latest.current.reduceMotion) end();
+        else waitForPicture();
       });
     }
     return stop;
@@ -289,7 +324,7 @@ export function MeldForgeAnimation({
   // With an update to wait for, the forge ends at its handoff instead.
   const onAnimationComplete = snapshotSeq > 0 ? undefined : onComplete;
   const probe = tileRequest && (
-    <TilePictureProbe request={tileRequest} onPicture={(src) => { picture.current = src; }} />
+    <TilePictureProbe request={tileRequest} width={cardSize.width} height={cardSize.height} />
   );
 
   if (reduceMotion) {

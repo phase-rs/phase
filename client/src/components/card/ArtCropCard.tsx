@@ -1,7 +1,6 @@
 import { artCropHeaderHeight } from "./artCropGeometry.ts";
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { skipsDrawMotion } from "../../animation/cardFlightTiming.ts";
-import { memo, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { memo, useMemo, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PTColor } from "../../viewmodel/cardProps";
@@ -14,7 +13,6 @@ import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImage
 import { faceDownMarkerName, faceDownMarkerRef } from "./faceDownMarker.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { COUNTER_COLORS, computePTDisplay, hasOtherPrintedFace, toRoman } from "../../viewmodel/cardProps.ts";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
@@ -22,6 +20,7 @@ import { CardArtFallback } from "./CardArtFallback.tsx";
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { frameNeedsLightText, getCardDisplayColors, getFrameGradient } from "./cardFrame.ts";
+import { tileFaceOf, useTileFace } from "./useTileFace.ts";
 
 interface ArtCropCardProps {
   objectId: number;
@@ -29,10 +28,6 @@ interface ArtCropCardProps {
   /** The board tile: once a face has shown, a new one never loads behind a dark box. */
   keepsFace?: boolean;
 }
-
-/** Objects whose tile has shown a face. Kept outside the component, since a tile
- *  is rebuilt when its card changes rows. */
-const shownFaces = new Set<string>();
 
 const PT_COLORS: Record<PTColor, string> = {
   green: "text-green-800",
@@ -96,18 +91,12 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
     };
   }, [obj, controllerIdentity]);
 
-  // Reduced motion and speed zero keep the plain loading look.
-  const reducedMotion = skipsDrawMotion();
-  const animated = usePreferencesStore((s) => s.animationSpeedMultiplier > 0);
-  const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
-  const faceId = `${sessionGeneration}:${objectId}:${obj?.incarnation ?? 0}`;
-  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
-  const holdsFrame = keepsFace && !reducedMotion && animated && shownFaces.has(faceId);
-  // A card back or a settled text tile is a face too; a picture counts once loaded.
-  const showsWithoutPicture = obj !== undefined && !cardSrc && (renderCardBack || !cardLoading);
-  useEffect(() => {
-    if (keepsFace && showsWithoutPicture) shownFaces.add(faceId);
-  }, [keepsFace, showsWithoutPicture, faceId]);
+  const tileFace = useTileFace(
+    keepsFace && obj ? tileFaceOf(obj) : undefined,
+    cardSrc,
+    obj !== undefined && (renderCardBack ? !(faceDownMarker && cardSrc) : !cardSrc && !cardLoading),
+    advanceFailedSource,
+  );
 
   if (!obj) return null;
 
@@ -139,7 +128,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
   // Genuinely still resolving art: pulse until the async lookup settles. A
   // card re-resolving its art (a reload of the same card elsewhere, a printings
   // fetch) keeps showing its last good image, which the hook hands back as `src`.
-  if (!renderCardBack && isLoading && !src && !holdsFrame) {
+  if (!renderCardBack && isLoading && !src && !tileFace.holding) {
     return (
       <div className="relative" style={{ width: "var(--art-crop-w)", height: "var(--art-crop-h)" }}>
         <div className="absolute inset-0 rounded-[6px] bg-[#151515] p-[3px] shadow-md">
@@ -181,7 +170,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
   } as CSSProperties;
 
   return (
-    <div className="relative select-none drop-shadow-[0_4px_6px_rgba(0,0,0,0.6)]" style={{ width: "var(--art-crop-w)", height: "var(--art-crop-h)" }}>
+    <div className="relative select-none drop-shadow-[0_4px_6px_rgba(0,0,0,0.6)]" style={{ width: "var(--art-crop-w)", height: "var(--art-crop-h)" }} data-painted-face={tileFace.painted}>
 
       {/* 1. OUTER BLACK BORDER */}
       <div className="absolute inset-0 rounded-[6px] bg-[#151515] p-[3px] border border-black">
@@ -229,7 +218,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
                 <CardBackFallback sleeve={sleeve} className="absolute inset-0 h-full w-full" />
               ) : src ? (
                 <>
-                  {holdsFrame && loadedSrc !== src && (
+                  {tileFace.hidePicture && (
                     <CardArtFallback name={cardName} variant="artCrop" className="absolute inset-0 w-full h-full" />
                   )}
                   <CardFoilImage
@@ -239,18 +228,10 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
                     src={src}
                     alt={cardName}
                     draggable={false}
-                    onLoad={(event) => {
-                      // Loaded is not yet painted: the text stays until the picture decodes.
-                      const image = event.currentTarget;
-                      const settle = () => {
-                        if (image.getAttribute("src") !== src) return;
-                        if (keepsFace) shownFaces.add(faceId);
-                        setLoadedSrc(src);
-                      };
-                      void (image.decode?.() ?? Promise.resolve()).then(settle, settle);
-                    }}
+                    onLoad={tileFace.onLoad}
                     onError={() => advanceFailedSource?.(src)}
                     className="absolute inset-0 w-full h-full object-cover"
+                    style={tileFace.hidePicture ? { opacity: 0 } : undefined}
                   />
                 </>
               ) : (

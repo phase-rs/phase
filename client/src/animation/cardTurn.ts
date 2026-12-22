@@ -4,7 +4,6 @@
  * face opens from the other side.
  */
 import type { GameEvent, GameObject, GameState, ObjectId } from "../adapter/types.ts";
-import { cardImageDecoded } from "../components/card/DecodedCardImage.tsx";
 import { cardImageLookup, tokenFiltersForObject } from "../services/cardImageLookup.ts";
 import { usePreferencesStore, type BattlefieldCardDisplay } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "./cardFlightTiming.ts";
@@ -153,14 +152,15 @@ export function dropPileParts(copy: HTMLElement): void {
   for (const part of copy.querySelectorAll(`.${PILE_PART_CLASS}`)) part.remove();
 }
 
-/** Whether the tile itself now paints this picture. `null` is the text fallback. */
-export function tilePaints(tile: HTMLElement, src: string | null): boolean {
-  if (src === null) return true;
-  return [...tile.querySelectorAll("img")].some((image) =>
-    image.closest("[data-permanent-card]") === tile
-    && image.closest(`.${TURN_COPY_CLASS}, [data-exile-ghost]`) === null
-    && image.getAttribute("src") === src
-    && cardImageDecoded(image));
+/** Whether the tile's own card has painted this face. A copy carries no mark,
+ *  and the marks of attached cards and exile ghosts are their own. */
+export function tilePaintsFace(tile: HTMLElement, face: string): boolean {
+  return [...tile.querySelectorAll<HTMLElement>("[data-painted-face]")].some((card) => {
+    const other = card.closest("[data-exile-ghost], [data-attach-peek]");
+    return card.dataset.paintedFace === face
+      && card.closest("[data-permanent-card]") === tile
+      && (other === null || !tile.contains(other));
+  });
 }
 
 /** A child's own `translate`, which `offsetLeft` and `offsetTop` leave out. */

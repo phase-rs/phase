@@ -6,9 +6,9 @@ interface Decode {
   promise: Promise<boolean>;
 }
 const decodes = new WeakMap<HTMLImageElement, Decode>();
-const imageKey = (image: HTMLImageElement) => JSON.stringify([image.src, image.srcset, image.sizes, image.currentSrc]);
+export const imageKey = (image: HTMLImageElement) => JSON.stringify([image.src, image.srcset, image.sizes, image.currentSrc]);
 
-function decodeCardImage(image: HTMLImageElement): Decode {
+export function decodeCardImage(image: HTMLImageElement): Decode {
   const key = imageKey(image);
   const previous = decodes.get(image);
   if (previous?.key === key) return previous;
