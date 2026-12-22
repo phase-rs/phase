@@ -6,6 +6,7 @@ import { DialogShell } from "../DialogShell.tsx";
 import { GAME_Z_LAYER } from "../../../constants/ui.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import type { WaitingFor } from "../../../adapter/types.ts";
 
 function setWaitingFor(waitingFor: WaitingFor | null) {
@@ -481,6 +482,7 @@ describe("DialogHost around an answered prompt", () => {
   });
 
   const shown = () => screen.getByTestId("prompt").parentElement!;
+  const faded = () => shown().parentElement!.className;
   const mount = () => render(<DialogHost><div data-testid="prompt" /></DialogHost>);
 
   it("puts it out of sight and reach, through the next board", () => {
@@ -488,11 +490,11 @@ describe("DialogHost around an answered prompt", () => {
     expect(shown().hasAttribute("inert")).toBe(false);
 
     act(() => useUiStore.setState({ answeredPrompt: asked }));
-    expect(shown().className).toContain("invisible");
+    expect(faded()).toContain("opacity-0");
     expect(shown().hasAttribute("inert")).toBe(true);
 
     act(() => setWaitingFor(priority));
-    expect(shown().className).toContain("invisible");
+    expect(faded()).toContain("opacity-0");
   });
 
   it("leaves a board-target prompt's overlay as it was", () => {
@@ -502,7 +504,7 @@ describe("DialogHost around an answered prompt", () => {
 
     act(() => useUiStore.setState({ answeredPrompt: targeting }));
 
-    expect(shown().className).not.toContain("invisible");
+    expect(faded()).not.toContain("opacity-0");
   });
 
   it("forgets the answer after the exit, however fast the prompts change", () => {
@@ -525,10 +527,63 @@ describe("DialogHost around an answered prompt", () => {
     act(() => useUiStore.setState({ answeredPrompt: asked }));
 
     act(() => setWaitingFor({ ...asked }));
-    expect(shown().className).not.toContain("invisible");
+    expect(faded()).not.toContain("opacity-0");
 
     act(() => setWaitingFor(asked));
     act(() => useUiStore.setState({ enchantmentsDialogPlayer: 0 }));
-    expect(shown().className).not.toContain("invisible");
+    expect(faded()).not.toContain("opacity-0");
+  });
+
+  it.each([
+    [1, "a short fade"],
+    [0, "no fade at all"],
+  ])("at animation speed %s goes with %s", (speed) => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+    mount();
+
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+
+    expect(faded()).toContain("opacity-0");
+    expect(faded().includes("transition-opacity duration-150")).toBe(speed > 0);
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  });
+
+  it("gives a prompt that stands after all its focus back, at full strength", () => {
+    render(<DialogHost><button type="button" data-testid="prompt" /></DialogHost>);
+    const option = screen.getByTestId("prompt");
+    act(() => option.focus());
+
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    // jsdom leaves focus on an inert element; a browser drops it to the page.
+    act(() => option.blur());
+    act(() => useUiStore.setState({ answeredPrompt: null }));
+
+    expect(document.activeElement).toBe(option);
+    expect(faded()).not.toContain("opacity-0");
+    expect(faded()).not.toContain("transition-opacity");
+  });
+
+  it("shows a prompt an undo puts back before the exit is over", () => {
+    mount();
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    act(() => setWaitingFor(priority));
+
+    act(() => setWaitingFor({ ...asked }));
+
+    expect(faded()).not.toContain("opacity-0");
+    expect(shown().hasAttribute("inert")).toBe(false);
+  });
+
+  it("ignores Escape on a dialog whose answer is in flight", () => {
+    const onClose = vi.fn();
+    render(<DialogHost><DialogShell title="Choose" onClose={onClose}>body</DialogShell></DialogHost>);
+
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+
+    act(() => useUiStore.setState({ answeredPrompt: null }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

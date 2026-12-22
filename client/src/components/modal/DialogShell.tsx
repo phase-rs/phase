@@ -12,6 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import type { ObjectId } from "../../adapter/types.ts";
+import { isAnswerPending } from "../../game/answerPending.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
@@ -192,7 +193,7 @@ export function DialogShell({
     // answering Escape for a prompt the player can no longer see or reach.
     if (!onClose || !isPresent) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || isAnswerPending()) return;
       onClose();
     };
     window.addEventListener("keydown", onKey);

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,6 +8,7 @@ import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { getBoardChoiceView } from "../../viewmodel/gameStateView.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
@@ -195,6 +196,10 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // through its own exit once the next board lands, so it never shows again.
   const answeredPrompt = useUiStore((s) => s.answeredPrompt);
   const setAnsweredPrompt = useUiStore((s) => s.setAnsweredPrompt);
+  const noPacing = usePreferencesStore(
+    (s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects === 0,
+  );
+  const instantFade = shouldReduceMotion || noPacing;
   const answered = answeredPrompt != null && !hasUiDialog && !clickThrough
     && (answeredPrompt === waitingFor || !(isDialogVisibleFor(waitingFor) && canActForWaitingState));
   // A boolean, so prompts that follow in quick succession don't restart the wait.
@@ -204,6 +209,21 @@ export function DialogHost({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => setAnsweredPrompt(null), ANSWERED_EXIT_MS);
     return () => clearTimeout(timer);
   }, [passed, setAnsweredPrompt]);
+  // `inert` drops focus to the page. A prompt that stands after all gets it back.
+  const lastFocusRef = useRef<HTMLElement | null>(null);
+  const heldFocusRef = useRef<{ prompt: WaitingFor; element: HTMLElement } | null>(null);
+  useLayoutEffect(() => {
+    if (answeredPrompt) {
+      const element = lastFocusRef.current;
+      heldFocusRef.current = element ? { prompt: answeredPrompt, element } : null;
+      return;
+    }
+    const held = heldFocusRef.current;
+    heldFocusRef.current = null;
+    if (!held || held.prompt !== useGameStore.getState().waitingFor) return;
+    const active = document.activeElement;
+    if (held.element.isConnected && (active == null || active === document.body)) held.element.focus();
+  }, [answeredPrompt]);
   const anchored = dialogVisible;
   // Any mana-payment panel is bottom-anchored and can overlap the very lands /
   // creatures the player must tap to pay (manual mana, convoke, improvise). Unlike
@@ -254,7 +274,13 @@ export function DialogHost({ children }: { children: ReactNode }) {
           with `pointer-events-auto`. Otherwise the dialog handles events
           normally. */}
       <motion.div
-        className={anchored ? `fixed inset-0 ${GAME_Z_LAYER.dialogHost}` : ""}
+        // The fade is set only on the way out, so what returns is at full
+        // strength at once. The host stays hit-testable and catches taps.
+        className={[
+          anchored ? `fixed inset-0 ${GAME_Z_LAYER.dialogHost}` : "",
+          answered ? "opacity-0" : "",
+          answered && !instantFade ? "transition-opacity duration-150" : "",
+        ].filter(Boolean).join(" ")}
         style={
           anchored
             ? { pointerEvents: clickThrough || peeked ? "none" : undefined }
@@ -268,7 +294,13 @@ export function DialogHost({ children }: { children: ReactNode }) {
         }
       >
         {/* Kept mounted, so a prompt that stands after all has its selection. */}
-        <div className={answered ? "contents invisible" : "contents"} inert={answered}>
+        <div
+          className="contents"
+          inert={answered}
+          onFocusCapture={(event) => {
+            lastFocusRef.current = event.target as HTMLElement;
+          }}
+        >
           {children}
         </div>
       </motion.div>

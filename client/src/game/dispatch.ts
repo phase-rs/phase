@@ -727,10 +727,12 @@ async function processAction(
   pass?: PassBinding,
   observer?: OutcomeObserver,
 ): Promise<DispatchOutcome> {
+  // The prompt this dispatch marked answered, if it did.
+  let marked: WaitingFor | undefined;
   try {
     return await runAction(
       action, actor, generation, session, proposal, proposalOutcome, automated,
-      selection, retry, queuedPosition, pass, observer,
+      selection, retry, queuedPosition, pass, observer, (prompt) => { marked = prompt; },
     );
   } catch (error) {
     observer?.(isDispatchContextCurrent(generation, session)
@@ -740,7 +742,7 @@ async function processAction(
   } finally {
     // No new board arrived, so the prompt still stands: its dialog comes back.
     const ui = useUiStore.getState();
-    if (ui.answeredPrompt && ui.answeredPrompt === useGameStore.getState().waitingFor) ui.setAnsweredPrompt(null);
+    if (marked && ui.answeredPrompt === marked && marked === useGameStore.getState().waitingFor) ui.setAnsweredPrompt(null);
   }
 }
 
@@ -764,6 +766,7 @@ async function runAction(
   queuedPosition: string | undefined,
   pass: PassBinding | undefined,
   observer: OutcomeObserver | undefined,
+  onMarked?: (prompt: WaitingFor) => void,
 ): Promise<DispatchOutcome> {
   // One terminal outcome per dispatch: the first one decided is recorded and is
   // what every later `decide` returns, so a boundary that lands after the store
@@ -1133,6 +1136,7 @@ async function runAction(
     if (prompt && prompt.type !== "Priority" && !result.stale && actor === getPlayerId()
       && waitingForActorMatches(prompt, gameState, actor) && handsOver(newState.waiting_for)) {
       useUiStore.getState().setAnsweredPrompt(prompt);
+      onMarked?.(prompt);
     }
     await director.play({
       steps: timed, snapshotSeq: snapshotResult.seq, state: newState,

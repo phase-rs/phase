@@ -9,6 +9,7 @@ import { effectivePriorityPassingMode, selectPriorityMode } from "../stores/effe
 import { holdsFullControl } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
 import { isInFocusScope } from "../components/ui/FocusScope";
+import { isAnswerPending } from "../game/answerPending";
 import { actionsEqual, dispatchAction, reportActionError, undoLastAction } from "../game/dispatch";
 import { dispatchPassTurn } from "../game/passTurnRequest";
 import { isPassWithheld } from "../viewmodel/passAdmission";
@@ -451,6 +452,15 @@ export function useKeyboardShortcuts({
       }
       const heldCode = e.code || e.key;
       const target = e.target instanceof Element ? e.target : null;
+      // A dialog's answer is in flight: these keys do nothing, now or on a
+      // repeat after the board lands. Fields and other open surfaces keep theirs.
+      if (
+        (e.key === "Escape" || isActivationKey(e.key))
+        && isAnswerPending()
+        && !target?.closest("input, textarea, select, dialog, [role=dialog], [role=alertdialog], [role=menu]")
+      ) {
+        suppressedKeys.add(heldCode);
+      }
       if (!e.repeat && isActivationKey(e.key)) {
         heldPresses.set(heldCode, {
           origin: target,

@@ -749,6 +749,7 @@ describe("the void dispatch API keeps its contract", () => {
 describe("a dialog prompt's answer while it animates", () => {
   const answer: GameAction = { type: "DecideOptionalEffect", data: { accept: true } };
   const lifeLoss: SubmitResult = { events: [{ type: "LifeChanged", data: { player_id: 1, amount: -3 } }] };
+  afterEach(() => useUiStore.setState({ answeredPrompt: null }));
 
   function hold() {
     const play = deferred<void>();
@@ -828,6 +829,23 @@ describe("a dialog prompt's answer while it animates", () => {
 
     play.resolve();
     await pending;
+  });
+
+  it("leaves a newer mark when an overtaken answer settles", async () => {
+    seedChoice(nextSnapshotSeq);
+    const play = hold();
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+
+    // An undo restores the prompt, and it is answered again before the first settles.
+    abandonPendingDispatches({ cause: "undo" });
+    const restored = { ...choiceState.waiting_for };
+    useGameStore.setState({ waitingFor: restored });
+    useUiStore.getState().setAnsweredPrompt(restored);
+    play.resolve();
+    await pending;
+
+    expect(useUiStore.getState().answeredPrompt).toBe(restored);
   });
 
   it("leaves the dialog alone when the answer is refused", async () => {
