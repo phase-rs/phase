@@ -749,6 +749,8 @@ pub enum KeywordKind {
     Fuse,
     /// CR 702.22: Bands with other [quality] — see `Keyword::BandsWithOther`.
     BandsWithOther,
+    /// CR 702.158: Space sculptor — see `Keyword::SpaceSculptor`.
+    SpaceSculptor,
     Unknown,
 }
 
@@ -1963,6 +1965,11 @@ pub enum Keyword {
     /// `casting_costs.rs`.
     Offering(String),
 
+    /// CR 702.158a: Space sculptor — "Space Beleren divides the battlefield
+    /// into alpha, beta, and gamma sectors." Bare unit keyword; the sector
+    /// designation lifecycle lives on `GameObject.sector`, not here.
+    SpaceSculptor,
+
     /// Fallback for unrecognized keywords.
     Unknown(String),
 }
@@ -2102,7 +2109,8 @@ impl Keyword {
             | Keyword::Soulshift(_)
             | Keyword::Firebending(_)
             | Keyword::Champion(_)
-            | Keyword::Training => true,
+            | Keyword::Training
+            | Keyword::SpaceSculptor => true,
 
             // Cast-, zone-, deckbuilding-, or enters-only keywords; they are
             // deliberately hidden from the battlefield badge strip.
@@ -2393,6 +2401,7 @@ impl Keyword {
             // CR 702.102: Fuse — the runtime cast layer reads this kind to offer
             // the fuse casting variant for split cards in hand.
             Keyword::Fuse => KeywordKind::Fuse,
+            Keyword::SpaceSculptor => KeywordKind::SpaceSculptor,
             Keyword::Unknown(_) => KeywordKind::Unknown,
             // Variants whose KeywordKind axis is currently the catch-all `Unknown`
             // because the AI/coverage layer that consumes `KeywordKind` does not
@@ -2704,6 +2713,7 @@ impl Keyword {
             | Keyword::Skulk
             | Keyword::Sneak(_)
             | Keyword::Soulbond
+            | Keyword::SpaceSculptor
             | Keyword::Specialize(_)
             | Keyword::Splice { .. }
             | Keyword::StartYourEngines
@@ -3348,6 +3358,7 @@ impl fmt::Display for Keyword {
             Keyword::Horsemanship => write!(f, "Horsemanship"),
             Keyword::Infect => write!(f, "Infect"),
             Keyword::BandsWithOther(quality) => write!(f, "Bands with other {quality}"),
+            Keyword::SpaceSculptor => write!(f, "Space Sculptor"),
             // Debug-fallback for variants that don't have an explicit
             // user-facing label yet. Unambiguous (no two `Keyword`
             // variants share Debug output) but not necessarily pretty —
@@ -3675,6 +3686,9 @@ impl FromStr for Keyword {
             "reach" => Ok(Keyword::Reach),
             "defender" => Ok(Keyword::Defender),
             "menace" => Ok(Keyword::Menace),
+            // CR 702.158a: "Space sculptor" (Oracle line or MTGJSON keyword
+            // array, reminder text stripped upstream).
+            "spacesculptor" => Ok(Keyword::SpaceSculptor),
             "indestructible" => Ok(Keyword::Indestructible),
             "hexproof" => Ok(Keyword::Hexproof),
             "shroud" => Ok(Keyword::Shroud),
@@ -4191,6 +4205,7 @@ fn keyword_from_tagged(variant: &str, data: &serde_json::Value) -> Result<Keywor
         "Reach" => Ok(Keyword::Reach),
         "Defender" => Ok(Keyword::Defender),
         "Menace" => Ok(Keyword::Menace),
+        "SpaceSculptor" => Ok(Keyword::SpaceSculptor),
         "Indestructible" => Ok(Keyword::Indestructible),
         "Hexproof" => Ok(Keyword::Hexproof),
         "Shroud" => Ok(Keyword::Shroud),
@@ -7339,7 +7354,8 @@ mod tests {
             | Keyword::Station
             | Keyword::ForMirrodin
             | Keyword::Increment
-            | Keyword::Storied => None,
+            | Keyword::Storied
+            | Keyword::SpaceSculptor => None,
 
             Keyword::HexproofFrom(..) => Some("HexproofFrom"),
             Keyword::Afflict(..) => Some("Afflict"),
@@ -7552,6 +7568,7 @@ mod tests {
         Keyword::ForMirrodin,
         Keyword::Increment,
         Keyword::Storied,
+        Keyword::SpaceSculptor,
     ];
 
     /// Closes the drift class behind issue #7234: a payload-bearing variant that

@@ -437,6 +437,21 @@ fn run_state_based_action_iterations(
                 return (DepartureResume::Settled, performed || any_performed);
             }
 
+            // CR 702.158b: while no space sculptor is live, every sector
+            // designation is lost. Runs right after the legend rule so a
+            // sculptor that left this pass is already gone. No exemptions
+            // param: no wipe-exemption effects exist.
+            check_sector_designation_wipe(
+                state,
+                events,
+                &mut any_performed,
+                &battlefield_snapshot,
+                waiting,
+            );
+            if mid_resolution_entry_pauses_sba(state) {
+                return (DepartureResume::Settled, performed || any_performed);
+            }
+
             // CR 704.5m: If an Aura is attached to an illegal object or player, it is put into
             // its owner's graveyard.
             check_unattached_auras(state, events, &mut any_performed, &battlefield_snapshot);
@@ -1998,6 +2013,123 @@ fn check_legend_rule_pre_m14(
     SbaPassControl::Continue
 }
 
+/// CR 702.158b + CR 113.7a: whether ability source `id` has space sculptor.
+/// The live object record answers in any zone: keywords persist on the object
+/// across zone changes, so a departed source (Space Beleren in its owner's
+/// graveyard while its own loyalty ability resolves) still answers here, and
+/// the ability exists independently of its source.
+fn source_has_space_sculptor(state: &GameState, id: ObjectId) -> bool {
+    use crate::types::keywords::Keyword;
+
+    if let Some(obj) = state.objects.get(&id) {
+        return obj.has_keyword(&Keyword::SpaceSculptor);
+    }
+    // CR 111.7: a token that left the battlefield ceases to exist and its
+    // object record is purged; its last known keywords answer instead. No
+    // third step exists: without the object record there is no card identity
+    // left to consult, and the printed face would be the wrong authority
+    // anyway (it cannot see genuine ability loss).
+    state.lki_cache.get(&id).is_some_and(|lki| {
+        lki.keywords
+            .iter()
+            .any(|k| matches!(k, Keyword::SpaceSculptor))
+    })
+}
+
+/// CR 702.158b keep-condition: sector designations survive while any player
+/// controls a permanent with space sculptor OR an ability whose source has
+/// space sculptor. Evaluated per check by [`check_sector_designation_wipe`];
+/// phase 2's assignment check becomes the second consumer.
+fn space_sculptor_is_live(
+    state: &GameState,
+    waiting: &[crate::game::triggers::PendingTriggerContext],
+) -> bool {
+    use crate::types::ability::KeywordAction;
+    use crate::types::game_state::StackEntryKind;
+    use crate::types::keywords::Keyword;
+
+    // Permanent half: a phased-in battlefield permanent with space sculptor
+    // (CR 702.26b: a phased-out permanent is treated as though it does not
+    // exist, so `battlefield_phased_in_ids` is the population).
+    let permanent_live = state.battlefield_phased_in_ids().iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|obj| obj.has_keyword(&Keyword::SpaceSculptor))
+    });
+    if permanent_live {
+        return true;
+    }
+
+    // Ability half (CR 113.7a): an ability on the stack, in the resolving
+    // slot, or waiting to be put on the stack whose source has space sculptor.
+    let ability_source = |kind: &StackEntryKind| -> Option<ObjectId> {
+        match kind {
+            StackEntryKind::ActivatedAbility { source_id, .. } => Some(*source_id),
+            StackEntryKind::TriggeredAbility { source_id, .. } => Some(*source_id),
+            StackEntryKind::KeywordAction { action } => Some(match action {
+                KeywordAction::Equip { equipment, .. } => equipment.object_id,
+                KeywordAction::Crew { source, .. }
+                | KeywordAction::Saddle { source, .. }
+                | KeywordAction::Station { source, .. } => source.object_id,
+            }),
+            // CR 112.1: a spell is a card on the stack, not an ability.
+            StackEntryKind::Spell { .. } => None,
+            // Combat damage on the stack is neither a spell nor an ability.
+            StackEntryKind::CombatDamage { .. } => None,
+        }
+    };
+    state
+        .stack
+        .iter()
+        .map(|entry| &entry.kind)
+        .chain(state.resolving_stack_entry.iter().map(|entry| &entry.kind))
+        .filter_map(ability_source)
+        .any(|source| source_has_space_sculptor(state, source))
+        || waiting
+            .iter()
+            .chain(state.deferred_triggers.iter())
+            .any(|ctx| source_has_space_sculptor(state, ctx.pending.source_id))
+}
+
+/// CR 702.158b: while no space sculptor is live, every sector designation is
+/// lost. The wipe emits no event: designation loss is derived state with no
+/// phase-1 consumer. The creatures-only assignment prompt half (CR 704.5u)
+/// lands in phase 2.
+fn check_sector_designation_wipe(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    any_performed: &mut bool,
+    battlefield_snapshot: &[ObjectId],
+    waiting: &[crate::game::triggers::PendingTriggerContext],
+) {
+    let _ = events;
+    // Per-check evaluation: liveness is evaluated inside this check (an
+    // earlier SBA in the same pass, e.g. CR 704.5i zero loyalty removing the
+    // last sculptor, can flip live→dead mid-pass), threading the pass's
+    // waiting batch straight through (never `&[]`).
+    if space_sculptor_is_live(state, waiting) {
+        return;
+    }
+    // Wipe scope: every permanent in the phased-in snapshot, creatures and
+    // noncreatures alike (CR 702.158b designations live on permanents).
+    // Phased-out permanents keep theirs (CR 702.26b "does not exist");
+    // re-exposed on phase-in, they wipe on the next pass if sculptor is
+    // still not live.
+    let mut cleared = false;
+    for id in battlefield_snapshot.iter().copied() {
+        let Some(obj) = live_battlefield_object_mut(state, &id) else {
+            continue;
+        };
+        if obj.sector.take().is_some() {
+            cleared = true;
+        }
+    }
+    if cleared {
+        *any_performed = true;
+    }
+}
+
 /// CR 704.5m: An Aura attached to an illegal object or player, or that is no
 /// longer attached to anything legal, is put into its owner's graveyard.
 /// CR 303.4c: An enchanted object that no longer exists, or an enchanted player
@@ -3292,6 +3424,115 @@ mod tests {
                 0,
             ),
         )]
+    }
+
+    /// CR 702.158b keep-condition, waiting-batch half: an ability waiting to
+    /// be put on the stack whose source has space sculptor keeps designations
+    /// live. Pins the batch threading: the pass's `waiting` must reach
+    /// liveness (never `&[]`).
+    #[test]
+    fn space_sculptor_liveness_reads_waiting_batch_sources() {
+        use crate::types::keywords::Keyword;
+
+        let mut state = setup();
+        // Departed sculptor source: nothing on the battlefield, so only the
+        // batch can keep liveness.
+        let sculptor = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Space Beleren".to_string(),
+            Zone::Graveyard,
+        );
+        state
+            .objects
+            .get_mut(&sculptor)
+            .unwrap()
+            .keywords
+            .push(Keyword::SpaceSculptor);
+        let plain = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Plain".to_string(),
+            Zone::Graveyard,
+        );
+
+        let batch = waiting_batch_for(sculptor, PlayerId(0));
+        assert!(
+            space_sculptor_is_live(&state, &batch),
+            "a waiting trigger from a sculptor source keeps designations live"
+        );
+        let plain_batch = waiting_batch_for(plain, PlayerId(0));
+        assert!(
+            !space_sculptor_is_live(&state, &plain_batch),
+            "a waiting trigger from a non-sculptor source keeps nothing live"
+        );
+        let empty: Vec<crate::game::triggers::PendingTriggerContext> = Vec::new();
+        assert!(
+            !space_sculptor_is_live(&state, &empty),
+            "no batch, no stack, no battlefield sculptor: not live"
+        );
+    }
+
+    /// CR 702.158b + CR 113.7a: the resolving stack entry's source counts
+    /// toward liveness. Through the public pass this state pauses SBAs, so
+    /// only a direct call can pin the resolving slot.
+    #[test]
+    fn space_sculptor_liveness_reads_resolving_stack_entry() {
+        use crate::types::keywords::Keyword;
+
+        let mut state = setup();
+        let sculptor = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Space Beleren".to_string(),
+            Zone::Graveyard,
+        );
+        state
+            .objects
+            .get_mut(&sculptor)
+            .unwrap()
+            .keywords
+            .push(Keyword::SpaceSculptor);
+
+        let ability = ResolvedAbility::new(
+            Effect::unimplemented("loyalty", "this sculptor's own ability"),
+            vec![],
+            sculptor,
+            PlayerId(0),
+        );
+        state.resolving_stack_entry = Some(StackEntry {
+            id: ObjectId(901),
+            source_id: sculptor,
+            controller: PlayerId(0),
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: sculptor,
+                ability: Box::new(ability),
+            },
+        });
+        assert!(
+            space_sculptor_is_live(&state, &[]),
+            "a resolving ability from a sculptor source keeps designations live"
+        );
+
+        // CR 112.1: a resolving spell is a card on the stack, not an ability.
+        state.resolving_stack_entry = Some(StackEntry {
+            id: ObjectId(902),
+            source_id: sculptor,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        assert!(
+            !space_sculptor_is_live(&state, &[]),
+            "a resolving spell keeps nothing live even from a sculptor card"
+        );
     }
 
     /// CR 704.5v: a Siege with defense 0 is spared while its own victory

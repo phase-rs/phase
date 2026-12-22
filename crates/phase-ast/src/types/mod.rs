@@ -22,6 +22,7 @@ pub mod oracle_diagnostic;
 pub mod phase;
 pub mod player;
 pub mod replacements;
+pub mod sector;
 pub mod source_zone;
 pub mod statics;
 pub mod stickers;
@@ -56,6 +57,7 @@ pub use mana::{
 pub use phase::Phase;
 pub use player::PlayerId;
 pub use replacements::ReplacementEvent;
+pub use sector::Sector;
 pub use statics::StaticMode;
 pub use stickers::{AppliedSticker, StickerKind, StickerLocator};
 pub use triggers::{TriggerEventKey, TriggerMode};

@@ -33,6 +33,7 @@ use crate::types::keywords::{Keyword, KeywordKind, PartnerType};
 use crate::types::mana::{ColoredManaCount, ManaColor, ManaCost, ManaPip, ManaType};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CopiedFaceUp;
+use crate::types::sector::Sector;
 use crate::types::stickers::AppliedSticker;
 use crate::types::zones::Zone;
 
@@ -2074,6 +2075,14 @@ pub struct GameObject {
     /// (CR 702.186b: "∞ — [Ability]" grants [Ability] as long as harnessed).
     #[serde(default, skip_serializing_if = "is_false")]
     pub harnessed: bool,
+
+    /// CR 702.158b: Sector designation. Only permanents can have one, and a
+    /// permanent keeps it if it stops being a creature. `None` means
+    /// unassigned. Not part of copiable values (CR 702.158b); cleared on
+    /// battlefield entry and exit (CR 400.7) and wiped when no space sculptor
+    /// is live (CR 702.158b keep-condition); kept across control changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sector: Option<Sector>,
 
     /// CR 702.xxx: Prepared (Strixhaven) designation. Present only on a
     /// permanent whose printed-card layout is `CardLayout::Prepare(a, b)`.
@@ -4457,6 +4466,7 @@ impl GameObject {
             is_suspected: false,
             monstrous: false,
             harnessed: false,
+            sector: None,
             prepared: None,
             prepared_copy_source: None,
             is_saddled: false,
@@ -4757,6 +4767,9 @@ impl GameObject {
         self.monstrous = false;
         // CR 701.64b: Harnessed clears when a permanent leaves the battlefield.
         self.harnessed = false;
+        // CR 400.7 + CR 702.158b: a (re-)entering permanent is a new object
+        // with no sector designation.
+        self.sector = None;
         self.foretold = false;
         // CR 702.xxx: Prepared (Strixhaven) is a new-object-on-entry reset, per
         // CR 400.7. A re-entering permanent has no memory of a prior prepared
@@ -5362,6 +5375,9 @@ impl GameObject {
         self.retire_dealt_damage_kinds();
         // CR 701.64b: Harnessed designation clears when a permanent leaves the battlefield.
         self.harnessed = false;
+        // CR 400.7 + CR 702.158b: sector designations are battlefield-only;
+        // only permanents can have one.
+        self.sector = None;
         // CR 701.15a / CR 701.35a: Goad and detain are battlefield-only designations.
         self.goaded_by.clear();
         self.detained_by.clear();
@@ -6624,6 +6640,33 @@ mod tests {
 
         assert!(obj.dealt_damage_kinds.is_empty());
         assert!(!obj.dealt_damage_kinds.has(DamageKindFilter::Any));
+    }
+
+    /// CR 400.7 + CR 702.158b: a (re-)entering permanent is a new object with
+    /// no sector designation. Direct pin: no public flow can put a designation
+    /// on an object before its entry reset runs, so the integration suite
+    /// cannot reach this arm (exit is pinned there instead).
+    #[test]
+    fn reset_for_battlefield_entry_clears_sector_designation() {
+        let mut obj = GameObject::new(
+            ObjectId(1),
+            CardId(1),
+            PlayerId(0),
+            "Sectored".to_string(),
+            Zone::Battlefield,
+        );
+        obj.sector = Some(Sector::Beta);
+        obj.monstrous = true;
+
+        obj.reset_for_battlefield_entry_with_room_text(1, 1, RoomDoorAssignment::CopiableValues);
+
+        assert!(
+            obj.sector.is_none(),
+            "battlefield entry must clear the sector designation (CR 400.7)"
+        );
+        // Lockstep pin: the pre-existing entry-clear neighbor clears in the
+        // same call, so the new clear cannot drift out of the reset.
+        assert!(!obj.monstrous, "monstrous entry-clear pin (CR 701.37b)");
     }
 
     /// W6 serde: an empty history emits no `dealt_damage_kinds` key (stubs and
