@@ -53,7 +53,8 @@ use crate::types::ability::{
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     GameState, PendingCostMoveResume, PendingPlayerScopeUnlessPunishment, PendingSingleDiscard,
-    PlayerScopeUnlessAction, PlayerScopeUnlessSelection, PlayerScopeUnlessSettlement, WaitingFor,
+    PlayerScopeUnlessAction, PlayerScopeUnlessSelection, PlayerScopeUnlessSettlement,
+    UnlessPaymentKind, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -302,6 +303,11 @@ pub(crate) fn record_sacrifice_pick(
     push_current_pick(state, chosen);
     if remaining > 1 {
         let eligible = permanents.into_iter().filter(|id| *id != chosen).collect();
+        let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+            UnlessPaymentKind::Ward
+        } else {
+            UnlessPaymentKind::Unless
+        };
         state.set_waiting_for(WaitingFor::WardSacrificeChoice {
             player,
             permanents: eligible,
@@ -312,6 +318,7 @@ pub(crate) fn record_sacrifice_pick(
                 .pending_player_scope_unless_punishment
                 .as_deref()
                 .and_then(|poll| poll.trigger_event.clone()),
+            kind,
         });
         return Ok(state.waiting_for.clone());
     }
@@ -360,6 +367,11 @@ pub(crate) fn record_discard_pick(
         .into_iter()
         .filter(|id| !picked.contains(id))
         .collect();
+        let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+            UnlessPaymentKind::Ward
+        } else {
+            UnlessPaymentKind::Unless
+        };
         state.set_waiting_for(WaitingFor::WardDiscardChoice {
             player,
             cards,
@@ -370,6 +382,7 @@ pub(crate) fn record_discard_pick(
                 .as_ref()
                 .and_then(|poll| poll.trigger_event.clone()),
             filter,
+            kind,
         });
         return Ok(state.waiting_for.clone());
     }

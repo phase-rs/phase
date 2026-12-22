@@ -11,8 +11,8 @@ use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
 use crate::types::game_state::{
     CastOfferKind, DamageRow, DigSecondKeepPrompt, DistributionScope, GameState,
-    LibraryKnowledgeStamp, PayCostKind, ReplacementChoiceKind, StackEntryKind, WaitingFor,
-    ZoneChangeRecord,
+    LibraryKnowledgeStamp, PayCostKind, ReplacementChoiceKind, StackEntryKind, UnlessPaymentKind,
+    WaitingFor, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -9720,6 +9720,7 @@ mod tests {
                     trigger_event: None,
                     remaining: 1,
                     filter: None,
+                    kind: UnlessPaymentKind::Unless,
                 }),
             ),
             (
@@ -9733,6 +9734,7 @@ mod tests {
                     remaining: 1,
                     min_total_power: None,
                     trigger_event: None,
+                    kind: UnlessPaymentKind::Unless,
                 }),
             ),
             (

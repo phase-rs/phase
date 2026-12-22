@@ -29869,6 +29869,17 @@ pub enum NamedChoicePurpose {
     PerPlayerChoiceOrder,
 }
 
+/// CR 702.21a + CR 118.12a: Distinguishes whether a selection-based payment
+/// prompt (discard or sacrifice) originates from a ward ability or an unless
+/// cost. This controls the prompt title shown to the player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UnlessPaymentKind {
+    #[default]
+    Ward,
+    Unless,
+}
+
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
 // `types/game_state_size.rs`, and this enum's inline size is already inside
@@ -31973,7 +31984,8 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         affected_object: Option<ObjectId>,
     },
-    /// CR 702.21a: Player must choose a card to discard as ward cost payment.
+    /// CR 702.21a + CR 118.12a: Player must choose a card to discard as ward cost
+    /// payment or unless cost payment.
     WardDiscardChoice {
         player: PlayerId,
         /// Eligible cards in hand.
@@ -31991,6 +32003,9 @@ pub enum WaitingFor {
         /// EXISTS in state.objects, so a contains_key filter would be wrong).
         #[serde(default)]
         filter: Option<TargetFilter>,
+        /// CR 702.21a + CR 118.12a: Whether this prompt originates from a ward ability or an unless cost.
+        #[serde(default)]
+        kind: UnlessPaymentKind,
     },
     /// CR 701.68a: a player chooses the creature receiving an unless payment.
     UnlessBlightChoice {
@@ -32004,7 +32019,8 @@ pub enum WaitingFor {
         remaining: Vec<PlayerId>,
         affected_object: Option<ObjectId>,
     },
-    /// CR 702.21a: Player must choose a permanent to sacrifice as ward cost payment.
+    /// CR 702.21a + CR 118.12a: Player must choose a permanent to sacrifice as ward cost
+    /// payment or unless cost payment.
     WardSacrificeChoice {
         player: PlayerId,
         /// Eligible permanents on the battlefield.
@@ -32022,10 +32038,13 @@ pub enum WaitingFor {
         /// CR 608.2k: the trigger event the Ward counter reads
         /// "that spell" / "that ability" from when the payment shortfalls and
         /// the Ward settles unpaid — snapshot at offer (the resolving trigger
-        /// has left the stack by answer time, and the ambient event is gone
+        /// has left the stack by agent time, and the ambient event is gone
         /// once the payer elects to pay).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trigger_event: Option<GameEvent>,
+        /// CR 702.21a + CR 118.12a: Whether this prompt originates from a ward ability or an unless cost.
+        #[serde(default)]
+        kind: UnlessPaymentKind,
     },
     /// CR 118.12: Player must choose permanent(s) to return to hand as unless cost.
     UnlessBounceChoice {

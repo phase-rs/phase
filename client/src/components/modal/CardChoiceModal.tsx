@@ -470,12 +470,13 @@ export function CardChoiceModal() {
     }
     case "WardDiscardChoice":
       if (!canActForWaitingState) return null;
+      const isWard = waitingFor.data.kind === "ward";
       return (
         <DiscardModal
           key={waitingFor.data.cards.join(",")}
           data={{ ...waitingFor.data, count: 1 }}
-          title={t("cardChoice.discard.titleWard")}
-          reason={t("cardChoice.discard.reason.ward")}
+          title={t(isWard ? "cardChoice.discard.titleWard" : "cardChoice.discard.titleUnless")}
+          reason={t(isWard ? "cardChoice.discard.reason.ward" : "cardChoice.discard.reason.unless")}
         />
       );
     case "WardSacrificeChoice":

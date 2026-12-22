@@ -10,7 +10,7 @@ use crate::types::game_state::{
     ActionResult, AutoMayChoice, CastPaymentMode, GameState, ManaAbilityResume,
     MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PendingContinuation,
     PendingCostMoveResume, PendingPlayerScopeUnlessPayment, ResolutionOptionalPaymentOption,
-    UnlessBlightPlacement, UnpaidCostRemainder, UnpaidCostSuffix, WaitingFor,
+    UnlessBlightPlacement, UnlessPaymentKind, UnpaidCostRemainder, UnpaidCostSuffix, WaitingFor,
     WardSacrificePaymentResume,
 };
 use crate::types::identifiers::ObjectId;
@@ -1496,6 +1496,11 @@ fn handle_player_scope_token_unless_payment(
     let pending_effect = Box::new(crate::types::game_state::PendingUnlessEffect::from(
         pending_effect,
     ));
+    let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+        UnlessPaymentKind::Ward
+    } else {
+        UnlessPaymentKind::Unless
+    };
     let eligible =
         eligible_unless_sacrifice_permanents(state, player, pending_effect.source_id, target);
     if eligible.is_empty() {
@@ -1508,6 +1513,7 @@ fn handle_player_scope_token_unless_payment(
         remaining: 1,
         min_total_power: None,
         trigger_event,
+        kind,
     });
     Ok(action_result(events, state.waiting_for.clone()))
 }
@@ -4053,6 +4059,7 @@ pub(super) fn handle_ward_discard_choice(
         remaining,
         filter,
         trigger_event,
+        kind: _,
     } = waiting_for
     else {
         return Err(EngineError::InvalidAction(
@@ -4162,6 +4169,11 @@ fn finish_chosen_discard_payment(
                 events,
             );
         }
+        let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+            UnlessPaymentKind::Ward
+        } else {
+            UnlessPaymentKind::Unless
+        };
         state.set_waiting_for(WaitingFor::WardDiscardChoice {
             player: payer,
             cards,
@@ -4169,6 +4181,7 @@ fn finish_chosen_discard_payment(
             remaining: remaining - 1,
             filter,
             trigger_event,
+            kind,
         });
         return Ok(state.waiting_for.clone());
     }
@@ -4496,6 +4509,11 @@ pub(crate) fn prepare_unless_selection_payment(
                     eligible: hand_cards,
                 })
             } else {
+                let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+                    UnlessPaymentKind::Ward
+                } else {
+                    UnlessPaymentKind::Unless
+                };
                 Ok(UnlessSelectionPrep::Prompt(Box::new(
                     WaitingFor::WardDiscardChoice {
                         player,
@@ -4504,6 +4522,7 @@ pub(crate) fn prepare_unless_selection_payment(
                         remaining: count,
                         filter: filter.clone(),
                         trigger_event: trigger_event.cloned(),
+                        kind,
                     },
                 )))
             }
@@ -4521,6 +4540,11 @@ pub(crate) fn prepare_unless_selection_payment(
                 if eligible.len() < *count as usize {
                     Ok(UnlessSelectionPrep::Unpayable)
                 } else {
+                    let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+                        UnlessPaymentKind::Ward
+                    } else {
+                        UnlessPaymentKind::Unless
+                    };
                     Ok(UnlessSelectionPrep::Prompt(Box::new(
                         WaitingFor::WardSacrificeChoice {
                             player,
@@ -4529,6 +4553,7 @@ pub(crate) fn prepare_unless_selection_payment(
                             remaining: *count,
                             min_total_power: None,
                             trigger_event: trigger_event.cloned(),
+                            kind,
                         },
                     )))
                 }
@@ -4553,6 +4578,11 @@ pub(crate) fn prepare_unless_selection_payment(
                 ) {
                     Ok(UnlessSelectionPrep::Unpayable)
                 } else {
+                    let kind = if pending_effect.ability.description.as_deref() == Some("Ward") {
+                        UnlessPaymentKind::Ward
+                    } else {
+                        UnlessPaymentKind::Unless
+                    };
                     Ok(UnlessSelectionPrep::Prompt(Box::new(
                         WaitingFor::WardSacrificeChoice {
                             player,
@@ -4568,6 +4598,7 @@ pub(crate) fn prepare_unless_selection_payment(
                             )
                             .then_some(*value),
                             trigger_event: trigger_event.cloned(),
+                            kind,
                         },
                     )))
                 }
@@ -4934,6 +4965,7 @@ pub(super) fn resume_ward_sacrifice_payment(
                     remaining: remaining - 1,
                     min_total_power: None,
                     trigger_event,
+                    kind: UnlessPaymentKind::Ward,
                 });
                 Ok(state.waiting_for.clone())
             } else {
@@ -5248,6 +5280,7 @@ pub(super) fn handle_ward_sacrifice_choice(
         remaining,
         min_total_power,
         trigger_event,
+        kind,
     } = waiting_for
     else {
         return Err(EngineError::InvalidAction(
@@ -5559,6 +5592,7 @@ pub(super) fn handle_ward_sacrifice_choice(
                 remaining: remaining - 1,
                 min_total_power: None,
                 trigger_event,
+                kind,
             });
             return Ok(state.waiting_for.clone());
         }
@@ -10166,6 +10200,7 @@ mod tests {
             remaining: 2,
             min_total_power: None,
             trigger_event: None,
+            kind: UnlessPaymentKind::Ward,
         };
     }
 
@@ -10476,6 +10511,7 @@ mod tests {
             remaining: 1,
             min_total_power: None,
             trigger_event: None,
+            kind: UnlessPaymentKind::Ward,
         };
     }
 
@@ -10564,6 +10600,7 @@ mod tests {
             remaining: 0,
             min_total_power: Some(threshold),
             trigger_event: None,
+            kind: UnlessPaymentKind::Ward,
         };
     }
 

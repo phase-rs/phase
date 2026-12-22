@@ -1993,9 +1993,11 @@
       "titleExact_one": "Discard a card",
       "titleExact_other": "Discard {{count}} cards",
       "titleWard": "Ward — Discard a card",
+      "titleUnless": "Unless — Discard a card",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Ward",
+        "unless": "Unless",
         "connive": "Connive",
         "additionalCost": "Additional cost",
         "manaAbility": "Mana ability"
