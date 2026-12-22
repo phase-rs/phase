@@ -323,3 +323,112 @@ test("an opponent's draw flies nothing under reduced motion", async ({ page }) =
   const seen = await page.evaluate(() => (window as Window & { opponentDraw?: { flight: boolean } }).opponentDraw?.flight);
   expect(seen, "reduced motion shows no flight").toBe(false);
 });
+
+// The board column clips what reaches past it and must never scroll: once something has scrolled it, a player has no
+// way to scroll it back.
+/** The column and everything above it that is scrolled, as "tag left,top". */
+function scrolledBoxes(page: Page) {
+  return page.locator("[data-game-board-column]").evaluate((board) => {
+    const found: string[] = [];
+    for (let element: Element | null = board; element; element = element.parentElement) {
+      if (element.scrollLeft || element.scrollTop) found.push(`${element.tagName} ${element.scrollLeft},${element.scrollTop}`);
+    }
+    return found;
+  });
+}
+
+for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
+  for (const log of ["closed", "open"] as const) test(`the board never scrolls at ${width}x${height} with the log ${log}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, 7, 0, { logPanelLastChoice: log }, 3);
+    await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+    const offenders: string[] = [];
+    const check = async (after: string) => {
+      const found = await scrolledBoxes(page);
+      if (found.length) offenders.push(`${after}: ${found.join("; ")}`);
+    };
+    const focusable = "button, [tabindex], a[href], input, select, [role=button]";
+    // By script, as a component that returns focus does.
+    offenders.push(...await page.evaluate((selector) => {
+      const column = document.querySelector<HTMLElement>("[data-game-board-column]")!;
+      const found: string[] = [];
+      for (const element of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
+        element.focus();
+        for (let box: HTMLElement | null = column; box; box = box.parentElement) {
+          if (box.scrollLeft || box.scrollTop) found.push(`focus() ${element.getAttribute("data-testid") ?? element.textContent?.slice(0, 30)}: ${box.scrollLeft},${box.scrollTop}`);
+          box.scrollLeft = 0;
+          box.scrollTop = 0;
+        }
+      }
+      return found;
+    }, focusable));
+    // By keyboard, noting where the priority buttons' focus rings are drawn: all of each has to be on screen.
+    const rings: Record<string, { style: string; button: string; onScreen: boolean }> = {};
+    for (let press = 0; press < 60; press++) {
+      await page.keyboard.press("Tab");
+      await check(`Tab ${press + 1}`);
+      const ring = await page.evaluate(() => {
+        const chip = document.activeElement;
+        const id = chip?.getAttribute("data-testid");
+        if (id !== "bar-mode-chip" && id !== "bar-manual") return null;
+        const face = chip!.querySelector("span[aria-hidden]")!;
+        const style = getComputedStyle(face);
+        const box = face.getBoundingClientRect();
+        // The row is zoomed, so the ring's reach is too.
+        const reach = (parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)) * (box.height / (face as HTMLElement).offsetHeight);
+        const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+        // The bar's row clips sideways.
+        const row = chip!.closest("[data-hud-bar-content]")!.getBoundingClientRect();
+        const onScreen = box.bottom + reach <= column.bottom && box.left - reach >= row.left && box.right + reach <= row.right;
+        return { id, style: style.outlineStyle, button: getComputedStyle(chip!).outlineStyle, onScreen };
+      });
+      if (!ring) continue;
+      const { id, ...drawn } = ring;
+      rings[id] = drawn;
+      await page.screenshot({ path: test.info().outputPath(id === "bar-mode-chip" ? "mode-ring.png" : "manual-ring.png") });
+    }
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    // Before any prompt covers it: is the button's icon all on screen, and does it take the pointer?
+    const iconUsable = await page.getByTestId("bar-mode-chip").evaluate((chip) => {
+      const box = chip.querySelector("span[aria-hidden]")!.getBoundingClientRect();
+      const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+      const takes = (y: number) => chip.contains(document.elementFromPoint(box.left + box.width / 2, y));
+      return box.bottom <= column.bottom && takes(box.top + 2) && takes(box.bottom - 2);
+    });
+    await drawForTurn(page, "[data-hand-card]", 7);
+    await check("the drawn card");
+    // Passing on to cleanup with eight cards asks for a discard.
+    const prompt = page.getByRole("dialog", { name: /^Discard/ });
+    for (let pass = 0; pass < 20 && !(await prompt.isVisible()); pass++) {
+      await page.keyboard.press("Space");
+      await page.waitForTimeout(500);
+    }
+    // Soft, so that a turn that does not get there still reports what scrolled.
+    await expect.soft(prompt).toBeVisible();
+    await check("the discard prompt");
+    // Whatever else brings something into view, looked at after each call: a later one could scroll back.
+    offenders.push(...await page.locator("[data-game-board-column]").evaluate((board) => {
+      const found: string[] = [];
+      for (const element of Array.from(board.querySelectorAll("*"))) {
+        element.scrollIntoView({ block: "nearest", inline: "nearest" });
+        for (let box: Element | null = board; box; box = box.parentElement) {
+          if (box.scrollLeft || box.scrollTop) found.push(`scrollIntoView ${element.tagName}: ${box.scrollLeft},${box.scrollTop}`);
+          box.scrollLeft = 0;
+          box.scrollTop = 0;
+        }
+      }
+      return found;
+    }));
+    await page.locator("[data-game-board-column]").evaluate((board) => {
+      for (let element: Element | null = board; element; element = element.parentElement) element.scrollTo(9999, 9999);
+    });
+    await check("scrollTo");
+    expect(offenders.slice(0, 12)).toEqual([]);
+    await expect(page.locator("[data-game-board-column]")).toHaveCSS("overflow", "clip");
+    // Clipping must not cost the controls whose focus used to move the board: their icons' focus rings are on screen,
+    // and the mode button's icon takes the pointer. Only unseen margin reaches below the screen.
+    const drawn = { style: "solid", button: "none", onScreen: true };
+    expect(rings).toEqual({ "bar-mode-chip": drawn, "bar-manual": drawn });
+    expect(iconUsable).toBe(true);
+  });
+}

@@ -2089,7 +2089,9 @@ function GamePageContent({
         tabIndex={-1}
         data-game-board-column=""
         data-connection-banner={isReconnecting ? "" : undefined}
-        className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
+        // Clip, not hidden: a hidden box can still be scrolled by focus() or
+        // scrollIntoView, and nothing here scrolls it back. Older Safari keeps hidden.
+        className="relative min-h-0 min-w-0 flex-1 overflow-hidden supports-[overflow:clip]:overflow-clip contain-paint outline-none"
         data-corner-column=""
         // A marker the browser tests read to sample frames while a card is carried.
         data-card-carried={cardCarried || undefined}
