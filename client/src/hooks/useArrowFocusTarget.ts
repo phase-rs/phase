@@ -1,6 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useSyncExternalStore } from "react";
 
-import type { ArrowFocusTarget } from "../components/targeting/arrowVisuals.ts";
+import {
+  arrowAttachedToFocus,
+  type ArrowEndpoints,
+  type ArrowFocusTarget,
+} from "../components/targeting/arrowVisuals.ts";
+import { useGameStore } from "../stores/gameStore.ts";
+import { useCanActForWaitingState } from "./usePlayerId.ts";
+
+/** How long the pointer or keyboard must rest before the arrows answer. A mouse
+ *  crossing the board, a click and a tap are all shorter than this. */
+export const ARROW_FOCUS_REST_MS = 200;
 
 /** Every object id the element's surface stands for. A collapsed pile or a
  *  grouped stack entry draws one representative but represents all its
@@ -61,81 +71,153 @@ function anchorOf(node: EventTarget | null): ArrowFocusTarget | null {
   return null;
 }
 
-/**
- * The card, HUD or stack entry the pointer (or keyboard focus) currently rests
- * on, as a display-only signal shared by every arrow layer. Arrows attached to
- * it stay at full strength; every other arrow dims. A grouped surface reports
- * every id it represents, so hidden pile members keep their arrows lit. Does
- * not read or write game state, and listens in the capture phase so
- * interactive cards that stop propagation still report their hover.
- *
- * A touch tap produces no hover-out, and the tapped card or stack entry may
- * leave the board before the browser ever reports `pointerout`; `pointerup` and
- * `pointercancel` therefore release a touch focus so every arrow returns to
- * full opacity.
- *
- * Pointer and keyboard focus are tracked separately and only the owning input
- * clears its own target, so the pointer leaving a hovered card restores the
- * keyboard-focused card (and blurring the keyboard leaves a hovered card lit).
- */
-export function useArrowFocusTarget(enabled = true): ArrowFocusTarget | null {
-  const [pointerTarget, setPointerTarget] = useState<ArrowFocusTarget | null>(null);
-  const [keyboardTarget, setKeyboardTarget] = useState<ArrowFocusTarget | null>(null);
+/** The arrows each mounted layer draws, by layer. */
+const drawn = new Map<string, readonly ArrowEndpoints[]>();
+const listeners = new Set<() => void>();
+let pointerTarget: ArrowFocusTarget | null = null;
+let keyboardTarget: ArrowFocusTarget | null = null;
+/** What has been rested on for long enough. */
+let rested: ArrowFocusTarget | null = null;
+let restTimer: number | null = null;
 
-  useEffect(() => {
-    if (!enabled) {
-      setPointerTarget(null);
-      setKeyboardTarget(null);
-      return;
-    }
-    const updatePointer = (next: ArrowFocusTarget | null) => {
-      setPointerTarget((previous) => (sameFocus(previous, next) ? previous : next));
-    };
-    const updateKeyboard = (next: ArrowFocusTarget | null) => {
-      setKeyboardTarget((previous) => (sameFocus(previous, next) ? previous : next));
-    };
+function emit(): void {
+  for (const listener of listeners) listener();
+}
 
-    const onPointerOver = (event: PointerEvent) => {
-      const next = anchorOf(event.target);
-      if (next != null) updatePointer(next);
-    };
-    const onPointerOut = (event: PointerEvent) => {
-      const leaving = anchorOf(event.target);
-      if (leaving == null) return;
-      // Moving between children of the same card is still that card's hover.
-      const entering = anchorOf(event.relatedTarget);
-      if (sameFocus(leaving, entering)) return;
-      updatePointer(null);
-    };
-    // Touch has no hover-out. The tap that dims the arrows also usually casts
-    // or activates the card, so the pointer-up itself must release the dim —
-    // often before the clicked surface is removed from the board.
-    const onPointerUp = (event: PointerEvent) => {
-      if (event.pointerType === "touch") updatePointer(null);
-    };
-    const onPointerCancel = () => updatePointer(null);
-    const onFocusIn = (event: FocusEvent) => updateKeyboard(anchorOf(event.target));
-    const onFocusOut = () => {
-      // `focusin` for the next anchor follows; clearing here never leaves a
-      // stale dim behind when focus leaves the window entirely.
-      updateKeyboard(null);
-    };
+function cancelRest(): void {
+  if (restTimer !== null) window.clearTimeout(restTimer);
+  restTimer = null;
+}
 
+/** Leaving counts the same as arriving, so moving from one card to the next
+ *  does not bring every arrow back in between. */
+function targetChanged(): void {
+  cancelRest();
+  if (sameFocus(rested, pointerTarget ?? keyboardTarget)) return;
+  restTimer = window.setTimeout(() => {
+    restTimer = null;
+    rested = pointerTarget ?? keyboardTarget;
+    emit();
+  }, ARROW_FOCUS_REST_MS);
+}
+
+function setPointer(next: ArrowFocusTarget | null): void {
+  if (sameFocus(pointerTarget, next)) return;
+  pointerTarget = next;
+  targetChanged();
+}
+
+function setKeyboard(next: ArrowFocusTarget | null): void {
+  if (sameFocus(keyboardTarget, next)) return;
+  keyboardTarget = next;
+  targetChanged();
+}
+
+function onPointerOver(event: PointerEvent): void {
+  const next = anchorOf(event.target);
+  if (next != null) setPointer(next);
+}
+
+function onPointerOut(event: PointerEvent): void {
+  const leaving = anchorOf(event.target);
+  if (leaving == null) return;
+  // Moving between children of the same card is still that card's hover.
+  if (sameFocus(leaving, anchorOf(event.relatedTarget))) return;
+  setPointer(null);
+}
+
+// Touch has no hover-out, and the touched card may leave the board before the
+// browser reports one, so the finger's own lift ends its rest.
+function onPointerUp(event: PointerEvent): void {
+  if (event.pointerType === "touch") setPointer(null);
+}
+
+function onPointerCancel(): void {
+  setPointer(null);
+}
+
+// A click or tap also focuses the control it lands on, and that focus stays
+// behind. Only focus the player moved with the keyboard counts.
+function onFocusIn(event: FocusEvent): void {
+  const element = event.target;
+  setKeyboard(element instanceof Element && element.matches(":focus-visible") ? anchorOf(element) : null);
+}
+
+function onFocusOut(): void {
+  setKeyboard(null);
+}
+
+function subscribe(listener: () => void): () => void {
+  if (listeners.size === 0) {
     document.addEventListener("pointerover", onPointerOver, true);
     document.addEventListener("pointerout", onPointerOut, true);
     document.addEventListener("pointerup", onPointerUp, true);
     document.addEventListener("pointercancel", onPointerCancel, true);
     document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("focusout", onFocusOut, true);
-    return () => {
-      document.removeEventListener("pointerover", onPointerOver, true);
-      document.removeEventListener("pointerout", onPointerOut, true);
-      document.removeEventListener("pointerup", onPointerUp, true);
-      document.removeEventListener("pointercancel", onPointerCancel, true);
-      document.removeEventListener("focusin", onFocusIn, true);
-      document.removeEventListener("focusout", onFocusOut, true);
-    };
-  }, [enabled]);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size > 0) return;
+    document.removeEventListener("pointerover", onPointerOver, true);
+    document.removeEventListener("pointerout", onPointerOut, true);
+    document.removeEventListener("pointerup", onPointerUp, true);
+    document.removeEventListener("pointercancel", onPointerCancel, true);
+    document.removeEventListener("focusin", onFocusIn, true);
+    document.removeEventListener("focusout", onFocusOut, true);
+    cancelRest();
+    pointerTarget = null;
+    keyboardTarget = null;
+    rested = null;
+  };
+}
 
-  return pointerTarget ?? keyboardTarget;
+function subscribeToNothing(): () => void {
+  return () => {};
+}
+
+/** The rested-on target, or null when no drawn arrow belongs to it: a card
+ *  without arrows says nothing about the others. */
+function restedOnArrow(): ArrowFocusTarget | null {
+  for (const arrows of drawn.values()) {
+    if (arrows.some((arrow) => arrowAttachedToFocus(rested, arrow))) return rested;
+  }
+  return null;
+}
+
+/**
+ * The card, HUD or stack entry the player is examining, as a display-only
+ * signal shared by every arrow layer. Arrows attached to it stay at full
+ * strength; every other arrow steps back. A grouped surface reports every id it
+ * represents, so hidden pile members keep their arrows lit.
+ *
+ * It answers only when the mouse, a held finger or keyboard focus has rested
+ * for `ARROW_FOCUS_REST_MS` on something a drawn arrow belongs to, and never
+ * while the viewer is making a choice: the pointer then travels over cards to
+ * pick them, not to ask about their arrows. Does not read or write game
+ * decisions, and listens in the capture phase so interactive cards that stop
+ * propagation still report their hover.
+ *
+ * `arrows` are the ends of the arrows the calling layer draws. All layers share
+ * one target, so resting on a blocker also steps the attack arrows back.
+ */
+export function useArrowFocusTarget(arrows: readonly ArrowEndpoints[]): ArrowFocusTarget | null {
+  const layer = useId();
+  const enabled = arrows.length > 0;
+  const waitingType = useGameStore((s) => s.waitingFor?.type);
+  const choosing = useCanActForWaitingState() && waitingType !== "Priority";
+  const target = useSyncExternalStore(enabled ? subscribe : subscribeToNothing, restedOnArrow);
+
+  useEffect(() => {
+    if (arrows.length === 0) return undefined;
+    drawn.set(layer, arrows);
+    emit();
+    return () => {
+      drawn.delete(layer);
+      emit();
+    };
+  }, [arrows, layer]);
+
+  return enabled && !choosing ? target : null;
 }

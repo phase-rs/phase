@@ -22,6 +22,7 @@ import {
   ARROW_QUIET_WIDTH,
   ARROW_TONE_COLORS,
   arrowIsDimmed,
+  type ArrowEndpoints,
 } from "../targeting/arrowVisuals.ts";
 import { useArrowMeasurements } from "../../hooks/useSharedArrowMeasurements.tsx";
 import { screenScale } from "../../utils/screenScale.ts";
@@ -97,7 +98,17 @@ export function BlockAssignmentLines() {
     [pairs, objects],
   );
   const positions = useRafPositions(lines, scale);
-  const focus = useArrowFocusTarget(pairs.length > 0);
+  const endpoints = useMemo(
+    () => new Map<string, ArrowEndpoints>(pairs.map(([blockerId, attackerId]) => [`${blockerId}:${attackerId}`, {
+      objectIds: [blockerId, attackerId],
+      playerIds: [objects?.[blockerId]?.controller, objects?.[attackerId]?.controller].filter(
+        (id): id is PlayerId => id != null,
+      ),
+    }])),
+    [pairs, objects],
+  );
+  const endpointList = useMemo(() => Array.from(endpoints.values()), [endpoints]);
+  const focus = useArrowFocusTarget(endpointList);
 
   const isVisible = combatMode === "blockers" || pairs.length > 0;
   const showArrows = isVisible && positions.size > 0;
@@ -173,12 +184,7 @@ export function BlockAssignmentLines() {
             scale={scale}
             markerId="block-arrow-head"
             concerning={concerning}
-            dimmed={arrowIsDimmed(focus, {
-              objectIds: [blockerId, attackerId],
-              playerIds: [blockerController, attackerController].filter(
-                (id): id is PlayerId => id != null,
-              ),
-            })}
+            dimmed={arrowIsDimmed(focus, endpoints.get(pairKey) ?? {})}
             growing={growing.has(pairKey)}
             minimal={isMinimal}
             reducedMotion={motionScale === 0}

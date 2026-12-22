@@ -31,6 +31,7 @@ import {
   ARROW_QUIET_WIDTH,
   ARROW_TONE_COLORS,
   arrowIsDimmed,
+  type ArrowEndpoints,
 } from "../targeting/arrowVisuals.ts";
 import type { ObjectId, PlayerId } from "../../adapter/types.ts";
 
@@ -176,7 +177,11 @@ export function AttackTargetLines() {
   }, [combat, isMultiplayer, perspectivePlayerId, objects, attackTargets]);
 
   const positions = useAttackerArrowPositions(arrows);
-  const focus = useArrowFocusTarget(arrows.length > 0);
+  const endpoints = useMemo<ArrowEndpoints[]>(
+    () => arrows.map((arrow) => ({ objectIds: arrow.attachedObjectIds, playerIds: arrow.attachedPlayerIds })),
+    [arrows],
+  );
+  const focus = useArrowFocusTarget(endpoints);
 
   const arrowData = useMemo<AttackArrowData[]>(
     () => positions.map((position) => toArrowData(position, blockedAttackerIds)),

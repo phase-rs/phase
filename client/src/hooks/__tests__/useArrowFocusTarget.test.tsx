@@ -1,28 +1,37 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { arrowAttachedToFocus } from "../../components/targeting/arrowVisuals.ts";
-import { useArrowFocusTarget } from "../useArrowFocusTarget.ts";
+import { arrowAttachedToFocus, type ArrowEndpoints } from "../../components/targeting/arrowVisuals.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { buildGameState } from "../../test/factories/gameStateFactory.ts";
+import { ARROW_FOCUS_REST_MS, useArrowFocusTarget } from "../useArrowFocusTarget.ts";
 
-function dispatchPointer(target: Element, type: "pointerover" | "pointerout", related?: Element) {
+/** One arrow from card 7 to player 2, and one from card 8 to card 9. */
+const ARROWS: readonly ArrowEndpoints[] = [
+  { objectIds: [7], playerIds: [2] },
+  { objectIds: [8, 9] },
+];
+
+function dispatchPointer(target: EventTarget, type: string, { related, pointerType = "mouse" }: { related?: Element; pointerType?: string } = {}) {
   act(() => {
-    target.dispatchEvent(
-      new MouseEvent(type, { bubbles: true, relatedTarget: related ?? null }),
-    );
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType, relatedTarget: related ?? null }));
   });
 }
 
-function dispatchPointerType(target: EventTarget, type: string, pointerType: string) {
-  act(() => {
-    target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType }));
-  });
-}
-
-function dispatchFocus(target: Element, type: "focusin" | "focusout") {
+function dispatchFocus(target: Element, type: "focusin" | "focusout", byKeyboard = true) {
+  vi.spyOn(target, "matches").mockImplementation((selector) => selector === ":focus-visible" && byKeyboard);
   act(() => {
     target.dispatchEvent(new Event(type, { bubbles: true }));
   });
 }
+
+function wait(ms: number) {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
+const rest = () => wait(ARROW_FOCUS_REST_MS);
 
 function mountCard(id: string): HTMLDivElement {
   const card = document.createElement("div");
@@ -32,166 +41,212 @@ function mountCard(id: string): HTMLDivElement {
   return card;
 }
 
+const renderFocus = (arrows = ARROWS) => renderHook(() => useArrowFocusTarget(arrows));
+
 describe("useArrowFocusTarget", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    const gameState = buildGameState();
+    useGameStore.setState({ gameMode: "local", gameState, waitingFor: { type: "Priority", data: { player: 0 } } });
+  });
+
   afterEach(() => {
     cleanup();
     document.body.innerHTML = "";
+    useGameStore.setState({ gameState: null, waitingFor: null });
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
-  it("reports a hovered card's object id", () => {
+  it("answers once the mouse has rested on a card with an arrow", () => {
     const card = mountCard("7");
-    const { result } = renderHook(() => useArrowFocusTarget());
+    const { result } = renderFocus();
 
     dispatchPointer(card.querySelector("span")!, "pointerover");
+    wait(ARROW_FOCUS_REST_MS - 1);
+    expect(result.current).toBeNull();
+
+    wait(1);
     expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 
-  it("reports a player HUD, and reports an object inside the HUD", () => {
+  it("never answers while the mouse crosses nine cards", () => {
+    const cards = Array.from({ length: 9 }, (_, index) => mountCard(String(index + 1)));
+    const seen: unknown[] = [];
+    renderHook(() => { seen.push(useArrowFocusTarget(ARROWS)); });
+
+    cards.forEach((card, index) => {
+      dispatchPointer(card, "pointerover");
+      wait(ARROW_FOCUS_REST_MS / 2);
+      dispatchPointer(card, "pointerout", { related: cards[index + 1] });
+    });
+    wait(1000);
+
+    expect(seen.every((target) => target === null)).toBe(true);
+  });
+
+  it("ignores a card, player or pile that no drawn arrow belongs to", () => {
+    const { result } = renderFocus();
+
+    dispatchPointer(mountCard("30"), "pointerover");
+    wait(1000);
+    expect(result.current).toBeNull();
+  });
+
+  it("reports a player HUD", () => {
     const hud = document.createElement("div");
     hud.dataset.playerHud = "2";
-    const entry = document.createElement("div");
-    entry.dataset.objectId = "9";
-    const child = document.createElement("span");
-    entry.append(child);
-    document.body.append(hud, entry);
-
-    const { result } = renderHook(() => useArrowFocusTarget());
+    document.body.append(hud);
+    const { result } = renderFocus();
 
     dispatchPointer(hud, "pointerover");
+    rest();
     expect(result.current).toEqual({ kind: "player", id: "2" });
-
-    dispatchPointer(child, "pointerover");
-    expect(result.current).toEqual({ kind: "object", id: "9" });
   });
 
-  it("keeps the card focused while the pointer moves between its children", () => {
+  it("keeps the card while the pointer moves between its children", () => {
     const card = mountCard("7");
     const [first, second] = Array.from(card.querySelectorAll("span"));
-    const { result } = renderHook(() => useArrowFocusTarget());
+    const { result } = renderFocus();
 
     dispatchPointer(first, "pointerover");
-    dispatchPointer(first, "pointerout", second);
+    wait(ARROW_FOCUS_REST_MS / 2);
+    dispatchPointer(first, "pointerout", { related: second });
+    dispatchPointer(second, "pointerover");
+    wait(ARROW_FOCUS_REST_MS / 2);
     expect(result.current).toEqual({ kind: "object", id: "7" });
-
-    dispatchPointer(second, "pointerout");
-    expect(result.current).toBeNull();
   });
 
-  it("clears when the pointer leaves for another card", () => {
+  it("goes from one card straight to the next without letting go in between", () => {
     const first = mountCard("7");
     const second = mountCard("8");
-    const { result } = renderHook(() => useArrowFocusTarget());
-
+    const { result } = renderFocus();
     dispatchPointer(first, "pointerover");
-    dispatchPointer(first, "pointerout", second);
-    expect(result.current).toBeNull();
+    rest();
 
+    dispatchPointer(first, "pointerout", { related: second });
     dispatchPointer(second, "pointerover");
-    expect(result.current).toEqual({ kind: "object", id: "8" });
-  });
-
-  it("tracks keyboard focus and clears it on focusout", () => {
-    const card = mountCard("7");
-    const { result } = renderHook(() => useArrowFocusTarget());
-
-    dispatchFocus(card, "focusin");
+    wait(ARROW_FOCUS_REST_MS - 1);
     expect(result.current).toEqual({ kind: "object", id: "7" });
 
-    dispatchFocus(card, "focusout");
+    wait(1);
+    expect(result.current).toEqual({ kind: "object", id: "8" });
+
+    dispatchPointer(second, "pointerout");
+    rest();
+    expect(result.current).toBeNull();
+  });
+
+  it("gives every layer the same answer, whichever of them draws the arrow", () => {
+    const card = mountCard("40");
+    const attacks = renderFocus();
+    const blocks = renderFocus([{ objectIds: [40, 7] }]);
+
+    dispatchPointer(card, "pointerover");
+    rest();
+    expect(blocks.result.current).toEqual({ kind: "object", id: "40" });
+    expect(attacks.result.current).toEqual({ kind: "object", id: "40" });
+
+    blocks.unmount();
+    expect(attacks.result.current).toBeNull();
+  });
+
+  it.each(["DeclareAttackers", "DeclareBlockers", "TargetSelection"] as const)("stays quiet while the viewer answers %s", (type) => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerover");
+    rest();
+    expect(result.current).not.toBeNull();
+
+    act(() => {
+      useGameStore.setState({ waitingFor: { type, data: { player: 0 } } as never });
+    });
     expect(result.current).toBeNull();
   });
 
   it("covers every member a collapsed group's representative stands for", () => {
-    const representative = mountCard("7");
-    representative.setAttribute("data-grouped-ids", "7 8 9");
-    const { result } = renderHook(() => useArrowFocusTarget());
+    const representative = mountCard("6");
+    representative.setAttribute("data-grouped-ids", "6 7 11");
+    const { result } = renderFocus();
 
     dispatchPointer(representative.querySelector("span")!, "pointerover");
+    rest();
 
-    expect(result.current).toEqual({ kind: "object", id: "7", ids: ["7", "8", "9"] });
-    // An arrow whose attacker is the hidden member 8 stays legible.
-    expect(arrowAttachedToFocus(result.current, { objectIds: [8] })).toBe(true);
+    expect(result.current).toEqual({ kind: "object", id: "6", ids: ["6", "7", "11"] });
+    // An arrow whose attacker is the hidden member 7 stays legible.
+    expect(arrowAttachedToFocus(result.current, { objectIds: [7] })).toBe(true);
     expect(arrowAttachedToFocus(result.current, { objectIds: [10] })).toBe(false);
   });
 
   it("covers a pile that lists grouped ids without a representative object id", () => {
     const pile = document.createElement("div");
-    pile.dataset.groupedIds = "4 5 6";
+    pile.dataset.groupedIds = "4 5 7";
     document.body.append(pile);
-    const { result } = renderHook(() => useArrowFocusTarget());
+    const { result } = renderFocus();
 
     dispatchPointer(pile, "pointerover");
+    rest();
+    expect(result.current).toEqual({ kind: "object", id: "4", ids: ["4", "5", "7"] });
 
-    expect(result.current).toEqual({ kind: "object", id: "4", ids: ["4", "5", "6"] });
-    expect(arrowAttachedToFocus(result.current, { objectIds: [6] })).toBe(true);
-
-    // A one-card pile represents one object and still focuses it.
+    // A one-card pile represents one object.
     const single = document.createElement("div");
-    single.dataset.groupedIds = "4";
+    single.dataset.groupedIds = "8";
     document.body.append(single);
     dispatchPointer(single, "pointerover");
-    expect(result.current).toEqual({ kind: "object", id: "4" });
+    rest();
+    expect(result.current).toEqual({ kind: "object", id: "8" });
   });
 
-  it("releases a touch focus on pointerup so a tapped card that leaves stops dimming", () => {
+  it("ignores a tap, and answers a finger that holds until it lifts or is cancelled", () => {
     const card = mountCard("7");
-    const { result } = renderHook(() => useArrowFocusTarget());
+    const { result } = renderFocus();
 
-    dispatchPointerType(card, "pointerover", "touch");
+    dispatchPointer(card, "pointerover", { pointerType: "touch" });
+    wait(ARROW_FOCUS_REST_MS / 2);
+    dispatchPointer(card, "pointerup", { pointerType: "touch" });
+    wait(1000);
+    expect(result.current).toBeNull();
+
+    for (const end of ["pointerup", "pointercancel"]) {
+      dispatchPointer(card, "pointerover", { pointerType: "touch" });
+      rest();
+      expect(result.current).toEqual({ kind: "object", id: "7" });
+      // The card may be gone before any pointerout.
+      dispatchPointer(document.body, end, { pointerType: "touch" });
+      rest();
+      expect(result.current).toBeNull();
+    }
+  });
+
+  it("follows focus moved with the keyboard, but not the focus a click or tap leaves behind", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+
+    dispatchFocus(card, "focusin", false);
+    wait(1000);
+    expect(result.current).toBeNull();
+
+    dispatchFocus(card, "focusin");
+    rest();
     expect(result.current).toEqual({ kind: "object", id: "7" });
 
-    // The tap casts/activates the card; it is gone before any pointerout.
-    card.remove();
-    dispatchPointerType(document.body, "pointerup", "touch");
+    dispatchFocus(card, "focusout");
+    rest();
     expect(result.current).toBeNull();
   });
 
-  it("releases a touch focus on pointercancel", () => {
-    const card = mountCard("7");
-    const { result } = renderHook(() => useArrowFocusTarget());
-
-    dispatchPointerType(card, "pointerover", "touch");
-    dispatchPointerType(card, "pointercancel", "touch");
-
-    expect(result.current).toBeNull();
-  });
-
-  it("restores keyboard focus when the pointer leaves another card", () => {
+  it("returns to the keyboard's card when the pointer leaves another", () => {
     const focused = mountCard("7");
     const hovered = mountCard("8");
-    const { result } = renderHook(() => useArrowFocusTarget());
+    const { result } = renderFocus();
 
     dispatchFocus(focused, "focusin");
-    expect(result.current).toEqual({ kind: "object", id: "7" });
-
     dispatchPointer(hovered, "pointerover");
+    rest();
     expect(result.current).toEqual({ kind: "object", id: "8" });
 
     dispatchPointer(hovered, "pointerout");
-    expect(result.current).toEqual({ kind: "object", id: "7" });
-  });
-
-  it("lets keyboard blur, pointer leave and touch release end only their own focus", () => {
-    const focused = mountCard("7");
-    const hovered = mountCard("8");
-    const { result } = renderHook(() => useArrowFocusTarget());
-
-    dispatchFocus(focused, "focusin");
-    dispatchPointer(hovered, "pointerover");
-    expect(result.current).toEqual({ kind: "object", id: "8" });
-
-    // Blurring the keyboard card leaves the hovered card lit.
-    dispatchFocus(focused, "focusout");
-    expect(result.current).toEqual({ kind: "object", id: "8" });
-
-    dispatchPointer(hovered, "pointerout");
-    expect(result.current).toBeNull();
-
-    // A touch release drops the pointer focus but keeps the keyboard card.
-    dispatchFocus(focused, "focusin");
-    dispatchPointerType(hovered, "pointerover", "touch");
-    expect(result.current).toEqual({ kind: "object", id: "8" });
-    dispatchPointerType(hovered, "pointerup", "touch");
+    rest();
     expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 });

@@ -202,10 +202,13 @@ describe("AttackTargetLines", () => {
     expect(arrow()?.querySelector("[data-arrow-flow]")).not.toBeNull();
     expect(line?.closest("svg")).toHaveClass("pointer-events-none");
 
+    vi.useFakeTimers();
     fireEvent.pointerOver(unrelated);
-    expect(arrow()).toHaveAttribute("opacity", "0.15");
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(arrow()).not.toHaveAttribute("opacity");
 
     fireEvent.pointerOver(attackerAnchor);
+    act(() => { vi.advanceTimersByTime(1000); });
     expect(arrow()).not.toHaveAttribute("opacity");
   });
 
