@@ -247,6 +247,24 @@ describe("ArrowLayer", () => {
     expect(Math.hypot(tip("21:31").x - tip("20:30").x, tip("21:31").y - tip("20:30").y)).toBeGreaterThanOrEqual(12);
   });
 
+  it("lines up blocks from below and from beside in one row, so they don't cross at the tip", () => {
+    twoAttackers();
+    const attacker = place("objectId", 30, 300, 100);
+    place("objectId", 20, 1200, 180);
+    show(game({}, { blocks: [[20, 30]] }));
+    settle();
+    const alone = tip("20:30");
+    place("objectId", 21, 420, 460);
+    show(game({}, { blocks: [[20, 30], [21, 30]] }));
+    frame();
+    frame();
+    expect(Math.hypot(tip("20:30").x - alone.x, tip("20:30").y - alone.y), "it glides aside").toBeLessThan(12);
+    settle();
+    expect(tip("21:30").y).toBe(tip("20:30").y);
+    expect(tip("20:30").x - tip("21:30").x).toBeGreaterThanOrEqual(12);
+    expect(inside(tip("20:30"), boxes.get(attacker)!)).toBe(true);
+  });
+
   it("leaves once, without a trace", () => {
     twoAttackers();
     show(game({ [HILL_GIANT]: ON_SEAT_1, [SERRA_ANGEL]: ON_SEAT_2 }));

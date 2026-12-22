@@ -92,9 +92,12 @@ interface Arrow {
   comesOut: boolean;
   /** How much of the line has come out, 0 to 1. It never goes back. */
   out: number;
-  /** The game gave the attack another target, and the tip has yet to turn to it. */
+  /** The tip has yet to glide to a new place: another target, or another side of the row. */
   turned: boolean;
   bow: number;
+  /** It comes from beside its target rather than from above or below. */
+  fromBeside: boolean;
+  /** Its tip stands in a column, as those do that all come from beside. */
   sideways: boolean;
   head: Place;
   tail: Place;
@@ -200,6 +203,7 @@ export class ArrowStage {
       out: 0,
       turned: false,
       bow: 0,
+      fromBeside: false,
       sideways: false,
       head: { slot: 0, count: 1 },
       tail: { slot: 0, count: 1 },
@@ -346,7 +350,21 @@ export class ArrowStage {
           : { slot: slot + (goal.slot - slot) * share, count: count + (goal.count - count) * share };
       });
     };
-    for (const members of heads.values()) order(members, "from", "head");
+    for (const members of heads.values()) {
+      for (const arrow of members) {
+        if (arrow.born !== null) continue;
+        const from = boxOf(arrow.from.found!.rect);
+        const to = boxOf(arrow.to.found!.rect);
+        arrow.fromBeside = Math.abs(from.x - to.x) > Math.abs(from.y - to.y);
+      }
+      // One row for all of them, or neighbours from different sides would cross at the tip.
+      const sideways = members.every(({ fromBeside }) => fromBeside);
+      for (const arrow of members) {
+        if (arrow.sideways !== sideways && arrow.born !== null) arrow.turned = true;
+        arrow.sideways = sideways;
+      }
+      order(members, "from", "head");
+    }
     for (const members of tails.values()) order(members, "to", "tail");
   }
 
@@ -361,11 +379,6 @@ export class ArrowStage {
     const target = to.found.rect;
     const stub = from.found.element === to.found.element;
     const card: Box | null = stub ? null : boxOf(from.found.rect);
-    if (arrow.born === null) {
-      const start = card ?? stubPoint(target);
-      const end = boxOf(target);
-      arrow.sideways = Math.abs(end.x - start.x) > Math.abs(end.y - start.y);
-    }
     const start = card ? tailPoint(card, arrow.tail, scale) : stubPoint(target);
     const end = to.found.plate
       ? plateTipPoint(target, to.found.aim, start, arrow.head, scale)
