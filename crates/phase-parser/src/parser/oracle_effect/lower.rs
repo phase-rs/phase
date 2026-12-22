@@ -6654,6 +6654,55 @@ fn effect_targets_last_created(effect: &Effect) -> bool {
     }
 }
 
+pub(super) fn reject_coin_outcome_target_binding(
+    lose: &mut AbilityDefinition,
+    fragment: impl Into<String>,
+) {
+    lose.reads_chosen_group = None;
+    // The attached instructions may depend on the same unbound referent.
+    lose.sub_ability = None;
+    lose.else_ability = None;
+    *lose.effect = Effect::unimplemented("coin_outcome_target_binding", fragment);
+}
+
+/// CR 601.2c + CR 608.2c: publish a target shared across outcomes on the
+/// announcement head so neither outcome can replace the other's binding.
+fn lift_shared_coin_target(
+    win: &mut AbilityDefinition,
+    lose: &mut AbilityDefinition,
+    head_flip: Option<&AbilityDefinition>,
+) -> Option<AbilityDefinition> {
+    let group = win.declares_chosen_group?;
+    if lose.reads_chosen_group != Some(group) {
+        return None;
+    }
+
+    let declaration = win.declares_chosen_group.take();
+    if let (Some(flip), Some(target @ TargetFilter::Typed(_))) =
+        (head_flip, win.effect.target_filter_mut())
+    {
+        let target = std::mem::replace(target, TargetFilter::ParentTarget);
+        let mut head = AbilityDefinition::new(flip.kind, Effect::TargetOnly { target });
+        head.declares_chosen_group = declaration;
+        head.target_choice_timing = win.target_choice_timing;
+        head.target_selection_mode = win.target_selection_mode;
+        head.target_chooser = win.target_chooser.take();
+        head.multi_target = win.multi_target.take();
+        head.optional_targeting = std::mem::take(&mut win.optional_targeting);
+        head.target_constraints = std::mem::take(&mut win.target_constraints);
+        head.target_prompt = win.target_prompt.take();
+        head.sub_link = flip.sub_link;
+        win.reads_chosen_group = declaration;
+        return Some(head);
+    }
+
+    // The cross-outcome binding cannot be published on the announcement head.
+    // Keep the proved win instruction, but do not let loss read some other target.
+    let fragment = lose.description.take().unwrap_or_default();
+    reject_coin_outcome_target_binding(lose, fragment);
+    None
+}
+
 /// CR 705: Post-process parsed ability defs to consolidate coin flip conditional
 /// branches into their parent `FlipCoins` effect.
 ///
@@ -6687,29 +6736,35 @@ pub(super) fn consolidate_die_and_coin_defs(defs: &mut Vec<AbilityDefinition>, _
             let mut lose = None;
             let mut j = i + 1;
             while j < defs.len() && (win.is_none() || lose.is_none()) {
-                match &*defs[j].effect {
+                match &mut *defs[j].effect {
                     Effect::FlipCoins {
                         flips,
-                        win_effect: Some(w),
+                        win_effect: won @ Some(_),
                         lose_effect: None,
                         ..
                     } if flips.is_single_flip() && win.is_none() => {
-                        win = Some(w.clone());
+                        win = won.take();
                         j += 1;
                     }
                     Effect::FlipCoins {
                         flips,
                         win_effect: None,
-                        lose_effect: Some(l),
+                        lose_effect: lost @ Some(_),
                         ..
                     } if flips.is_single_flip() && lose.is_none() => {
-                        lose = Some(l.clone());
+                        lose = lost.take();
                         j += 1;
                     }
                     _ => break,
                 }
             }
             if win.is_some() || lose.is_some() {
+                let head = match (win.as_deref_mut(), lose.as_deref_mut()) {
+                    (Some(won), Some(lost)) => {
+                        lift_shared_coin_target(won, lost, (i == 0).then(|| &defs[i]))
+                    }
+                    _ => None,
+                };
                 *defs[i].effect = Effect::FlipCoins {
                     flips: CoinFlipRun::single(),
                     win_effect: win,
@@ -6717,6 +6772,11 @@ pub(super) fn consolidate_die_and_coin_defs(defs: &mut Vec<AbilityDefinition>, _
                     flipper,
                 };
                 defs.drain(i + 1..j);
+                if let Some(head) = head {
+                    let mut flip = std::mem::replace(&mut defs[i], head);
+                    flip.sub_link = SubAbilityLink::SequentialSibling;
+                    defs.insert(i + 1, flip);
+                }
             }
         }
 
