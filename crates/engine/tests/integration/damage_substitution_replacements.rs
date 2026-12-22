@@ -5591,7 +5591,6 @@ fn a_soul_scar_fight_substitution_comes_with_the_event() {
 
 const AWE_STRIKE: &str = "The next time target creature would deal damage this turn, prevent that damage. You gain life equal to the damage prevented this way.";
 
-/// CR 615.7: the same shield must be offered separately on each live dealer.
 #[track_caller]
 fn prevent_point(
     runner: &mut GameRunner,
@@ -5600,41 +5599,14 @@ fn prevent_point(
     dealers: &[ObjectId],
     chosen: ObjectId,
 ) {
-    let WaitingFor::ReplacementChoice {
-        player: P1,
-        kind: ReplacementChoiceKind::DamageBatch,
-        candidates,
-        ..
-    } = &runner.state().waiting_for
-    else {
-        panic!(
-            "expected P1's shared prevention choice, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    let mut offered = BTreeSet::new();
-    let mut selected = None;
-    for (index, candidate) in candidates.iter().enumerate() {
-        if !candidate.description.starts_with(HANDS_SHIELD) {
-            continue;
-        }
-        let [row] = candidate.damage.as_ref().unwrap().rows.as_slice() else {
-            panic!("expected one occurrence per prevention option");
-        };
-        assert_eq!(row.recipient, recipient);
-        assert_eq!(row.max, 1);
-        assert!(offered.insert(row.source.unwrap()));
-        if row.source == Some(chosen) {
-            selected = Some(index);
-        }
-    }
-    assert_eq!(offered, dealers.iter().copied().collect());
-    let index = selected.expect("chosen damage must still be eligible");
-    let pick = engine::ai_support::candidate_actions_exact(runner.state())
-        .into_iter()
-        .find(|c| matches!(c.action, GameAction::ChooseReplacement { index: i } if i == index))
-        .expect("AI can select this prevention point");
-    answer(runner, pick.action, events);
+    let action = crate::support::prevent_point_action(
+        runner.state(),
+        Some(HANDS_SHIELD),
+        recipient,
+        dealers,
+        chosen,
+    );
+    answer(runner, action, events);
 }
 
 /// CR 615.7 + CR 615.13: the survivor identifies which points were prevented.
