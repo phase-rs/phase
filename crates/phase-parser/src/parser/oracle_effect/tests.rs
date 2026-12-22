@@ -121394,6 +121394,51 @@ fn which_of_you_burns_brightest_full_oracle_parses_pay_x_compound_damage() {
     );
 }
 
+/// SHAPE: CR 120.2b + CR 608.2c: the spell deals both printed amounts,
+/// with the sweep restricted by the single announced target.
+#[test]
+fn chandras_fury_binds_the_sweep_to_the_player_or_planeswalker_target() {
+    const TEXT: &str = "Chandra's Fury deals 4 damage to target player or planeswalker and 1 damage to each creature that player or that planeswalker's controller controls.";
+    let parsed = parse_oracle_text(TEXT, "Chandra's Fury", &[], &["Instant".to_string()], &[]);
+    let [spell] = parsed.abilities.as_slice() else {
+        panic!("expected one spell, got {:?}", parsed.abilities);
+    };
+    assert_eq!(spell.kind, AbilityKind::Spell);
+    assert!(guard_chain_gaps(spell).is_empty());
+    // CR 115.1a + CR 601.2c: either alternative fills the same target slot.
+    assert_eq!(
+        spell.effect.as_ref(),
+        &Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: 4 },
+            target: TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Player,
+                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+                ],
+            },
+            damage_source: None,
+            excess: None,
+        }
+    );
+    assert!(effect_has_stack_target_declaration(&spell.effect));
+    // CR 115.10a + CR 608.2h: the creatures are determined at resolution
+    // from that player or the planeswalker's current controller.
+    let sweep = spell.sub_ability.as_ref().expect("creature damage");
+    assert_eq!(
+        sweep.effect.as_ref(),
+        &Effect::DamageAll {
+            amount: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::ParentTargetController),
+            ),
+            player_filter: None,
+            damage_source: None,
+        }
+    );
+    assert!(!effect_has_stack_target_declaration(&sweep.effect));
+    assert!(sweep.sub_ability.is_none());
+}
+
 /// CR 701.20a + CR 608.2c + CR 608.2d: Dance, Pathetic Marionette,
 /// verbatim Oracle. Sentence 1 has each opponent reveal until a creature —
 /// in place (`RevealOnly`: nothing moves until the later instructions place
