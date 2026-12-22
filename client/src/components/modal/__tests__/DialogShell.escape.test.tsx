@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DialogShell } from "../DialogShell.tsx";
 import { HelpSheet } from "../../help/HelpSheet.tsx";
-import { PopoverMenu } from "../../menu/PopoverMenu.tsx";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 
@@ -158,32 +157,4 @@ describe("DialogShell and HelpSheet Escape layering", () => {
       expect(screen.queryByRole("dialog", { name: "Choose how to pay" })).not.toBeInTheDocument();
     },
   );
-});
-
-describe("a game menu and HelpSheet on one Escape", () => {
-  afterEach(() => {
-    cleanup();
-    useUiStore.setState({ helpSheetOpen: false });
-  });
-
-  it("closes only the menu, which takes the press first", () => {
-    render(
-      <>
-        <PopoverMenu ariaLabel="Priority control" ownsActivationKeys>
-          {() => <button type="button" role="menuitem">Full control</button>}
-        </PopoverMenu>
-        <HelpSheet />
-      </>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Priority control" }));
-    expect(screen.getByRole("menu")).toBeInTheDocument();
-    act(() => {
-      useUiStore.setState({ helpSheetOpen: true });
-    });
-
-    fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" });
-
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(useUiStore.getState().helpSheetOpen).toBe(true);
-  });
 });

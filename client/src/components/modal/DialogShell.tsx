@@ -15,6 +15,7 @@ import type { ObjectId } from "../../adapter/types.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
+import { pressesOverHelp } from "../help/helpPresses.ts";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
 import { PEEK_OPTION_CLEARANCE, PEEK_TAB_PLACEMENT, type PeekTabPlacement } from "./peekTabGeometry.ts";
@@ -192,8 +193,9 @@ export function DialogShell({
     // answering Escape for a prompt the player can no longer see or reach.
     if (!onClose || !isPresent) return;
     const onKey = (e: KeyboardEvent) => {
-      // An auto-repeat of a held press belongs to the layer that took the press.
-      if (e.key !== "Escape" || e.repeat) return;
+      // A press made over the Help sheet is the sheet's, and an auto-repeat of a
+      // held press belongs to whatever took the press.
+      if (e.key !== "Escape" || e.repeat || pressesOverHelp.has(e)) return;
       onClose();
     };
     window.addEventListener("keydown", onKey);

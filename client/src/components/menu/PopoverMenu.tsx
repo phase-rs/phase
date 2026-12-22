@@ -280,8 +280,6 @@ export function PopoverMenu({
     // as cancelling an auto-pass or a cast. Tab is left to bubble.
     const onEscapeFirst = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      // Marked taken too: stopPropagation does not stop other window listeners.
-      event.preventDefault();
       event.stopPropagation();
       closeOnEscape();
     };

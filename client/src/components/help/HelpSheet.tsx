@@ -14,6 +14,7 @@ import { canExportAuthoritativeState, useGameStore } from "../../stores/gameStor
 import { useUiStore } from "../../stores/uiStore.ts";
 
 import { TroubleshootingDialog } from "./TroubleshootingDialog";
+import { pressesOverHelp } from "./helpPresses.ts";
 
 type HelpSection = "Flow" | "Shortcuts" | "Recovery";
 
@@ -181,13 +182,7 @@ export function HelpSheet() {
     if (!open || troubleshootingOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        // A repeat belongs to whichever layer took the press, and a press
-        // already marked taken (a game menu's) is not this sheet's.
-        if (event.repeat || event.defaultPrevented) return;
         event.preventDefault();
-        // Help is the top layer and listens in window capture: the press goes
-        // no further, so nothing under it closes or cancels as well.
-        event.stopPropagation();
         setOpen(false);
         return;
       }
@@ -208,8 +203,16 @@ export function HelpSheet() {
       }
     };
 
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    const record = (event: KeyboardEvent) => {
+      pressesOverHelp.add(event);
+    };
+
+    window.addEventListener("keydown", record, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", record, true);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open, setOpen, troubleshootingOpen]);
 
   const summary = currentPromptSummary({
