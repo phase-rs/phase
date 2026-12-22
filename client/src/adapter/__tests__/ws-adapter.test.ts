@@ -591,6 +591,26 @@ describe("WebSocketAdapter", () => {
     }
   });
 
+  it.each([
+    { type: "OpponentDisconnected", data: { grace_seconds: 30 }, event: "opponentDisconnected" },
+    { type: "OpponentReconnected", data: {}, event: "opponentReconnected" },
+  ])("passes on the seat $type names", ({ type, data, event }) => {
+    const full_key = { game_code: "GAME01", generation: 1 };
+    ws.dispatchSynthetic(
+      "message",
+      JSON.stringify({
+        type: "GameCreated",
+        data: { game_code: "GAME01", player_token: "player-token", full_key },
+      }),
+    );
+    const listener = vi.fn();
+    adapter.onEvent(listener);
+
+    ws.dispatchSynthetic("message", JSON.stringify({ type, data: { ...data, full_key, player: 3 } }));
+
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ type: event, playerId: 3 }));
+  });
+
   it("stays silent on a late socket error after rejecting the session identity", () => {
     const listener = vi.fn();
     adapter.onEvent(listener);

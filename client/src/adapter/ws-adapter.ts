@@ -1617,8 +1617,8 @@ export type WsAdapterEvent =
   | { type: "passwordRequired"; gameCode: string }
   | { type: "waitingForOpponent" }
   | { type: "opponentJoined"; opponentName?: string }
-  | { type: "opponentDisconnected"; graceSeconds: number }
-  | { type: "opponentReconnected" }
+  | { type: "opponentDisconnected"; graceSeconds: number; playerId?: PlayerId }
+  | { type: "opponentReconnected"; playerId?: PlayerId }
   | { type: "playerDisconnected"; playerId: PlayerId; graceSeconds: number }
   | { type: "playerReconnected"; playerId: PlayerId }
   | { type: "gamePaused"; disconnectedPlayer: PlayerId; timeoutSeconds: number }
@@ -5022,19 +5022,24 @@ export class WebSocketAdapter implements EngineAdapter {
       }
 
       case "OpponentDisconnected": {
-        const data = msg.data as { grace_seconds: number; full_key?: FullSessionKey };
+        const data = msg.data as {
+          grace_seconds: number;
+          full_key?: FullSessionKey;
+          player?: PlayerId | null;
+        };
         if (!this.acceptFollowUpFullSessionKey(data.full_key)) break;
         this.emit({
           type: "opponentDisconnected",
           graceSeconds: data.grace_seconds,
+          playerId: data.player ?? undefined,
         });
         break;
       }
 
       case "OpponentReconnected": {
-        const data = (msg.data ?? {}) as { full_key?: FullSessionKey };
+        const data = (msg.data ?? {}) as { full_key?: FullSessionKey; player?: PlayerId | null };
         if (!this.acceptFollowUpFullSessionKey(data.full_key)) break;
-        this.emit({ type: "opponentReconnected" });
+        this.emit({ type: "opponentReconnected", playerId: data.player ?? undefined });
         break;
       }
 

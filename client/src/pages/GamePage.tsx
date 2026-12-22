@@ -230,6 +230,7 @@ import { useAnimationStore } from "../stores/animationStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "../animation/cardFlightTiming.ts";
+import { absentSeat, clearSeatAbsence, useClearEndedAbsences } from "../game/seatAbsence.ts";
 import { MULLIGAN_REVIEW_OVERLAP } from "../components/hand/handFanPresentation.ts";
 import {
   FORMAT_DEFAULTS,
@@ -459,6 +460,7 @@ export function GamePage() {
     | { status: "reconnecting"; attempt: number; maxAttempts: number }
     | { status: "failed" }
   >({ status: "idle" });
+  useClearEndedAbsences(useCallback(() => setOpponentDisconnected(false), []));
 
   // P2P 3-4p multiplayer additions
   const [disconnectChoice, setDisconnectChoice] = useState<
@@ -538,26 +540,20 @@ export function GamePage() {
         break;
       case "opponentDisconnected": {
         setOpponentDisconnected(true);
-        // 2-player: mark the single opponent as disconnected
-        const myId = useMultiplayerStore.getState().activePlayerId ?? 0;
-        const oppId = myId === 0 ? 1 : 0;
-        useMultiplayerStore.getState().setPlayerDisconnected(oppId);
+        const seat = absentSeat(event.playerId, useMultiplayerStore.getState().activePlayerId);
+        useMultiplayerStore.getState().setPlayerDisconnected(seat);
         useMultiplayerStore.getState().showToast(
-          t("gamePage.toasts.playerDisconnected", { name: getOpponentDisplayName(oppId) }),
+          t("gamePage.toasts.playerDisconnected", { name: getPlayerDisplayName(seat) }),
           {
             countdownSeconds: event.graceSeconds,
-            key: playerToastKey(oppId),
+            key: playerToastKey(seat),
           },
         );
         break;
       }
       case "opponentReconnected": {
-        setOpponentDisconnected(false);
-        // 2-player: clear disconnected status
-        const myId = useMultiplayerStore.getState().activePlayerId ?? 0;
-        const oppId = myId === 0 ? 1 : 0;
-        useMultiplayerStore.getState().setPlayerReconnected(oppId);
-        useMultiplayerStore.getState().clearToast(playerToastKey(oppId));
+        const seat = absentSeat(event.playerId, useMultiplayerStore.getState().activePlayerId);
+        if (!clearSeatAbsence(seat)) setOpponentDisconnected(false);
         break;
       }
       case "reconnecting":
