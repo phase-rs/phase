@@ -23,6 +23,8 @@ export function permanentCountSlotStyle(display: BattlefieldCardDisplay, angle: 
 }
 
 export function PermanentCountBadge({ kind, value, action, highlight }: PermanentCount) {
+  // Every card has been seen leaving: there is nothing left to count. The card keeps its slot, so that it isn't mounted anew.
+  if (value === 0) return null;
   const text = value === "∞" ? value : `×${value}`;
   const paint = <span className="permanent-badge-text">{text}</span>;
   const props = {

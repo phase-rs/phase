@@ -9,6 +9,8 @@ import { getBevelBorderStyle } from "./cardFrame.ts";
 import { getCardImageSrcSetProps } from "./cardImageSrcSet.ts";
 import { useTileFace, type TileFace } from "./useTileFace.ts";
 import { CardArtFallback } from "./CardArtFallback.tsx";
+import { HeldPicture } from "./HeldPicture.tsx";
+import { useHeldPicture } from "../../hooks/useHeldPicture.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { UnimplementedMechanicsBadge } from "./UnimplementedMechanicsBadge.tsx";
 import { ManaSymbol } from "../mana/ManaSymbol.tsx";
@@ -54,6 +56,8 @@ interface CardImageProps {
   foilHidden?: boolean;
   foilObjectId?: number;
   foilTilt?: CardFoilTilt;
+  /** The board permanent this shows, when it may take over a pile's tile. */
+  heldPictureOf?: number;
   /**
    * Oracle text rendered inside the broken-image fallback when the image fails
    * to load. If omitted, the component looks it up via the engine card database.
@@ -97,6 +101,7 @@ export function CardImage({
   foilHidden,
   foilObjectId,
   foilTilt,
+  heldPictureOf,
   oracleText,
   tileFace: board,
   battlefieldTile = false,
@@ -118,6 +123,8 @@ export function CardImage({
     ownerPrinting: faceDown ? undefined : ownerPrinting,
     ownerPrintedRef: faceDown ? undefined : ownerPrintedRef,
   });
+  const { picture, onLoad: onOwnPicture, drop: dropHeldPicture } = useHeldPicture(heldPictureOf);
+  const heldPicture = faceDown ? null : picture;
   // Only resolve rules text when the art lookup has definitively failed. On the
   // first render `src` is null for every card while useCardImage is loading; an
   // eager fallback lookup here used to make all seven mulligan cards initialize
@@ -199,11 +206,20 @@ export function CardImage({
           {...responsive}
           alt={renderedAlt}
           draggable={false}
-          onLoad={tileFace.onLoad}
-          onError={() => advanceFailedSource?.(src)}
+          onLoad={(event) => {
+            tileFace.onLoad?.(event);
+            onOwnPicture?.(event);
+          }}
+          onError={() => {
+            dropHeldPicture();
+            advanceFailedSource?.(src);
+          }}
           className={`${baseClasses} shadow-lg object-cover ${battlefieldTile ? "relative" : ""}`}
           style={tileFace.hidePicture ? { ...tileStyle, opacity: 0 } : tileStyle}
         />
+      )}
+      {heldPicture && !showArtFallback && (
+        <HeldPicture picture={heldPicture} className="pointer-events-none absolute inset-0 h-full w-full rounded-lg object-cover" />
       )}
       {/* Card backs and markers have no name, and the text tile labels its own heading. */}
       {labelsName && src && !faceDown && (isRotated ? [NAME_PLACES.leftEdge] : isFlip ? [NAME_PLACES.top, NAME_PLACES.bottom] : [NAME_PLACES.top])

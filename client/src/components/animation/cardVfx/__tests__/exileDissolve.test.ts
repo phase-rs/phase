@@ -62,6 +62,17 @@ describe("exile dissolve", () => {
     expect(effectHost.scene.children).toHaveLength(0);
   });
 
+  it("says once, after the render, that its first frame is drawn", () => {
+    const onFirstFrame = vi.fn();
+    const dissolve = createExileDissolve(host(), params({ onFirstFrame }));
+    dissolve.update(0);
+    expect(onFirstFrame).not.toHaveBeenCalled();
+    dissolve.rendered?.();
+    dissolve.update(16);
+    dissolve.rendered?.();
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+  });
+
   it("V9-1: out of the game, the card lifts, dissolves and drifts away, arriving only as it ends", () => {
     const effectHost = host();
     const onArrive = vi.fn();
@@ -132,12 +143,39 @@ describe("exile dissolve", () => {
     expect(effectHost.scene.getObjectByName("exile-dissolve-shadow")).toBeUndefined();
   });
 
-  it("V9-4: the warm-up declares the card, shadow and flake passes", () => {
+  it("keeps the lifting card and its shadow off the boxes it is given, as well as the flakes", () => {
+    const passes = (keepClear?: ExileDissolveParams["keepClear"]) => {
+      const effectHost = host();
+      createExileDissolve(effectHost, params({ look: "sacrifice", keepClear })).update(0);
+      return effectHost.scene.children as Points<never, ShaderMaterial>[];
+    };
+    const kept = passes({ boxes: () => [{ left: 100, top: 40, right: 300, bottom: 90 }], canvas: { width: 800 } });
+    expect(kept).toHaveLength(4);
+    for (const { material } of kept) {
+      expect(material.fragmentShader).toContain("if (keptClear()) discard;");
+      expect(material.uniforms.uKeepClear.value[0].toArray()).toEqual([100, 510, 300, 560]);
+    }
+    for (const { material } of passes()) expect(material.fragmentShader).not.toContain("keptClear");
+  });
+
+  it("tells its owner when it is dropped before its end", () => {
+    const onLost = vi.fn();
+    createExileDissolve(host(), params({ onLost })).dispose(true);
+    expect(onLost).toHaveBeenCalledTimes(1);
+    createExileDissolve(host(), params({ onLost })).dispose(false);
+    expect(onLost).toHaveBeenCalledTimes(1);
+  });
+
+  it("V9-4: the warm-up declares the card, shadow and flake passes, and those that keep clear", () => {
     expect(exileDissolveKind.warmUp(host()).map((object) => object.name)).toEqual([
       "exile-dissolve-warmup",
       "exile-dissolve-shadow-warmup",
       "exile-dissolve-flakes-warmup",
       "sacrifice-vortex-warmup",
+      "exile-dissolve-kept-clear-warmup",
+      "exile-dissolve-shadow-kept-clear-warmup",
+      "exile-dissolve-flakes-kept-clear-warmup",
+      "sacrifice-vortex-kept-clear-warmup",
     ]);
   });
 });

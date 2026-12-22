@@ -7,6 +7,7 @@ import { keepHeldOutsets } from "../heldOutsets.ts";
 import { creatureHeightDemand, fitBattlefieldLines, getStackCardSize } from "../boardSizing.ts";
 import { tapRestOverhangCss } from "../tapGeometry.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePileLossStore } from "../../../stores/pileLossStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -416,6 +417,10 @@ describe("measured creature fitting", () => {
     fireEvent.click(total);
     fireEvent.click(launcher);
     expect(openPile).toHaveBeenCalledTimes(2);
+    // The lane's total goes down with the pile's own count, before the commit.
+    act(() => usePileLossStore.setState({ departedIds: new Set([102, 103]) }));
+    expect(container.querySelector("[data-permanent-count]")).toHaveTextContent("×6");
+    act(() => usePileLossStore.setState({ departedIds: new Set() }));
     box = new DOMRect(0, 0, 1200, 500);
     deliver();
     expect(container.querySelectorAll("[data-row-unit]")).toHaveLength(8);

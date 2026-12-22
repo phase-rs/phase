@@ -31,6 +31,7 @@ import { presentDestruction } from "./destruction.ts";
 import { presentGroupedDamageFlurry } from "./groupedDamageFlurry.ts";
 import { presentLifeChanged } from "./lifeChanged.ts";
 import { presentMelded } from "./melded.ts";
+import { presentPileLoss } from "./pileLoss.ts";
 import { presentPowerToughnessChanged } from "./powerToughnessChanged.ts";
 import { presentBoardFlight } from "./spellCast.ts";
 import { presentTokenCreated } from "./tokenCreated.ts";
@@ -194,6 +195,8 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const stepEvents = stepEventsOf(context.stepEffects);
   const removal = quietRemovalFor(event, stepEvents, effect.quietRemoval);
   const removalPace = context.pace * (effect.quietRemovalPacing ?? 1);
+  const pileLoss = presentPileLoss(effect, context, removal !== undefined, removal ? removalPace : context.pace);
+  if (pileLoss !== null) return pileLoss;
   if (removal) {
     if (context.reduceMotion || skipsDrawMotion() || removalPace <= 0
       || usePreferencesStore.getState().animationSpeedMultiplier <= 0) return false;
