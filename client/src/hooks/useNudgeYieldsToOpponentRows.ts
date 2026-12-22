@@ -250,9 +250,9 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
 /**
  * A first-run hint in the action rail (Learn Flow, then Sandbox tools, then
  * Report a card) yields (is not drawn) only while drawing it would put it over
- * an opponent's battlefield rows or the viewer's own cards, so a land, an
- * attached card, an exile ghost or a hand card there is never covered.
- * Everywhere the rail has room it shows as before. Measured from the live
+ * an opponent's battlefield rows or cards. Among the places left it prefers one
+ * clear of the viewer's own cards, then one clear of their creatures and hand,
+ * and otherwise stands over their cards. Measured from the live
  * rectangles, never a height constant. `wantedNudge` names the hint the game
  * wants in the rail (null for none); `boardLayout` names the board layout in
  * effect, since switching between the split and focused multiplayer boards
@@ -277,8 +277,8 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * count, so the hint still shows beside them, and neither does what is veiled
  * (`visibility`) or a wrapper around only such things (`paintedBoxes`).
  *
- * The hints stay in their first-run order: a yielded hint is "not now", and
- * the next one still waits for it to be dismissed (deliberate).
+ * The first-run order breaks ties only: a hint with a better spot is drawn
+ * before an earlier one, and one passed over is not dismissed.
  *
  * Each hint's footprint is remembered across priority windows at one viewport
  * size, and the first measurement runs in a layout effect, so a hint that must
@@ -299,8 +299,7 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * new decoration is never painted under the hint. Targets that leave the
  * document (a yielded hint, a remounted row) are let go at the next measure.
  *
- * A measure applies at most two answers and never leaves the hint painted over
- * a card. The mutation records its own commit writes (the hint mounting or
+ * A measure never leaves the hint painted over an opponent's card. The mutation records its own commit writes (the hint mounting or
  * unmounting) are dropped rather than measured again, and a hint just drawn is
  * read again: drawing it re-renders the page, which can move a card, and if it
  * now covers it yields in the same measure. A hidden reading takes the layout

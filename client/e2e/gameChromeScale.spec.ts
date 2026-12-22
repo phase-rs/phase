@@ -5239,4 +5239,6 @@ test("all three first-run hints: one takes another's place, never two, and a tap
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(hint).toHaveCount(1);
   await expect(page.locator('[data-rail-nudge="report"]')).toHaveCount(0);
+  // Another hint could win this spot by itself, so read the stored dismissal too.
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.dismissedReportCardNudge)).toBe(true);
 });
