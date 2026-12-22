@@ -105,7 +105,7 @@ describe("uiStore inspectObject hover latency", () => {
   it.each([["a hover's", false], ["a sticky", true]] as const)("keeps %s preview while the stack's moving bubble covers the still mouse, and closes it once the bubble rests there", (_name, sticky) => {
     let moving = true;
     vi.spyOn(document, "querySelector").mockImplementation((sel) =>
-      moving && sel === "[data-stack-callout-moving]:hover" ? document.createElement("div") : null,
+      moving && sel === "[data-stack-callout-moving]:not([data-stack-callout-mouse-moved]):hover" ? document.createElement("div") : null,
     );
     useUiStore.getState().inspectObject(5);
     useUiStore.setState({ previewSticky: sticky });
@@ -120,7 +120,7 @@ describe("uiStore inspectObject hover latency", () => {
   it("shows no delayed preview once the stack's bubble has come to rest over the card", () => {
     let moving = true;
     vi.spyOn(document, "querySelector").mockImplementation((sel) =>
-      moving && sel === "[data-stack-callout-moving]:hover" ? document.createElement("div") : null,
+      moving && sel === "[data-stack-callout-moving]:not([data-stack-callout-mouse-moved]):hover" ? document.createElement("div") : null,
     );
     usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
     useUiStore.getState().inspectObject(5);

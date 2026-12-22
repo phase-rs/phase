@@ -360,6 +360,22 @@ describe("StackCallout at rest and moving", () => {
     expect(await rested()).not.toHaveClass("pointer-events-none");
   });
 
+  it("tells a mouse that moves on it from one it slides over, until the mouse leaves", () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = screen.getByTestId("stack-callout");
+    const mouse = (type: string, movementX: number) => act(() => {
+      bubble.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse", movementX }));
+    });
+    mouse("pointerover", 0);
+    mouse("pointermove", 0);
+    expect(bubble).not.toHaveAttribute("data-stack-callout-mouse-moved");
+    mouse("pointermove", 2);
+    expect(bubble).toHaveAttribute("data-stack-callout-mouse-moved");
+    mouse("pointerout", 0);
+    expect(bubble).not.toHaveAttribute("data-stack-callout-mouse-moved");
+  });
+
   it("says it moves while its card moves from the first placement, and stops saying so on resting", async () => {
     setUp();
     render(<Harness side="left" cardHeight={232} />);

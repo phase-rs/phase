@@ -2943,11 +2943,12 @@ test.describe("with a mouse", () => {
         seen.push(`${type}:${(event as MouseEvent).button}:${(event.target as Element).closest("[data-stack-callout]") ? "bubble" : "board"}`);
       }, true);
     });
-    await page.mouse.click(point.x, point.y, { button: "right" });
     await page.mouse.click(point.x, point.y, { button: "middle" });
+    await page.mouse.click(point.x, point.y, { button: "right" });
     const seen = await page.evaluate(() => (window as unknown as { seen: string[] }).seen);
-    expect(seen.length).toBeGreaterThanOrEqual(4);
-    expect(seen.filter((entry) => !entry.endsWith(":bubble"))).toEqual([]);
+    // The right click opens the board's menu there, as on main, so its release is the menu's.
+    expect(seen.filter((entry) => !entry.startsWith("auxclick:2")).sort())
+      .toEqual(["auxclick:1:bubble", "contextmenu:2:bubble", "mousedown:1:bubble", "mousedown:2:bubble"]);
   });
 
   test("a still mouse on Vile Bile touches it once while a bubble slides over and off", async ({ page }) => {
@@ -2999,9 +3000,11 @@ test.describe("with a mouse", () => {
     const menus = () => page.evaluate(() => (window as unknown as { menus: string[] }).menus);
     await page.mouse.click(point.x, point.y, { button: "right" });
     await expect.poll(menus).toEqual(["bubble"]);
+    await page.keyboard.press("Escape");
     await page.locator('[data-testid="stack-callout-toggle"]').first().evaluate((element) => (element as HTMLElement).focus());
     await page.keyboard.press("Shift+F10");
     await expect.poll(menus).toEqual(["bubble", "entry"]);
+    await page.keyboard.press("Escape");
     await stop();
     await slidePanel(page, 600);
     await expect.poll(() => isBubbleAt(page, point)).toBe(false);
@@ -3034,6 +3037,22 @@ test.describe("with a mouse", () => {
     await page.waitForTimeout(300);
     await expect(dialog).toHaveCount(0);
     expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
+  });
+
+  test("a mouse that moves from a card onto the moving bubble closes the preview, as on main", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
+    await submitPressState(page, pressBoardState(true));
+    await waitForStill(shownCallout(page));
+    const crasher = page.locator(`[data-permanent-card="${pressCrasherId}"]`);
+    const box = await rectangle(crasher);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+    await keepBubbleMoving(page);
+    const point = await pressBubblePoint(page, pressLandId, 16);
+    await page.mouse.move(point.x, point.y);
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    await expect(shownCallout(page)).toHaveAttribute("data-stack-callout-moving", "");
   });
 
   test("a mouse resting on a card keeps its preview while the bubble keeps moving over it", async ({ page }) => {
@@ -3074,6 +3093,7 @@ test.describe("with a mouse", () => {
       const stop = await keepBubbleMoving(page);
       const point = await pressBubblePoint(page, pressLandId, 16);
       await page.mouse.click(point.x, point.y, { button: "right" });
+      await page.keyboard.press("Escape");
       await stop();
       await slidePanel(page, 600);
       await expect.poll(() => isBubbleAt(page, point)).toBe(false);

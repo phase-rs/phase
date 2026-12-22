@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEven
 import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 
-import { MOVING_CALLOUT_ATTRIBUTE } from "../../utils/cardHoverProbe.ts";
+import { MOUSE_MOVED_ON_CALLOUT_ATTRIBUTE, MOVING_CALLOUT_ATTRIBUTE } from "../../utils/cardHoverProbe.ts";
 import { stackCalloutArea, stackCalloutSideRoom } from "./stackCalloutArea.ts";
 import { stackCalloutVariants } from "./stackCalloutMotion.ts";
 import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX } from "./stackLayout.ts";
@@ -259,6 +259,11 @@ export function StackCallout({
       onKeyDown={onKeyDown}
       onFocus={onFocus}
       onMouseLeave={onMouseLeave}
+      // A bubble that slides over a still mouse gets events too, but with no movement in them.
+      onPointerMove={(event) => {
+        if (event.movementX || event.movementY) event.currentTarget.setAttribute(MOUSE_MOVED_ON_CALLOUT_ATTRIBUTE, "");
+      }}
+      onPointerLeave={(event) => event.currentTarget.removeAttribute(MOUSE_MOVED_ON_CALLOUT_ATTRIBUTE)}
       className={`fixed z-[36] rounded-[10px] border border-violet-300/55 bg-slate-900/[0.97] shadow-[0_6px_18px_rgba(0,0,0,0.6)] ${isPresent ? "" : "pointer-events-none"}`}
       // Appears and disappears like the board's other hover bubbles (AvatarHoverPreview).
       variants={stackCalloutVariants(Boolean(shouldReduceMotion))}

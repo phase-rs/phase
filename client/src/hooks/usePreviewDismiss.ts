@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import { useUiStore } from "../stores/uiStore.ts";
-import { elementInCardHover, pointerOnMovingCallout, pointerOverCardHover } from "../utils/cardHoverProbe.ts";
+import { calloutPassesStillMouse, elementInCardHover, pointerOverCardHover } from "../utils/cardHoverProbe.ts";
 
 /**
  * Safety mechanism to dismiss the card preview when the pointer is no longer
@@ -53,7 +53,7 @@ export function usePreviewDismiss() {
       // same "over a card or its info panel" test the old sample performed.
       // A control of its own inside a card (`data-card-hover-exempt`) is not the card.
       // The stack's bubble passing over a still mouse has not taken it off the card.
-      if (!pointerOverCardHover() && !pointerOnMovingCallout()) {
+      if (!pointerOverCardHover() && !calloutPassesStillMouse()) {
         dismissPreview();
         hoverObject(null);
       }

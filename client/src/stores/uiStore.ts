@@ -14,7 +14,7 @@ import {
   TURN_BANNER_DURATION_MS,
 } from "../animation/types";
 import { usePreferencesStore } from "./preferencesStore";
-import { pointerOnMovingCallout, pointerOverCardHover } from "../utils/cardHoverProbe";
+import { calloutPassesStillMouse, pointerOverCardHover } from "../utils/cardHoverProbe";
 import type { FilterKey } from "../components/modal/cardChoice/gridSelection";
 
 /**
@@ -869,7 +869,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       const clearIfLeft = () => {
         // The stack's bubble sliding over a still mouse only covers the card. Look again until
         // the bubble has gone, or has come to rest there.
-        if (pointerOnMovingCallout()) {
+        if (calloutPassesStillMouse()) {
           pendingClearTimer = setTimeout(clearIfLeft, 50);
           return;
         }
