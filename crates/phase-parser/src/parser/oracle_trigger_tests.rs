@@ -53443,7 +53443,7 @@ fn enchanted_permanent_graveyard_subjects_default_to_battlefield_origin() {
     assert_eq!(
         genju.valid_card,
         Some(TargetFilter::AttachedTo),
-        "CR 702.5a: a definite enchanted host subject is the Aura's host"
+        "CR 303.4m: a definite enchanted host subject is the permanent this is attached to"
     );
 
     // Gremlin Infestation's printed text (g.jsonl:413): "enchanted artifact"
@@ -53458,7 +53458,7 @@ fn enchanted_permanent_graveyard_subjects_default_to_battlefield_origin() {
     assert_eq!(
         gremlin.valid_card,
         Some(TargetFilter::AttachedTo),
-        "CR 702.5a: enchanted artifact must resolve to AttachedTo"
+        "CR 303.4m: enchanted artifact must resolve to AttachedTo"
     );
 
     // CR 303.4: indefinite "an enchanted creature" stays EnchantedBy.
