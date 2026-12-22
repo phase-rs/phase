@@ -1388,20 +1388,32 @@ fn hidden_view(
                 )
             })
             .collect();
-        let hidden_by_every = hiding.len() == projections.len();
-        let blank = match known {
-            KnownTo::AnyViewer => hidden_by_every,
-            KnownTo::EveryViewer
-                if projection_source
-                    .objects
-                    .get(&obj_id)
-                    .is_some_and(|obj| obj.zone == Zone::Hand) =>
-            {
-                hidden_by_every
-            }
-            KnownTo::EveryViewer => !hiding.is_empty(),
+        let marks_redacted = projections
+            .iter()
+            .filter(|map| {
+                matches!(
+                    map.get(&obj_id),
+                    Some(IdentityProjection::FaceDownComponentMarksRedacted)
+                )
+            })
+            .count();
+        let in_hand = projection_source
+            .objects
+            .get(&obj_id)
+            .is_some_and(|obj| obj.zone == Zone::Hand);
+        // Whether the view withholds what `seats` of the viewers may not see.
+        let withheld = |seats: usize| match known {
+            KnownTo::AnyViewer => seats == projections.len(),
+            KnownTo::EveryViewer if in_hand => seats == projections.len(),
+            KnownTo::EveryViewer => seats > 0,
         };
-        let (true, Some(projection)) = (blank, hiding.first()) else {
+        // CR 730.2e: the pile itself is public, so its object is never among the blanked ids.
+        if withheld(marks_redacted) {
+            if let Some(obj) = view.objects.get_mut(&obj_id) {
+                redact_face_down_marks(obj);
+            }
+        }
+        let (true, Some(projection)) = (withheld(hiding.len()), hiding.first()) else {
             continue;
         };
         blanked.insert(obj_id);
@@ -1413,12 +1425,9 @@ fn hidden_view(
                 }
             }
             // CR 708.2a: the driven clone may carry no name for a face-down permanent.
-            IdentityProjection::FaceDownRevealed => {}
-            IdentityProjection::FaceDownComponentMarksRedacted => {
-                if let Some(obj) = view.objects.get_mut(&obj_id) {
-                    redact_face_down_marks(obj);
-                }
-            }
+            // `hiding` holds neither of these.
+            IdentityProjection::FaceDownRevealed
+            | IdentityProjection::FaceDownComponentMarksRedacted => {}
         }
     }
     (view, blanked)
@@ -19168,6 +19177,24 @@ mod tests {
             "7, active board: Class component is hidden under a face-up card"
         );
         assert_projection(&state, "mutated");
+
+        // The view over several seats withholds the level unless each of them may see it.
+        for (viewers, known, level) in [
+            (&[P1][..], KnownTo::EveryViewer, None),
+            (&[P0, P1][..], KnownTo::EveryViewer, None),
+            (&[P0, P1][..], KnownTo::AnyViewer, Some(1)),
+            (&[P0][..], KnownTo::EveryViewer, Some(1)),
+        ] {
+            let (view, blanked) = shared_hidden_view(&state, viewers, known);
+            assert_eq!(
+                view.objects[&class].class_level, level,
+                "7, mutated, {viewers:?} {known:?}: level"
+            );
+            assert!(
+                !blanked.contains(&class),
+                "7, mutated, {viewers:?} {known:?}: the pile is public"
+            );
+        }
     }
 
     /// CR 401.2 + CR 401.4: the shared viewer projection breaks the
