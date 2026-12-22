@@ -61,6 +61,7 @@ interface Press {
   slid: boolean;
   clicked: boolean;
   menuSent: boolean;
+  releasedAt: number;
   expiry: number;
 }
 
@@ -72,6 +73,8 @@ let listening: AbortController | null = null;
 
 /** How long after a release its click can come. */
 const LATE_CLICK_MS = 1000;
+/** A mouse's click follows its release at once; only a finger's can be late. */
+const MOUSE_CLICK_MS = 20;
 /** How far from its press or release, in px, a finger's click or context menu can come. */
 const SAME_PLACE_PX = 10;
 /** How far a finger that rests may stray, in px: beyond this it slides. */
@@ -105,13 +108,16 @@ function pressOf(event: MouseEvent): Press | undefined {
   if ("pointerId" in event) return presses.get((event as PointerEvent).pointerId);
   const candidates = [...presses.values()].filter((press) => canSend(press, event.type) && isWithin(SAME_PLACE_PX, press, event));
   // A mousedown follows the latest press at once. Late clicks can come in any order: each goes
-  // to what its press was on, and on one target in the order of the releases. A menu says whether a button asked for it or a finger's long press did.
+  // to what its press was on. On one target, a click just after a mouse's release is the
+  // mouse's, and fingers' clicks come in the order of their releases. A menu says whether a button asked for it or a finger's long press did.
   if (event.type === "mousedown") return candidates.at(-1);
   if (event.type === "contextmenu") {
     const byButton = event.button === 2 || event.ctrlKey;
     return candidates.find((press) => press.isFinger !== byButton) ?? candidates[0];
   }
-  return candidates.find(({ target }) => target === event.target) ?? candidates[0];
+  const onTarget = candidates.filter(({ target }) => target === event.target);
+  const pool = onTarget.length ? onTarget : candidates;
+  return pool.find((press) => !press.isFinger && event.timeStamp - press.releasedAt <= MOUSE_CLICK_MS) ?? pool[0];
 }
 
 function forget(press: Press) {
@@ -130,7 +136,7 @@ function remember(event: PointerEvent, swallowed: boolean) {
   const isFinger = pointerType === "touch";
   presses.set(id, {
     id, swallowed, target: event.target, clientX, clientY, mainButton: button === 0, opensMenu: button === 2 || ctrlKey || isFinger, isFinger,
-    down: true, slid: false, clicked: false, menuSent: false, expiry: 0,
+    down: true, slid: false, clicked: false, menuSent: false, releasedAt: 0, expiry: 0,
   });
 }
 
@@ -151,6 +157,7 @@ function listen() {
     const press = presses.get(event.pointerId)!;
     if (!press.down) return;
     press.down = false;
+    press.releasedAt = event.timeStamp;
     if (event.type === "pointercancel") press.clicked = true;
     else [press.clientX, press.clientY] = [event.clientX, event.clientY];
     presses.delete(press.id);

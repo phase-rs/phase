@@ -1010,6 +1010,20 @@ describe("StackCallout pointer", () => {
       expect(boardClicks).toHaveBeenCalledOnce();
     });
 
+    it("lets the mouse click the land before a swallowed tap's late click comes", () => {
+      const { button, bubbleGone, clicks } = scene();
+      pointer(button, "pointerdown", 7, "touch");
+      pointer(button, "pointerup", 7, "touch");
+      act(() => { vi.advanceTimersByTime(300); });
+      bubbleGone();
+      pointer(button, "pointerdown", 1, "mouse");
+      pointer(button, "pointerup", 1, "mouse");
+      plain(button, "click");
+      expect(clicks(), "the mouse's").toBe(1);
+      plain(button, "click");
+      expect(clicks(), "the swallowed tap's, late").toBe(1);
+    });
+
     it("lets a tap through that began before the press on the bubble", () => {
       const { button, clicks } = scene();
       const bubble = hitElement;
