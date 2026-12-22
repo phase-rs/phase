@@ -117,7 +117,7 @@ fn regeneration_timeline_reports_consumption_not_shield_creation() {
     let shield = settle_spell(&mut runner);
     let bear_obj = &runner.state().objects[&bear];
     // CR 701.19c: creating a shield is not itself regeneration.
-    assert!(bear_obj.replacement_definitions.iter().any(|definition| {
+    assert!(bear_obj.replacement_definitions.iter_all().any(|definition| {
         definition.shield_kind == ShieldKind::Regeneration && !definition.is_consumed
     }));
     assert!(!bear_obj.tapped);
