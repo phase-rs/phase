@@ -127257,7 +127257,10 @@ fn tracked_set_member_picks_are_resolution_timed() {
 /// CR 118.12a + CR 201.5: the characteristic amount of an "unless its controller
 /// has [source] deal damage to them equal to [amount]" alternative is accepted only
 /// when both the damage source and the amount name the ability's own source. The two
-/// refused texts are synthetic boundaries; the printed control is Combustion Man.
+/// refused texts are synthetic: no printed card has either shape. The nearest printed
+/// card to the first is Combustion Man (the positive control below); to the second,
+/// Pandemonium: "Whenever a creature enters, that creature's controller may have it
+/// deal damage equal to its power to any target of their choice."
 #[test]
 fn unless_have_deal_damage_equal_to_accepts_only_the_ability_source() {
     let trigger_execute = |text: &str| {
