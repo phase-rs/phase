@@ -8179,24 +8179,44 @@ impl DamageOffer<'_> {
         .then_some(capacity)
     }
 
-    /// CR 615.7 + CR 616.1: measure only live hits and their competing
-    /// effects. A possible incoming redirect has no share to allocate yet.
+    /// CR 614.9 + CR 615.7 + CR 616.1: a single offer can be mandatory
+    /// locally while several dealers compete for the same remaining points.
+    /// Within one live read a replacement id identifies one budget. Redirect
+    /// offers group a dealer's recipients, so count every member of each offer.
+    fn shared_capacity(&self, offers: &[DamageOffer<'_>]) -> Option<u32> {
+        self.shared_prevention(offers).or_else(|| {
+            self.capacity().filter(|_| {
+                offers.iter().any(|other| {
+                    other.operation.rid == self.operation.rid
+                        && other.operation.host == self.operation.host
+                        && other.operation.occurrence != self.operation.occurrence
+                })
+            })
+        })
+    }
+
+    fn contested_capacity(&self, offers: &[DamageOffer<'_>]) -> bool {
+        self.shared_capacity(offers)
+            .is_some_and(|capacity| !self.covers_current_damage(offers, capacity))
+    }
+
+    /// CR 616.1f: only live members spend capacity. A competing effect
+    /// on any of them can change the amount before the next application.
     fn covers_current_damage(&self, offers: &[DamageOffer<'_>], capacity: u32) -> bool {
-        let recipient = &self.members[0].leg.target;
         offers
             .iter()
-            .filter(|other| {
-                other
-                    .members
-                    .iter()
-                    .any(|member| &member.leg.target == recipient)
-            })
-            .try_fold(capacity, |remaining, other| {
-                if other.operation.rid != self.operation.rid || other.prevention_capacity.is_none()
+            .filter(|other| other.operation.rid == self.operation.rid)
+            .flat_map(|other| &other.members)
+            .try_fold(capacity, |remaining, member| {
+                if member.leg.auto_choice_tail.is_some()
+                    || offers.iter().any(|other| {
+                        other.operation.rid != self.operation.rid
+                            && other.members.iter().any(|hit| hit.index == member.index)
+                    })
                 {
                     return None;
                 }
-                remaining.checked_sub(other.members[0].leg.amount)
+                remaining.checked_sub(member.leg.amount)
             })
             .is_some()
     }
@@ -8553,6 +8573,9 @@ pub(crate) fn damage_decision(
     // measuring their destinations. A double on even one member competes
     // with the entire redirect, including after a sibling was doubled.
     let forced = |offer: &DamageOffer<'_>| {
+        if offer.contested_capacity(&offers) {
+            return false;
+        }
         offer.members.iter().all(|member| {
             let tier: Vec<_> = offers
                 .iter()
@@ -8651,9 +8674,6 @@ pub(crate) fn damage_decision(
         if offer.prevention_capacity.is_some()
             && pending_recipients.contains(&offer.members[0].leg.target)
             && forced(offer)
-            && offer
-                .shared_prevention(&offers)
-                .is_none_or(|capacity| offer.covers_current_damage(&offers, capacity))
         {
             waiting.insert((offer.operation.occurrence, offer.operation.rid));
             continue;
@@ -8726,6 +8746,7 @@ pub(crate) fn damage_decision(
     let joint = offers.iter().any(|offer| {
         offer.player == player
             && (offer.members.len() > 1
+                || (offer.capacity().is_some() && offer.contested_capacity(&offers))
                 || offer.contested_prevention(state, &offers).is_some()
                 || offer
                     .operation
@@ -23530,12 +23551,13 @@ fn run_combat_damage_pass(
             if let Some(parked) = parked.filter(|_| !linked) {
                 let live =
                     damage_offers(state, &orders.legs).expect("live combat replacement tiers");
-                linked = live
+                // CR 614.9 + CR 615.7: an isolated dealer can spend the
+                // parked dealer's capacity without ever pausing in the probe.
+                linked = live.iter().any(|offer| {
+                    offer.shared_capacity(parked).is_some() || offer.feeds_prevention(state, parked)
+                }) || parked
                     .iter()
-                    .any(|offer| offer.feeds_prevention(state, parked))
-                    || parked
-                        .iter()
-                        .any(|offer| offer.feeds_prevention(state, &live));
+                    .any(|offer| offer.feeds_prevention(state, &live));
             }
             let decision = orders
                 .next(state, consult)
@@ -24496,6 +24518,7 @@ impl CombatOrders {
             let offers = damage_offers(state, &self.legs)?;
             for offer in &offers {
                 if offer.operation.destination.is_some()
+                    && !offer.contested_capacity(&offers)
                     && offer
                         .members
                         .iter()
