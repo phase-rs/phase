@@ -299,6 +299,38 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
       expect(life.length, "the attacked player's life total shows").toBeGreaterThan(0);
       const target = await arrowTarget(page, defending);
       const tips = await arrowTips(page);
+      // Before the swing: the arrows make way for it, and are gone once all damage is dealt.
+      if (seats > 2 && defending !== 0) {
+        // An arrow aimed at the middle of the plate would not move when the
+        // life total moves inside that same plate.
+        const restTips = await arrowTips(page);
+        expect(restTips, "the opponent's attack arrow is drawn before the life total moves").toHaveLength(tips.length);
+        const shift = await moveLifeInsidePlate(page, defending);
+        expect(shift.x !== 0 || shift.y !== 0, "premise: the opponent's life total moves inside its plate").toBe(true);
+        await expect.poll(async () => {
+          const moved = await arrowTips(page);
+          return moved.length === restTips.length && moved.every((tip, index) =>
+            Math.abs(tip.x - restTips[index].x) > 0.5 || Math.abs(tip.y - restTips[index].y) > 0.5);
+        }, { timeout: 5_000 }).toBe(true);
+        await page.waitForTimeout(300);
+        const movedTips = await arrowTips(page);
+        const movedTarget = await arrowTarget(page, defending);
+        expect(movedTarget?.life, "the moved life total still shows").not.toBeNull();
+        for (const [index, tip] of movedTips.entries()) {
+          const before = restTips[index] ?? restTips[0];
+          const moved = { x: tip.x - before.x, y: tip.y - before.y };
+          expect.soft(moved.x * shift.x + moved.y * shift.y, "the arrow tip follows the moved life total").toBeGreaterThan(0);
+          const point = { left: tip.x, right: tip.x, top: tip.y, bottom: tip.y };
+          expect.soft(gap(point, [movedTarget!.life!]), "px from the moved opponent arrow's tip to the life number").toBeGreaterThan(0);
+          const edge = gap(point, [movedTarget!.plate]);
+          expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeGreaterThan(0);
+          expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeLessThanOrEqual(plateGap + 2);
+        }
+        await page.locator(`[data-life-total="${defending}"]`).evaluateAll((all) => {
+          for (const life of all) (life as HTMLElement).style.translate = "";
+        });
+        await expect.poll(() => shownLife(page, defending)).toEqual(life);
+      }
       await followSwing(page);
       await page.keyboard.press("Space");
       await expect.poll(() => page.evaluate(() => (window as unknown as { swing: Frame[] }).swing.length), { timeout: 12_000 }).toBeGreaterThan(0);
@@ -335,33 +367,6 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
             const edge = gap(point, [plate]);
             expect.soft(edge, "px from the opponent arrow's tip to the plate edge").toBeGreaterThan(0);
             expect.soft(edge, "px from the opponent arrow's tip to the plate edge").toBeLessThanOrEqual(plateGap + 2);
-          }
-        }
-        if (defending !== 0) {
-          // An arrow aimed at the middle of the plate would not move when the
-          // life total moves inside that same plate.
-          const restTips = await arrowTips(page);
-          expect(restTips, "the opponent's attack arrow is drawn before the life total moves").toHaveLength(tips.length);
-          const shift = await moveLifeInsidePlate(page, defending);
-          expect(shift.x !== 0 || shift.y !== 0, "premise: the opponent's life total moves inside its plate").toBe(true);
-          await expect.poll(async () => {
-            const moved = await arrowTips(page);
-            return moved.length === restTips.length && moved.every((tip, index) =>
-              Math.abs(tip.x - restTips[index].x) > 0.5 || Math.abs(tip.y - restTips[index].y) > 0.5);
-          }, { timeout: 5_000 }).toBe(true);
-          await page.waitForTimeout(300);
-          const movedTips = await arrowTips(page);
-          const movedTarget = await arrowTarget(page, defending);
-          expect(movedTarget?.life, "the moved life total still shows").not.toBeNull();
-          for (const [index, tip] of movedTips.entries()) {
-            const before = restTips[index] ?? restTips[0];
-            const moved = { x: tip.x - before.x, y: tip.y - before.y };
-            expect.soft(moved.x * shift.x + moved.y * shift.y, "the arrow tip follows the moved life total").toBeGreaterThan(0);
-            const point = { left: tip.x, right: tip.x, top: tip.y, bottom: tip.y };
-            expect.soft(gap(point, [movedTarget!.life!]), "px from the moved opponent arrow's tip to the life number").toBeGreaterThan(0);
-            const edge = gap(point, [movedTarget!.plate]);
-            expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeGreaterThan(0);
-            expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeLessThanOrEqual(plateGap + 2);
           }
         }
       }
