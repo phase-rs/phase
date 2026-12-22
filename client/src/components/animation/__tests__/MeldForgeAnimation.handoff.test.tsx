@@ -339,7 +339,7 @@ describe("MeldForgeAnimation handoff", () => {
   const picture = (name: string) =>
     screen.getByTestId("meld-forge-animation").querySelector(`img[alt="${name}"]`)!;
 
-  it("shows a card as its tile stood until its picture has loaded", () => {
+  it("keeps a card as its tile stood under its picture, also after the picture loads", () => {
     seedPair();
     boardTile();
     const { request } = present();
@@ -351,11 +351,17 @@ describe("MeldForgeAnimation handoff", () => {
     // As wide as the card it stands for, at the tile's own shape.
     expect(standIns()[0].style.transform).toContain(`scale(${request.cardSize.width / 140})`);
 
-    fireEvent.load(picture(GISELA));
-    expect(standIns()).toHaveLength(0);
+    // The picture is positioned after it, so it paints over it once it has pixels.
+    const image = picture(GISELA) as HTMLImageElement;
+    expect(image.style.position).toBe("relative");
+    expect(standIns()[0].compareDocumentPosition(image)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    // A better source can replace a loaded one, so nothing under it is dropped.
+    fireEvent.load(image);
+    expect(standIns()).toHaveLength(1);
   });
 
-  it("gives the finished card the board's text look until its picture has loaded", () => {
+  it("keeps the board's text look under the finished card's picture", () => {
     seedPair();
     boardTile();
     const { request } = present();
@@ -365,7 +371,9 @@ describe("MeldForgeAnimation handoff", () => {
 
     expect(textLook()).toHaveLength(1);
     fireEvent.load(picture(RESULT));
-    expect(textLook()).toHaveLength(0);
+    expect(textLook()).toHaveLength(1);
+    expect(textLook()[0].closest("[data-testid='card-art-fallback']")!
+      .compareDocumentPosition(picture(RESULT))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   const meldStep = {

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 
 import type { ObjectId } from "../../adapter/types.ts";
@@ -131,11 +131,10 @@ function textLook(snapshot: AnimationImageSnapshot | null): ReactNode {
 }
 
 /**
- * A card's whole picture. `pending` lies under it until it has loaded, so the
- * card is never dark or missing while it does.
+ * A card's whole picture. `pending` stays under it, so the card is never dark
+ * or missing while the picture loads, nor when a better source replaces it.
  */
 function CardFace({ snapshot, pending }: { snapshot: AnimationImageSnapshot | null; pending?: ReactNode }) {
-  const [loaded, setLoaded] = useState(false);
   const fallback = (
     <div className="flex h-full w-full items-center justify-center bg-black/70 p-1 text-center text-[0.6rem] text-white">
       {snapshot?.cardName}
@@ -149,7 +148,6 @@ function CardFace({ snapshot, pending }: { snapshot: AnimationImageSnapshot | nu
       alt={snapshot.cardName}
       fallback={pending === undefined ? fallback : null}
       decoding="sync"
-      onReady={() => setLoaded(true)}
       // Positioned, so the picture paints over what stands in for it.
       style={{ position: "relative", width: "100%", height: "100%", objectFit: "cover" }}
     />
@@ -157,7 +155,7 @@ function CardFace({ snapshot, pending }: { snapshot: AnimationImageSnapshot | nu
   if (pending === undefined) return picture;
   return (
     <div className="relative h-full w-full">
-      {!loaded && pending}
+      {pending}
       {picture}
     </div>
   );

@@ -737,6 +737,8 @@ html.game-viewport-lock #root {
 /* The turning tile's own glow and outline move to a part of it, which turns.
    `!important` also beats the animations that paint them. */
 [data-card-turn-ring] {
+  /* Keeps the ring behind the tile's content and above what is behind the tile. */
+  isolation: isolate;
   box-shadow: none !important;
   outline-color: transparent !important;
 }

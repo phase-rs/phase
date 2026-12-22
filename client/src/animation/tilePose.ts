@@ -14,8 +14,8 @@ export function tileZoom(tile: HTMLElement): number {
 /**
  * The angle a tile stands at, in degrees; an attachment also leans with its host.
  * Read from what `PermanentCard` turns the tile by, not from its `transform`:
- * framer-motion's layout measurement takes the rotation off every card until the
- * next frame, and an update is presented before that frame.
+ * framer-motion's layout measurement takes the rotation off every card until it
+ * next renders, and an update can be presented before that.
  */
 export function tileAngle(tile: HTMLElement): number {
   let angle = 0;
