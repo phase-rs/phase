@@ -53189,29 +53189,11 @@ fn filtered_decline_condition(tail: &FilteredDeclineTail) -> AbilityCondition {
     }
 }
 
-/// CR 601.2c + CR 608.2c + CR 705.2: a lost outcome's bare "it" can
-/// refer to the single object the won outcome names at announcement. Record
-/// that exact declaration for the coin fold; bare self-references and other
-/// pronouns do not prove this binding.
-fn bind_coin_loss_to_won_target(
-    clauses: &mut [ClauseIr],
-    win_index: usize,
-    lose: &mut AbilityDefinition,
-    text: &str,
-) {
-    if lose.declares_chosen_group.is_some()
-        || lose.reads_chosen_group.is_some()
-        || tag_no_case::<_, _, OracleError<'_>>("it ")
-            .parse(text)
-            .is_err()
-    {
-        return;
-    }
-    let deals_damage = matches!(lose.effect.as_ref(), Effect::DealDamage { .. });
-    let Some(lost_target @ TargetFilter::SelfRef) = lose.effect.target_filter_mut() else {
-        return;
-    };
-    let (earlier, current) = clauses.split_at_mut(win_index);
+/// CR 601.2c + CR 608.2c + CR 705.2: the single object the won outcome at
+/// `win_index` names at announcement, which the lost outcome of the same flip
+/// may refer back to.
+fn coin_won_object_target(clauses: &[ClauseIr], win_index: usize) -> Option<TargetFilter> {
+    let (earlier, current) = clauses.split_at(win_index);
     // These two outcome stubs must follow the same bare flip.
     let has_bare_flip = earlier
         .iter()
@@ -53225,17 +53207,16 @@ fn bind_coin_loss_to_won_target(
             )
         });
     if !has_bare_flip {
-        return;
+        return None;
     }
-    let won = &mut current[0];
     let Effect::FlipCoins {
         flips,
         win_effect: Some(win),
         lose_effect: None,
         ..
-    } = &mut won.parsed.effect
+    } = &current.first()?.parsed.effect
     else {
-        return;
+        return None;
     };
     if !flips.is_single_flip()
         || win.target_choice_timing != TargetChoiceTiming::Stack
@@ -53250,29 +53231,53 @@ fn bind_coin_loss_to_won_target(
         || win.declares_chosen_group.is_some()
         || win.reads_chosen_group.is_some()
     {
-        return;
+        return None;
     }
     let Ok(Some(filter @ TargetFilter::Typed(_))) =
         single_declared_slot_filter(&win.effect, DeclaredSlotPolicy::ObjectAnaphor)
     else {
-        return;
+        return None;
     };
-    if filter.is_context_ref() || filter_names_only_players(filter) {
+    (!filter.is_context_ref() && !filter_names_only_players(filter)).then(|| filter.clone())
+}
+
+/// CR 601.2c + CR 608.2c: share the won outcome's declaration with a lost
+/// outcome whose root the subject parser bound to it (`bound`). Any other
+/// inherited target in a seeded lost outcome has no proven referent.
+fn share_coin_won_target(
+    clauses: &mut [ClauseIr],
+    win_index: usize,
+    lose: &mut AbilityDefinition,
+    bound: bool,
+    text: &str,
+) {
+    let inherits = lose.effect.target_filter() == Some(&TargetFilter::ParentTarget);
+    if !bound && !inherits {
         return;
     }
-
-    // CR 608.2c + CR 120.2b: rewriting only the root target does not bind
-    // attached instructions or the object dealing damage.
-    if lose.sub_ability.is_some() || lose.else_ability.is_some() || deals_damage {
-        lower::reject_coin_outcome_target_binding(lose, text);
-        return;
-    }
-
+    let won = &mut clauses[win_index];
     let group = ChosenGroupId(won.id.0);
-    win.declares_chosen_group = Some(group);
-    lose.reads_chosen_group = Some(group);
-    *lost_target = TargetFilter::ParentTarget;
-    lose.description.get_or_insert_with(|| text.to_owned());
+    // CR 608.2c: the shared group binds only the root's target, not attached
+    // instructions.
+    if bound
+        && inherits
+        && lose.sub_ability.is_none()
+        && lose.else_ability.is_none()
+        && lose.declares_chosen_group.is_none()
+        && lose.reads_chosen_group.is_none()
+    {
+        if let Effect::FlipCoins {
+            win_effect: Some(win),
+            ..
+        } = &mut won.parsed.effect
+        {
+            win.declares_chosen_group = Some(group);
+            lose.reads_chosen_group = Some(group);
+            lose.description.get_or_insert_with(|| text.to_owned());
+            return;
+        }
+    }
+    lower::reject_coin_outcome_target_binding(lose, text);
 }
 
 pub fn parse_effect_chain(text: &str, kind: AbilityKind) -> AbilityDefinition {
@@ -55530,6 +55535,8 @@ fn parse_effect_chain_ir_body(
     // CR 608.2c: the enclosing chain's player declaration, taken on entry so only
     // the one nested call that set it can read it.
     let enclosing_declared_player = ctx.enclosing_declared_player.take();
+    // CR 608.2c + CR 705.2: the won outcome's object, taken on entry likewise.
+    let outcome_declared_object_target = ctx.outcome_declared_object_target.take();
     // CR 608.2c: whether this chain is its ability's resolved root, taken on
     // entry so a chain nested inside it cannot inherit the proof.
     let resolved_chain_root = std::mem::take(&mut ctx.resolved_chain_root);
@@ -55873,11 +55880,15 @@ fn parse_effect_chain_ir_body(
     // while the pre-loop special-case IR builders above still observe the
     // caller's value. The pair is always reached — the loop body contains no
     // statement-level `return` — so no value can escape to the caller.
+    // One exception: a lost coin-flip outcome's first chunk reads the seeded
+    // `outcome_declared_object_target` (CR 705.2).
     // CR 601.2c + CR 608.2k: a nested chain may clear its local target
     // registry, but that cannot reinstate a departure referent shadowed by
     // an enclosing clause's announced object.
     let outer_prior_object_target = ctx.prior_trigger_body_object_target;
     let outer_declared_object_target = ctx.chain_declared_object_target.take();
+    let outer_seeded_outcome_target = std::mem::take(&mut ctx.seeded_outcome_target);
+    let mut bound_outcome_target = false;
     let outer_declared_slots = std::mem::take(&mut ctx.chain_declared_slots);
     let outer_damage_declared_slots = std::mem::take(&mut ctx.chain_damage_declared_slots);
     // CR 608.2c + CR 601.2c: the enclosing chunk's plural-demonstrative antecedent;
@@ -55914,8 +55925,16 @@ fn parse_effect_chain_ir_body(
         // and `strip_suffix_conditional` further down the body. Reassigned
         // unconditionally every iteration as a pure function of the clauses
         // pushed so far, so none of the body's early `continue` paths can leave
-        // a stale antecedent for the next chunk.
+        // a stale antecedent for the next chunk. The one addition is the lost
+        // coin-flip seed below, applied to the first chunk only.
         ctx.chain_declared_object_target = chain_declared_object_target(builder.clauses()).cloned();
+        // CR 705.2: a lost outcome's first instruction can name the object the
+        // won outcome declared; later instructions have their own antecedents.
+        ctx.seeded_outcome_target = chunk_idx == 0 && outcome_declared_object_target.is_some();
+        if ctx.seeded_outcome_target {
+            ctx.chain_declared_object_target
+                .clone_from(&outcome_declared_object_target);
+        }
         ctx.chain_declared_slots = chain_declared_slot_registry(builder.clauses());
         ctx.chain_damage_declared_slots = chain_damage_recipient_slot_registry(builder.clauses());
         if ctx.departure_subject_noun.is_some() {
@@ -57326,34 +57345,6 @@ fn parse_effect_chain_ir_body(
 
         if let Some((result, effect_text)) = imperative::try_parse_coin_flip_branch(normalized_text)
         {
-            let mut branch_def = {
-                // CR 608.2c: this fold precedes chunk_ctx's chosen-player
-                // seeding. Carry the enclosing choice into the nested parse,
-                // restoring the caller's scope when that one parse returns.
-                //
-                // The count travels with the scope: a player chosen inside the
-                // branch is appended after the enclosing choices at runtime, so
-                // its `ChosenPlayer` index must start after them.
-                let ir = match chain_chosen_player_scope.as_ref() {
-                    Some(scope) => ctx.with_player_scope(scope.clone(), |ctx| {
-                        parse_effect_chain_ir_with_damage_context(
-                            effect_text,
-                            kind,
-                            ctx,
-                            chain_chosen_player_count,
-                            Some(damage_context),
-                        )
-                    }),
-                    None => parse_effect_chain_ir_with_damage_context(
-                        effect_text,
-                        kind,
-                        ctx,
-                        chain_chosen_player_count,
-                        Some(damage_context),
-                    ),
-                };
-                lower_effect_chain_ir(&ir)
-            };
             // CR 608.2c + CR 705.2: the outcomes of one flip are mutually exclusive
             // branches, like an "If …, A on it. Otherwise, B it." pair. When the
             // outcome printed just before this one acted on the source, this
@@ -57382,13 +57373,53 @@ fn parse_effect_chain_ir_body(
                     .chain(lose_effect.iter())
                     .any(|outcome| definition_targets_self_source(outcome))
             });
+            // CR 601.2c + CR 608.2c: hand the won outcome's object to the lost
+            // outcome's parse, so the subject parser can bind its "it".
+            let won_target = match (result, previous) {
+                (CoinFlipResult::Lost, Some(index)) if !previous_outcome_acts_on_source => {
+                    coin_won_object_target(builder.clauses(), index).map(|filter| (index, filter))
+                }
+                _ => None,
+            };
+            ctx.outcome_declared_object_target =
+                won_target.as_ref().map(|(_, filter)| filter.clone());
+            let mut branch_def = {
+                // CR 608.2c: this fold precedes chunk_ctx's chosen-player
+                // seeding. Carry the enclosing choice into the nested parse,
+                // restoring the caller's scope when that one parse returns.
+                //
+                // The count travels with the scope: a player chosen inside the
+                // branch is appended after the enclosing choices at runtime, so
+                // its `ChosenPlayer` index must start after them.
+                let ir = match chain_chosen_player_scope.as_ref() {
+                    Some(scope) => ctx.with_player_scope(scope.clone(), |ctx| {
+                        parse_effect_chain_ir_with_damage_context(
+                            effect_text,
+                            kind,
+                            ctx,
+                            chain_chosen_player_count,
+                            Some(damage_context),
+                        )
+                    }),
+                    None => parse_effect_chain_ir_with_damage_context(
+                        effect_text,
+                        kind,
+                        ctx,
+                        chain_chosen_player_count,
+                        Some(damage_context),
+                    ),
+                };
+                lower_effect_chain_ir(&ir)
+            };
+            let bound = std::mem::take(&mut ctx.bound_outcome_target);
             if previous_outcome_acts_on_source {
                 rewrite_else_parent_target_to_self_ref(&mut branch_def);
-            } else if let (CoinFlipResult::Lost, Some(index)) = (result, previous) {
-                bind_coin_loss_to_won_target(
+            } else if let Some((index, _)) = won_target {
+                share_coin_won_target(
                     builder.clauses_mut(),
                     index,
                     &mut branch_def,
+                    bound,
                     effect_text,
                 );
             }
@@ -59586,6 +59617,7 @@ fn parse_effect_chain_ir_body(
             // head declared. Refreshed from the chunk after parse.
             declared_target_slots: chain_declared_target_slots.clone(),
             chain_declared_object_target: ctx.chain_declared_object_target.clone(),
+            seeded_outcome_target: ctx.seeded_outcome_target,
             // CR 601.2c + CR 608.2c: the typed declared-slot registry, published
             // with the same lifecycle as `chain_declared_object_target`.
             chain_declared_slots: ctx.chain_declared_slots.clone(),
@@ -62773,6 +62805,7 @@ fn parse_effect_chain_ir_body(
             preserve_self_damage_source(&mut clause.effect, &text_lower);
 
             let clause_declared_group = chunk_ctx.clause_declared_group.take();
+            bound_outcome_target |= chunk_ctx.bound_outcome_target;
             let mut where_x_antecedents = chunk_ctx.player_antecedents();
             if let Some(group) = clause_declared_group {
                 if chunk_ctx.where_x_player_population.is_some() {
@@ -63086,6 +63119,11 @@ fn parse_effect_chain_ir_body(
     // `take()` immediately above the loop; this line is the reason no chain's
     // declared-object-target fact can escape to its caller.
     ctx.chain_declared_object_target = outer_declared_object_target;
+    ctx.seeded_outcome_target = outer_seeded_outcome_target;
+    // Only a seeded call reports, so a nested chain cannot overwrite the answer.
+    if outcome_declared_object_target.is_some() {
+        ctx.bound_outcome_target = bound_outcome_target;
+    }
     ctx.prior_trigger_body_object_target = outer_prior_object_target;
     ctx.chain_declared_slots = outer_declared_slots;
     ctx.chain_damage_declared_slots = outer_damage_declared_slots;

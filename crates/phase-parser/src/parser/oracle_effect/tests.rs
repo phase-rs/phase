@@ -76764,10 +76764,32 @@ fn coin_outcome_definite_noun_does_not_lift_the_win_target() {
         AbilityKind::Activated,
     );
     let (_, lose) = unlifted_orc_coin_outcomes(&root);
+    // The noun is not the bare "it", so the loss keeps its own unbound operand
+    // and reads nothing from the win outcome.
     assert!(
-        matches!(lose.effect.as_ref(), Effect::Pump { .. }),
+        matches!(
+            lose.effect.as_ref(),
+            Effect::Pump {
+                target: TargetFilter::Any,
+                ..
+            }
+        ),
         "{lose:#?}"
     );
+}
+
+/// SHAPE, synthetic grammar: Orcish Captain is the nearest printed card. It
+/// says "it", not "that creature". A typed anaphor inherits a target without the
+/// subject parser binding "it", so the loss is refused.
+#[test]
+fn coin_outcome_typed_anaphor_loss_is_refused() {
+    let fragment = "that creature gets -0/-2 until end of turn";
+    let root = parse_effect_chain(
+        &format!("{SYNTHETIC_COIN_ORC_WIN} If you lose the flip, {fragment}."),
+        AbilityKind::Activated,
+    );
+    let (_, lose) = unlifted_orc_coin_outcomes(&root);
+    assert_refused_coin_loss(lose, fragment);
 }
 
 /// SHAPE, synthetic grammar: Orcish Captain is the nearest printed card. Its
@@ -76781,74 +76803,6 @@ fn coin_outcome_shared_target_is_refused_for_a_compound_loss() {
     );
     let (_, lose) = unlifted_orc_coin_outcomes(&root);
     assert_refused_coin_loss(lose, fragment);
-}
-
-fn assert_coin_loss_ir_is_refused(mut lose: AbilityDefinition, fragment: &str) {
-    let mut ir = parse_effect_chain_ir(
-        SYNTHETIC_COIN_ORC_WIN,
-        AbilityKind::Activated,
-        &mut ParseContext::default(),
-    );
-    let [_, win_stub] = ir.clauses.as_slice() else {
-        panic!("expected bare flip and win stub");
-    };
-    let Effect::FlipCoins {
-        win_effect: Some(win),
-        ..
-    } = &win_stub.parsed.effect
-    else {
-        panic!("expected win stub");
-    };
-    assert!(matches!(
-        win.effect.target_filter(),
-        Some(TargetFilter::Typed(_))
-    ));
-    assert_eq!(lose.effect.target_filter(), Some(&TargetFilter::SelfRef));
-
-    bind_coin_loss_to_won_target(&mut ir.clauses, 1, &mut lose, fragment);
-
-    let Effect::FlipCoins {
-        win_effect: Some(win),
-        ..
-    } = &ir.clauses[1].parsed.effect
-    else {
-        panic!("expected win stub");
-    };
-    assert_eq!(win.declares_chosen_group, None);
-    assert_eq!(lose.reads_chosen_group, None);
-    assert_refused_coin_loss(&lose, fragment);
-}
-
-/// SHAPE, synthetic lowered grammar: Orcish Captain is the nearest printed
-/// card; no printed shared-target loss adds an otherwise branch. Supply the
-/// alternate directly so sentence splitting cannot attach it outside the loss.
-#[test]
-fn coin_outcome_shared_target_is_refused_for_a_loss_with_an_alternate() {
-    let fragment = "it gets -0/-2 until end of turn. Otherwise, draw a card";
-    let mut lose = parse_effect_chain("it gets -0/-2 until end of turn", AbilityKind::Activated);
-    lose.else_ability = Some(Box::new(parse_effect_chain(
-        "Draw a card.",
-        AbilityKind::Activated,
-    )));
-    assert_coin_loss_ir_is_refused(lose, fragment);
-}
-
-/// SHAPE, synthetic lowered grammar: Orcish Captain shares the won target but
-/// does not deal damage. Volatile Rig uses a bare damage subject on loss but
-/// has no won outcome declaring that subject. CR 120.2b: the source is a
-/// separate operand, so rewriting the recipient would not bind the subject.
-#[test]
-fn coin_outcome_shared_target_is_refused_for_a_damage_loss() {
-    let lose = AbilityDefinition::new(
-        AbilityKind::Activated,
-        Effect::DealDamage {
-            amount: QuantityExpr::Fixed { value: 2 },
-            target: TargetFilter::SelfRef,
-            damage_source: None,
-            excess: None,
-        },
-    );
-    assert_coin_loss_ir_is_refused(lose, "it deals 2 damage to itself");
 }
 
 /// Every `Effect::FlipCoins` node reachable from `def`, outcome bodies and

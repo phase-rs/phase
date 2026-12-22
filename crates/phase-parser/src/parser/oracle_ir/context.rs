@@ -1430,6 +1430,9 @@ pub struct ParseContext {
     /// (measured at zero corpus cards — no divergent-noun demonstrative is
     /// lowered through them). `None` on the first chunk of every chain and on
     /// every standalone parse. Never serialized.
+    ///
+    /// One exception to the above: the first chunk of a lost coin-flip outcome
+    /// reads [`Self::outcome_declared_object_target`] here instead.
     pub chain_declared_object_target: Option<TargetFilter>,
     /// CR 608.2c: the reference to the player slot an ENCLOSING effect chain
     /// already declared, for a nested `parse_effect_chain_ir` whose own builder
@@ -1438,6 +1441,19 @@ pub struct ParseContext {
     /// immediately before that one call; the callee `take`s it on entry, so it is
     /// `None` everywhere else. Never serialized.
     pub enclosing_declared_player: Option<TargetFilter>,
+    /// CR 601.2c + CR 608.2c + CR 705.2: the object the won outcome of a coin flip
+    /// declares, for the nested parse of the lost outcome. Set by the coin fold
+    /// immediately before that one call; the callee `take`s it on entry and
+    /// publishes it as `chain_declared_object_target` to its first chunk only.
+    /// Never serialized.
+    pub outcome_declared_object_target: Option<TargetFilter>,
+    /// The chunk being parsed reads `outcome_declared_object_target`. Same
+    /// lifecycle as `chain_declared_object_target`. Never serialized.
+    pub seeded_outcome_target: bool,
+    /// The subject parser bound a bare "it" to the seeded outcome target. The
+    /// callee reports it from its committed first clause; the coin fold `take`s
+    /// it. Never serialized.
+    pub bound_outcome_target: bool,
     /// Ordinal of the next player-declaring clause's `ChosenGroupId`
     /// (`ChosenGroupId::declared_player`). `parse_effect_chain_ir_body` owns the
     /// running count in a chain-level local and hands it across a nested chain
