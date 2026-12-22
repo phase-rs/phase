@@ -633,9 +633,9 @@ fn activate(r: &mut GameRunner, source: ObjectId, ability_index: usize) {
     .expect("activate the ability");
 }
 
-/// Golbez with `artifacts` artifacts, returning Craw Wurm (power 6) rather than
-/// Grizzly Bears (power 2).
-fn golbez(artifacts: usize) {
+/// Golbez with `artifacts` artifacts, returning `returned` from a graveyard that
+/// holds Craw Wurm (power 6) and Grizzly Bears (power 2).
+fn golbez(artifacts: usize, returned: &str, expected: [i32; 3]) {
     let mut s = table();
     for _ in 0..artifacts {
         card(&mut s, P0, "Darksteel Relic", Zone::Battlefield);
@@ -656,29 +656,35 @@ fn golbez(artifacts: usize) {
         }
         other => panic!("expected a target choice, got {other:?}"),
     }
-    r.act(GameAction::ChooseTarget {
-        target: Some(TargetRef::Object(wurm)),
-    })
-    .expect("target the Wurm");
-    settle(&mut r);
-    assert_eq!(zone(&r, wurm), Zone::Hand);
-    assert_eq!(zone(&r, bears), Zone::Graveyard);
-    let expected = if artifacts >= 8 {
-        [20, 14, 14]
+    let (pick, left) = if returned == "Craw Wurm" {
+        (wurm, bears)
     } else {
-        [20, 20, 20]
+        (bears, wurm)
     };
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(pick)),
+    })
+    .expect("target the returned card");
+    settle(&mut r);
+    assert_eq!(zone(&r, pick), Zone::Hand);
+    assert_eq!(zone(&r, left), Zone::Graveyard);
     assert_eq!(lives(&r), expected);
 }
 
 #[test]
 fn golbez_with_eight_artifacts_drains_the_returned_cards_power() {
-    golbez(8);
+    golbez(8, "Craw Wurm", [20, 14, 14]);
+}
+
+/// The greatest power in the graveyard is not the returned card's.
+#[test]
+fn golbez_with_eight_artifacts_drains_the_lower_power_returned_card() {
+    golbez(8, "Grizzly Bears", [20, 18, 18]);
 }
 
 #[test]
 fn golbez_with_seven_artifacts_returns_the_card_without_life_loss() {
-    golbez(7);
+    golbez(7, "Craw Wurm", [20, 20, 20]);
 }
 
 /// Betor (toughness 7) plus five Colossal Dreadmaws (6 each) and `last`.
