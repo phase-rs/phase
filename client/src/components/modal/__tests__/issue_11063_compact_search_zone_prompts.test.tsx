@@ -12,7 +12,7 @@ import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts"
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
-import { ChoiceCards, ChoiceHeaderConfirm, type ChoiceCardEntry } from "../ChoiceOverlay.tsx";
+import { ChoiceCards, ChoiceHeaderConfirm, type ChoiceCardEntry, ChoiceOverlay, ConfirmButton } from "../ChoiceOverlay.tsx";
 
 // Issue #11063: on a landscape phone (about 390 CSS px tall) the Search Library
 // prompt and the effect-zone prompts ("Choose 1 card to exile", put on top or
@@ -375,6 +375,23 @@ describe("focus when the screen height changes under a prompt", () => {
 
     turn(LANDSCAPE_PHONE);
     expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
+
+  it("holds focus in the dialog while Confirm is off, and gives it back", () => {
+    const overlay = (disabled: boolean) => (
+      <ChoiceOverlay title="Choose a card" footer={<ConfirmButton onClick={vi.fn()} disabled={disabled} />}>
+        <span>cards</span>
+      </ChoiceOverlay>
+    );
+    const { rerender } = render(overlay(false));
+    const confirm = screen.getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+
+    rerender(overlay(true));
+    expect(screen.getByRole("dialog")).toHaveFocus();
+
+    rerender(overlay(false));
+    expect(confirm).toHaveFocus();
   });
 
   it("leaves focus alone when nothing focused was replaced", () => {

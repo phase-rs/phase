@@ -79,24 +79,44 @@ function ScrollEdgeFades({ canScrollUp, canScrollDown }: ScrollEdges) {
 }
 
 /**
- * A change of screen height moves a prompt's confirm between header and footer,
- * which replaces the button. Left alone the focus would fall to the page, where
- * the next Enter is a game shortcut. Returns the dialog's ref and focus handler.
+ * Keeps a prompt's focus inside its dialog; focus that falls to the page makes
+ * the next Enter a game shortcut. A change of screen height moves the confirm
+ * between header and footer, which replaces the button; and a confirm switched
+ * off cannot hold focus. Returns the dialog's ref and focus handler.
  */
 function useFocusKeptInDialog() {
   const dialogRef = useRef<HTMLDivElement>(null);
   const lastFocused = useRef<{ element: Element; confirm: number } | null>(null);
+  const switchedOff = useRef<HTMLElement | null>(null);
   const confirms = () => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>("[data-choice-confirm]") ?? []);
   const onFocus = (event: { target: Element }) => {
+    // Focus the player moved elsewhere is theirs; the dialog alone is where a switched-off confirm waits.
+    if (event.target !== dialogRef.current) switchedOff.current = null;
     lastFocused.current = { element: event.target, confirm: confirms().indexOf(event.target as HTMLElement) };
   };
   useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    const active = document.activeElement;
+    const waiting = switchedOff.current;
+    if (waiting?.isConnected && !waiting.matches(":disabled") && active === dialog) {
+      switchedOff.current = null;
+      waiting.focus({ preventScroll: true });
+      return;
+    }
     const last = lastFocused.current;
-    if (!last || last.element.isConnected) return;
+    if (!last || !dialog) return;
+    const { element } = last;
+    if (element.isConnected) {
+      if (element.matches(":disabled") && (active === element || active === document.body)) {
+        switchedOff.current = element as HTMLElement;
+        dialog.focus({ preventScroll: true });
+      }
+      return;
+    }
     lastFocused.current = null;
-    if (document.activeElement && document.activeElement !== document.body) return;
+    if (active && active !== document.body) return;
     // The same confirm in its new place; anything else leaves the dialog itself focused.
-    (confirms()[last.confirm] ?? dialogRef.current)?.focus({ preventScroll: true });
+    (confirms()[last.confirm] ?? dialog).focus({ preventScroll: true });
   });
   return { dialogRef, onFocus };
 }
