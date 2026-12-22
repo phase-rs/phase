@@ -366,13 +366,19 @@ fn is_player_leave_move(events: &[GameEvent], index: usize, batch: &BatchIndex) 
 /// CR 608.2b + CR 715.3b: a row about a spell or ability that didn't resolve already has the name
 /// that fits the failure (`stack_failure_subject`), so a later move of the card (Stomp, then
 /// Bonecrusher Giant) must not rename it.
+///
+/// CR 608.2d: a card name is chosen as the action's first step, except in a repeated loop, so its
+/// row already has the source's name from then.
 fn name_at_event_time(
     segments: &mut [LogSegment],
     event: &GameEvent,
     batch: &BatchIndex,
     from_index: usize,
 ) {
-    let already_named = matches!(event, GameEvent::StackResolved { .. });
+    let already_named = matches!(
+        event,
+        GameEvent::StackResolved { .. } | GameEvent::CardNamed { .. }
+    );
     for segment in segments {
         let LogSegment::CardName { name, object_id } = segment else {
             continue;
@@ -4819,6 +4825,13 @@ mod tests {
             };
             assert_eq!(rename_for(event, &died), "After Name");
         }
+        // So is the row of a chosen card name.
+        let card_named = || GameEvent::CardNamed {
+            player_id: PlayerId(0),
+            source_id: Some(card),
+            name: "Shock".to_string(),
+        };
+        assert_eq!(rename_for(card_named(), &died), "After Name");
 
         assert_eq!(
             rename(&[named_move(Zone::Stack, Zone::Exile, "Stack Name")]),
@@ -4860,7 +4873,9 @@ mod tests {
                 Zone::Hand,
             )),
         };
-        assert_eq!(rename(&[face_down_departure]), "");
+        let left_face_down = [face_down_departure];
+        assert_eq!(rename(&left_face_down), "");
+        assert_eq!(rename_for(card_named(), &left_face_down), "");
     }
 
     fn snapshot_move(state: &GameState, object_id: ObjectId, from: Zone, to: Zone) -> GameEvent {
