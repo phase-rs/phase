@@ -226,7 +226,7 @@ describe("GameSetupPage — cEDH bracket warning chip", () => {
   });
 
   it("shows the warning chip when the human deck is non-cEDH and cEDH mode is on", async () => {
-    // Deck with bracket 2 (Core) — not cEDH-legal.
+    // Deck with bracket 2 (Battlecruiser) — not cEDH-legal.
     seedDeck("My Deck", 2);
     setActiveDeck("My Deck");
 

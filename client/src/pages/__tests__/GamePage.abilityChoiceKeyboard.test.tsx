@@ -303,6 +303,162 @@ afterEach(() => {
   usePreferencesStore.setState({ confirmActivations: false });
 });
 
+// CR 606.1: loyalty abilities, offered together by the real ability chooser.
+const JACE_ABILITIES = [
+  { loyalty: 2, description: "+2: Each player draws a card." },
+  { loyalty: -1, description: "\u22121: Target player draws a card." },
+  { loyalty: -10, description: "\u221210: Target player mills twenty cards." },
+];
+const JACE_ACTIONS: ObjectAction[] = JACE_ABILITIES.map((_, ability_index) => ({
+  type: "ActivateAbility",
+  data: { source_id: ENGINE_ID, ability_index },
+}));
+
+/** A board with Jace Beleren; `openChooser` asks for one of its three abilities. */
+function seedJace() {
+  const jace = gameObjectFactory
+    .creature(0, 0)
+    .onBattlefield()
+    .withId(ENGINE_ID)
+    .ownedBy(0)
+    .named("Jace Beleren")
+    .build({
+      card_types: { supertypes: ["Legendary"], core_types: ["Planeswalker"], subtypes: ["Jace"] },
+      loyalty: 10,
+      abilities: JACE_ABILITIES.map(({ loyalty, description }) => ({
+        kind: "Activated",
+        cost: { type: "Loyalty", amount: loyalty },
+        description,
+        effect: { type: "Draw" },
+      })),
+    });
+  setGameStoreForTest({
+    gameState: gameStateFactory.withPlayers(0, 1).withObjects(jace).priority(0).build(),
+    legalActionsByObject: { [String(ENGINE_ID)]: JACE_ACTIONS },
+    dispatch: dispatchMock,
+  });
+}
+
+function openChooser() {
+  act(() => {
+    useUiStore.setState({ pendingAbilityChoice: { objectId: ENGINE_ID, actions: JACE_ACTIONS } });
+  });
+}
+
+function row(index: number): HTMLElement {
+  const text = JACE_ABILITIES[index].description.split(": ")[1];
+  return screen.getByRole("button", { name: new RegExp(text) });
+}
+
+describe("GamePage — a held key in the open ability chooser", () => {
+  const repeatOn = (element: Element, key: " " | "Enter") =>
+    fireEvent.keyDown(element, { key, code: key === " " ? "Space" : "Enter", repeat: true });
+  const chosen = () => dispatchMock.mock.calls.map(([action]) => action);
+  const passes = () =>
+    dispatchActionMock.mock.calls.filter(([action]) => action.type === "PassPriority").length;
+
+  async function openOnRow(user: ReturnType<typeof userEvent.setup>, index: number) {
+    seedJace();
+    render(gamePageElement());
+    openChooser();
+    await waitFor(() => expect(row(0)).toHaveFocus());
+    for (let i = 0; i < index; i++) await user.tab();
+    expect(row(index)).toHaveFocus();
+  }
+
+  it.each([
+    { way: "down", from: 0, to: 1 },
+    { way: "up", from: 2, to: 1 },
+  ])("moving a held Space $way the list chooses nothing, and the next Space chooses once", async ({ from, to }) => {
+    const user = userEvent.setup();
+    await openOnRow(user, from);
+
+    await user.keyboard("[Space>]");
+    await user.tab({ shift: to < from });
+    expect(row(to)).toHaveFocus();
+    expect(repeatOn(row(to), " ")).toBe(false);
+    await user.keyboard("[/Space]");
+    expect(chosen()).toEqual([]);
+
+    await user.keyboard(" ");
+    expect(chosen()).toEqual([JACE_ACTIONS[to]]);
+    expect(passes()).toBe(0);
+  });
+
+  it.each([
+    { way: "down", from: 0, to: 1 },
+    { way: "up", from: 2, to: 1 },
+  ])("moving a held Space $way and back after release leaves the first row usable", async ({ from, to }) => {
+    const user = userEvent.setup();
+    await openOnRow(user, from);
+
+    await user.keyboard("[Space>]");
+    repeatOn(row(from), " ");
+    await user.tab({ shift: to < from });
+    await user.keyboard("[/Space]");
+    await user.tab({ shift: to > from });
+    await user.keyboard(" ");
+
+    expect(chosen()).toEqual([JACE_ACTIONS[from]]);
+  });
+
+  it.each([
+    { way: "down", from: 0, to: 1 },
+    { way: "up", from: 2, to: 1 },
+  ])("a held Enter chooses row $from once, and its repeats do nothing after the chooser closes", async ({ from, to }) => {
+    const user = userEvent.setup();
+    await openOnRow(user, from);
+
+    await user.keyboard("{Enter>}");
+    await user.tab({ shift: to < from });
+    repeatOn(document.activeElement ?? document.body, "Enter");
+    await user.keyboard("{/Enter}");
+
+    expect(chosen()).toEqual([JACE_ACTIONS[from]]);
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+  });
+
+  it("a held Space released after the chooser closes chooses nothing and passes nothing", async () => {
+    const user = userEvent.setup();
+    await openOnRow(user, 0);
+
+    await user.keyboard("[Space>]");
+    await user.tab();
+    repeatOn(row(1), " ");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(useUiStore.getState().pendingAbilityChoice).toBeNull());
+    await user.keyboard("[/Space]");
+    expect(chosen()).toEqual([]);
+    expect(passes()).toBe(0);
+
+    // The next press is the board's again.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await user.keyboard(" ");
+    expect(passes()).toBe(1);
+  });
+
+  it.each([" ", "Enter"] as const)(
+    "a %j already held on the board chooses nothing when the chooser opens under it",
+    async (key) => {
+      const user = userEvent.setup();
+      seedJace();
+      render(gamePageElement());
+      const hold = key === " " ? "[Space>]" : "{Enter>}";
+      const release = key === " " ? "[/Space]" : "{/Enter}";
+
+      await user.keyboard(hold);
+      openChooser();
+      await waitFor(() => expect(row(0)).toHaveFocus());
+      expect(repeatOn(row(0), key)).toBe(false);
+      await user.keyboard(release);
+      expect(chosen()).toEqual([]);
+
+      await user.keyboard(key === " " ? " " : "{Enter}");
+      expect(chosen()).toEqual([JACE_ACTIONS[0]]);
+    },
+  );
+});
+
 describe("GamePage — ability chooser keyboard handoff", () => {
   /** The commander in the command zone, with one legal ninjutsu to return one attacker. */
   function seedCommanderNinjutsu() {
