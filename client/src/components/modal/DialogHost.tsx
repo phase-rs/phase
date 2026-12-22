@@ -94,6 +94,9 @@ export function isClickThroughWaitingFor(
   return getBoardChoiceView(waitingFor, objects) != null;
 }
 
+/** Longer than a dialog's own closing fade. */
+const ANSWERED_EXIT_MS = 400;
+
 function isDialogVisibleFor(waitingFor: WaitingFor | null | undefined): boolean {
   if (!waitingFor) return false;
   return !NON_DIALOG_WAITING_FOR_TYPES.has(waitingFor.type);
@@ -188,6 +191,17 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // above the board regardless of any transform framer applies.
   // Click-through is achieved with `pointer-events: none` (below), NOT by
   // un-anchoring, so board taps still reach the battlefield.
+  // An answered prompt's dialog is out of sight while its animations play, and
+  // through its own exit once the next board lands, so it never shows again.
+  const answeredPrompt = useUiStore((s) => s.answeredPrompt);
+  const setAnsweredPrompt = useUiStore((s) => s.setAnsweredPrompt);
+  const answered = answeredPrompt != null && !hasUiDialog && !clickThrough
+    && (answeredPrompt === waitingFor || !(isDialogVisibleFor(waitingFor) && canActForWaitingState));
+  useEffect(() => {
+    if (answeredPrompt == null || answeredPrompt === waitingFor) return;
+    const timer = setTimeout(() => setAnsweredPrompt(null), ANSWERED_EXIT_MS);
+    return () => clearTimeout(timer);
+  }, [answeredPrompt, waitingFor, setAnsweredPrompt]);
   const anchored = dialogVisible;
   // Any mana-payment panel is bottom-anchored and can overlap the very lands /
   // creatures the player must tap to pay (manual mana, convoke, improvise). Unlike
@@ -198,7 +212,7 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // straight through.
   const isManaPayment = waitingFor?.type === "ManaPayment";
   const peekable = anchored && (!clickThrough || isManaPayment);
-  const showPeekTab = peeked && peekable;
+  const showPeekTab = peeked && peekable && !answered;
 
   const ctxValue = useMemo<DialogPeekContext>(
     () => ({
@@ -251,7 +265,10 @@ export function DialogHost({ children }: { children: ReactNode }) {
             : { type: "spring", stiffness: 320, damping: 32 }
         }
       >
-        {children}
+        {/* Kept mounted, so a prompt that stands after all has its selection. */}
+        <div className={answered ? "contents invisible" : "contents"} inert={answered}>
+          {children}
+        </div>
       </motion.div>
       {showPeekTab ? (
         <PeekRestoreTab

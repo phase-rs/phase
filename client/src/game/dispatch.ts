@@ -737,7 +737,18 @@ async function processAction(
       ? { status: "refused", error }
       : { status: "superseded", cause: lostContextCause() });
     throw error;
+  } finally {
+    // No new board arrived, so the prompt still stands: its dialog comes back.
+    const ui = useUiStore.getState();
+    if (ui.answeredPrompt && ui.answeredPrompt === useGameStore.getState().waitingFor) ui.setAnsweredPrompt(null);
   }
+}
+
+/** True when `next` asks this player nothing, so the answered prompt's dialog
+ *  has no successor to stay up for. */
+function handsOver(next: WaitingFor, actor: number): boolean {
+  if (next.type === "Priority" || next.type === "GameOver") return true;
+  return !!next.data && "player" in next.data && next.data.player !== actor;
 }
 
 async function runAction(
@@ -783,6 +794,7 @@ async function runAction(
   // 1. Capture snapshot before WASM call
   const snapshot = useAnimationStore.getState().captureSnapshot();
   currentSnapshot = snapshot;
+  const prompt = useGameStore.getState().waitingFor;
 
   // 2. Save undo history if applicable. Five conditions must hold:
   //    a) Action is unrevealed-information (UNDOABLE_ACTIONS).
@@ -1116,6 +1128,11 @@ async function runAction(
   const { timed, reports } = splitTrailingReports(steps);
   const clears = targetsIllegalClearCount();
   if (timed.length > 0) {
+    // The engine has taken the answer: the dialog need not sit over the animations.
+    if (prompt && prompt.type !== "Priority" && actor === getPlayerId()
+      && waitingForActorMatches(prompt, gameState, actor) && handsOver(newState.waiting_for, actor)) {
+      useUiStore.getState().setAnsweredPrompt(prompt);
+    }
     await director.play({
       steps: timed, snapshotSeq: snapshotResult.seq, state: newState,
       legalActionsByObject: snapshotResult.legalResult.legalActionsByObject,

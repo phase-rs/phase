@@ -54,7 +54,7 @@ describe("DialogHost", () => {
     cleanup();
     setWaitingFor(null);
     useGameStore.setState({ gameState: null });
-    useUiStore.setState({ pendingAbilityChoice: null, enchantmentsDialogPlayer: null });
+    useUiStore.setState({ pendingAbilityChoice: null, enchantmentsDialogPlayer: null, answeredPrompt: null });
   });
 
   it("hides the peek-restore tab while the dialog is visible (un-peeked)", () => {
@@ -462,5 +462,48 @@ describe("DialogHost", () => {
     );
     const wrapper = container.firstElementChild as HTMLElement | null;
     expect(wrapper?.style.pointerEvents).toBe("none");
+  });
+});
+
+describe("DialogHost around an answered prompt", () => {
+  const asked: WaitingFor = { type: "AssignBlockerDamage", data: { player: 0, blocker_id: 20, total_damage: 2, attackers: [10, 11] } };
+  const priority: WaitingFor = { type: "Priority", data: { player: 0 } };
+
+  beforeEach(() => {
+    useGameStore.setState({ gameState: stubGameState });
+    setWaitingFor(asked);
+  });
+  afterEach(() => {
+    cleanup();
+    setWaitingFor(null);
+    useGameStore.setState({ gameState: null });
+    useUiStore.setState({ answeredPrompt: null, enchantmentsDialogPlayer: null });
+  });
+
+  const shown = () => screen.getByTestId("prompt").parentElement!;
+  const mount = () => render(<DialogHost><div data-testid="prompt" /></DialogHost>);
+
+  it("puts it out of sight and reach, through the next board", () => {
+    mount();
+    expect(shown().hasAttribute("inert")).toBe(false);
+
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    expect(shown().className).toContain("invisible");
+    expect(shown().hasAttribute("inert")).toBe(true);
+
+    act(() => setWaitingFor(priority));
+    expect(shown().className).toContain("invisible");
+  });
+
+  it("shows the next prompt, and a dialog the player opened", () => {
+    mount();
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+
+    act(() => setWaitingFor({ ...asked }));
+    expect(shown().className).not.toContain("invisible");
+
+    act(() => setWaitingFor(asked));
+    act(() => useUiStore.setState({ enchantmentsDialogPlayer: 0 }));
+    expect(shown().className).not.toContain("invisible");
   });
 });

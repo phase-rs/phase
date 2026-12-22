@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineAdapter, EngineSnapshot, GameAction, SubmitResult } from "../../adapter/types";
 import { AdapterError, AdapterErrorCode, nextSnapshotSeq } from "../../adapter/types";
+import { director } from "../../animation/director";
 import { audioManager } from "../../audio/AudioManager";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
+import { useUiStore } from "../../stores/uiStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
 import { buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory";
@@ -741,5 +743,52 @@ describe("the void dispatch API keeps its contract", () => {
     expect(useAppNotificationStore.getState().notification).toBeNull();
     useGameStore.setState({ gameMode: "spectate" });
     await expect(dispatchAction(pass, 0)).resolves.toBeUndefined();
+  });
+});
+
+describe("a dialog prompt's answer while it animates", () => {
+  const answer: GameAction = { type: "DecideOptionalEffect", data: { accept: true } };
+  const lifeLoss: SubmitResult = { events: [{ type: "LifeChanged", data: { player_id: 1, amount: -3 } }] };
+
+  function hold() {
+    const play = deferred<void>();
+    vi.spyOn(director, "play").mockImplementation(() => play.promise);
+    return play;
+  }
+
+  function seedChoice(snapshotSeq: () => number) {
+    seed({
+      submitAction: vi.fn().mockResolvedValue(lifeLoss),
+      getSnapshot: vi.fn(async () => ({ state, legalResult: legal, seq: snapshotSeq() })),
+    });
+    useGameStore.setState({ gameState: choiceState, waitingFor: choiceState.waiting_for });
+  }
+
+  it("marks the prompt answered before the next board is committed", async () => {
+    seedChoice(nextSnapshotSeq);
+    const play = hold();
+
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+    expect(useUiStore.getState().answeredPrompt).toBe(choiceState.waiting_for);
+    expect(useGameStore.getState().waitingFor).toBe(choiceState.waiting_for);
+
+    play.resolve();
+    await pending;
+    expect(useGameStore.getState().waitingFor).toEqual(state.waiting_for);
+  });
+
+  it("gives the prompt back when no newer board arrives", async () => {
+    seedChoice(() => 0);
+    useGameStore.setState({ lastCommittedSeq: 1 });
+    const play = hold();
+
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+    play.resolve();
+    await pending;
+
+    expect(useGameStore.getState().waitingFor).toBe(choiceState.waiting_for);
+    expect(useUiStore.getState().answeredPrompt).toBeNull();
   });
 });
