@@ -542,6 +542,7 @@ export function ActionButton() {
               </button>
             ) : (
               <button {...corner("main", skipArmed === "attackers" ? "attackNoneConfirm" : "attackNone", String(skipArmed), "secondary")}
+                data-corner-confirms={skipArmed === "attackers" ? "attackNone" : undefined}
                 data-corner-guard-keys=""
                 disabled={actionBlocked}
                 onClick={() => handleSkipConfirm("attackers")}
@@ -600,6 +601,7 @@ export function ActionButton() {
             ) : (
               <>
                 <button {...corner("main", skipArmed === "blockers" ? "blockNoneConfirm" : "blockNone", String(skipArmed), "secondary")}
+                  data-corner-confirms={skipArmed === "blockers" ? "blockNone" : undefined}
                   data-corner-guard-keys=""
                   disabled={actionBlocked}
                   onClick={() => handleSkipConfirm("blockers")}

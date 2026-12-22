@@ -566,6 +566,18 @@ test.describe("the change between button sets", () => {
     await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"))).toBe(true);
   });
 
+  // At this pace the confirmation's words stay hidden far longer than the gap between the two clicks.
+  test("a double click on Attack with None declares no attackers", async ({ page }) => {
+    await observeEngine(page);
+    await load(page, attackerPrompt(), "en", false, 4);
+    const none = page.locator("[data-action-button-panel]").getByRole("button", { name: "Attack with None", exact: true });
+    await expect(none).toBeEnabled();
+    await page.waitForTimeout(1500);
+    const box = (await none.boundingBox())!;
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"))).toBe(true);
+  });
+
   const watchLabels = (page: Page) => page.evaluate(() => {
     const seen = window as unknown as { labelOverlaps: string[]; labelFrames: number; recording: boolean };
     Object.assign(seen, { labelOverlaps: [], labelFrames: 0, recording: true });

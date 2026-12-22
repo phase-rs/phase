@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCornerPressGuard } from "../useCornerPressGuard";
 
 const act = vi.fn();
-function Panel({ press, keys = false }: { press: string; keys?: boolean }) {
+function Panel({ press, keys = false, confirms }: { press: string; keys?: boolean; confirms?: string }) {
   return (
     <div {...useCornerPressGuard()}>
-      <button data-corner-slot="main" data-corner-press={press} {...(keys ? { "data-corner-guard-keys": "" } : {})} onClick={() => act(press)}><span data-corner-label="">{press}</span></button>
+      <button data-corner-slot="main" data-corner-press={press} data-corner-confirms={confirms} {...(keys ? { "data-corner-guard-keys": "" } : {})} onClick={() => act(press)}><span data-corner-label="">{press}</span></button>
     </div>
   );
 }
@@ -125,6 +125,36 @@ describe("useCornerPressGuard", () => {
     down();
     click(2);
     expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
+  });
+
+  it("takes the second click of a double click on the confirmation of the action the first one took, even mid-fade", () => {
+    const view = render(<Panel press="attackNone" />);
+    down();
+    click(1);
+    view.rerender(<Panel press="attackNoneConfirm" confirms="attackNone" />);
+    fading(0.1);
+    down();
+    click(2);
+    expect(act.mock.calls).toEqual([["attackNone"], ["attackNoneConfirm"]]);
+    // The confirmation is spent: a third fast click lands on whatever comes next.
+    view.rerender(<Panel press="pass" />);
+    fading(null);
+    down();
+    click(3);
+    expect(act).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a click on a confirmation that took the button's place while the pointer was down, or that confirms another action", () => {
+    const view = render(<Panel press="attackNone" />);
+    down();
+    click(1);
+    down();
+    view.rerender(<Panel press="attackNoneConfirm" confirms="attackNone" />);
+    click(2);
+    view.rerender(<Panel press="blockNoneConfirm" confirms="blockNone" />);
+    down();
+    click(2);
+    expect(act).toHaveBeenCalledExactlyOnceWith("attackNone");
   });
 
   it("leaves keyboard clicks alone", () => {
