@@ -12,9 +12,9 @@ const ARROWS: readonly ArrowEndpoints[] = [
   { objectIds: [8, 9] },
 ];
 
-function dispatchPointer(target: EventTarget, type: string, { related, pointerType = "mouse" }: { related?: Element; pointerType?: string } = {}) {
+function dispatchPointer(target: EventTarget, type: string, { related, pointerType = "mouse", x = 0 }: { related?: Element; pointerType?: string; x?: number } = {}) {
   act(() => {
-    target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType, relatedTarget: related ?? null }));
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType, clientX: x, relatedTarget: related ?? null }));
   });
 }
 
@@ -83,6 +83,25 @@ describe("useArrowFocusTarget", () => {
     wait(1000);
 
     expect(seen.every((target) => target === null)).toBe(true);
+  });
+
+  it("waits for a mouse that moves slowly across one wide card to hold still", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+
+    dispatchPointer(card, "pointerover");
+    for (let x = 0; x <= 300; x += 30) {
+      dispatchPointer(card, "pointermove", { x });
+      wait(ARROW_FOCUS_REST_MS / 4);
+      expect(result.current).toBeNull();
+    }
+
+    // A trembling hand is still resting.
+    for (let step = 0; step < 4; step++) {
+      dispatchPointer(card, "pointermove", { x: 300 + (step % 2) * 3 });
+      wait(ARROW_FOCUS_REST_MS / 4);
+    }
+    expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 
   it("ignores a card, player or pile that no drawn arrow belongs to", () => {

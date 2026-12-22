@@ -8,9 +8,11 @@ import {
 import { useGameStore } from "../stores/gameStore.ts";
 import { useCanActForWaitingState } from "./usePlayerId.ts";
 
-/** How long the pointer or keyboard must rest before the arrows answer. A mouse
- *  crossing the board, a click and a tap are all shorter than this. */
+/** How long the pointer must hold still, or keyboard focus stay, before the
+ *  arrows answer. */
 export const ARROW_FOCUS_REST_MS = 200;
+/** A resting hand still trembles; only travel beyond this counts as moving. */
+const REST_SLOP_PX = 6;
 
 /** Every object id the element's surface stands for. A collapsed pile or a
  *  grouped stack entry draws one representative but represents all its
@@ -79,6 +81,8 @@ let keyboardTarget: ArrowFocusTarget | null = null;
 /** What has been rested on for long enough. */
 let rested: ArrowFocusTarget | null = null;
 let restTimer: number | null = null;
+/** Where the pointer was when the running rest began. */
+let restingAt = { x: 0, y: 0 };
 /** After a touch the browser can report a mouse over whatever the layout slid
  *  under the lifted finger. That is nobody's hover until a mouse really moves. */
 let mouseGone = false;
@@ -96,7 +100,11 @@ function cancelRest(): void {
  *  does not bring every arrow back in between. */
 function targetChanged(): void {
   cancelRest();
-  if (sameFocus(rested, pointerTarget ?? keyboardTarget)) return;
+  if (!sameFocus(rested, pointerTarget ?? keyboardTarget)) startRest();
+}
+
+function startRest(): void {
+  cancelRest();
   restTimer = window.setTimeout(() => {
     restTimer = null;
     rested = pointerTarget ?? keyboardTarget;
@@ -121,9 +129,15 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (!mouseGone || event.pointerType === "touch") return;
-  mouseGone = false;
-  onPointerOver(event);
+  if (mouseGone && event.pointerType !== "touch") {
+    mouseGone = false;
+    onPointerOver(event);
+  }
+  // Crossing a wide card slowly takes longer than a rest, so moving starts it over.
+  if (restTimer === null) return;
+  if (Math.hypot(event.clientX - restingAt.x, event.clientY - restingAt.y) < REST_SLOP_PX) return;
+  restingAt = { x: event.clientX, y: event.clientY };
+  startRest();
 }
 
 function onPointerOver(event: PointerEvent): void {
