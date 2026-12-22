@@ -137,6 +137,27 @@ impl PeriodItem {
     fn rebound_trigger_source(&self, replay: &GameState) -> Option<ObjectId> {
         self.trigger_source.map(|id| self.rebound_id(id, replay))
     }
+
+    /// CR 603.3d + CR 601.2c: a target answer belongs to the trigger it was announced for, or to
+    /// the cast or activation (CR 602.2b) when it was announced for none.
+    fn answers_prompt(&self, replay: &GameState) -> bool {
+        let prompt_trigger = match &replay.waiting_for {
+            WaitingFor::TriggerTargetSelection { source_id, .. } => *source_id,
+            _ => None,
+        };
+        !matches!(
+            self.action,
+            GameAction::ChooseTarget { .. } | GameAction::SelectTargets { .. }
+        ) || self.rebound_trigger_source(replay) == prompt_trigger
+    }
+}
+
+/// CR 405.5: the least stack depth `items` make a play at, above which a performance stacks.
+fn floor_of(items: &[PeriodItem]) -> usize {
+    crate::game::extremum::least(
+        (items.iter()).filter_map(|item| item.play.map(|(depth, _)| depth)),
+    )
+    .unwrap_or(0)
 }
 
 /// CR 732.2a: the plays and answers of a confirmed period, as an offer carries them to its take.
@@ -783,6 +804,25 @@ impl CountedBy {
 impl Eq for ConfirmedPeriod {}
 
 impl ConfirmedPeriod {
+    /// CR 405.5: the least stack depth the period makes a play at.
+    pub(crate) fn floor(&self) -> usize {
+        floor_of(&self.items)
+    }
+
+    /// CR 732.2a: `proposer`'s recorded answers that answer the prompt `state` holds, each naming
+    /// the objects `state` holds for it.
+    pub(crate) fn proposer_answers<'a>(
+        &'a self,
+        proposer: PlayerId,
+        state: &'a GameState,
+    ) -> impl Iterator<Item = GameAction> + 'a {
+        (self.items.iter())
+            .filter(move |item| {
+                item.seat == proposer && item.play.is_none() && item.answers_prompt(state)
+            })
+            .map(move |item| rebound(item, state))
+    }
+
     /// Whether no period was confirmed; a confirmed period of passes alone has no items.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty() && self.performance.is_none()
@@ -4344,22 +4384,12 @@ fn answer(
     choices: &mut Vec<PinnedDecision>,
     events: &mut Vec<GameEvent>,
 ) -> Result<bool, OfferRefusal> {
-    let prompt_trigger = match &replay.waiting_for {
-        WaitingFor::TriggerTargetSelection { source_id, .. } => *source_id,
-        _ => None,
-    };
     for at in candidates.clone() {
         if done[at] {
             continue;
         }
         let item = &items[at];
-        // CR 603.3d + CR 601.2c: a target answer belongs to the trigger it was announced for, or
-        // to the cast or activation (CR 602.2b) when it was announced for none.
-        if matches!(
-            item.action,
-            GameAction::ChooseTarget { .. } | GameAction::SelectTargets { .. }
-        ) && item.rebound_trigger_source(replay) != prompt_trigger
-        {
+        if !item.answers_prompt(replay) {
             continue;
         }
         if matches!(item.action, GameAction::TapForConvoke { .. }) {
@@ -4395,6 +4425,25 @@ fn answer(
         let action = keyed.unwrap_or_else(|| {
             rebind_cost_selection(&item.action, rebound(item, replay), chosen, replay)
         });
+        // CR 400.7 + CR 601.2h: in a run that asks only whether the plays can be made, a recorded
+        // payment of objects the period minted that names one the prompt does not offer is made
+        // with the prompt's one payment, since the frame may mint them in another order.
+        let forced = match (&item.action, &action, &replay.waiting_for) {
+            (
+                GameAction::SelectCards { cards: recorded },
+                GameAction::SelectCards { cards: named },
+                WaitingFor::PayCost { choices, count, .. },
+            ) if end.answers == UnaskedAnswers::Lapse
+                && item.cost_move.is_some()
+                && recorded.len() == *count
+                && recorded.iter().all(|id| item.minted_before(*id))
+                && named.iter().any(|id| !choices.contains(id)) =>
+            {
+                replay.waiting_for.forced_cost_payment()
+            }
+            _ => None,
+        };
+        let action = forced.unwrap_or(action);
         let action = if end.departed(replay) {
             reaimed_attack(action, replay)
         } else {
@@ -7544,10 +7593,7 @@ impl DefuseSearch<'_> {
             rotated.rotate_left(start);
             // CR 405.5: the plays are made above what stands on the frame's stack, which does not
             // resolve first.
-            let floor = crate::game::extremum::least(
-                (rotated.iter()).filter_map(|item| item.play.map(|(depth, _)| depth)),
-            )
-            .unwrap_or(0);
+            let floor = floor_of(&rotated);
             for item in &mut rotated {
                 if let Some((depth, prompt)) = item.play {
                     item.play = Some((depth - floor + self.frame.stack.len(), prompt));

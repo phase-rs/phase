@@ -517,7 +517,7 @@ fn is_unmodified_chain_copy(ability: &ResolvedAbility) -> bool {
         && !ability.forward_result
 }
 
-fn has_fixed_magecraft_observer(state: &GameState, controller: PlayerId) -> bool {
+pub(crate) fn has_fixed_magecraft_observer(state: &GameState, controller: PlayerId) -> bool {
     state.battlefield.iter().any(|id| {
         state.objects.get(id).is_some_and(|object| {
             object.controller == controller

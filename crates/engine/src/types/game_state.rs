@@ -34883,6 +34883,24 @@ impl WaitingFor {
         }
     }
 
+    /// CR 601.2h + CR 602.2b: the only payment an exact-count cost offering exactly its count of
+    /// objects has, since partial payments are not allowed.
+    pub(crate) fn forced_cost_payment(&self) -> Option<crate::types::actions::GameAction> {
+        match self {
+            WaitingFor::PayCost {
+                choices,
+                count,
+                min_count,
+                ..
+            } if choices.len() == *count && (*min_count == 0 || *min_count == *count) => {
+                Some(crate::types::actions::GameAction::SelectCards {
+                    cards: choices.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// Look-at-top-N states whose legal selections cannot be captured by the
     /// candidate enumerator (it lists only {empty, full-in-original-order,
     /// singletons}), so the multiplayer legality gate would wrongly reject a

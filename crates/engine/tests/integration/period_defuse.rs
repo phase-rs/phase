@@ -4,8 +4,9 @@
 use std::path::Path;
 
 use engine::ai_support::{
-    legal_actions, legal_actions_for_viewer, period_performability, shortened_priority_state,
-    DefuseBudget, Performability, PeriodVerdict,
+    legal_actions, legal_actions_for_viewer, period_performability, recorded_answer,
+    shortened_priority_state, zero_place, zero_place_shorten, DefuseBudget, Performability,
+    PeriodVerdict, ZeroPlaceStop,
 };
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::game::engine::apply;
@@ -383,6 +384,79 @@ fn a1_a2_a3_a_second_copier_or_untapper_is_no_defuse() {
     }
 }
 
+/// Passes at priority and applies `recorded_answer` at each of P0's prompts, until `stop`;
+/// returns each prompt with its answer.
+fn by_record(
+    window: &GameState,
+    state: &mut GameState,
+    stop: impl Fn(&GameState) -> bool,
+) -> Vec<(WaitingFor, GameAction)> {
+    let mut answered = Vec::new();
+    for _ in 0..120 {
+        if stop(state) {
+            return answered;
+        }
+        let player = state.waiting_for.acting_player().expect("a player acts");
+        let action = if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            GameAction::PassPriority
+        } else {
+            assert_eq!(player, P0, "{:?}", state.waiting_for);
+            let action = recorded_answer(window, state).expect("a recorded answer");
+            answered.push((state.waiting_for.clone(), action.clone()));
+            action
+        };
+        let actor = engine::game::turn_control::authorized_submitter_for_player(state, player);
+        apply(state, actor, action).expect("a step");
+    }
+    panic!("no stop: {:?}", state.waiting_for);
+}
+
+/// CR 732.2a + CR 603.3d: the proposer's recorded answers at the copy loop's prompts. Pestermite's
+/// "When this creature enters, you may tap or untap target permanent." is accepted with its untap
+/// branch; Kiki-Jiki's copy targets the nontoken Pestermite, and the new token's trigger targets
+/// Kiki-Jiki, the answer recorded for that trigger rather than the activation's.
+#[test]
+fn ra_recorded_answers_answer_their_own_prompts() {
+    let (mut base, kiki, pestermite) = kiki_offer(false, &[]);
+    for (name, zone) in SWORDS {
+        plant(&mut base, name, P1, zone);
+    }
+    let window = declare(base);
+    let mut state = shortened_priority_state(&window, P1, &SHORTEN_0).expect("place 0");
+    let answered = by_record(&window, &mut state, at_empty_stack);
+    let [(WaitingFor::OptionalEffectChoice { .. }, may), (WaitingFor::ChooseOneOfBranch { branches, .. }, GameAction::ChooseBranch { index })] =
+        answered.as_slice()
+    else {
+        panic!("{answered:?}");
+    };
+    assert_eq!(*may, GameAction::DecideOptionalEffect { accept: true });
+    assert_eq!(branches[*index].description.as_deref(), Some("untap"));
+    assert!(!state.objects[&kiki].tapped);
+
+    apply(
+        &mut state,
+        P0,
+        GameAction::ActivateAbility {
+            source_id: kiki,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("activate Kiki-Jiki");
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ));
+    let copy = recorded_answer(&window, &state).expect("the copy target");
+    assert_eq!(target_of(&copy), Some(pestermite));
+    apply(&mut state, P0, copy).expect("target Pestermite");
+    by_record(&window, &mut state, |state| {
+        matches!(state.waiting_for, WaitingFor::TriggerTargetSelection { .. })
+    });
+    let untap = recorded_answer(&window, &state).expect("the trigger's target");
+    assert_eq!(target_of(&untap), Some(kiki));
+}
+
 // ------------------------------------------------------------------ the Familiar dump
 
 const FEEDER: ObjectId = ObjectId(5);
@@ -510,6 +584,67 @@ fn b12b_a_repetition_ending_the_game_is_performed() {
 fn b13_at_one_life_the_first_repetition_ends_the_game() {
     let (_, a) = bolt_samwise(1);
     assert_eq!(f_and_s(&a).1, Performs);
+}
+
+/// S′ (CR 608.2b): each stop of F′'s read, settled by passes to P0's empty-stack priority.
+fn s_primes(a: &Answered) -> Vec<PeriodVerdict> {
+    let (read, _) = judged(&a.window, &a.f, 128);
+    assert_eq!(read.verdict, Cannot);
+    assert!(!read.stops.is_empty());
+    (read.stops.into_iter())
+        .map(|stop| verdict(&a.window, &Loop::Familiar.settle(stop, at_empty_stack)))
+        .collect()
+}
+
+/// Cauldron Familiar's "Sacrifice a Food" is paid by any Food: the stop's return is paid with the
+/// one Food its prompt offers, though the period minted its recorded Food in another order.
+#[test]
+fn u1_a_minted_food_cost_is_paid_with_the_food_offered() {
+    let (_, a) = bolt_samwise(12);
+    let read = s_primes(&a);
+    assert!(read.iter().all(|v| *v == Cannot), "{read:?}");
+}
+
+/// Exiling the only outlet: a filler run that would pay a cost with a recorded non-minted object
+/// keeps its recorded selection and stops there.
+#[test]
+fn u1b_a_recorded_unminted_cost_is_not_forced() {
+    let a = swords_at(&familiar(&[]), FEEDER);
+    let read = s_primes(&a);
+    assert!(read.iter().all(|v| *v == Cannot), "{read:?}");
+}
+
+/// CR 732.2b + CR 405.5: the Bolt window's zero place, its Bolt answer on Samwise Gamgee, and the
+/// frame that answer settles at.
+#[test]
+fn zp1_the_zero_place_holds_the_bolt_answer_and_settles_below_the_food_trigger() {
+    let mut base = familiar(&[]);
+    let bolt = plant(&mut base, "Lightning Bolt", P1, Zone::Hand);
+    plant(&mut base, "Mountain", P1, Zone::Battlefield);
+    let window = declare(base);
+    let stop = ZeroPlaceStop::Loop {
+        proposer: P0,
+        floor: 0,
+    };
+    assert_eq!(zero_place_shorten(&window, P1), Some((SHORTEN_0, stop)));
+    let zero = zero_place(&window, P1).expect("a zero place");
+    assert_eq!((&zero.shorten, zero.stop), (&SHORTEN_0, stop));
+    let answer = (zero.answers.iter())
+        .find(|answer| match answer.actions.as_slice() {
+            [GameAction::CastSpell { object_id, .. }, pick] => {
+                *object_id == bolt && target_of(pick) == Some(SAMWISE)
+            }
+            _ => false,
+        })
+        .expect("Bolt on Samwise Gamgee");
+    assert_eq!(answer.entries.len(), 1);
+    let bolt_resolved = Loop::Familiar.settle(answer.end.clone(), |state| {
+        has_priority(state, P0) && !state.stack.iter().any(|e| answer.entries.contains(&e.id))
+    });
+    assert_eq!(bolt_resolved.stack.len(), 1, "Samwise's Food trigger");
+    assert!(!stop.settled(&bolt_resolved, &answer.entries));
+    let s = Loop::Familiar.settle(bolt_resolved, at_empty_stack);
+    assert!(stop.settled(&s, &answer.entries));
 }
 
 /// P0 performs the Familiar loop by hand, declining the "you may" and sacrificing the newest
