@@ -977,4 +977,32 @@ describe("useNudgeYieldsToCards subscriptions", () => {
     expect(result.current).toBe("sandbox");
     expect(hint!.hasAttribute("data-rail-covering")).toBe(true);
   });
+
+  it("gives up a showing hint once a creature moves under it and another is clear of creatures", async () => {
+    const lands = element({ "data-player-cards": "" }, pane);
+    const land = element({ "data-permanent-card": "land-2" }, lands);
+    rects.set(land, { left: 1400, right: 1460, top: 225, bottom: 250 });
+    const creatures = element({ "data-player-cards": "", "data-debug-label": "Creatures" }, pane);
+    const creature = element({ "data-permanent-card": "bear-2" }, creatures);
+    rects.set(creature, { left: 1400, right: 1460, top: 60, bottom: 90 });
+    const draw = (id: string, height: number) => {
+      document.querySelector("[data-rail-nudge]")?.remove();
+      hint = element({ "data-rail-nudge": id });
+      rail.prepend(hint);
+      rects.set(hint, { left: 1300, right: RAIL.right, top: 250 - height, bottom: 250 });
+      rects.set(rail, { ...RAIL, top: 250 - height });
+    };
+    draw("flow", 60);
+    const { result } = renderHook(() => useFittingRailNudge(["flow", "sandbox"], "split"));
+    // Neither is free: the other is measured, then the first keeps its place.
+    expect(result.current).toBe("sandbox");
+    draw("sandbox", 30);
+    await flushMutations();
+    expect(result.current).toBe("flow");
+    draw("flow", 60);
+    await flushMutations();
+    rects.set(creature, { left: 1400, right: 1460, top: 195, bottom: 215 });
+    reportResize(creatures);
+    expect(result.current).toBe("sandbox");
+  });
 });

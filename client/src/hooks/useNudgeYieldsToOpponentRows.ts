@@ -449,17 +449,23 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
       // Found covering as drawn: not chosen as such again in this measure.
       if (drawn && !allowed(drawn)) rejected.add(drawn);
       else if (drawn && !free(drawn)) crowded.add(drawn);
-      // A hint gives up its place where it may no longer stand, or where another has a free spot and it has none.
-      const held = heldRef.current;
-      if (held && (!ids.includes(held) || !allowed(held) || (!free(held) && ids.some(free)))) heldRef.current = null;
+      // Best first: a free spot, then clear of the viewer's creatures and hand, then anywhere the opponents' cards allow.
       // With no free spot a hint still shows: better over some of the viewer's own cards than never seen.
-      const next = heldRef.current ?? ids.find(free)
-        ?? ids.find((id) => allowed(id) && clearOf(id, ownGuarded)) ?? ids.find(allowed) ?? null;
-      if (nudge && next !== null && next === drawn) {
-        heldRef.current = drawn;
+      const rank = (id: string) =>
+        !allowed(id) ? null : free(id) ? 0 : clearOf(id, ownGuarded) ? 1 : 2;
+      const ranked = ids.map((id) => ({ id, tier: rank(id) })).filter((entry) => entry.tier !== null);
+      const best = Math.min(...ranked.map((entry) => entry.tier!));
+      // The hint last drawn keeps its place among the best; a better spot for another takes over.
+      const next = ranked.find((entry) => entry.tier === best && entry.id === heldRef.current)?.id
+        ?? ranked.find((entry) => entry.tier === best)?.id ?? null;
+      if (nudge) {
         // A hint standing over a card closes on a tap anywhere on it.
-        nudge.toggleAttribute("data-rail-covering", !free(drawn));
+        const tip = nudge.getBoundingClientRect();
+        nudge.toggleAttribute("data-rail-covering", own.some((box) =>
+          box.right > tip.left && box.left < tip.right && box.bottom > tip.top && box.top < tip.bottom));
       }
+      if (next === null) heldRef.current = null;
+      else if (next === drawn) heldRef.current = drawn;
       return next;
     };
     // From an observer, apply a change before the frame is painted. The commit
