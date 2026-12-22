@@ -33,6 +33,7 @@ use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::format::{DeckCopyLimit, DeckSizeOverride};
 use crate::types::keywords::{
     BloodthirstValue, BuybackCost, CyclingCost, EchoCost, EntwineCost, Keyword, PartnerType,
+    SuspendCount,
 };
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use crate::types::phase::Phase;
@@ -9843,15 +9844,18 @@ fn is_amplify_etb_replacement(replacement: &ReplacementDefinition, expected_n: u
 }
 
 /// CR 702.62a: Each face carrying `Keyword::Suspend { count, cost }` gets two exile triggers.
-/// A fixed count also gets a hand ability.
+/// A printed count, N or X, also gets a hand ability.
 ///
-///   1. **Hand special action** (fixed counts only, CR 116.2f)
+///   1. **Hand special action** (CR 116.2f)
 ///      ("Rather than cast this card from your hand,
 ///      you may pay [cost] and exile it with N time counters on it. This action
 ///      doesn't use the stack."). Modeled as an activated ability with
 ///      `activation_zone = Hand` and `ActivationRestriction::MatchesCardCastTiming`
 ///      (CR 702.62a "if you could begin to cast this card by putting it onto the
 ///      stack from your hand"). Cost is composite (mana + exile self from hand).
+///      "Suspend X" (CR 107.3d) places `Variable("X")` counters, the X announced
+///      for the {X} in that mana cost, and carries the printed "X can't be 0."
+///      as the ability's `min_x_value`.
 ///
 ///   2. **Upkeep counter-removal trigger** ("At the beginning of your upkeep,
 ///      if this card is suspended, remove a time counter from it.") fires from
@@ -9881,7 +9885,7 @@ pub fn synthesize_suspend(face: &mut CardFace) {
     use crate::types::ability::ActivationRestriction;
 
     // Find the first Suspend keyword. Cards do not print multiple Suspends.
-    let Some((time_counters, suspend_cost)) = face.keywords.iter().find_map(|k| match k {
+    let Some((suspend_count, suspend_cost)) = face.keywords.iter().find_map(|k| match k {
         Keyword::Suspend { count, cost } => Some((*count, cost.clone())),
         _ => None,
     }) else {
@@ -9898,9 +9902,10 @@ pub fn synthesize_suspend(face: &mut CardFace) {
                     if *counter_type == CounterType::Time
             )
     });
-    // CR 702.62a: no card prints suspend 0 ("X can't be 0", Aeon Chronicler); a count of 0 is
-    // the placeholder for an unread X, whose cost reads {0} too.
-    if time_counters > 0 && !already_has_activation {
+    if let Some(time_counters) = suspend_count
+        .time_counters()
+        .filter(|_| !already_has_activation)
+    {
         let composite_cost = AbilityCost::Composite {
             costs: vec![
                 AbilityCost::Mana {
@@ -9921,15 +9926,17 @@ pub fn synthesize_suspend(face: &mut CardFace) {
             // takes the canonical `as_str()` value ("time").
             Effect::PutCounter {
                 counter_type: CounterType::Time,
-                count: QuantityExpr::Fixed {
-                    value: time_counters as i32,
-                },
+                count: time_counters,
                 target: TargetFilter::SelfRef,
             },
         )
         .cost(composite_cost)
         .activation_restrictions(vec![ActivationRestriction::MatchesCardCastTiming]);
         def.activation_zone = Some(Zone::Hand);
+        def.min_x_value = match suspend_count {
+            SuspendCount::Fixed(_) => 0,
+            SuspendCount::X { min } => min,
+        };
         face.abilities.push(def);
     }
 
@@ -20335,13 +20342,52 @@ mod suspend_synthesis_tests {
     fn suspend_face(count: u32) -> CardFace {
         let mut face = CardFace::default();
         face.keywords.push(Keyword::Suspend {
-            count,
+            count: SuspendCount::Fixed(count),
             cost: ManaCost::Cost {
                 shards: vec![ManaCostShard::Blue],
                 generic: 0,
             },
         });
         face
+    }
+
+    /// CR 107.3d + CR 702.62a: suspend X places the X chosen for its {X} cost, with the
+    /// printed floor on the ability. A bare suspend, with no N, has no hand ability.
+    #[test]
+    fn synthesize_suspend_x_binds_the_count_and_floor_to_the_hand_ability() {
+        let cost = crate::types::mana::parse_mtgjson_mana_cost("{X}{3}{R}");
+        for min in [0, 1] {
+            let mut face = CardFace::default();
+            face.keywords.push(Keyword::Suspend {
+                count: SuspendCount::X { min },
+                cost: cost.clone(),
+            });
+            synthesize_suspend(&mut face);
+            synthesize_suspend(&mut face);
+            let [activation] = face.abilities.as_slice() else {
+                panic!("one hand ability, got {:?}", face.abilities);
+            };
+            assert_eq!(activation.activation_zone, Some(Zone::Hand));
+            assert_eq!(activation.min_x_value, min);
+            assert!(matches!(
+                &*activation.effect,
+                Effect::PutCounter {
+                    counter_type: CounterType::Time,
+                    count: QuantityExpr::Ref { qty: QuantityRef::Variable { name } },
+                    target: TargetFilter::SelfRef,
+                } if name == "X"
+            ));
+            let Some(AbilityCost::Composite { costs }) = &activation.cost else {
+                panic!("composite cost, got {:?}", activation.cost);
+            };
+            assert_eq!(costs[0], AbilityCost::Mana { cost: cost.clone() });
+            assert_eq!(face.triggers.len(), 2);
+        }
+
+        let mut bare = suspend_face(0);
+        synthesize_suspend(&mut bare);
+        assert!(bare.abilities.is_empty());
+        assert_eq!(bare.triggers.len(), 2);
     }
 
     /// CR 702.62a: Suspend synthesizes (a) a hand-activated alt-cost ability,
@@ -20489,7 +20535,7 @@ mod suspend_synthesis_tests {
     #[test]
     fn triggers_for_granted_suspend_returns_upkeep_and_cast_triggers() {
         let granted = Keyword::Suspend {
-            count: 0,
+            count: SuspendCount::Fixed(0),
             cost: ManaCost::Cost {
                 shards: vec![],
                 generic: 0,
@@ -20507,7 +20553,7 @@ mod suspend_synthesis_tests {
         // A non-zero printed Suspend N returns the identical shared instances —
         // the triggers are SelfRef-scoped and parameter-free.
         let printed = Keyword::Suspend {
-            count: 4,
+            count: SuspendCount::Fixed(4),
             cost: ManaCost::Cost {
                 shards: vec![ManaCostShard::Blue],
                 generic: 2,
@@ -20526,7 +20572,7 @@ mod suspend_synthesis_tests {
     #[test]
     fn trigger_matches_keyword_kind_identifies_suspend_triggers() {
         let suspend = Keyword::Suspend {
-            count: 0,
+            count: SuspendCount::Fixed(0),
             cost: ManaCost::Cost {
                 shards: vec![],
                 generic: 0,

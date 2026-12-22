@@ -16,7 +16,7 @@ use engine::game::restrictions::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{ChosenAttribute, Effect, TargetFilter};
+use engine::types::ability::{ChosenAttribute, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -24,7 +24,7 @@ use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
+use engine::types::keywords::{Keyword, SuspendCount};
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaCost, ManaType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -43,6 +43,10 @@ const BENALISH_COMMANDER: &str = "Benalish Commander's power and toughness are e
 const DETRITIVORE: &str = "Detritivore's power and toughness are each equal to the number of nonbasic land cards in your opponents' graveyards.\nSuspend X—{X}{3}{R}. X can't be 0. (Rather than cast this card from your hand, you may pay {X}{3}{R} and exile it with X time counters on it. At the beginning of your upkeep, remove a time counter. When the last is removed, you may cast it without paying its mana cost. It has haste.)\nWhenever a time counter is removed from this card while it's exiled, destroy target nonbasic land.";
 const FUNGAL_BEHEMOTH: &str = "Fungal Behemoth's power and toughness are each equal to the number of +1/+1 counters on creatures you control.\nSuspend X—{X}{G}{G}. X can't be 0. (Rather than cast this card from your hand, you may pay {X}{G}{G} and exile it with X time counters on it. At the beginning of your upkeep, remove a time counter. When the last is removed, you may cast it without paying its mana cost. It has haste.)\nWhenever a time counter is removed from this card while it's exiled, you may put a +1/+1 counter on target creature.";
 const ROILING_HORROR: &str = "Roiling Horror's power and toughness are each equal to your life total minus the life total of an opponent with the most life.\nSuspend X—{X}{B}{B}{B}. X can't be 0. (Rather than cast this card from your hand, you may pay {X}{B}{B}{B} and exile it with X time counters on it. At the beginning of your upkeep, remove a time counter. When the last is removed, you may cast it without paying its mana cost. It has haste.)\nWhenever a time counter is removed from this card while it's exiled, target player loses 1 life and you gain 1 life.";
+const LAIR_OF_THE_HYDRA: &str = "If you control two or more other lands, this land enters tapped.\n{T}: Add {G}.\n{X}{G}: Until end of turn, this land becomes an X/X green Hydra creature. It's still a land. X can't be 0.";
+const SOMBERWALD_SAGE: &str =
+    "{T}: Add three mana of any one color. Spend this mana only to cast creature spells.";
+const INSPIRING_STATUARY: &str = "Nonartifact spells you cast have improvise. (Your artifacts can help cast those spells. Each artifact you tap after you're done activating mana abilities pays for {1}.)";
 const STEEL_GOLEM: &str = "You can't cast creature spells.";
 const MEDDLING_MAGE: &str = "As this creature enters, choose a nonland card name.\nSpells with the chosen name can't be cast.";
 const RULE_OF_LAW: &str = "Each player can't cast more than one spell each turn.";
@@ -628,57 +632,351 @@ fn d1_block_reasons() {
     }
 }
 
-#[test]
-fn x1_suspend_x_has_no_hand_ability() {
-    for (name, cost, text) in [
-        ("Aeon Chronicler", "{3}{U}{U}", AEON_CHRONICLER),
-        ("Benalish Commander", "{3}{W}", BENALISH_COMMANDER),
-        ("Detritivore", "{2}{R}{R}", DETRITIVORE),
-        ("Fungal Behemoth", "{3}{G}", FUNGAL_BEHEMOTH),
-        ("Roiling Horror", "{3}{B}{B}", ROILING_HORROR),
-    ] {
-        let (r, card) = board(|s| creature_card(s, P0, name, (0, 0), cost, text));
-        let obj = &r.state().objects[&card];
-        assert!(
-            obj.keywords
-                .iter()
-                .any(|k| matches!(k, Keyword::Suspend { .. })),
-            "{name}"
-        );
-        assert_eq!(suspend_index(&r, card), None, "{name}");
-        assert!(
-            !legal_actions(r.state()).iter().any(
-                |a| matches!(a, GameAction::ActivateAbility { source_id, .. } if *source_id == card)
-            ),
-            "{name}"
-        );
-        let has_trigger = |matches: fn(&Effect) -> bool| {
-            obj.base_trigger_definitions.iter().any(|t| {
-                t.trigger_zones == [Zone::Exile]
-                    && t.execute.as_ref().is_some_and(|a| matches(&a.effect))
-            })
-        };
-        assert!(
-            has_trigger(|e| matches!(
-                e,
-                Effect::RemoveCounter {
-                    target: TargetFilter::SelfRef,
-                    ..
-                }
-            )),
-            "{name}"
-        );
-        assert!(
-            has_trigger(|e| matches!(
-                e,
-                Effect::CastFromZone {
-                    target: TargetFilter::SelfRef,
-                    ..
-                }
-            )),
-            "{name}"
-        );
+/// CR 107.3d: every printed "Suspend X" card, its mana cost and its suspend cost's mana
+/// other than {X}.
+const SUSPEND_X_CARDS: [(&str, &str, &str, u32); 5] = [
+    ("Aeon Chronicler", "{3}{U}{U}", AEON_CHRONICLER, 4),
+    ("Benalish Commander", "{3}{W}", BENALISH_COMMANDER, 2),
+    ("Detritivore", "{2}{R}{R}", DETRITIVORE, 4),
+    ("Fungal Behemoth", "{3}{G}", FUNGAL_BEHEMOTH, 2),
+    ("Roiling Horror", "{3}{B}{B}", ROILING_HORROR, 3),
+];
+
+fn detritivore(s: &mut GameScenario) -> ObjectId {
+    creature_card(s, P0, "Detritivore", (0, 0), "{2}{R}{R}", DETRITIVORE)
+}
+
+/// Detritivore in hand beside `mountains` Mountains, and whatever `setup` adds.
+fn detritivore_board<T>(
+    mountains: usize,
+    setup: impl FnOnce(&mut GameScenario) -> T,
+) -> (GameRunner, ObjectId, Vec<ObjectId>, T) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        s.with_library_top(player, &["Wastes"; 8]);
     }
+    let lands = (0..mountains)
+        .map(|_| s.add_basic_land(P0, ManaColor::Red))
+        .collect();
+    let extra = setup(&mut s);
+    let card = detritivore(&mut s);
+    let mut r = s.build();
+    window(&mut r, P0, Phase::PreCombatMain);
+    (r, card, lands, extra)
+}
+
+/// The legal range of the X choice `P0` faces.
+fn x_range(r: &GameRunner) -> (u32, u32) {
+    match r.state().waiting_for {
+        WaitingFor::ChooseXValue {
+            player: P0,
+            min,
+            max,
+            ..
+        } => (min, max),
+        ref other => panic!("expected the X choice, got {other:?}"),
+    }
+}
+
+fn tapped_lands(r: &GameRunner) -> usize {
+    r.state()
+        .objects
+        .values()
+        .filter(|obj| obj.tapped && obj.card_types.core_types.contains(&CoreType::Land))
+        .count()
+}
+
+fn time_counters(r: &GameRunner, card: ObjectId) -> u32 {
+    r.state().objects[&card]
+        .counters(Reader::Outside)
+        .get(&CounterType::Time)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// CR 107.3d + CR 702.62a: the player suspending the card chooses X just before paying,
+/// X can't be 0, and the card is exiled with X time counters without using the stack.
+#[test]
+fn x1_suspend_x_pays_and_places_the_chosen_x() {
+    for (name, cost, text, fixed_mana) in SUSPEND_X_CARDS {
+        let (mut r, card) = board(|s| creature_card(s, P0, name, (0, 0), cost, text));
+        assert!(
+            r.state().objects[&card].keywords.iter().any(|k| matches!(
+                k,
+                Keyword::Suspend {
+                    count: SuspendCount::X { min: 1 },
+                    ..
+                }
+            )),
+            "{name}"
+        );
+        let action = suspend_action(&r, card);
+        assert!(legal_actions(r.state()).contains(&action), "{name}");
+        r.act(action).expect("suspend X begins");
+        assert_eq!(x_range(&r).0, 1, "{name}");
+        assert_eq!(r.state().objects[&card].zone, Zone::Hand, "{name}");
+        assert_eq!(tapped_lands(&r), 0, "{name}");
+
+        assert!(r.act(GameAction::ChooseX { value: 0 }).is_err(), "{name}");
+        assert_eq!(x_range(&r).0, 1, "{name}");
+
+        let result = r.act(GameAction::ChooseX { value: 2 }).expect("X is 2");
+        check_suspend_delivery(&r, card, 2);
+        assert_counter_event(&result.events, card, 2);
+        assert_eq!(tapped_lands(&r) as u32, fixed_mana + 2, "{name}");
+    }
+}
+
+/// CR 107.3d: backing out of the X choice leaves the card in hand with nothing paid.
+#[test]
+fn x2_canceling_the_x_choice_pays_nothing() {
+    let (mut r, card, ..) = detritivore_board(6, |_| ());
+    r.act(suspend_action(&r, card)).expect("suspend X begins");
+    assert_eq!(x_range(&r), (1, 2));
+    let choices: Vec<u32> = legal_actions(r.state())
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::ChooseX { value } => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(choices, [1, 2]);
+    r.act(GameAction::CancelCast)
+        .expect("the X choice can be canceled");
+    assert_eq!(r.state().objects[&card].zone, Zone::Hand);
+    assert_eq!(tapped_lands(&r), 0);
+    assert_eq!(time_counters(&r, card), 0);
+    assert!(legal_actions(r.state()).contains(&suspend_action(&r, card)));
+}
+
+/// CR 118.3 + CR 107.3d: mana for {3}{R} alone can't suspend Detritivore, whose X can't
+/// be 0. One more Mountain can, for exactly X = 1.
+#[test]
+fn x3_the_lowest_x_must_be_affordable() {
+    for (mountains, payable) in [(4, false), (5, true)] {
+        let (mut r, card, ..) = detritivore_board(mountains, |_| ());
+        let actions = [suspend_action(&r, card), manual_suspend(&r, card)];
+        let offered = legal_actions(r.state());
+        assert_eq!(
+            actions.iter().any(|action| offered.contains(action)),
+            payable,
+            "{mountains} Mountains"
+        );
+        if payable {
+            r.act(actions[0].clone()).expect("suspend X begins");
+            assert_eq!(x_range(&r), (1, 1));
+            r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+            check_suspend_delivery(&r, card, 1);
+        } else {
+            for action in actions {
+                assert!(r.act(action).is_err());
+                assert_eq!(r.state().objects[&card].zone, Zone::Hand);
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+            }
+        }
+    }
+}
+
+/// CR 118.3: three lands cover Benalish Commander's lowest suspend cost, {1}{W}{W}, in
+/// amount, but it takes two Plains to pay it. Neither payment mode is offered below that.
+#[test]
+fn x3_the_colored_part_must_be_payable() {
+    for (plains, payable) in [(1, false), (2, true)] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        for i in 0..3 {
+            s.add_basic_land(
+                P0,
+                if i < plains {
+                    ManaColor::White
+                } else {
+                    ManaColor::Green
+                },
+            );
+        }
+        let card = creature_card(
+            &mut s,
+            P0,
+            "Benalish Commander",
+            (0, 0),
+            "{3}{W}",
+            BENALISH_COMMANDER,
+        );
+        let mut r = s.build();
+        assert!(restriction_alone(&r, P0, card));
+        for action in [suspend_action(&r, card), manual_suspend(&r, card)] {
+            let mut copy = GameRunner::from_state(r.state().clone());
+            assert_eq!(copy.act(action).is_ok(), payable, "{plains} Plains");
+        }
+        let offered = legal_actions(r.state());
+        assert_eq!(offered.contains(&suspend_action(&r, card)), payable);
+        assert!(!offered.contains(&manual_suspend(&r, card)));
+        if payable {
+            r.act(suspend_action(&r, card)).expect("suspend X begins");
+            r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+            check_suspend_delivery(&r, card, 1);
+        }
+    }
+}
+
+/// CR 107.3a + CR 118.3: the floor binds any activated ability with "X can't be 0.".
+/// {G} alone would pay Lair of the Hydra's {X}{G} for X = 0 only, so it isn't offered.
+#[test]
+fn x3_an_activated_ability_is_offered_only_at_its_lowest_x() {
+    for (forests, payable) in [(1, false), (2, true)] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        for _ in 0..forests {
+            s.add_basic_land(P0, ManaColor::Green);
+        }
+        let lair = s
+            .add_land_from_oracle(P0, "Lair of the Hydra", LAIR_OF_THE_HYDRA)
+            .id();
+        let mut r = s.build();
+        // Its own mana ability would pay for X.
+        r.state_mut().objects.get_mut(&lair).unwrap().tapped = true;
+        let ability_index = r.state().objects[&lair]
+            .abilities
+            .iter()
+            .position(|ability| ability.min_x_value == 1)
+            .expect("the animation ability can't have X = 0");
+        let animate = GameAction::ActivateAbility {
+            source_id: lair,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        };
+        assert_eq!(legal_actions(r.state()).contains(&animate), payable);
+        assert_eq!(r.act(animate).is_ok(), payable, "{forests} Forests");
+        if payable {
+            assert_eq!(x_range(&r), (1, 1));
+        }
+    }
+}
+
+/// CR 116.2f + CR 106.6 + CR 702.126a: suspending isn't casting, so creature-spell mana
+/// and improvise neither pay the suspend cost nor raise the X the player may choose.
+#[test]
+fn x4_spell_only_payments_do_not_fund_suspend_x() {
+    for mountains in [4, 5] {
+        let (mut r, card, lands, (sage, statuary)) = detritivore_board(mountains, |s| {
+            let sage = s
+                .add_creature_from_oracle(P0, "Somberwald Sage", 0, 1, SOMBERWALD_SAGE)
+                .id();
+            let statuary = s
+                .add_artifact_from_oracle(P0, "Inspiring Statuary", INSPIRING_STATUARY)
+                .id();
+            (sage, statuary)
+        });
+        // Reach guard: the same two permanents do fund casting the card.
+        let mut casting = GameRunner::from_state(r.state().clone());
+        for land in lands.iter().skip(1) {
+            casting.state_mut().objects.get_mut(land).unwrap().tapped = true;
+        }
+        assert!(can_cast_object_now(casting.state(), P0, card));
+
+        if mountains == 4 {
+            assert!(!legal_actions(r.state()).contains(&suspend_action(&r, card)));
+            assert!(!legal_actions(r.state()).contains(&manual_suspend(&r, card)));
+            continue;
+        }
+        r.act(suspend_action(&r, card)).expect("suspend X begins");
+        assert_eq!(x_range(&r), (1, 1));
+        r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+        check_suspend_delivery(&r, card, 1);
+        assert!(!r.state().objects[&sage].tapped);
+        assert!(!r.state().objects[&statuary].tapped);
+    }
+}
+
+/// CR 601.2g + CR 107.3d: a manual payment chooses X, then opens the mana window for the
+/// locked total.
+#[test]
+fn x5_manual_suspend_x_chooses_x_before_the_mana_window() {
+    let (mut r, card, lands, ()) = detritivore_board(6, |_| ());
+    r.act(manual_suspend(&r, card)).expect("suspend X begins");
+    assert_eq!(x_range(&r), (1, 2));
+    r.act(GameAction::ChooseX { value: 2 }).expect("X is 2");
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    assert_eq!(
+        r.state().pending_cast.as_ref().expect("payment root").cost,
+        parse_mtgjson_mana_cost("{5}{R}")
+    );
+    for land in lands {
+        tap_land(&mut r, land);
+    }
+    let finished = r
+        .act(GameAction::PassPriority)
+        .expect("the suspend is paid");
+    check_suspend_delivery(&r, card, 2);
+    assert_counter_event(&finished.events, card, 2);
+    assert_eq!(payment_pool(&r).total(), 0);
+}
+
+/// CR 702.62a, clause by clause for Detritivore: each upkeep removal from the exiled card
+/// destroys a nonbasic land, and removing the last counter casts it for free with haste.
+#[test]
+fn x6_detritivore_destroys_a_land_per_counter_then_is_cast() {
+    let (mut r, card, _, [first, second]) = detritivore_board(6, |s| {
+        // Two nonbasic lands to destroy, and one already in the graveyard so the
+        // creature is not 0/0 whichever land goes last.
+        s.add_land_to_graveyard(P1, "Command Tower");
+        ["Wasteland", "Strip Mine"]
+            .map(|name| s.add_land_from_oracle(P1, name, "{T}: Add {C}.").id())
+    });
+    r.act(suspend_action(&r, card)).expect("suspend X begins");
+    r.act(GameAction::ChooseX { value: 2 }).expect("X is 2");
+    check_suspend_delivery(&r, card, 2);
+
+    for (land, left) in [(first, 1), (second, 0)] {
+        {
+            let state = r.state_mut();
+            state.turn_number += 2;
+            state.phase = Phase::Untap;
+            state.active_player = P0;
+            state.priority_player = P0;
+            state.waiting_for = WaitingFor::Priority { player: P0 };
+        }
+        for _ in 0..40 {
+            let done = r.state().objects[&land].zone == Zone::Graveyard
+                && r.state().stack.is_empty()
+                && (left > 0 || r.state().objects[&card].zone == Zone::Battlefield);
+            if done {
+                break;
+            }
+            let action = match &r.state().waiting_for {
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::OptionalEffectChoice { player: P0, .. } => {
+                    GameAction::DecideOptionalEffect { accept: true }
+                }
+                WaitingFor::TriggerTargetSelection { player: P0, .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(land)),
+                },
+                WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                },
+                other => panic!("unexpected prompt {other:?}"),
+            };
+            r.act(action).expect("the upkeep advances");
+        }
+        assert_eq!(r.state().objects[&land].zone, Zone::Graveyard);
+        assert_eq!(time_counters(&r, card), left);
+    }
+    evaluate_layers(r.state_mut());
+    let creature = &r.state().objects[&card];
+    assert_eq!(creature.zone, Zone::Battlefield);
+    assert!(creature.has_keyword(&Keyword::Haste));
+    assert_eq!(creature.power(Reader::Outside), Some(3));
+}
+
+#[test]
+fn suspend_cards_without_a_cast_route_from_hand_are_offered() {
     let (r, (bloom, cicadas)) = board(|s| {
         let bloom = s
             .add_artifact_to_hand_from_oracle(P0, "Lotus Bloom", LOTUS_BLOOM)

@@ -4610,7 +4610,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.keywords.push(Keyword::Suspend {
-                count: 4,
+                count: crate::types::keywords::SuspendCount::Fixed(4),
                 cost: suspend_cost.clone(),
             });
             obj.base_keywords = obj.keywords.clone();

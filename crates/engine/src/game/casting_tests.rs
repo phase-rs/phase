@@ -10418,7 +10418,7 @@ fn jhoira_does_not_regrant_suspend_to_a_natively_suspended_card() {
         nl.card_types.core_types.push(CoreType::Sorcery);
         nl.base_card_types = nl.card_types.clone();
         let printed = Keyword::Suspend {
-            count: 4,
+            count: crate::types::keywords::SuspendCount::Fixed(4),
             cost: blue.clone(),
         };
         // Both lists: the cost-payment LKI snapshot reads `keywords`, and the
@@ -10580,7 +10580,7 @@ fn jhoira_reads_a_suspend_granted_in_exile_after_the_cost_was_paid() {
         TargetFilter::SpecificObject { id: nonland },
         vec![ContinuousModification::AddKeyword {
             keyword: Keyword::Suspend {
-                count: 4,
+                count: crate::types::keywords::SuspendCount::Fixed(4),
                 cost: blue.clone(),
             },
         }],
@@ -11076,7 +11076,7 @@ fn self_ref_exile_cost_exiles_card_from_hand() {
         "Profane Tutor",
         CoreType::Sorcery,
         Keyword::Suspend {
-            count: 2,
+            count: crate::types::keywords::SuspendCount::Fixed(2),
             cost: ManaCost::Cost {
                 shards: vec![ManaCostShard::Blue],
                 generic: 1,
@@ -11097,7 +11097,7 @@ fn self_ref_exile_cost_exiles_card_from_hand() {
         "Curse of the Cabal",
         CoreType::Enchantment,
         Keyword::Suspend {
-            count: 3,
+            count: crate::types::keywords::SuspendCount::Fixed(3),
             cost: ManaCost::Cost {
                 shards: vec![
                     ManaCostShard::Snow,
@@ -11338,7 +11338,7 @@ fn granted_suspend_upkeep_trigger_ticks_counter_in_exile() {
         TargetFilter::SpecificObject { id: suspended },
         vec![ContinuousModification::AddKeyword {
             keyword: crate::types::keywords::Keyword::Suspend {
-                count: 0,
+                count: crate::types::keywords::SuspendCount::Fixed(0),
                 cost: ManaCost::Cost {
                     shards: vec![],
                     generic: 0,
@@ -11672,7 +11672,7 @@ fn jhoira_granted_suspend_last_counter_cast_tags_suspend_variant() {
         TargetFilter::SpecificObject { id: suspended },
         vec![ContinuousModification::AddKeyword {
             keyword: crate::types::keywords::Keyword::Suspend {
-                count: 0,
+                count: crate::types::keywords::SuspendCount::Fixed(0),
                 cost: ManaCost::Cost {
                     shards: vec![],
                     generic: 0,
@@ -11815,7 +11815,7 @@ fn jhoira_granted_suspend_creature_cast_gains_haste() {
         TargetFilter::SpecificObject { id: suspended },
         vec![ContinuousModification::AddKeyword {
             keyword: crate::types::keywords::Keyword::Suspend {
-                count: 0,
+                count: crate::types::keywords::SuspendCount::Fixed(0),
                 cost: ManaCost::Cost {
                     shards: vec![],
                     generic: 0,

@@ -18,7 +18,9 @@ use crate::types::ability::{
 use crate::types::ability::{ManaSpendPermission, PlayWindow};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::identifiers::TrackedSetId;
-use crate::types::keywords::{CompanionCondition, Keyword, ReplicateCost, ReplicateEnergy};
+use crate::types::keywords::{
+    CompanionCondition, Keyword, ReplicateCost, ReplicateEnergy, SuspendCount,
+};
 use crate::types::phase::{PhaseGroup, TurnSegment};
 use crate::types::triggers::AttackTargetFilter;
 use crate::types::un_actions::PhrasePace;
@@ -7995,9 +7997,13 @@ fn suspend_labeled_additional_cost_line_stays_a_suspend_line() {
     );
     assert_eq!(r.additional_cost, None);
     assert!(
-        r.extracted_keywords
-            .iter()
-            .any(|k| matches!(k, Keyword::Suspend { count: 4, .. })),
+        r.extracted_keywords.iter().any(|k| matches!(
+            k,
+            Keyword::Suspend {
+                count: SuspendCount::Fixed(4),
+                ..
+            }
+        )),
         "the line stays on the suspend keyword route, got keywords: {:?}",
         r.extracted_keywords
     );
@@ -14697,7 +14703,7 @@ fn end_to_end_suspend_sorcery_no_unimplemented() {
         .find(|k| matches!(k, Keyword::Suspend { .. }));
     assert!(suspend_kw.is_some(), "Should extract Suspend keyword");
     if let Some(Keyword::Suspend { count, .. }) = suspend_kw {
-        assert_eq!(*count, 4);
+        assert_eq!(*count, SuspendCount::Fixed(4));
     }
 }
 
@@ -19875,7 +19881,7 @@ fn suspend_x_annotation_is_not_a_cast_floor() {
         DETRITIVORE,
         "Detritivore",
         &[Keyword::Suspend {
-            count: 0,
+            count: SuspendCount::Fixed(0),
             cost: ManaCost::zero(),
         }],
         &["Creature"],
@@ -19888,6 +19894,46 @@ fn suspend_x_annotation_is_not_a_cast_floor() {
         "a Suspend X annotation is not a cast floor: {:?}",
         r.casting_restrictions
     );
+    // The floor bounds the suspend special action's X instead.
+    assert_eq!(
+        r.extracted_keywords,
+        vec![Keyword::Suspend {
+            count: SuspendCount::X { min: 1 },
+            cost: crate::types::mana::parse_mtgjson_mana_cost("{X}{3}{R}"),
+        }]
+    );
+    assert!(r.abilities.is_empty(), "{:?}", r.abilities);
+}
+
+/// CR 107.3d: a suspend line reads the same on the keyword-less route, for a permanent
+/// and for a spell, and takes a floor only from a printed "X can't be 0."
+#[test]
+fn suspend_x_floor_is_read_on_every_keyword_route() {
+    for types in [["Creature"], ["Sorcery"]] {
+        for names in [
+            vec![],
+            vec![Keyword::Suspend {
+                count: SuspendCount::Fixed(0),
+                cost: ManaCost::zero(),
+            }],
+        ] {
+            for (line, min) in [
+                ("Suspend X—{X}{W}{W}. X can't be 0.", 1),
+                ("Suspend X—{X}{W}{W}", 0),
+            ] {
+                let r = parse(line, "Test Suspend X", &names, &types, &[]);
+                assert_eq!(
+                    r.extracted_keywords,
+                    vec![Keyword::Suspend {
+                        count: SuspendCount::X { min },
+                        cost: crate::types::mana::parse_mtgjson_mana_cost("{X}{W}{W}"),
+                    }],
+                    "{types:?} {names:?} {line}"
+                );
+                assert!(r.abilities.is_empty(), "{line}: {:?}", r.abilities);
+            }
+        }
+    }
 }
 
 #[test]

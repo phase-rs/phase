@@ -3066,7 +3066,7 @@ pub(crate) fn pending_mana_sub_cost(
     Ok(mana_sub_cost_of(&activation_cost).cloned())
 }
 
-fn concretize_announced_mana_x(cost: &AbilityCost, x: u32) -> AbilityCost {
+pub(super) fn concretize_announced_mana_x(cost: &AbilityCost, x: u32) -> AbilityCost {
     match cost {
         AbilityCost::Mana { cost } => {
             let mut cost = cost.clone();

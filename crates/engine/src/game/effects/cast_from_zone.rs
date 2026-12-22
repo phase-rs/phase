@@ -4877,7 +4877,7 @@ mod tests {
             obj.base_card_types = obj.card_types.clone();
             obj.mana_cost = MC::generic(7);
             obj.keywords.push(Keyword::Suspend {
-                count: 0,
+                count: crate::types::keywords::SuspendCount::Fixed(0),
                 cost: MC::zero(),
             });
             obj.base_keywords = obj.keywords.clone();
@@ -5755,7 +5755,7 @@ mod tests {
             obj.base_card_types = obj.card_types.clone();
             obj.mana_cost = MC::generic(5);
             obj.keywords.push(Keyword::Suspend {
-                count: 4,
+                count: crate::types::keywords::SuspendCount::Fixed(4),
                 cost: suspend_cost.clone(),
             });
             obj.base_keywords = obj.keywords.clone();
@@ -5783,7 +5783,7 @@ mod tests {
                         .properties(vec![
                             FilterProp::WithKeyword {
                                 value: Keyword::Suspend {
-                                    count: 0,
+                                    count: crate::types::keywords::SuspendCount::Fixed(0),
                                     cost: MC::zero(),
                                 },
                             },

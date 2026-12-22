@@ -40,7 +40,7 @@ use crate::types::game_state::{
     StackEntryKind, TargetEffectDetail, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
-use crate::types::keywords::{FlashbackCost, Keyword, KeywordKind};
+use crate::types::keywords::{FlashbackCost, Keyword, KeywordKind, SuspendCount};
 use crate::types::mana::{
     ActivationManaColorConstraint, ManaColor, ManaCost, ManaCostShard, ManaSourceOutput,
     ManaSourceSelection, ManaSpellGrant, ManaType, ManaUnit, PaymentContext, SpecialAction,
@@ -34541,6 +34541,50 @@ pub fn find_eligible_sacrifice_targets(
     )
 }
 
+/// CR 702.62a + CR 118.3: whether the automatic payer can pay `mana` for suspending
+/// `source_id`, which stays in hand to be exiled as the rest of that cost.
+fn suspend_mana_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    mana: &ManaCost,
+) -> bool {
+    let held = [(source_id, ReservedUse::Present)];
+    CardHoldScratch::new(state.clone()).probe_holding(&held, |state| {
+        can_pay_ability_mana_cost_after_auto_tap(state, player, source_id, ability_index, mana)
+    })
+}
+
+/// [`suspend_mana_is_payable`] for the locked mana cost of a suspend in progress.
+pub(super) fn can_pay_suspend_mana(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> bool {
+    suspend_mana_is_payable(
+        state,
+        player,
+        pending.object_id,
+        pending.activation_ability_index,
+        &pending.cost,
+    )
+}
+
+/// CR 107.3a + CR 107.3d + CR 118.3: an `{X}` whose floor is above 0 ("X can't be 0.")
+/// is affordable only if the cost at that floor is, so `cost` is judged with X set
+/// to it. `None` when the cost has no `{X}` mana leg or its X may be 0.
+fn activation_cost_at_x_floor(
+    state: &GameState,
+    source_id: ObjectId,
+    cost: &AbilityCost,
+    ability_index: Option<usize>,
+) -> Option<AbilityCost> {
+    casting_costs::extract_x_mana_cost(cost)?;
+    let floor = activation_ability_definition(state, source_id, ability_index?)?.min_x_value;
+    (floor > 0).then(|| super::mana_abilities::concretize_announced_mana_x(cost, floor))
+}
+
 /// CR 118.3 + CR 601.2h: Activation-time affordability pre-gate. Delegates to
 /// the single affordability authority [`super::costs::can_pay`], which composes
 /// `AbilityCost::is_payable` (the CR 118.3 resource/choice-eligibility gate,
@@ -34570,12 +34614,11 @@ pub(crate) fn can_pay_ability_cost_now(
     if super::un_actions::cost_requires_unavailable_speech(state, player, cost) {
         return false;
     }
+    let at_x_floor = activation_cost_at_x_floor(state, source_id, cost, ability_index);
+    let cost = at_x_floor.as_ref().unwrap_or(cost);
     if activation_payment_context(state, source_id, ability_index).is_suspend() {
         let mana = activation_mana_component(cost);
-        let held = [(source_id, ReservedUse::Present)];
-        return CardHoldScratch::new(state.clone()).probe_holding(&held, |state| {
-            can_pay_ability_mana_cost_after_auto_tap(state, player, source_id, ability_index, &mana)
-        });
+        return suspend_mana_is_payable(state, player, source_id, ability_index, &mana);
     }
     if casting_costs::activation_has_announced_tap_count(cost)
         && !casting_costs::activation_mana_window_is_static(state, player)
@@ -37373,6 +37416,36 @@ pub(super) fn try_finalize_activation_mana_payment(
     )
 }
 
+/// CR 118.3 + CR 702.62a: refuse a manually paid suspend whose cost no route of its
+/// payment window can pay. `waiting` is the prompt the action opened on `state`. For
+/// "suspend X" it is the X choice (CR 107.3d), judged at the lowest X the player may
+/// choose: every higher X costs more.
+fn ensure_manual_suspend_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    waiting: &WaitingFor,
+) -> Result<(), EngineError> {
+    use crate::ai_support::TargetedCastVerdict;
+    let unpayable = || EngineError::ActionNotAllowed("Cannot pay Suspend cost".into());
+    let mut scratch = state.clone();
+    scratch.waiting_for = waiting.clone();
+    if let WaitingFor::ChooseXValue { min, .. } = waiting {
+        super::engine::apply_as_current_for_simulation(
+            &mut scratch,
+            GameAction::ChooseX { value: *min },
+        )
+        .map_err(|_| unpayable())?;
+    }
+    let pays = matches!(
+        scratch.waiting_for,
+        WaitingFor::ManaPayment { player: payer, .. } if player == payer
+    );
+    if pays && TargetedCastVerdict::for_suspend(&scratch) == TargetedCastVerdict::NotFound {
+        return Err(unpayable());
+    }
+    Ok(())
+}
+
 /// CR 602.2b + CR 605.3b + CR 616.1: Establish a serialized activation root
 /// for one unpaid, nonzero mana leg. Callers supply the exact root at their
 /// payment boundary, so target-first activations retain chosen targets and only
@@ -37415,17 +37488,8 @@ pub(super) fn try_finalize_pending_activation_mana_leg(
         // symbol here: it was announced before the lock, and its payment is
         // selected after the opportunity.
         let waiting = enter_manual_activation_mana_payment(state, player, events)?;
-        if activation_context.is_suspend()
-            && matches!(waiting, WaitingFor::ManaPayment { player: payer, .. } if player == payer)
-        {
-            use crate::ai_support::TargetedCastVerdict;
-            let mut scratch = state.clone();
-            scratch.waiting_for = waiting.clone();
-            if TargetedCastVerdict::for_suspend(&scratch) == TargetedCastVerdict::NotFound {
-                return Err(EngineError::ActionNotAllowed(
-                    "Cannot pay Suspend cost".into(),
-                ));
-            }
+        if activation_context.is_suspend() {
+            ensure_manual_suspend_is_payable(state, player, &waiting)?;
         }
         return Ok(Some(waiting));
     }
@@ -39534,7 +39598,11 @@ fn activate_with_cost_carrier_inner(
             // already pays the discard and resumes with the flag unset.
             pending_x.activation_residual = ActivationResidual::XMana;
             state.pending_cast = Some(Box::new(pending_x));
-            return casting_costs::enter_payment_step(state, player, None, events);
+            let waiting = casting_costs::enter_payment_step(state, player, None, events)?;
+            if suspend && payment_mode_pays_mana_manually(payment_mode) {
+                ensure_manual_suspend_is_payable(state, player, &waiting)?;
+            }
+            return Ok(waiting);
         }
 
         // CR 601.2g + CR 601.2h + CR 602.2b: A NON-X mana leg combined with a
@@ -44467,21 +44535,21 @@ pub(super) fn is_plot_special_action(ability_def: &AbilityDefinition) -> bool {
     effect_is_plot_grant(&ability_def.effect)
 }
 
-/// CR 702.62a: match the selected hand action against the printed count and cost.
+/// CR 702.62a: match the selected hand action against the printed count, a number
+/// or X, and cost.
 fn suspend_descriptor_count(
     effect: &Effect,
     cost: &AbilityCost,
     keywords: &[Keyword],
-) -> Option<u32> {
+) -> Option<SuspendCount> {
     let Effect::PutCounter {
         counter_type: CounterType::Time,
-        count: QuantityExpr::Fixed { value },
+        count,
         target: TargetFilter::SelfRef,
     } = effect
     else {
         return None;
     };
-    let count = u32::try_from(*value).ok().filter(|count| *count > 0)?;
     let AbilityCost::Composite { costs } = cost else {
         return None;
     };
@@ -44493,14 +44561,13 @@ fn suspend_descriptor_count(
     else {
         return None;
     };
-    keywords
-        .iter()
-        .any(|keyword| {
-            matches!(keyword, Keyword::Suspend { count: printed, cost: mana }
-                if *printed == count && cost == mana
-            )
-        })
-        .then_some(count)
+    keywords.iter().find_map(|keyword| match keyword {
+        Keyword::Suspend {
+            count: printed,
+            cost: mana,
+        } if cost == mana && printed.time_counters().as_ref() == Some(count) => Some(*printed),
+        _ => None,
+    })
 }
 
 fn is_suspend_special_action(source: Option<&GameObject>, ability: &AbilityDefinition) -> bool {
@@ -44521,7 +44588,7 @@ fn announced_suspend(
     ability: &ResolvedAbility,
     snapshot: Option<&ActivationCostSnapshot>,
     player: PlayerId,
-) -> Option<(ObjectIncarnationRef, u32)> {
+) -> Option<(ObjectIncarnationRef, SuspendCount)> {
     let record = ability.activation_record.as_ref()?;
     if record.source_zone != Zone::Hand
         || record.activator != player
@@ -44595,6 +44662,11 @@ pub(super) fn finish_suspend(
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
     let (source, count) = announced_suspend(ability, snapshot, player)?;
+    let count = match count {
+        SuspendCount::Fixed(count) => count,
+        // CR 107.3d: X was chosen immediately before the cost was paid.
+        SuspendCount::X { .. } => ability.chosen_x.unwrap_or_default(),
+    };
     // CR 116.2f + CR 702.62a: place the counters as part of the special action.
     if suspend_cost_destination(state, source) == Some(Zone::Exile)
         && !super::effects::counters::add_counter_with_replacement(

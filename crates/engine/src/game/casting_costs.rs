@@ -35,7 +35,7 @@ use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{GiftKind, Keyword};
 use crate::types::mana::{
     CostPermissionContext, ManaCost, ManaCostShard, ManaPool, ManaSpendPolicy, ManaSupertype,
-    ManaType, ManaUnit, PaymentContext,
+    ManaType, ManaUnit, PaymentContext, SpecialAction,
 };
 use crate::types::player::PlayerId;
 use crate::types::replacements::ReplacementEvent;
@@ -24294,13 +24294,28 @@ pub(super) fn max_x_value_excluding(
         .find(|p| p.id == player)
         .map_or(0, |p| p.mana_pool.total() as u32);
 
+    // CR 107.3d + CR 116.2f: the X of "suspend X" is chosen for a special action, so
+    // nothing that applies to the card as a spell (tap payments, delve, mana that
+    // only casts spells) raises its cap.
+    let suspends = object_id.is_some_and(|oid| {
+        state
+            .pending_cast
+            .as_deref()
+            .and_then(|pending| super::casting::pending_suspend(pending, player))
+            .is_some_and(|source| source.object_id == oid)
+    });
+    let spell_id = object_id.filter(|_| !suspends);
     let tap_payment_mode =
-        object_id.and_then(|oid| super::casting::spell_tap_payment_mode(state, player, oid));
+        spell_id.and_then(|oid| super::casting::spell_tap_payment_mode(state, player, oid));
     // CR 106.6 + CR 601.2f: The X cap is a spell-payment preview. Restricted
     // mana (for example, Sunken Citadel's two mana usable only for land
     // abilities) must be evaluated against the spell being announced.
-    let spell_meta = object_id.and_then(|oid| super::casting::build_spell_meta(state, player, oid));
-    let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
+    let spell_meta = spell_id.and_then(|oid| super::casting::build_spell_meta(state, player, oid));
+    let payment_ctx = if suspends {
+        Some(PaymentContext::SpecialAction(SpecialAction::Suspend))
+    } else {
+        spell_meta.as_ref().map(PaymentContext::Spell)
+    };
 
     // CR 702.126a / 702.51a: tap-payment keywords (Improvise/Convoke/Waterbend)
     // let the caster pay generic mana by tapping permanents. The mode is
@@ -24332,8 +24347,8 @@ pub(super) fn max_x_value_excluding(
                 state,
                 id,
                 player,
-                spell_ctx.as_ref(),
-                object_id,
+                payment_ctx.as_ref(),
+                spell_id,
             );
             if mana != 0 {
                 return mana;
@@ -24351,7 +24366,7 @@ pub(super) fn max_x_value_excluding(
     // only generic mana by exiling cards from the caster's graveyard. Unlike
     // tap-payment keywords, this is an additional graveyard-card channel rather
     // than an alternative use of battlefield permanents.
-    let delve_capacity = if object_id.is_some_and(|oid| {
+    let delve_capacity = if spell_id.is_some_and(|oid| {
         let fused = state.pending_cast.as_ref().is_some_and(|pending| {
             pending.object_id == oid && pending.casting_variant == CastingVariant::Fuse
         });
@@ -24361,7 +24376,7 @@ pub(super) fn max_x_value_excluding(
             .objects
             .keys()
             .filter(|&&id| {
-                object_id.is_some_and(|spell| state.is_delve_fuel_for(player, spell, id))
+                spell_id.is_some_and(|spell| state.is_delve_fuel_for(player, spell, id))
                     && !excluded_sources.contains(&id)
             })
             .count() as u32
@@ -24374,7 +24389,7 @@ pub(super) fn max_x_value_excluding(
     // the largest X the caster can actually afford.
     // CR 601.2f: An optional exile-this-way reduction expands the largest
     // affordable X even though the card selection happens later in the cast.
-    let exile_reduction_capacity = object_id
+    let exile_reduction_capacity = spell_id
         .map(|spell_id| exile_any_number_cost_reduction_capacity(state, player, spell_id))
         .unwrap_or(0);
     let available = pool + permanent_capacity + delve_capacity + exile_reduction_capacity;
@@ -24384,7 +24399,7 @@ pub(super) fn max_x_value_excluding(
     // resolution-time probe in `effects/pay.rs`) is never a cast-time spell, so
     // no cast-time cost modifier or floor can apply: return the unfloored
     // arithmetic bound unchanged.
-    let Some(spell_id) = object_id else {
+    let Some(object_id) = object_id else {
         return formula_max;
     };
 
@@ -24404,7 +24419,7 @@ pub(super) fn max_x_value_excluding(
     let Some(pending) = state
         .pending_cast
         .as_ref()
-        .filter(|p| p.object_id == spell_id)
+        .filter(|p| p.object_id == object_id)
     else {
         return formula_max;
     };
@@ -24584,6 +24599,11 @@ fn eligible_tap_payment_mode(
     pending: &PendingCast,
     explicit_mode: Option<ConvokeMode>,
 ) -> Option<ConvokeMode> {
+    // CR 116.2f + CR 702.62a: suspending the card is not casting it, so convoke and
+    // the like, which the spell would have, don't pay the suspend cost.
+    if super::casting::pending_suspend(pending, player).is_some() {
+        return None;
+    }
     explicit_mode
         .or(pending.additional_cost_payment_mode)
         .or_else(|| {
@@ -24958,6 +24978,10 @@ pub fn enter_payment_step(
         }
         let tap_payment_mode = eligible_tap_payment_mode(state, player, pending, convoke_mode);
         choice_free_auto_payment_verdict(pending, tap_payment_mode, || {
+            // CR 106.6 + CR 116.2f: mana that only casts spells can't pay a suspend cost.
+            if super::casting::pending_suspend(pending, player).is_some() {
+                return super::casting::can_pay_suspend_mana(state, player, pending);
+            }
             super::casting::can_pay_cost_after_auto_tap(
                 state,
                 player,
