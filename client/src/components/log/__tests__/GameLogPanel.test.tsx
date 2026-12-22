@@ -603,7 +603,7 @@ describe("GameLogPanel", () => {
         logHistory: [entry(0, "", { segments: [{ type: "CardName", value: { object_id: 42, name } }] })],
       });
       render(<><GameLogPanel /><GameCardPreview /></>);
-      fireEvent.click(screen.getByRole("button", { name }));
+      fireEvent.click(name ? screen.getByRole("button", { name }) : screen.getAllByRole("button", { name: "" }).at(-1)!);
     }
 
     it.each([
@@ -636,9 +636,23 @@ describe("GameLogPanel", () => {
       openName("Grizzly Bears", { ...BEARS, zone: "Battlefield" });
       expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, inspectedCardName: "Grizzly Bears", previewSticky: true });
     });
+
+    it("opens the face-down object itself for an entry that had no name to give", () => {
+      openName("", { ...BEARS, name: "", zone: "Battlefield", face_down: true, display_visible_to_viewer: false });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, inspectedCardName: null, previewSticky: true });
+      expect(document.querySelector("[data-card-preview]")).toBeInTheDocument();
+    });
+
+    it("keeps the object and its Flip control for a transformed card's earlier name", () => {
+      const { land } = renderDoubleFacedLogCard("Bala Ged Recovery");
+      fireEvent.click(screen.getByRole("button", { name: "Bala Ged Recovery" }));
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: land.id, inspectedCardName: "Bala Ged Recovery" });
+      const preview = document.querySelector<HTMLElement>("[data-card-preview]")!;
+      expect(within(preview).getByRole("img", { name: land.name })).toBeInTheDocument();
+    });
   });
 
-  function renderDoubleFacedLogCard() {
+  function renderDoubleFacedLogCard(loggedName = "Bala Ged Sanctuary") {
     setViewportWidth(1440);
     usePreferencesStore.setState({ cardPreviewMode: "follow", showCardPreviewFooter: true });
     const land = buildGameObject({
@@ -668,13 +682,13 @@ describe("GameLogPanel", () => {
         segments: [
           { type: "PlayerName", value: { player_id: 0, name: "Player 1" } },
           { type: "Text", value: " plays " },
-          { type: "CardName", value: { object_id: land.id, name: land.name } },
+          { type: "CardName", value: { object_id: land.id, name: loggedName } },
         ],
       })],
     });
     render(<><GameLogPanel /><GameCardPreview /></>);
 
-    return { land, link: screen.getByRole("button", { name: land.name }) };
+    return { land, link: screen.getByRole("button", { name: loggedName }) };
   }
 
   it("reveals Flip for a touch on a log card during a refusal", () => {

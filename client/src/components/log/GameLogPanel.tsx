@@ -241,8 +241,9 @@ export function GameLogPanel() {
     (objectId: ObjectId, cardName: string, pointerType?: string) => {
       // The entry names a card at one moment. If its object is hidden or another card by now, the name opens the card it names.
       const object = useGameStore.getState().gameState?.objects[objectId];
-      const target = !object || isOpenlyNamed(object, cardName) ? objectId : cardName;
-      inspectObjectSticky(target, 0, "cursor", cardName, undefined, undefined, pointerType);
+      // An entry about a face-down card names nothing, so it opens the object itself.
+      const target = !object || !cardName || isOpenlyNamed(object, cardName) ? objectId : cardName;
+      inspectObjectSticky(target, 0, "cursor", cardName || undefined, undefined, undefined, pointerType);
     },
     [inspectObjectSticky],
   );
