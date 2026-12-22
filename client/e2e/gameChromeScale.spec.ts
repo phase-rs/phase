@@ -5183,14 +5183,13 @@ test.describe("narrow upright phone", () => {
     await loadBoard(page, { seats: 4, scene: "seven-cards" });
     const cards = page.locator("[data-hand-card]");
     await expect(cards).toHaveCount(7);
-    const panel = page.locator("[data-action-button-panel]");
-    await expect(panel).toBeVisible();
-    const panelTop = (await panel.boundingBox())!.y;
+    await expect(page.locator("[data-action-button-panel]")).toBeVisible();
     // The widest run of points, level with the action panel, that a tap would give to the last card.
-    const freeWidth = () => cards.last().evaluate((card, top) => {
+    const freeWidth = () => cards.last().evaluate((card) => {
       const box = card.getBoundingClientRect();
+      const panel = document.querySelector("[data-action-button-panel]")!.getBoundingClientRect();
       let widest = 0;
-      for (let y = Math.ceil(Math.max(box.top, top)); y < Math.min(box.bottom, innerHeight); y += 2) {
+      for (let y = Math.ceil(Math.max(box.top, panel.top)); y < Math.min(box.bottom, panel.bottom, innerHeight); y += 2) {
         let run = 0;
         for (let x = Math.ceil(box.left); x < Math.min(box.right, innerWidth); x += 2) {
           run = document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card ? run + 2 : 0;
@@ -5198,7 +5197,7 @@ test.describe("narrow upright phone", () => {
         }
       }
       return widest;
-    }, panelTop);
+    });
     await expect.poll(freeWidth).toBeGreaterThanOrEqual(8);
   });
 });
