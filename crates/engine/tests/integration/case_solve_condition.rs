@@ -764,6 +764,7 @@ fn waiting_solve_trigger(
     let mirror =
         mirrored.then(|| scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db()));
     let spell = scenario.add_real_card(P1, spell, Zone::Hand, db());
+    scenario.add_real_card(P1, "Shock", Zone::Hand, db());
     for name in extra {
         scenario.add_real_card(P0, name, Zone::Battlefield, db());
     }
@@ -776,7 +777,9 @@ fn waiting_solve_trigger(
     for _ in 0..2 {
         scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
     }
-    for land in ["Plains", "Plains", "Plains", "Island", "Island"] {
+    for land in [
+        "Plains", "Plains", "Plains", "Island", "Island", "Mountain", "Mountain",
+    ] {
         scenario.add_real_card(P1, land, Zone::Battlefield, db());
     }
     let mut runner = build(scenario);
@@ -807,14 +810,25 @@ fn respond_to_solve_trigger(runner: &mut GameRunner, source: ObjectId, spell: Ob
     assert!(has_solve_on_stack(runner, source));
 }
 
-/// "You control three or more Detectives." Still true after the Case has left and come back,
-/// unlike Stashed Skeleton, which makes a suspected Skeleton again.
-const PILFERED_PROOF: &str = "Case of the Pilfered Proof";
-const DETECTIVES: [&str; 3] = [
-    "Reckless Detective",
-    "Vengeful Tracker",
-    "Paranormal Analyst",
-];
+/// The Case of the Stashed Skeleton that returned makes a suspected Skeleton, and its condition is
+/// "You control no suspected Skeletons". P1 kills it with Shock while the old solve trigger waits.
+fn remove_the_new_skeleton(runner: &mut GameRunner, source: ObjectId) {
+    while runner.state().stack.len() > 1 {
+        runner.resolve_top();
+    }
+    let find = |runner: &GameRunner, name: &str, zone: Zone| {
+        let objects = runner.state().objects.values();
+        let mut found = objects.filter(|object| object.name == name && object.zone == zone);
+        found.next().map(|object| object.id)
+    };
+    let skeleton = find(runner, "Skeleton", Zone::Battlefield).expect("the Case makes a Skeleton");
+    let shock = find(runner, "Shock", Zone::Hand).unwrap();
+    runner.pass_holding_team().unwrap();
+    runner.cast(shock).target_object(skeleton).commit();
+    runner.resolve_top();
+    assert!(find(runner, "Skeleton", Zone::Battlefield).is_none());
+    assert!(has_solve_on_stack(runner, source));
+}
 
 const WAITING_CASES: [(&str, bool); 4] = [
     (STASHED_SKELETON, true),
@@ -826,12 +840,16 @@ const WAITING_CASES: [(&str, bool); 4] = [
 /// CR 400.7: the permanent that returns is a new object, which the waiting trigger can't mark.
 #[test]
 fn a_waiting_solve_trigger_does_not_solve_a_flickered_permanent() {
-    for (case, mirrored) in [(PILFERED_PROOF, true), (PILFERED_PROOF, false)] {
+    let case = STASHED_SKELETON;
+    for mirrored in [true, false] {
         let (mut runner, source, flicker) =
-            waiting_solve_trigger(case, mirrored, "Flicker of Fate", &DETECTIVES, false);
+            waiting_solve_trigger(case, mirrored, "Flicker of Fate", &[], false);
         let before = runner.state().objects[&source].incarnation;
         respond_to_solve_trigger(&mut runner, source, flicker);
         assert_ne!(runner.state().objects[&source].incarnation, before);
+        if !mirrored {
+            remove_the_new_skeleton(&mut runner, source);
+        }
 
         runner.advance_until_stack_empty();
         assert_settled(&runner);
@@ -982,8 +1000,9 @@ fn an_older_recording_does_not_solve_a_mirage_mirror_copy_of_a_case() {
 #[test]
 fn an_older_recording_solves_a_flickered_case() {
     let (mut runner, source, flicker) =
-        waiting_solve_trigger(PILFERED_PROOF, false, "Flicker of Fate", &DETECTIVES, true);
+        waiting_solve_trigger(STASHED_SKELETON, false, "Flicker of Fate", &[], true);
     respond_to_solve_trigger(&mut runner, source, flicker);
+    remove_the_new_skeleton(&mut runner, source);
     runner.advance_until_stack_empty();
     assert_settled(&runner);
     assert!(
