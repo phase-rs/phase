@@ -1931,6 +1931,11 @@ pub fn fallback_action(
             .first()
             .copied()
             .map(|target| GameAction::ChooseEntryAttackTarget { target }),
+        WaitingFor::EntryBlockingAttackerChoice {
+            valid_attackers, ..
+        } => valid_attackers.first().copied().map(|attacker| GameAction::ChooseTarget {
+            target: Some(engine::types::ability::TargetRef::Object(attacker)),
+        }),
 
         // TargetSelection returned from the early current-legal-target branch.
         WaitingFor::TargetSelection { .. } => unreachable!("handled before fallback match"),
