@@ -1481,7 +1481,7 @@ fn anger_parked_recipient_prefix_round_trips_and_appends_answered_damage() {
         let rider = std::iter::successors(Some(continuation.chain.as_ref()), |node| {
             node.sub_ability.as_deref()
         })
-        .find(|node| matches!(*node.effect, Effect::AddTargetReplacement { .. }))
+        .find(|node| matches!(&node.effect, Effect::AddTargetReplacement { .. }))
         .expect("the parked batch ends with the exile rider");
         let result = serde_json::to_value(&rider.context.direct_damage_result)
             .expect("serialize the parked damage result");
