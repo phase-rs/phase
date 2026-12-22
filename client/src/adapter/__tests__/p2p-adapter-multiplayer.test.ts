@@ -46,6 +46,7 @@ import { printingsFixtureResponse } from "../../services/__tests__/printingsFixt
 import { kickerActions } from "./kickerFixture";
 import { declarationCases, declarationProjection } from "./buybackFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
+import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 
 const ownerArt = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn() }));
@@ -12639,6 +12640,40 @@ describe("P2PHostAdapter — contest input", () => {
       await adapter.driveContest(1_100, [], []);
 
       expect(resolutionFrames()).toHaveLength(1);
+      consoleError.mockRestore();
+      adapter.dispose();
+    });
+
+    it.each([
+      { read: "is pending", fails: false },
+      { read: "failed and is retried", fails: true },
+    ])("a guest dropping out while the host's board read $read overtakes the waiting failure", async ({ fails }) => {
+      const { adapter, guest } = await hostWithGuest();
+      const failure: GameEvent = { type: "StackResolved", data: { object_id: 7, outcome: "AllTargetsIllegal" } };
+      const delivered: GameEvent[][] = [];
+      adapter.onEvent((event) => {
+        if (event.type === "stateChanged" && event.events.includes(failure)) delivered.push(event.events);
+      });
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      mocks.driveContest
+        .mockResolvedValueOnce({ step: "Settled", events: [failure as never], log_entries: [], contest: null })
+        .mockResolvedValue(driveResult(null));
+      const board = await mocks.getSnapshot();
+      let read!: () => void;
+      mocks.getSnapshot.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        read = () => { if (fails) reject(new Error("worker restarting")); else resolve(board); };
+      }));
+
+      const settled = adapter.driveContest(1_000, [], []);
+      await vi.waitFor(() => expect(read).toBeDefined());
+      guest.simulateClose();
+      await flushPromises();
+      read();
+      await settled;
+      if (fails) await adapter.driveContest(1_050, [], []);
+
+      expect(delivered).toHaveLength(1);
+      expect(announcedSince(arrivedNow(delivered[0]))).toEqual([]);
       consoleError.mockRestore();
       adapter.dispose();
     });

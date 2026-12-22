@@ -11,6 +11,13 @@ import type { AnimationStep } from "./types";
 import { HIT_LANDING_TIMEOUT_MS, stepLandings } from "./stepLandings";
 import { cancelDrawTails, cancelPresentationTails } from "./presentationTail.ts";
 
+/** Synchronous presentation callback for batches with no timed steps. */
+export type ImmediatePresenter = (
+  steps: readonly AnimationStep[],
+  snapshotSeq: number,
+  pace: number,
+) => void;
+
 /** One action's presentation, as the dispatcher hands it to the Director. */
 export interface DirectorInput {
   /** Normalized steps for this action, in play order. */
@@ -50,6 +57,15 @@ export interface Director {
    * promotes it. Returns the detach function.
    */
   attachPresenter(): () => void;
+  /**
+   * Register the overlay's synchronous sink for report-only batches. Such a
+   * batch has no timed presentation of its own, so it is shown before the
+   * snapshot commits without queueing a step or waiting on the clock. Returns
+   * the detach function.
+   */
+  attachImmediatePresenter(presenter: ImmediatePresenter): () => void;
+  /** Present a report-only batch through the attached overlay now. */
+  presentImmediately(input: Pick<DirectorInput, "steps" | "snapshotSeq" | "state">): void;
   /** The presenter has scheduled `step`'s own cues: start the beat's clock now.
    *  `drawWaitMs` is how long the draws it actually showed take (default: the
    *  step's); `nonDrawWaitMs` is the non-draw time it actually showed (default:
@@ -96,6 +112,7 @@ export function directorPace(
 export const PRESENT_GRACE_MS = 1000;
 
 let presenters = 0;
+let immediatePresenter: ImmediatePresenter | null = null;
 let runSeq = 0;
 let scheduledGeneration = -1;
 let stepTimer: ReturnType<typeof setTimeout> | null = null;
@@ -266,6 +283,24 @@ function attachPresenter(): () => void {
   return () => {
     presenters -= 1;
   };
+}
+
+function attachImmediatePresenter(presenter: ImmediatePresenter): () => void {
+  immediatePresenter = presenter;
+  return () => {
+    if (immediatePresenter === presenter) immediatePresenter = null;
+  };
+}
+
+/** Show report-only steps through the overlay now, without queueing or waiting. */
+function presentImmediately({ steps, snapshotSeq, state }: Pick<DirectorInput, "steps" | "snapshotSeq" | "state">): void {
+  if (!immediatePresenter || steps.length === 0 || isDocumentHidden()) return;
+  const pace = directorPace(
+    usePreferencesStore.getState().animationSpeedMultiplier,
+    state.stack.length,
+  );
+  if (pace <= 0) return;
+  immediatePresenter(steps, snapshotSeq, pace);
 }
 
 /**
@@ -457,4 +492,7 @@ function abandon(): void {
   store.clearQueue({ keepFlightVeils: true });
 }
 
-export const director: Director = { play, skip, setPace, attachPresenter, presented, quietCuesEnded, abandon };
+export const director: Director = {
+  play, skip, setPace, attachPresenter, attachImmediatePresenter, presentImmediately,
+  presented, quietCuesEnded, abandon,
+};
