@@ -17120,6 +17120,71 @@ fn continuous_mods_grant_keyword_and_cant_be_blocked() {
     );
 }
 
+#[test]
+fn disciple_of_kangee_grants_flying_and_sets_blue_on_one_target() {
+    // SHAPE. CR 113.10 + CR 105.3: grant the ability and replace all previous colors.
+    let expected = [
+        ContinuousModification::AddKeyword {
+            keyword: Keyword::Flying,
+        },
+        ContinuousModification::SetColor {
+            colors: vec![ManaColor::Blue],
+        },
+    ];
+    assert_eq!(
+        parse_continuous_modifications("gains flying and becomes blue"),
+        expected
+    );
+
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "{U}, {T}: Target creature gains flying and becomes blue until end of turn.",
+        "Disciple of Kangee",
+        &[],
+        &["Creature".into()],
+        &["Human".into(), "Wizard".into()],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("expected one activated ability, got {:?}", parsed.abilities);
+    };
+    // CR 115.1c + CR 611.2a: both changes share the activated ability's target and duration.
+    assert_eq!(ability.kind, AbilityKind::Activated);
+    let Effect::GenericEffect {
+        static_abilities,
+        duration: Some(Duration::UntilEndOfTurn),
+        target: Some(TargetFilter::Typed(target)),
+        ..
+    } = ability.effect.as_ref()
+    else {
+        panic!(
+            "expected a targeted temporary grant, got {:?}",
+            ability.effect
+        );
+    };
+    assert_eq!(target, &TypedFilter::creature());
+    let [grant] = static_abilities.as_slice() else {
+        panic!("expected one grant, got {static_abilities:?}");
+    };
+    assert_eq!(grant.mode, StaticMode::Continuous);
+    assert_eq!(grant.affected, Some(TargetFilter::ParentTarget));
+    assert_eq!(grant.modifications, expected);
+    assert!(ability.multi_target.is_none());
+    assert!(ability.sub_ability.is_none());
+}
+
+#[test]
+fn grant_followed_by_additive_type_change_does_not_replace_colors() {
+    // SHAPE. CR 105.3 + CR 205.1b: Phantasmal Form retains prior colors and types.
+    let mods = parse_continuous_modifications(
+        "gain flying, and become blue Illusions in addition to their other colors and types",
+    );
+    assert!(mods.contains(&ContinuousModification::AddKeyword {
+        keyword: Keyword::Flying
+    }));
+    assert!(!mods
+        .iter()
+        .any(|m| matches!(m, ContinuousModification::SetColor { .. })));
+}
+
 /// CR 509.1b + CR 613.4b: Atomic Microsizer — evasion restriction and base P/T
 /// set must parse from one compound predicate.
 #[test]
