@@ -619,10 +619,10 @@ pub(super) fn resolution_payment_before_targets(
     }
     let mut root = pending.clone();
     root.cost = cost;
-    trial.waiting_for = WaitingFor::ManaPayment {
+    trial.set_waiting_for(WaitingFor::ManaPayment {
         player,
         convoke_mode: None,
-    };
+    });
     with_payment_root(&mut trial, Some(&root), |state| {
         Some(super::casting::can_feasibly_pay_mana_cost(
             state,

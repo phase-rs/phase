@@ -19134,10 +19134,10 @@ fn trial_resolution_answer(
     answer: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> Result<WaitingFor, EngineError>,
 ) -> bool {
     let mut trial = state.clone();
-    trial.waiting_for = prompt.clone();
+    trial.set_waiting_for(prompt.clone());
     answer(&mut trial, &mut Vec::new()).is_ok_and(|next| {
         if matches!(next, WaitingFor::ManaPayment { .. }) {
-            trial.waiting_for = next.clone();
+            trial.set_waiting_for(next.clone());
         }
         trial_resolution_required_cost(&trial, player, object_id, next)
     })
