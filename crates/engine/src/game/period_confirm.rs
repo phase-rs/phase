@@ -120,11 +120,17 @@ impl PeriodItem {
     /// CR 400.7: an object the period minted before this item was recorded is the replay's object
     /// minted at the same point; every other object is the one recorded.
     fn rebound_id(&self, id: ObjectId, replay: &GameState) -> ObjectId {
-        if (self.minted_since..self.next_object_id).contains(&id.0) {
+        if self.minted_before(id) {
             ObjectId(id.0.wrapping_add(replay.next_object_id.wrapping_sub(self.next_object_id)))
         } else {
             id
         }
+    }
+
+    /// CR 400.7: whether `id` is an object the period minted before this item was recorded, a new
+    /// object in each repetition.
+    fn minted_before(&self, id: ObjectId) -> bool {
+        (self.minted_since..self.next_object_id).contains(&id.0)
     }
 
     /// The source of the trigger this target answer was made for, as `replay` names it.
@@ -7307,6 +7313,450 @@ impl TakeRun {
     /// that many.
     pub(crate) fn related_prefix(&self, len: usize) -> Vec<Vec<OrderKey>> {
         self.0.related.borrow().iter().take(len).cloned().collect()
+    }
+}
+
+/// CR 732.2b: whether a proposed sequence, or a shortened one, can still be performed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeriodVerdict {
+    Performs,
+    /// No rotation of the period comes round from the frame, and no filler makes one come round.
+    Cannot,
+    Unproven,
+}
+
+/// The performability authority's reading of a frame.
+#[derive(Debug, Clone)]
+pub struct Performability {
+    pub verdict: PeriodVerdict,
+    /// The holder's-view replay state where each rotation that did not perform stopped; at such a
+    /// stop the answer may have lost its target (CR 608.2b).
+    pub stops: Vec<GameState>,
+}
+
+/// How many trials, each one run over every rotation, a defuse search may spend.
+#[derive(Debug, Clone)]
+pub struct DefuseBudget {
+    trials: usize,
+    spent: usize,
+}
+
+impl DefuseBudget {
+    pub fn new(trials: usize) -> Self {
+        Self { trials, spent: 0 }
+    }
+
+    pub fn spent(&self) -> usize {
+        self.spent
+    }
+
+    fn spend(&mut self) -> bool {
+        let left = self.spent < self.trials;
+        self.spent += usize::from(left);
+        left
+    }
+}
+
+/// What a refused stop names: the play that could not be made, or the cost answer whose recorded
+/// objects the prompt no longer offers.
+#[derive(Debug, Clone)]
+enum Role {
+    Play {
+        source: ObjectId,
+        index: Option<usize>,
+    },
+    Cost {
+        chosen: Vec<ObjectId>,
+        offered: Vec<ObjectId>,
+    },
+}
+
+impl Role {
+    fn named(&self) -> &[ObjectId] {
+        match self {
+            Role::Play { source, .. } => std::slice::from_ref(source),
+            Role::Cost { chosen, .. } => chosen,
+        }
+    }
+}
+
+/// One object of the period's record replaced by a filler, with its ability indexes mapped.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Substitution {
+    from: ObjectId,
+    to: ObjectId,
+    indices: std::collections::BTreeMap<usize, usize>,
+}
+
+impl Substitution {
+    fn apply(&self, items: &[PeriodItem], frame: &GameState) -> Vec<PeriodItem> {
+        let map = |id: ObjectId| if id == self.from { self.to } else { id };
+        (items.iter())
+            .map(|item| {
+                let mut item = item.clone();
+                let moved = play_source(&item.action) == Some(self.from);
+                item.action = match renamed(&item.action, map, frame) {
+                    GameAction::ActivateAbility {
+                        source_id,
+                        ability_index,
+                        payment_mode,
+                    } if moved => GameAction::ActivateAbility {
+                        source_id,
+                        ability_index: *self.indices.get(&ability_index).unwrap_or(&ability_index),
+                        payment_mode,
+                    },
+                    // A renamed cast casts the filler's own card.
+                    GameAction::CastSpell {
+                        object_id,
+                        card_id,
+                        targets,
+                        payment_mode,
+                    } if moved => GameAction::CastSpell {
+                        object_id,
+                        card_id: frame.objects.get(&object_id).map_or(card_id, |o| o.card_id),
+                        targets,
+                        payment_mode,
+                    },
+                    action => action,
+                };
+                item.trigger_source = item.trigger_source.map(map);
+                item
+            })
+            .collect()
+    }
+}
+
+/// The object a recorded play is made by: an activated ability's source or a cast card.
+fn play_source(action: &GameAction) -> Option<ObjectId> {
+    match action {
+        GameAction::ActivateAbility { source_id, .. } => Some(*source_id),
+        GameAction::CastSpell { object_id, .. } => Some(*object_id),
+        _ => None,
+    }
+}
+
+/// One trial's reading over every rotation.
+struct Trial {
+    verdict: PeriodVerdict,
+    roles: Vec<Role>,
+}
+
+/// The defuse search's fixed inputs: the window the roles are read at and the frame it judges.
+struct DefuseSearch<'a> {
+    window: &'a GameState,
+    frame: &'a GameState,
+    period: &'a ConfirmedPeriod,
+    holder: PlayerId,
+}
+
+/// CR 732.2a + CR 732.2b: whether `holder` can still perform `period` from `frame`, a priority
+/// it holds after a responder shortened the sequence at `window`: each rotation of the period
+/// replayed twice on the holder's view, with the plays a refusal lost filled by Engine B's fillers.
+pub(crate) fn performability(
+    window: &GameState,
+    frame: &GameState,
+    period: &ConfirmedPeriod,
+    holder: PlayerId,
+    budget: &mut DefuseBudget,
+) -> Performability {
+    // CR 117.3c + CR 117.3d: the frames are the holder's priorities; no other frame is read.
+    if !matches!(frame.waiting_for, WaitingFor::Priority { player } if player == holder) {
+        return Performability {
+            verdict: PeriodVerdict::Unproven,
+            stops: Vec::new(),
+        };
+    }
+    let search = DefuseSearch {
+        window,
+        frame,
+        period,
+        holder,
+    };
+    let mut stops = Vec::new();
+    // A query leaves the extremum reads of the game it judges as it found them.
+    let verdict = crate::game::extremum::without_extremum_reads(|| {
+        search.verdict(&period.items, &BTreeSet::new(), budget, Some(&mut stops))
+    });
+    Performability { verdict, stops }
+}
+
+impl DefuseSearch<'_> {
+    /// The branch's verdict: its trial's, and where that is Cannot, its fillers'.
+    fn verdict(
+        &self,
+        items: &[PeriodItem],
+        stand_ins: &BTreeSet<ObjectId>,
+        budget: &mut DefuseBudget,
+        stops: Option<&mut Vec<GameState>>,
+    ) -> PeriodVerdict {
+        if !budget.spend() {
+            return PeriodVerdict::Unproven;
+        }
+        let trial = self.perform_rotations(items, stops);
+        if trial.verdict != PeriodVerdict::Cannot {
+            return trial.verdict;
+        }
+        let roles: Vec<&Role> = (trial.roles.iter())
+            .filter(|role| !role.named().iter().any(|id| stand_ins.contains(id)))
+            .collect();
+        // Where a lost play's role is empty, Engine B cannot name what would fill it, so its stop
+        // is no defuse.
+        if roles.iter().any(|role| self.blind_role(items, role)) {
+            return PeriodVerdict::Unproven;
+        }
+        let mut tried = BTreeSet::new();
+        let mut unproven = false;
+        for role in roles {
+            for sub in self.fillers(items, role, stand_ins) {
+                if !tried.insert(sub.clone()) {
+                    continue;
+                }
+                let mut next = stand_ins.clone();
+                next.insert(sub.to);
+                match self.verdict(&sub.apply(items, self.frame), &next, budget, None) {
+                    PeriodVerdict::Performs => return PeriodVerdict::Performs,
+                    PeriodVerdict::Cannot => {}
+                    PeriodVerdict::Unproven => unproven = true,
+                }
+            }
+        }
+        if unproven {
+            PeriodVerdict::Unproven
+        } else {
+            PeriodVerdict::Cannot
+        }
+    }
+
+    /// One trial: each rotation of `items` starting at a play, replayed twice from the frame.
+    fn perform_rotations(
+        &self,
+        items: &[PeriodItem],
+        mut stops: Option<&mut Vec<GameState>>,
+    ) -> Trial {
+        let sources: BTreeSet<ObjectId> = (items.iter())
+            .filter(|item| item.play.is_some())
+            .filter_map(|item| play_source(&item.action))
+            .collect();
+        let mut verdicts = Vec::new();
+        let mut roles = Vec::new();
+        for start in (0..items.len()).filter(|&at| items[at].play.is_some()) {
+            let mut rotated = items.to_vec();
+            rotated.rotate_left(start);
+            // CR 405.5: the plays are made above what stands on the frame's stack, which does not
+            // resolve first.
+            let floor = crate::game::extremum::least(
+                (rotated.iter()).filter_map(|item| item.play.map(|(depth, _)| depth)),
+            )
+            .unwrap_or(0);
+            for item in &mut rotated {
+                if let Some((depth, prompt)) = item.play {
+                    item.play = Some((depth - floor + self.frame.stack.len(), prompt));
+                }
+            }
+            let mut start_state = self.frame.clone();
+            crate::game::priority::clear_pass_automation_for_probe(&mut start_state);
+            let _probe = SimulationProbeGuard::enter();
+            let mut replay =
+                crate::game::visibility::proposer_hidden_view(&start_state, self.holder);
+            let mut run = TakeRun::of(&replay, self.period, self.holder, None, None);
+            run.0.answers = UnaskedAnswers::Lapse;
+            let repetition = Repetition {
+                run: &run,
+                items: &rotated,
+                outcomes: self.period.outcomes,
+                declared: None,
+                frame: Frame::HolderView,
+                charge: None,
+                starts: crate::game::period_batch::Starts::Dropped,
+            };
+            let ends = with_outcomes_set_aside(|| {
+                crate::game::period_batch::with_tally_set_aside(|| {
+                    let first = repetition.perform_one(&mut replay, 0, &mut Vec::new());
+                    let second = (first == CycleEnd::CameRound)
+                        .then(|| repetition.perform_one(&mut replay, 1, &mut Vec::new()));
+                    (first, second)
+                })
+            });
+            // CR 704.5a: a repetition that ends the game is performed.
+            let performed = match &ends {
+                (CycleEnd::CameRound, Some(second)) => second.performed(),
+                (first, _) => first.performed() && *first != CycleEnd::CameRound,
+            };
+            let verdict = if performed {
+                PeriodVerdict::Performs
+            } else {
+                let role = (run.0.stopped_at())
+                    .and_then(|k| rotated.get(k))
+                    .and_then(|item| self.refused_role(&run, &replay, item, &sources));
+                if let Some(stops) = stops.as_deref_mut() {
+                    stops.push(replay);
+                }
+                match role {
+                    Some(role) => {
+                        roles.push(role);
+                        PeriodVerdict::Cannot
+                    }
+                    None => PeriodVerdict::Unproven,
+                }
+            };
+            verdicts.push(verdict);
+        }
+        let verdict = if verdicts.contains(&PeriodVerdict::Performs) {
+            PeriodVerdict::Performs
+        } else if !verdicts.is_empty() && verdicts.iter().all(|v| *v == PeriodVerdict::Cannot) {
+            PeriodVerdict::Cannot
+        } else {
+            PeriodVerdict::Unproven
+        };
+        Trial { verdict, roles }
+    }
+
+    /// The role a stop at `item` names when the stop is a refusal: a play due there that the
+    /// reducer refuses, or a cost answer whose recorded play sources the prompt no longer offers;
+    /// `None` for every other stop. An object the period minted is never named.
+    fn refused_role(
+        &self,
+        run: &TakeRun,
+        replay: &GameState,
+        item: &PeriodItem,
+        sources: &BTreeSet<ObjectId>,
+    ) -> Option<Role> {
+        if item.play.is_some() {
+            let source = play_source(&item.action).filter(|id| !item.minted_before(*id))?;
+            let due = matches!(replay.waiting_for, WaitingFor::Priority { player } if player == item.seat)
+                && item.play.map(|(depth, _)| depth) == Some(run.0.depth_at(replay));
+            let refused = apply_for_seat_with_mode(
+                &mut replay.clone(),
+                item.seat,
+                rebound(item, replay),
+                PublicFinalizeMode::RulesOnly,
+            )
+            .is_err();
+            let index = match &item.action {
+                GameAction::ActivateAbility { ability_index, .. } => Some(*ability_index),
+                _ => None,
+            };
+            return (due && refused).then_some(Role::Play { source, index });
+        }
+        item.cost_move.as_ref()?;
+        let WaitingFor::PayCost {
+            player, choices, ..
+        } = &replay.waiting_for
+        else {
+            return None;
+        };
+        let GameAction::SelectCards { cards } = &item.action else {
+            return None;
+        };
+        let gone = !cards.is_empty()
+            && cards.iter().all(|id| {
+                sources.contains(id)
+                    && !item.minted_before(*id)
+                    && !choices.contains(&item.rebound_id(*id, replay))
+            });
+        (*player == item.seat && gone).then(|| Role::Cost {
+            chosen: cards.clone(),
+            offered: choices.clone(),
+        })
+    }
+
+    /// The ability indexes `source` plays at in `items`.
+    fn play_indices(items: &[PeriodItem], source: ObjectId) -> BTreeSet<usize> {
+        (items.iter())
+            .filter(|item| item.play.is_some())
+            .filter_map(|item| match &item.action {
+                GameAction::ActivateAbility {
+                    source_id,
+                    ability_index,
+                    ..
+                } if *source_id == source => Some(*ability_index),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn role_of(
+        &self,
+        play: (ObjectId, usize),
+    ) -> BTreeSet<crate::analysis::ability_graph::AxisKey> {
+        crate::analysis::ability_graph::filler_role(self.window, self.holder, play)
+    }
+
+    /// Whether the search is blind at `role`: a lost play Engine B puts in no cycle, a cast (no
+    /// Engine B node), or a cost answer whose chosen object plays at an index in no cycle.
+    fn blind_role(&self, items: &[PeriodItem], role: &Role) -> bool {
+        match role {
+            Role::Play {
+                source,
+                index: Some(index),
+            } => self.role_of((*source, *index)).is_empty(),
+            Role::Play { index: None, .. } => true,
+            Role::Cost { chosen, .. } => chosen.iter().any(|x| {
+                (Self::play_indices(items, *x).into_iter())
+                    .any(|index| self.role_of((*x, index)).is_empty())
+            }),
+        }
+    }
+
+    /// The holder's objects that could fill `role` at the frame, read only in public zones
+    /// (CR 400.2), stand-ins excluded.
+    fn fillers(
+        &self,
+        items: &[PeriodItem],
+        role: &Role,
+        stand_ins: &BTreeSet<ObjectId>,
+    ) -> Vec<Substitution> {
+        let candidates = |source: ObjectId, index: usize| {
+            let role = self.role_of((source, index));
+            crate::analysis::ability_graph::filler_candidates(self.frame, self.holder, &role)
+                .into_iter()
+                .filter(move |(id, _)| *id != source && !stand_ins.contains(id))
+        };
+        match role {
+            Role::Play { index: None, .. } => Vec::new(),
+            Role::Play {
+                source,
+                index: Some(index),
+            } => {
+                let name = self.window.objects.get(source).map(|o| &o.name);
+                let mut fillers: Vec<(ObjectId, usize)> = candidates(*source, *index).collect();
+                // A twin of the lost play's source at the same ability is tried first.
+                fillers.sort_by_key(|(id, j)| {
+                    !(j == index && self.frame.objects.get(id).map(|o| &o.name) == name)
+                });
+                (fillers.into_iter())
+                    .map(|(to, j)| Substitution {
+                        from: *source,
+                        to,
+                        indices: [(*index, j)].into(),
+                    })
+                    .collect()
+            }
+            Role::Cost { chosen, offered } => {
+                let mut fillers = Vec::new();
+                for x in chosen {
+                    let indices = Self::play_indices(items, *x);
+                    for y in offered.iter().filter(|y| *y != x && !stand_ins.contains(y)) {
+                        let mapped: Option<std::collections::BTreeMap<usize, usize>> = (indices
+                            .iter())
+                        .map(|i| {
+                            candidates(*x, *i)
+                                .find(|(id, _)| id == y)
+                                .map(|(_, j)| (*i, j))
+                        })
+                        .collect();
+                        if let Some(indices) = mapped {
+                            fillers.push(Substitution {
+                                from: *x,
+                                to: *y,
+                                indices,
+                            });
+                        }
+                    }
+                }
+                fillers
+            }
+        }
     }
 }
 

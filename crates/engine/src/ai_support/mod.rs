@@ -48,6 +48,7 @@ use crate::types::zones::Zone;
 /// beside the other copy accessors so AI policies ask that single authority
 /// instead of re-deriving a battlefield scan.
 pub use crate::game::engine_replacement::find_copy_targets;
+pub use crate::game::period_confirm::{DefuseBudget, Performability, PeriodVerdict};
 pub(crate) use candidates::power_threshold_witness;
 pub(crate) use candidates::retarget_response_exists;
 pub use candidates::{
@@ -1884,6 +1885,26 @@ pub fn shortened_priority_state(
         scratch.precast_shortcut_runtime.must_diverge = None;
         scratch
     })
+}
+
+/// CR 732.2b: whether the proposer of the sequence `window`'s responder window offers can still
+/// perform it from `frame`, a priority the proposer holds; `None` unless `window` is a
+/// `RespondToShortcut` window.
+pub fn period_performability(
+    window: &GameState,
+    frame: &GameState,
+    budget: &mut DefuseBudget,
+) -> Option<Performability> {
+    let WaitingFor::RespondToShortcut { proposal, .. } = &window.waiting_for else {
+        return None;
+    };
+    Some(crate::game::period_confirm::performability(
+        window,
+        frame,
+        &proposal.period,
+        proposal.proposer,
+        budget,
+    ))
 }
 
 /// The place an AI responder shortens at: one repetition, so the proposer sees their loop land
