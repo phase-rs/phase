@@ -102,6 +102,24 @@ fn animate(runner: &mut GameRunner, opalescence: ObjectId, host: ObjectId) {
         .contains(&CoreType::Creature));
 }
 
+/// The game as the previous version saved it: without the records of what everyone saw and,
+/// once a pile had been turned face down, with a blank face stored for the card in it.
+fn older_save(state: &GameState, host: ObjectId, pile_was_turned_down: bool) -> GameState {
+    let mut save = serde_json::to_value(state).unwrap();
+    let object = save["objects"][host.0.to_string()].as_object_mut().unwrap();
+    for field in [
+        "face_down_marks_public",
+        "class_level_public",
+        "case_solved_public",
+    ] {
+        object.remove(field);
+    }
+    if pile_was_turned_down {
+        object["back_face"]["name"] = serde_json::json!("");
+    }
+    serde_json::from_value(save).unwrap()
+}
+
 fn turn_down(runner: &mut GameRunner, cyber: ObjectId, host: ObjectId) {
     fund(runner, P0, &[Blue, Blue]);
     let outcome = runner.cast(cyber).target_object(host).resolve();
@@ -347,6 +365,19 @@ fn solved_case_stays_solved_when_turned_face_down() {
     assert_rows(runner.state(), case, &[Solved]);
 }
 
+/// No pill, and no level or Case state in what an opponent or a spectator receives.
+fn assert_no_marks_in_older_save(state: &GameState, host: ObjectId, pile_was_turned_down: bool) {
+    let older = older_save(state, host, pile_was_turned_down);
+    assert_rows(&older, host, &[CantBeBlocked { source_name: None }]);
+    for frame in [
+        filter_state_for_viewer(&older, P1),
+        filter_state_for_unseated_viewer(&older),
+    ] {
+        assert_eq!(frame.objects[&host].class_level, None);
+        assert!(frame.objects[&host].case_state.is_none());
+    }
+}
+
 #[test]
 fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
     for name in [CLASS, CASE] {
@@ -377,7 +408,9 @@ fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
         mutate_greathorn_onto(&mut runner, greathorn, host, land);
         assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
         assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
+        assert_no_marks_in_older_save(runner.state(), host, false);
         turn_down(&mut runner, cyber, host);
+        assert_no_marks_in_older_save(runner.state(), host, true);
         assert_eq!(
             runner.state().objects[&host].face_down_marks_public,
             Some(false)
@@ -401,7 +434,7 @@ fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
 #[test]
 fn marks_gained_by_a_public_copy_outlast_its_visible_face() {
     // The cloaked card is of the copied kind, or one whose name nothing else on the board has.
-    for (name, cloaked) in [(CLASS, CLASS), (CASE, CASE), (CLASS, BEARS)] {
+    for (name, cloaked) in [(CLASS, CLASS), (CASE, CASE), (CLASS, BEARS), (CLASS, CASE)] {
         let mut scenario = scenario();
         let host = card(&mut scenario, P0, cloaked, Zone::Library);
         let land = card(&mut scenario, P0, "Forest", Zone::Library);
@@ -473,6 +506,17 @@ fn marks_gained_by_a_public_copy_outlast_its_visible_face() {
                 turn_down(&mut runner, cyber, host);
             }
             assert_rows(runner.state(), host, &rows);
+            let older = older_save(runner.state(), host, turned_down);
+            assert_rows(&older, host, &rows);
+            if (name, cloaked) == (CLASS, CASE) {
+                // The public level says nothing about the unsolved Case under it.
+                for state in [runner.state(), &older] {
+                    let has_case = |frame: GameState| frame.objects[&host].case_state.is_some();
+                    assert!(has_case(filter_state_for_viewer(state, P0)));
+                    assert!(!has_case(filter_state_for_viewer(state, P1)));
+                    assert!(!has_case(filter_state_for_unseated_viewer(state)));
+                }
+            }
             if cloaked == BEARS {
                 for viewer in [Some(P0), Some(P1), None] {
                     let frame = ClientGameStateRef::wrap(runner.state(), viewer);
@@ -505,17 +549,6 @@ fn marks_gained_by_a_public_copy_outlast_its_visible_face() {
             assert!(!case.case_solved_public);
             continue;
         }
-
-        // B9: the old pile record still governs saves without either per-mark fact.
-        let mut save = serde_json::to_value(runner.state()).unwrap();
-        let fields = save["objects"][host.0.to_string()].as_object_mut().unwrap();
-        assert_eq!(
-            fields.remove("class_level_public"),
-            Some(serde_json::Value::Bool(true))
-        );
-        fields.remove("case_solved_public");
-        let legacy: GameState = serde_json::from_value(save).unwrap();
-        assert_rows(&legacy, host, &[CantBeBlocked { source_name: None }]);
 
         fund(&mut runner, P1, &[Red, Colorless]);
         runner.act(GameAction::PassPriority).unwrap();
@@ -686,22 +719,17 @@ fn public_level_one_stays_visible_under_a_mutated_pile() {
     mutate_greathorn_onto(&mut runner, greathorn, class, land);
     assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
 
-    // A save written before the record can't tell this level from one that was never seen.
-    let mut save = serde_json::to_value(runner.state()).unwrap();
-    let object = save["objects"][class.0.to_string()]
-        .as_object_mut()
-        .unwrap();
-    assert_eq!(
-        object.remove("face_down_marks_public"),
-        Some(serde_json::Value::Bool(true))
-    );
-    let old: GameState = serde_json::from_value(save).unwrap();
-    assert_eq!(old.objects[&class].class_level, Some(1));
-    assert_rows(&old, class, &[]);
+    let older = older_save(runner.state(), class, false);
+    assert_rows(&older, class, &[ClassLevel { level: 1 }]);
+    // What everyone saw also outlasts turning the pile face down in the restored game.
+    let mut restored = GameRunner::from_state(older);
+    turn_down(&mut restored, second, class);
+    assert_rows(restored.state(), class, &[ClassLevel { level: 1 }]);
 
-    // CR 730.2f: the pile is turned down with its component already face down.
     turn_down(&mut runner, second, class);
     assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
+    // The previous version then saved the same as for a Class that nobody ever saw.
+    assert_rows(&older_save(runner.state(), class, true), class, &[]);
 }
 
 #[test]

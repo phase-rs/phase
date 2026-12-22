@@ -1112,7 +1112,8 @@ pub struct GameObject {
     /// the field.
     ///
     /// Written by `zone_pipeline::apply_face_down_entry_profile` and
-    /// `turn_face_down::turn_permanent_face_down`; read through `card_marks_public`.
+    /// `turn_face_down::turn_permanent_face_down`; read through
+    /// `public_class_level` and `public_case_solved`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_down_marks_public: Option<bool>,
     /// Whether this permanent gained its current Class level, and below it its solved status,
@@ -5315,28 +5316,50 @@ impl GameObject {
         self.component_face_down.unwrap_or(self.face_down)
     }
 
-    /// Whether an observer may see the Class and Case marks stored on this face-down card
-    /// without looking at it. CR 708.5 + CR 708.6 distinguish looking at a card from
-    /// tracking what happened to it in public. Levels and solved status can outlast the
-    /// visible Class or Case (CR 716.2b + CR 719.3b).
-    pub(crate) fn card_marks_public(&self) -> bool {
+    /// Whether everyone saw the card itself, and with it a starting level, before it was
+    /// turned face down. CR 708.5 + CR 708.6 distinguish looking at a card from tracking
+    /// what happened to it in public.
+    fn turned_down_in_public(&self) -> bool {
         self.face_down_marks_public.unwrap_or_else(|| {
-            // A game saved before the record. Turning a face-up pile face down stamps
-            // this cause even on a component that was already hidden, so in a pile only
-            // a mark beyond the card's starting state is known to be public.
+            // A game saved before the record. Turning a pile face down stamped this cause on
+            // a component that was already hidden too, but then it also replaced the
+            // component's stored face with a blank one.
             self.face_down_cause == Some(crate::types::ability::FaceDownCause::TurnedFaceDown)
                 && (self.component_face_down != Some(true)
-                    || self.level() >= 2
-                    || self.case_state.as_ref().is_some_and(|case| case.is_solved))
+                    || self
+                        .back_face
+                        .as_ref()
+                        .is_some_and(|face| !face.name.is_empty()))
         })
     }
 
+    /// Whether an observer may see the level of this face-down card. It can outlast the
+    /// visible Class (CR 716.2b).
     pub(crate) fn public_class_level(&self) -> bool {
-        self.class_level_public || self.card_marks_public()
+        self.class_level_public
+            || self.turned_down_in_public()
+            // A game saved before the record: in a pile, only an ability that everyone saw
+            // can have raised the level.
+            || self.face_down_marks_public.is_none()
+                && self.component_face_down == Some(true)
+                && self.level() >= 2
     }
 
+    /// The same for a solved Case (CR 719.3b). An unsolved one has nothing public to show:
+    /// that it has a solve condition at all would tell what the hidden card is.
     pub(crate) fn public_case_solved(&self) -> bool {
-        self.case_solved_public || self.card_marks_public()
+        self.case_state.as_ref().is_some_and(|case| case.is_solved)
+            && (self.case_solved_public
+                || self.turned_down_in_public()
+                || self.face_down_marks_public.is_none() && self.component_face_down == Some(true))
+    }
+
+    /// Records, as this permanent is turned face down, what everyone knows of its marks.
+    pub(crate) fn record_public_marks_on_turning_down(&mut self) {
+        self.class_level_public = self.public_class_level();
+        self.case_solved_public = self.public_case_solved();
+        self.face_down_marks_public =
+            Some(!self.is_face_down_component() || self.turned_down_in_public());
     }
 
     pub(crate) fn forget_face_down_marks(&mut self) {
