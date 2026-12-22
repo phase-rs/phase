@@ -10679,7 +10679,7 @@ pub(super) fn handle_resolution_choice(
                     player_id: player,
                     source_id: source
                         .as_ref()
-                        .map(|source| source.prompt.identity.reference.object_id),
+                        .and_then(|source| naming_source(state, source)),
                     name: choice.clone(),
                 });
             }
@@ -12555,6 +12555,25 @@ fn record_own_player_choice(
         }
         None => {}
     }
+}
+
+/// CR 400.7: the object a card is named for, or `None` if it is now a new object under the same
+/// id. The prompt of an activated ability records its source only as the ability resolves, and by
+/// then the source may have left (CR 113.7a), so it must also be the object that was activated.
+fn naming_source(
+    state: &GameState,
+    source: &crate::types::game_state::NamedChoiceSource,
+) -> Option<ObjectId> {
+    let prompted = source.prompt.identity.reference;
+    let activated = state
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(|entry| entry.ability())
+        .filter(|ability| ability.source_id == prompted.object_id)
+        .and_then(|ability| ability.announced_source_incarnation);
+    (prompted.is_current(state)
+        && activated.is_none_or(|incarnation| incarnation == prompted.incarnation))
+    .then_some(prompted.object_id)
 }
 
 pub(crate) fn finish_with_continuation(

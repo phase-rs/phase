@@ -37,6 +37,7 @@ use engine::types::ability::{AbilityCost, QuantityExpr};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -379,8 +380,19 @@ fn court_of_ambition_etb_makes_its_controller_the_monarch() {
         "fixture reach-guard: nobody is the monarch before the cast"
     );
 
-    runner.cast(court).resolve();
-    runner.advance_until_stack_empty();
+    runner.cast(court).commit();
+    let mut special_rows = Vec::new();
+    for _ in 0..4 {
+        let resolved = runner
+            .act(GameAction::PassPriority)
+            .expect("resolve Court of Ambition and its enters trigger");
+        special_rows.extend(
+            resolved
+                .log_entries
+                .into_iter()
+                .filter(|row| row.category == LogCategory::Special),
+        );
+    }
 
     assert_eq!(
         runner.state().objects[&court].zone,
@@ -392,4 +404,24 @@ fn court_of_ambition_etb_makes_its_controller_the_monarch() {
         Some(P0),
         "the enters trigger makes its controller the monarch"
     );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let [row] = special_rows.as_slice() else {
+        panic!("expected one monarch row, got {special_rows:?}");
+    };
+    assert_eq!(
+        row.segments,
+        [
+            LogSegment::PlayerName {
+                player_id: P0,
+                name: "Player 1".into()
+            },
+            LogSegment::Text(" is the monarch".into()),
+        ]
+    );
+    assert_eq!(row.presentation.importance, LogImportance::Context);
+    assert_eq!(row.presentation.visibility, LogVisibility::Public);
 }
