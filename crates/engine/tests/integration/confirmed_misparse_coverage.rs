@@ -654,6 +654,50 @@ fn metalworker_stale_census_row_is_retired() {
     assert_eq!(restored, raw);
 }
 
+/// Three stale `missing_effect` rows whose cited clauses the engine performs.
+/// The runtime evidence is in `payment_surplus_certificate.rs` and
+/// `mana_payment_class_rows.rs` (Chromatic Orrery),
+/// `stack_object_keyword_grants.rs` (Samut) and
+/// `cr733_resolved_commands_p2.rs` with `krark_thumb_coin_flip.rs` (Krark's
+/// Thumb).
+#[test]
+fn delivered_missing_effect_census_rows_are_retired() {
+    for key in [
+        "chromatic orrery",
+        "krark's thumb",
+        "samut, tyrant of naktamun",
+    ] {
+        let committed = ConfirmedMisparses::committed();
+        assert_eq!(committed.class_of(key), None, "{key}: the row is retired");
+
+        let raw: Map<String, Value> = [(key.to_string(), fixture()[key].clone())]
+            .into_iter()
+            .collect();
+        let db = database(&raw);
+        let face = db.get_face_by_name(key).expect("fixture face");
+        assert_eq!(
+            face.metadata.confirmed_misparse, None,
+            "{key}: the committed fixture is refreshed"
+        );
+        let current = report(&db);
+        assert!(
+            current[key].supported,
+            "{key}: {:?}",
+            current[key].gap_details
+        );
+        assert!(current[key].gap_details.is_empty(), "{key}");
+
+        let old = one_row(key, MisparseClass::MissingEffect);
+        let marked = stamped_export(&raw, &old);
+        let before = report(&database(&marked));
+        assert!(!before[key].supported, "{key}");
+        assert_eq!(handlers(&before[key]), ["Misparse:missing_effect"], "{key}");
+
+        let restored = stamped_export(&marked, committed);
+        assert_eq!(restored, raw, "{key}");
+    }
+}
+
 /// Thieving Skydiver's census row ("X can't be 0." and "If that artifact is an
 /// Equipment, attach it to this creature.") is retired: both clauses now parse
 /// and behave per Oracle (`thieving_skydiver_kicked_steal`).
