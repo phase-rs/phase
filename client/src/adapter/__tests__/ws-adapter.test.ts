@@ -1506,6 +1506,26 @@ describe("WebSocketAdapter", () => {
       nativeAdapter.dispose();
     });
 
+    it("exports a finished native game over its still-open bridge", async () => {
+      // Issue #9079: the finished board is where most games are reported from.
+      const { nativeAdapter, nativeSocket, events } = await liveNativeGame();
+      nativeSocket.dispatchSynthetic("message", JSON.stringify({
+        type: "TerminalResult",
+        data: { delivery: nativeDelivery },
+      }));
+      await vi.waitFor(() => {
+        expect(events).toContainEqual({ type: "terminalDelivery", delivery: nativeDelivery });
+      });
+
+      const exported = nativeAdapter.exportPersistenceState();
+      expect(nativeSocket.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ExportAuthoritativeState" }));
+      nativeSocket.dispatchSynthetic("message", JSON.stringify({
+        type: "AuthoritativeStateExport", data: { state: "{\"state\":{}}" },
+      }));
+      await expect(exported).resolves.toBe("{\"state\":{}}");
+      nativeAdapter.dispose();
+    });
+
     it("claims a native terminal delivery before persistence and acknowledges it through the bridge", async () => {
       let releaseCommit!: (retained: boolean) => void;
       terminalStore.commit.mockImplementationOnce(

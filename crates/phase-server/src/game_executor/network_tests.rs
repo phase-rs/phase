@@ -6822,6 +6822,72 @@ mod oversized_publication {
         });
     }
 
+    /// Issue #9079: a native game leaves the registry the moment it ends, and
+    /// its host reports how it ended by exporting it from the finished board.
+    #[test]
+    fn ended_game_stays_exportable_to_its_local_host() {
+        use server_core::session::HostingMode;
+
+        async fn end_and_export(hosting: HostingMode) -> [serde_json::Value; 2] {
+            let table = NativeTable::duel().await;
+            session_read(&table, move |session| session.set_hosting(hosting)).await;
+            let mut host = table.connect_uncapped(P0).await;
+            let mut guest = table.connect_uncapped(P1).await;
+            send_test_message(&mut guest, &ClientMessage::Concede, false).await;
+            until_type(&mut host, "TerminalResult").await;
+            while crate::lock_session(&table.app.sessions, &table.key.game_code)
+                .await
+                .is_ok()
+            {
+                tokio::task::yield_now().await;
+            }
+            let mut answers = Vec::new();
+            for socket in [&mut host, &mut guest] {
+                send_test_message(socket, &ClientMessage::ExportAuthoritativeState, false).await;
+                answers.push(loop {
+                    let frame = receive_command_frame(socket).await;
+                    if frame["type"]
+                        .as_str()
+                        .is_some_and(|kind| kind.starts_with("AuthoritativeStateExport"))
+                    {
+                        break frame;
+                    }
+                });
+            }
+            table.server.abort();
+            answers.try_into().unwrap()
+        }
+
+        run_async_test(|| async {
+            let run = async {
+                let [host, guest] = end_and_export(HostingMode::SingleUser).await;
+                assert_eq!(host["type"], "AuthoritativeStateExport", "{host}");
+                let envelope: engine::types::game_state::TrustedGameStateEnvelope =
+                    serde_json::from_str(host["data"]["state"].as_str().unwrap()).unwrap();
+                assert_eq!(
+                    envelope.into_game_state().waiting_for,
+                    WaitingFor::GameOver { winner: Some(P0) }
+                );
+                // The other seat is refused the host's unredacted state.
+                assert_eq!(
+                    guest["data"]["message"],
+                    crate::FULL_SOCKET_AUTHORITY_REJECTION
+                );
+
+                // A shared server keeps no ended game for export.
+                for answer in end_and_export(HostingMode::Shared).await {
+                    assert_eq!(
+                        answer["data"]["message"],
+                        crate::FULL_SOCKET_AUTHORITY_REJECTION
+                    );
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(120), run)
+                .await
+                .expect("the ended game's export was never answered");
+        });
+    }
+
     #[test]
     fn over_bound_update_arrives_stripped_of_events_and_log() {
         run_async_test(|| async {
