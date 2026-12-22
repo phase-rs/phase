@@ -324,7 +324,6 @@ face = [
   { key = "chicken egg", class = "condition_wrong", clauses = ["If you roll a 6, sacrifice this creature and create a 4/4 red Giant Bird creature token."] },
   { key = "chorale of the void", class = "dropped_qualifier", clauses = ["Whenever enchanted creature attacks, put target creature card from defending player's graveyard onto the battlefield under your control tapped and attacking."] },
   { key = "choreographed sparks", class = "extra_effect", clauses = ["The copy gains haste and \"At the beginning of the end step, sacrifice this token.\""] },
-  { key = "chromatic orrery", class = "missing_effect", clauses = ["You may spend mana as though it were mana of any color."] },
   { key = "cinder seer", class = "dropped_qualifier", clauses = ["{2}{R}, {T}: Reveal any number of red cards in your hand."] },
   { key = "cinnamon, seasoned steed", class = "wrong_object", clauses = ["Other Food creatures you control have horsemanship."] },
   { key = "circadian struggle", class = "missing_effect", clauses = ["Vivid — Seek X cards that each share a color with one or more permanents you control, where X is the number of colors among permanents you control.", "For each color among permanents you control, those cards perpetually gain \"This spell costs {1} less to cast.\""] },
