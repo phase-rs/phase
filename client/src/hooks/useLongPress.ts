@@ -96,7 +96,7 @@ export function useLongPress(
         holdRef.current = true;
         callback(pointerTypeRef.current);
       };
-      // A seat's still picture can deliver the press late: the hold counts from when the player pressed.
+      // A seat's still picture can deliver the press late: the hold counts from when the picture handled the press.
       const startedAt = madeAt(e.nativeEvent);
       const late = seatReplayOf(e.nativeEvent) ? performance.now() - startedAt : 0;
       fireRef.current = { startedAt, fire };

@@ -423,7 +423,7 @@ describe.each(["mouse", "touch"])("a %s press on a real card that waits for the 
     expect(outcome()).toEqual({ preview: null, selected: null });
   });
 
-  it("still opens the preview when a slow page delivers the press and the lift of a hold together", async () => {
+  it("still opens the preview when the seat passes on the press and the lift of a hold together", async () => {
     const { send, outcome, arrived } = await onPicture(0);
     const clock = vi.spyOn(performance, "now");
     const start = performance.now();

@@ -205,7 +205,7 @@ export function seatReplayOf(event: Event): Event | undefined {
   return replayedFrom.get(event)?.original;
 }
 
-/** When the player made this event, on the clock of `performance.now()`. A seat can deliver one later than it was made. */
+/** When a seat's picture handled this event, on the clock of `performance.now()`, or now for a live event. A seat can deliver one late. */
 export function madeAt(event: Event): number {
   return replayedFrom.get(event)?.madeAt ?? performance.now();
 }

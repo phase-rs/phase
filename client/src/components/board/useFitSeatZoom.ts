@@ -263,8 +263,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       abandon();
     };
     let untrackAuthority = () => {};
-    // Delivers the finished clicks that still wait, before what the player does next elsewhere: that could change the decision they
-    // were made on, or end their wait.
+    // Delivers the finished clicks that wait and whose controls are back, before what the player does next elsewhere: that could
+    // change the decision they were made on, or end their wait.
     let deliverFinished: () => void = () => {};
     const release = () => {
       window.removeEventListener("keydown", onKey, true);
@@ -404,7 +404,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       };
       deliverFinished = () => {
         if (settled || !due) return;
-        // The rows may still be on their way back: a click whose control is not there yet, or not under the finger, waits on.
+        // The rows may still be on their way back: a click whose control is not there yet, or not under the finger, stays queued.
         const ready = new Set([...gestures].filter((gesture) => gesture.finished && gesture.released
           && queue.every((entry) => entry.gesture !== gesture || entry.event.type === "pointermove"
             || stillCurrent(liveControl(gesture), liveUnder(entry.event)))));
