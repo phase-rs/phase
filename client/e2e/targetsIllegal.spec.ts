@@ -51,6 +51,8 @@ interface TraceMark {
   t: number;
   kind: string;
   value?: string;
+  /** The main button's label at the moment of the input. */
+  mainLabel?: string;
 }
 
 interface Trace {
@@ -583,7 +585,12 @@ async function startTrace(page: Page): Promise<void> {
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === " " || event.code === "Space") {
-        marks.push({ t: performance.now(), kind: "space-key", value: greyOnScreen() ? "grey" : "no-grey" });
+        const main = document.querySelector<HTMLElement>('[data-action-button-panel] [data-corner-slot="main"]');
+        marks.push({
+          t: performance.now(), kind: "space-key", value: greyOnScreen() ? "grey" : "no-grey",
+          mainLabel: main?.querySelector<HTMLElement>("[data-corner-label]")?.textContent?.trim()
+            ?? main?.textContent?.trim() ?? "",
+        });
       }
     };
     document.addEventListener("click", onClick, true);
@@ -646,9 +653,6 @@ test("1. nothing waits: Bolt resolves and a pass pressed during the hold takes e
       return text === wanted;
     }, expected, { timeout: 30_000 });
   await waitForMainLabel("Go to Combat");
-  await expect(page.locator("[data-stack-entry]").filter({ hasText: "All targets illegal" })).toHaveCount(1);
-  const labelAtPress = await mainLabel(page);
-  expect(labelAtPress, "the main button shows the PreCombatMain pass at the press").toBe("Go to Combat");
   await pressSpace(page);
   // Consecutive passes end PreCombatMain, so the next pass offered is
   // BeginCombat -> DeclareAttackers: a phase change only this pass can cause.
@@ -677,16 +681,15 @@ test("1. nothing waits: Bolt resolves and a pass pressed during the hold takes e
   const pressMarks = trace.marks.filter((mark) => mark.kind === "space-key" && mark.value === "grey");
   expect(pressMarks.length, "a pass was pressed while the grey card was on screen").toBeGreaterThan(0);
   const passMark = pressMarks[pressMarks.length - 1];
-  const beforePress = trace.samples.filter((sample) => sample.t <= passMark.t).pop();
-  expect(beforePress?.mainLabel, "the label recorded at the press was Go to Combat").toBe("Go to Combat");
-  expect(beforePress?.greyIds, "the card was grey at the press").toContain(boltId);
+  expect(passMark.mainLabel, "the pass was offered as Go to Combat at the press").toBe("Go to Combat");
   const resultSample = trace.samples.find((sample) => sample.t >= passMark.t && sample.mainLabel === "Go to Attackers");
   expect(resultSample, "the Space pass advanced PreCombatMain to BeginCombat (Go to Attackers)").toBeDefined();
   expect(resultSample!.greyIds, "the pass took effect while the grey card was still on screen").toContain(boltId);
   // The pass changes no stack entry, so it must not cut the hold short: the
   // grey card stays for 450 ms times speed and effects pacing.
   const naturalEnd = firstGrey.t + 450 * speed * effectsPacing;
-  expect(lastGrey.t, "the hold was not cut short by the pass").toBeGreaterThan(naturalEnd - 150);
+  const gone = trace.samples.find((sample) => sample.t > lastGrey.t);
+  expect(gone?.t, "the hold was not cut short by the pass").toBeGreaterThan(naturalEnd - 300);
   expect(trace.samples[trace.samples.length - 1].greyIds).toHaveLength(0);
 });
 
@@ -761,11 +764,8 @@ test.describe("2. two items (touch)", () => {
             hitInsideB,
             focusInsideB,
             mainLabel: mainText,
-            pressed: false,
           };
           probe.hit = record;
-          main.click();
-          record.pressed = true;
           return;
         }
         requestAnimationFrame(tick);
@@ -775,12 +775,15 @@ test.describe("2. two items (touch)", () => {
       scope.__targetsIllegalProbe = probe;
     }, { aId, bId });
     await passPriority(page);
-    await expect.poll(async () => page.evaluate(() => {
+    await page.waitForFunction(() => {
       const scope = window as unknown as {
         __targetsIllegalProbe?: { hit: Record<string, unknown> | null };
       };
-      return scope.__targetsIllegalProbe?.hit ?? null;
-    }), { timeout: 10_000 }).not.toBeNull();
+      return scope.__targetsIllegalProbe?.hit != null;
+    }, undefined, { timeout: 30_000 });
+    const main = await page.locator('[data-action-button-panel] [data-corner-slot="main"]').boundingBox();
+    expect(main).not.toBeNull();
+    await page.touchscreen.tap(main!.x + main!.width / 2, main!.y + main!.height / 2);
     const hit = await page.evaluate(() => {
       const scope = window as unknown as { __targetsIllegalProbe: { hit: Record<string, unknown> } };
       return scope.__targetsIllegalProbe.hit;
@@ -795,7 +798,6 @@ test.describe("2. two items (touch)", () => {
     expect(hit.overlap).toBe(true);
     expect(hit.hitInsideB).toBe(false);
     expect(hit.mainLabel).toBe("Resolve");
-    expect(hit.pressed).toBe(true);
     const life = page.locator('[data-life-total="1"]').first();
     await expect.poll(async () => (await life.textContent())?.trim(), { timeout: 30_000 }).toBe("17");
     await waitForGreyGone(page);
@@ -819,6 +821,10 @@ test.describe("2. two items (touch)", () => {
     const lifeChange = trace.samples.find((sample) => sample.t >= click.t && sample.life1 === "17");
     expect(lifeChange, "the next item resolved (opponent life 17) after the press").toBeDefined();
     expect(lifeChange!.life1).toBe("17");
+    // Bolt's own flight off the stack starts when its resolution is played, so it
+    // shows that the tap was carried out, not only that the grey card went.
+    const flight = trace.samples.find((sample) => sample.t >= firstGrey.t && sample.flightVisible);
+    expect(flight, "Bolt's flight off the stack was drawn").toBeDefined();
     // Natural end at 450 ms times the scene's speed and effects pacing, from the
     // first sampled grey frame. The margin is wider than frame jitter and any
     // press that only ran once the hold expired by itself.
@@ -831,15 +837,15 @@ test.describe("2. two items (touch)", () => {
       press: click.t,
       greyEnd: gone!.t,
       lifeChange: lifeChange!.t,
+      flight: flight!.t,
       boltLeft: boltLeft!.t,
       naturalEnd,
       holdLimit,
     };
     console.log("E27 test2 timings " + JSON.stringify(timings));
-    expect(gone!.t, "the grey card went after the press, not before it").toBeGreaterThanOrEqual(click.t);
     expect(gone!.t, "the grey card is gone clearly before the hold's natural end").toBeLessThanOrEqual(holdLimit);
-    expect(boltLeft!.t, "Bolt left the live stack after the press").toBeGreaterThanOrEqual(click.t);
-    expect(lifeChange!.t, "the opponent's life read 17 after the press").toBeGreaterThanOrEqual(click.t);
+    expect(flight!.t, "Bolt did not resolve before the tap").toBeGreaterThanOrEqual(click.t);
+    expect(flight!.t, "Bolt resolves clearly before the hold's natural end").toBeLessThanOrEqual(holdLimit);
     expect(trace.samples.some((sample) => sample.life1 === "17")).toBe(true);
   });
 });

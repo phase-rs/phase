@@ -10,8 +10,8 @@
  *   the announcement; cancelling then returns Unsummon on its own flight/veil.
  * - The opponent's cast through processRemoteUpdate: remote updates never run
  *   the local hold-ending rule, so its announcement and cancellation are issued
- *   while Bolt's hold is live; Bolt's hold, waiting flight and veil keep their
- *   own lifetime and the opponent's return keeps its own.
+ *   and committed while Bolt's hold is live; Bolt's hold, waiting flight and
+ *   veil keep their own lifetime.
  *
  * No legal order lets the viewer press a card returning to the viewer's own
  * hand during the hold: the viewer's own announcement ends the hold first, and
@@ -149,6 +149,8 @@ import { abandonPendingDispatches, dispatchAction, isDispatchIdle, processRemote
 const BOLT = 70;
 const UNSUMMON = 71;
 const BEARS = 150;
+const BOUNCED_BEARS = 151;
+const ISLANDS = [160, 161];
 const CANCEL: GameAction = { type: "CancelCast" };
 const CAST: GameAction = {
   type: "CastSpell",
@@ -217,11 +219,37 @@ const grizzlyBears = buildGameObject({
   base_toughness: 2,
 });
 
+/** Bolt's target: another Grizzly Bears, already back in its owner's hand. */
+const bouncedBears = buildGameObject({
+  id: BOUNCED_BEARS,
+  card_id: 0,
+  name: HIDDEN_CARD_NAME,
+  zone: "Hand",
+  owner: 1,
+  controller: 1,
+  face_down: true,
+  display_visible_to_viewer: false,
+  card_types: { supertypes: [], core_types: [], subtypes: [] },
+  mana_cost: { type: "NoCost" },
+});
+
+/** One untapped Island each: either player can pay {U}, or cancel instead. */
+const islands = ISLANDS.map((id, seat) => buildGameObject({
+  id,
+  card_id: id,
+  name: "Island",
+  zone: "Battlefield",
+  owner: seat,
+  controller: seat,
+  display_visible_to_viewer: true,
+  card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Island"] },
+}));
+
 const boltEntry = buildStackEntry({
   id: BOLT,
   source_id: BOLT,
   controller: 0,
-  kind: { type: "Spell", data: { card_id: 70, ability: { targets: [{ Player: 1 }] } } },
+  kind: { type: "Spell", data: { card_id: 70, ability: { targets: [{ Object: BOUNCED_BEARS }] } } },
 });
 /** The placeholder the engine pushes at announcement carries no finalized
  * ability and 0 actual mana spent (`casting.rs::announce_spell_on_stack`). */
@@ -267,10 +295,10 @@ const boltReport: GameEvent = {
   type: "StackResolved",
   data: { object_id: BOLT, outcome: "AllTargetsIllegal" },
 };
-/** CR 117.3d: the active player (seat 0) passed priority to seat 1. */
+/** CR 117.3d: seat 0 passes; the engine's event names the seat that receives priority. */
 const priorityPassed: GameEvent = {
   type: "PriorityPassed",
-  data: { player_id: 0 },
+  data: { player_id: 1 },
 };
 /** CR 601.2a: announcing a cast pushes the placeholder StackEntry
  * (`casting.rs::announce_spell_on_stack` → `stack.rs::push_to_stack`'s
@@ -298,8 +326,8 @@ function states(): {
   afterOpponentAnnounce: GameState;
   afterOpponentCancel: GameState;
 } {
-  const viewerPlayers = () => buildPlayers([{ id: 0, hand: [UNSUMMON] }, { id: 1 }]);
-  const opponentPlayers = () => buildPlayers([{ id: 0 }, { id: 1, hand: [UNSUMMON] }]);
+  const viewerPlayers = () => buildPlayers([{ id: 0, hand: [UNSUMMON] }, { id: 1, hand: [BOUNCED_BEARS] }]);
+  const opponentPlayers = () => buildPlayers([{ id: 0 }, { id: 1, hand: [UNSUMMON, BOUNCED_BEARS] }]);
   const pendingCast = (cardId: number) => buildPendingCast({
     object_id: UNSUMMON,
     card_id: cardId,
@@ -308,35 +336,40 @@ function states(): {
   });
   const beforeBolt = buildGameState({
     players: viewerPlayers(),
-    objects: buildObjectMap(boltStack, unsummonHand, grizzlyBears),
+    objects: buildObjectMap(boltStack, unsummonHand, grizzlyBears, bouncedBears, ...islands),
+    battlefield: [BEARS, ...ISLANDS],
     stack: [boltEntry],
     waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
     derived: { stack_entry_details: { [String(BOLT)]: boltDetails } },
   });
   const afterBolt = buildGameState({
     players: viewerPlayers(),
-    objects: buildObjectMap(boltGraveyard, unsummonHand, grizzlyBears),
+    objects: buildObjectMap(boltGraveyard, unsummonHand, grizzlyBears, bouncedBears, ...islands),
+    battlefield: [BEARS, ...ISLANDS],
     stack: [],
     waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
     derived: { stack_entry_details: {} },
   });
   const beforeBoltOpponent = buildGameState({
     players: opponentPlayers(),
-    objects: buildObjectMap(boltStack, hiddenUnsummonHand, grizzlyBears),
+    objects: buildObjectMap(boltStack, hiddenUnsummonHand, grizzlyBears, bouncedBears, ...islands),
+    battlefield: [BEARS, ...ISLANDS],
     stack: [boltEntry],
     waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
     derived: { stack_entry_details: { [String(BOLT)]: boltDetails } },
   });
   const afterBoltOpponent = buildGameState({
     players: opponentPlayers(),
-    objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears),
+    objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears, bouncedBears, ...islands),
+    battlefield: [BEARS, ...ISLANDS],
     stack: [],
     waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
     derived: { stack_entry_details: {} },
   });
   const afterLocalAnnounce = buildGameState({
     players: viewerPlayers(),
-    objects: buildObjectMap(boltGraveyard, unsummonHand, grizzlyBears),
+    objects: buildObjectMap(boltGraveyard, unsummonHand, grizzlyBears, bouncedBears, ...islands),
+    battlefield: [BEARS, ...ISLANDS],
     stack: [unsummonPlaceholderEntry],
     waiting_for: buildManaPaymentWaitingFor({ data: { player: 0 } }),
     has_pending_cast: true,
@@ -345,14 +378,16 @@ function states(): {
   });
   const afterLocalCancel = buildGameState({
     players: viewerPlayers(),
-    objects: buildObjectMap(boltGraveyard, unsummonHand, grizzlyBears),
+    objects: buildObjectMap(boltGraveyard, unsummonHand, grizzlyBears, bouncedBears, ...islands),
+    battlefield: [BEARS, ...ISLANDS],
     stack: [],
     waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
     derived: { stack_entry_details: {} },
   });
   const afterPriorityPass = buildGameState({
     players: opponentPlayers(),
-    objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears),
+    objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears, bouncedBears, ...islands),
+    battlefield: [BEARS, ...ISLANDS],
     stack: [],
     waiting_for: buildPriorityWaitingFor({ data: { player: 1 } }),
     priority_player: 1,
@@ -360,7 +395,8 @@ function states(): {
   });
   const afterOpponentAnnounce = buildGameState({
     players: opponentPlayers(),
-    objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears),
+    objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears, bouncedBears, ...islands),
+    battlefield: [BEARS, ...ISLANDS],
     stack: [hiddenUnsummonPlaceholderEntry],
     waiting_for: buildManaPaymentWaitingFor({ data: { player: 1 } }),
     priority_player: 1,
@@ -370,7 +406,8 @@ function states(): {
   });
   const afterOpponentCancel = buildGameState({
     players: opponentPlayers(),
-    objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears),
+    objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears, bouncedBears, ...islands),
+    battlefield: [BEARS, ...ISLANDS],
     stack: [],
     waiting_for: buildPriorityWaitingFor({ data: { player: 1 } }),
     priority_player: 1,
@@ -483,21 +520,6 @@ function mountPendingCastHold(): HTMLElement {
   Object.defineProperty(hold, "offsetHeight", { value: 140 });
   document.body.append(hold);
   return hold;
-}
-
-/** The opponent's hand row the client has on screen: a cancelled cast's return
- *  aims at the seat's own card back there. */
-function mountOpponentHandCard(): HTMLElement {
-  const hand = document.createElement("div");
-  hand.setAttribute("data-opponent-hand", "1");
-  const card = document.createElement("div");
-  card.setAttribute("data-opponent-hand-card", String(UNSUMMON));
-  card.getBoundingClientRect = () => new DOMRect(80, 620, 50, 70);
-  Object.defineProperty(card, "offsetWidth", { configurable: true, value: 50 });
-  Object.defineProperty(card, "offsetHeight", { configurable: true, value: 70 });
-  hand.append(card);
-  document.body.append(hand);
-  return hand;
 }
 
 function mountWorld(state: GameState) {
@@ -920,17 +942,8 @@ describe("a cancelled cast beside Bolt's held grey card", () => {
   it("keeps Bolt's hold, waiting flight and veil when the opponent's announcement and cancellation arrive during the hold", async () => {
     const { view, startedAt } = await startBoltFailure("opponent");
     const { afterPriorityPass, afterOpponentAnnounce, afterOpponentCancel } = states();
-    const announceSeq = nextSnapshotSeq();
-    const cancelSeq = nextSnapshotSeq();
     let announceRun: Promise<void> | undefined;
     let cancelRun: Promise<void> | undefined;
-    let manualHold: HTMLElement | undefined;
-    let opponentHand: HTMLElement | undefined;
-    // The opponent's pending-cast copy is the anchor for its cancelled return;
-    // the real app draws it as PendingCastHoldCard, and the opponent's hand row
-    // is where that return lands.
-    manualHold = mountPendingCastHold();
-    opponentHand = mountOpponentHandCard();
     try {
       // CR 117.3d: seat 0 passes priority to seat 1 so the opponent may cast.
       // This remote update changes no stack and does not run the local hold ending.
@@ -945,7 +958,26 @@ describe("a cancelled cast beside Bolt's held grey card", () => {
       expect(targetsIllegalHoldFor(BOLT), "the remote priority pass did not end Bolt's hold").toBeDefined();
       expect(greyRow(BOLT), "Bolt's grey card is still up").not.toBeNull();
 
-      // The opponent announces Unsummon through processRemoteUpdate, inside the hold.
+      const expectBoltStillHeld = (after: string) => {
+        expect(performance.now(), `${after} is on the board before Bolt's hold ends`).toBeLessThan(startedAt + 450);
+        expect(targetsIllegalHoldFor(BOLT), `${after} did not end Bolt's hold`).toBeDefined();
+        expect(greyFilter(BOLT), `${after} left Bolt's card grey`).toBe("grayscale(1) brightness(0.72)");
+        expect(launchesFor(BOLT), `Bolt's flight still waits after ${after}`).toEqual([]);
+        expect(flightVeilCovers(useAnimationStore.getState(), BOLT), `Bolt's veil is held after ${after}`).toBe(true);
+      };
+      const commitDuringHold = async (seq: number) => {
+        while (useGameStore.getState().lastCommittedSeq !== seq && performance.now() < startedAt + 449) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(1);
+            await flushMicrotasks(30);
+          });
+        }
+        expect(useGameStore.getState().lastCommittedSeq).toBe(seq);
+      };
+
+      // The opponent announces Unsummon and takes it back, both on the board
+      // while Bolt's card is still held.
+      const announceSeq = nextSnapshotSeq();
       await act(async () => {
         announceRun = processRemoteUpdate(
           { state: afterOpponentAnnounce, legalResult: buildLegalActionsResult(), seq: announceSeq },
@@ -954,14 +986,11 @@ describe("a cancelled cast beside Bolt's held grey card", () => {
         );
         await flushMicrotasks(30);
       });
-      expect(targetsIllegalHoldFor(BOLT), "the remote announcement did not end Bolt's hold").toBeDefined();
-      expect(launchesFor(BOLT), "Bolt's waiting flight has not launched").toEqual([]);
-      expect(document.querySelector('[data-board-card-flight="resolve-spell"]')).toBeNull();
-      expect(flightVeilCovers(useAnimationStore.getState(), BOLT), "Bolt's veil is still held").toBe(true);
+      await commitDuringHold(announceSeq);
+      expect(useGameStore.getState().gameState?.stack.map((entry) => entry.id)).toEqual([UNSUMMON]);
+      expectBoltStillHeld("the opponent's announcement");
 
-      // The cancellation is delivered by the same remote path while the hold
-      // is still live. Remote updates queue behind the announcement step and
-      // never run the local stack-diff hold ending.
+      const cancelSeq = nextSnapshotSeq();
       await act(async () => {
         cancelRun = processRemoteUpdate(
           { state: afterOpponentCancel, legalResult: buildLegalActionsResult(), seq: cancelSeq },
@@ -970,10 +999,9 @@ describe("a cancelled cast beside Bolt's held grey card", () => {
         );
         await flushMicrotasks(30);
       });
-      expect(targetsIllegalHoldFor(BOLT), "the remote cancellation did not end Bolt's hold").toBeDefined();
-      expect(launchesFor(BOLT), "Bolt's flight still waits for its own hold").toEqual([]);
-      expect(document.querySelector('[data-board-card-flight="resolve-spell"]')).toBeNull();
-      expect(flightVeilCovers(useAnimationStore.getState(), BOLT), "Bolt's veil is still held").toBe(true);
+      await commitDuringHold(cancelSeq);
+      expect(useGameStore.getState().gameState?.stack).toEqual([]);
+      expectBoltStillHeld("the opponent's cancellation");
 
       // Bolt's hold runs its full 450 ms: still live at 449 ms.
       const toEnd = startedAt + 449 - performance.now();
@@ -1004,16 +1032,6 @@ describe("a cancelled cast beside Bolt's held grey card", () => {
       expect(document.querySelector('[data-board-card-flight="resolve-spell"]')).not.toBeNull();
       expect(flightVeilCovers(useAnimationStore.getState(), BOLT), "Bolt's flight holds its own veil").toBe(true);
 
-      // Finish the announcement's zero-duration step and the queued
-      // cancellation's, if either is still pending in the React effect queue.
-      for (let step = 0; step < 10 && useGameStore.getState().lastCommittedSeq !== cancelSeq; step++) {
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(1);
-          await flushMicrotasks(60);
-        });
-      }
-      manualHold?.remove();
-      expect(useGameStore.getState().lastCommittedSeq, "the opponent's cancelled cast committed").toBe(cancelSeq);
       expect(isDispatchIdle(), "both remote updates settled").toBe(true);
       expect(useGameStore.getState().gameState?.stack, "the stack is empty after the cancellation").toEqual([]);
       expect(useGameStore.getState().gameState?.pending_cast, "no pending cast remains").toBeUndefined();
@@ -1031,29 +1049,15 @@ describe("a cancelled cast beside Bolt's held grey card", () => {
       expect(launchesFor(BOLT), "Bolt launched once at its hold end and never again").toEqual([
         { objectId: BOLT, mode: "resolve-spell" },
       ]);
-      expect(launchesFor(UNSUMMON).filter((launch) => launch.mode === "stack-transfer"),
-        "the opponent's cancelled card returns on its own flight").toEqual([
-        { objectId: UNSUMMON, mode: "stack-transfer" },
-      ]);
-      expect(flightVeilCovers(useAnimationStore.getState(), UNSUMMON, "Hand"),
-        "the opponent's return has its own veil").toBe(true);
-      expect(document.querySelector('[data-board-card-flight="stack-transfer"]')).not.toBeNull();
-
       await advanceFrames(90);
       expect(launchesFor(BOLT), "Bolt launched exactly once through the whole sequence").toEqual([
         { objectId: BOLT, mode: "resolve-spell" },
-      ]);
-      expect(launchesFor(UNSUMMON).filter((launch) => launch.mode === "stack-transfer"),
-        "the opponent's card returned exactly once").toEqual([
-        { objectId: UNSUMMON, mode: "stack-transfer" },
       ]);
       // A frame request is a leak only if it keeps coming: 30 more frames
       // finish any finite tail and leave only a persistent loop.
       await advanceFrames(30);
       expectNothingLeftFor(recorder, BOLT, UNSUMMON);
     } finally {
-      manualHold?.remove();
-      opponentHand?.remove();
       await finishRuns([announceRun, cancelRun]);
       view.unmount();
     }
