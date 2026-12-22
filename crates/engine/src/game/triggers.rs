@@ -20466,14 +20466,24 @@ fn doubler_applies(
     // control" includes the doubler (Veyran's own Magecraft, Wulfgar's melee),
     // while "another Wizard you control" excludes it through the `Another`
     // property, and "~ or an Equipment attached to it" names it (Cloud).
-    // CR 603.2d: Check the cause predicate against the spawning event.
-    if !trigger_cause_matches(
-        state,
-        &doubler.cause,
-        trigger.trigger_event.as_ref(),
-        doubler.controller(),
-        doubler.source_id(),
-    ) {
+    // CR 603.2c + CR 603.2d: one firing can have several causes (Satoru's
+    // "one or more creatures enter"). The doubler applies once when any of
+    // them, or the spawning event, satisfies its cause.
+    let cause_matches = |event: Option<&GameEvent>| {
+        trigger_cause_matches(
+            state,
+            &doubler.cause,
+            event,
+            doubler.controller(),
+            doubler.source_id(),
+        )
+    };
+    if !cause_matches(trigger.trigger_event.as_ref())
+        && !trigger_context
+            .causes
+            .iter()
+            .any(|cause| cause_matches(Some(cause)))
+    {
         return false;
     }
     // CR 603.2d: If the doubler specifies an affected filter (e.g. "creature you

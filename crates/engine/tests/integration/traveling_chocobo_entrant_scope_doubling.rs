@@ -42,6 +42,8 @@ const PRODIGAL_SORCERER: &str = "{T}: This creature deals 1 damage to any target
 const REANIMATE: &str = "Put target creature card from a graveyard onto the battlefield under your control. You lose life equal to that card's mana value.";
 const CHANGELING_OUTCAST: &str =
     "Changeling (This card is every creature type.)\nThis creature can't block and can't be blocked.";
+const SATORU: &str = "Menace\nWhenever Satoru and/or one or more other nontoken creatures you control enter, if none of them were cast or no mana was spent to cast them, draw a card.";
+const EVER_AFTER: &str = "Return up to two target creature cards from your graveyard to the battlefield. Each of those creatures is a black Zombie in addition to its other colors and types. Put Ever After on the bottom of its owner's library.";
 
 /// Three players: the doubler's controller (P0) and two opponents.
 fn three_player_main() -> GameScenario {
@@ -318,5 +320,70 @@ fn naban_doubles_a_changeling_you_control_entering() {
         life(&runner, P0),
         start + 2,
         "a Changeling you control: 2 triggers"
+    );
+}
+
+fn hand_size(runner: &GameRunner, player: PlayerId) -> usize {
+    runner.state().players[player.0 as usize].hand.len()
+}
+
+/// Naban and Satoru on P0's battlefield; Ever After returns `returned`, named
+/// as (name, creature subtypes) and targeted in that order, from P0's
+/// graveyard. Returns the cards P0 drew.
+fn ever_after_under_naban_and_satoru(returned: [(&str, &[&str]); 2]) -> usize {
+    let mut s = three_player_main();
+    add_naban(&mut s);
+    s.add_creature_from_oracle(P0, "Satoru, the Infiltrator", 2, 3, SATORU)
+        .with_subtypes(vec!["Human", "Ninja", "Rogue"])
+        .as_legendary();
+    let targets = returned.map(|(name, subtypes)| {
+        s.add_creature_to_graveyard(P0, name, 1, 1)
+            .with_subtypes(subtypes.to_vec())
+            .id()
+    });
+    let ever_after = s
+        .add_spell_to_hand_from_oracle(P0, "Ever After", false, EVER_AFTER)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    for name in ["Draw 1", "Draw 2", "Draw 3"] {
+        s.add_card_to_library_top(P0, name);
+    }
+    let mut runner = s.build();
+
+    let hand_after_cast = hand_size(&runner, P0) - 1;
+    runner.cast(ever_after).target_objects(&targets).commit();
+    settle(&mut runner);
+    for target in targets {
+        assert_eq!(
+            runner.state().objects[&target].zone,
+            engine::types::zones::Zone::Battlefield
+        );
+    }
+    hand_size(&runner, P0) - hand_after_cast
+}
+
+/// CR 603.2c + CR 603.2d: Satoru triggers once for a Grizzly Bears and a
+/// Prodigal Sorcerer entering together. The Wizard is one of the entrants that
+/// caused it, so Naban makes it trigger an additional time, whichever order the
+/// two were chosen in. Revert-to-red: with the Bears first, the doubler read
+/// only the firing's first entry and P0 drew 1.
+#[test]
+fn naban_doubles_a_trigger_a_wizard_caused_together_with_another_creature() {
+    const BEAR: (&str, &[&str]) = ("Grizzly Bears", &["Bear"]);
+    const WIZARD: (&str, &[&str]) = ("Prodigal Sorcerer", &["Human", "Wizard", "Sorcerer"]);
+    assert_eq!(
+        ever_after_under_naban_and_satoru([BEAR, WIZARD]),
+        2,
+        "Bears first: 2 triggers"
+    );
+    assert_eq!(
+        ever_after_under_naban_and_satoru([WIZARD, BEAR]),
+        2,
+        "Wizard first: 2 triggers"
+    );
+    assert_eq!(
+        ever_after_under_naban_and_satoru([BEAR, ("Runeclaw Bear", &["Bear"])]),
+        1,
+        "no Wizard: 1 trigger"
     );
 }
