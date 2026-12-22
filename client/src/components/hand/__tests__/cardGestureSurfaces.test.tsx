@@ -9,7 +9,7 @@
  * gesture that sends twice or sends on a cancel is observable.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { PanInfo } from "framer-motion";
+import { MotionGlobalConfig, type PanInfo } from "framer-motion";
 import { createElement, forwardRef, useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -214,6 +214,22 @@ async function settle(): Promise<void> {
   });
 }
 
+/** A flicked card holds the preview back until its carry springs come to rest, and
+ *  real springs take as long as the machine's frames do. A test about what the
+ *  preview shows afterwards rests them in one frame instead, then waits for that. */
+function restCarryAtOnce(): void {
+  MotionGlobalConfig.skipAnimations = true;
+}
+
+/** Right after a flick, before any frame: the card's carry holds the preview. */
+function expectCarryHeld(): void {
+  expect(useUiStore.getState().cardCarrySettleOwners.size).toBeGreaterThan(0);
+}
+
+async function carryAtRest(): Promise<void> {
+  await act(() => vi.waitFor(() => expect(useUiStore.getState().cardCarrySettleOwners.size).toBe(0)));
+}
+
 function castSpell(objectId: number): GameAction {
   return { type: "CastSpell", data: { object_id: objectId, card_id: 1, targets: [] } };
 }
@@ -325,6 +341,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  MotionGlobalConfig.skipAnimations = false;
   cleanup();
   dragDouble.handlers.clear();
   dragDouble.motionProps.clear();
@@ -994,6 +1011,7 @@ describe("hand card surface", () => {
     const { cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice } = usePreferencesStore.getState();
     const { logPanelOpen } = useUiStore.getState();
     usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0, logPanelLastChoice: "open" });
+    restCarryAtOnce();
     const card = setup({ offered: false, besideHand: <><GameLogPanel /><GameCardPreview /></> });
     act(() => useGameStore.setState({
       logHistory: [{
@@ -1008,6 +1026,7 @@ describe("hand card surface", () => {
     const finishGlide = suspendRefusalGlide(card);
     try {
       drive(card, { x: 0, y: -120 });
+      expectCarryHeld();
       await settle();
 
       fireEvent.click(screen.getByRole("button", { name: "Lightning Bolt" }));
@@ -1016,9 +1035,8 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
-      // The preview also waits for the carried face's Motion springs to come to rest.
-      await waitFor(() =>
-        expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true));
+      await carryAtRest();
+      expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
     } finally {
       finishGlide();
       await settle();
@@ -1034,6 +1052,7 @@ describe("hand card surface", () => {
     const { cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice } = usePreferencesStore.getState();
     const { logPanelOpen } = useUiStore.getState();
     usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0, logPanelLastChoice: "open" });
+    restCarryAtOnce();
     const card = setup({ besideHand: <><GameLogPanel /><GameCardPreview /></> });
     act(() => useGameStore.setState({
       logHistory: [{
@@ -1050,6 +1069,7 @@ describe("hand card surface", () => {
     const finishGlide = suspendRefusalGlide(card);
     try {
       drive(card, { x: 0, y: -120 });
+      expectCarryHeld();
       await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
 
       fireEvent.click(screen.getByRole("button", { name: "Lightning Bolt" }));
@@ -1062,9 +1082,8 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
-      // The preview also waits for the carried face's Motion springs to come to rest.
-      await waitFor(() =>
-        expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true));
+      await carryAtRest();
+      expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
     } finally {
       finishGlide();
       await settle();
@@ -1081,6 +1100,7 @@ describe("hand card surface", () => {
     const { logPanelOpen } = useUiStore.getState();
     usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0, logPanelLastChoice: "open" });
     const permanent = gameObjectFactory.creature().withId(401).named("Flying Men").build();
+    restCarryAtOnce();
     const card = setup({
       battlefield: [permanent],
       besideHand: <><GameLogPanel /><PermanentCard objectId={permanent.id} /><GameCardPreview /></>,
@@ -1100,6 +1120,7 @@ describe("hand card surface", () => {
     const finishGlide = suspendRefusalGlide(card);
     try {
       drive(card, { x: 0, y: -120 });
+      expectCarryHeld();
       await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
 
       fireEvent.click(screen.getByRole("button", { name: "Lightning Bolt" }));
@@ -1114,6 +1135,7 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
+      await carryAtRest();
       expect(useUiStore.getState().inspectedObjectId).toBe(42);
       expect(screen.queryAllByRole("img", { name: "Flying Men" }).some((image) =>
         image.closest("[data-card-preview]") !== null,
@@ -1140,6 +1162,8 @@ describe("hand card surface", () => {
     const { cardPreviewMode, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
     usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0 });
     const permanent = gameObjectFactory.creature().withId(401).named("Flying Men").build();
+    // Only the press case flicks a card, so only it has a carry to rest.
+    if (!isTap) restCarryAtOnce();
     const card = setup({
       offered: false,
       battlefield: [permanent],
@@ -1156,6 +1180,7 @@ describe("hand card surface", () => {
         act(() => useUiStore.getState().suppressCardReturnPreview("mobile-glide"));
       } else {
         drive(card, { x: 0, y: -120 });
+        expectCarryHeld();
         await settle();
       }
       if (!isTap) {
@@ -1172,9 +1197,12 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
+      if (!isTap) await carryAtRest();
       expect(screen.queryAllByRole("img", { name: "Flying Men" }).some((image) =>
         image.closest("[data-card-preview]") !== null,
       )).toBe(true);
+      // The press's own preview, not a hover replayed on release.
+      if (!isTap) expect(useUiStore.getState().previewInput).toBe("touch");
     } finally {
       finishGlide();
       await settle();
@@ -1239,19 +1267,33 @@ describe("wing card surface", () => {
     return container.querySelector(`[data-zone-fan-card][data-object-id="${WING_CARD}"]`)!;
   }
 
-  it("keeps a zone fan touch preview when the mouse leaves into its overlay", () => {
+  // A held wing closes on lift; a tap during a refused return opens the preview that stays.
+  it("keeps a zone fan touch preview when the mouse leaves into its overlay", async () => {
     vi.useFakeTimers();
-    const wing = setup();
-    const touch = { ...contact, pointerType: "touch" };
-    fireEvent.pointerDown(wing, touch);
-    act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
-    fireEvent.pointerUp(wing, touch);
-    expect(useUiStore.getState().inspectedObjectId).toBe(WING_CARD);
-    const overlay = render(<div data-card-preview data-testid="overlay" />).getByTestId("overlay");
-    fireEvent.mouseLeave(wing, { relatedTarget: overlay });
-    act(() => vi.advanceTimersByTime(60));
-    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: WING_CARD, previewInput: "touch" });
-    act(() => useUiStore.getState().dismissPreview());
+    const { animationSpeedMultiplier } = usePreferencesStore.getState();
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    try {
+      const wing = setup();
+      const card = document.querySelector(`[data-hand-card][data-object-id="${HAND_CARD}"]`)!;
+      dragDouble.scope.current = card;
+      drive(card, { x: 0, y: -120 });
+      await settle();
+      const touch = { ...contact, pointerType: "touch" };
+      fireEvent.pointerDown(wing, touch);
+      fireEvent.pointerUp(wing, touch);
+      fireEvent(wing, new PointerEvent("click", { bubbles: true, cancelable: true, detail: 1, pointerType: "touch" }));
+      act(() => vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS));
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: WING_CARD, previewInput: "touch" });
+      const overlay = render(<div data-card-preview data-testid="overlay" />).getByTestId("overlay");
+      fireEvent.mouseLeave(wing, { relatedTarget: overlay });
+      act(() => vi.advanceTimersByTime(60));
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: WING_CARD, previewInput: "touch" });
+    } finally {
+      act(() => {
+        useUiStore.getState().dismissPreview();
+        usePreferencesStore.setState({ animationSpeedMultiplier });
+      });
+    }
   });
 
   it("does not cast on the click sequence belonging to a cancelled press", async () => {
@@ -1345,24 +1387,27 @@ describe("companion surface", () => {
         expanded={false}
       />,
     );
-    return container.firstElementChild!;
+    return container.querySelector<HTMLElement>("[data-companion-fan-card]")!;
   }
+
+  // The slim bar stacks the card on its wrapper layer; elsewhere the card carries it.
+  const stacked = (card: HTMLElement) => card.parentElement!.style.zIndex || card.style.zIndex;
 
   it("keeps the trailing companion under the slim bar at rest and on refusal, but above it while held", () => {
     vi.useFakeTimers();
     const card = setup({ slimBar: true, zIndex: 40, canActivate: false }) as HTMLElement;
-    const rest = Number(card.style.zIndex);
+    const rest = Number(stacked(card));
     expect(rest).toBeLessThan(GAME_Z.slimBar);
 
     const handlers = handlersFor(card);
     const offset = pan({ x: 0, y: -120 });
     act(() => handlers.onDragStart(pointer("pointerdown"), pan({ x: 0, y: 0 })));
     act(() => handlers.onDrag(pointer("pointermove"), offset));
-    expect(Number(card.style.zIndex)).toBeGreaterThan(GAME_Z.slimBar);
+    expect(Number(stacked(card))).toBeGreaterThan(GAME_Z.slimBar);
     act(() => handlers.onDragEnd(pointer("pointerup"), offset));
     expect(card.querySelector(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)).not.toBeNull();
-    expect(Number(card.style.zIndex)).toBeGreaterThan(rest);
-    expect(Number(card.style.zIndex)).toBeLessThan(GAME_Z.slimBar);
+    expect(Number(stacked(card))).toBeGreaterThan(rest);
+    expect(Number(stacked(card))).toBeLessThan(GAME_Z.slimBar);
   });
 
   it("forgets a hover that ends while the slim bar holds the companion down", () => {
@@ -1383,19 +1428,19 @@ describe("companion surface", () => {
     );
     seed();
     const { container, rerender } = render(view(false));
-    const card = container.firstElementChild as HTMLElement;
+    const card = container.querySelector<HTMLElement>("[data-companion-fan-card]")!;
     const hover = (name: "onHoverStart" | "onHoverEnd") => act(() => {
       dragDouble.motionProps.get(card)?.[name]?.();
     });
-    const rest = card.style.zIndex;
+    const rest = stacked(card);
 
     hover("onHoverStart");
-    expect(Number(card.style.zIndex)).toBe(GAME_Z.handActive);
+    expect(Number(stacked(card))).toBe(GAME_Z.handActive);
     rerender(view(true));
-    expect(card.style.zIndex).toBe(rest);
+    expect(stacked(card)).toBe(rest);
     hover("onHoverEnd");
     rerender(view(false));
-    expect(card.style.zIndex).toBe(rest);
+    expect(stacked(card)).toBe(rest);
   });
 
   it("scales the companion fan's movement by the animation speed", () => {
@@ -1414,6 +1459,23 @@ describe("companion surface", () => {
       transition: { duration: 0 },
       whileDrag: { scale: 1 },
     });
+  });
+
+  it("keeps the companion unused after a cancelled touch and an unrelated mouse release", async () => {
+    const card = setup({ slimBar: true });
+    const finger = { ...contact, pointerType: "touch", pointerId: 7 };
+    fireEvent.pointerDown(card, finger);
+    fireEvent.pointerDown(document.body, contact);
+    fireEvent.pointerUp(card, finger);
+    fireEvent.pointerUp(document.body, contact);
+    fireEvent.click(card, { detail: 1 });
+    await settle();
+    expect(adapter.submitAction).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(card, contact);
+    fireEvent.pointerUp(card, contact);
+    fireEvent.click(card, { detail: 1 });
+    await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledExactlyOnceWith({ type: "CompanionToHand" }, 0));
   });
 
   it("does not activate on the cancelled click, but does on a fresh tap", async () => {

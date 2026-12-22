@@ -1,3 +1,4 @@
+import type { ObjectIncarnationRef } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 
@@ -40,14 +41,20 @@ function decisionIdentity(game: ReturnType<typeof useGameStore.getState>) {
   ]);
 }
 
+export interface SeatAuthority {
+  (origin: PressIdentity | undefined, target: Element | null): boolean;
+  /** Continue this press on the new decision its own touch opened. */
+  carryDecision(after: string | null): boolean;
+}
+
 /** A still picture snapshots authority at paint; a direct press snapshots it at pointerdown. */
-export function seatAuthority(content: HTMLElement, seat: HTMLElement) {
+export function seatAuthority(content: HTMLElement, seat: HTMLElement): SeatAuthority {
   const seatId = seat.dataset.playSurface;
   const initial = useGameStore.getState();
   const { gameSessionGeneration, rewindCount, viewerInteraction, waitingFor } = initial;
-  const decision = decisionIdentity(initial);
+  let decision = decisionIdentity(initial);
   const { activePlayerId, isSpectator } = useMultiplayerStore.getState();
-  return (origin: PressIdentity | undefined, target: Element | null) => {
+  const authority = (origin: PressIdentity | undefined, target: Element | null) => {
     const game = useGameStore.getState();
     const viewer = useMultiplayerStore.getState();
     if (game.gameSessionGeneration !== gameSessionGeneration
@@ -65,6 +72,15 @@ export function seatAuthority(content: HTMLElement, seat: HTMLElement) {
       && data?.objectIncarnation === origin.incarnation && data?.groupedIds === origin.group
       && data?.groupedOccurrences === origin.occurrences;
   };
+  return Object.assign(authority, {
+    carryDecision(after: string | null): boolean {
+      // A press that began on no decision keeps today's rewind/prompt/viewer
+      // checks; only the decision moves, and only onto a present one.
+      if (decision === null || after === null) return false;
+      decision = after;
+      return true;
+    },
+  });
 }
 
 /** No pointer ID on a compatibility click: only a unique release is authoritative. */
@@ -81,13 +97,18 @@ export function uniqueRelease<T extends { released: boolean }>(presses: Iterable
 interface LivePress {
   content: HTMLElement;
   origin: PressIdentity;
-  current: ReturnType<typeof seatAuthority>;
+  current: SeatAuthority;
   capture: Element | null;
   owner: PressIdentity | null;
   path: Element[];
   pointerType: string;
   isPrimary: boolean;
   button: number;
+  /** The board revision this press began on, for matching its own touch receipt. */
+  revision: number | undefined;
+  /** A press carries once. A second touch's receipt starts from a later revision and is refused by that alone; this states the
+   *  rule directly instead of leaving it to follow from how revisions move. */
+  ownTouchCarried: boolean;
 }
 
 /** The element that received the down and its ancestors, nearest first. */
@@ -188,6 +209,44 @@ export function onConsumedEnd(listener: (event: MouseEvent) => void, signal: Abo
   if (signal.aborted) return;
   consumedEndListeners.add(listener);
   signal.addEventListener("abort", () => consumedEndListeners.delete(listener), { once: true });
+}
+
+/**
+ * Continue the live press of `pointerId` after its own touch of `target` was
+ * applied, at most once per press. The touch dispatch calls this only on an
+ * applied outcome. The published receipt itself proves the exact board, so no
+ * store subscription or transition comparison is needed. The press carries
+ * only when all of these hold:
+ * - the pointer still owns a live press that no receipt has carried yet;
+ * - the pressed control's innermost `[data-permanent-card]` is `target` (same
+ *   id and incarnation), so a hover's touch arriving after a press on another
+ *   card cannot carry that press;
+ * - the press stored a numeric board revision at pointerdown (a missing
+ *   revision from an older server never matches);
+ * - the present board's `derived.own_touch` names the same target and its
+ *   `from_revision` equals the revision the press stored, proving the receipt
+ *   belongs to this player's press and board;
+ * - both the press's starting decision and the present decision identity are
+ *   present.
+ * The press's decision then becomes the present decision identity, so its lift
+ * and click land on the decision the touch opened.
+ */
+export function carryOwnTouch(pointerId: number, target: ObjectIncarnationRef): void {
+  const live = active.get(pointerId)?.live;
+  if (!live || live.ownTouchCarried) return;
+  const card = live.origin.control.closest<HTMLElement>("[data-permanent-card]");
+  if (!card
+    || card.dataset.permanentCard !== String(target.object_id)
+    || card.dataset.objectIncarnation !== String(target.incarnation)) return;
+  if (typeof live.revision !== "number") return;
+  const present = useGameStore.getState();
+  const receipt = present.gameState?.derived?.own_touch;
+  if (!receipt
+    || typeof receipt.from_revision !== "number"
+    || receipt.target?.object_id !== target.object_id
+    || receipt.target?.incarnation !== target.incarnation
+    || receipt.from_revision !== live.revision) return;
+  if (live.current.carryDecision(decisionIdentity(present))) live.ownTouchCarried = true;
 }
 
 function forget(press: Activation) {
@@ -346,11 +405,14 @@ export function trackSeatActivations(content: HTMLElement): SeatActivationTracke
     }
     if (clicks.get(control)?.paired) clicks.delete(control);
     watchWindow();
+    const initial = useGameStore.getState();
     active.set(id, {
       id, seatId: seat.dataset.playSurface, destination: destinationOf(control), released: false,
       live: {
         content, origin: pressIdentity(control), current: seatAuthority(content, seat), capture: null, owner: null,
         path: pressPath(target), pointerType: event.pointerType, isPrimary: event.isPrimary, button: event.button,
+        revision: initial.gameState?.derived?.state_revision,
+        ownTouchCarried: false,
       },
     });
   };

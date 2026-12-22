@@ -25,6 +25,7 @@ import { OpponentHand } from "../OpponentHand.tsx";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
   dispatchInteraction: vi.fn(),
 }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({

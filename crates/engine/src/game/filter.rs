@@ -12338,13 +12338,28 @@ fn distinct_door_names([left, right]: [String; 2]) -> Vec<String> {
 
 /// CR 201.2a: one common name suffices, regardless of which object has
 /// additional names. A nameless object cannot match even itself.
+///
+/// CR 613.4c: with no resolving ability in scope, the parent-target referent
+/// falls back to the per-recipient object being modified ("that creature" in
+/// Mirror Box's same-name anthem), mirroring `FilterProp::Another`'s
+/// `recipient_id` branch. A missing recipient keeps the historical fail-closed
+/// `false`.
 fn shares_parent_target_name(
     state: &GameState,
     ability: Option<&ResolvedAbility>,
+    recipient_id: Option<ObjectId>,
     candidate: &[String],
 ) -> bool {
     ability
         .and_then(|ability| parent_target_names(state, ability))
+        .or_else(|| {
+            recipient_id.and_then(|id| {
+                state
+                    .objects
+                    .get(&id)
+                    .map(|obj| live_object_names(obj).into_owned())
+            })
+        })
         .is_some_and(|target| {
             candidate
                 .iter()
@@ -13479,9 +13494,14 @@ fn matches_filter_prop(
         // At runtime, this checks against the source object's name (the event context card).
         FilterProp::SameName => obj.name == source.lki.name,
         // CR 201.2a + CR 708.2a: a face-down creature with no name shares none.
-        FilterProp::SameNameAsParentTarget => {
-            shares_parent_target_name(state, source.ability, &live_object_names(obj))
-        }
+        // CR 613.4c: with no resolving ability, the referent is the
+        // per-recipient object (Mirror Box's "that creature").
+        FilterProp::SameNameAsParentTarget => shares_parent_target_name(
+            state,
+            source.ability,
+            source.recipient_id,
+            &live_object_names(obj),
+        ),
         FilterProp::SameNameAsExiledBySource => {
             crate::game::exile_links::live_links_for_source(state, source.id).any(|link| {
                 state
@@ -14584,8 +14604,15 @@ fn zone_change_record_matches_property(
         // first object target (parent target). Mirrors the live-object evaluator,
         // including its CR 201.2a reading: a nameless record (a face-down
         // permanent that departed, CR 708.2a) shares no name with anything.
+        // CR 613.4c: with no resolving ability, the referent is the
+        // per-recipient object, as in the live evaluator.
         FilterProp::SameNameAsParentTarget => {
-            shares_parent_target_name(state, source.ability, &captured_names(&record.name))
+            shares_parent_target_name(
+                state,
+                source.ability,
+                source.recipient_id,
+                &captured_names(&record.name),
+            )
         }
         // CR 608.2c + CR 400.7j + CR 608.2h: a departed member judged
         // against the resolving ability's selected target reads the same

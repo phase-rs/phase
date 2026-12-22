@@ -1,6 +1,7 @@
-import type { ObjectIncarnationRef } from "../adapter/types.ts";
+import type { GameAction, ObjectIncarnationRef } from "../adapter/types.ts";
 import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
-import { dispatchAction } from "./dispatch.ts";
+import { carryOwnTouch } from "../components/board/seatActivation.ts";
+import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
 /**
  * Carried by a permanent while the local player's pointer entering it would be
@@ -37,19 +38,23 @@ const overByPointer = new Map<number, ObjectIncarnationRef | null>();
 
 /**
  * Pointer `pointerId` is now over touchable `target` (or over none). Entering
- * a touchable object is one touch; staying on it is not another.
+ * a touchable object is one touch; staying on it is not another. A press on
+ * that exact card can continue through its own applied touch's decision
+ * change.
  */
 function pointerOverTouchable(pointerId: number, target: ObjectIncarnationRef | null): void {
   const current = overByPointer.get(pointerId) ?? null;
   if (current?.object_id === target?.object_id && current?.incarnation === target?.incarnation) return;
   overByPointer.set(pointerId, target);
   if (target === null) return;
-  // A touch the engine refuses (over its bound, or the object just left) is
-  // already reported by dispatch; the pointer has nothing left to do with it.
-  dispatchAction({
+  const action: GameAction = {
     type: "UnAction",
     data: { action: { type: "TouchObject", data: { target } } },
-  }).catch(() => {});
+  };
+  void dispatchActionWithOutcome(action).then((outcome) => {
+    if (outcome.status === "applied") carryOwnTouch(pointerId, target);
+    if (outcome.status === "refused") reportActionError(outcome.error, action);
+  });
 }
 
 /**
