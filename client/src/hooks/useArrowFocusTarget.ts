@@ -88,8 +88,8 @@ interface PointerSpot {
 const drawn = new Map<string, readonly ArrowEndpoints[]>();
 const listeners = new Set<() => void>();
 let spot: PointerSpot | null = null;
-/** Where the last finger lifted. The browser can report a mouse there, over
- *  whatever the layout slid under it: nobody's hover until a mouse moves. */
+/** Where the last finger lifted. After it the browser can report a mouse over
+ *  whatever the layout slid along: nobody's hover until a mouse moves. */
 let liftedAt: { x: number; y: number } | null = null;
 /** What the pointer, and separately keyboard focus, has rested on, and the game
  *  session that was in. */
@@ -187,7 +187,7 @@ function onPointerMove(event: PointerEvent): void {
     if (spot?.id === event.pointerId) restAt(event);
     return;
   }
-  if (liftedAt && near(liftedAt, event)) return;
+  if (liftedAt && (event.type === "pointerover" || near(liftedAt, event))) return;
   liftedAt = null;
   restAt(event);
 }

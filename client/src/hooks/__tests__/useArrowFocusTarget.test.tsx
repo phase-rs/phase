@@ -332,7 +332,8 @@ describe("useArrowFocusTarget", () => {
 
     dispatchPointer(button, "pointerdown", { pointerType: "touch", x: 100 });
     dispatchPointer(button, "pointerup", { pointerType: "touch", x: 100 });
-    dispatchPointer(card, "pointerover", { x: 100 });
+    // Browsers do not report it at the lifted finger's exact place.
+    dispatchPointer(card, "pointerover", { x: 130 });
     wait(1000);
     expect(result.current).toBeNull();
 
