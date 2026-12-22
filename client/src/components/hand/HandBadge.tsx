@@ -20,6 +20,7 @@ export function HandBadge({
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
   const handSize = useGameStore((s) => s.gameState?.players[playerId]?.hand.length ?? 0);
+  const outOfGame = useGameStore((s) => s.gameState?.players[playerId]?.is_eliminated ?? false);
   const setMobileHandOpen = useUiStore((s) => s.setMobileHandOpen);
   // The drawer also lists the castable wings, so an empty hand with wings still needs the way in.
   const exileCards = useCastableZoneObjects("exile", playerId);
@@ -28,7 +29,7 @@ export function HandBadge({
   const wingCount = exileCards.length + graveyardCards.length;
 
   const empty = handSize === 0 && wingCount === 0;
-  if (empty && !keepsPlace) return null;
+  if (empty && (!keepsPlace || outOfGame)) return null;
   const label = t("hand.viewFullHand", { count: handSize });
 
   return (

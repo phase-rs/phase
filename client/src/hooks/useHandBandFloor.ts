@@ -29,7 +29,8 @@ const MAX_FLOOR_SHARE = 0.4;
  * only the hand and the plate's slot, so nothing the stack or the board does changes it, and
  * the player's own drag of the plate (a transform on the plate, not on its slot) changes
  * nothing either. An empty hand reserves the same peek as one card, so playing the last card
- * or drawing the next one leaves every permanent where it is.
+ * or drawing the next one leaves every permanent where it is. Only a player who is out of the
+ * game and watches on has no hand to keep room for: the hand does not mark its probe then.
  */
 export function useHandBandFloor(active: boolean): void {
   useLayoutEffect(() => {
@@ -96,7 +97,7 @@ export function useHandBandFloor(active: boolean): void {
     measure();
     // Mounting or unmounting the hand or the plate changes nothing that resizes by itself.
     const mounts = new MutationObserver(measure);
-    mounts.observe(document.body, { childList: true, subtree: true });
+    mounts.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-hand-peek-probe"] });
     window.addEventListener("resize", measure);
     // A drag of the bottom splitter changes the saved band, and with it what the floor adds.
     const unsubscribe = usePreferencesStore.subscribe((state, previous) => {

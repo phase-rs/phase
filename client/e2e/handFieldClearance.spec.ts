@@ -21,6 +21,8 @@ const nativePlayer = asRecord(playersContract[0], "player");
 // the creatures differ in power: every card below is its own group (or one of few), and an
 // overlap between two of them is a real collision rather than a stagger.
 let handCount = 7;
+/** The viewer has lost and watches the others play on. */
+let viewerOut = false;
 const BASICS = ["forest", "island", "swamp", "mountain", "plains"] as const;
 const DISTINCT_LANDS = [...BASICS, "snow-covered forest", "snow-covered island"] as const;
 const landEntry = (name: string, type: string, supertypes: string[] = ["Basic"], oracle = `({T}: Add {${type[0]}}.)`) => ({
@@ -131,7 +133,8 @@ function boardState(seats: number, creatures: number, lands: number, crowdedView
   return {
     ...nativeDefaults,
     rng_seed: 1,
-    players: library.map((lib, id) => ({ ...nativePlayer, id, library: lib, hand: id === 0 ? hand.map((card) => card.id) : [] })),
+    players: library.map((lib, id) => ({ ...nativePlayer, id, library: lib, hand: id === 0 ? hand.map((card) => card.id) : [], is_eliminated: viewerOut && id === 0 })),
+    eliminated_players: viewerOut ? [0] : [],
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(objects.map((o) => [o.id, o])),
     battlefield: objects.filter((o) => o.zone === "Battlefield").map((o) => o.id),
@@ -311,6 +314,17 @@ test.describe("the hand's minimum height", () => {
     await expect.poll(() => bandFloor(page)).toBeGreaterThan(0);
     const handTop = await page.evaluate(() => Math.min(...Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect().top)));
     expect(handTop).toBeGreaterThanOrEqual((await battlefieldBottom(page)) - 0.5);
+  });
+
+  test("a player who is out of the game and watches on keeps no room for a hand", async ({ page }) => {
+    viewerOut = true;
+    try {
+      await open(page, 4, 0, false);
+      await expect(page.locator("[data-slim-player-hand]")).toBeAttached();
+      await expect.poll(() => bandFloor(page)).toBe(0);
+    } finally {
+      viewerOut = false;
+    }
   });
 
   for (const [width, height, touch, seats] of [[1920, 1080, false, 2], [2000, 900, false, 4], [1366, 1024, true, 6], [1024, 768, true, 2]] as const) {

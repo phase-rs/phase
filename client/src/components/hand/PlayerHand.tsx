@@ -852,7 +852,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       {slimBar && (
         <span
           ref={peekSizeRef}
-          data-hand-peek-probe=""
+          // A player out of the game draws no more cards: only their hand gives its room to the table.
+          data-hand-peek-probe={totalFanCards > 0 || !player.is_eliminated ? "" : undefined}
           aria-hidden
           className="pointer-events-none invisible absolute h-[var(--hand-card-peek)] w-[var(--hand-card-w)]"
         />
