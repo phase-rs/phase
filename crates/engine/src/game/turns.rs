@@ -1998,11 +1998,13 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
         return Vec::new();
     }
 
+    let current = super::topology::normalize_shared_turn_recipient(state, state.active_player);
+    if max_slots == 1 {
+        return vec![current];
+    }
+
     let mut scratch = state.clone();
-    let mut slots = vec![super::topology::normalize_shared_turn_recipient(
-        &scratch,
-        scratch.active_player,
-    )];
+    let mut slots = vec![current];
     let skip_budget: usize = scratch
         .turns_to_skip
         .iter()
@@ -2018,7 +2020,19 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
     // CR 514.2 + CR 613.1b: the live turn ends before any later one begins, and
     // "until end of turn" effects end with it, temporary control of a skip's
     // source included. The preview runs no triggers or turn-based actions.
+    // CR 513.1: an end step still ahead expires "until the next end step"
+    // effects. From the end step on, those still present were created too late
+    // for it (CR 513.2) and survive.
+    if scratch.phase < Phase::End {
+        let active_player = scratch.active_player;
+        super::layers::prune_until_next_end_step_effects(&mut scratch, active_player);
+    }
     super::layers::prune_end_of_turn_effects(&mut scratch);
+    // CR 500.7 + CR 611.2a: what is bound to a current extra turn ends with it.
+    if let Some(ended) = scratch.current_extra_turn.take() {
+        retire_granted_turn_transients(&mut scratch, ended);
+        retire_granted_turn_restrictions(&mut scratch, ended);
+    }
     super::layers::flush_layers(&mut scratch);
 
     while slots.len() < max_slots && attempts < attempt_cap {
@@ -15595,6 +15609,52 @@ card into your hand at the beginning of your next end step.";
         assert!(
             state.pending_replacement.is_none(),
             "read-only projection must not park a replacement choice"
+        );
+    }
+
+    /// CR 513.1 + CR 513.2: borrowed control of an opponent-scoped skip ends at
+    /// the end step still ahead, but not at one that has already begun.
+    #[test]
+    fn projected_turn_order_expires_until_next_end_step_control_before_the_end_step() {
+        use crate::types::ability::{
+            ContinuousModification, Duration, PlayerScope, ReplacementCondition, TargetFilter,
+        };
+
+        let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 4, 42);
+        state.active_player = PlayerId(0);
+        enqueue_extra_turn(&mut state, PlayerId(0), PlayerId(0), &mut Vec::new());
+        let skip = ObjectId(100);
+        install_begin_turn_skip_permanent(
+            &mut state,
+            skip,
+            PlayerId(0),
+            Some(ReplacementCondition::OnlyExtraTurn),
+        );
+        scope_skip_to_opponents(&mut state, skip);
+        state.add_transient_continuous_effect(
+            skip,
+            PlayerId(2),
+            Duration::UntilNextStepOf {
+                step: Phase::End,
+                player: PlayerScope::AnyTurn,
+            },
+            TargetFilter::SpecificObject { id: skip },
+            vec![ContinuousModification::ChangeController],
+            None,
+        );
+        crate::game::layers::flush_layers(&mut state);
+        assert_eq!(state.objects[&skip].controller, PlayerId(2), "reach guard");
+
+        state.phase = Phase::PreCombatMain;
+        assert_eq!(
+            projected_turn_order(&state, 2),
+            vec![PlayerId(0), PlayerId(0)]
+        );
+
+        state.phase = Phase::End;
+        assert_eq!(
+            projected_turn_order(&state, 2),
+            vec![PlayerId(0), PlayerId(1)]
         );
     }
 

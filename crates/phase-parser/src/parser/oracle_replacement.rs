@@ -31740,6 +31740,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         for line in [
             "If you would begin an extra turn, that player skips that turn instead.",
             "If an opponent would begin an extra turn, that player loses 2 life instead.",
+            "If an opponent would begin an extra turn, that player skips that turn instead. Scry 1.",
         ] {
             assert_ne!(
                 parse_replacement_line(line, "Stranglehold").map(|def| def.event),

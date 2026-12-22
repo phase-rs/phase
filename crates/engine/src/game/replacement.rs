@@ -13567,8 +13567,14 @@ fn object_replacement_candidate_applies_on_entry_board(
             Some(crate::types::ability::ReplacementPlayerScope::Opponent) => {
                 crate::game::players::is_opponent(state, replacement_player, *player_id)
             }
+            // CR 805.8: on a shared turn the event names the team's representative
+            // seat, so compare the controller's representative.
             Some(crate::types::ability::ReplacementPlayerScope::You) => {
-                *player_id == replacement_player
+                *player_id
+                    == crate::game::topology::normalize_shared_turn_recipient(
+                        state,
+                        replacement_player,
+                    )
             }
             Some(crate::types::ability::ReplacementPlayerScope::AnyPlayer) | None => true,
         };
@@ -39283,6 +39289,29 @@ mod tests {
 
         let result = begin_turn_applier(proposed, rid, &mut state, &mut events);
         assert!(matches!(result, ApplyResult::Prevented));
+    }
+
+    /// CR 805.8: "you" skips the shared turn even when the source's controller is
+    /// not the seat that represents the team, and leaves the other team's alone.
+    #[test]
+    fn begin_turn_you_scope_matches_a_non_representative_controller_in_2hg() {
+        let mut repl = make_repl(ReplacementEvent::BeginTurn);
+        repl.valid_player = Some(crate::types::ability::ReplacementPlayerScope::You);
+        let mut state = GameState::new(crate::types::FormatConfig::two_headed_giant(), 4, 42);
+        let id = ObjectId(10);
+        let mut obj = GameObject::new(
+            id,
+            CardId(1),
+            PlayerId(1),
+            "Test".to_string(),
+            Zone::Battlefield,
+        );
+        obj.replacement_definitions = vec![repl].into();
+        state.objects.insert(id, obj);
+        state.battlefield.push_back(id);
+
+        assert!(begin_turn_would_be_prevented(&state, PlayerId(0), false));
+        assert!(!begin_turn_would_be_prevented(&state, PlayerId(2), false));
     }
 
     #[test]
