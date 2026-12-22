@@ -22850,7 +22850,7 @@ impl AbilityCost {
     /// "have an opponent gain 3 life") is deliberately excluded: the activation,
     /// resolution and unless payers have no recipient-choice surface, so they keep
     /// refusing it. Only the spell payer
-    /// (`casting_costs::pay_additional_cost_with_source`) performs it.
+    /// (`casting_costs::pay_cost_leg`) performs it.
     ///
     /// CR 118.1 + CR 121.1: the deterministic effect-as-cost forms are source
     /// counters, fixed mana, and a draw by the cost's context-ref player (the

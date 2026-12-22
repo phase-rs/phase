@@ -32323,8 +32323,9 @@ impl DiscardCostSelection {
     /// among other cards still prompts, so the prompt never reveals how many
     /// hidden cards match.
     ///
-    /// CR 601.2g + CR 601.2h: by payment, every opportunity to reveal
-    /// a card for mana has already passed.
+    /// CR 601.2g + CR 601.2h: when a spell's cost is settled, every
+    /// opportunity to reveal a card for mana has already passed. Activation
+    /// and mana-ability costs reach this constructor in their own order.
     pub(crate) fn new(
         state: &GameState,
         player: PlayerId,
@@ -40744,7 +40745,7 @@ pub fn handle_cancel_cast(
     // type as a `ChosenAttribute::CreatureType` on the spell object
     // (`casting_costs::handle_cost_type_choice`). If it survived the rewind, the
     // `already_chosen` guard in the behold cost dispatch
-    // (`casting_costs::pay_additional_cost_with_source`) would skip the type
+    // (`casting_costs::pay_cost_leg`) would skip the type
     // prompt on the next cast attempt and silently reuse the stale type — so
     // remove it here and let a re-cast re-prompt from a clean slate.
     clear_cast_scoped_creature_type_choice(state, pending.object_id);

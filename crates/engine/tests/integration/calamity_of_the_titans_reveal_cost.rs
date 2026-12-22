@@ -6,7 +6,7 @@
 //! card's mana value."
 //!
 //! `AbilityCost::Reveal { filter: Some(_), .. }` parsed correctly already, but
-//! `pay_additional_cost_with_source` had no arm for it — it silently fell
+//! `pay_cost_leg` had no arm for it — it silently fell
 //! through to the no-op `_` branch, so the cast never opened a
 //! `WaitingFor::PayCost` prompt and no card was ever bound as the cost-paid
 //! object the exile clause reads "the revealed card's mana value" from.

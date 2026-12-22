@@ -62541,7 +62541,7 @@ mod x_sentinel_tap_creatures_activation_cost {
 /// to tap.
 ///
 /// Production route: `GameAction::CastSpell` → `DecideOptionalCost { index: 0 }` →
-/// `pay_additional_cost_with_source`'s `Aggregate` sub-arm →
+/// `pay_cost_leg`'s `Aggregate` sub-arm →
 /// `WaitingFor::PayCost` → `handle_tap_creatures_for_spell_cost` (the fixed
 /// line) → `ChooseXValue` → `ManaPayment` → resolution.
 #[cfg(test)]
@@ -63129,7 +63129,7 @@ mod hazel_x_sentinel_mana_ability {
 }
 
 /// CR 601.2h ("Partial payments are not allowed") — the SPELL-CAST ADDITIONAL
-/// COST registration site (`pay_additional_cost_with_source`) hardcoded
+/// COST registration site (`pay_cost_leg`) hardcoded
 /// `min_count: 0` for its fixed-`Count` sub-arm.
 ///
 /// This is a live, currently-exploitable defect on a real printed card: Battle
@@ -63140,7 +63140,7 @@ mod hazel_x_sentinel_mana_ability {
 /// a `[min_count, count]` range check.
 ///
 /// Production route: `handle_cast_spell` (flashback variant) →
-/// `pay_additional_cost_with_source`'s `TapCreatures`/`Count` sub-arm →
+/// `pay_cost_leg`'s `TapCreatures`/`Count` sub-arm →
 /// `WaitingFor::PayCost` → `handle_tap_creatures_for_spell_cost` →
 /// `pay_tap_creatures_selection`.
 #[cfg(test)]
@@ -63221,7 +63221,7 @@ mod battle_screech_flashback_partial_payment {
     }
 
     /// The BEHAVIORAL discriminator. Reverting the `sacrifice_cost_bounds`
-    /// derivation in `pay_additional_cost_with_source` restores `min_count: 0`,
+    /// derivation in `pay_cost_leg` restores `min_count: 0`,
     /// which makes the two-of-three selection below return `Ok` and actually tap
     /// two creatures to pay a "tap three" cost — a direct CR 601.2h violation.
     #[test]
