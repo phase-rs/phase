@@ -89,6 +89,8 @@ const OPPONENT_ROWS_SELECTOR = "[data-opponent-rows]";
  * `useFitSeatZoom`'s still copy (`PAINTED_DATA`).
  */
 const CARD_HOLDERS_SELECTOR = "[data-opponent-cards], [data-player-cards], [data-player-hand]";
+/** The viewer's creature rows: with the hand, what a hint with no free spot still tries to leave clear. */
+const OWN_CREATURES_SELECTOR = '[data-battlefield-row="creatures"], [data-debug-label="Creatures"]';
 /**
  * The roots of what a row paints: each card, each element that stands for one
  * object or a group of them (a collapsed lands or support summary, a commander
@@ -184,7 +186,7 @@ function drawsNothingItself(element: Element): boolean {
  * attack arrow as it mounts, faded in natively by Motion) must count from its
  * first frame, and nothing tells this hook when such a fade starts.
  */
-function paintedBoxes(holder: Element): DOMRect[] {
+function paintedBoxes(holder: Element): { element: Element; box: DOMRect }[] {
   const elements = new Set<Element>();
   for (const root of Array.from(holder.querySelectorAll(SURFACE_ROOT_SELECTOR))) {
     if (elements.has(root) || root.closest("[data-layout-control]")) continue;
@@ -207,12 +209,12 @@ function paintedBoxes(holder: Element): DOMRect[] {
     hollow.set(element, answer);
     return answer;
   };
-  const boxes: DOMRect[] = [];
+  const boxes: { element: Element; box: DOMRect }[] = [];
   for (const element of elements) {
     const box = visibleRect(element);
     if (box.width <= 0 || box.height <= 0) continue;
     if (isHidden(element) || isHollowWrapper(element)) continue;
-    boxes.push(box);
+    boxes.push({ element, box });
   }
   return boxes;
 }
@@ -378,7 +380,7 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
     };
     /** The hint to draw: the held one while it has room, else the first that does;
      *  null when none has, undefined with no rail. */
-    const read = (rejected: Set<string>): string | null | undefined => {
+    const read = (rejected: Set<string>, crowded: Set<string>): string | null | undefined => {
       forgetDetached();
       const rail = document.querySelector<HTMLElement>(RAIL_SELECTOR);
       if (!rail) return undefined;
@@ -416,10 +418,21 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
           cardObserver?.observe(holder, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class"] });
         }
       }
-      const boxes = [
-        ...rows.map((row) => row.getBoundingClientRect()),
-        ...cardHolders.flatMap(paintedBoxes),
-      ];
+      // The opponents' rows and cards, which no hint covers; the viewer's own, and of those the hand and creatures.
+      const theirs: Box[] = rows.map((row) => row.getBoundingClientRect());
+      const own: Box[] = [];
+      const ownGuarded: Box[] = [];
+      for (const holder of cardHolders) {
+        const painted = paintedBoxes(holder);
+        if (holder.matches("[data-opponent-cards]")) {
+          theirs.push(...painted.map(({ box }) => box));
+          continue;
+        }
+        for (const { element, box } of painted) {
+          own.push(box);
+          if (holder.matches("[data-player-hand]") || element.closest(OWN_CREATURES_SELECTOR)) ownGuarded.push(box);
+        }
+      }
       const footprintOf = (id: string) => rememberedFootprint(footprints.get(id), viewport);
       // The rail without the hint it draws now: another hint would stand on that.
       const bare = {
@@ -429,16 +442,25 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
         top: railRect.top + (drawn ? (footprintOf(drawn)?.height ?? 0) * scale.y : 0),
       };
       // A hint never drawn at this size counts as fitting, so that drawing it measures it.
-      const fits = (id: string) => !rejected.has(id)
-        && !nudgeWouldCoverCards(id === drawn ? railRect : bare, id === drawn, footprintOf(id), scale, boxes);
-      if (drawn) {
-        if (fits(drawn)) heldRef.current = drawn;
-        // Found covering as drawn: not chosen again in this measure.
-        else rejected.add(drawn);
+      const clearOf = (id: string, boxes: readonly Box[]) =>
+        !nudgeWouldCoverCards(id === drawn ? railRect : bare, id === drawn, footprintOf(id), scale, boxes);
+      const allowed = (id: string) => !rejected.has(id) && clearOf(id, theirs);
+      const free = (id: string) => !crowded.has(id) && allowed(id) && clearOf(id, own);
+      // Found covering as drawn: not chosen as such again in this measure.
+      if (drawn && !allowed(drawn)) rejected.add(drawn);
+      else if (drawn && !free(drawn)) crowded.add(drawn);
+      // A hint gives up its place where it may no longer stand, or where another has a free spot and it has none.
+      const held = heldRef.current;
+      if (held && (!ids.includes(held) || !allowed(held) || (!free(held) && ids.some(free)))) heldRef.current = null;
+      // With no free spot a hint still shows: better over some of the viewer's own cards than never seen.
+      const next = heldRef.current ?? ids.find(free)
+        ?? ids.find((id) => allowed(id) && clearOf(id, ownGuarded)) ?? ids.find(allowed) ?? null;
+      if (nudge && next !== null && next === drawn) {
+        heldRef.current = drawn;
+        // A hint standing over a card closes on a tap anywhere on it.
+        nudge.toggleAttribute("data-rail-covering", !free(drawn));
       }
-      // A hint that has lost its spot gives up its place: the order decides again when there is room.
-      if (heldRef.current && (!ids.includes(heldRef.current) || !fits(heldRef.current))) heldRef.current = null;
-      return heldRef.current ?? ids.find(fits) ?? null;
+      return next;
     };
     // From an observer, apply a change before the frame is painted. The commit
     // (the hint mounting or unmounting, and what renders with it) writes to
@@ -453,7 +475,8 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
     };
     const measure = () => {
       const rejected = new Set<string>();
-      let next = read(rejected);
+      const crowded = new Set<string>();
+      let next = read(rejected, crowded);
       if (next === undefined) return;
       if (!applyNow) {
         setChoice(next);
@@ -466,7 +489,7 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
       // at most once, so a measure cannot go back and forth.
       for (let tries = 0; tries <= ids.length && next !== undefined && next !== current; tries++) {
         apply(next);
-        next = read(rejected);
+        next = read(rejected, crowded);
       }
     };
     measure();

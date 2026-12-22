@@ -834,7 +834,7 @@ describe("useNudgeYieldsToCards subscriptions", () => {
     expect([...ControlledResizeObserver.instances].every((observer) => observer.observed.size === 0)).toBe(true);
   });
 
-  it("yields for the viewer's own card and still for an opponent's, and stays shown when neither covers anything", () => {
+  it("stays over the viewer's own card when nothing is free, marked as covering, and still yields to an opponent's", () => {
     const ownRow = element({ "data-player-cards": "" }, pane);
     const ownCard = element({ "data-permanent-card": "own-1" }, ownRow);
     // The own row spans the band (y 200-250) but only the card inside it counts.
@@ -844,11 +844,13 @@ describe("useNudgeYieldsToCards subscriptions", () => {
     const opponentCard = element({ "data-permanent-card": "opp-1" }, opponentRow);
     rects.set(opponentCard, { left: 1400, right: 1460, top: 60, bottom: 144 });
     const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
-    expect(result.current).toBe(true);
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(true);
     // The own card leaves the band; the row's empty space still crosses it.
     rects.set(ownCard, { left: 1400, right: 1460, top: 60, bottom: 144 });
     reportResize(ownRow);
     expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(false);
     // An opponent card in the band still yields.
     rects.set(opponentCard, { left: 1400, right: 1460, top: 126, bottom: 210 });
     reportResize(opponentRow);
@@ -857,43 +859,50 @@ describe("useNudgeYieldsToCards subscriptions", () => {
     rects.set(opponentCard, { left: 1400, right: 1460, top: 60, bottom: 144 });
     reportResize(opponentRow);
     expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(false);
   });
 
-  it("yields when an own card's exile ghost reaches into the band from a card clear of it", () => {
+  it("counts an own card's exile ghost reaching into the band as covered", () => {
     const ownRow = element({ "data-player-cards": "" }, pane);
     const card = element({ "data-permanent-card": "own-2" }, ownRow);
     const ghost = element({ "data-exile-ghost": "own-9" }, card);
     rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 184 });
     rects.set(ghost, { left: 1420, right: 1480, top: 150, bottom: 210 });
     const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
-    expect(result.current).toBe(true);
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(true);
     rects.set(ghost, { left: 1420, right: 1480, top: 130, bottom: 190 });
     reportResize(ownRow);
     expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(false);
   });
 
-  it("yields when the band would cover only a card in the viewer's hand", () => {
+  it("counts a card in the viewer's hand as covered, and still shows", () => {
     const hand = element({ "data-player-hand": "" }, pane);
     const handCard = element({ "data-hand-card": "", "data-object-id": "hand-1" }, hand);
     rects.set(handCard, { left: 1400, right: 1460, top: 126, bottom: 210 });
     const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
-    expect(result.current).toBe(true);
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(true);
     rects.set(handCard, { left: 1400, right: 1460, top: 60, bottom: 144 });
     reportResize(hand);
     expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(false);
   });
 
-  it("stays shown over a layout-edit control in an own row, and yields over an own lands summary button", () => {
+  it("counts an own lands summary button as covered, and not a layout-edit control", () => {
     const ownRow = element({ "data-player-cards": "" }, pane);
     const control = element({ "data-layout-control": "" }, ownRow);
     const alignButton = element({ role: "button" }, control);
     rects.set(alignButton, { left: 1400, right: 1460, top: 126, bottom: 210 });
     const { result } = renderHook(() => useNudgeYieldsToCards("flow", "split"));
     expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(false);
     const summary = element({ role: "button" }, ownRow);
     rects.set(summary, { left: 1400, right: 1460, top: 126, bottom: 210 });
     reportResize(ownRow);
-    expect(result.current).toBe(true);
+    expect(result.current).toBe(false);
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(true);
   });
 
   it("passes over a hint with no room, never swaps the one showing, and brings the passed one back", async () => {
@@ -944,5 +953,28 @@ describe("useNudgeYieldsToCards subscriptions", () => {
     rerender({ wanted: [] });
     rerender({ wanted: ["flow", "sandbox"] });
     expect(result.current).toBe("flow");
+  });
+
+  it("with no free spot, takes a hint that leaves own creatures clear over one that does not", async () => {
+    const lands = element({ "data-player-cards": "" }, pane);
+    const land = element({ "data-permanent-card": "land-1" }, lands);
+    rects.set(land, { left: 1400, right: 1460, top: 225, bottom: 250 });
+    const creatures = element({ "data-player-cards": "", "data-debug-label": "Creatures" }, pane);
+    const creature = element({ "data-permanent-card": "bear-1" }, creatures);
+    rects.set(creature, { left: 1400, right: 1460, top: 195, bottom: 215 });
+    const draw = (id: string, height: number) => {
+      document.querySelector("[data-rail-nudge]")?.remove();
+      hint = element({ "data-rail-nudge": id });
+      rail.prepend(hint);
+      rects.set(hint, { left: 1300, right: RAIL.right, top: 250 - height, bottom: 250 });
+      rects.set(rail, { ...RAIL, top: 250 - height });
+    };
+    draw("flow", 60);
+    const { result } = renderHook(() => useFittingRailNudge(["flow", "sandbox"], "split"));
+    expect(result.current).toBe("sandbox");
+    draw("sandbox", 30);
+    await flushMutations();
+    expect(result.current).toBe("sandbox");
+    expect(hint!.hasAttribute("data-rail-covering")).toBe(true);
   });
 });
