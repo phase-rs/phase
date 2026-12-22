@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4315
-- **Total card appearances across root causes:** 4346 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4313
+- **Total card appearances across root causes:** 4344 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -84,7 +84,7 @@ per-player target announcement.
 | 11 | Replacement / prevention / 'instead' effect mis-modeled | 146 | add-replacement-effect: route 'would … instead' into replacements[]; preserve damage_source/target filters |
 | 12 | Modal 'choose one/N' parsed as independent abilities | 128 | oracle.rs modal dispatch — detect 'Choose one —' header, wrap modes in Effect::ChooseOneOf |
 | 13 | State/game-state condition → StaticCondition::Unrecognized | 123 | oracle_nom/condition.rs parse_inner_condition — add typed variant for the predicate class |
-| 14 | Granted/quoted ability or continuous modification dropped | 90 | oracle_static.rs continuous-modification extraction — emit all conjuncts incl. GrantAbility/GrantKeyword |
+| 14 | Granted/quoted ability or continuous modification dropped | 88 | oracle_static.rs continuous-modification extraction — emit all conjuncts incl. GrantAbility/GrantKeyword |
 | 15 | Multi-target / 'up to N' optionality or count dropped | 74 | parser/oracle_effect/lower.rs `apply_optional_target_fixup` + `imperative.rs` Attach host capture — preserve MultiTargetSpec / optional_targeting; lift the detector exclusions (Transform, Any-target, Token, Counter, MoveCounters, BecomeCopy, CopySpell) as each resolver grows a declined-target no-op |
 | 16 | Keyword payload / multiplicity / mis-tokenization | 77 | game/keywords.rs + oracle keyword parsing — use typed discriminants and guard ability-word labels |
 | 17 | Copy 'except' / additional-modification clause dropped | 77 | oracle parser copy handling — populate BecomeCopy/CopyTokenOf additional_modifications from the except-list (CR 707.2) |
@@ -101,7 +101,7 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The top **5** root causes cover 2295/4346 ≈ 52.8% of all misparse appearances; the top 10 cover 3244/4346 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The top **5** root causes cover 2295/4344 ≈ 52.8% of all misparse appearances; the top 10 cover 3244/4344 ≈ 74.7%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
@@ -3912,7 +3912,7 @@ per-player target announcement.
 
 </details>
 
-### 14. Granted/quoted ability or continuous modification dropped  (90 cards)
+### 14. Granted/quoted ability or continuous modification dropped  (88 cards)
 
 **Signature.** A static-grant modification list omits a granted activated/triggered ability, keyword, color, subtype, or P/T conjunct that the Oracle conjoins ('is a … with "<ability>"', 'and has flying').
 
@@ -3935,7 +3935,6 @@ per-player target announcement.
 - Conspicuous Snoop
 - Dan Lewis
 - Deadeye Navigator
-- Disciple of Kangee
 - Display of Dominance
 - Dog Umbra
 - Dollhouse of Horrors
@@ -3990,7 +3989,6 @@ per-player target announcement.
 - True-Faith Censer
 - U.S.Agent, John Walker
 - Ultima, Origin of Oblivion
-- Ultimate Spider-Man
 - Unable to Scream
 - Uncontrolled Infestation
 - Unexpected Potential
