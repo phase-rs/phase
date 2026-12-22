@@ -394,6 +394,34 @@ describe("focus when the screen height changes under a prompt", () => {
     expect(confirm).toHaveFocus();
   });
 
+  it("gives focus to a Confirm that moved while it was off, once it is on again", () => {
+    const overlay = (compact: boolean, disabled: boolean) => compact
+      ? <ChoiceOverlay title="Choose a card" headerActions={<ChoiceHeaderConfirm onClick={vi.fn()} disabled={disabled} />}><span>cards</span></ChoiceOverlay>
+      : <ChoiceOverlay title="Choose a card" footer={<ConfirmButton onClick={vi.fn()} disabled={disabled} />}><span>cards</span></ChoiceOverlay>;
+    const { rerender } = render(overlay(false, false));
+    act(() => screen.getByRole("button", { name: "Confirm" }).focus());
+
+    rerender(overlay(false, true));
+    rerender(overlay(true, true));
+    rerender(overlay(true, false));
+
+    expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
+
+  it("does not take focus back after the player clicked away", () => {
+    turn(LANDSCAPE_PHONE);
+    showPrompt(tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 2, up_to: true }).build());
+    const confirm = screen.getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+    // A click outside the dialog drops focus to the page.
+    fireEvent.pointerDown(document.body);
+    act(() => confirm.blur());
+
+    turn(PORTRAIT_PHONE);
+
+    expect(document.body).toHaveFocus();
+  });
+
   it("leaves focus alone when nothing focused was replaced", () => {
     turn(LANDSCAPE_PHONE);
     showPrompt(tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 1 }).build());

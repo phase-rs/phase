@@ -82,33 +82,46 @@ function ScrollEdgeFades({ canScrollUp, canScrollDown }: ScrollEdges) {
  * Keeps a prompt's focus inside its dialog; focus that falls to the page makes
  * the next Enter a game shortcut. A change of screen height moves the confirm
  * between header and footer, which replaces the button; and a confirm switched
- * off cannot hold focus. Returns the dialog's ref and focus handler.
+ * off cannot hold focus. A click forgets all of it: where focus goes then is the
+ * player's choice. Returns the dialog's ref and focus handler.
  */
 function useFocusKeptInDialog() {
   const dialogRef = useRef<HTMLDivElement>(null);
   const lastFocused = useRef<{ element: Element; confirm: number } | null>(null);
-  const switchedOff = useRef<HTMLElement | null>(null);
+  // A confirm waiting to be switched on again, by its place: it may move meanwhile.
+  const switchedOff = useRef<{ element: Element; confirm: number } | null>(null);
   const confirms = () => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>("[data-choice-confirm]") ?? []);
   const onFocus = (event: { target: Element }) => {
-    // Focus the player moved elsewhere is theirs; the dialog alone is where a switched-off confirm waits.
+    // Focus moved elsewhere in the dialog is the player's; the dialog itself is where a switched-off confirm waits.
     if (event.target !== dialogRef.current) switchedOff.current = null;
     lastFocused.current = { element: event.target, confirm: confirms().indexOf(event.target as HTMLElement) };
   };
+  useEffect(() => {
+    const forget = () => {
+      lastFocused.current = null;
+      switchedOff.current = null;
+    };
+    document.addEventListener("pointerdown", forget, true);
+    return () => document.removeEventListener("pointerdown", forget, true);
+  }, []);
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     const active = document.activeElement;
     const waiting = switchedOff.current;
-    if (waiting?.isConnected && !waiting.matches(":disabled") && active === dialog) {
-      switchedOff.current = null;
-      waiting.focus({ preventScroll: true });
-      return;
+    if (waiting && active === dialog) {
+      const target = waiting.element.isConnected ? (waiting.element as HTMLElement) : confirms()[waiting.confirm];
+      if (target && !target.matches(":disabled")) {
+        switchedOff.current = null;
+        target.focus({ preventScroll: true });
+        return;
+      }
     }
     const last = lastFocused.current;
     if (!last || !dialog) return;
     const { element } = last;
     if (element.isConnected) {
       if (element.matches(":disabled") && (active === element || active === document.body)) {
-        switchedOff.current = element as HTMLElement;
+        switchedOff.current = last;
         dialog.focus({ preventScroll: true });
       }
       return;
