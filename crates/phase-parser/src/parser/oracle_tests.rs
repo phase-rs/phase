@@ -31011,38 +31011,52 @@ fn divine_sacrament_threshold_line_is_a_second_ongoing_static() {
 /// same with and without it.
 #[test]
 fn a_static_line_reads_the_same_without_its_ability_word() {
-    // Name, core types, subtypes, ability word, printed text.
-    let cards: [(&str, &[&str], &[&str], &str, &str); 4] = [
-        (
-            "Divine Sacrament",
-            &["Enchantment"],
-            &[],
-            "Threshold",
-            DIVINE_SACRAMENT,
-        ),
-        (
-            "Rusted Relic",
-            &["Artifact"],
-            &[],
-            "Metalcraft",
-            "Metalcraft — This artifact is a 5/5 Golem artifact creature as long as you control three or more artifacts.",
-        ),
-        (
-            "Nimble Mongoose",
-            &["Creature"],
-            &["Mongoose"],
-            "Threshold",
-            "Shroud (This creature can't be the target of spells or abilities.)\nThreshold — This creature gets +2/+2 as long as there are seven or more cards in your graveyard.",
-        ),
-        (
-            "Patriarch's Desire",
-            &["Enchantment"],
-            &["Aura"],
-            "Threshold",
-            "Enchant creature\nEnchanted creature gets +2/-2.\nThreshold — Enchanted creature gets an additional +2/-2 as long as there are seven or more cards in your graveyard.",
-        ),
+    struct Card {
+        name: &'static str,
+        core_types: &'static [&'static str],
+        subtypes: &'static [&'static str],
+        word: &'static str,
+        printed: &'static str,
+    }
+
+    let cards = [
+        Card {
+            name: "Divine Sacrament",
+            core_types: &["Enchantment"],
+            subtypes: &[],
+            word: "Threshold",
+            printed: DIVINE_SACRAMENT,
+        },
+        Card {
+            name: "Rusted Relic",
+            core_types: &["Artifact"],
+            subtypes: &[],
+            word: "Metalcraft",
+            printed: "Metalcraft — This artifact is a 5/5 Golem artifact creature as long as you control three or more artifacts.",
+        },
+        Card {
+            name: "Nimble Mongoose",
+            core_types: &["Creature"],
+            subtypes: &["Mongoose"],
+            word: "Threshold",
+            printed: "Shroud (This creature can't be the target of spells or abilities.)\nThreshold — This creature gets +2/+2 as long as there are seven or more cards in your graveyard.",
+        },
+        Card {
+            name: "Patriarch's Desire",
+            core_types: &["Enchantment"],
+            subtypes: &["Aura"],
+            word: "Threshold",
+            printed: "Enchant creature\nEnchanted creature gets +2/-2.\nThreshold — Enchanted creature gets an additional +2/-2 as long as there are seven or more cards in your graveyard.",
+        },
     ];
-    for (name, core_types, subtypes, word, printed) in cards {
+    for Card {
+        name,
+        core_types,
+        subtypes,
+        word,
+        printed,
+    } in cards
+    {
         let without_word = printed.replace(&format!("{word} — "), "");
         assert_ne!(without_word, printed, "{name}: the word must be removed");
         let read = |text: &str| parse(text, name, &[], core_types, subtypes);
