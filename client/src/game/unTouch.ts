@@ -70,9 +70,7 @@ function calloutMovedAt({ pointerId, pointerType, clientX: x, clientY: y }: Poin
   if (rest && isResting && rest.onCallout !== onCallout && (onCallout || rest.landedOnCallout)
     && isCalloutAt(rest.x, rest.y) === onCallout
     && isSameObject(touchableUnderCallout(rest.x, rest.y), touchableUnderCallout(x, y))) return true;
-  if (!isResting || rest?.onCallout !== onCallout) {
-    restByPointer.set(pointerId, { x, y, onCallout, landedOnCallout: onCallout && pointerType === "touch" && (rest?.landedOnCallout ?? true) });
-  }
+  restByPointer.set(pointerId, { x, y, onCallout, landedOnCallout: onCallout && pointerType === "touch" && (rest?.landedOnCallout ?? true) });
   return false;
 }
 

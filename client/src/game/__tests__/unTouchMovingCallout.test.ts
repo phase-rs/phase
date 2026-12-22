@@ -104,11 +104,11 @@ describe("Un-card touches and the stack's moving bubble", () => {
     },
   );
 
-  it.each([[0, "shifts 1 px", 11], [1, "slides onto the bare card", 30]] as const)(
+  it.each([[0, "shifts 1 px", 12], [1, "slides onto the bare card", 30]] as const)(
     "counts %i for a finger that landed on the bubble, slid along it and rests, when the bubble leaves and it %s", (touches, _name, to) => {
       send("pointerover", 9, "touch");
       send("pointerdown", 9, "touch");
-      for (const x of [4, 8, 10]) send("pointermove", 9, "touch", x);
+      for (const x of [4, 8, 11]) send("pointermove", 9, "touch", x);
       bubbleLeaves();
       send("pointermove", 9, "touch", to);
       expect(dispatched).toHaveLength(touches);
