@@ -661,34 +661,192 @@ describe("useFitSeatZoom", () => {
         expect(order).toEqual(["pointerdown", "contextmenu", "pointerup"]);
       });
 
-      it("delivers the clicks that wait in two seats one after the other", async () => {
-        const { container } = render(<><Seat strayLand surface="0" /><Seat strayLand surface="1" /></>);
-        await pass(5000);
-        const seats = [...container.querySelectorAll<HTMLElement>("[data-play-surface]")];
-        const lands = seats.map((seat) => seat.querySelector<HTMLElement>('[data-permanent-card="2"]')!);
-        for (const land of lands) land.parentElement!.setAttribute("data-expanded-groups", "1");
-        await pass(910);
-        const buttons = seats.map((seat) => seat.querySelector<HTMLElement>('[data-testid="content"] button')!);
-        const pictures = seats.map((seat) => seat.querySelector<HTMLElement>("[data-seat-hold] button")!);
-        vi.spyOn(document, "elementFromPoint").mockImplementation((x) => buttons[x < 50 ? 0 : 1]);
-        const order: string[] = [];
-        buttons.forEach((live, seat) => {
-          for (const type of ["pointerdown", "pointerup", "click"]) live.addEventListener(type, () => order.push(`${type}:${seat}`));
-        });
-        pictures.forEach((picture, seat) => {
+      describe("in two seats", () => {
+        /** Two seats whose pictures came up in order, 0 then 1, and whose lands move until told otherwise. */
+        async function twoSeatsWaiting() {
+          const { container } = render(<><Seat strayLand surface="0" /><Seat strayLand surface="1" /><button type="button">Elsewhere</button></>);
+          await pass(5000);
+          const seats = [...container.querySelectorAll<HTMLElement>("[data-play-surface]")];
+          const lands = seats.map((seat) => seat.querySelector<HTMLElement>('[data-permanent-card="2"]')!);
+          for (const land of lands) land.parentElement!.setAttribute("data-expanded-groups", "1");
+          await pass(910);
+          const buttons = seats.map((seat) => seat.querySelector<HTMLElement>('[data-testid="content"] button')!);
+          const pictures = seats.map((seat) => seat.querySelector<HTMLElement>("[data-seat-hold] button")!);
+          const under: Element[] = [...buttons];
+          vi.spyOn(document, "elementFromPoint").mockImplementation((x) => under[x < 50 ? 0 : 1]);
+          const order: string[] = [];
+          const elsewhere = container.querySelector<HTMLElement>(":scope > button")!;
           for (const type of ["pointerdown", "pointerup", "click"]) {
-            picture.dispatchEvent(new PointerEvent(type, {
-              pointerId: 74 + seat, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX: seat ? 60 : 5, clientY: 5,
-            }));
+            buttons.forEach((live, seat) => live.addEventListener(type, () => order.push(`${type}:${seat}`)));
           }
-        });
-        for (let x = 0; x < 15; x++) {
-          for (const land of lands) land.setAttribute("data-rect", `${x},100,50,50`);
-          await pass(10);
+          elsewhere.addEventListener("pointerdown", () => order.push("elsewhere"));
+          container.addEventListener("keydown", () => order.push("key"));
+          const moving = new Set([0, 1]);
+          let x = 0;
+          let now = 0;
+          const until = async (at: number) => {
+            for (; now < at; now += 5) {
+              x += 1;
+              for (const seat of moving) lands[seat].setAttribute("data-rect", `${x},100,50,50`);
+              await pass(5);
+            }
+          };
+          const send = (type: string, target: Element, clientX: number, pointerId: number, pointerType: string) => target.dispatchEvent(new PointerEvent(type, {
+            pointerId, pointerType, isPrimary: true, bubbles: true, cancelable: true, clientX, clientY: 5,
+          }));
+          const on = (seat: number, type: string) => send(type, pictures[seat], seat ? 60 : 5, 74 + seat, seat ? "touch" : "mouse");
+          const click = (seat: number) => { for (const type of ["pointerdown", "pointerup", "click"]) on(seat, type); };
+          /** What ends the wait of both seats at once. */
+          const end = (how: string) => {
+            if (how === "elsewhere") send("pointerdown", elsewhere, 200, 90, "touch");
+            else elsewhere.dispatchEvent(new KeyboardEvent("keydown", { key: how, bubbles: true, cancelable: true }));
+          };
+          return { order, until, on, click, end, moving, buttons, under };
         }
-        expect(order).toEqual([]);
-        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true }));
-        expect(order).toEqual(["pointerdown:0", "pointerup:0", "click:0", "pointerdown:1", "pointerup:1", "click:1"]);
+        const clickOf = (seat: number) => [`pointerdown:${seat}`, `pointerup:${seat}`, `click:${seat}`];
+
+        it.each([
+          ["Tab", [0, 1]], ["Tab", [1, 0]], [" ", [0, 1]], [" ", [1, 0]], ["elsewhere", [0, 1]], ["elsewhere", [1, 0]],
+        ] as const)("sends both clicks once, in the order they were made, before %j: seats %j", async (how, clicked) => {
+          const { order, until, click, end } = await twoSeatsWaiting();
+          click(clicked[0]);
+          // Within the first 50 ms, or this press would itself send the first click out.
+          await until(40);
+          click(clicked[1]);
+          await until(300);
+          expect(order).toEqual([]);
+          end(how);
+          const expected = [...clickOf(clicked[0]), ...clickOf(clicked[1]), how === "elsewhere" ? "elsewhere" : "key"];
+          expect(order).toEqual(expected);
+          await until(1000);
+          expect(order).toEqual(expected);
+        });
+
+        it("keeps the order of two overlapping clicks when the later picture was touched first", async () => {
+          const { order, until, on, end } = await twoSeatsWaiting();
+          on(1, "pointerdown");
+          await until(75);
+          on(0, "pointerdown");
+          await until(120);
+          for (const type of ["pointerup", "click"]) on(1, type);
+          await until(165);
+          for (const type of ["pointerup", "click"]) on(0, type);
+          await until(300);
+          expect(order).toEqual([]);
+          end("Tab");
+          expect(order).toEqual(["pointerdown:1", "pointerdown:0", "pointerup:1", "click:1", "pointerup:0", "click:0", "key"]);
+          await until(1000);
+          expect(order).toHaveLength(7);
+        });
+
+        it.each([[[0, 1]], [[1, 0]]])("sends the older click first when the seat of the newer one stands still sooner: seats %j", async ([older, newer]) => {
+          const { order, until, click, moving } = await twoSeatsWaiting();
+          click(older);
+          await until(40);
+          click(newer);
+          moving.delete(newer);
+          await until(200);
+          expect(order).toEqual([...clickOf(older), ...clickOf(newer)]);
+          await until(1000);
+          expect(order).toHaveLength(6);
+        });
+
+        it.each([[[0, 1]], [[1, 0]]])("puts the other seat's click in its place when neither stands still within 400 ms: seats %j", async ([first, second]) => {
+          const { order, until, click } = await twoSeatsWaiting();
+          // The first seat's 400 ms run out sooner, and it holds a click older and one newer than the second seat's.
+          click(first);
+          await until(20);
+          click(second);
+          await until(40);
+          click(first);
+          await until(390);
+          expect(order).toEqual([]);
+          await until(405);
+          expect(order).toEqual([...clickOf(first), ...clickOf(second), ...clickOf(first)]);
+          await until(1000);
+          expect(order).toHaveLength(9);
+        });
+
+        it("does not hold a click back for an older one whose card is not back, and sends that one once it is", async () => {
+          const { order, until, click, moving, under, buttons } = await twoSeatsWaiting();
+          under[1] = document.body;
+          click(1);
+          await until(40);
+          click(0);
+          moving.delete(0);
+          await until(200);
+          expect(order).toEqual(clickOf(0));
+          under[1] = buttons[1];
+          moving.delete(1);
+          await until(600);
+          expect(order).toEqual([...clickOf(0), ...clickOf(1)]);
+        });
+
+        it("does not split a click that began first but ended after the one that goes out", async () => {
+          const { order, until, on, click, moving } = await twoSeatsWaiting();
+          on(1, "pointerdown");
+          await until(20);
+          click(0);
+          moving.delete(0);
+          await until(45);
+          for (const type of ["pointerup", "click"]) on(1, type);
+          await until(200);
+          expect(order).toEqual(clickOf(0));
+          moving.delete(1);
+          await until(600);
+          expect(order).toEqual([...clickOf(0), ...clickOf(1)]);
+        });
+
+        it("does not split a click of another seat when the mouse moves on over the picture after its own click", async () => {
+          const { order, until, on, moving } = await twoSeatsWaiting();
+          on(0, "pointerdown");
+          on(1, "pointerdown");
+          for (const type of ["pointerup", "click"]) on(0, type);
+          for (const type of ["pointerup", "click"]) on(1, type);
+          on(0, "pointermove");
+          // Both have waited their 50 ms by now.
+          await until(110);
+          expect(order).toEqual([]);
+          moving.delete(0);
+          await until(200);
+          expect(order).toEqual(clickOf(0));
+          moving.delete(1);
+          await until(600);
+          expect(order).toEqual([...clickOf(0), ...clickOf(1)]);
+        });
+
+        it("does not send a newer click early when the seat of the older one stands still", async () => {
+          const { order, until, click, moving } = await twoSeatsWaiting();
+          click(1);
+          await until(40);
+          click(0);
+          // Both have waited their 50 ms by now.
+          await until(110);
+          expect(order).toEqual([]);
+          moving.delete(1);
+          await until(200);
+          expect(order).toEqual(clickOf(1));
+          moving.delete(0);
+          await until(600);
+          expect(order).toEqual([...clickOf(1), ...clickOf(0)]);
+        });
+
+        it("comes to an end when every click makes another one", async () => {
+          const { order, until, click, end, buttons, moving } = await twoSeatsWaiting();
+          let isMaking = true;
+          // Capped, so that a loop without an end fails here instead of hanging.
+          let left = 20;
+          buttons[1].addEventListener("click", () => { if (isMaking && left-- > 0) click(1); });
+          click(1);
+          await until(110);
+          end("x");
+          isMaking = false;
+          // Each seat hears the key once, and sends what waited by then.
+          expect(order).toEqual([...clickOf(1), ...clickOf(1), "key"]);
+          moving.clear();
+          await until(600);
+          expect(order).toEqual([...clickOf(1), ...clickOf(1), "key", ...clickOf(1)]);
+        });
       });
 
       it("delivers a finished click once when a key ends the wait", async () => {

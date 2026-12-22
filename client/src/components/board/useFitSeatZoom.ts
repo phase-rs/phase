@@ -84,6 +84,39 @@ const layoutPreferences = () => {
 /** How long after a change the cards are looked at: the tap and layout springs have stopped by then. */
 const SETTLE_MS = 900;
 
+/** What a still picture with waiting presses lets the others do with them. `made` numbers every event on any picture, in order. */
+interface WaitingPicture {
+  /** Its finished clicks that can go out now and whose last event is no later than `finishedBy`. */
+  ready(finishedBy: number): ReadonlySet<object>;
+  /** The number of the oldest event of those clicks that still waits. */
+  oldest(clicks: ReadonlySet<object>): number | undefined;
+  /** Sends that event on to the live seat. */
+  send(clicks: ReadonlySet<object>): void;
+}
+const waitingPictures = new Set<WaitingPicture>();
+let eventsMade = 0;
+
+/**
+ * The finished clicks that wait on any seat's picture and whose controls are back, to be sent on one event at a time in the order
+ * the player made them, up to `before`. Everything that ends a wait goes through here: a key, a press elsewhere, and a seat that
+ * sends its own presses on and lets what is older than each of them go first. Which clicks go is settled at the start, so that
+ * nothing a handler does in between can push into a click under way. One whose control is not back stays queued.
+ */
+function finishedClicks(finishedBy = Infinity): (before?: number) => void {
+  const going = Array.from(waitingPictures, (picture) => ({ picture, clicks: picture.ready(finishedBy) }));
+  return (before = Infinity) => {
+    for (;;) {
+      let next: { picture: WaitingPicture; clicks: ReadonlySet<object>; made: number } | undefined;
+      for (const { picture, clicks } of going) {
+        const made = picture.oldest(clicks);
+        if (made !== undefined && made < before && (!next || made < next.made)) next = { picture, clicks, made };
+      }
+      if (!next) return;
+      next.picture.send(next.clicks);
+    }
+  };
+}
+
 /** The data attributes styles select a seat's insides by; the still copy of a seat keeps these and no other. */
 const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose|opponent-cards|board-surface|zone-summary|split-summary|swing-original)/;
 
@@ -193,7 +226,11 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     // The gesture each pointer is in, as its events arrive; they are replayed later.
     const current = new Map<number, Gesture>();
     // What has arrived and is still to be replayed, in order.
-    const queue: { event: MouseEvent; gesture?: Gesture; madeAt: number }[] = [];
+    const queue: { event: MouseEvent; gesture?: Gesture; madeAt: number; made: number }[] = [];
+    const enqueue = (event: MouseEvent, gesture: Gesture | undefined, madeAt = performance.now()) => {
+      queue.push({ event, gesture, madeAt, made: eventsMade++ });
+    };
+    let waiting: WaitingPicture | undefined;
     // Whether the rows have settled back and the queued gestures have been replayed.
     let settled = false;
     // Ignore only the event we forward. A handler can synchronously
@@ -256,16 +293,13 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     let liveEvents: AbortController | undefined;
     // Tab moves focus to a control that must be the one on screen; an activation key goes to the focused control, likewise.
     const onKey = (event: KeyboardEvent) => {
-      deliverFinished();
+      finishedClicks()();
       if (!cover || !["Enter", " ", "Tab"].includes(event.key)) return;
       if (event.key !== "Tab" && !(event.target instanceof Node && content.contains(event.target))) return;
       restore(cover.dataset.zoom ?? "");
       abandon();
     };
     let untrackAuthority = () => {};
-    // Delivers the finished clicks that wait and whose controls are back, before what the player does next elsewhere: that could
-    // change the decision they were made on, or end their wait.
-    let deliverFinished: () => void = () => {};
     const release = () => {
       window.removeEventListener("keydown", onKey, true);
       liveEvents?.abort();
@@ -278,7 +312,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       queue.length = 0;
       keys.clear();
       keyCounts.clear();
-      deliverFinished = () => {};
+      if (waiting) waitingPictures.delete(waiting);
+      waiting = undefined;
       settled = false;
       window.clearTimeout(endTimer);
       window.clearTimeout(settleTimer);
@@ -402,19 +437,18 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         if (event.type === "click" || (event.type === "contextmenu" && !hasMore) || event.type === "pointercancel") end(gesture);
         if (event.type !== "pointermove") rearm();
       };
-      deliverFinished = () => {
-        if (settled || !due) return;
-        // The rows may still be on their way back: a click whose control is not there yet, or not under the finger, stays queued.
-        const ready = new Set([...gestures].filter((gesture) => gesture.finished && gesture.released
-          && queue.every((entry) => entry.gesture !== gesture || entry.event.type === "pointermove"
-            || stillCurrent(liveControl(gesture), liveUnder(entry.event)))));
-        // In the order they were made. A handler can start a press, or end the trial, in between: look at the queue anew each time.
-        const next = () => queue.findIndex(({ gesture }) => gesture !== undefined && ready.has(gesture));
-        for (let index = next(); cover === held && index >= 0; index = next()) {
-          const [{ event, gesture, madeAt }] = queue.splice(index, 1);
+      // The rows may still be on their way back: a click whose control is not there yet, or not under the finger, stays queued.
+      waiting = {
+        ready: (finishedBy) => new Set(settled || !due ? [] : [...gestures].filter((gesture) => gesture.finished && gesture.released
+          && queue.every((entry) => entry.gesture !== gesture || (entry.made <= finishedBy && (entry.event.type === "pointermove"
+            || stillCurrent(liveControl(gesture), liveUnder(entry.event))))))),
+        oldest: (clicks) => queue.find(({ gesture }) => gesture && clicks.has(gesture))?.made,
+        send(clicks) {
+          const [{ event, gesture, madeAt }] = queue.splice(queue.findIndex((entry) => entry.gesture && clicks.has(entry.gesture)), 1);
           replay(event, gesture, madeAt, queue.some((entry) => entry.gesture === gesture));
-        }
+        },
       };
+      waitingPictures.add(waiting);
       const route = (event: Event) => {
         const mouse = event as MouseEvent;
         event.stopPropagation();
@@ -423,7 +457,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
           const id = (event as PointerEvent).pointerId ?? 0;
           const before = current.get(id);
           // A press whose end was never seen is called off before the next of the same pointer.
-          if (before && !before.released && !settled) queue.push({ event: cancelOf(before), gesture: before, madeAt: performance.now() });
+          if (before && !before.released && !settled) enqueue(cancelOf(before), before);
           else if (before) {
             end(before);
             if (!before.released) cancelPress(before);
@@ -450,7 +484,11 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
             // The rows may have begun to solve for the trial size, or have folded for it: give them time to settle back.
             afterRowsReturn(() => {
               settled = true;
-              queue.splice(0).forEach(({ event, gesture, madeAt }, index, all) => {
+              const all = queue.splice(0);
+              // Another seat may still be moving, with an older click.
+              const sendOlder = finishedClicks(all.at(-1)?.made);
+              all.forEach(({ event, gesture, madeAt, made }, index) => {
+                if (cover === held) sendOlder(made);
                 replay(event, gesture, madeAt, all.slice(index + 1).some((entry) => entry.gesture === gesture));
               });
               if (cover === held) rearm();
@@ -474,7 +512,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         }
         const madeAt = performance.now();
         if (settled) replay(mouse, gesture, madeAt);
-        else queue.push({ event: mouse, gesture, madeAt });
+        // A move that belongs to no press is never passed on.
+        else if (gesture) enqueue(mouse, gesture, madeAt);
       };
       // Only account for the picture's remaining fingers here. The live
       // activation guard owns authority even after this listener is gone.
@@ -494,7 +533,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
             return;
           }
           current.delete(gesture.id);
-          queue.push({ event: cancelOf(gesture), gesture, madeAt: performance.now() });
+          enqueue(cancelOf(gesture), gesture);
           return;
         }
         if (own && event.type === "pointerup" && !consumed) gesture.released = true;
@@ -515,7 +554,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         const id = event.pointerId ?? 0;
         // A click that was finished before this press still counts; replayed after it, it could take the pointer from it.
         // What another seat passes on is not a new press: its own clicks are waiting there in order.
-        if (!seatReplayOf(event)) deliverFinished();
+        if (!seatReplayOf(event)) finishedClicks()();
         if (cover !== held) return;
         const before = gestures.size;
         for (const gesture of gestures) if (gesture.id === id) end(gesture);
