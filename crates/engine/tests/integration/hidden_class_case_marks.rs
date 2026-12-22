@@ -140,6 +140,24 @@ fn wire_frame(state: &GameState, viewer: PlayerId) -> Value {
     .expect("serialize whole client frame")
 }
 
+/// Where in `value` a text contains `needle`.
+fn places_with(value: &Value, needle: &str, path: &str, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) if text.contains(needle) => found.push(path.to_owned()),
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                places_with(item, needle, &format!("{path}/{index}"), found);
+            }
+        }
+        Value::Object(fields) => {
+            for (key, item) in fields {
+                places_with(item, needle, &format!("{path}/{key}"), found);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn assert_class_identity(
     step: &str,
     state: &GameState,
@@ -1041,12 +1059,16 @@ fn an_old_level_or_solve_ability_does_nothing_to_the_returned_card() {
             "6b, before old ability resolves",
         );
         for viewer in [P1, SPECTATOR, P0] {
+            let mut named = Vec::new();
+            places_with(&wire_frame(runner.state(), viewer), name, "", &mut named);
+            // The solve trigger went on the stack while everyone saw its Case, and still says so.
+            let (waiting, elsewhere): (Vec<_>, Vec<_>) =
+                named.iter().partition(|place| place.contains("/stack"));
+            assert_eq!(waiting.is_empty(), name != CASE, "{viewer:?}: {waiting:?}");
             assert_eq!(
-                wire_frame(runner.state(), viewer)
-                    .to_string()
-                    .contains(name),
+                !elsewhere.is_empty(),
                 viewer == P0,
-                "A1 manifestation: {viewer:?}"
+                "A1 manifestation: {viewer:?}: {elsewhere:?}"
             );
         }
         if name != BEARS {

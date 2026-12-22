@@ -899,7 +899,8 @@ fn legacy_save_names_a_keyword_source_still_in_plain_sight() {
             .remove("public_source_name")
             .is_some());
     }
-    let old: GameState = serde_json::from_value(save).unwrap();
+    // Keyword origins are not saved; a restore works them out again.
+    let old = restore(&serde_json::from_value(save).unwrap());
     assert_rows(
         &old,
         bears,
