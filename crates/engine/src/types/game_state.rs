@@ -26359,6 +26359,18 @@ impl TrustedGameStateEnvelope {
 }
 
 impl GameState {
+    /// A game that goes on from a save is played by today's rules, also from a replayed state that
+    /// was never serialized, and keeps what everyone saw of its hidden Classes and Cases.
+    fn settle_older_card_identity(&mut self) {
+        self.card_identity_rules = CardIdentityRules::default();
+        let ids: Vec<ObjectId> = self.battlefield.iter().copied().collect();
+        for id in ids {
+            if let Some(object) = self.objects.get_mut(&id) {
+                object.settle_marks_of_an_older_save();
+            }
+        }
+    }
+
     /// CR 616.1 load migration: re-derive `ReplacementChoice::kind` from the
     /// live pending replacement.
     ///
@@ -29233,9 +29245,7 @@ impl PersistedGameState {
             }
             Self::Trusted(envelope) => (*envelope).into_game_state(),
         };
-        // A game that goes on from a save is played by today's rules, also from a replayed state
-        // that was never serialized.
-        state.card_identity_rules = CardIdentityRules::default();
+        state.settle_older_card_identity();
         // CR 616.1: re-derive a parked replacement prompt's `kind` (see
         // `migrate_restored_replacement_choice_kind`). Placed at this shared
         // chokepoint so BOTH the untrusted `Raw` and trusted envelope paths get
@@ -29253,6 +29263,7 @@ impl PersistedGameState {
             .as_deref_mut()
             .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
+            checkpoint.state.settle_older_card_identity();
             checkpoint.state.migrate_restored_replacement_choice_kind();
             crate::game::effects::change_zone::migrate_restored_look_and_split_exile(
                 &mut checkpoint.state,

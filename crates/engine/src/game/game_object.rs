@@ -5363,6 +5363,21 @@ impl GameObject {
         self.case_solved_public = self.public_case_solved();
     }
 
+    /// Writes down what a game saved before the record still proves, as it is loaded. The proof
+    /// is in the shape of the pile and in the stored face, and a merge, a copy or turning the
+    /// pile over can take it away (CR 716.2b + CR 719.3b: the level and "solved" stay). What the
+    /// save doesn't prove stays open: an ability on the stack can still give a public mark.
+    pub(crate) fn settle_marks_of_an_older_save(&mut self) {
+        let hidden = self.face_down || self.component_face_down == Some(true);
+        if self.zone != Zone::Battlefield || !hidden || self.face_down_marks_public.is_some() {
+            return;
+        }
+        self.record_public_marks();
+        if self.turned_down_in_public() {
+            self.face_down_marks_public = Some(true);
+        }
+    }
+
     /// Records, before this permanent is turned over, what everyone knows of its marks.
     pub(crate) fn record_what_everyone_saw(&mut self) {
         self.record_public_marks();

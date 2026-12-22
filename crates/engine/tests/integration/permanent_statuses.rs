@@ -186,6 +186,51 @@ fn opponent_cast_through_ward(
     assert_settled(runner.state(), P1);
 }
 
+/// Mutates another Migratory Greathorn onto the pile. Each Greathorn in it fetches a Forest.
+fn mutate_again(
+    runner: &mut GameRunner,
+    greathorn: ObjectId,
+    host: ObjectId,
+    side: MergeSide,
+    greathorns: usize,
+) {
+    fund(runner, P0, &[Green, Colorless, Colorless]);
+    let cast = runner.cast(greathorn).target_object(host).commit();
+    assert!(cast.state().objects[&greathorn].mutate_form.is_some());
+    pass_round(runner);
+    runner
+        .act(GameAction::ChooseMutateMergeSide { side })
+        .unwrap();
+    let pile = runner.state().objects[&host].merged_components.clone();
+    assert_eq!(pile.len(), greathorns + 1);
+    let end = match side {
+        MergeSide::Top => pile.first(),
+        MergeSide::Bottom => pile.last(),
+    };
+    assert_eq!(end, Some(&greathorn));
+    let mut fetched = 0;
+    loop {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                runner.act(GameAction::OrderTriggers { order }).unwrap();
+            }
+            WaitingFor::SearchChoice { cards, .. } => {
+                fetched += 1;
+                let cards = vec![cards[0]];
+                runner.act(GameAction::SelectCards { cards }).unwrap();
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            other => panic!("mutating again: {other:?}"),
+        }
+    }
+    assert_eq!(fetched, greathorns, "every Greathorn in the pile triggers");
+    assert_settled(runner.state(), P0);
+}
+
 /// Mutates Migratory Greathorn onto `host`, on top, and lets its trigger fetch `land`.
 fn mutate_greathorn_onto(
     runner: &mut GameRunner,
@@ -708,7 +753,11 @@ fn public_level_one_stays_visible_under_a_mutated_pile() {
     let class = card(&mut scenario, P0, CLASS, Zone::Hand);
     let opalescence = card(&mut scenario, P0, "Opalescence", Zone::Hand);
     let greathorn = card(&mut scenario, P0, "Migratory Greathorn", Zone::Hand);
+    let another = card(&mut scenario, P0, "Migratory Greathorn", Zone::Hand);
     let land = card(&mut scenario, P0, "Forest", Zone::Library);
+    for _ in 0..2 {
+        card(&mut scenario, P0, "Forest", Zone::Library);
+    }
     let [first, second] =
         ["first", "second"].map(|_| card(&mut scenario, P0, "Cyber Conversion", Zone::Hand));
     let mut runner = scenario.build();
@@ -725,8 +774,12 @@ fn public_level_one_stays_visible_under_a_mutated_pile() {
 
     let older = older_save(runner.state(), class);
     assert_rows(&older, class, &[ClassLevel { level: 1 }]);
-    // What everyone saw also outlasts turning the pile face down in the restored game.
+    // It also outlasts a second creature on top in the restored game.
     let mut restored = GameRunner::from_state(older);
+    mutate_again(&mut restored, another, class, MergeSide::Top, 2);
+    assert_rows(restored.state(), class, &[ClassLevel { level: 1 }]);
+    assert_eq!(others_see(restored.state(), class), [(Some(1), None); 2]);
+    // And turning the pile face down.
     turn_down(&mut restored, second, class);
     assert_rows(restored.state(), class, &[ClassLevel { level: 1 }]);
 
@@ -734,6 +787,199 @@ fn public_level_one_stays_visible_under_a_mutated_pile() {
     assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
     // The previous version then saved the same as for a Class that nobody ever saw.
     assert_rows(&older_save(runner.state(), class), class, &[]);
+
+    // A Class that entered face down stays private through the same steps.
+    let mut scenario = self::scenario();
+    let class = card(&mut scenario, P0, CLASS, Zone::Library);
+    let lands = [(); 3].map(|()| card(&mut scenario, P0, "Forest", Zone::Library));
+    let coat = card(&mut scenario, P0, "Cryptic Coat", Zone::Hand);
+    let [greathorn, another] =
+        [(); 2].map(|()| card(&mut scenario, P0, "Migratory Greathorn", Zone::Hand));
+    let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+    let mut runner = scenario.build();
+    cloak(&mut runner, coat, class);
+    mutate_greathorn_onto(&mut runner, greathorn, class, lands[0]);
+    let mut restored = GameRunner::from_state(older_save(runner.state(), class));
+    assert_eq!(others_see(restored.state(), class), [(None, None); 2]);
+    mutate_again(&mut restored, another, class, MergeSide::Top, 2);
+    assert_eq!(others_see(restored.state(), class), [(None, None); 2]);
+    turn_down(&mut restored, cyber, class);
+    assert_eq!(others_see(restored.state(), class), [(None, None); 2]);
+    assert_eq!(restored.state().objects[&class].class_level, Some(1));
+}
+
+/// The level and "solved" that the opponent and a spectator receive.
+fn others_see(state: &GameState, host: ObjectId) -> [(Option<u8>, Option<bool>); 2] {
+    [
+        filter_state_for_viewer(state, P1),
+        filter_state_for_unseated_viewer(state),
+    ]
+    .map(|frame| {
+        let object = &frame.objects[&host];
+        let solved = object.case_state.as_ref().map(|case| case.is_solved);
+        (object.class_level, solved)
+    })
+}
+
+/// What can happen to a pile in a game that was loaded from an older save.
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    TwoMoreOnTop,
+    OneUnderneath,
+    TurnedOverTwice,
+    BecomesACopy,
+    SavedAgain,
+    LeavesAndReturns,
+}
+
+/// CR 716.2b + CR 719.3b: what everyone saw of a Class or a Case before it was hidden stays
+/// public in a game loaded from an older save, whatever happens to the pile. What nobody saw
+/// stays private through the same steps, and nothing goes with the card once it leaves.
+#[test]
+fn what_an_older_save_proves_outlasts_every_change_of_the_pile() {
+    for (name, seen) in [(CLASS, true), (CASE, true), (CLASS, false), (CASE, false)] {
+        let mut scenario = scenario();
+        let host_zone = if seen {
+            Zone::Battlefield
+        } else {
+            Zone::Library
+        };
+        let host = card(&mut scenario, P0, name, host_zone);
+        let land = card(&mut scenario, P0, "Forest", Zone::Library);
+        for player in [P0, P1] {
+            for _ in 0..12 {
+                card(&mut scenario, player, "Forest", Zone::Library);
+            }
+        }
+        let bears = card(&mut scenario, P1, BEARS, Zone::Battlefield);
+        let scroll = card(&mut scenario, P0, "Scroll of Fate", Zone::Battlefield);
+        let mut hand = |player, name| card(&mut scenario, player, name, Zone::Hand);
+        // Hides the card, or shows it as a creature first. No more: seven cards are the limit.
+        let opening = hand(P0, if seen { "Opalescence" } else { "Cryptic Coat" });
+        let weave = hand(P0, "Mirrorweave");
+        let unsummon = hand(P0, "Unsummon");
+        let open = hand(P1, "Break Open");
+        let greathorns = [(); 3].map(|()| hand(P0, "Migratory Greathorn"));
+        let cybers = [(); 3].map(|()| hand(P0, "Cyber Conversion"));
+        let mut runner = scenario.build();
+        if seen {
+            animate(&mut runner, opening, host);
+            if name == CASE {
+                to_end_step(&mut runner);
+                pass_round(&mut runner);
+                assert_settled(runner.state(), P0);
+            }
+            turn_down(&mut runner, cybers[0], host);
+            if name == CASE {
+                runner.advance_to_phase(Phase::PreCombatMain);
+                runner.advance_to_end_step();
+                if matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::DeclareAttackers { .. }
+                ) {
+                    runner.declare_attackers(&[]).unwrap();
+                    runner.advance_to_end_step();
+                }
+                runner.advance_to_phase(Phase::PreCombatMain);
+            }
+        } else {
+            cloak(&mut runner, opening, host);
+        }
+        assert_eq!(
+            (runner.state().active_player, runner.state().phase),
+            (P0, Phase::PreCombatMain)
+        );
+        let expected = match (seen, name) {
+            (false, _) => (None, None),
+            (true, CLASS) => (Some(1), None),
+            (true, _) => (None, Some(true)),
+        };
+
+        // Saved before the first mutation, or after it.
+        for saved_alone in [true, false] {
+            let pile = if saved_alone {
+                let mut game = GameRunner::from_state(older_save(runner.state(), host));
+                assert_eq!(others_see(game.state(), host), [expected; 2]);
+                mutate_greathorn_onto(&mut game, greathorns[0], host, land);
+                game.state().clone()
+            } else {
+                let mut game = GameRunner::from_state(runner.state().clone());
+                mutate_greathorn_onto(&mut game, greathorns[0], host, land);
+                older_save(game.state(), host)
+            };
+            for then in [
+                Then::TwoMoreOnTop,
+                Then::OneUnderneath,
+                Then::TurnedOverTwice,
+                Then::BecomesACopy,
+                Then::SavedAgain,
+                Then::LeavesAndReturns,
+            ] {
+                let mut game = GameRunner::from_state(pile.clone());
+                let check = |game: &GameRunner, expected| {
+                    assert_eq!(
+                        others_see(game.state(), host),
+                        [expected; 2],
+                        "{name}, seen: {seen}, saved alone: {saved_alone}, {then:?}"
+                    );
+                };
+                check(&game, expected);
+                match then {
+                    Then::TwoMoreOnTop => {
+                        mutate_again(&mut game, greathorns[1], host, MergeSide::Top, 2);
+                        check(&game, expected);
+                        mutate_again(&mut game, greathorns[2], host, MergeSide::Top, 3);
+                    }
+                    Then::OneUnderneath => {
+                        mutate_again(&mut game, greathorns[1], host, MergeSide::Bottom, 2);
+                    }
+                    Then::TurnedOverTwice => {
+                        turn_down(&mut game, cybers[1], host);
+                        check(&game, expected);
+                        fund(&mut game, P1, &[Red, Colorless]);
+                        game.act(GameAction::PassPriority).unwrap();
+                        game.cast(open).target_object(host).commit();
+                        pass_round(&mut game);
+                        assert!(!game.state().objects[&host].face_down);
+                        check(&game, expected);
+                        turn_down(&mut game, cybers[2], host);
+                    }
+                    Then::BecomesACopy => {
+                        fund(&mut game, P0, &[White, White, Colorless, Colorless]);
+                        game.cast(weave).target_object(bears).resolve();
+                        assert_settled(game.state(), P0);
+                        assert_eq!(game.state().objects[&host].name, BEARS);
+                    }
+                    Then::SavedAgain => {
+                        let save = crate::support::save(&game);
+                        let again = crate::support::restore(&save).expect("restore the save");
+                        game = GameRunner::from_state(again);
+                        check(&game, expected);
+                        mutate_again(&mut game, greathorns[1], host, MergeSide::Top, 2);
+                    }
+                    Then::LeavesAndReturns => {
+                        fund(&mut game, P0, &[Blue]);
+                        game.cast(unsummon).target_object(host).resolve();
+                        assert_eq!(game.state().objects[&host].zone, Zone::Hand);
+                        check(&game, (None, None));
+                        game.act(GameAction::ActivateAbility {
+                            source_id: scroll,
+                            ability_index: 0,
+                            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                        })
+                        .unwrap();
+                        pass_round(&mut game);
+                        game.act(GameAction::SelectCards { cards: vec![host] })
+                            .unwrap();
+                        assert_face_down(game.state(), host, FaceDownCause::Manifest);
+                        check(&game, (None, None));
+                        continue;
+                    }
+                }
+                check(&game, expected);
+            }
+        }
+    }
 }
 
 #[test]
