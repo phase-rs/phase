@@ -40,7 +40,7 @@ use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityTag, Effect, FaceDownProfile, TargetRef};
+use engine::types::ability::{AbilityTag, Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{ActionResult, CastPaymentMode, WaitingFor};
@@ -671,15 +671,24 @@ fn terminal_failure_from_face_down_source_is_generic() {
     let db = load_db();
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let source = scenario.add_real_card(P0, "Culvert Ambusher", Zone::Battlefield, db);
+    let source = scenario.add_real_card(P0, "Culvert Ambusher", Zone::Library, db);
     let longbow = scenario.add_real_card(P0, "Viridian Longbow", Zone::Battlefield, db);
     let bear = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     let bounce = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
     scenario.with_mana_pool(P1, vec![one_mana(ManaType::Blue)]);
     let mut runner = scenario.build();
-    engine::game::morph::apply_face_down_creature_characteristics(
-        runner.state_mut().objects.get_mut(&source).unwrap(),
-        &FaceDownProfile::vanilla_2_2(),
+    engine::game::morph::manifest(runner.state_mut(), P0, &mut Vec::new()).unwrap();
+    // Stage the already-manifested creature as having been under this player's
+    // control since the turn began, so it may pay Longbow's tap cost.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&source)
+        .unwrap()
+        .summoning_sick = false;
+    assert_eq!(
+        engine::game::visibility::filter_state_for_viewer(runner.state(), P0).objects[&source].name,
+        "Culvert Ambusher"
     );
     let _ = engine::game::effects::attach::attach_to(runner.state_mut(), longbow, source);
     engine::game::layers::flush_layers(runner.state_mut());

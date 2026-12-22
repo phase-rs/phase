@@ -192,6 +192,7 @@ fn naming_for_a_permanent_entering_from_hand_omits_the_source_until_entry() {
     scenario.at_phase(Phase::PreCombatMain);
     let show_and_tell = scenario.add_real_card(P0, "Show and Tell", Zone::Hand, db);
     let needle = scenario.add_real_card(P1, "Pithing Needle", Zone::Hand, db);
+    let plains = scenario.add_land_to_hand(P1, "Plains").id();
     scenario.add_land_to_hand(P0, "Island");
     scenario.with_mana_pool(
         P0,
@@ -221,7 +222,8 @@ fn naming_for_a_permanent_entering_from_hand_omits_the_source_until_entry() {
         .expect("opponent accepts Show and Tell");
     assert!(matches!(
         offer.waiting_for,
-        WaitingFor::EffectZoneChoice { player: P1, cards, .. } if cards.contains(&needle)
+        WaitingFor::EffectZoneChoice { player: P1, cards, .. }
+            if cards.contains(&needle) && cards.contains(&plains)
     ));
     let prompt = runner
         .act(GameAction::SelectCards {

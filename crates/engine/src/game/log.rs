@@ -3,11 +3,12 @@ use std::collections::{HashMap, HashSet};
 use crate::game::combat::AttackTarget;
 use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
-use crate::types::ability::{AbilityTag, KeywordAction, TargetRef};
+use crate::types::ability::{AbilityTag, EffectKind, KeywordAction, TargetRef};
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{GameEvent, PlayerActionKind, StackResolutionOutcome};
 use crate::types::game_state::{
-    FaceState, GameState, StackEntryKind, StackObjectClass, ZoneChangeRecord,
+    FaceState, GameState, StackEntry, StackEntryKind, StackObjectClass, StackReportDebt,
+    ZoneChangeRecord,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::log::{
@@ -17,7 +18,9 @@ use crate::types::log::{
 use crate::types::mana::{ManaColor, ManaType};
 use crate::types::phase::Phase;
 use crate::types::player::{PlayerCounterKind, PlayerId};
-use crate::types::resolved_commands::{PlayerLeaveMove, ResolvedRulesJournal};
+use crate::types::resolved_commands::{
+    PlayerLeaveMove, ResolvedRulesCommand, ResolvedRulesJournal,
+};
 use crate::types::stickers::StickerKind;
 use crate::types::triggers::ExploredCard;
 use crate::types::zones::Zone;
@@ -49,7 +52,7 @@ pub fn resolve_log_entries(
         }
     };
 
-    let batch = BatchIndex::new(events, after);
+    let batch = BatchIndex::new(events, before, after);
     // The game the batch's entries belong to: the one whose position the
     // batch left. A batch never spans two games: the one that ends a game
     // leaves the match between games, where the next game waits on the
@@ -205,6 +208,11 @@ fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
 /// A batch `ZoneChanged` as (position, origin, record).
 type BatchMove<'a> = (usize, Option<Zone>, &'a ZoneChangeRecord);
 
+struct StackEvidence<'a> {
+    entry: &'a StackEntry,
+    placed_at: Option<usize>,
+}
+
 /// Batch look-ups gathered once, so no per-event check rescans the batch or the journal.
 struct BatchIndex<'a> {
     /// Each object's moves, ascending by position.
@@ -213,29 +221,27 @@ struct BatchIndex<'a> {
     eliminations: Vec<(usize, PlayerId)>,
     redundant_eliminations: Vec<usize>,
     identity_changes: HashMap<ObjectId, Vec<usize>>,
-    placed_triggers: HashMap<ObjectId, (usize, ObjectId)>,
+    failed_entries: HashMap<ObjectId, Option<StackEvidence<'a>>>,
+    first_copy: Option<usize>,
     events: &'a [GameEvent],
     journal: &'a ResolvedRulesJournal,
 }
 
 impl<'a> BatchIndex<'a> {
-    fn new(events: &'a [GameEvent], state: &'a GameState) -> Self {
+    fn new(events: &'a [GameEvent], before: &'a GameState, after: &'a GameState) -> Self {
         let mut batch = Self {
             moves: HashMap::new(),
             turn_starts: Vec::new(),
             eliminations: Vec::new(),
             redundant_eliminations: Vec::new(),
             identity_changes: HashMap::new(),
-            placed_triggers: HashMap::new(),
+            failed_entries: HashMap::new(),
+            first_copy: None,
             events,
-            journal: &state.resolved_rules_journal,
+            journal: &after.resolved_rules_journal,
         };
         let mut losses = HashSet::new();
-        let needs_stack_source = events.iter().any(|event| {
-            matches!(
-                event, GameEvent::StackResolved { outcome, .. } if narrate_stack_failure(*outcome)
-            )
-        });
+        let mut has_identity_changes = false;
         for (position, event) in events.iter().enumerate() {
             match event {
                 GameEvent::ZoneChanged {
@@ -258,37 +264,120 @@ impl<'a> BatchIndex<'a> {
                         batch.redundant_eliminations.push(position);
                     }
                 }
-                GameEvent::TurnedFaceUp { object_id, .. }
-                | GameEvent::TurnedFaceDown { object_id }
-                | GameEvent::Transformed { object_id }
-                | GameEvent::Flipped { object_id }
-                | GameEvent::Melded { object_id, .. }
-                | GameEvent::Specialized { object_id, .. }
-                | GameEvent::Mutated {
-                    merged_id: object_id,
-                    ..
+                GameEvent::StackResolved { object_id, outcome }
+                    if narrate_stack_failure(*outcome) =>
+                {
+                    batch.failed_entries.insert(*object_id, None);
                 }
-                | GameEvent::Augmented {
-                    merged_id: object_id,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::BecomeCopy,
                     ..
                 } => {
-                    batch
-                        .identity_changes
-                        .entry(*object_id)
-                        .or_default()
-                        .push(position);
+                    batch.first_copy.get_or_insert(position);
                 }
-                GameEvent::AbilityTriggered {
-                    stack_entry: Some(entry),
-                    source_id,
-                    ..
-                } if needs_stack_source => {
-                    batch.placed_triggers.insert(*entry, (position, *source_id));
-                }
+                event if identity_change_subject(event).is_some() => has_identity_changes = true,
                 _ => {}
             }
         }
+        batch.index_failure_subjects(before, after);
+        if has_identity_changes {
+            batch.index_identity_changes();
+        }
         batch
+    }
+
+    fn index_failure_subjects(&mut self, before: &'a GameState, after: &'a GameState) {
+        if self.failed_entries.is_empty() {
+            return;
+        }
+        for entry in before
+            .resolving_stack_entry
+            .iter()
+            .chain(before.stack.iter())
+        {
+            if let Some(slot) = self.failed_entries.get_mut(&entry.id) {
+                *slot = Some(StackEvidence {
+                    entry,
+                    placed_at: None,
+                });
+            }
+        }
+        let mut pushes = HashMap::new();
+        for (position, event) in self.events.iter().enumerate() {
+            if let GameEvent::StackPushed { object_id } = event {
+                if matches!(self.failed_entries.get(object_id), Some(None)) {
+                    pushes.insert(*object_id, position);
+                }
+            }
+        }
+        if pushes.is_empty() {
+            return;
+        }
+
+        // A stack placement is journaled even if nobody observes AbilityTriggered.
+        // Read only the suffix this batch appended, not the entire turn's history.
+        let old = before.resolved_rules_journal.entries();
+        let new = after.resolved_rules_journal.entries();
+        let prefix = if before.turn_number != after.turn_number || old.is_empty() {
+            0
+        } else if old
+            .back()
+            .zip(new.get(old.len() - 1))
+            .is_some_and(|(last, corresponding)| std::sync::Arc::ptr_eq(last, corresponding))
+        {
+            old.len()
+        } else {
+            return;
+        };
+        for record in new.iter().rev().take(new.len() - prefix) {
+            let Some(ResolvedRulesCommand::StackPush(push)) = &record.command else {
+                continue;
+            };
+            let entry = push.entry.as_ref();
+            if !matches!(entry.kind.class(), StackObjectClass::Ability(_)) {
+                continue;
+            }
+            if let Some(placed_at) = pushes.remove(&entry.id) {
+                self.failed_entries.insert(
+                    entry.id,
+                    Some(StackEvidence {
+                        entry,
+                        placed_at: Some(placed_at),
+                    }),
+                );
+                if pushes.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn index_identity_changes(&mut self) {
+        let subjects: HashSet<_> = self
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CardNamed { source_id, .. } => *source_id,
+                GameEvent::PermanentPhasedOut { object_id, .. }
+                | GameEvent::PermanentPhasedIn { object_id }
+                | GameEvent::Regenerated { object_id } => Some(*object_id),
+                _ => None,
+            })
+            .chain(
+                self.failed_entries
+                    .values()
+                    .flatten()
+                    .map(|evidence| evidence.entry.source_id),
+            )
+            .collect();
+        if subjects.is_empty() {
+            return;
+        }
+        for (position, event) in self.events.iter().enumerate() {
+            if let Some(id) = identity_change_subject(event).filter(|id| subjects.contains(id)) {
+                self.identity_changes.entry(id).or_default().push(position);
+            }
+        }
     }
 
     fn next_move(&self, object_id: ObjectId, from_index: usize) -> Option<&BatchMove<'a>> {
@@ -322,8 +411,13 @@ impl<'a> BatchIndex<'a> {
         let change_before = change_slot.checked_sub(1).map(|slot| changes[slot]);
         let move_before = self.previous_move(id, index);
         if change_before.is_none() && move_before.is_none() {
-            let object = before.objects.get(&id)?;
-            return (admissible_zone(object.zone) && !object.face_down)
+            let object = timeline_object(before, id)?;
+            // CR 707.2: a copy effect can change public characteristics without
+            // moving or turning a permanent. A batch-start label is not a proof
+            // once such an effect has run in this batch.
+            let copy_may_have_renamed = object.zone == Zone::Battlefield
+                && self.first_copy.is_some_and(|copy| copy < index);
+            return (admissible_zone(object.zone) && !object.face_down && !copy_may_have_renamed)
                 .then(|| named_card(id, &object.name))
                 .flatten();
         }
@@ -345,7 +439,9 @@ impl<'a> BatchIndex<'a> {
             },
             _ => return None,
         };
-        if !admissible_zone(latest_evidence) {
+        if !admissible_zone(latest_evidence)
+            || (latest_evidence == Zone::Battlefield && self.first_copy.is_some())
+        {
             return None;
         }
         let next_move = self.next_move(id, index + 1);
@@ -361,7 +457,7 @@ impl<'a> BatchIndex<'a> {
             .then(|| named_card(id, &record.name))
             .flatten();
         }
-        let object = after.objects.get(&id)?;
+        let object = timeline_object(after, id)?;
         (object.zone == latest_evidence && !object.face_down)
             .then(|| named_card(id, &object.name))
             .flatten()
@@ -404,64 +500,138 @@ impl<'a> BatchIndex<'a> {
         index: usize,
         before: &GameState,
         after: &GameState,
-    ) -> Option<LogSegment> {
-        // A paused spell's carrier is the same stack occurrence on the resume,
-        // even though it was already popped from the priority stack.
-        if let Some(entry) = before
-            .resolving_stack_entry
-            .iter()
-            .chain(before.stack.iter())
-            .find(|entry| entry.id == id)
-        {
-            return match entry.kind.class() {
-                StackObjectClass::Spell => {
-                    // A later placement of the same card ID isn't this occurrence.
-                    if self
-                        .previous_move(id, index)
-                        .is_some_and(|&(_, from, record)| {
-                            from != Some(Zone::Stack) || record.to_zone == Zone::Stack
-                        })
-                    {
-                        return None;
-                    }
-                    let object = before.objects.get(&id)?;
-                    (object.zone == Zone::Stack && !object.face_down)
-                        .then(|| named_card(id, &object.name))
-                        .flatten()
+    ) -> Option<(LogSegment, StackObjectClass)> {
+        let evidence = self.failed_entries.get(&id)?.as_ref()?;
+        let entry = evidence.entry;
+        let source = entry.source_id;
+        let label = match &entry.kind {
+            StackEntryKind::Spell {
+                casting_variant, ..
+            } => {
+                // Reject a different placement reusing this physical card's ID.
+                if self
+                    .previous_move(id, index)
+                    .is_some_and(|&(_, from, record)| {
+                        from != Some(Zone::Stack) || record.to_zone == Zone::Stack
+                    })
+                {
+                    return None;
                 }
-                StackObjectClass::Ability(_) => {
-                    let source = entry.source_id;
-                    let object = before.objects.get(&source)?;
-                    let incarnation = match &entry.kind {
-                        StackEntryKind::KeywordAction { action } => Some(match action {
-                            KeywordAction::Equip { equipment, .. } => equipment.incarnation,
-                            KeywordAction::Crew { source, .. }
-                            | KeywordAction::Saddle { source, .. }
-                            | KeywordAction::Station { source, .. } => source.incarnation,
-                        }),
-                        StackEntryKind::ActivatedAbility { ability, .. }
-                        | StackEntryKind::TriggeredAbility { ability, .. } => ability
-                            .trigger_source
-                            .as_ref()
-                            .map(|context| context.identity.reference.incarnation)
-                            .or(ability.source_incarnation),
-                        StackEntryKind::Spell { .. } | StackEntryKind::CombatDamage { .. } => None,
-                    };
-                    if incarnation != Some(object.incarnation)
-                        || self.previous_move(source, index).is_some()
-                    {
-                        return None;
-                    }
-                    self.public_card_at(source, index, None, before, after)
+                let object = timeline_object(before, id)?;
+                if object.zone != Zone::Stack || object.face_down {
+                    return None;
                 }
-                StackObjectClass::CombatDamage => None,
-            };
-        }
-        let &(placed, source) = self.placed_triggers.get(&id)?;
-        (placed < index)
-            .then(|| self.public_card_at(source, placed, None, before, after))
-            .flatten()
+                // CR 608.2h: an alternate face can already have been restored
+                // while its original stack occurrence still owes zone delivery.
+                let name = match before.resolving_stack_outcome {
+                    Some(StackReportDebt::SpellDelivery { spell, .. })
+                        if spell.object_id == id
+                            && casting_variant.restores_front_face_after_stack_exit() =>
+                    {
+                        if spell.incarnation != object.incarnation {
+                            return None;
+                        }
+                        &before
+                            .lki_by_incarnation
+                            .get(&id)?
+                            .get(&spell.incarnation)?
+                            .name
+                    }
+                    _ => &object.name,
+                };
+                named_card(id, name)
+            }
+            StackEntryKind::TriggeredAbility { ability, .. } if evidence.placed_at.is_some() => {
+                if evidence.placed_at? >= index {
+                    return None;
+                }
+                let context = ability.trigger_source.as_ref()?;
+                (context.identity.reference.object_id == source
+                    && context.identity.expected_zone.is_public()
+                    && !context.face_down)
+                    .then(|| named_card(source, &context.lki.name))
+                    .flatten()
+            }
+            StackEntryKind::ActivatedAbility { ability, .. } => {
+                // Activation costs can move the source; the post-cost incarnation
+                // is not the one whose ability went on the stack.
+                self.public_stack_ability_source(
+                    source,
+                    ability.announced_source_incarnation,
+                    index,
+                    before,
+                    after,
+                )
+            }
+            StackEntryKind::TriggeredAbility { ability, .. } => {
+                let incarnation = ability
+                    .trigger_source
+                    .as_ref()
+                    .map(|context| context.identity.reference.incarnation)
+                    .or(ability.source_incarnation);
+                self.public_stack_ability_source(source, incarnation, index, before, after)
+            }
+            StackEntryKind::KeywordAction { action } => {
+                let pin = match action {
+                    KeywordAction::Equip { equipment, .. } => equipment,
+                    KeywordAction::Crew { source, .. }
+                    | KeywordAction::Saddle { source, .. }
+                    | KeywordAction::Station { source, .. } => source,
+                };
+                self.public_stack_ability_source(
+                    source,
+                    Some(pin.incarnation),
+                    index,
+                    before,
+                    after,
+                )
+            }
+            StackEntryKind::CombatDamage { .. } => None,
+        }?;
+        Some((label, entry.kind.class()))
     }
+
+    fn public_stack_ability_source(
+        &self,
+        source: ObjectId,
+        incarnation: Option<u64>,
+        index: usize,
+        before: &GameState,
+        after: &GameState,
+    ) -> Option<LogSegment> {
+        if self.previous_move(source, index).is_some()
+            || incarnation != Some(timeline_object(before, source)?.incarnation)
+        {
+            return None;
+        }
+        self.public_card_at(source, index, None, before, after)
+    }
+}
+
+fn identity_change_subject(event: &GameEvent) -> Option<ObjectId> {
+    match event {
+        GameEvent::TurnedFaceUp { object_id, .. }
+        | GameEvent::TurnedFaceDown { object_id }
+        | GameEvent::Transformed { object_id }
+        | GameEvent::Flipped { object_id }
+        | GameEvent::Melded { object_id, .. }
+        | GameEvent::Specialized { object_id, .. }
+        | GameEvent::Mutated {
+            merged_id: object_id,
+            ..
+        }
+        | GameEvent::Augmented {
+            merged_id: object_id,
+            ..
+        } => Some(*object_id),
+        _ => None,
+    }
+}
+
+fn timeline_object(state: &GameState, id: ObjectId) -> Option<&super::game_object::GameObject> {
+    #[cfg(feature = "test-support")]
+    super::perf_counters::record_timeline_identity_lookup();
+    state.objects.get(&id)
 }
 
 fn departed_face_down(record: &ZoneChangeRecord) -> bool {
@@ -1421,7 +1591,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
 /// Exhaustive segment formatting for all event variants.
 #[cfg(test)]
 fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
-    let batch = BatchIndex::new(std::slice::from_ref(event), state);
+    let batch = BatchIndex::new(std::slice::from_ref(event), state, state);
     format_segments_inner(event, state, state, &batch, 0, false)
 }
 
@@ -1677,23 +1847,33 @@ fn format_segments_inner(
             match outcome {
                 // CR 608.2b: only all-illegal targets stop resolution.
                 Outcome::AllTargetsIllegal => {
-                    return vec![
-                        batch
-                            .stack_failure_subject(*object_id, index, before, state)
-                            .unwrap_or_else(|| text("A spell or ability")),
-                        text(" doesn't resolve: all its targets are illegal"),
-                    ]
+                    let (subject, suffix) =
+                        match batch.stack_failure_subject(*object_id, index, before, state) {
+                            Some((source, StackObjectClass::Ability(_))) => (
+                                source,
+                                "'s ability doesn't resolve: all its targets are illegal",
+                            ),
+                            Some((spell, StackObjectClass::Spell)) => {
+                                (spell, " doesn't resolve: all its targets are illegal")
+                            }
+                            Some((_, StackObjectClass::CombatDamage)) | None => (
+                                text("A spell or ability"),
+                                " doesn't resolve: all its targets are illegal",
+                            ),
+                        };
+                    return vec![subject, text(suffix)];
                 }
                 // CR 608.2a: recheck the intervening-if on resolution.
                 Outcome::InterveningIfFalse => {
                     let (subject, suffix) = match batch
                         .stack_failure_subject(*object_id, index, before, state)
                     {
-                        Some(source) => (
+                        Some((source, StackObjectClass::Ability(_))) => (
                             source,
                             "'s ability doesn't resolve: its trigger condition is no longer true",
                         ),
-                        None => (
+                        Some((_, StackObjectClass::Spell | StackObjectClass::CombatDamage))
+                        | None => (
                             text("A triggered ability"),
                             " doesn't resolve: its trigger condition is no longer true",
                         ),
@@ -2297,7 +2477,10 @@ fn format_segments_inner(
 
         // CR 731.1: day and night are game designations.
         GameEvent::DayNightChanged { new_state, .. } => {
-            vec![text("It becomes "), text(&new_state.to_ascii_lowercase())]
+            vec![
+                text("It becomes "),
+                LogSegment::Text(new_state.to_ascii_lowercase()),
+            ]
         }
 
         GameEvent::TokenCreated {
@@ -4484,7 +4667,7 @@ mod tests {
     }
 
     fn is_first_a_leave_move(events: &[GameEvent], state: &GameState) -> bool {
-        is_player_leave_move(events, 0, &BatchIndex::new(events, state))
+        is_player_leave_move(events, 0, &BatchIndex::new(events, state, state))
     }
 
     /// CR 800.4a: only the exact move the leave node performed is the sweep.
@@ -4558,6 +4741,89 @@ mod tests {
     }
 
     #[test]
+    fn public_fact_paused_adventure_fizzle_uses_the_stack_face() {
+        use crate::types::game_state::CastingVariant;
+        use crate::types::identifiers::ObjectIncarnationRef;
+
+        let mut before = GameState::new_two_player(42);
+        let card_id = CardId(1);
+        let id = create_object(
+            &mut before,
+            card_id,
+            PlayerId(0),
+            "Stomp".into(),
+            Zone::Stack,
+        );
+        super::super::zones::capture_exit_lki(
+            &mut before,
+            id,
+            Vec::new(),
+            super::super::zones::ExitLkiScope::Latest,
+        );
+        let object = before.objects.get_mut(&id).unwrap();
+        object.name = "Bonecrusher Giant".into();
+        before.resolving_stack_outcome = Some(StackReportDebt::SpellDelivery {
+            spell: ObjectIncarnationRef::of(id, object.incarnation),
+            destination: Zone::Graveyard,
+            outcome: StackResolutionOutcome::AllTargetsIllegal,
+        });
+        before.resolving_stack_entry = Some(StackEntry {
+            id,
+            source_id: id,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id,
+                ability: None,
+                casting_variant: CastingVariant::Adventure,
+                actual_mana_spent: 0,
+            },
+        });
+        let entries = resolve_log_entries(
+            &[GameEvent::StackResolved {
+                object_id: id,
+                outcome: StackResolutionOutcome::AllTargetsIllegal,
+            }],
+            &before,
+            &before,
+        );
+        assert_eq!(
+            entries[0].segments,
+            [
+                named_card(id, "Stomp").unwrap(),
+                text(" doesn't resolve: all its targets are illegal"),
+            ]
+        );
+    }
+
+    #[test]
+    fn public_fact_phasing_does_not_reuse_a_name_after_a_copy_instruction() {
+        let mut state = GameState::new_two_player(42);
+        let id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Grizzly Bears".into(),
+            Zone::Battlefield,
+        );
+        let events = [
+            GameEvent::EffectResolved {
+                source_id: ObjectId(99),
+                kind: EffectKind::BecomeCopy,
+                subject: None,
+            },
+            GameEvent::PermanentPhasedOut {
+                object_id: id,
+                indirect: false,
+            },
+        ];
+        let entries = resolve_log_entries(&events, &state, &state);
+        assert_eq!(
+            entries[1].segments,
+            [text("A permanent"), text(" phased out")]
+        );
+    }
+
+    #[test]
     fn public_fact_phasing_cannot_borrow_a_face_revealed_on_departure() {
         let mut before = GameState::new_two_player(42);
         let id = create_object(
@@ -4619,7 +4885,7 @@ mod tests {
                 name: "After Name".to_string(),
                 object_id: card,
             }];
-            name_at_event_time(&mut segments, &BatchIndex::new(later, &state), 0);
+            name_at_event_time(&mut segments, &BatchIndex::new(later, &state, &state), 0);
             match &segments[0] {
                 LogSegment::CardName { name, .. } => name.clone(),
                 other => panic!("{other:?}"),

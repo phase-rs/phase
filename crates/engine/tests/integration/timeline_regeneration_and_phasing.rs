@@ -1,5 +1,6 @@
 use engine::database::card_db::CardDatabase;
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters::timeline_identity_lookups;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, ShieldKind, TargetFilter};
@@ -253,22 +254,28 @@ fn permanent_phasing_timeline_does_not_backfill_a_later_reveal() {
     assert!(phased < revealed);
     assert_eq!(runner.state().objects[&secret].name, "Arbor Elf");
 
-    let rows = state_rows(&batch);
-    let row = rows
+    let rows: Vec<_> = batch
+        .log_entries
         .iter()
-        .find(|row| {
-            matches!(row.last(),
-        Some(LogSegment::Text(text)) if text.ends_with(" phased in"))
-        })
-        .unwrap();
-    let sentence: String = row
-        .iter()
-        .map(|segment| match segment {
-            LogSegment::Text(text) => text.as_str(),
-            other => panic!("phasing disclosed a concealed identity: {other:?}"),
+        .filter(|row| {
+            matches!(
+                row.segments.last(), Some(LogSegment::Text(text)) if text.ends_with(" phased in")
+            )
         })
         .collect();
-    assert_eq!(sentence, "A permanent phased in");
+    let [row] = rows.as_slice() else {
+        panic!("expected one phase-in row across all views: {rows:?}");
+    };
+    assert_eq!(row.category, LogCategory::State);
+    assert_eq!(row.presentation.importance, LogImportance::Context);
+    assert_eq!(row.presentation.visibility, LogVisibility::Public);
+    assert_eq!(
+        row.segments,
+        [
+            LogSegment::Text("A permanent".into()),
+            LogSegment::Text(" phased in".into()),
+        ]
+    );
 }
 
 #[test]
@@ -320,6 +327,14 @@ fn four_player_commander_timeline_census_with_ten_phasing_tokens() {
         .with_mana_pool(P0, vec![mana(ManaType::White); 14]);
     let secure = scenario.add_real_card(P0, "Secure the Wastes", Zone::Hand, &db);
     let protection = scenario.add_real_card(P0, "Teferi's Protection", Zone::Hand, &db);
+    for _ in 0..16 {
+        scenario.add_real_card(
+            engine::types::player::PlayerId(2),
+            "Plains",
+            Zone::Battlefield,
+            &db,
+        );
+    }
     let mut runner = scenario.build();
     let turn = runner.state().turn_number;
     let mut content = 0;
@@ -342,12 +357,20 @@ fn four_player_commander_timeline_census_with_ten_phasing_tokens() {
     count(&runner.act(GameAction::ChooseX { value: 10 }).unwrap());
     count(&settle_spell(&mut runner));
     // CR 111.1: Secure the Wastes created ten token permanents to phase out in one batch.
-    let tokens: Vec<_> = runner.state().battlefield.iter().copied().collect();
+    let tokens: Vec<_> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| runner.state().objects[id].controller == P0)
+        .collect();
     assert_eq!(tokens.len(), 10);
     assert!(tokens.iter().all(|id| runner.state().objects[id].is_token));
 
     count(&announce_untargeted(&mut runner, protection));
+    let lookups_before = timeline_identity_lookups();
     let phase_out = settle_spell(&mut runner);
+    let lookups = timeline_identity_lookups() - lookups_before;
     count(&phase_out);
     let transitions = phase_out
         .events
@@ -367,13 +390,17 @@ fn four_player_commander_timeline_census_with_ten_phasing_tokens() {
     let next = next_upkeep(&mut runner, count);
     println!(
         "Commander Timeline census: {content} content rows, {boundaries} boundary rows; \
-         one batch: {transitions} phase-out transitions, {} Timeline phasing rows",
+         one batch: {transitions} phase-out transitions, {} Timeline phasing rows, {lookups} identity lookups",
         rows.len()
     );
     assert_eq!(runner.state().active_player, P1);
     assert!(next.events.iter().any(|event| matches!(event,
         GameEvent::TurnStarted { player_id: P1, turn_number } if *turn_number == turn + 1)));
     assert_eq!(transitions, 10);
+    assert_eq!(
+        lookups, 10,
+        "one keyed label lookup per transition, unrelated permanents are not visited"
+    );
     assert_eq!(
         rows.len(),
         10,

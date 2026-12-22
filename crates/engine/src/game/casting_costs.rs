@@ -29358,12 +29358,9 @@ mod tests {
     /// CR 608.2b + CR 616.1 (review fix): a free-cast spell carrying the Invoke
     /// Calamity rider FIZZLES under a single Rest in Peace — the rider and RIP
     /// are two simultaneous graveyard→exile redirect candidates, so the fizzle
-    /// arm parks a CR 616.1 ordering prompt. The paused fizzle must still run
-    /// the resolution epilogue (StackResolved emission + trigger-context /
-    /// die-result clears) before bailing — the pre-fix bare `return` skipped it,
-    /// leaking stale cross-resolution context and never emitting StackResolved.
-    /// Answering the prompt via the real `GameAction::ChooseReplacement` then
-    /// delivers the parked move to exile.
+    /// arm parks a CR 616.1 ordering prompt. The paused fizzle clears the
+    /// trigger and die-result context, but does not publish StackResolved
+    /// until `GameAction::ChooseReplacement` delivers the parked move.
     #[test]
     fn invoke_calamity_rider_fizzle_under_rip_parks_choice_with_clean_epilogue() {
         use crate::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
@@ -29407,7 +29404,7 @@ mod tests {
                 .description("Rest in Peace".to_string()),
         );
         rip.base_replacement_definitions =
-            std::sync::Arc::new(rip.replacement_definitions.iter().cloned().collect());
+            std::sync::Arc::new(rip.replacement_definitions.iter_all().cloned().collect());
 
         // Target creature that will be removed to force the fizzle arm.
         let target = create_object(

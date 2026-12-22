@@ -859,13 +859,24 @@ fn bloodletter_without_a_legal_target_does_not_target_or_commit_a_crime() {
     let resolved = resolve_creature_through_priority(&mut runner, spell);
     assert_priority(&resolved, "no legal target");
     assert!(runner.state().stack.is_empty());
-    assert!(resolved.events.iter().any(|event| matches!(
-        event,
-        GameEvent::StackResolved {
-            outcome: StackResolutionOutcome::NoLegalTarget,
-            ..
-        }
-    )));
+    assert_eq!(
+        resolved
+            .events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                GameEvent::StackResolved {
+                    outcome: StackResolutionOutcome::NoLegalTarget,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    assert!(!resolved
+        .log_entries
+        .iter()
+        .any(|row| row.category == LogCategory::Stack));
     assert_eq!(target_and_crime_events(&resolved).count(), 0);
     assert_eq!(target_and_crime_log_rows(&resolved).count(), 0);
 }
