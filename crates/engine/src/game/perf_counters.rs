@@ -12,22 +12,6 @@ thread_local! {
     static UNTAP_WITNESS_SCOPE_WORK_SPENT: Cell<u64> = const { Cell::new(0) };
 }
 
-#[cfg(feature = "test-support")]
-thread_local! {
-    static TIMELINE_IDENTITY_LOOKUPS: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Counts keyed object reads performed for Timeline occurrence labels.
-#[cfg(feature = "test-support")]
-pub fn timeline_identity_lookups() -> u64 {
-    TIMELINE_IDENTITY_LOOKUPS.with(Cell::get)
-}
-
-#[cfg(feature = "test-support")]
-pub(crate) fn record_timeline_identity_lookup() {
-    TIMELINE_IDENTITY_LOOKUPS.with(|count| count.set(count.get() + 1));
-}
-
 /// CR 601.2g: count a top-level shared untap-witness budget/memo scope entry.
 #[cfg(feature = "test-support")]
 pub(crate) fn record_untap_witness_root_scope_entry() {

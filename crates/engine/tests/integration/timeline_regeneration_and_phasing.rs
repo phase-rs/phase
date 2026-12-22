@@ -1,6 +1,5 @@
 use engine::database::card_db::CardDatabase;
 use engine::game::object_reads::Reader;
-use engine::game::perf_counters::timeline_identity_lookups;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, ShieldKind, TargetFilter};
@@ -401,14 +400,6 @@ fn four_player_commander_timeline_census_with_ten_phasing_tokens() {
         .with_mana_pool(P0, vec![mana(ManaType::White); 14]);
     let secure = scenario.add_real_card(P0, "Secure the Wastes", Zone::Hand, &db);
     let protection = scenario.add_real_card(P0, "Teferi's Protection", Zone::Hand, &db);
-    for _ in 0..16 {
-        scenario.add_real_card(
-            engine::types::player::PlayerId(2),
-            "Plains",
-            Zone::Battlefield,
-            &db,
-        );
-    }
     let mut runner = scenario.build();
     let turn = runner.state().turn_number;
     let mut content = 0;
@@ -442,9 +433,7 @@ fn four_player_commander_timeline_census_with_ten_phasing_tokens() {
     assert!(tokens.iter().all(|id| runner.state().objects[id].is_token));
 
     count(&announce_untargeted(&mut runner, protection));
-    let lookups_before = timeline_identity_lookups();
     let phase_out = settle_spell(&mut runner);
-    let lookups = timeline_identity_lookups() - lookups_before;
     count(&phase_out);
     let transitions = phase_out
         .events
@@ -464,17 +453,13 @@ fn four_player_commander_timeline_census_with_ten_phasing_tokens() {
     let next = next_upkeep(&mut runner, count);
     println!(
         "Commander Timeline census: {content} content rows, {boundaries} boundary rows; \
-         one batch: {transitions} phase-out transitions, {} Timeline phasing rows, {lookups} identity lookups",
+         one batch: {transitions} phase-out transitions, {} Timeline phasing rows",
         rows.len()
     );
     assert_eq!(runner.state().active_player, P1);
     assert!(next.events.iter().any(|event| matches!(event,
         GameEvent::TurnStarted { player_id: P1, turn_number } if *turn_number == turn + 1)));
     assert_eq!(transitions, 10);
-    assert_eq!(
-        lookups, 20,
-        "two keyed label lookups per transition; unrelated permanents are not visited"
-    );
     assert_eq!(
         rows.len(),
         10,

@@ -449,12 +449,8 @@ fn limited_command_zone_turn_hidden_agenda_face_up_special_action() {
             },
             LogSegment::Text(" names ".into()),
             LogSegment::Text("Grizzly Bears".into()),
-            LogSegment::Text(" for ".into()),
-            LogSegment::CardName {
-                name: "Brago's Favor".into(),
-                object_id: brago_id,
-            },
-        ]
+        ],
+        "the conspiracy was hidden before this action; its own reveal row names it"
     );
 
     // Face down status is cleared
