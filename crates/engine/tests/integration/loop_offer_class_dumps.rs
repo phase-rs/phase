@@ -196,7 +196,13 @@ fn mana_class_is_offered_on_the_basalt_dump() {
     );
 }
 
-/// The Fantastic Four board's triggers feed one another, so its offer names four kinds of axis.
+/// Human Torch, Johnny Storm's "Whenever you draw a card, if you control another Hero, Human Torch
+/// deals 1 damage to target opponent", The Thing, Ben Grimm's "Whenever one or more Heroes you
+/// control deal damage to a player, put two +1/+1 counters on The Thing", Invisible Woman, Sue
+/// Storm's "Whenever you put one or more +1/+1 counters on one or more other Heroes you control,
+/// you may create a 0/4 colorless Wall creature token with defender" and Mister Fantastic, Reed
+/// Richards' "Whenever one or more tokens you control enter, you may draw a card": four kinds of
+/// axis.
 #[test]
 fn engine_class_is_offered_on_the_fantastic_four_dump() {
     let axes = offered_axes(

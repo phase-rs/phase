@@ -716,7 +716,10 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             family: ResourceFamily::Combat,
             win_kind: WinKind::Advantage,
             spec: deferred(
-                Deferral::NotReached(NotReached::NoSpanNamed),
+                Deferral::OfferedOther {
+                    count: IterationCount::Fixed(3),
+                    win_kind: None,
+                },
                 drive_krenko_assault_altar,
             ),
         },
@@ -5181,17 +5184,18 @@ fn drive_feeder_guide_abdel(db: &CardDatabase) -> Option<Driven> {
     )
 }
 
-/// Offers of a period naming no combat phase the Krenko driver declines before it reads the newest
-/// span.
+/// Offers the Krenko driver declines while searching for one naming `CombatPhases`; each repetition
+/// offers the token-sacrifice sub-span, so no capped offer names it.
 const KRENKO_DECLINES: usize = 30;
 
 /// CR 500.8: Krenko "{T}: Create X 1/1 red Goblin creature tokens, where X is the number of Goblins
 /// you control" with five Goblins, Phyrexian Altar's "Sacrifice a creature: Add one mana of any
 /// color" on the tokens, and Aggravated Assault's "{3}{R}{R}: Untap all creatures you control.
 /// After this main phase, there is an additional combat phase followed by an additional main
-/// phase": one main phase and one unattacked combat a repetition. P0 declines each offer whose
-/// period names no combat phase (CR 732.2a), and after [`KRENKO_DECLINES`] of them reads the
-/// newest span's verdict.
+/// phase": one main phase and one unattacked combat a repetition. Each repetition instead offers
+/// the token-sacrifice sub-span (CR 732.2a), first at three: five Goblins make five tokens, two are
+/// sacrificed before the offer. P0 declines each, none of [`KRENKO_DECLINES`] such offers names
+/// `CombatPhases`, and the driver returns the first.
 fn drive_krenko_assault_altar(db: &CardDatabase) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
     for card in ["Krenko, Mob Boss", "Aggravated Assault", "Phyrexian Altar"] {
@@ -5218,22 +5222,26 @@ fn drive_krenko_assault_altar(db: &CardDatabase) -> Option<Driven> {
         },
         |s, a| names_card(s, a, "Goblin") * 2 + chooses_color(a, ManaType::Red),
     );
+    let mut first = None;
     for _ in 0..KRENKO_DECLINES {
-        match answer_to_offer(&mut runner, OFFER_STOP, &answer)? {
+        let reading = answer_to_offer(&mut runner, OFFER_STOP, &answer)?;
+        match &reading {
             Driven::Offered { certificate, .. }
                 if !certificate.unbounded.contains(&ResourceAxis::CombatPhases) =>
             {
+                first.get_or_insert(reading);
                 runner.act(GameAction::DeclineShortcut).ok()?;
             }
-            reading => return Some(reading),
+            _ => return Some(reading),
         }
     }
-    newest_span_verdict(runner.state())
+    first
 }
 
-/// Phyrexian Altar sacrifices Palinchron for {B}, Kenrith's "{4}{B}: Put target creature card from
-/// a graveyard onto the battlefield under its owner's control" returns it, and Palinchron's "When
-/// this creature enters, untap up to seven lands" untaps the seven Swamps: +{B}{B}{B} a repetition.
+/// Phyrexian Altar's "Sacrifice a creature: Add one mana of any color" sacrifices Palinchron for {B},
+/// Kenrith's "{4}{B}: Put target creature card from a graveyard onto the battlefield under its
+/// owner's control" returns it, and Palinchron's "When this creature enters, untap up to seven
+/// lands" untaps the seven Swamps: +{B}{B}{B} a repetition.
 fn drive_kenrith_altar_palinchron(db: &CardDatabase) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
     for card in [
