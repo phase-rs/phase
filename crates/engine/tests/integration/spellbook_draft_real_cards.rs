@@ -3359,6 +3359,11 @@ const EMMARA: &str = "Emmara, Voice of the Conclave";
 /// CR 707.9a: the triggers of Emmara and of Eumidian Lifeseed have the same text and different
 /// lists. An Emmara that becomes a copy of Lifeseed and keeps her other abilities has both, and so
 /// does Sculpting Steel copying that Emmara. An older save proves each by its own card.
+///
+/// The copy effect on Emmara is synthetic: no printed card makes her a copy that keeps her other
+/// abilities. The nearest is Sakashima of a Thousand Faces, which "has Sakashima's other
+/// abilities" but no spellbook. The test needs two triggers with equal text and different lists on
+/// one permanent, so that restoring by text alone would mix the lists up.
 #[test]
 fn two_triggers_with_the_same_text_keep_their_own_spellbooks() {
     let db = battlefield_spellbook_database();
