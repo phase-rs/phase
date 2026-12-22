@@ -1,9 +1,10 @@
 //! Single-card reveal outcomes through printed abilities and public choices.
 use crate::support::shared_card_db;
 use engine::game::casting::can_activate_ability_now;
+use engine::game::deck_loading::create_planar_deck_card;
 use engine::game::keywords::has_keyword;
 use engine::game::object_reads::Reader;
-use engine::game::planechase::PlanarDieFace;
+use engine::game::planechase::{active_plane, PlanarDieFace};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -252,7 +253,6 @@ fn fisher_requires_disclosure_and_always_draws() {
 }
 
 // CR 901.9c + CR 701.31d: resolve the planeswalking ability through priority.
-// With one plane in the scenario the same plane turns face up again.
 fn roll_planeswalk(runner: &GameRunner) -> (GameRunner, Vec<GameEvent>) {
     (0..100)
         .find_map(|seed| {
@@ -287,21 +287,43 @@ fn maelstrom_offers_placement_only_for_a_revealed_permanent() {
         ] {
             let mut scenario = GameScenario::new_with_format(FormatConfig::planechase(), 2, 42);
             scenario.at_phase(Phase::PostCombatMain);
-            let plane = scenario.add_real_card(P0, "The Maelstrom", Zone::Command, db);
+            let start = if actor == P0 { "Naya" } else { "The Maelstrom" };
+            let departure = scenario.add_real_card(P0, start, Zone::Command, db);
             let top = scenario.add_real_card(actor, name, Zone::Library, db);
             let mut runner = scenario.build();
             runner.state_mut().planar_controller = Some(P0);
             let mut events = Vec::new();
-            if actor == P0 {
+            let plane = if actor == P0 {
+                let next = create_planar_deck_card(
+                    runner.state_mut(),
+                    db.get_face_by_name("The Maelstrom").unwrap(),
+                    P0,
+                );
+                assert_eq!(active_plane(runner.state()), Some(departure));
+                assert_eq!(runner.state().planar_deck.front(), Some(&next));
+                assert!(runner.state().objects[&next].face_down);
                 (runner, events) = roll_planeswalk(&runner);
+                next
             } else {
                 runner.advance_to_phase(Phase::Upkeep);
                 assert_eq!(runner.state().active_player, P1);
-            }
+                departure
+            };
             assert_eq!(runner.state().stack.len(), 1, "{events:?}");
             pass_to_choice(&mut runner, &mut events);
             if actor == P0 {
-                assert!(events.iter().any(|e| matches!(e, GameEvent::Planeswalked { to: Some(id), .. } if *id == plane)), "{events:?}");
+                // CR 701.31d: the newly face-up plane is the arrival.
+                assert_ne!(departure, plane);
+                assert!(
+                    events.iter().any(|e| matches!(e,
+                        GameEvent::Planeswalked { player_id: P0, from: Some(from), to: Some(to) }
+                            if *from == departure && *to == plane
+                    )),
+                    "{events:?}"
+                );
+                assert_eq!(active_plane(runner.state()), Some(plane));
+                assert!(!runner.state().objects[&plane].face_down);
+                assert!(runner.state().objects[&departure].face_down);
             }
             decide(&mut runner, &mut events, actor, plane, reveal);
             if let Some(put) = placement {

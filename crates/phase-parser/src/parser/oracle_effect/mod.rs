@@ -57656,35 +57656,46 @@ fn parse_effect_chain_ir_body(
         } else {
             (condition, text)
         };
-        let named_guard = condition
-            .is_none()
-            .then(|| conditions::chosen_name_reveal_guard(&text))
-            .flatten();
-        let named_hand_guard = named_guard.is_some();
-        let (condition, text) = if let Some((gate, body)) = named_guard {
-            if !named_hand_reveal(builder.clauses()) {
-                unimplemented_clause(
-                    &mut builder,
-                    "reveal_outcome_unbound",
-                    normalized_text,
-                    chunk.boundary_after,
-                );
-                continue;
-            }
-            (Some(gate), body)
-        } else {
-            (condition, text)
-        };
         // CR 608.2c + CR 701.20a: hand reveals and searches have their own
         // selection and delivery rules. Never infer a library top from them.
-        let (condition, text) = if condition.is_none()
-            && !matches!(
-                builder.clauses().last().map(|c| &c.parsed.effect),
-                Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
-            ) {
-            match conditions::single_reveal_guard(&text) {
-                Some((gate, body)) if builder.clauses().last().is_some_and(single_top_reveal) => {
-                    (Some(gate), body)
+        let hand_or_search = matches!(
+            builder.clauses().last().map(|c| &c.parsed.effect),
+            Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
+        );
+        let (condition, text, named_hand_guard) = if condition.is_none() {
+            let adjacent = builder.clauses().last().is_some_and(single_top_reveal);
+            let guard = conditions::single_reveal_guard(&text, |description| {
+                if let Some(gate) = conditions::chosen_name_reveal_condition(description) {
+                    Some(gate)
+                } else if hand_or_search {
+                    None
+                } else if adjacent {
+                    conditions::adjacent_reveal_condition(description)
+                } else {
+                    // A look followed by "reveal that card" reads the ledger.
+                    // Recognize object-only guards here solely to refuse them below.
+                    conditions::revealed_card_type_condition(description)
+                        .or_else(|| conditions::single_reveal_object_condition(description))
+                }
+            });
+            match guard {
+                Some((gate @ AbilityCondition::QuantityCheck { .. }, body)) => {
+                    if !named_hand_reveal(builder.clauses()) {
+                        unimplemented_clause(
+                            &mut builder,
+                            "reveal_outcome_unbound",
+                            normalized_text,
+                            chunk.boundary_after,
+                        );
+                        continue;
+                    }
+                    (Some(gate), body, true)
+                }
+                _ if hand_or_search => (None, text, false),
+                Some((gate, body))
+                    if adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. }) =>
+                {
+                    (Some(gate), body, false)
                 }
                 Some(_) => {
                     unimplemented_clause(
@@ -57695,10 +57706,10 @@ fn parse_effect_chain_ir_body(
                     );
                     continue;
                 }
-                None => (None, text),
+                None => (None, text, false),
             }
         } else {
-            (condition, text)
+            (condition, text, false)
         };
         // CR 602.2a + CR 608.2c + CR 400.7: an activated ability's opening "If
         // <this object> is <zone>, …" gates its resolution on the source
@@ -58008,7 +58019,13 @@ fn parse_effect_chain_ir_body(
             && same_quality_cond.is_none()
             && cast_from_zone.is_none()
         {
-            strip_card_type_conditional(&text)
+            // A deferred "When you do" exposes its guard only after the
+            // earlier reveal dispatch, so it still needs the full grammar.
+            if hand_or_search || deferred_when_you_do_guard.is_some() {
+                strip_card_type_conditional(&text)
+            } else {
+                conditions::strip_other_card_type_conditional(&text)
+            }
         } else {
             (None, text)
         };

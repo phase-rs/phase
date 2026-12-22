@@ -190,7 +190,23 @@ impl Combat {
         runner
             .declare_attackers(&[(self.source, AttackTarget::Player(P1))])
             .unwrap();
-        runner.advance_to_phase(Phase::CombatDamage);
+        // Drive the current priority window without re-entering the
+        // declare-attackers step. Stop before passing on the damage trigger.
+        for _ in 0..16 {
+            if !runner.state().stack.is_empty() {
+                break;
+            }
+            match runner.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner.pass_holding_team().unwrap();
+                }
+                WaitingFor::DeclareBlockers { .. } => {
+                    runner.declare_blockers(&[]).unwrap();
+                }
+                ref other => panic!("unexpected combat prompt: {other:?}"),
+            }
+        }
+        assert_eq!(runner.state().phase, Phase::CombatDamage);
         assert_eq!(runner.life(P1), before - 3);
         assert_eq!(runner.state().stack.len(), 1);
         assert_eq!(runner.state().stack[0].source_id, self.source);
@@ -200,6 +216,8 @@ impl Combat {
     // finishes the search, including the shuffle after any delivery.
     fn resolve(&mut self, name: &str, search: Option<Vec<ObjectId>>) {
         let runner = &mut self.runner;
+        // After an earlier shuffle, the normal draw step may have drawn the flyer.
+        let flyer_zone = runner.state().objects[&self.flyer].zone;
         let events = name_card(runner, name, &self.hand);
         let actions = |events: &[GameEvent]| {
             events
@@ -272,7 +290,7 @@ impl Combat {
             }
         } else {
             assert!(actions(&events).is_empty());
-            assert_eq!(runner.state().objects[&self.flyer].zone, Zone::Library);
+            assert_eq!(runner.state().objects[&self.flyer].zone, flyer_zone);
         }
         settled(runner);
     }
@@ -321,11 +339,25 @@ fn isperia_failed_find_shuffles_and_next_trigger_uses_new_name() {
     let mut game = Combat::new(&[BOLT]);
     game.attack();
     game.resolve(BOLT, Some(vec![]));
-    game.runner.advance_to_phase(Phase::PreCombatMain);
-    assert_eq!(game.runner.state().active_player, P1);
-    game.runner.advance_to_end_step();
-    game.runner.advance_to_phase(Phase::PreCombatMain);
-    assert_eq!(game.runner.state().active_player, P0);
+    for player in [P1, P0] {
+        for _ in 0..40 {
+            let state = game.runner.state();
+            if state.active_player == player && state.phase == Phase::PreCombatMain {
+                break;
+            }
+            match state.waiting_for {
+                WaitingFor::Priority { .. } => {
+                    game.runner.pass_holding_team().unwrap();
+                }
+                WaitingFor::DeclareAttackers { .. } => {
+                    game.runner.declare_attackers(&[]).unwrap();
+                }
+                ref other => panic!("unexpected turn prompt: {other:?}"),
+            }
+        }
+        assert_eq!(game.runner.state().active_player, player);
+        assert_eq!(game.runner.state().phase, Phase::PreCombatMain);
+    }
     game.hand = game.runner.state().players[1]
         .hand
         .iter()
