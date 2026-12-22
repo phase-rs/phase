@@ -283,6 +283,34 @@ describe("cardFlightSpecFor", () => {
     expect(JSON.stringify(forOpponent)).not.toContain("Glacial Stalker");
   });
 
+  it.each([["Library", true], ["Library", false], ["Graveyard", true]] as const)(
+    "a card put onto the battlefield face down from the %s keeps its back on the way (seen before: %s)",
+    (from, seen) => {
+      // CR 708.5: its controller may look at it, so their own state carries its name.
+      const trickster = gameObjectFactory.withId(X).named("Coral Trickster").creature(2, 1);
+      const before = trickster.params({ zone: from }).build();
+      const pre = stateWith(seen ? visible(before) : hidden(before));
+      const landed = trickster.onBattlefield();
+      const manifested = cardFlightSpecFor(
+        zoneChanged(from, "Battlefield"),
+        context(pre, stateWith(visible(landed.params({ face_down: true }).build()))),
+      );
+      expect(manifested).toMatchObject({
+        route: { from, to: "Battlefield", ownerId: 0 }, startFace: null, endFace: null, endColors: null,
+      });
+      expect(JSON.stringify(manifested)).not.toContain("Coral Trickster");
+      expect(cardFlightSpecFor(zoneChanged(from, "Battlefield"), context(pre, stateWith(visible(landed.build()))))?.endFace)
+        .toMatchObject({ cardName: "Coral Trickster" });
+    },
+  );
+
+  it("a face-down card arriving in its owner's hand keeps the face its owner sees", () => {
+    const pre = stateWith(hidden(card.inLibrary().build()));
+    const post = stateWith(visible(card.inHand().params({ face_down: true }).build()));
+    expect(cardFlightSpecFor(zoneChanged("Library", "Hand"), context(pre, post))?.endFace)
+      .toMatchObject({ cardName: "Llanowar Elves" });
+  });
+
   it("a cancelled cast with no owner in the post state has no flight", () => {
     // CR 733.1: the return is routed by the card's owner; the event's player is
     // the caster and is not a substitute when the post state has no owner.
@@ -805,6 +833,39 @@ describe("cardVfxSpecFor damage", () => {
     });
     expect(cardVfxSpecFor(damage({ Object: X }), context(pre, pre))).toMatchObject({
       target: { kind: "permanent", objectId: X, face: expect.objectContaining({ cardName: "Llanowar Elves" }) },
+    });
+  });
+
+  // CR 708.5: a player may look at a face-down permanent they control, so their
+  // own state carries its real name. The board still shows its back.
+  describe("on a face-down permanent", () => {
+    const Z = 8;
+    const trickster = gameObjectFactory.named("Coral Trickster").creature(2, 1);
+    const stateOf = (...objects: GameObject[]) => ({
+      ...pre, objects: buildObjectMap(shock.build(), ...objects.map(visible)),
+    });
+    const faceOf = (objectId: number, state: GameState, post = state) => {
+      const spec = cardVfxSpecFor(damage({ Object: objectId }), context(state, post));
+      if (spec?.kind !== "damage" || spec.target.kind !== "permanent") throw new Error("no strike on a permanent");
+      return spec.target.face;
+    };
+    const up = trickster.withId(X).onBattlefield().build();
+    // CR 708.2a: by default a face-down permanent is a 2/2.
+    const down = { ...up, face_down: true, power: 2, toughness: 2 };
+
+    it("strikes with no face, while a face-up card beside it keeps its art", () => {
+      const state = stateOf(down, trickster.withId(Z).onBattlefield().build());
+      expect(faceOf(X, state)).toBeNull();
+      expect(faceOf(Z, state)).toMatchObject({ cardName: "Coral Trickster" });
+    });
+
+    it("strikes with no face for a viewer who has stolen it", () => {
+      expect(faceOf(X, stateOf({ ...down, owner: 1, controller: 0 }))).toBeNull();
+    });
+
+    it("follows the board when the same update turns it over", () => {
+      expect(faceOf(X, stateOf(down), stateOf(up))).toBeNull();
+      expect(faceOf(X, stateOf(up), stateOf(down))).toMatchObject({ cardName: "Coral Trickster" });
     });
   });
 
