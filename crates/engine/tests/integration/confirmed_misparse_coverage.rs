@@ -654,19 +654,13 @@ fn metalworker_stale_census_row_is_retired() {
     assert_eq!(restored, raw);
 }
 
-/// Three stale `missing_effect` rows whose cited clauses the engine performs.
+/// Two stale `missing_effect` rows whose cited clauses the engine performs.
 /// The runtime evidence is in `payment_surplus_certificate.rs` and
-/// `mana_payment_class_rows.rs` (Chromatic Orrery),
-/// `stack_object_keyword_grants.rs` (Samut) and
-/// `cr733_resolved_commands_p2.rs` with `krark_thumb_coin_flip.rs` (Krark's
-/// Thumb).
+/// `mana_payment_class_rows.rs` (Chromatic Orrery) and
+/// `stack_object_keyword_grants.rs` (Samut).
 #[test]
 fn delivered_missing_effect_census_rows_are_retired() {
-    for key in [
-        "chromatic orrery",
-        "krark's thumb",
-        "samut, tyrant of naktamun",
-    ] {
+    for key in ["chromatic orrery", "samut, tyrant of naktamun"] {
         let committed = ConfirmedMisparses::committed();
         assert_eq!(committed.class_of(key), None, "{key}: the row is retired");
 

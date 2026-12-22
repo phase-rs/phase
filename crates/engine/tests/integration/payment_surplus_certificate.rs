@@ -1087,6 +1087,67 @@ fn chromatic_orrery_draws_a_card_for_each_color_among_your_permanents() {
     assert_settled(&runner);
 }
 
+/// CR 106.4 + CR 605.3b + CR 609.4b: Orrery's mana ability puts exactly five
+/// colorless mana in the pool without using the stack; its static lets that
+/// mana pay Painful Truths' {B}, and converge counts no color for it. A second
+/// copy paid with the two left over plus {B} reads one color (control).
+#[test]
+fn chromatic_orrery_mana_is_five_colorless_and_converges_nothing() {
+    let db = crate::support::shared_card_db().expect("fixture database");
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_library_top(P0, &LIBRARY);
+    let orrery = sc.add_real_card(P0, "Chromatic Orrery", Zone::Battlefield, db);
+    let truths = sc.add_real_card(P0, "Painful Truths", Zone::Hand, db);
+    let control = sc.add_real_card(P0, "Painful Truths", Zone::Hand, db);
+    let swamp = sc.add_basic_land(P0, ManaColor::Black);
+    let mut runner = sc.build();
+    assert!(!runner.state().objects[&orrery].tapped);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+
+    let action = mana_action(runner.state(), orrery, None);
+    act(&mut runner, action);
+    assert!(runner.state().objects[&orrery].tapped, "{{T}} paid");
+    assert_settled(&runner);
+    let pool = &runner.state().players[0].mana_pool;
+    assert_eq!(pool.total(), 5);
+    assert_eq!(pool.count_color(ManaType::Colorless), 5);
+
+    let life = runner.state().players[0].life;
+    cast(&mut runner, truths, CastPaymentMode::Manual);
+    if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        act(&mut runner, GameAction::PassPriority);
+    }
+    assert_eq!(runner.state().objects[&truths].zone, Zone::Stack);
+    let pool = &runner.state().players[0].mana_pool;
+    assert_eq!(pool.total(), 2, "{{2}}{{B}} paid from the Orrery's mana");
+    assert_eq!(pool.count_color(ManaType::Colorless), 2);
+    assert_eq!(colours_spent(&runner, truths), 0);
+
+    // X is 0: the spell resolves with no card drawn and no life lost.
+    let hand = runner.state().players[0].hand.len();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&truths].zone, Zone::Graveyard);
+    assert_eq!(runner.state().players[0].hand.len(), hand);
+    assert_eq!(runner.state().players[0].life, life);
+    assert_settled(&runner);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 2);
+
+    let action = mana_action(runner.state(), swamp, None);
+    act(&mut runner, action);
+    cast(&mut runner, control, CastPaymentMode::Manual);
+    if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        act(&mut runner, GameAction::PassPriority);
+    }
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    assert_eq!(colours_spent(&runner, control), 1);
+    let hand = runner.state().players[0].hand.len();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].hand.len(), hand + 1);
+    assert_eq!(runner.state().players[0].life, life - 1);
+    assert_settled(&runner);
+}
+
 /// Q1-red: the same permission over an all-red pool.
 #[test]
 fn chromatic_orrery_permission_refuses_an_all_red_pool() {
