@@ -88,6 +88,24 @@ describe("useClearEndedAbsences", () => {
     expect(onNone).toHaveBeenCalledOnce();
   });
 
+  it("shows the countdown again for a seat a takeback puts back in", () => {
+    const onNone = vi.fn();
+    away(3);
+    renderHook(() => useClearEndedAbsences("game", onNone));
+    act(() => table(4, [3]));
+    expect(countdowns()).toEqual([]);
+
+    // The restored state arrives, then the server's new notice.
+    act(() => table(4, []));
+    act(() => away(3));
+    expect(awaited()).toEqual([3]);
+    expect(countdowns()).toEqual([playerToastKey(3)]);
+    act(() => {
+      expect(clearSeatAbsence(3)).toBe(false);
+    });
+    expect(countdowns()).toEqual([]);
+  });
+
   it("drops every countdown when the game ends", () => {
     const onNone = vi.fn();
     away(1);
