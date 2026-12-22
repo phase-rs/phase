@@ -717,13 +717,17 @@ describe("ArtCropCard on a board tile", () => {
 
   it("does not call a picture painted again until it has decoded again", async () => {
     mockUseCardImage.mockReturnValue(ready("old.png"));
-    const { container, rerender } = render(<ArtCropCard objectId={101} keepsFace />);
+    const { container } = render(<ArtCropCard objectId={101} keepsFace />);
     const painted = () => container.querySelector("[data-painted-face]");
+    // The card is memoized: an update of its object is what repaints it.
     const show = (src: string) => {
       mockUseCardImage.mockReturnValue(ready(src));
-      rerender(<ArtCropCard objectId={101} keepsFace key="same" />);
+      act(() => {
+        useGameStore.setState(({ gameState }) => ({
+          gameState: { objects: { 101: { ...gameState!.objects[101] } } } as never,
+        }));
+      });
     };
-    show("old.png");
     await arrive(container.querySelector('img[src="old.png"]')!);
     expect(painted()).not.toBeNull();
 

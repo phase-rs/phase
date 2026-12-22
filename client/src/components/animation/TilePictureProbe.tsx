@@ -17,7 +17,10 @@ export function TilePictureProbe({
   width: number;
   height: number;
 }) {
-  const { src, rungs, advanceFailedSource } = useCardImage(request.cardName, request.options);
+  const { src, rungs, advanceFailedSource } = useCardImage(request.cardName, {
+    ...request.options,
+    ownerPrinting: request.options.ownerPrinting,
+  });
 
   if (!src) return null;
   // Only the full-card tile offers two widths; its size is `small`.

@@ -280,7 +280,7 @@ describe("CardTurnLayer", () => {
     expect(pictures.failed).toHaveBeenCalledWith(`/${BACK}.png`);
   });
 
-  it("turns a flip card at once, both of whose faces are one picture", async () => {
+  it("turns at once when both faces share one picture", async () => {
     pictures.stale = "Nezumi Graverobber";
     await board(stateOf(card(1, "Nezumi Graverobber")), [{ id: 1 }]);
     commit(stateOf(card(1, "Nighteyes the Desecrator", { transformed: true })), [transformed(1)]);
@@ -560,14 +560,19 @@ describe("CardTurnLayer", () => {
   });
 
   it("ends a pile's turn on a new turn of any card under it, and starts none there", async () => {
-    await board(stateOf(card(1, FRONT), card(2, FRONT)), [{ id: 1, members: [1, 2] }]);
+    const view = await board(stateOf(card(1, FRONT), card(2, FRONT)), [{ id: 1, members: [1, 2] }]);
     bothTransform();
     await pass(50);
     expect(copies()).toHaveLength(1);
 
-    commit(stateOf(card(1, BACK, { transformed: true }), card(2, FRONT)), [transformed(2)]);
+    // The pile splits in the same update, so card 2 gets a tile of its own.
+    act(() => {
+      commit(stateOf(card(1, BACK, { transformed: true }), card(2, FRONT)), [transformed(2)]);
+      view.regroup([{ id: 1 }, { id: 2 }]);
+    });
     await pass(100);
 
+    expect(tile(2)).not.toBeNull();
     expectAtRest();
   });
 
