@@ -6,14 +6,15 @@
 //! the "if they can't" rider draws only when no such card was discarded.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityCondition, AbilityDefinition, ChoiceType, Effect, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{ActionResult, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::log::LogSegment;
+use engine::types::log::{GameLogEntry, LogCategory, LogImportance, LogSegment, LogVisibility};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -56,39 +57,47 @@ fn setup(opponent_hand: &[&str]) -> (Setup, ObjectId) {
     (Setup { runner, hand }, spell)
 }
 
-/// Casts Brain Pry at P1 naming `named`, answering every prompt, and returns
-/// every event raised.
-fn cast_naming(setup: &mut Setup, spell: ObjectId, named: &str) -> Vec<GameEvent> {
-    let card_id = setup.runner.state().objects[&spell].card_id;
-    let mut events = Vec::new();
-    let mut result = setup
-        .runner
-        .act(GameAction::CastSpell {
-            object_id: spell,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
+/// Resolves Brain Pry targeting P1 and returns the action result of naming a card.
+fn cast_naming(setup: &mut Setup, spell: ObjectId, named: &str) -> ActionResult {
+    let runner = &mut setup.runner;
+    runner.cast(spell).target_player(P1).commit();
+    let pass = runner.act(GameAction::PassPriority).expect("caster passes");
+    assert_eq!(pass.waiting_for, WaitingFor::Priority { player: P1 });
+    let prompt = runner
+        .act(GameAction::PassPriority)
+        .expect("opponent passes");
+    // CR 608.2d: the controller announces the card name during resolution.
+    assert!(
+        matches!(
+            prompt.waiting_for,
+            WaitingFor::NamedChoice {
+                player: P0,
+                choice_type: ChoiceType::CardName { .. },
+                ..
+            }
+        ),
+        "expected Brain Pry's card-name prompt, got {:?}",
+        prompt.waiting_for
+    );
+    let named = runner
+        .act(GameAction::ChooseOption {
+            choice: named.to_string(),
         })
-        .expect("cast");
-    for _ in 0..32 {
-        events.extend(result.events.clone());
-        let action = match &result.waiting_for {
-            WaitingFor::TargetSelection { .. } => GameAction::SelectTargets {
-                targets: vec![TargetRef::Player(P1)],
-            },
-            WaitingFor::NamedChoice { .. } => GameAction::ChooseOption {
-                choice: named.to_string(),
-            },
-            WaitingFor::DiscardChoice { cards, .. } => GameAction::SelectCards {
-                cards: cards.iter().take(1).copied().collect(),
-            },
-            WaitingFor::Priority { .. } if setup.runner.state().stack.is_empty() => break,
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
-            _ => GameAction::PassPriority,
-        };
-        result = setup.runner.act(action).expect("prompt answer");
+        .expect("name a card");
+    if let WaitingFor::DiscardChoice { player, cards, .. } = &named.waiting_for {
+        assert_eq!(*player, P1);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![cards[0]],
+            })
+            .expect("discard the named card");
     }
-    events
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    named
 }
 
 fn walk<'a>(def: &'a AbilityDefinition, out: &mut Vec<&'a AbilityDefinition>) {
@@ -127,23 +136,45 @@ fn parses_discard_filter_and_if_they_cant_rider() {
     ));
 }
 
+fn card_naming_row(result: &ActionResult) -> &GameLogEntry {
+    let mut rows = result.log_entries.iter().filter(
+        |entry| matches!(entry.segments.get(1), Some(LogSegment::Text(text)) if text == " names "),
+    );
+    let row = rows.next().expect("the naming action publishes a log row");
+    assert!(rows.next().is_none(), "only one card name was announced");
+    assert_eq!(row.category, LogCategory::Special);
+    assert_eq!(row.presentation.visibility, LogVisibility::Public);
+    row
+}
+
 #[test]
 fn naming_a_card_is_logged_and_only_that_card_is_discarded() {
     let (mut setup, spell) = setup(&["Opt", "Shock"]);
-    let events = cast_naming(&mut setup, spell, "Shock");
+    let named = cast_naming(&mut setup, spell, "Shock");
     let state = setup.runner.state();
 
-    assert!(events.iter().any(|event| matches!(
+    assert!(named.events.iter().any(|event| matches!(
         event,
-        GameEvent::CardNamed { player_id, name, .. } if *player_id == P0 && name == "Shock"
+        GameEvent::CardNamed { player_id: P0, source_id: Some(source), name }
+            if *source == spell && name == "Shock"
     )));
-    let entries = engine::game::log::resolve_log_entries(&events, state, state);
-    assert!(
-        entries.iter().any(|entry| entry
-            .segments
-            .iter()
-            .any(|segment| matches!(segment, LogSegment::Text(text) if text == "Shock"))),
-        "the log must state the named card"
+    let row = card_naming_row(&named);
+    assert_eq!(row.presentation.importance, LogImportance::Context);
+    assert_eq!(
+        row.segments,
+        [
+            LogSegment::PlayerName {
+                name: "Player 1".into(),
+                player_id: P0,
+            },
+            LogSegment::Text(" names ".into()),
+            LogSegment::Text("Shock".into()),
+            LogSegment::Text(" for ".into()),
+            LogSegment::CardName {
+                name: "Brain Pry".into(),
+                object_id: spell,
+            },
+        ]
     );
     assert_eq!(state.objects[&setup.hand[1]].zone, Zone::Graveyard);
     assert_eq!(state.objects[&setup.hand[0]].zone, Zone::Hand);
@@ -152,6 +183,102 @@ fn naming_a_card_is_logged_and_only_that_card_is_discarded() {
         0,
         "a discard happened: no draw"
     );
+}
+
+#[test]
+fn naming_for_a_permanent_entering_from_hand_omits_the_source_until_entry() {
+    let db = crate::support::shared_card_db().expect("committed card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let show_and_tell = scenario.add_real_card(P0, "Show and Tell", Zone::Hand, db);
+    let needle = scenario.add_real_card(P1, "Pithing Needle", Zone::Hand, db);
+    scenario.add_land_to_hand(P0, "Island");
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, show_and_tell, false, vec![]); 3],
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().all_card_names = [String::from("Shock")].into();
+
+    runner.cast(show_and_tell).commit();
+    runner.act(GameAction::PassPriority).expect("caster passes");
+    let first = runner
+        .act(GameAction::PassPriority)
+        .expect("opponent passes");
+    assert!(matches!(
+        first.waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    let second = runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("caster declines Show and Tell");
+    assert!(matches!(
+        second.waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, .. }
+    ));
+    let offer = runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("opponent accepts Show and Tell");
+    assert!(matches!(
+        offer.waiting_for,
+        WaitingFor::EffectZoneChoice { player: P1, cards, .. } if cards.contains(&needle)
+    ));
+    let prompt = runner
+        .act(GameAction::SelectCards {
+            cards: vec![needle],
+        })
+        .expect("select Pithing Needle from hand");
+
+    // CR 614.12a + CR 400.2: the name is chosen while the card is still in a hidden zone.
+    assert_eq!(runner.state().objects[&needle].zone, Zone::Hand);
+    assert!(matches!(
+        prompt.waiting_for,
+        WaitingFor::NamedChoice {
+            player: P1,
+            choice_type: ChoiceType::CardName { .. },
+            ..
+        }
+    ));
+    let result = runner
+        .act(GameAction::ChooseOption {
+            choice: "Shock".into(),
+        })
+        .expect("name a card before Pithing Needle enters");
+    let named_at = result
+        .events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                GameEvent::CardNamed { player_id: P1, source_id: Some(source), name }
+                    if *source == needle && name == "Shock"
+            )
+        })
+        .expect("raw event retains the naming source");
+    let entered_at = result.events.iter().position(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Hand), to: Zone::Battlefield, .. }
+            if *object_id == needle
+    )).expect("Pithing Needle becomes public in the same batch");
+    assert!(named_at < entered_at);
+    assert_eq!(runner.state().objects[&needle].zone, Zone::Battlefield);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(result.waiting_for, WaitingFor::Priority { .. }));
+
+    let row = card_naming_row(&result);
+    assert_eq!(
+        row.segments,
+        [
+            LogSegment::PlayerName {
+                name: "Player 2".into(),
+                player_id: P1,
+            },
+            LogSegment::Text(" names ".into()),
+            LogSegment::Text("Shock".into()),
+        ],
+        "the later public entry cannot retroactively supply the source's name or ID"
+    );
+    assert_eq!(row.presentation.importance, LogImportance::Context);
 }
 
 #[test]

@@ -32,6 +32,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, GameRng, GameState, RandomDraw, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::log::{LogCategory, LogImportance, LogSegment};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -672,6 +673,63 @@ fn ral_board(with_krark: bool) -> (GameRunner, ObjectId, ObjectId) {
     let runner = scenario.build();
     assert_edgar_static_parsed(&runner, edgar);
     (runner, ral, chance)
+}
+
+#[test]
+fn public_log_coin_flip_when_only_faces_matter() {
+    let mut scenario = table();
+    let ral = scenario
+        .add_planeswalker_from_oracle(P0, "Ral Zarek", "Ral", 7, RAL_ZAREK)
+        .id();
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: ral,
+            ability_index: 2,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Ral's −7 is activatable");
+    pin(runner.state_mut(), &[L, W, L, W, L]);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("controller passes");
+    let settled = runner
+        .act(GameAction::PassPriority)
+        .expect("opponent passes");
+
+    // CR 705.2: Ral cares about heads, not a called flip's winner.
+    assert_eq!(
+        flips(&settled.events),
+        [(P0, L), (P0, W), (P0, L), (P0, W), (P0, L)]
+    );
+    assert_eq!(runner.state().extra_turns.len(), 2);
+    assert_eq!(settled.waiting_for, WaitingFor::Priority { player: P0 });
+    assert!(runner.state().stack.is_empty());
+    let rows: Vec<_> = settled
+        .log_entries
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.segments.get(1),
+                Some(LogSegment::Text(verb)) if verb.starts_with(" flips a coin")
+            )
+        })
+        .collect();
+    assert_eq!(rows.len(), 5);
+    for row in rows {
+        assert_eq!(
+            row.segments,
+            [
+                LogSegment::PlayerName {
+                    name: "Player 1".into(),
+                    player_id: P0
+                },
+                LogSegment::Text(" flips a coin".into()),
+            ]
+        );
+        assert_eq!(row.category, LogCategory::Special);
+        assert_eq!(row.presentation.importance, LogImportance::Context);
+    }
 }
 
 /// Rulings 1 + 3: Ral Zarek's −7 flips five coins at once — one set — so all

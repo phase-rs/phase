@@ -383,6 +383,7 @@ mod tidehollow_sculler_exile_return;
 mod tifa_additional_combat;
 mod time_spiral_regression;
 mod time_spiral_untap_up_to_lands;
+mod timeline_regeneration_and_phasing;
 mod timely_ward_regression;
 mod timesifter_extra_turn_contest;
 mod tinybones_bauble_burglar;

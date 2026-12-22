@@ -37,13 +37,15 @@
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::{get_valid_attacker_ids, validate_attackers, AttackTarget};
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityTag, Effect, TargetRef};
+use engine::types::ability::{AbilityTag, Effect, FaceDownProfile, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{ActionResult, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::log::{GameLogEntry, LogCategory, LogImportance, LogSegment, LogVisibility};
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::triggers::TriggerMode;
@@ -59,6 +61,53 @@ fn load_db() -> &'static CardDatabase {
 
 fn one_mana(kind: ManaType) -> ManaUnit {
     ManaUnit::new(kind, ObjectId(0), false, vec![])
+}
+
+fn receipts(
+    result: &ActionResult,
+    id: ObjectId,
+) -> impl Iterator<Item = StackResolutionOutcome> + '_ {
+    result.events.iter().filter_map(move |event| match event {
+        GameEvent::StackResolved { object_id, outcome } if *object_id == id => Some(*outcome),
+        _ => None,
+    })
+}
+
+fn pass_until_receipt(runner: &mut GameRunner, id: ObjectId) -> ActionResult {
+    for _ in 0..8 {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        let result = runner.act(GameAction::PassPriority).expect("priority pass");
+        if receipts(&result, id).next().is_some() {
+            return result;
+        }
+    }
+    panic!("no terminal receipt for {id:?}");
+}
+
+fn stack_rows(result: &ActionResult) -> impl Iterator<Item = &GameLogEntry> {
+    result
+        .log_entries
+        .iter()
+        .filter(|entry| entry.category == LogCategory::Stack)
+}
+
+fn public_failure_row(result: &ActionResult) -> &GameLogEntry {
+    let rows: Vec<_> = stack_rows(result)
+        .filter(|entry| {
+            entry.segments.iter().any(|segment| {
+            matches!(segment, LogSegment::Text(text) if text.contains("doesn't resolve:"))
+        })
+        })
+        .collect();
+    let [row] = rows.as_slice() else {
+        panic!("expected exactly one terminal failure row, got {rows:?}");
+    };
+    assert_eq!(row.presentation.importance, LogImportance::Context);
+    assert_eq!(row.presentation.visibility, LogVisibility::Public);
+    row
 }
 
 /// Assert the CR 508.2 priority window after declaring attackers: the stack
@@ -426,9 +475,24 @@ fn krond_loses_its_aura_in_response_and_exiles_nothing() {
         .find(|entry| entry.source_id == krond)
         .unwrap()
         .id;
-    let done = committed.resolve();
-    assert_eq!(done.events().iter().filter(|event| matches!(event,
-        GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::InterveningIfFalse } if *object_id == entry)).count(), 1);
+    drop(committed);
+    let done = pass_until_receipt(&mut runner, entry);
+    assert_eq!(
+        receipts(&done, entry).collect::<Vec<_>>(),
+        [StackResolutionOutcome::InterveningIfFalse]
+    );
+    assert_eq!(
+        public_failure_row(&done).segments,
+        [
+            LogSegment::CardName {
+                object_id: krond,
+                name: "Krond the Dawn-Clad".into()
+            },
+            LogSegment::Text(
+                "'s ability doesn't resolve: its trigger condition is no longer true".into()
+            ),
+        ]
+    );
 
     // Rancor's own printed ability returns it to hand when it is put into a
     // graveyard from the battlefield, so the reach evidence that Disenchant
@@ -458,6 +522,237 @@ fn krond_loses_its_aura_in_response_and_exiles_nothing() {
         "the exile zone must be empty"
     );
     settle_at_declare_attackers_priority(&runner);
+}
+
+/// CR 608.2b: Forked Bolt still deals damage to its remaining legal target.
+/// Bouncing both targets instead should produce one failure, not two.
+#[test]
+fn partial_target_failure_keeps_success_out_of_the_stack_log() {
+    let db = load_db();
+    for bounce_count in 1..=2 {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let first = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let second = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let forked = scenario.add_real_card(P0, "Forked Bolt", Zone::Hand, db);
+        let bounces: Vec<_> = (0..bounce_count)
+            .map(|_| scenario.add_real_card(P1, "Unsummon", Zone::Hand, db))
+            .collect();
+        scenario.with_mana_pool(P0, vec![one_mana(ManaType::Red)]);
+        scenario.with_mana_pool(P1, vec![one_mana(ManaType::Blue); bounce_count]);
+        let mut runner = scenario.build();
+        let _ = runner
+            .cast(forked)
+            .target_objects(&[first, second])
+            .distribute_among(&[
+                (TargetRef::Object(first), 1),
+                (TargetRef::Object(second), 1),
+            ])
+            .commit();
+        for (bounce, target) in bounces.into_iter().zip([first, second]) {
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            );
+            runner.act(GameAction::PassPriority).unwrap();
+            let _ = runner.cast(bounce).target_object(target).commit();
+            let _ = pass_until_receipt(&mut runner, bounce);
+            assert_eq!(runner.state().objects[&target].zone, Zone::Hand);
+            assert_eq!(
+                runner.state().stack.back().map(|entry| entry.id),
+                Some(forked)
+            );
+        }
+
+        let done = pass_until_receipt(&mut runner, forked);
+        let report = receipts(&done, forked).collect::<Vec<_>>();
+        if bounce_count == 1 {
+            assert_eq!(report, [StackResolutionOutcome::Resolved]);
+            assert_eq!(
+                runner.state().objects[&second].damage_marked(Reader::Outside),
+                1
+            );
+            assert!(stack_rows(&done).next().is_none(), "{:?}", done.log_entries);
+        } else {
+            assert_eq!(report, [StackResolutionOutcome::AllTargetsIllegal]);
+            assert_eq!(
+                public_failure_row(&done).segments,
+                [
+                    LogSegment::CardName {
+                        object_id: forked,
+                        name: "Forked Bolt".into()
+                    },
+                    LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+                ]
+            );
+        }
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(done.waiting_for, WaitingFor::Priority { .. }));
+    }
+}
+
+/// CR 608.2n: Lightning Bolt reaches the graveyard after dealing its damage.
+#[test]
+fn ordinary_success_has_no_generic_stack_resolution_row() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, load_db());
+    scenario.with_mana_pool(P0, vec![one_mana(ManaType::Red)]);
+    let mut runner = scenario.build();
+    let _ = runner.cast(bolt).target_player(P1).commit();
+    let done = pass_until_receipt(&mut runner, bolt);
+
+    assert_eq!(
+        receipts(&done, bolt).collect::<Vec<_>>(),
+        [StackResolutionOutcome::Resolved]
+    );
+    assert_eq!(runner.state().players[1].life, 17);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    assert!(stack_rows(&done).next().is_none(), "{:?}", done.log_entries);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(done.waiting_for, WaitingFor::Priority { .. }));
+}
+
+/// CR 701.6a: Counterspell removes Lightning Bolt without its effects occurring.
+#[test]
+fn countering_retains_only_the_counter_row() {
+    let db = load_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let counter = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    scenario.with_mana_pool(P0, vec![one_mana(ManaType::Red)]);
+    scenario.with_mana_pool(P1, vec![one_mana(ManaType::Blue); 2]);
+    let mut runner = scenario.build();
+    let _ = runner.cast(bolt).target_player(P1).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    let _ = runner.cast(counter).target_object(bolt).commit();
+    let done = pass_until_receipt(&mut runner, counter);
+
+    assert_eq!(
+        receipts(&done, bolt).collect::<Vec<_>>(),
+        [StackResolutionOutcome::Countered]
+    );
+    assert_eq!(
+        receipts(&done, counter).collect::<Vec<_>>(),
+        [StackResolutionOutcome::Resolved]
+    );
+    assert_eq!(runner.state().players[1].life, 20);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    let rows: Vec<_> = stack_rows(&done).collect();
+    let [row] = rows.as_slice() else {
+        panic!("expected only the counter row, got {rows:?}");
+    };
+    assert_eq!(row.presentation.importance, LogImportance::Context);
+    assert_eq!(row.presentation.visibility, LogVisibility::Public);
+    assert_eq!(
+        row.segments,
+        [
+            LogSegment::CardName {
+                object_id: counter,
+                name: "Counterspell".into()
+            },
+            LogSegment::Text(" counters ".into()),
+            LogSegment::CardName {
+                object_id: bolt,
+                name: "Lightning Bolt".into()
+            },
+        ]
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(done.waiting_for, WaitingFor::Priority { .. }));
+}
+
+/// CR 708.5 + CR 613.1f: a face-down creature can gain the Longbow's ability
+/// without revealing its printed identity. CR 608.2b: the ability still fails
+/// when its only target leaves the battlefield.
+#[test]
+fn terminal_failure_from_face_down_source_is_generic() {
+    let db = load_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario.add_real_card(P0, "Culvert Ambusher", Zone::Battlefield, db);
+    let longbow = scenario.add_real_card(P0, "Viridian Longbow", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let bounce = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
+    scenario.with_mana_pool(P1, vec![one_mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+    engine::game::morph::apply_face_down_creature_characteristics(
+        runner.state_mut().objects.get_mut(&source).unwrap(),
+        &FaceDownProfile::vanilla_2_2(),
+    );
+    let _ = engine::game::effects::attach::attach_to(runner.state_mut(), longbow, source);
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert_eq!(
+        runner.state().objects[&longbow].attached_to,
+        Some(AttachTarget::Object(source))
+    );
+    let ping = runner.state().objects[&source]
+        .abilities
+        .iter()
+        .position(|ability| matches!(*ability.effect, Effect::DealDamage { .. }))
+        .expect("Longbow grants its damage ability to the concealed creature");
+    let activation = runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: ping,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the granted ability");
+    assert!(matches!(
+        activation.waiting_for,
+        WaitingFor::TargetSelection { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bear)),
+        })
+        .unwrap();
+    let entry = runner
+        .state()
+        .stack
+        .back()
+        .expect("granted ability on the stack");
+    assert_eq!(entry.source_id, source);
+    let id = entry.id;
+
+    runner.act(GameAction::PassPriority).unwrap();
+    let _ = runner.cast(bounce).target_object(bear).commit();
+    let _ = pass_until_receipt(&mut runner, bounce);
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Hand);
+    assert_eq!(runner.state().stack.back().map(|entry| entry.id), Some(id));
+    assert!(runner.state().objects[&source].face_down);
+
+    let done = pass_until_receipt(&mut runner, id);
+    assert_eq!(
+        receipts(&done, id).collect::<Vec<_>>(),
+        [StackResolutionOutcome::AllTargetsIllegal]
+    );
+    let row = public_failure_row(&done);
+    let text = row
+        .segments
+        .iter()
+        .map(|segment| match segment {
+            LogSegment::Text(text) => text.as_str(),
+            _ => panic!("a concealed failure must not carry an object reference: {row:?}"),
+        })
+        .collect::<String>();
+    assert_eq!(
+        text,
+        "A spell or ability doesn't resolve: all its targets are illegal"
+    );
+    assert!(done
+        .log_entries
+        .iter()
+        .flat_map(|entry| &entry.segments)
+        .all(|segment| match segment {
+            LogSegment::CardName { object_id, name } =>
+                *object_id != source && name != "Culvert Ambusher",
+            LogSegment::Text(text) => !text.contains("Culvert Ambusher"),
+            _ => true,
+        }));
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(done.waiting_for, WaitingFor::Priority { .. }));
 }
 
 // ---------------------------------------------------------------------------

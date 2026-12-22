@@ -66,12 +66,12 @@ fn is_move_line(
     )
 }
 
-fn has_elimination_line(entries: &[GameLogEntry], player: PlayerId) -> bool {
+fn has_loss_line(entries: &[GameLogEntry], player: PlayerId, expected: &str) -> bool {
     entries.iter().any(|entry| {
         matches!(
             entry.segments.as_slice(),
             [LogSegment::PlayerName { player_id, .. }, LogSegment::Text(text)]
-                if *player_id == player && text == " is eliminated"
+                if *player_id == player && text == expected
         )
     })
 }
@@ -419,7 +419,7 @@ fn eliminated_players_hidden_cards_stay_unnamed() {
             .collect();
         !(zones.len() == 2 && zones[0] == zones[1])
     }));
-    assert!(has_elimination_line(entries, P2));
+    assert!(has_loss_line(entries, P2, " loses the game: concession"));
 }
 
 /// CR 800.4a: only the sweep's moves are hidden; the leaver's own face-up exile earlier in the
@@ -457,7 +457,11 @@ fn leavers_same_batch_face_up_exile_is_logged() {
     ));
     assert!(entries_naming(entries, drawn).is_empty(), "{entries:?}");
     assert!(entries_naming(entries, deep).is_empty(), "{entries:?}");
-    assert!(has_elimination_line(entries, P2));
+    assert!(has_loss_line(
+        entries,
+        P2,
+        " loses the game: life total at 0 or less"
+    ));
 }
 
 /// CR 800.4a + CR 800.4j: the sweep stays hidden when the same action carries play into the
@@ -481,7 +485,7 @@ fn turn_crossing_elimination_keeps_hidden_cards_unnamed() {
     let entries = &result.log_entries;
     assert!(entries_naming(entries, hand).is_empty(), "{entries:?}");
     assert!(entries_naming(entries, library).is_empty(), "{entries:?}");
-    assert!(has_elimination_line(entries, P0));
+    assert!(has_loss_line(entries, P0, " loses the game: concession"));
 }
 
 /// Pins a known limit: in a turn segment the batch leaves through a turn start, the leaver's own
@@ -518,7 +522,11 @@ fn turn_crossing_elimination_hides_leavers_face_up_exile() {
     assert!(kept_move < eliminated && eliminated < turn_start);
 
     assert!(
-        has_elimination_line(&result.log_entries, P2),
+        has_loss_line(
+            &result.log_entries,
+            P2,
+            " loses the game: life total at 0 or less"
+        ),
         "{:?}",
         result.log_entries
     );
