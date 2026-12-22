@@ -2,7 +2,7 @@ import { useIsPresent } from "framer-motion";
 import { useState } from "react";
 
 import type { ObjectId, Zone } from "../adapter/types.ts";
-import { flightVeilCovers, useAnimationStore } from "../stores/animationStore.ts";
+import { flightVeilAt, flightVeilCovers, useAnimationStore } from "../stores/animationStore.ts";
 
 /** Whether a card surface must not paint because a card flight is presenting
  *  its object (see `animationStore.flightVeilScopes`), or because the surface
@@ -16,6 +16,10 @@ import { flightVeilCovers, useAnimationStore } from "../stores/animationStore.ts
 export function useFlightVeil(objectId: ObjectId, surface?: "hand" | Zone, leaving = false): boolean {
   const veiled = useAnimationStore((s) => flightVeilCovers(s, objectId, surface === "hand" ? "Hand" : surface)
     || (surface === "hand" && s.drawVeils.has(objectId)));
+  return useVeiledExit(veiled, leaving) || veiled;
+}
+
+function useVeiledExit(veiled: boolean, leaving = false): boolean {
   const isPresent = useIsPresent();
   // A surface leaving while veiled stays hidden for its whole exit animation,
   // even if the flight lands first; otherwise it would flash back into view.
@@ -26,5 +30,16 @@ export function useFlightVeil(objectId: ObjectId, surface?: "hand" | Zone, leavi
   const [exitLatched, setExitLatched] = useState(false);
   const latched = (!isPresent || leaving) && (veiled || exitLatched);
   if (latched !== exitLatched) setExitLatched(latched);
-  return veiled || latched;
+  return latched;
+}
+
+/** A cancel return conceals paint, not the real card's hit box. Unlike a
+ * regular veil, its own hand card can finish the flight before taking a press. */
+export function useHandFlightVeil(objectId: ObjectId) {
+  const veil = useAnimationStore((s) =>
+    s.drawVeils.has(objectId) || flightVeilAt(s, objectId, "Hand"));
+  const exiting = useVeiledExit(Boolean(veil));
+  const invisible = exiting || veil === true;
+  const interrupt = !invisible && typeof veil === "object" ? veil.complete : undefined;
+  return { hidden: invisible || interrupt !== undefined, invisible, interrupt };
 }

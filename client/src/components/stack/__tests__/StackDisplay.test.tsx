@@ -300,6 +300,43 @@ describe("StackDisplay real grouped surfaces", () => {
     }
   });
 
+  it("records no stack-slide wait for a cancelled cast return with another entry remaining", () => {
+    const state = seed({ printings: [printingA, printingB], grouped: false, holdCatalog: true });
+    const next = buildGameState({ ...state, stack: [state.stack[1]!] });
+    const cancelled: GameEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: 10, returned_to: "Hand" },
+    };
+    const steps = normalizeEvents([cancelled]);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]?.effects).toHaveLength(1);
+    expect(steps[0]?.effects[0]).toMatchObject({ event: cancelled, duration: 0, boardFlightPacing: 1 });
+    expect(steps[0]?.duration).toBe(0);
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.getAttribute("data-testid") === "stack-panel"
+        ? new DOMRect(200, 100, 240, 400)
+        : originalRect.call(this);
+    };
+    const { unmount } = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    try {
+      act(() => {
+        useGameStore.setState({ lastCommittedSeq: 0 });
+        const animation = useAnimationStore.getState();
+        animation.clearQueue();
+        animation.setAnimationNewState(next);
+        animation.enqueueSteps(steps, 1);
+      });
+      const step = useAnimationStore.getState().activeStep!;
+      expect(step.effects).toEqual(steps[0]!.effects);
+      expect(stackSlideWaitMs(step)).toBe(0);
+    } finally {
+      unmount();
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      act(() => useAnimationStore.getState().clearQueue());
+    }
+  });
+
   it("reports the stack-slide wait only while its slide is shown", () => {
     const state = seed({ printings: [printingA], grouped: false, holdCatalog: true });
     const next = buildGameState({

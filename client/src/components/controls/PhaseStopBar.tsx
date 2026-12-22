@@ -115,7 +115,7 @@ function usePhaseFlash(isActive: boolean, speed: number): boolean {
   return flash;
 }
 
-function getPhaseTooltip(
+export function getPhaseTooltip(
   t: PhaseTranslate,
   phase: Phase,
   scope: PhaseStopScope | undefined,
@@ -346,15 +346,6 @@ export function PhaseBarTiles({ className = "" }: { className?: string } = {}) {
       ))}
     </div>
   );
-}
-
-/**
- * The one phase tile the slim bar keeps when the hand area is too narrow for
- * all ten. It still carries its own stop control; the bar's overflow popover
- * exposes the other nine steps' stops.
- */
-export function PhaseCurrentTile({ phase }: { phase: Phase }) {
-  return <PhaseDot phase={phase} density="bar" />;
 }
 
 /** BeginCombat through EndCombat — landscape phones keep this copy in the

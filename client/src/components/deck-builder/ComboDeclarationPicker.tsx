@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 
-import type { ComboDeclaration, ComboWindow } from "../../types/bracket";
+import type { ComboDeclaration } from "../../types/bracket";
 
 interface Props {
   value: ComboDeclaration;
@@ -16,11 +16,14 @@ function buttonClass(active: boolean): string {
     : `${PRIMARY_BUTTON_CLASS} border-white/10 bg-black/20 text-slate-400 hover:bg-white/6`;
 }
 
+/**
+ * The owner's answer to the two-card-combo barometer. Since the 2026-12-14
+ * Commander Brackets update there is no follow-up window question: the engine
+ * floors every intended combo to B4 whatever `window` a saved deck carries, so a
+ * legacy `early_game`/`late_game` value still shows Intended as pressed.
+ */
 export function ComboDeclarationPicker({ value, onChange }: Props) {
   const { t } = useTranslation("deck-builder");
-  const currentWindow = value.kind === "intended" ? value.window ?? null : null;
-  const selectWindow = (window: ComboWindow | null) =>
-    onChange({ kind: "intended", window });
 
   return (
     <div className="space-y-1.5">
@@ -49,45 +52,12 @@ export function ComboDeclarationPicker({ value, onChange }: Props) {
         <button
           type="button"
           aria-pressed={value.kind === "intended"}
-          onClick={() => onChange({ kind: "intended", window: currentWindow })}
+          onClick={() => onChange({ kind: "intended", window: null })}
           className={buttonClass(value.kind === "intended")}
         >
           {t("comboBarometer.intended")}
         </button>
       </div>
-
-      {value.kind === "intended" && (
-        <div
-          className="flex flex-wrap items-center gap-1.5"
-          role="group"
-          aria-label={t("comboBarometer.windowAriaLabel")}
-        >
-          <button
-            type="button"
-            aria-pressed={value.window == null}
-            onClick={() => selectWindow(null)}
-            className={buttonClass(value.window == null)}
-          >
-            {t("comboBarometer.windowUnstated")}
-          </button>
-          <button
-            type="button"
-            aria-pressed={value.window === "early_game"}
-            onClick={() => selectWindow("early_game")}
-            className={buttonClass(value.window === "early_game")}
-          >
-            {t("comboBarometer.windowEarly")}
-          </button>
-          <button
-            type="button"
-            aria-pressed={value.window === "late_game"}
-            onClick={() => selectWindow("late_game")}
-            className={buttonClass(value.window === "late_game")}
-          >
-            {t("comboBarometer.windowLate")}
-          </button>
-        </div>
-      )}
     </div>
   );
 }

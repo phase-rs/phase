@@ -228,6 +228,7 @@ fn create_army_token(
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
         copied_face: None,
+        blocking_choice: Default::default(),
     };
 
     let proposed = ProposedEvent::CreateToken {
@@ -412,6 +413,7 @@ mod tests {
                 TokenSpec {
                     blocking_attacker: None,
                     blocking_attacker_incarnation: None,
+                    blocking_choice: Default::default(),
                     characteristics: TokenCharacteristics {
                         display_name: "Squirrel".to_string(),
                         power: Some(1),

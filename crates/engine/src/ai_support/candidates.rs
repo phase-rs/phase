@@ -484,6 +484,22 @@ pub fn candidate_actions_exact(state: &GameState) -> Vec<CandidateAction> {
                 )
             })
             .collect(),
+        WaitingFor::EntryBlockingAttackerChoice {
+            player,
+            valid_attackers,
+            ..
+        } => valid_attackers
+            .iter()
+            .map(|attacker| {
+                candidate(
+                    GameAction::ChooseTarget {
+                        target: Some(crate::types::ability::TargetRef::Object(*attacker)),
+                    },
+                    TacticalClass::Attack,
+                    Some(*player),
+                )
+            })
+            .collect(),
         WaitingFor::ReplacementChoice {
             candidate_count,
             player,
@@ -1028,6 +1044,7 @@ fn exact_owns_candidate_domain(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::EntryControllerChoice { .. }
             | WaitingFor::ReplacementDecisionOrder { .. }
             | WaitingFor::ChooseAnnouncingOpponent { .. }
@@ -1057,6 +1074,7 @@ pub fn candidate_actions_broad_with_probe(
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::EntryControllerChoice { .. }
         | WaitingFor::ReplacementDecisionOrder { .. }
         | WaitingFor::ChooseAnnouncingOpponent { .. }
@@ -4088,6 +4106,7 @@ pub fn candidate_actions_broad_with_probe(
         // (Scored by `phase_ai::policies::loop_shortcut::LoopShortcutPolicy`.)
         WaitingFor::LoopShortcut {
             proposer,
+            predicted_winner,
             schema,
             declaration,
             certificate,
@@ -4118,10 +4137,10 @@ pub fn candidate_actions_broad_with_probe(
                     Some(*proposer),
                 ));
             }
-            // CR 732.2a: a BOUNDED offer states a legal repetition count.
-            // `ShortcutDecisionSchema::is_bounded()` is the engine's single
-            // authority for "this producer narrowed the bound"; do NOT re-spell it as a
-            // comparison against `MAX_SHORTCUT_CYCLES`.
+            // CR 732.2a: an offer whose `Fixed` suggestion is a take of its own states a legal
+            // repetition count. `loop_check::offered_fixed_count` is the engine's single
+            // authority for that; do NOT re-spell it as a comparison against
+            // `MAX_SHORTCUT_CYCLES`.
             //
             // The three admissible pin states, and nothing else: an EMPTY published point set
             // (nothing to pin, so `template: None` is the complete answer), a published set
@@ -4152,7 +4171,12 @@ pub fn candidate_actions_broad_with_probe(
             };
             if let Some(n) = suggested.filter(|_| {
                 !unprovable
-                    && schema.is_bounded()
+                    && crate::analysis::loop_check::offered_fixed_count(
+                        schema,
+                        *predicted_winner,
+                        certificate,
+                    )
+                    .is_some()
                     && (schema.points.is_empty() || declaration.is_some() || !period.is_empty())
             }) {
                 v.push(candidate(

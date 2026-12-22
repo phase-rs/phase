@@ -719,6 +719,7 @@ pub fn apply_debug_action(
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 copied_face: None,
+                blocking_choice: Default::default(),
             };
             let proposed = ProposedEvent::CreateToken {
                 redirected_to: None,
@@ -1271,6 +1272,7 @@ fn route_debug_token_to_battlefield(
     );
     let copy = CopyTokenSpec {
         blocking_attacker: None,
+        blocking_choice: Default::default(),
         values: Box::new(values.clone()),
         display: super::game_object::DisplayIdentity {
             token_art: None,

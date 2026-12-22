@@ -894,6 +894,8 @@
     "collapsePanel": "Comprimi il pannello della pila",
     "expandPanelWithCount": "Mostra la pila ({{count}}), prossimo: {{next}}",
     "allTargets": "Tutti i bersagli",
+    "allTargetsIllegal": "Tutti i bersagli sono illegali",
+    "allTargetsIllegalAnnouncement": "{{name}}: tutti i bersagli sono illegali",
     "moreTargets_one": "+{{count}} altro",
     "moreTargets_other": "+{{count}} altri",
     "moreTargets_few": "+{{count}} altri",
@@ -916,7 +918,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} colori",
+    "paidColorsSpent_one": "{{count}} colore",
+    "paidColorsSpent_few": "{{count}} colori",
+    "paidColorsSpent_many": "{{count}} colori",
+    "paidColorsSpent_other": "{{count}} colori",
     "paidKicked": "potenziata",
     "paidKickedTimes": "potenziata ×{{count}}",
     "paidAdditionalCost": "costo extra",
@@ -949,6 +954,8 @@
     "chooseCreatureTokenToPopulate": "Scegli una pedina creatura da popolare",
     "chooseReturnAsAuraTarget": "Scegli un permanente da incantare",
     "chooseTokenHost": "Scegli un ospite per la pedina",
+    "chooseBlockingAttacker": "Scegli quale attaccante blocca {{name}}",
+    "chooseBlockingAttackerUnnamed": "Scegli quale attaccante blocca",
     "chooseOneHighlighted": "Scegli una delle opzioni evidenziate",
     "chooseUpToOneHighlighted": "Scegli fino a una delle opzioni evidenziate",
     "tapUntappedCreatures_one": "TAPpa {{count}} creatura STAPpata",
@@ -3373,8 +3380,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} mana",
     "detailsTitle": "Dettagli della barra",
-    "moreAria": "Mostra altri dettagli della barra"
+    "moreAria": "Mostra altri dettagli della barra",
+    "phaseGroupBeginning": "Inizio",
+    "phaseGroupCombat": "Combattimento",
+    "phaseGroupEnding": "Fine",
+    "phaseGroupSteps": "Sottofasi"
   },
   "stateDisplay": {
     "turn": {

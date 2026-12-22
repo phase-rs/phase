@@ -930,6 +930,8 @@
     "collapsePanel": "Collapse stack panel",
     "expandPanelWithCount": "Show the stack ({{count}}), next: {{next}}",
     "allTargets": "All targets",
+    "allTargetsIllegal": "All targets illegal",
+    "allTargetsIllegalAnnouncement": "{{name}}: all targets illegal",
     "moreTargets_one": "+{{count}} more",
     "moreTargets_other": "+{{count}} more",
     "moreTargets_few": "+{{count}} more",
@@ -952,7 +954,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} colors",
+    "paidColorsSpent_one": "{{count}} color",
+    "paidColorsSpent_few": "{{count}} colors",
+    "paidColorsSpent_many": "{{count}} colors",
+    "paidColorsSpent_other": "{{count}} colors",
     "paidKicked": "kicked",
     "paidKickedTimes": "kicked ×{{count}}",
     "paidAdditionalCost": "extra cost",
@@ -987,6 +992,8 @@
     "chooseCreatureTokenToPopulate": "Choose a creature token to populate",
     "chooseReturnAsAuraTarget": "Choose a permanent to enchant",
     "chooseTokenHost": "Choose a host for the token",
+    "chooseBlockingAttacker": "Choose which attacker {{name}} blocks",
+    "chooseBlockingAttackerUnnamed": "Choose which attacker it blocks",
     "chooseOneHighlighted": "Choose one of the highlighted options",
     "chooseUpToOneHighlighted": "Choose up to one of the highlighted options",
     "tapUntappedCreatures_one": "Tap {{count}} untapped creature",
@@ -3373,8 +3380,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} mana",
     "detailsTitle": "Bar details",
-    "moreAria": "Show more bar details"
+    "moreAria": "Show more bar details",
+    "phaseGroupBeginning": "Beginning",
+    "phaseGroupCombat": "Combat",
+    "phaseGroupEnding": "Ending",
+    "phaseGroupSteps": "Steps"
   },
   "stateDisplay": {
     "turn": {

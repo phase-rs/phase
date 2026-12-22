@@ -5131,6 +5131,99 @@ pub(crate) fn filter_implies_battlefield_permanent(filter: &TargetFilter) -> boo
     }
 }
 
+/// CR 305.9: whether `filter` describes only lands, which are played and never cast. True when a
+/// `Typed` term is `Land` (or an `AnyOf` of lands), an `And` has such a member, or every branch of
+/// an `Or` does.
+pub(crate) fn filter_admits_only_lands(filter: &TargetFilter) -> bool {
+    fn type_is_land(t: &TypeFilter) -> bool {
+        match t {
+            TypeFilter::Land => true,
+            TypeFilter::AnyOf(inners) => !inners.is_empty() && inners.iter().all(type_is_land),
+            TypeFilter::Creature
+            | TypeFilter::Artifact
+            | TypeFilter::Enchantment
+            | TypeFilter::Planeswalker
+            | TypeFilter::Battle
+            | TypeFilter::Kindred
+            | TypeFilter::Permanent
+            | TypeFilter::Subtype(_)
+            | TypeFilter::Non(_)
+            | TypeFilter::Instant
+            | TypeFilter::Sorcery
+            | TypeFilter::Card
+            | TypeFilter::Scheme
+            | TypeFilter::Any => false,
+        }
+    }
+    match filter {
+        TargetFilter::Typed(tf) => tf.type_filters.iter().any(type_is_land),
+        TargetFilter::And { filters } => filters.iter().any(filter_admits_only_lands),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(filter_admits_only_lands)
+        }
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
+    }
+}
+
 /// CR 108.2: the subject must be a card on every successful branch.
 /// A negated card term or one alternative alone cannot impose that requirement.
 pub(crate) fn filter_requires_card(filter: &TargetFilter) -> bool {
@@ -12245,13 +12338,28 @@ fn distinct_door_names([left, right]: [String; 2]) -> Vec<String> {
 
 /// CR 201.2a: one common name suffices, regardless of which object has
 /// additional names. A nameless object cannot match even itself.
+///
+/// CR 613.4c: with no resolving ability in scope, the parent-target referent
+/// falls back to the per-recipient object being modified ("that creature" in
+/// Mirror Box's same-name anthem), mirroring `FilterProp::Another`'s
+/// `recipient_id` branch. A missing recipient keeps the historical fail-closed
+/// `false`.
 fn shares_parent_target_name(
     state: &GameState,
     ability: Option<&ResolvedAbility>,
+    recipient_id: Option<ObjectId>,
     candidate: &[String],
 ) -> bool {
     ability
         .and_then(|ability| parent_target_names(state, ability))
+        .or_else(|| {
+            recipient_id.and_then(|id| {
+                state
+                    .objects
+                    .get(&id)
+                    .map(|obj| live_object_names(obj).into_owned())
+            })
+        })
         .is_some_and(|target| {
             candidate
                 .iter()
@@ -13386,9 +13494,14 @@ fn matches_filter_prop(
         // At runtime, this checks against the source object's name (the event context card).
         FilterProp::SameName => obj.name == source.lki.name,
         // CR 201.2a + CR 708.2a: a face-down creature with no name shares none.
-        FilterProp::SameNameAsParentTarget => {
-            shares_parent_target_name(state, source.ability, &live_object_names(obj))
-        }
+        // CR 613.4c: with no resolving ability, the referent is the
+        // per-recipient object (Mirror Box's "that creature").
+        FilterProp::SameNameAsParentTarget => shares_parent_target_name(
+            state,
+            source.ability,
+            source.recipient_id,
+            &live_object_names(obj),
+        ),
         FilterProp::SameNameAsExiledBySource => {
             crate::game::exile_links::live_links_for_source(state, source.id).any(|link| {
                 state
@@ -14491,8 +14604,15 @@ fn zone_change_record_matches_property(
         // first object target (parent target). Mirrors the live-object evaluator,
         // including its CR 201.2a reading: a nameless record (a face-down
         // permanent that departed, CR 708.2a) shares no name with anything.
+        // CR 613.4c: with no resolving ability, the referent is the
+        // per-recipient object, as in the live evaluator.
         FilterProp::SameNameAsParentTarget => {
-            shares_parent_target_name(state, source.ability, &captured_names(&record.name))
+            shares_parent_target_name(
+                state,
+                source.ability,
+                source.recipient_id,
+                &captured_names(&record.name),
+            )
         }
         // CR 608.2c + CR 400.7j + CR 608.2h: a departed member judged
         // against the resolving ability's selected target reads the same
@@ -17738,6 +17858,7 @@ mod tests {
         if let ProposedEvent::ZoneChange { enter_as_copy, .. } = &mut event {
             *enter_as_copy = Some(Box::new(crate::types::proposed_event::CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: Default::default(),
                 extra_keywords: vec![],
@@ -31424,6 +31545,7 @@ mod tests {
         {
             *enter_as_copy = Some(Box::new(CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: crate::game::game_object::DisplayIdentity {
                     display_source: crate::game::game_object::DisplaySource::Token,

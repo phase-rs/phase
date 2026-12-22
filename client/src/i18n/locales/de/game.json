@@ -894,6 +894,8 @@
     "collapsePanel": "Stapelleiste einklappen",
     "expandPanelWithCount": "Stapel anzeigen ({{count}}), als Nächstes: {{next}}",
     "allTargets": "Alle Ziele",
+    "allTargetsIllegal": "Alle Ziele illegal",
+    "allTargetsIllegalAnnouncement": "{{name}}: Alle Ziele illegal",
     "moreTargets_one": "+{{count}} weiteres",
     "moreTargets_other": "+{{count}} weitere",
     "moreTargets_few": "+{{count}} weitere",
@@ -916,7 +918,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} Mana",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} Farben",
+    "paidColorsSpent_one": "{{count}} Farbe",
+    "paidColorsSpent_few": "{{count}} Farben",
+    "paidColorsSpent_many": "{{count}} Farben",
+    "paidColorsSpent_other": "{{count}} Farben",
     "paidKicked": "verstärkt",
     "paidKickedTimes": "verstärkt ×{{count}}",
     "paidAdditionalCost": "Zusatzkosten",
@@ -949,6 +954,8 @@
     "chooseCreatureTokenToPopulate": "Wähle einen Kreaturspielstein zum Populieren",
     "chooseReturnAsAuraTarget": "Wähle eine bleibende Karte zum Verzaubern",
     "chooseTokenHost": "Wähle, woran der Spielstein angelegt wird",
+    "chooseBlockingAttacker": "Wähle, welchen Angreifer {{name}} blockt",
+    "chooseBlockingAttackerUnnamed": "Wähle, welchen Angreifer es blockt",
     "chooseOneHighlighted": "Wähle eine der hervorgehobenen Optionen",
     "chooseUpToOneHighlighted": "Wähle bis zu eine der hervorgehobenen Optionen",
     "tapUntappedCreatures_one": "Tappe {{count}} ungetappte Kreatur",
@@ -3373,8 +3380,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} Mana",
     "detailsTitle": "Details zur Leiste",
-    "moreAria": "Weitere Details zur Leiste anzeigen"
+    "moreAria": "Weitere Details zur Leiste anzeigen",
+    "phaseGroupBeginning": "Beginn",
+    "phaseGroupCombat": "Kampf",
+    "phaseGroupEnding": "Ende",
+    "phaseGroupSteps": "Schritte"
   },
   "stateDisplay": {
     "turn": {

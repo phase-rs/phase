@@ -73,7 +73,7 @@ use super::phase::{Phase, PhaseStop, PhaseStopScope, TurnDirection, TurnSegment}
 use super::player::{Player, PlayerCounterKind, PlayerId};
 use super::proposed_event::{
     AppliedReplacementKey, CopyTokenSpec, CounterCause, ProposedEvent, ReplacementId, TokenBatch,
-    TokenSpec,
+    TokenBlockingChoice, TokenSpec,
 };
 use super::replacements::ReplacementEvent;
 #[cfg(debug_assertions)]
@@ -349,6 +349,11 @@ impl<T> LazyBoxedVec<T> {
 
     pub fn as_slice(&self) -> &[T] {
         self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// Swap the contents with another `LazyBoxedVec`.
+    pub fn swap(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.0, &mut other.0);
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, T> {
@@ -13827,6 +13832,10 @@ pub struct PendingTokenBattlefieldEntry {
     /// CR 509.4: the bound attacker to block at completed battlefield entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocking_attacker: Option<ObjectIncarnationRef>,
+    /// CR 509.4: whether the blocking attacker is pinned or the token
+    /// controller's choice (`Pinned` default omitted).
+    #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+    pub blocking_choice: TokenBlockingChoice,
 }
 
 /// Synchronous access to the exact batch owner parked by a paused move.
@@ -14034,6 +14043,18 @@ impl From<EntryEventReplay> for bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyEntryPendingCounters {
     pub exceptions: Option<Vec<ContinuousModification>>,
+    /// CR 614.1c + CR 122.6 + CR 707.5: the entry counters a card's
+    /// battlefield delivery had already collected when the copied linked
+    /// choice paused it: other permanents' "enters with" replacements (Renata,
+    /// Called to the Hunt), additional-counter statics, pending ETB counters,
+    /// and the copy's intrinsic loyalty, defense or lore (CR 306.5b,
+    /// CR 310.4b, CR 714.3a). They are placed with the copy's own
+    /// choice-dependent counters in one placement once the choice is answered.
+    /// `None` when delivery collected none (liminal and token copies, and
+    /// saves from wire version 26 or earlier); the counter step then derives
+    /// the intrinsic counters itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_counters: Option<Vec<(CounterType, u32)>>,
     pub replay_entry_events: EntryEventReplay,
 }
 
@@ -14097,6 +14118,15 @@ pub enum PendingCounterPostAction {
         source_id: ObjectId,
         controller: PlayerId,
     },
+    /// CR 509.4 + CR 506.3e: finish an entrant's controller-chosen blocking
+    /// attacker before its entry events publish. Re-parked by the drain when
+    /// the prompt pauses; a resumed run sees the block already placed by the
+    /// answer handler (or recomputes 0/1 live attackers and clears the choice
+    /// on the parked entry).
+    SettleEntryBlocking {
+        object_id: ObjectId,
+        controller: PlayerId,
+    },
     FinalizeOutsideGameCardEntry {
         object_id: ObjectId,
         source_id: ObjectId,
@@ -14128,6 +14158,8 @@ pub enum PendingCounterPostAction {
         attack_destination: EntryAttackDestination,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocking_attacker: Option<ObjectIncarnationRef>,
+        #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+        blocking_choice: TokenBlockingChoice,
         source_id: ObjectId,
         controller: PlayerId,
     },
@@ -14150,8 +14182,14 @@ pub enum PendingCounterPostAction {
         attack_destination: EntryAttackDestination,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocking_attacker: Option<ObjectIncarnationRef>,
+        #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+        blocking_choice: TokenBlockingChoice,
         source_id: ObjectId,
         controller: PlayerId,
+        /// CR 508.4: this entrant's attack request is `ChooseDefender`; the
+        /// attack prompt owed before any blocking prompt.
+        #[serde(default)]
+        choose_defender: bool,
         remaining_modifications: Vec<ContinuousModification>,
         /// CR 608.2h + CR 707.9b: donor incarnation carried across the
         /// counter pause so resumed dynamic-P/T stamps halve donor values.
@@ -14201,6 +14239,8 @@ pub enum PendingCounterPostAction {
         /// CR 509.4: the bound attacker to block at completed battlefield entry.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocking_attacker: Option<ObjectIncarnationRef>,
+        #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+        blocking_choice: TokenBlockingChoice,
         attach_to: Option<AttachTarget>,
         sacrifice_at: Option<Duration>,
         created_ids: Vec<ObjectId>,
@@ -29907,6 +29947,17 @@ pub enum WaitingFor {
         )]
         purpose: AttackTargetChoicePurpose,
     },
+    /// CR 509.4 + CR 506.3e: choose which attacking creature a token put onto
+    /// the battlefield blocking blocks as it enters. The engine supplies the
+    /// complete live legal set (creatures still attacking the token
+    /// controller, a planeswalker they control, or a battle they protect);
+    /// blocking restrictions do not apply (CR 509.4b). Answered with the
+    /// existing `GameAction::ChooseTarget` object pick, never a declaration.
+    EntryBlockingAttackerChoice {
+        player: PlayerId,
+        object_id: ObjectId,
+        valid_attackers: Vec<ObjectId>,
+    },
     /// CR 103.5 + 103.5b: London mulligan — each un-kept player decides
     /// simultaneously. The `pending` list holds every player who has not yet
     /// finished the flow, each with their current mulligan count and a
@@ -33726,6 +33777,7 @@ impl WaitingFor {
             WaitingFor::MeldPairChoice { .. } => "MeldPairChoice",
             WaitingFor::MeldAttackTargetChoice { .. } => "MeldAttackTargetChoice",
             WaitingFor::EntryAttackTargetChoice { .. } => "EntryAttackTargetChoice",
+            WaitingFor::EntryBlockingAttackerChoice { .. } => "EntryBlockingAttackerChoice",
             WaitingFor::MulliganDecision { .. } => "MulliganDecision",
             WaitingFor::OpeningHandBottomCards { .. } => "OpeningHandBottomCards",
             WaitingFor::ManaPayment { .. } => "ManaPayment",
@@ -33905,6 +33957,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { player, .. }
             | WaitingFor::MeldAttackTargetChoice { player, .. }
             | WaitingFor::EntryAttackTargetChoice { player, .. }
+            | WaitingFor::EntryBlockingAttackerChoice { player, .. }
             | WaitingFor::ManaPayment { player, .. }
             | WaitingFor::ManaSourceSelection { player, .. }
             | WaitingFor::ChooseXValue { player, .. }
@@ -34189,6 +34242,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }
@@ -34491,6 +34545,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }
@@ -34708,6 +34763,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }
@@ -37694,6 +37750,26 @@ pub struct BlockDeclarationBackup {
     pub counters: Vec<(ObjectId, std::collections::BTreeMap<CounterType, u32>)>,
 }
 
+/// Presentation receipt for the most recent applied Un-card touch (no CR
+/// entry: presentation authority, not a rules fact). Runtime-only: never
+/// serialized, excluded from equality, and cleared on every successful action
+/// boundary unless that boundary is the touch it describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TouchReceipt {
+    /// The authenticated player who sent the touch (not necessarily the
+    /// Priority holder, e.g. under turn control).
+    pub actor: PlayerId,
+    /// The exact permanent incarnation that was touched.
+    pub target: ObjectIncarnationRef,
+    /// The board's revision when the engine began applying the touch. It
+    /// equals the revision the player pressed on unless something changed the
+    /// board in between, and then the press is refused.
+    pub from_revision: u64,
+    /// The board revision this touch produced; the receipt is published only
+    /// while the authoritative board is still at this revision.
+    pub at_revision: u64,
+}
+
 // A pre-entry board keeps its objects and their derived indexes together. Every
 // other field is refreshed exhaustively from live state by declare_game_state.
 macro_rules! refresh_pre_entry_context_field {
@@ -38337,6 +38413,12 @@ declare_game_state! {
     /// for a restored game.
     #[serde(skip, default)]
     pub priority_windows_opened: u64,
+    /// Presentation receipt of the latest applied Un-card touch, published only
+    /// to its actor while the board is still at the revision the touch produced.
+    /// Runtime-only: not serialized, excluded from `PartialEq`, restarts as
+    /// `None` for a restored game.
+    #[serde(skip, default)]
+    pub touch_receipt: Option<TouchReceipt>,
 
     // Runtime continuous effects (from resolved spells/abilities, not printed card text)
     #[serde(default)]
@@ -43132,6 +43214,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::OpeningHandBottomCards { .. }
         | WaitingFor::ManaPayment { .. }
@@ -43865,18 +43948,10 @@ pub(crate) fn validate_restored_event_context_pins(state: &GameState) -> Result<
     })
 }
 
-/// A historical activated tap selection never announced an exact tap count.
-/// It cannot be resumed by trusting X from some other leg of its proposal.
+/// A saved tap-X prompt resumes only beside the payment authority that binds
+/// its count, and every saved tap prompt names its selection mode.
 fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), String> {
     use serde_json::Value;
-
-    fn has_legacy_tap_count(cost: &Value) -> bool {
-        crate::types::ability::is_legacy_tap_count_x(cost)
-            || (matches!(cost["type"].as_str(), Some("Composite" | "OneOf"))
-                && cost["costs"]
-                    .as_array()
-                    .is_some_and(|legs| legs.iter().any(has_legacy_tap_count)))
-    }
 
     /// Where a tap prompt sits, which decides the payment authority it can show.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43940,16 +44015,6 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
                         }
                         _ => {}
                     }
-                }
-
-                if has_legacy_tap_count(&value["activation_cost"])
-                    || (fields.contains_key("ability_snapshot")
-                        && fields.contains_key("source_id")
-                        && has_legacy_tap_count(&value["ability_snapshot"]["cost"]))
-                {
-                    return Err(format!(
-                        "{path}: legacy tap X activation did not lock an exact count"
-                    ));
                 }
 
                 let resolution = value
@@ -51674,6 +51739,7 @@ impl GameState {
             public_state_dirty: PublicStateDirty::all_dirty(),
             state_revision: 0,
             priority_windows_opened: 0,
+            touch_receipt: None,
             transient_continuous_effects: im::Vector::new(),
             next_continuous_effect_id: 1,
             // CR 116.2c: 0 is never a valid `EndEffectGroupId`.
@@ -53576,6 +53642,8 @@ impl GameState {
         clone.state_revision = 0;
         // Monotone window counter, not game position (CR 104.4b loop detection).
         clone.priority_windows_opened = 0;
+        // Presentation receipt, not game position.
+        clone.touch_receipt = None;
         // The Auto-pass expiry count advances at every turn start of the seat's side,
         // so a position one turn cycle later would never compare equal. It is product
         // state read only by the Auto-pass pick, never game position (CR 104.4b).
@@ -56463,6 +56531,7 @@ impl GameState {
             state_revision: _,
             // Monotone counter, not game position: excluded like the interaction ledger.
             priority_windows_opened: _,
+            touch_receipt: _,
             transient_continuous_effects: _,
             next_continuous_effect_id: _,
             next_end_effect_group_id: _,
@@ -57888,6 +57957,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         state_revision: _,
         // Monotone counter, not game position: excluded like the interaction ledger.
         priority_windows_opened: _,
+        touch_receipt: _,
         transient_continuous_effects: _,
         next_continuous_effect_id: _,
         next_end_effect_group_id: _,
@@ -58660,6 +58730,7 @@ impl PartialEq for GameState {
             // `priority_windows_opened` is INTENTIONALLY excluded: a monotone counter, not game
             // position. Unlike `state_revision` (compared above and copied by `same_position`),
             // excluding it means `same_position` needs no copy.
+            // `touch_receipt` is INTENTIONALLY excluded: presentation-only, not game position.
             && self.day_night == other.day_night
             && self.spells_cast_this_turn == other.spells_cast_this_turn
             && self.most_spells_cast_by_one_previous_active_player
@@ -60736,6 +60807,7 @@ mod tests {
         );
         let copy = Box::new(crate::types::proposed_event::CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &state.objects[&object_id],
             )),
@@ -60769,6 +60841,7 @@ mod tests {
         check(
             |attack_destination| PendingCounterPostAction::FinalizeCopyTokenEntry {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 object_id,
                 name: "Goblin".to_string(),
                 enters_attacking: true,
@@ -60789,6 +60862,7 @@ mod tests {
         TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: crate::types::proposed_event::TokenCharacteristics {
                 display_name: "Squirrel".to_string(),
                 power: Some(1),
@@ -61108,6 +61182,7 @@ mod tests {
                     count: 1,
                     copy: Box::new(CopyTokenSpec {
                         blocking_attacker: None,
+                        blocking_choice: Default::default(),
                         values: Box::new(intrinsic_copiable_values(&source)),
                         display: Default::default(),
                         extra_keywords: vec![Keyword::Haste],
@@ -82035,6 +82110,24 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(json["data"]["purpose"]["cost"]["type"], "EffectCost");
         assert!(json["data"].get("gift_kind").is_none());
         let back: WaitingFor = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, prompt);
+    }
+
+    /// CR 509.4: the blocking-attacker choice prompt carries public object ids
+    /// only and round-trips through its tagged wire shape.
+    #[test]
+    fn entry_blocking_attacker_choice_round_trips() {
+        let prompt = WaitingFor::EntryBlockingAttackerChoice {
+            player: PlayerId(0),
+            object_id: ObjectId(42),
+            valid_attackers: vec![ObjectId(10), ObjectId(11)],
+        };
+        let json = serde_json::to_value(&prompt).expect("serialize blocking prompt");
+        assert_eq!(json["type"], "EntryBlockingAttackerChoice");
+        assert_eq!(json["data"]["player"], serde_json::json!(0));
+        assert_eq!(json["data"]["object_id"], serde_json::json!(42));
+        assert_eq!(json["data"]["valid_attackers"], serde_json::json!([10, 11]));
+        let back: WaitingFor = serde_json::from_value(json).expect("deserialize blocking prompt");
         assert_eq!(back, prompt);
     }
 

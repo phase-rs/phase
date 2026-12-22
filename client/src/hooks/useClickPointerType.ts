@@ -1,8 +1,12 @@
 import { useCallback, useRef, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 
 /** WebKit can label a finger's compatibility click as mouse. Keep the press on
- * this surface until its click, without carrying it into keyboard activation. */
-export function useClickPointerType(onPointerDownCapture?: (event: PointerEvent<HTMLElement>) => void) {
+ * this surface until its click, without carrying it into keyboard activation.
+ * `finishBeforePress` removes a presentation copy without consuming the press. */
+export function useClickPointerType(
+  onPointerDownCapture?: (event: PointerEvent<HTMLElement>) => void,
+  finishBeforePress?: () => void,
+) {
   const presses = useRef(new Map<number, string>());
   const released = useRef<string | undefined>(undefined);
   const takePointerType = useCallback((event: MouseEvent) => {
@@ -17,6 +21,7 @@ export function useClickPointerType(onPointerDownCapture?: (event: PointerEvent<
   return {
     handlers: {
       onPointerDownCapture: (event: PointerEvent<HTMLElement>) => {
+        if (finishBeforePress && event.isPrimary && event.button === 0) finishBeforePress();
         presses.current.set(event.pointerId, event.pointerType);
         onPointerDownCapture?.(event);
       },
@@ -33,7 +38,10 @@ export function useClickPointerType(onPointerDownCapture?: (event: PointerEvent<
         presses.current.delete(event.pointerId);
       },
       onKeyDownCapture: (event: KeyboardEvent) => {
-        if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") released.current = undefined;
+        if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+          released.current = undefined;
+          if (event.target === event.currentTarget && !event.defaultPrevented) finishBeforePress?.();
+        }
       },
     },
     takePointerType,
