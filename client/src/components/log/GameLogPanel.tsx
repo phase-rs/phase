@@ -15,13 +15,13 @@ import {
   type LogView,
 } from "../../viewmodel/logFormatting.ts";
 import {
+  exportLogEntriesJson,
   filterLogEntries,
   segmentsToPlainText,
   uniqueTurns,
 } from "../../viewmodel/logSearch.ts";
 import { LogEntry } from "./LogEntry.tsx";
 import { copyText } from "../../services/copyText";
-import { downloadGameLog } from "../../services/logExport";
 import { PEEK_LOG_ROW_SLOT } from "../modal/peekTabGeometry.ts";
 
 const EMPTY_LOG: GameLogEntry[] = [];
@@ -244,9 +244,13 @@ export function GameLogPanel() {
   );
 
   const handleExport = () => {
-    void downloadGameLog(filteredEntries).catch((error: unknown) => {
-      if (!(error instanceof DOMException && error.name === "AbortError")) console.error(error);
-    });
+    const blob = new Blob([exportLogEntriesJson(filteredEntries)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `phase-log-${Date.now()}.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleCopy = async () => {
