@@ -5370,8 +5370,7 @@ pub(crate) fn matches_target_filter_on_zone_change_after_event(
         })
         .map(|live| {
             live.snapshot_for_zone_change(record.object_id, record.from_zone, record.to_zone)
-        })
-        .or_else(|| state.zone_change_after_appearance(record).cloned());
+        });
     let Some(mut post_move) = after_event_snapshot else {
         return matches_target_filter_on_zone_change_record_licensed(
             state, record, licensed, filter, ctx,

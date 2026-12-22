@@ -53481,6 +53481,37 @@ fn enchanted_permanent_graveyard_subjects_default_to_battlefield_origin() {
     );
 }
 
+/// CR 603.6c + CR 603.10a: assert that a trigger's EFFECTIVE source-zone
+/// constraint is unrestricted, mirroring the runtime precedence in
+/// `trigger_matchers::match_changes_zone` / `zone_change_origin`: a non-empty
+/// `zone_change_clauses` list supersedes the scalar fields and each leg is
+/// read through its own `origin`; otherwise a non-empty `origin_zones` takes
+/// precedence over the scalar `origin`; otherwise `origin: None` means `Any`.
+/// A plain `origin == None` check alone would miss a battlefield-only
+/// `origin_zones` or clause leg.
+fn assert_effective_origin_is_unrestricted(def: &TriggerDefinition, card: &str) {
+    if !def.zone_change_clauses.is_empty() {
+        for (index, clause) in def.zone_change_clauses.iter().enumerate() {
+            assert!(
+                matches!(clause.origin, OriginConstraint::Any),
+                "{card}: zone_change_clauses[{index}].origin supersedes the scalar origin fields at runtime and must be Any, got {:?}",
+                clause.origin
+            );
+        }
+        return;
+    }
+    assert!(
+        def.origin_zones.is_empty(),
+        "{card}: origin_zones takes precedence over scalar origin at runtime and must not restrict the source zone, got {:?}",
+        def.origin_zones
+    );
+    assert_eq!(
+        def.origin, None,
+        "{card}: scalar origin must be None (Any) at runtime, got {:?}",
+        def.origin
+    );
+}
+
 #[test]
 fn card_subjects_and_from_anywhere_keep_unrestricted_origin() {
     // Sand Scout (verbatim Oracle text; absent from the fixture): "land cards
@@ -53491,6 +53522,7 @@ fn card_subjects_and_from_anywhere_keep_unrestricted_origin() {
     );
     assert_eq!(sand_scout.mode, TriggerMode::ChangesZoneAll);
     assert_eq!(sand_scout.origin, None);
+    assert_effective_origin_is_unrestricted(&sand_scout, "Sand Scout");
     assert_eq!(sand_scout.destination, Some(Zone::Graveyard));
     assert!(sand_scout.batched);
     let Some(TargetFilter::Typed(tf)) = &sand_scout.valid_card else {
@@ -53526,6 +53558,7 @@ fn card_subjects_and_from_anywhere_keep_unrestricted_origin() {
         .expect("The War Doctor must have an exile leg");
     assert_eq!(exile_card.mode, TriggerMode::ChangesZone);
     assert_eq!(exile_card.origin, None);
+    assert_effective_origin_is_unrestricted(exile_card, "The War Doctor");
     assert!(exile_card.batched);
     let Some(TargetFilter::Typed(tf)) = &exile_card.valid_card else {
         panic!(
