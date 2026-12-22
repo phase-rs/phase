@@ -3639,6 +3639,7 @@ fn a_shared_life_loss_is_reported_for_the_team() {
     state.waiting_for = WaitingFor::Priority { player: P2 };
     let mut runner = GameRunner::from_state(state);
 
+    assert!(!runner.state().players[1].library.is_empty());
     runner.cast(spell).target_player(P0).commit();
     let mut losses = Vec::new();
     for _ in 0..4 {
@@ -3659,7 +3660,6 @@ fn a_shared_life_loss_is_reported_for_the_team() {
         );
     }
 
-    assert!(!runner.state().players[1].library.is_empty());
     let row = |player: PlayerId, name: &str| {
         vec![
             LogSegment::PlayerName {
