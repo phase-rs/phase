@@ -1336,10 +1336,11 @@ fn v0_147_1_save_is_refused_for_an_existing_conditional_entry_replacement() {
     }
 }
 
-/// CR 614.12: Gev's unconditional replacement counts opponents who lost life,
-/// which a co-entrant's life payment can change, so an existing Gev refuses the
-/// save; a Gev entering with the batch must not reach its co-entrants at all,
-/// so it refuses the save too.
+/// CR 614.12: Gev's unconditional replacement puts a counter count read from
+/// the game, and the reader refuses any save with such a resident definition
+/// without checking whether it matches a remaining entrant or whether its count
+/// could change during the batch. A Gev entering with the batch must not reach
+/// its co-entrants at all, so it refuses the save too.
 #[test]
 fn v0_147_1_save_is_refused_for_an_entry_replacement_for_other_permanents() {
     let db = crate::support::shared_card_db().unwrap();
@@ -1355,7 +1356,7 @@ fn v0_147_1_save_is_refused_for_an_entry_replacement_for_other_permanents() {
     assert_battlefield_batch_save_refused(&co_entering.wire(), "co-entering Gev");
 }
 
-/// CR 614.12a + CR 614.13a: a card still to enter that needs the pre-entry
+/// CR 614.12 + CR 614.12a: a card still to enter that needs the pre-entry
 /// board (Clone) refuses a save that never captured it, whether the batch
 /// lists it as a request or as a plain id; a captured board lets it load.
 #[test]
