@@ -3903,11 +3903,16 @@ fn repeatable_base(state: &GameState, d: &Declaration<'_>, price: &ManaCost) -> 
             match base {
                 ManaCost::Cost { generic, .. } => *generic,
                 ManaCost::NoCost => 0,
-                _ => return false,
+                ManaCost::SelfManaCost
+                | ManaCost::SelfManaValue
+                | ManaCost::SelfManaCostReduced { .. } => return false,
             },
             |total, cost| match cost {
                 ManaCost::Cost { generic, .. } => total.checked_add(*generic),
-                _ => None,
+                ManaCost::NoCost
+                | ManaCost::SelfManaCost
+                | ManaCost::SelfManaValue
+                | ManaCost::SelfManaCostReduced { .. } => None,
             },
         )
         .is_none()
@@ -4087,7 +4092,15 @@ pub(super) fn repeatable_declaration(
     let keyword = match origin {
         AdditionalCostOrigin::Squad => Kind::Squad,
         AdditionalCostOrigin::Replicate => Kind::Replicate,
-        _ => return None,
+        AdditionalCostOrigin::Kicker
+        | AdditionalCostOrigin::Casualty
+        | AdditionalCostOrigin::Offspring
+        | AdditionalCostOrigin::Conspire
+        | AdditionalCostOrigin::Bargain
+        | AdditionalCostOrigin::Teamwork
+        | AdditionalCostOrigin::Gift
+        | AdditionalCostOrigin::Printed
+        | AdditionalCostOrigin::Other => return None,
     };
     for tier in [
         &face.keywords[..],
@@ -4095,16 +4108,17 @@ pub(super) fn repeatable_declaration(
         &spell.keywords,
         visible,
     ] {
-        let mut instances = tier.iter().filter(|kw| {
-            matches!(
-                (keyword, kw),
-                (Kind::Squad, Keyword::Squad(_)) | (Kind::Replicate, Keyword::Replicate(_))
-            )
+        // `None` marks an instance of this keyword without a mana cost.
+        let mut instances = tier.iter().filter_map(|kw| match (keyword, kw) {
+            (Kind::Squad, Keyword::Squad(c)) => Some(Some(c)),
+            (Kind::Replicate, Keyword::Replicate(cost)) => Some(match cost {
+                ReplicateCost::Mana(c) => Some(c),
+                ReplicateCost::TapOne(_) | ReplicateCost::PayEnergy(_) => None,
+            }),
+            _ => None,
         });
-        match instances.next()? {
-            Keyword::Squad(c) | Keyword::Replicate(ReplicateCost::Mana(c))
-                if c == price && instances.next().is_none() => {}
-            _ => return None,
+        if instances.next()? != Some(price) || instances.next().is_some() {
+            return None;
         }
     }
     // CR 702.56a: mirror the queue's Replicate-only feasibility check.

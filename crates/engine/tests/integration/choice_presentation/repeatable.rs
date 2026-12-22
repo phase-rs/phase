@@ -167,7 +167,15 @@ fn keyword(origin: Origin, c: ManaCost) -> Keyword {
     match origin {
         Origin::Squad => Keyword::Squad(c),
         Origin::Replicate => Keyword::Replicate(ReplicateCost::Mana(c)),
-        _ => panic!(),
+        Origin::Kicker
+        | Origin::Casualty
+        | Origin::Offspring
+        | Origin::Conspire
+        | Origin::Bargain
+        | Origin::Teamwork
+        | Origin::Gift
+        | Origin::Printed
+        | Origin::Other => panic!("{origin:?} is not repeatable"),
     }
 }
 fn question(r: &GameRunner, id: ObjectId, origin: Origin, c: &str, n: u32) -> Value {
@@ -1712,11 +1720,15 @@ fn symbolic() {
                     .is_empty());
                 continue;
             }
-            let expected = match (&c, case.origin) {
-                (ManaCost::SelfManaCost, Origin::Replicate) => price("{1}{R}"),
-                (ManaCost::SelfManaValue, Origin::Replicate) => price("{2}"),
-                (ManaCost::SelfManaCostReduced { .. }, Origin::Replicate) => price("{R}"),
-                _ => c.clone(),
+            let expected = if case.origin == Origin::Replicate {
+                match &c {
+                    ManaCost::SelfManaCost => price("{1}{R}"),
+                    ManaCost::SelfManaValue => price("{2}"),
+                    ManaCost::SelfManaCostReduced { .. } => price("{R}"),
+                    ManaCost::NoCost | ManaCost::Cost { .. } => c.clone(),
+                }
+            } else {
+                c.clone()
             };
             assert_eq!(offer(&fresh, spell).0, &addition(expected));
             if c == price("{X}") && case.name == PYRO {
