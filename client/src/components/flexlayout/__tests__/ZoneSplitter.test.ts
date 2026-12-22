@@ -370,6 +370,9 @@ describe("saved grid boundary", () => {
       fireEvent.pointerDown(separator, { pointerId: 1, clientY: 600 });
       fireEvent.pointerMove(separator, { pointerId: 1, clientY: 598 });
       expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 19.2, pxCap: 147 });
+      // Pushing down against the floor moves nothing, so it keeps the default rather than saving a custom height.
+      fireEvent.pointerMove(separator, { pointerId: 1, clientY: 640 });
+      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 18, pxCap: 150 });
     } finally {
       document.documentElement.style.removeProperty("--hand-band-floor");
     }
