@@ -939,7 +939,7 @@ describe("useNudgeYieldsToCards subscriptions", () => {
     draw("sandbox", 30);
     await flushMutations();
     // No hint is wanted for a while: afterwards the order decides afresh.
-    hint?.remove();
+    document.querySelector("[data-rail-nudge]")?.remove();
     hint = null;
     rerender({ wanted: [] });
     rerender({ wanted: ["flow", "sandbox"] });
