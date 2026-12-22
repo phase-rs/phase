@@ -80,6 +80,7 @@ import { useAudioContext } from "../audio/useAudioContext.ts";
 import { AnimationOverlay } from "../components/animation/AnimationOverlay.tsx";
 import { TriggerTagLayer } from "../components/animation/TriggerTagLayer.tsx";
 import { CardTurnLayer } from "../components/animation/CardTurnLayer.tsx";
+import { MeldPictureProbes } from "../components/animation/MeldPictureProbes.tsx";
 import { RevealOverlay } from "../components/animation/RevealOverlay.tsx";
 import { TurnBanner } from "../components/animation/TurnBanner.tsx";
 import { DiceRollOverlay } from "../components/animation/DiceRollOverlay.tsx";
@@ -2773,6 +2774,7 @@ function GamePageContent({
           <TriggerTagLayer />
           {/* Transformed and turned-face-up cards turning over on the board */}
           <CardTurnLayer />
+          <MeldPictureProbes />
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
           <TurnBanner />

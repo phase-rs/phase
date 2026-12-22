@@ -9,12 +9,14 @@ import { cancelDrawTails, cancelPresentationTails } from "../../../animation/pre
 import { audioManager } from "../../../audio/AudioManager.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
+import { MELDED_CARD_SCALE } from "../../board/boardSizing.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { ArtCropCard } from "../../card/ArtCropCard.tsx";
 import { MeldForgeAnimation } from "../MeldForgeAnimation.tsx";
+import { MeldPictureProbes } from "../MeldPictureProbes.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: () => ({ src: "/back.png", isLoading: false }),
@@ -303,6 +305,95 @@ describe("MeldForgeAnimation handoff", () => {
     expect(veiled()).toEqual([]);
     expect(onComplete).toHaveBeenCalled();
     expect(cues.cancelled).toBe(true);
+  });
+
+  const GISELA = "Gisela, the Broken Blade";
+  const BRUNA = "Bruna, the Fading Light";
+  const card = (id: number, name: string, extra: Partial<GameObject> = {}) =>
+    buildGameObject({ id, name, zone: "Battlefield", display_visible_to_viewer: true, ...extra });
+  const seedPair = (extra: Partial<GameObject> = {}) => useGameStore.setState({
+    gameState: buildGameState({
+      objects: buildObjectMap(card(SURVIVOR, GISELA, extra), card(PARTNER, BRUNA, extra)),
+      battlefield: [SURVIVOR, PARTNER],
+    }),
+  });
+
+  /** An art-crop tile on the board: a landscape box. */
+  function boardTile() {
+    render(<div data-permanent-card={SURVIVOR}><div>what the tile painted</div></div>);
+    const element = tile();
+    Object.defineProperty(element, "offsetWidth", { configurable: true, value: 140 });
+    Object.defineProperty(element, "offsetHeight", { configurable: true, value: 100 });
+  }
+
+  it("forges upright cards from landscape tiles, and lands on the tile's own box", () => {
+    seedPair();
+    boardTile();
+    const { request } = present();
+
+    expect(request.cardSize).toEqual({ width: 100, height: 140 });
+    expect(request.source.size).toBeCloseTo(1.4);
+    expect(request.tileSize).toEqual({ width: 140 * MELDED_CARD_SCALE, height: 100 * MELDED_CARD_SCALE });
+  });
+
+  const picture = (name: string) =>
+    screen.getByTestId("meld-forge-animation").querySelector(`img[alt="${name}"]`)!;
+
+  it("shows a card as its tile stood until its picture has loaded", () => {
+    seedPair();
+    boardTile();
+    const { request } = present();
+    render(<MeldForgeAnimation {...request} onComplete={() => {}} />);
+    const standIns = () => [...document.querySelectorAll<HTMLElement>("[data-tile-stand-in]")];
+
+    expect(standIns()).toHaveLength(1);
+    expect(standIns()[0].textContent).toContain("what the tile painted");
+    // As wide as the upright card, at the tile's own shape.
+    expect(standIns()[0].style.transform).toContain(`scale(${100 / 140})`);
+
+    fireEvent.load(picture(GISELA));
+    expect(standIns()).toHaveLength(0);
+  });
+
+  it("gives the finished card the board's text look until its picture has loaded", () => {
+    seedPair();
+    boardTile();
+    const { request } = present();
+    render(<MeldForgeAnimation {...request} onComplete={() => {}} />);
+    const textLook = () => screen.queryAllByRole("img", { name: RESULT, hidden: true })
+      .filter((element) => element.tagName === "DIV");
+
+    expect(textLook()).toHaveLength(1);
+    fireEvent.load(picture(RESULT));
+    expect(textLook()).toHaveLength(0);
+  });
+
+  const queued = () => useAnimationStore.setState({
+    animationNewState: stateWith(melded()),
+    queue: [{
+      effects: [{ event: { type: "Melded", data: { object_id: SURVIVOR, partner_id: PARTNER, controller: 0 } }, duration: LENGTH }],
+      duration: LENGTH,
+      snapshotSeq: SEQ,
+    }],
+  });
+  const lookedUp = () => new Set(vi.mocked(useCardImage).mock.calls.map(([name]) => name));
+
+  it("loads a queued meld's pictures before its forge", () => {
+    seedPair();
+    vi.mocked(useCardImage).mockClear();
+    queued();
+    render(<MeldPictureProbes />);
+
+    expect(lookedUp()).toEqual(new Set([GISELA, BRUNA, RESULT]));
+  });
+
+  it("loads nothing of a face-down card ahead of the forge", () => {
+    seedPair({ face_down: true });
+    vi.mocked(useCardImage).mockClear();
+    queued();
+    render(<MeldPictureProbes />);
+
+    expect(lookedUp()).toEqual(new Set([RESULT]));
   });
 
   it("shows and looks up nothing of face-down cards", () => {

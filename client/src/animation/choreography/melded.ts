@@ -1,10 +1,10 @@
 import { audioManager } from "../../audio/AudioManager.ts";
-import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
+import type { MeldForgePiece, MeldStandIn } from "../../components/animation/MeldForgeAnimation.tsx";
 import { FORGE_YELLOW } from "../../components/animation/particleEffects.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { faceKey, tilePictureRequest } from "../cardTurn.ts";
+import { copyTileFace, faceKey, tilePictureRequest } from "../cardTurn.ts";
 import { tileAngle, tileZoom } from "../tilePose.ts";
 import { MELDED_CARD_SCALE } from "../../components/board/boardSizing.ts";
 import { MELD_FORGE_PHASES } from "../types.ts";
@@ -40,25 +40,41 @@ export const presentMelded: Choreography = (effect, context) => {
       ?? document.querySelector<HTMLElement>(`[data-permanent-card][data-grouped-ids~="${objectId}"]`);
     if (!tile?.offsetWidth) return null;
     const zoom = tileZoom(tile);
-    return { tilt: tileAngle(tile), width: tile.offsetWidth * zoom, height: tile.offsetHeight * zoom, zoom };
+    return { tile, tilt: tileAngle(tile), width: tile.offsetWidth * zoom, height: tile.offsetHeight * zoom, zoom };
   };
   const poses = { [object_id]: pose(object_id), [partner_id]: pose(partner_id) };
   const posed = poses[object_id] ?? poses[partner_id];
-  // A tapped card's rect is landscape; the forge works in portrait.
+  // The forge works with upright cards: an art-crop tile is landscape, as is a
+  // tapped card's rect.
+  const upright = ({ width, height }: { width: number; height: number }) =>
+    ({ width: Math.min(width, height), height: Math.max(width, height) });
   const cardSize = posed
-    ? { width: posed.width, height: posed.height }
+    ? upright(posed)
     : measured.length > 0
-    ? {
-        width: Math.min(measured[0].width, measured[0].height),
-        height: Math.max(measured[0].width, measured[0].height),
-      }
+    ? upright(measured[0])
     : MELD_FALLBACK_CARD_SIZE;
+  // What a card's tile paints now, to stand for it while its picture loads.
+  const standIn = (tile: HTMLElement): MeldStandIn => {
+    const node = copyTileFace(tile);
+    const { offsetWidth: width, offsetHeight: height } = tile;
+    const paint = window.getComputedStyle(tile);
+    node.style.opacity = paint.opacity;
+    // Out of the board, the copy no longer inherits the board's card sizes.
+    for (const name of ["--card-w", "--art-crop-w"]) node.style.setProperty(name, `${width}px`);
+    for (const name of ["--card-h", "--art-crop-h"]) node.style.setProperty(name, `${height}px`);
+    for (const name of ["--screen-scale", "--deco-scale"]) {
+      node.style.setProperty(name, paint.getPropertyValue(name));
+    }
+    return { node, width, height };
+  };
   // A face-down card gets no picture and no name.
   const hidden = (objectId: number) =>
     useGameStore.getState().gameState?.objects[objectId]?.face_down === true;
   const piece = (objectId: number, rect: DOMRect | null, side: -1 | 1): MeldForgePiece => {
     const at = rect ? classic.center(rect) : null;
+    const tile = poses[objectId]?.tile;
     return {
+      standIn: tile ? standIn(tile) : undefined,
       snapshot: hidden(objectId) ? null : visiblePreEventSnapshot(objectId),
       offset: at
         ? { x: at.x - center.x, y: at.y - center.y }
@@ -73,6 +89,11 @@ export const presentMelded: Choreography = (effect, context) => {
   // Set by the forge when it is cancelled; its blows still to come check it.
   const cues = { cancelled: false };
   const cancelled = () => cues.cancelled || context.presentationLifetime?.aborted === true;
+  // The melded tile's own layout box is a card tile's, before the board's zoom:
+  // landscape where the tiles are art crops.
+  const tileBox = posed
+    ? { width: posed.width / posed.zoom, height: posed.height / posed.zoom }
+    : cardSize;
   // The forge holds both board cards hidden until the update has committed.
   classic.spawnMeldForge({
     survivorId: object_id,
@@ -85,10 +106,9 @@ export const presentMelded: Choreography = (effect, context) => {
       ? tilePictureRequest(melded, usePreferencesStore.getState().battlefieldCardDisplay)
       : null,
     cues,
-    // The melded tile's own layout box: a card's, before the board's zoom.
     tileSize: {
-      width: (cardSize.width / (posed?.zoom ?? 1)) * MELDED_CARD_SCALE,
-      height: (cardSize.height / (posed?.zoom ?? 1)) * MELDED_CARD_SCALE,
+      width: tileBox.width * MELDED_CARD_SCALE,
+      height: tileBox.height * MELDED_CARD_SCALE,
     },
     center,
     cardSize,

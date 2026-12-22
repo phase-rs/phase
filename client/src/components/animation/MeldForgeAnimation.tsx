@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 
 import type { ObjectId } from "../../adapter/types.ts";
@@ -13,11 +13,19 @@ import { useAnimationStore } from "../../stores/animationStore.ts";
 import type { RGB } from "./particleSystem.ts";
 import { forgeHeatColor } from "./particleEffects.ts";
 import { MELDED_CARD_SCALE } from "../board/boardSizing.ts";
+import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import {
   ResolvedAnimationImage,
   type AnimationImageSnapshot,
 } from "./ResolvedAnimationImage.tsx";
 import { TilePictureProbe } from "./TilePictureProbe.tsx";
+
+/** A copy of what a board tile painted, at the tile's own layout size. */
+export interface MeldStandIn {
+  node: HTMLElement;
+  width: number;
+  height: number;
+}
 
 /** One card of the meld pair, as it looked on the board before melding. */
 export interface MeldForgePiece {
@@ -27,6 +35,7 @@ export interface MeldForgePiece {
   /** The angle and size, against `cardSize`, its tile stands at. */
   tilt: number;
   size: number;
+  standIn?: MeldStandIn;
 }
 
 interface MeldForgeAnimationProps {
@@ -91,21 +100,66 @@ function strikeSquash(): { times: number[]; scaleX: number[]; scaleY: number[] }
   return { times, scaleX, scaleY };
 }
 
-function CardFace({ snapshot }: { snapshot: AnimationImageSnapshot | null }) {
+/** The card as its tile stood, as wide as the piece and centred on it. */
+function TileStandIn({ standIn, width }: { standIn: MeldStandIn; width: number }) {
+  const host = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    host.current?.append(standIn.node);
+    return () => standIn.node.remove();
+  }, [standIn]);
+  return (
+    <div
+      ref={host}
+      data-tile-stand-in=""
+      style={{
+        position: "absolute",
+        left: "50%",
+        top: "50%",
+        width: standIn.width,
+        height: standIn.height,
+        transform: `translate(-50%, -50%) scale(${width / standIn.width})`,
+      }}
+    />
+  );
+}
+
+/** The board tile's look for a card with no picture yet. */
+function textLook(snapshot: AnimationImageSnapshot | null): ReactNode {
+  return snapshot
+    ? <CardArtFallback name={snapshot.cardName} className="absolute inset-0 h-full w-full" />
+    : undefined;
+}
+
+/**
+ * A card's whole picture. `pending` lies under it until it has loaded, so the
+ * card is never dark or missing while it does.
+ */
+function CardFace({ snapshot, pending }: { snapshot: AnimationImageSnapshot | null; pending?: ReactNode }) {
+  const [loaded, setLoaded] = useState(false);
   const fallback = (
     <div className="flex h-full w-full items-center justify-center bg-black/70 p-1 text-center text-[0.6rem] text-white">
       {snapshot?.cardName}
     </div>
   );
-  if (!snapshot) return fallback;
-  return (
+  if (!snapshot) return pending ?? fallback;
+  const picture = (
     <ResolvedAnimationImage
       snapshot={snapshot}
       size="normal"
       alt={snapshot.cardName}
-      fallback={fallback}
-      style={{ width: "100%", height: "100%", objectFit: "cover" }}
+      fallback={pending === undefined ? fallback : null}
+      decoding="sync"
+      onReady={() => setLoaded(true)}
+      // Positioned, so the picture paints over what stands in for it.
+      style={{ position: "relative", width: "100%", height: "100%", objectFit: "cover" }}
     />
+  );
+  if (pending === undefined) return picture;
+  return (
+    <div className="relative h-full w-full">
+      {!loaded && pending}
+      {picture}
+    </div>
   );
 }
 
@@ -153,7 +207,12 @@ function ForgePiece({
         }}
         transition={{ duration, times: HEAT_TIMES }}
       >
-        <CardFace snapshot={piece.snapshot} />
+        <CardFace
+          snapshot={piece.snapshot}
+          pending={piece.standIn
+            ? <TileStandIn standIn={piece.standIn} width={cardSize.width} />
+            : textLook(piece.snapshot)}
+        />
       </motion.div>
       {/* Hot-metal glow washing over the card as it heats. */}
       <motion.div
@@ -439,7 +498,7 @@ export function MeldForgeAnimation({
                 boxShadow: `0 0 32px 8px ${css(forgeHeatColor(0.75), 0.7)}`,
               }}
             >
-              <CardFace snapshot={result} />
+              <CardFace snapshot={result} pending={textLook(result)} />
               {/* The revealed face cools from forge heat to its printed colors. */}
               <motion.div
                 aria-hidden="true"
