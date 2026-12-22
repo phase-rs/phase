@@ -262,7 +262,7 @@ describe("GameOverScreen — reviewing the board after the game", () => {
 
   it("shows no totals from a board that is not the final one", async () => {
     useMultiplayerStore.setState({ activePlayerId: 0 });
-    setGameStoreForTest({ gameState: table({ waiting_for: { type: "Priority", data: { player: 0 } } }) });
+    setGameStoreForTest({ gameState: { ...table(), waiting_for: { type: "Priority", data: { player: 0 } } } });
     renderResult();
     act(() => useGameStore.setState({ waitingFor: { type: "GameOver", data: { winner: 2 } } }));
     expect(await screen.findByRole("button", { name: "Final board unavailable" })).toBeInTheDocument();
