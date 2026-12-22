@@ -12,6 +12,7 @@ use engine::types::game_state::{
     CastPaymentMode, CopyChoiceMode, TargetSelectionConstraint, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, TrackedSetId};
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::object_data::AttachTarget;
 use engine::types::phase::Phase;
@@ -98,10 +99,6 @@ fn advance_to_prompt_or_empty_stack(runner: &mut GameRunner) {
     );
 }
 
-fn move_to_graveyard(runner: &mut GameRunner, id: ObjectId) {
-    engine::game::zones::move_to_zone(runner.state_mut(), id, Zone::Graveyard, &mut Vec::new());
-}
-
 // ---------------------------------------------------------------------------
 // Row 1: Gendered intervening-if "if you cast him" (CR 603.4 + CR 601.2)
 // ---------------------------------------------------------------------------
@@ -184,10 +181,23 @@ fn uldaros_theorix_trigger_fires_only_when_cast() {
             .act(GameAction::CastSpell {
                 object_id: zombify,
                 card_id: zombify_card,
-                targets: vec![uldaros],
+                targets: vec![],
                 payment_mode: CastPaymentMode::Auto,
             })
             .expect("cast Zombify targeting Uldaros Theorix");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ),
+            "casting Zombify must open TargetSelection, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(uldaros)),
+            })
+            .expect("select Uldaros Theorix as Zombify target");
         advance_to_prompt_or_empty_stack(&mut runner);
 
         assert!(
@@ -524,10 +534,23 @@ fn uldaros_theorix_partial_graveyard_departure_still_exiles_surviving_target() {
             .act(GameAction::CastSpell {
                 object_id: cling,
                 card_id: cling_card,
-                targets: vec![bear],
+                targets: vec![],
                 payment_mode: CastPaymentMode::Auto,
             })
             .expect("P1 casts Cling to Dust on Bear");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ),
+            "casting Cling to Dust must open TargetSelection, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bear)),
+            })
+            .expect("P1 targets Grizzly Bears with Cling to Dust");
 
         // Resolve Cling to Dust and then Uldaros's ETB trigger.
         advance_to_prompt_or_empty_stack(&mut runner);
@@ -589,10 +612,23 @@ fn uldaros_theorix_partial_graveyard_departure_still_exiles_surviving_target() {
             .act(GameAction::CastSpell {
                 object_id: cling,
                 card_id: cling_card,
-                targets: vec![bear],
+                targets: vec![],
                 payment_mode: CastPaymentMode::Auto,
             })
             .expect("P1 exiles sole target");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ),
+            "casting Cling to Dust must open TargetSelection, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bear)),
+            })
+            .expect("P1 targets Grizzly Bears with Cling to Dust");
         advance_to_prompt_or_empty_stack(&mut runner);
 
         assert!(runner.state().stack.is_empty());
@@ -959,15 +995,23 @@ fn cast_copy_of_aura_announces_enchant_target_and_attaches_as_token() {
         let host = sc.add_creature(P1, "Hill Giant", 3, 3).id();
         let uldaros = add_uldaros_to_hand(&mut sc, P0);
         let pacifism = sc
-            .add_enchantment_to_hand_from_oracle(P0, "Pacifism", PACIFISM)
+            .add_spell_to_graveyard(P0, "Pacifism", false)
+            .as_enchantment()
             .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], PACIFISM)
             .with_mana_cost(ManaCost::Cost {
                 shards: vec![ManaCostShard::White],
                 generic: 1,
             })
             .id();
         let mut runner = sc.build();
-        move_to_graveyard(&mut runner, pacifism);
+        assert!(
+            runner.state().objects[&pacifism]
+                .keywords
+                .iter()
+                .any(|kw| matches!(kw, Keyword::Enchant(_))),
+            "reach-guard: Pacifism must carry parsed Keyword::Enchant"
+        );
 
         cast_from_hand(&mut runner, uldaros);
         advance_to_prompt_or_empty_stack(&mut runner);
@@ -1027,19 +1071,26 @@ fn cast_copy_of_aura_announces_enchant_target_and_attaches_as_token() {
         sc.with_mana_pool(P0, uldaros_mana_pool());
         let uldaros = add_uldaros_to_hand(&mut sc, P0);
         let land_aura = sc
-            .add_enchantment_to_hand_from_oracle(
-                P0,
-                "Wild Growth",
+            .add_spell_to_graveyard(P0, "Wild Growth", false)
+            .as_enchantment()
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(
+                &["Enchant"],
                 "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.",
             )
-            .with_subtypes(vec!["Aura"])
             .with_mana_cost(ManaCost::Cost {
                 shards: vec![ManaCostShard::Green],
                 generic: 0,
             })
             .id();
         let mut runner = sc.build();
-        move_to_graveyard(&mut runner, land_aura);
+        assert!(
+            runner.state().objects[&land_aura]
+                .keywords
+                .iter()
+                .any(|kw| matches!(kw, Keyword::Enchant(_))),
+            "reach-guard: Wild Growth must carry parsed Keyword::Enchant"
+        );
 
         cast_from_hand(&mut runner, uldaros);
         advance_to_prompt_or_empty_stack(&mut runner);

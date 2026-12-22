@@ -15050,8 +15050,9 @@ pub(super) fn parse_exile_ast(
     // CR 115.1 + CR 205.2a: Strip any interior "of each card type" target
     // constraint before `split_counterless_enter_counters` and thread the same
     // slice through `parse_target_with_ctx`, `compound_exile_origin_scan`, and
-    // `compose_exile_graveyard_origin_and_target` so `target_input.strip_suffix(rem)`
-    // stays consistent. The constraint itself is attached during assembly.
+    // `compose_exile_graveyard_origin_and_target` so `target_input`'s suffix
+    // alignment with `rem` stays consistent. The constraint itself is attached
+    // during assembly.
     let stripped_distinct = super::lower::strip_distinct_card_types_target_phrase(rest_text);
     let exile_text = stripped_distinct.as_deref().unwrap_or(rest_text);
     let (target_input, pre_lifted_counters) = super::split_counterless_enter_counters(exile_text);

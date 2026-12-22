@@ -36900,7 +36900,7 @@ mod tests {
         // the departed graveyard card still participate so the group stays valid.
         let bear_pin = ObjectIncarnationRef::of(bear, state.objects[&bear].incarnation);
         let ring_pin = ObjectIncarnationRef::of(ring, state.objects[&ring].incarnation);
-        let _ = crate::game::zones::move_to_zone(&mut state, bear, Zone::Exile, &mut Vec::new());
+        crate::game::zones::move_to_zone(&mut state, bear, Zone::Exile, &mut Vec::new());
         let bear_ref = TargetRef::Object(bear);
         let ring_ref = TargetRef::Object(ring);
         let occurrences = vec![(&bear_ref, Some(bear_pin)), (&ring_ref, Some(ring_pin))];
