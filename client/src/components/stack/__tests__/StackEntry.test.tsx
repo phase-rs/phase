@@ -67,23 +67,26 @@ describe("StackEntry", () => {
   describe("while a copy of the source is on its way to the entry", () => {
     const FIRST = 71;
     const SECOND = 72;
+    const THIRD = 73;
     const ability = buildStackEntry({
       id: FIRST, source_id: 42, controller: 0,
       kind: { type: "ActivatedAbility", data: { source_id: 42, ability: { targets: [], description: "{R}: This creature gets +1/+0 until end of turn." } } },
     });
-    const show = () => {
+    const show = (props: { groupedObjectIds?: number[]; failedMemberIds?: number[] } = {}) => {
       useGameStore.setState({
         gameState: createGameState({ objects: buildObjectMap(buildGameObject({ id: 42, name: "Shivan Dragon" })), stack: [ability] }),
       });
       return render(<StackEntry calloutOpen entry={ability} groupedObjectIds={[FIRST, SECOND]} groupCount={2}
-        index={0} isTop={false} cardSize={{ width: 112, height: 156 }} />);
+        index={0} isTop={false} cardSize={{ width: 112, height: 156 }} {...props} />);
     };
     /** The text bubble looks for its place on the frame after it mounts. */
     const placed = () => act(async () => {
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
     });
     const count = () => screen.queryByTestId("stack-group-count")?.textContent;
-    afterEach(() => useAnimationStore.getState().unveilFlight([FIRST, SECOND]));
+    afterEach(() => {
+      for (const id of [FIRST, SECOND, THIRD]) useAnimationStore.getState().unveilFlight(id);
+    });
 
     it("counts a new member of the group once its own copy lands", async () => {
       useAnimationStore.getState().veilFlight(SECOND);
@@ -92,6 +95,13 @@ describe("StackEntry", () => {
       expect(count()).toBeUndefined();
       expect(screen.queryByTestId("stack-callout"), "the entry already there keeps its text").not.toBeNull();
       act(() => useAnimationStore.getState().unveilFlight(SECOND));
+      expect(count()).toBe("×2");
+    });
+
+    it("counts a member out once when its targets turn illegal before its copy lands", () => {
+      useAnimationStore.getState().veilFlight(THIRD);
+      // The panel's own count has already dropped the failed member.
+      show({ groupedObjectIds: [FIRST, SECOND, THIRD], failedMemberIds: [THIRD] });
       expect(count()).toBe("×2");
     });
 

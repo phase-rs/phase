@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameEvent, GameState, ObjectId, Zone } from "../../../adapter/types.ts";
+import type { GameEvent, GameObject, GameState, ObjectId, Zone } from "../../../adapter/types.ts";
+import type { AnimationImageSnapshot } from "../../../components/animation/ResolvedAnimationImage.tsx";
+import { faceDownMarkerRef } from "../../../components/card/faceDownMarker.ts";
 import { isAutomaticPassHeld } from "../../../game/automaticPassHold.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -15,21 +17,21 @@ import { presentActivationCopy } from "../activationCopy.ts";
 const GRIST = 100;
 const ENTRY = 70;
 
-interface Copy { face: string | null; mode: string; pace: number; board: BoardArcRequest }
+interface Copy { face: string | null; marker?: string | null; mode: string; pace: number; board: BoardArcRequest }
 let copies: Copy[];
 
 function context(overrides: Partial<ChoreographyContext> = {}): ChoreographyContext {
   return {
     stepEffects: [], snapshotSeq: 5, pace: 1, vfxQuality: "full", reduceMotion: false,
     classic: {
-      spawnCastArc: (snapshot: { cardName: string } | null, mode: string, pace: number, board: BoardArcRequest) =>
-        copies.push({ face: snapshot?.cardName ?? null, mode, pace, board }),
+      spawnCastArc: (snapshot: AnimationImageSnapshot | null, mode: string, pace: number, board: BoardArcRequest) =>
+        copies.push({ face: snapshot?.cardName ?? null, marker: snapshot?.tokenImageRef?.face_name, mode, pace, board }),
     },
     ...overrides,
   } as unknown as ChoreographyContext;
 }
 
-const grist = (zone: Zone = "Battlefield", extra: { face_down?: boolean; incarnation?: number } = {}) =>
+const grist = (zone: Zone = "Battlefield", extra: Partial<Pick<GameObject, "face_down" | "face_down_cause" | "incarnation" | "display_source">> = {}) =>
   gameObjectFactory.withId(GRIST).named("Grist, the Hunger Tide")
     .params({ zone, incarnation: 2, display_visible_to_viewer: true, ...extra }).build();
 const entry = (id: ObjectId = ENTRY, announced: number | undefined = 2) => buildStackEntry({
@@ -109,7 +111,16 @@ describe("activation copy", () => {
 
     const row = document.createElement("div");
     row.setAttribute("data-stack-entry", String(ENTRY));
+    let shown = new DOMRect(600, 100, 112, 156);
+    row.getBoundingClientRect = () => shown;
     document.body.append(row);
+    expect(holdLanding?.(), "settled without a picture").toBe(false);
+    const tile = document.createElement("div");
+    tile.setAttribute("data-stack-art-loading", "");
+    row.append(tile);
+    shown = new DOMRect(600, -100, 112, 156);
+    expect(holdLanding?.(), "the copy lands on the panel, not on a card cut off by it").toBe(false);
+    shown = new DOMRect(600, 100, 112, 156);
     const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
     expect(holdLanding?.(), "the entry is still a loading tile").toBe(true);
     now.mockReturnValue(1_399);
@@ -121,7 +132,7 @@ describe("activation copy", () => {
     const picture = document.createElement("img");
     Object.defineProperties(picture, { complete: { value: true }, naturalWidth: { value: 488 } });
     picture.decode = () => Promise.resolve();
-    row.append(picture);
+    tile.replaceWith(picture);
     expect(holdLanding?.(), "loaded, not yet decoded").toBe(true);
     await Promise.resolve();
     await Promise.resolve();
@@ -131,6 +142,20 @@ describe("activation copy", () => {
   it("shows only the back of a face-down source, even to the player who may look at it", () => {
     present(activated(), state([grist("Battlefield", { face_down: true })]), state([grist("Battlefield", { face_down: true })], [entry()]));
     expect(copies[0]).toMatchObject({ face: null, board: { endFace: null } });
+  });
+
+  it("shows the public marker the board shows for a manifested source, and never its name", () => {
+    const manifested = grist("Battlefield", { face_down: true, face_down_cause: "Manifest" });
+    present(activated(), state([manifested]), state([manifested], [entry()]));
+    const marker = faceDownMarkerRef(true, "Manifest")?.face_name;
+    expect(marker).toBeTruthy();
+    expect(copies[0]).toMatchObject({ face: "", marker, board: { imageSize: "normal" } });
+  });
+
+  it("shows a token's full picture, as the board does", () => {
+    const token = grist("Battlefield", { display_source: "Token" });
+    present(activated(), state([token]), state([token], [entry()]));
+    expect(copies[0].board.imageSize).toBe("normal");
   });
 
   it("uses the full card where the board shows full cards", () => {

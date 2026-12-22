@@ -1,6 +1,7 @@
-import type { GameEvent, GameState } from "../../adapter/types.ts";
+import type { GameEvent, GameObject, GameState } from "../../adapter/types.ts";
 import { battlefieldSummary, drawerPermanentSurface, permanentSurface, shownCardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
-import { visibleAnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
+import { type AnimationImageSnapshot, visibleAnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
+import { faceDownMarkerRef } from "../../components/card/faceDownMarker.ts";
 import { holdAutomaticPass } from "../../game/automaticPassHold.ts";
 import { objectBack } from "../../services/sleeves.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
@@ -33,6 +34,14 @@ function activatedPermanent({ data }: AbilityActivated, pre: GameState | null, p
   return (source.incarnation ?? 0) === incarnation ? { source, entryId: entry.id } : null;
 }
 
+/** The picture the board shows for `source`. A face-down one shows its public marker, or its
+ *  back where there is none, even to the player who may look at it (CR 708.5). */
+function boardFace(source: GameObject): AnimationImageSnapshot | null {
+  if (!source.face_down) return visibleAnimationImageSnapshot(source);
+  const tokenImageRef = faceDownMarkerRef(true, source.face_down_cause);
+  return tokenImageRef && { objectId: source.id, cardName: "", faceIndex: 0, isToken: true, tokenImageRef };
+}
+
 /** An activated permanent stays where it is and sends a copy of its picture to
  *  the ability's new place on the stack. */
 export function presentActivationCopy(effect: StepEffect, context: ChoreographyContext): void {
@@ -49,8 +58,7 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
   if (drawerPermanentSurface(source.id)) return;
   const from = shownCardPose(permanentSurface(source.id) ?? battlefieldSummary(source.id));
   if (!from) return;
-  // The board shows a face-down permanent's back even to the player who may look at it (CR 708.5).
-  const face = source.face_down ? null : visibleAnimationImageSnapshot(source);
+  const face = boardFace(source);
   const back = objectBack(pre, source.id);
   const stillThere: BoardArcRequest["stillThere"] = (game) => game?.stack.some(({ id }) => id === entryId) ?? false;
   let mountBy: number | undefined;
@@ -63,7 +71,8 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
     waitForAim: () => performance.now() < (mountBy ??= performance.now() + ENTRY_MOUNT_MS),
     holdLanding: () => stackEntryPicturePending(entryId) && performance.now() < (pictureBy ??= performance.now() + ENTRY_PICTURE_MS),
     startBack: back, endBack: back, endFace: face,
-    imageSize: usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" ? "art_crop" : "normal",
+    // The board shows a token's full picture in both displays.
+    imageSize: usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" && !face?.isToken ? "art_crop" : "normal",
     accepts: (game, presentedEvents) => game === post && !!presentedEvents?.has(event) && stillThere(game),
     stillThere,
     onSettled: releasePass,

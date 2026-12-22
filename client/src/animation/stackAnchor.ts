@@ -326,13 +326,22 @@ function pose(rect: DOMRect, w = rect.width, h = rect.height): CardPose {
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, w, h, angleDeg: 0 };
 }
 
-/** Whether an entry the open stack shows still has no picture to paint. */
+/** Whether the stack shows all of an entry. */
+function wholeStackEntry(rect: DOMRect): boolean {
+  const clip = document.querySelector("[data-stack-pile-scroller]")?.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0
+    && rect.left >= Math.max(0, clip?.left ?? 0) && rect.right <= Math.min(window.innerWidth, clip?.right ?? Infinity)
+    && rect.top >= Math.max(0, clip?.top ?? 0) && rect.bottom <= Math.min(window.innerHeight, clip?.bottom ?? Infinity);
+}
+
+/** Whether an entry the open stack shows still has its picture on the way. One
+ *  that has settled without a picture has nothing more to wait for. */
 export function stackEntryPicturePending(id: ObjectId): boolean {
   const tab = document.querySelector('[data-testid="stack-collapsed-tab"]')?.getBoundingClientRect();
   const entry = tab && tab.width > 0 ? null : stackEntryElement(id);
-  if (!entry) return false;
+  if (!entry || !wholeStackEntry(entry.getBoundingClientRect())) return false;
   const picture = entry.querySelector("img");
-  return picture === null || !cardImageDecoded(picture);
+  return picture ? !cardImageDecoded(picture) : entry.querySelector("[data-stack-art-loading]") !== null;
 }
 
 /** A clipped or collapsed stack's control is a better anchor than its offscreen entries:
@@ -340,14 +349,10 @@ export function stackEntryPicturePending(id: ObjectId): boolean {
 export function stackCardPose(id: ObjectId): CardPose | null {
   const tab = document.querySelector('[data-testid="stack-collapsed-tab"]')?.getBoundingClientRect();
   if (tab && tab.width > 0) return pose(tab, 80, 112);
-  const clip = document.querySelector("[data-stack-pile-scroller]")?.getBoundingClientRect();
   const panel = document.querySelector('[data-testid="stack-panel"]')?.getBoundingClientRect();
   const panelPose = panel && panel.width > 0 ? pose(panel, 80, 112) : null;
   const entry = stackEntryElement(id);
   if (entry === null) return null;
   const rect = entry.getBoundingClientRect();
-  const whole = rect.width > 0 && rect.height > 0
-    && rect.left >= Math.max(0, clip?.left ?? 0) && rect.right <= Math.min(window.innerWidth, clip?.right ?? Infinity)
-    && rect.top >= Math.max(0, clip?.top ?? 0) && rect.bottom <= Math.min(window.innerHeight, clip?.bottom ?? Infinity);
-  return whole ? pose(rect) : panelPose;
+  return wholeStackEntry(rect) ? pose(rect) : panelPose;
 }

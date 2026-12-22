@@ -218,9 +218,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // targets the flight waits, so the veil must not hide it.
   const flightVeil = useFlightVeil(entry.id, "Stack", panelLeaving);
   const flightHidden = targetsIllegalCue !== null ? false : flightVeil;
-  // A member that joins this group counts once its own flight lands on it.
+  // A member that joins this group counts once its own flight lands on it. A failed one is already out of the count.
   const landedCount = groupCount - useAnimationStore((s) =>
-    groupedObjectIds?.filter((id) => id !== entry.id && flightVeilCovers(s, id, "Stack")).length ?? 0);
+    groupedObjectIds?.filter((id) => id !== entry.id && !failedMemberIds.includes(id) && flightVeilCovers(s, id, "Stack")).length ?? 0);
   const isPresent = useIsPresent();
   const isLive = isPresent && !panelLeaving && !held;
   const isLiveRef = useRef(isLive);
@@ -1024,6 +1024,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       >
         {isLoading ? (
           <div
+            data-stack-art-loading=""
             className="animate-pulse rounded-lg bg-gray-700 border border-gray-600"
             style={{ width: cardSize.width, height: cardSize.height }}
           />
