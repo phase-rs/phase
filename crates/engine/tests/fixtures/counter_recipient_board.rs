@@ -223,7 +223,9 @@ impl Board {
             let shown = object(id).get("incarnation").map_or(0, |incarnation| {
                 incarnation.as_u64().expect("an incarnation is a number")
             });
-            assert_eq!(on(id), added(id, Some(shown)), "{viewer:?} on {id:?}");
+            let live = self.state.objects[&id].incarnation;
+            assert_eq!(shown, live, "{viewer:?} sees the live number of {id:?}");
+            assert_eq!(on(id), added(id, Some(live)), "{viewer:?} on {id:?}");
         }
 
         // CR 708.5: face-down cards in exile may not be looked at, by their owner either.
