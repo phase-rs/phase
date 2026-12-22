@@ -263,7 +263,7 @@ impl OptionalEffectFrame {
 pub enum PendingCoinFlipKind {
     /// CR 705.1: waiting for a keep choice over every coin on the table. `remaining` flips
     /// come after it: 0, except in a run split by the batch cap and in a save written before
-    /// version 27, whose prompt held one flip of the run.
+    /// version 28, whose prompt held one flip of the run.
     Exactly { remaining: u32 },
     /// CR 705.2 + CR 608.2c: flips won so far in this run, before the paused one. Their
     /// rewards are still owed: they are paid after the losing flip.
@@ -6720,15 +6720,20 @@ impl ResolutionStack {
 /// (`damage_source`); an earlier save decodes with none.
 /// Version 26 serializes `SettledDiscardReceipt` as `{discards, ledger_binding}`;
 /// earlier writers serialize a bare array and decode with `DiscardLedgerBinding::Current`.
-/// Version 27 offers every flip of a batch at one coin keep prompt
+/// Version 27 lets a copy-entry continuation's BeforeCounters stage carry the
+/// counters card delivery collected before the copied choice paused it
+/// (`CopyEntryPendingCounters.delivered_counters`), omitted when absent;
+/// earlier versions decode it as absent. An older reader would drop those
+/// counters, so it must refuse this wire.
+/// Version 28 offers every flip of a batch at one coin keep prompt
 /// (`CoinFlipKeepChoice.sets`) and keeps a coin-flip run beneath its paused branch
 /// (`PendingCoinFlipKind::Settling` and `Rewards`), which an older reader cannot decode.
 /// Earlier writers prompted once per flip with bare booleans, migrated to one set; the
 /// flips such a run still owes are flipped together once that prompt is answered.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 27;
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 28;
 
 /// The last writer whose coin keep prompt held one flip's coins as booleans.
-const LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION: u64 = 26;
+const LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION: u64 = 27;
 
 /// The last writer without per-reader coordinated reveal bindings.
 const LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
@@ -7741,7 +7746,7 @@ fn migrate_legacy_token_batch_applied_sets(value: &mut Value, version: u64) {
     }
 }
 
-/// CR 614.1a: a coin keep prompt written up to v26 holds one flip's coins as booleans
+/// CR 614.1a: a coin keep prompt written up to v27 holds one flip's coins as booleans
 /// (`results`, true = won) with `keep_count: 1`; it is a prompt with one set.
 ///
 /// Visits the whole payload: besides the open prompt, this turn's rules journal keeps
@@ -8293,6 +8298,7 @@ impl ResolutionStateWire {
             | LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION
             | 24
             | 25
+            | 26
             | LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
@@ -13004,12 +13010,12 @@ mod tests {
         );
     }
 
-    /// A v26 prompt offered the coins of one flip as booleans; it restores as one set, and
+    /// A v27 prompt offered the coins of one flip as booleans; it restores as one set, and
     /// the frame keeps the flips the run still owes. A payload of the current version with
     /// the old fields, a prompt without a set or with an empty one, and an old prompt that
     /// keeps two coins are refused.
     #[test]
-    fn a_v26_coin_keep_prompt_restores_as_one_set() {
+    fn a_v27_coin_keep_prompt_restores_as_one_set() {
         let mut state = GameState::new_two_player(42);
         let sets = vec![vec![CoinFlipResult::Won, CoinFlipResult::Lost]];
         state
@@ -13034,12 +13040,12 @@ mod tests {
         let current = serde_json::to_value(ResolutionStateWire::from_game_state(state.clone()))
             .expect("the parked run serializes");
         let read = |wire: Value| serde_json::from_value::<ResolutionStateWire>(wire);
-        let mut v26 = current.clone();
-        v26["resolution_state_version"] = Value::from(26);
-        v26["waiting_for"]["data"] =
+        let mut v27 = current.clone();
+        v27["resolution_state_version"] = Value::from(27);
+        v27["waiting_for"]["data"] =
             serde_json::json!({ "player": 0, "results": [true, false], "keep_count": 1 });
 
-        for wire in [current.clone(), v26.clone()] {
+        for wire in [current.clone(), v27.clone()] {
             let restored = read(wire).expect("the prompt restores").into_game_state();
             assert_eq!(restored.waiting_for, state.waiting_for);
             assert_eq!(
@@ -13050,9 +13056,9 @@ mod tests {
             );
         }
 
-        let mut mislabelled = v26.clone();
+        let mut mislabelled = v27.clone();
         mislabelled["resolution_state_version"] = current["resolution_state_version"].clone();
-        let mut two_kept = v26;
+        let mut two_kept = v27;
         two_kept["waiting_for"]["data"]["keep_count"] = Value::from(2);
         let mut no_set = current.clone();
         no_set["waiting_for"]["data"]["sets"] = serde_json::json!([]);
@@ -15565,7 +15571,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 27);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 28);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -15581,6 +15587,8 @@ mod tests {
             LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION,
             24,
             25,
+            26,
+            27,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -16068,7 +16076,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25, 26] {
+        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -16086,6 +16094,7 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(25, 24).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(26, 25).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(27, 26).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(28, 27).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,
