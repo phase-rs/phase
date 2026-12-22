@@ -453,7 +453,18 @@ impl CardDatabase {
             }
         }
         for keys in oracle_id_index.values_mut() {
-            keys.sort_by_key(|key| face_order_index.get(key).copied().unwrap_or(usize::MAX));
+            // Equal face orders still need a total order: the export can hold one
+            // printed face under two keys sharing an oracle id (Marang River Regent
+            // and its hidden `[<oracle id>]` key, both face order 0), and the input
+            // comes from a HashMap, whose iteration order is not a rules authority.
+            // Order by (face order, ascending storage key), matching
+            // `build_search_face_keys`'s (oracle id, face order, key) order, so
+            // every loader agrees.
+            keys.sort_by(|a, b| {
+                let face_order =
+                    |key: &str| face_order_index.get(key).copied().unwrap_or(usize::MAX);
+                face_order(a).cmp(&face_order(b)).then_with(|| a.cmp(b))
+            });
         }
         let face_index = FaceIndex(face_index);
         let search_face_keys = build_search_face_keys(&face_index, &face_order_index);
@@ -1752,6 +1763,84 @@ mod tests {
                 "revenge",
             ]
         );
+    }
+
+    fn tie_record(name: &str, oracle_id: &str, face_order: Option<usize>) -> ExportRecord {
+        let mut face = test_face(name);
+        face.scryfall_oracle_id = Some(oracle_id.to_string());
+        ExportRecord {
+            face: FaceSlot::Typed(Box::new(face)),
+            legalities: HashMap::new(),
+            layout: None,
+            face_order,
+            printings: Vec::new(),
+            rulings: Vec::new(),
+            bracket_signals: BracketSignals::default(),
+        }
+    }
+
+    /// The export can hold one printed face under two keys sharing an oracle id and
+    /// face order (`marang river regent` and its hidden `[<oracle id>]` key).
+    /// `oracle_id_index` order must be a function of `(face_order, key)`, never of
+    /// the `HashMap`/input iteration order that feeds `from_export_records`.
+    #[test]
+    fn oracle_id_index_tie_breaks_same_face_order_keys_by_key_regardless_of_input_order() {
+        let rows: [(&str, &str, Option<usize>); 5] = [
+            ("alpha back", "Alpha Back", Some(1)),
+            ("marang river regent", "Marang River Regent", Some(0)),
+            (
+                "marang river regent [o-tie]",
+                "Marang River Regent",
+                Some(0),
+            ),
+            ("zeta no order", "Zeta No Order", None),
+            ("beta no order", "Beta No Order", None),
+        ];
+        let expected = [
+            "marang river regent",
+            "marang river regent [o-tie]",
+            "alpha back",
+            "beta no order",
+            "zeta no order",
+        ];
+        let build = |order: [usize; 5]| -> Vec<String> {
+            let records = order.into_iter().map(|i| {
+                let (key, name, face_order) = rows[i];
+                (key.to_string(), tie_record(name, "o-tie", face_order))
+            });
+            let db = CardDatabase::from_export_records(records);
+            db.oracle_id_index
+                .get("o-tie")
+                .cloned()
+                .expect("the tied oracle id is indexed")
+        };
+        assert_eq!(build([0, 1, 2, 3, 4]), expected);
+        assert_eq!(build([4, 3, 2, 1, 0]), expected);
+        assert_eq!(build([2, 0, 4, 1, 3]), expected);
+
+        // Production entry point: `from_json_str` -> `from_export_entries` -> HashMap
+        // iteration order. Repeated builds must all agree with the derived order.
+        let json = export_json(&[
+            ("alpha back", "Alpha Back", Some("o-tie"), Some(1)),
+            (
+                "marang river regent",
+                "Marang River Regent",
+                Some("o-tie"),
+                Some(0),
+            ),
+            (
+                "marang river regent [o-tie]",
+                "Marang River Regent",
+                Some("o-tie"),
+                Some(0),
+            ),
+            ("zeta no order", "Zeta No Order", Some("o-tie"), None),
+            ("beta no order", "Beta No Order", Some("o-tie"), None),
+        ]);
+        for _ in 0..8 {
+            let db = CardDatabase::from_json_str(&json).unwrap();
+            assert_eq!(db.oracle_id_index.get("o-tie").cloned().unwrap(), expected);
+        }
     }
 
     /// CR 118.12a: the corpus-wide half of the unenforceable-gate authority.
