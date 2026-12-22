@@ -233,7 +233,7 @@ fn assert_siege_entered(outcome: &Outcome, invasion: ObjectId) {
     outcome.assert_zone(&[invasion], Zone::Battlefield);
     assert_eq!(outcome.controller(invasion), P0);
     outcome.assert_counters(invasion, CounterType::Defense, 4);
-    assert_eq!(outcome.object(invasion).protector(), Some(P2));
+    assert_eq!(outcome.state().objects[&invasion].protector(), Some(P2));
 }
 
 #[test]
