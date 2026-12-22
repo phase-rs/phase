@@ -27,11 +27,11 @@ export function SandboxToolsNudge() {
           }}
         />
       </p>
-      <div className="mt-3 flex items-center justify-end gap-2">
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         <button
           type="button"
           onClick={() => setDismissed(true)}
-          className="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-400 transition hover:bg-white/8 hover:text-slate-200"
+          className="rounded-lg px-3 py-1.5 pointer-coarse:min-h-11 text-xs font-semibold text-slate-400 transition hover:bg-white/8 hover:text-slate-200"
         >
           {t("help.sandboxNudge.dismiss")}
         </button>
