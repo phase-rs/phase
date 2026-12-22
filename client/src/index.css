@@ -1314,8 +1314,8 @@ select.select-dark option {
 }
 
 /* Game-over screen on a screen too short for it (a phone on its side, 320px
-   tall): a smaller title and tighter spacing, so the title, the results and all
-   three buttons stay on screen. The buttons keep their size. Taller screens keep
+   tall): a smaller title and tighter spacing, so the title, the results and
+   most buttons stay on screen; the rest scrolls. The buttons keep their size. Taller screens keep
    the usual spacing. */
 @media (pointer: coarse) and (max-height: 340px) {
   .game-over-title {
