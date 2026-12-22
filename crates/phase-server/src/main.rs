@@ -60658,6 +60658,7 @@ mod eliminated_seat_grace_tests {
             engine::game::elimination::eliminate_player(
                 &mut session.state,
                 PlayerId(seat as u8),
+                engine::types::events::LossReason::LifeTotal,
                 &mut Vec::new(),
             );
             assert!(session.state.players[seat].is_eliminated);
@@ -60943,6 +60944,7 @@ mod eliminated_seat_grace_tests {
                 engine::game::elimination::eliminate_player(
                     &mut session.state,
                     PlayerId(1),
+                    engine::types::events::LossReason::LifeTotal,
                     &mut Vec::new(),
                 );
                 assert!(

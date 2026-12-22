@@ -2541,7 +2541,7 @@ impl GameSession {
     }
 
     /// Whether `player` is out of a game that goes on without them: eliminated
-    /// (CR 800.4a: they have left the game) while some human seat is still
+    /// (CR 104.5: a player who loses leaves the game) while some human seat is still
     /// playing. Leaving such a seat's connection ends nothing, so its reconnect
     /// grace never lapses.
     ///
