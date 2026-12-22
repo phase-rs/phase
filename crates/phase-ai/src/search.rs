@@ -6062,8 +6062,8 @@ enum UnissuedIdeal {
     MostValuable,
 }
 
-/// CR 608.2d: answer a "keep some of these cards" prompt from the selections
-/// the engine issued, aiming at the heuristic's `ideal` set.
+/// Rank the AI contract's issued selections for a "keep some of these cards"
+/// prompt, aiming for the heuristic's `ideal` set.
 ///
 /// `AiDecisionContract::contains_action` is set membership over a capped
 /// enumeration, so a selection synthesized from the prompt payload can be legal
@@ -18401,9 +18401,10 @@ mod tests {
         assert_eq!(runner.state().library_of(holder).back(), Some(&expensive));
     }
 
-    /// CR 701.25a: an AI seat answering "surveil 4" must submit an answer the
-    /// engine issued. The keep-the-better-half heuristic used to build a pair,
-    /// which the issued domain (none, one, or all of the cards) does not contain;
+    /// CR 701.25a allows any split of the looked-at cards. This test checks that
+    /// the AI answers Dream Eater's surveil with a selection in its decision
+    /// contract. The keep-the-better-half heuristic used to build a pair, which
+    /// the issued domain (none, one, or all of the cards) does not contain;
     /// `choose_action` then returned `None` and the AI controller halted with
     /// `ai-controller-stuck:SurveilChoice` — the reported turn-35 soft-lock
     /// (Mirko, Obsessive Theorist returned Dream Eater, whose ETB surveils 4).
@@ -18416,9 +18417,10 @@ mod tests {
         let player = PlayerId(0);
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
-        // Library top-first: two lands, then two large creatures, so the most
-        // valuable cards are not the issued prefix. The library cards' rules
-        // text is irrelevant; only their printed types, costs and sizes are.
+        // Library top-first: two lands, then two large creatures. The two most
+        // valuable cards are issued one at a time, never as a pair. The library
+        // cards' rules text is irrelevant; only their printed types, costs and
+        // sizes are.
         let dreadnought = scenario
             .add_creature_to_library_top(player, "Phyrexian Dreadnought", 12, 12)
             .with_mana_cost(ManaCost::generic(1))
@@ -18468,6 +18470,7 @@ mod tests {
         };
         assert_eq!(*chooser, player);
         assert_eq!(cards.len(), 4, "premise: four cards are looked at");
+        let looked_at = cards.clone();
 
         let contract = test_contract(state);
         let config = create_config(AiDifficulty::Medium, Platform::Native);
@@ -18489,13 +18492,20 @@ mod tests {
             Some(&dreadnought),
             "the most valuable looked-at card stays on top"
         );
+        assert!(
+            looked_at
+                .iter()
+                .filter(|&&id| id != dreadnought)
+                .all(|id| runner.state().objects[id].zone == Zone::Graveyard),
+            "the other three looked-at cards are put into the graveyard"
+        );
     }
 
-    /// CR 608.2d: Vivien's Arkbow at X = 13 looks at thirteen creatures, and
-    /// the engine offers picks from only the first twelve
-    /// (`SELECTION_POOL_CAP`). With the best creature last, the AI's ideal
-    /// pick is unissued. Answering with the issued selection nearest to it
-    /// picked "take nothing" (one card away, where every offered creature is
+    /// Vivien's Arkbow at X = 13 may put any one of thirteen eligible creatures
+    /// onto the battlefield. The AI contract offers only the first twelve as
+    /// single-card picks (`SELECTION_POOL_CAP`). With the best creature last, the
+    /// AI's ideal pick is unissued. Answering with the issued selection nearest to
+    /// it picked "take nothing" (one card away, where every offered creature is
     /// two away), so the AI declined a free creature; synthesizing the ideal
     /// pick was refused by the contract and stalled the seat. The AI must put
     /// the most valuable offered creature onto the battlefield. Arkbow is built
