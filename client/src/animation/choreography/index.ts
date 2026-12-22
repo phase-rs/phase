@@ -27,6 +27,7 @@ import { stepLandings } from "../stepLandings.ts";
 import { quietRemovalFor } from "../quietRemoval.ts";
 import { presentCardsRevealed } from "./cardsRevealed.ts";
 import { presentDamageDealt } from "./damageDealt.ts";
+import { presentDamagePrevented } from "./damagePrevented.ts";
 import { presentDestruction } from "./destruction.ts";
 import { presentGroupedDamageFlurry } from "./groupedDamageFlurry.ts";
 import { presentLifeChanged } from "./lifeChanged.ts";
@@ -41,6 +42,7 @@ import { presentTargetsIllegal } from "./targetsIllegal.ts";
 const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   GroupedDamageFlurry: presentGroupedDamageFlurry,
   DamageDealt: presentDamageDealt,
+  DamagePrevented: presentDamagePrevented,
   LifeChanged: presentLifeChanged,
   PowerToughnessChanged: presentPowerToughnessChanged,
   CreatureDestroyed: presentDestruction,

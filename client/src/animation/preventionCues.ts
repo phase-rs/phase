@@ -1,0 +1,36 @@
+import { create } from "zustand";
+
+import type { Point } from "./presenters/types.ts";
+
+/** How long a shield is on screen, at normal speed. */
+export const PREVENTION_SHIELD_MS = 800;
+/** The streaks reach the target first. */
+export const PREVENTION_STREAK_MS = 180;
+
+/** One shield over one protected creature or player. */
+export interface PreventionCue {
+  id: number;
+  at: Point;
+  /** A player's shield hangs under the name bar, so name and life stay readable. */
+  underBar: boolean;
+  /** Damage prevented, all sources together (CR 615). */
+  amount: number;
+  /** Where each source was, to show who was stopped. */
+  froms: Point[];
+  size: number;
+  speed: number;
+}
+
+interface PreventionCueStore {
+  cues: PreventionCue[];
+  show: (cue: Omit<PreventionCue, "id">) => void;
+  remove: (id: number) => void;
+}
+
+let nextId = 0;
+
+export const usePreventionCues = create<PreventionCueStore>((set) => ({
+  cues: [],
+  show: (cue) => set(({ cues }) => ({ cues: [...cues, { ...cue, id: (nextId += 1) }] })),
+  remove: (id) => set(({ cues }) => ({ cues: cues.filter((cue) => cue.id !== id) })),
+}));
