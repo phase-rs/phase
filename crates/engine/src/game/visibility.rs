@@ -1171,7 +1171,10 @@ fn project_face_down_identities(
             continue;
         }
         if !source.face_down
-            || (source.back_face.is_none() && source.component_face_down != Some(true))
+            || (source.back_face.is_none()
+                // An older recording's look-ahead passed over a pile it had already blanked.
+                && (source.component_face_down != Some(true)
+                    || state.card_identity_rules == CardIdentityRules::Lost))
         {
             continue;
         }
@@ -19351,8 +19354,26 @@ mod tests {
         older.card_identity_rules = CardIdentityRules::Lost;
         assert_eq!(looked_ahead(&older), (true, Some(1), false));
         // Face down again, the pile is hidden under both rules; only its level was still seen.
-        older.objects.get_mut(&class).unwrap().face_down = true;
+        let pile = older.objects.get_mut(&class).unwrap();
+        pile.face_down = true;
+        pile.case_state = Some(CaseState {
+            is_solved: false,
+            solve_condition: Some(SolveCondition::Text {
+                description: "kept".into(),
+            }),
+        });
         assert_eq!(looked_ahead(&older), (false, Some(1), true));
+        // Played on from the blanked view, the pile is no longer tracked: turning it up reveals
+        // nothing, and a later frame is left alone.
+        let source = proposer_hidden_view_as_of(&older, &older, P1);
+        let case = source.objects[&class].case_state.as_ref();
+        assert!(case.is_some_and(|case| case.solve_condition.is_some()));
+        assert!(!hidden_from(&source, P1).contains(&class));
+        let mut later = older.clone();
+        later.objects.get_mut(&class).unwrap().face_down = false;
+        let seen = proposer_hidden_view_as_of(&source, &later, P1);
+        assert!(seen.objects[&class].back_face.is_some());
+        assert!(shown(&later, P1, &hidden_from(&source, P1)).is_empty());
 
         // The view over several seats withholds the level unless each of them may see it.
         for (viewers, known, level) in [
