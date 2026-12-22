@@ -2,7 +2,14 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 
 import type { ObjectId } from "../../adapter/types.ts";
-import { findTurnTile, TURN_PICTURE_WAIT_MS, tilePaintsFace, type TilePictureRequest } from "../../animation/cardTurn.ts";
+import {
+  faceKey,
+  findTurnTile,
+  TURN_PICTURE_WAIT_MS,
+  tilePaintsFace,
+  UNPAINTED_ATTRIBUTE,
+  type TilePictureRequest,
+} from "../../animation/cardTurn.ts";
 import type { ForgeCues } from "../../animation/presenters/types.ts";
 import { holdFlightVeil, releaseFlightVeilOnCommit } from "../../animation/presenters/flightVeilHold.ts";
 import { trackFlight } from "../../animation/presentationTail.ts";
@@ -270,10 +277,17 @@ export function MeldForgeAnimation({
 
   // The forge outlives its step: both board cards stay hidden until the update
   // commits, and the finished card stays until the melded tile says it paints it.
+  // The tile can be clicked from the commit on.
   useLayoutEffect(() => {
     const veils = [holdFlightVeil(survivorId), holdFlightVeil(partnerId)];
     const unveil = () => {
       for (const release of veils.splice(0)) release();
+    };
+    /** The committed tile, kept out of sight but open to hits until its picture is there. */
+    let unpainted: HTMLElement | null = null;
+    const paint = () => {
+      unpainted?.removeAttribute(UNPAINTED_ATTRIBUTE);
+      unpainted = null;
     };
     let frame: number | undefined;
     let handoff: Animation[] = [];
@@ -290,6 +304,7 @@ export function MeldForgeAnimation({
       for (const animation of handoff) animation.cancel();
       signal?.removeEventListener("abort", cut);
       unveil();
+      paint();
       untrack();
     };
     const end = () => {
@@ -306,6 +321,7 @@ export function MeldForgeAnimation({
     /** Fades the finished card as the real tile moves from under it to its place. */
     const land = (tile: HTMLElement | null) => {
       unveil();
+      paint();
       const { center, resultSize } = latest.current;
       if (!tile || !tile.animate || !root.current?.animate) {
         end();
@@ -330,12 +346,12 @@ export function MeldForgeAnimation({
       move.onfinish = end;
     };
 
-    /** The melded permanent this update brought, while it is still that one. */
+    /** The melded permanent this update brought, while it still shows that face. */
     const melded = () => {
-      const incarnation = latest.current.survivorIncarnation;
+      const { survivorIncarnation: incarnation, tileFace } = latest.current;
       const object = useGameStore.getState().gameState?.objects[survivorId];
       return incarnation !== null && object?.zone === "Battlefield" && object.merge_kind === "Meld"
-        && (object.incarnation ?? 0) === incarnation
+        && (object.incarnation ?? 0) === incarnation && faceKey(object) === tileFace
         ? { id: survivorId, incarnation }
         : null;
     };
@@ -348,6 +364,12 @@ export function MeldForgeAnimation({
           return;
         }
         const tile = findTurnTile(card);
+        if (tile && tile !== unpainted) {
+          paint();
+          unpainted = tile;
+          tile.setAttribute(UNPAINTED_ATTRIBUTE, "");
+          unveil();
+        }
         const face = latest.current.tileFace;
         const painted = tile !== null && face !== null && tilePaintsFace(tile, face);
         if (painted || performance.now() >= deadline) land(tile);

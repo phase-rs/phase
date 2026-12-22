@@ -734,6 +734,12 @@ html.game-viewport-lock #root {
   opacity: 0 !important;
 }
 
+/* A tile whose picture is still loading behind a meld's finished card
+   (MeldForgeAnimation): not seen, yet it keeps focus and hits. */
+[data-tile-unpainted] {
+  opacity: 0 !important;
+}
+
 /* The turning tile's own glow and outline move to a part of it, which turns.
    `!important` also beats the animations that paint them. */
 [data-card-turn-ring] {

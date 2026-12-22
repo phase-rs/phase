@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject, GameState } from "../../../adapter/types.ts";
-import { faceKey, tilePictureRequest } from "../../../animation/cardTurn.ts";
+import { faceKey, tilePictureRequest, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
 import { presentMelded } from "../../../animation/choreography/melded.ts";
 import type { ForgeCues, MeldForgeRequest } from "../../../animation/presenters/types.ts";
 import { cancelDrawTails, cancelPresentationTails } from "../../../animation/presentationTail.ts";
@@ -196,12 +196,54 @@ describe("MeldForgeAnimation handoff", () => {
 
     commit();
     await pass(1300);
-    expect(veiled()).toEqual([SURVIVOR, PARTNER]);
+    expect(tile()).toHaveAttribute(UNPAINTED_ATTRIBUTE);
     expect(played).toHaveLength(0);
 
     await pass(300);
-    expect(veiled()).toEqual([]);
+    expect(tile()).not.toHaveAttribute(UNPAINTED_ATTRIBUTE);
     expect(played).toHaveLength(2);
+  });
+
+  it("opens the tile to clicks with the commit, unseen until its picture is there", async () => {
+    forge();
+    expect(veiled()).toEqual([SURVIVOR, PARTNER]);
+
+    commit();
+    await pass(50);
+    // A veiled tile is `visibility: hidden` and takes no click.
+    expect(veiled()).toEqual([]);
+    expect(tile()).toHaveAttribute(UNPAINTED_ATTRIBUTE);
+    expect(screen.getByTestId("meld-forge-animation")).toBeInTheDocument();
+
+    await arrive();
+    await pass(50);
+    expect(tile()).not.toHaveAttribute(UNPAINTED_ATTRIBUTE);
+    expect(played).toHaveLength(2);
+  });
+
+  it("shows the tile when cut while its picture loads", async () => {
+    const { onComplete } = forge();
+    commit();
+    await pass(50);
+    expect(tile()).toHaveAttribute(UNPAINTED_ATTRIBUTE);
+
+    act(() => { cancelPresentationTails(); });
+
+    expect(tile()).not.toHaveAttribute(UNPAINTED_ATTRIBUTE);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets go when the melded card becomes a copy of another while its picture loads", async () => {
+    const { onComplete } = forge();
+    commit();
+    await pass(50);
+
+    act(() => { useGameStore.setState({ gameState: stateWith(melded({ name: "Grizzly Bears" })) }); });
+    await pass(50);
+
+    expect(tile()).not.toHaveAttribute(UNPAINTED_ATTRIBUTE);
+    expect(played).toHaveLength(0);
+    expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
   it.each([

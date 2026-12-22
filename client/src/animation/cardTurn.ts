@@ -25,6 +25,8 @@ export const TURN_RING_CLASS = "card-turn-ring";
 /** Set on a tile whose ring paints its shadow and outline; `index.css` stops
  *  the tile's own box from painting them. */
 export const RING_ATTRIBUTE = "data-card-turn-ring";
+/** Marks a tile that something else paints for. Unlike a veiled one it takes hits. */
+export const UNPAINTED_ATTRIBUTE = "data-tile-unpainted";
 export const TURN_CANVAS_CLASS = "card-turn-canvas";
 
 export interface TurningObject {
