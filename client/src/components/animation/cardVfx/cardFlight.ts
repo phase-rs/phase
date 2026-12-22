@@ -22,7 +22,15 @@ import {
 import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
 import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../animation/boardMotion.ts";
-import { DRAW_FLIGHT_MS, DRAW_LANDING_MS } from "../../../animation/cardFlightTiming.ts";
+import { DRAW_FLIGHT_MS, FAN_SETTLE_MAX_MS } from "../../../animation/cardFlightTiming.ts";
+import {
+  DRAW_RETARGET_MS,
+  type DrawApproachState,
+  drawFlightDurationMs,
+  INITIAL_DRAW_APPROACH,
+  recordDrawRelease,
+  stepDrawApproach,
+} from "../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../constants/ui.ts";
 import type { Aim, CardPose } from "./cardAnchors.ts";
 import type { CardFlightRoute, CommittedBoardFlight, FlightDestination, QuietFlightDrain, RippleLook } from "./cardFlightSpecs.ts";
@@ -463,6 +471,10 @@ class CardFlightEffect implements CardFlight {
   private absentAfterCommit = 0;
   private arrivedMs: number | null = null;
   private previousAim: { key: AimKey; pose: CardPose; opacity: number | null } | null = null;
+  private drawApproach: DrawApproachState | null = null;
+  private drawLastMs: number | null = null;
+  private drawRetarget: { delta: CardPose; sinceMs: number } | null = null;
+  private previousDrawTarget: CardPose | null = null;
   private handedOff = false;
   private boardReleased = false;
   private firstFrameDrawn = false;
@@ -685,20 +697,79 @@ class CardFlightEffect implements CardFlight {
     const key = aimKey(aim);
     const target = aim.kind === "hold" ? this.holdPose : draw ? aim.pose : fitCardAspect(aim.pose);
     const flightMs = this.profile.durationMs;
+    const committed = this.params.committed();
     if (!this.leg) {
-      this.leg = { start: this.state, startMs: nowMs, durationMs: flightMs * pace, aimKey: key };
+      this.leg = {
+        start: this.state,
+        startMs: nowMs,
+        durationMs: (draw ? drawFlightDurationMs(flightMs) : flightMs) * pace,
+        aimKey: key,
+      };
+      if (draw) {
+        this.drawApproach = { ...INITIAL_DRAW_APPROACH };
+        this.drawLastMs = nowMs;
+      }
     } else if (key !== this.leg.aimKey) {
-      // A new target element: a fresh leg from where the card is now.
-      const elapsed = (nowMs - flightStartMs) / pace;
-      const legMs = (draw ? DRAW_LANDING_MS : Math.max(REBASE_MIN_FRACTION * flightMs, flightMs - elapsed)) * pace;
-      this.leg = { start: this.state, startMs: nowMs, durationMs: legMs, aimKey: key };
+      if (draw) {
+        // Keep the same leg: the card glides from the provisional slot to the
+        // live own node instead of restarting its flight.
+        const lastTarget = this.previousDrawTarget ?? target;
+        this.drawRetarget = {
+          delta: {
+            x: lastTarget.x - target.x,
+            y: lastTarget.y - target.y,
+            w: lastTarget.w - target.w,
+            h: lastTarget.h - target.h,
+            angleDeg: lastTarget.angleDeg - target.angleDeg,
+          },
+          sinceMs: nowMs,
+        };
+        this.leg.aimKey = key;
+      } else {
+        // A new target element: a fresh leg from where the card is now.
+        const elapsed = (nowMs - flightStartMs) / pace;
+        const legMs = Math.max(REBASE_MIN_FRACTION * flightMs, flightMs - elapsed) * pace;
+        this.leg = { start: this.state, startMs: nowMs, durationMs: legMs, aimKey: key };
+      }
     }
-    const t = clamp01((nowMs - this.leg.startMs) / this.leg.durationMs);
+    let t: number;
+    if (draw) {
+      const dtMs = Math.max(0, nowMs - (this.drawLastMs ?? nowMs));
+      this.drawLastMs = nowMs;
+      this.drawApproach = stepDrawApproach(
+        this.drawApproach ?? { ...INITIAL_DRAW_APPROACH },
+        dtMs,
+        this.leg.durationMs,
+        committed,
+      );
+      t = this.drawApproach.progress;
+    } else {
+      t = clamp01((nowMs - this.leg.startMs) / this.leg.durationMs);
+    }
     if (!this.reachedMidpoint && t >= 0.5) {
       this.reachedMidpoint = true;
       this.updateBack();
     }
-    const frame = this.lifted(flightPose(this.profile.curve, t, this.leg.start, target, this.targetFlip), nowMs, t);
+    let aimed = target;
+    if (draw) {
+      this.previousDrawTarget = target;
+      if (this.drawRetarget) {
+        const elapsed = nowMs - this.drawRetarget.sinceMs;
+        if (elapsed >= DRAW_RETARGET_MS) this.drawRetarget = null;
+        else {
+          const remaining = 1 - easeOutCubic(clamp01(elapsed / DRAW_RETARGET_MS));
+          const { delta } = this.drawRetarget;
+          aimed = {
+            x: target.x + delta.x * remaining,
+            y: target.y + delta.y * remaining,
+            w: target.w + delta.w * remaining,
+            h: target.h + delta.h * remaining,
+            angleDeg: target.angleDeg + delta.angleDeg * remaining,
+          };
+        }
+      }
+    }
+    const frame = this.lifted(flightPose(this.profile.curve, t, this.leg.start, aimed, this.targetFlip), nowMs, t);
     this.state = frame;
     this.draw(frame, 1, 1);
 
@@ -716,7 +787,6 @@ class CardFlightEffect implements CardFlight {
 
     // The queue never waits: once the engine has committed, a destination that
     // still has no own node is abandoned, and so is any flight past its bound.
-    const committed = this.params.committed();
     this.absentAfterCommit = !this.params.drain && committed && aim.kind !== "own" ? this.absentAfterCommit + 1 : 0;
     if (
       this.absentAfterCommit >= ABSENT_FRAMES_AFTER_COMMIT ||
@@ -731,25 +801,35 @@ class CardFlightEffect implements CardFlight {
       return true;
     }
 
-    if (t < 1 || aim.kind !== "own") {
+    if (t < 1 || aim.kind !== "own" || (draw && this.drawRetarget !== null)) {
       this.arrivedMs = null;
       return true;
     }
     this.arrivedMs ??= nowMs;
     // A provisional previous aim carries no opacity, so it gives no baseline.
+    // A draw also waits for the hand fan around its slot to settle; its cap is
+    // lengthened by the fan-settle bound so that wait is not cut short by the
+    // stationary-node cap, which stays the upper bound for every other flight.
+    const waitCapMs = (draw
+      ? LAND_STATIONARY_WAIT_MAX_MS + FAN_SETTLE_MAX_MS
+      : LAND_STATIONARY_WAIT_MAX_MS) * pace;
     const stationary =
       (previous?.key === key &&
         previous.opacity !== null &&
         poseMoved(previous.pose, aim.pose) < LAND_STATIONARY_PX &&
         (!draw || Math.abs(previous.pose.angleDeg - aim.pose.angleDeg) < LAND_STATIONARY_PX) &&
-        Math.abs(previous.opacity - aim.opacity) < LAND_STATIONARY_OPACITY) ||
-      nowMs - this.arrivedMs >= LAND_STATIONARY_WAIT_MAX_MS * pace;
+        Math.abs(previous.opacity - aim.opacity) < LAND_STATIONARY_OPACITY &&
+        (!draw || aim.settled !== false)) ||
+      nowMs - this.arrivedMs >= waitCapMs;
     if (stationary) this.land(nowMs, aim.pose, frame);
     return true;
   }
 
   private land(nowMs: number, slot: CardPose, frame: FlightFrame) {
     if (this.params.draw) {
+      if (this.flightStartMs !== null) {
+        recordDrawRelease((nowMs - this.flightStartMs) / this.params.pace);
+      }
       this.release("land", { kind: "revealing", sinceMs: nowMs, then: "dispose", baseOpacity: null });
       return;
     }

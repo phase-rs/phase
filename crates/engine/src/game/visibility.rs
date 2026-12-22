@@ -158,6 +158,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::OpeningHandBottomCards { .. }
         | WaitingFor::ManaPayment { .. }
@@ -2031,6 +2032,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // viewer clone carries no window count outside `derived.priority_window_identity`, which
     // `derive_filtered_views` reads from the authoritative state.
     filtered.priority_windows_opened = 0;
+    // In-process projection hygiene for the presentation receipt: the viewer clone carries no
+    // receipt; `derived.own_touch` is read from the authoritative state.
+    filtered.touch_receipt = None;
     // Resolve All consent's frozen authority and priority restoration snapshot
     // are server-private. The public WaitingFor state is sufficient to render
     // the current consent or ready status.

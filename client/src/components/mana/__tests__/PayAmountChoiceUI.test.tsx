@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import type { WaitingFor } from "../../../adapter/types";
@@ -9,6 +9,12 @@ import {
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { PayAmountChoiceUI } from "../PayAmountChoiceUI.tsx";
+
+const cancelDispatch = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../hooks/useGameDispatch.ts", () => ({
+  useGameDispatch: () => cancelDispatch,
+}));
 
 function countersWaitingFor(): WaitingFor {
   return buildPayAmountChoiceWaitingFor({
@@ -48,6 +54,7 @@ function type(value: string) {
 describe("PayAmountChoiceUI — sanitized amount entry", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
+    cancelDispatch.mockClear();
   });
 
   afterEach(() => {
@@ -55,6 +62,12 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
   });
 
   it("distinguishes announcing X = 0 from withdrawing a turn-up", () => {
+    // Bane of the Living — {2}{B}{B} Creature — Insect 4/3; “Morph {X}{B}{B} (You may
+    // cast this card face down as a 2/2 creature for {3}. Turn it face up any time
+    // for its morph cost.) When this creature is turned face up, all creatures get
+    // -X/-X until end of turn.” Withdrawing the turn-face-up X announcement returns
+    // to priority without SpellCastCancelled (engine.rs CancelCast arm), so the
+    // prompt cancels through the store's direct dispatch, not the animation pipeline.
     const { dispatch } = renderPrompt(
       buildPayAmountChoiceWaitingFor({
         data: {
@@ -77,6 +90,7 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
     expect(dispatch).toHaveBeenLastCalledWith({ type: "SubmitPayAmount", data: { amount: 0 } });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(dispatch).toHaveBeenLastCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).not.toHaveBeenCalled();
   });
 
   it("announces X within the engine's tap count bound", () => {

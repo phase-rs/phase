@@ -70,6 +70,7 @@ import type { PhaseSocketTransport } from "../../services/openPhaseSocket";
 import type { FullTerminalDelivery } from "../../services/fullTerminalResult";
 import { decodeJsonEnvelope, encodeJsonEnvelope } from "../../network/wireEnvelope";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
+import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
 
 // Minimal mock WebSocket. Latest-constructed instance is exposed via
@@ -1271,7 +1272,10 @@ describe("WebSocketAdapter", () => {
 
       const listener = vi.fn();
       nativeAdapter.onEvent(listener);
+      const waiting = arrivedNow([{ type: "StackResolved", data: { object_id: 7, outcome: "AllTargetsIllegal" } }]);
+      expect(announcedSince(waiting)).toHaveLength(1);
       nativeSocket.dispatchSynthetic("close");
+      expect(announcedSince(waiting), "a dropped socket overtakes failures waiting for their board").toEqual([]);
 
       // Presently unsatisfiable on the old code: `attemptReconnect` returned
       // before the `reconnecting` emit, so this event was NEVER produced for
@@ -1503,6 +1507,26 @@ describe("WebSocketAdapter", () => {
 
       nativeSocket.dispatchSynthetic("error");
       expect(events).not.toContainEqual(expect.objectContaining({ type: "error" }));
+      nativeAdapter.dispose();
+    });
+
+    it("exports a finished native game over its still-open bridge", async () => {
+      // Issue #9079: the finished board is where most games are reported from.
+      const { nativeAdapter, nativeSocket, events } = await liveNativeGame();
+      nativeSocket.dispatchSynthetic("message", JSON.stringify({
+        type: "TerminalResult",
+        data: { delivery: nativeDelivery },
+      }));
+      await vi.waitFor(() => {
+        expect(events).toContainEqual({ type: "terminalDelivery", delivery: nativeDelivery });
+      });
+
+      const exported = nativeAdapter.exportPersistenceState();
+      expect(nativeSocket.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ExportAuthoritativeState" }));
+      nativeSocket.dispatchSynthetic("message", JSON.stringify({
+        type: "AuthoritativeStateExport", data: { state: "{\"state\":{}}" },
+      }));
+      await expect(exported).resolves.toBe("{\"state\":{}}");
       nativeAdapter.dispose();
     });
 
@@ -2596,6 +2620,30 @@ describe("WebSocketAdapter", () => {
       data: { state: createMockState(), derived: { activation_preview_text: update }, events: [], log_entries: [] },
     }));
     expect((await adapter.getSnapshot()).state.derived?.activation_preview_text).toEqual(update);
+  });
+
+  it("retains own_touch unchanged across StateUpdate and GameStarted", async () => {
+    const ownTouch = { target: { object_id: 7, incarnation: 0 }, from_revision: 10 };
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate",
+      data: {
+        state: createMockState(),
+        derived: { state_revision: 11, own_touch: ownTouch },
+        events: [],
+        log_entries: [],
+      },
+    }));
+    expect((await adapter.getState()).derived?.own_touch).toEqual(ownTouch);
+
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "GameStarted",
+      data: {
+        state: createMockState(),
+        derived: { state_revision: 12, own_touch: ownTouch },
+        your_player: 0,
+      },
+    }));
+    expect((await adapter.getSnapshot()).state.derived?.own_touch).toEqual(ownTouch);
   });
 
   describe("teammates projection retention", () => {

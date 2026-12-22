@@ -7,6 +7,7 @@ import type { TFunction } from "i18next";
 import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { useTargetingPromptStore } from "../../stores/targetingPromptStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -20,7 +21,14 @@ import {
   type BoardChoiceView,
 } from "../../viewmodel/gameStateView.ts";
 import { renderDescription } from "../../utils/description.ts";
-import type { CopyRetargetKeepLabel, GameEvent, GameObject, TargetChoiceKind, TargetObjectCategory } from "../../adapter/types.ts";
+import {
+  HIDDEN_CARD_NAME,
+  type CopyRetargetKeepLabel,
+  type GameEvent,
+  type GameObject,
+  type TargetChoiceKind,
+  type TargetObjectCategory,
+} from "../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { flattenRichLabel, RichLabel } from "../mana/RichLabel.tsx";
 import { PriorZoneChoices } from "../modal/PriorZoneChoices.tsx";
@@ -282,6 +290,9 @@ export function TargetingOverlay({
   const localPlayerId = usePlayerId();
   const waitingFor = useGameStore((s) => s.waitingFor);
   const dispatch = useGameStore((s) => s.dispatch);
+  // CR 733.1: a cancelled cast carries SpellCastCancelled, which the animation
+  // pipeline normalizes into the stack-withdrawal / return-flight step.
+  const cancelDispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const stack = useGameStore((s) => s.gameState?.stack);
   const seatOrder = useGameStore((s) => s.gameState?.seat_order);
@@ -307,6 +318,10 @@ export function TargetingOverlay({
   // pick. Picker is a CHOICE (not a target), and the action shape mirrors
   // ReturnAsAuraTarget (`GameAction::ChooseTarget` with the chosen host ref).
   const isChooseTokenHost = waitingFor?.type === "ChooseTokenHost";
+  // CR 509.4: choose which attacker a token put onto the battlefield blocking
+  // blocks. Picker is a CHOICE (not a target), answered by `ChooseTarget` with
+  // the chosen attacker's ObjectId — same board-pick shape as ChooseTokenHost.
+  const isEntryBlockingAttackerChoice = waitingFor?.type === "EntryBlockingAttackerChoice";
   // CR 115.7: Single-target retargets (Bolt Bend, Misdirection) are picked on the
   // board through this overlay; multi-target retargets keep the dialog.
   const isRetargetChoice = waitingFor?.type === "RetargetChoice" && waitingFor.data.scope.type === "Single";
@@ -388,6 +403,19 @@ export function TargetingOverlay({
         : undefined
   );
   const sourceName = sourceId != null ? objects?.[sourceId]?.name : undefined;
+  // CR 509.4: the blocking token is the prompt's subject. Only a visible,
+  // face-up object's public name is shown; a hidden or absent name keeps the
+  // unnamed wording rather than inventing one.
+  const blockingToken = isEntryBlockingAttackerChoice
+    ? objects?.[waitingFor.data.object_id]
+    : undefined;
+  const blockingTokenName = blockingToken != null
+    && blockingToken.face_down !== true
+    && blockingToken.display_visible_to_viewer !== false
+    && blockingToken.name !== HIDDEN_CARD_NAME
+    && blockingToken.name.trim() !== ""
+    ? blockingToken.name
+    : undefined;
 
   const targetPrompt = buildTargetPrompt({
     waitingFor: isTargetSelection ? waitingFor : null,
@@ -438,7 +466,8 @@ export function TargetingOverlay({
   const [descriptionOverflows, setDescriptionOverflows] = useState(false);
   const showOverlay = canActForWaitingState && (isTargetSelection || isCopyTargetChoice ||
     isCopyRetarget || isExploreChoice || isEquipTarget || isPopulateChoice || isReturnAsAuraTarget ||
-    isChooseTokenHost || isChooseObjectsSinglePick || isRetargetChoice || isTapCreatureChoice || isBoardChoice);
+    isChooseTokenHost || isEntryBlockingAttackerChoice || isChooseObjectsSinglePick || isRetargetChoice ||
+    isTapCreatureChoice || isBoardChoice);
   const actionsRef = useRef<HTMLDivElement>(null);
   const promptBlockRef = useRef<HTMLDivElement | null>(null);
   useBoardChoiceAnchor(actionsRef, promptBlockRef, boardRef, playerHud, showOverlay);
@@ -480,6 +509,10 @@ export function TargetingOverlay({
             ? t("targeting.chooseReturnAsAuraTarget")
             : isChooseTokenHost
               ? t("targeting.chooseTokenHost")
+            : isEntryBlockingAttackerChoice
+              ? (blockingTokenName != null
+                  ? t("targeting.chooseBlockingAttacker", { name: blockingTokenName })
+                  : t("targeting.chooseBlockingAttackerUnnamed"))
             : isChooseObjectsSinglePick
               ? (waitingFor.data.min === 0
                   ? t("targeting.chooseUpToOneHighlighted")
@@ -552,8 +585,8 @@ export function TargetingOverlay({
   }, [measurePromptEdges, setPromptEdges]);
 
   const handleCancel = useCallback(() => {
-    dispatch({ type: "CancelCast" });
-  }, [dispatch]);
+    void cancelDispatch({ type: "CancelCast" });
+  }, [cancelDispatch]);
 
   const handlePlayerTarget = useCallback(
     (targetPlayerId: number) => {
@@ -582,8 +615,8 @@ export function TargetingOverlay({
 
   const handleCancelBoardChoice = useCallback(() => {
     if (!boardChoice?.cancelAction) return;
-    dispatch(boardChoice.cancelAction);
-  }, [boardChoice, dispatch]);
+    void cancelDispatch(boardChoice.cancelAction);
+  }, [boardChoice, cancelDispatch]);
 
   const titleId = useId();
 

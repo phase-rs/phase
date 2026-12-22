@@ -19,12 +19,13 @@ use crate::types::ability::{
     DamageAmountThreshold, DamageChannel, DamageModification, DamageSource,
     DelayedTriggerCondition, DelayedTriggerLifetime, DiscardSelfScope, Duration, Effect,
     EffectScope, FilterProp, ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice,
-    ObjectProperty, ObjectScope, PerPlayerScope, PerpetualGrantModification, PerpetualModification,
-    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValue, PtValueScope,
-    QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SeatDirection, SharedQuality,
-    SiblingCondition, SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition,
-    TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter, WheneverEventExpiry,
-    XModification, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner, ZoneRef,
+    ObjectProperty, ObjectScope, OriginConstraint, PerPlayerScope, PerpetualGrantModification,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat,
+    PtValue, PtValueScope, QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SeatDirection,
+    SharedQuality, SiblingCondition, SubAbilityLink, TapStateChange, TargetFilter,
+    TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
+    WheneverEventExpiry, XModification, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
+    ZoneRef,
 };
 use crate::types::ability::{
     IllegalTargetsDisposition, NumberQuality, Parity, SpentColor, StaticCondition, StaticDefinition,
@@ -13244,6 +13245,61 @@ fn strip_constraint_does_not_affect_effect() {
     let result =
         strip_constraint_sentences("draw a card. this ability triggers only once each turn.");
     assert_eq!(result, "draw a card");
+}
+
+/// CR 603.2: the per-turn count combinator. No printed card reads "triggers only
+/// <N> times each turn" or "triggers only the first <N> time(s) each turn"; those
+/// cases exercise the combinator's number handling (Oracle writes 2 as "twice"
+/// and 3+ as "<N> times"), not a card. Nadu, Winged Wisdom prints "twice".
+#[test]
+fn triggers_only_times_each_turn_parses_count_forms() {
+    for (input, expected) in [
+        ("triggers only twice each turn", 2),
+        ("triggers only the first two times each turn", 2),
+        ("triggers only three times each turn", 3),
+        ("triggers only the first 1 time each turn", 1),
+    ] {
+        assert_eq!(
+            parse_triggers_only_times_each_turn(input).ok(),
+            Some(("", expected)),
+            "{input}"
+        );
+    }
+    for input in [
+        "triggers only once each turn",
+        "triggers only once",
+        "triggers only if sahir is in the command zone or on the battlefield",
+        "triggers only from the battlefield",
+    ] {
+        assert!(
+            parse_triggers_only_times_each_turn(input).is_err(),
+            "{input} must not parse as a count limit"
+        );
+    }
+    // The once forms keep their own constraints.
+    assert_eq!(
+        parse_trigger_constraint("this ability triggers only once each turn."),
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        })
+    );
+    assert_eq!(
+        parse_trigger_constraint("this ability triggers only once."),
+        Some(TriggerConstraint::OncePerGame)
+    );
+}
+
+#[test]
+fn strip_constraint_strips_count_limit_and_leaves_quoted_one() {
+    assert_eq!(
+        strip_constraint_sentences(
+            "reveal the top card of your library. this ability triggers only twice each turn."
+        ),
+        "reveal the top card of your library"
+    );
+    // CR 113.1a: Nadu's quoted limit belongs to the granted trigger.
+    let nadu = "creatures you control have \"whenever this creature becomes the target of a spell or ability, reveal the top card of your library. if it's a land card, put it onto the battlefield. otherwise, put it into your hand. this ability triggers only twice each turn.\"";
+    assert_eq!(strip_constraint_sentences(nadu), nadu);
 }
 
 #[test]
@@ -29230,19 +29286,30 @@ fn trigger_face_down_creature_dies() {
 
 #[test]
 fn trigger_put_into_your_graveyard_no_origin() {
-    // "is put into your graveyard" without "from" clause
+    // Aetherworks Marvel (verbatim MTGJSON Oracle text): "a permanent you control"
+    // (not "a permanent card") names a battlefield permanent, so an unqualified
+    // graveyard move defaults to the battlefield.
     let def = parse_trigger_line(
-        "Whenever a creature is put into your graveyard, draw a card.",
-        "Some Card",
+        "Whenever a permanent you control is put into a graveyard, you get {E} (an energy counter).",
+        "Aetherworks Marvel",
     );
     assert_eq!(def.mode, TriggerMode::ChangesZone);
-    assert_eq!(def.origin, None);
+    assert_eq!(def.origin, Some(Zone::Battlefield));
     assert_eq!(def.destination, Some(Zone::Graveyard));
+    let Some(TargetFilter::Typed(tf)) = &def.valid_card else {
+        panic!(
+            "expected a Typed permanent subject, got {:?}",
+            def.valid_card
+        );
+    };
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Permanent),
+        "expected the Permanent subject, got {tf:?}"
+    );
     assert_eq!(
-        def.valid_target,
-        Some(TargetFilter::Typed(
-            TypedFilter::default().controller(ControllerRef::You)
-        ))
+        tf.controller,
+        Some(ControllerRef::You),
+        "expected a permanent you control, got {tf:?}"
     );
 }
 
@@ -32577,12 +32644,14 @@ fn trigger_is_exiled_from_anywhere_other_than_the_battlefield_excludes_it() {
 /// unearthed" condition).
 #[test]
 fn trigger_is_exiled_without_origin_stays_unconstrained() {
+    // CR 109.2 + CR 110.1: "creature you control" names a battlefield
+    // permanent, so an unqualified exile move defaults there.
     let def = parse_trigger_line(
         "Whenever a creature you control is exiled, draw a card.",
         "Test Card",
     );
     assert_eq!(def.mode, TriggerMode::Exiled);
-    assert_eq!(def.origin, None);
+    assert_eq!(def.origin, Some(Zone::Battlefield));
     assert!(def.origin_zones.is_empty());
 }
 
@@ -49157,6 +49226,74 @@ fn niambi_quoted_once_each_turn_restricts_only_the_granted_trigger() {
     );
 }
 
+/// Nadu, Winged Wisdom (verbatim MTGJSON Oracle text). CR 603.2 + CR 113.1a: the
+/// quoted "This ability triggers only twice each turn." is the granted trigger's
+/// own per-turn limit, not a clause of its body.
+#[test]
+fn nadu_granted_trigger_limits_to_twice_each_turn() {
+    let text = "Flying\nCreatures you control have \"Whenever this creature becomes the target of a spell or ability, reveal the top card of your library. If it's a land card, put it onto the battlefield. Otherwise, put it into your hand. This ability triggers only twice each turn.\"";
+    let owned = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let parsed = parse_oracle_text(
+        text,
+        "Nadu, Winged Wisdom",
+        &owned(&["Flying"]),
+        &owned(&["Legendary", "Creature"]),
+        &owned(&["Bird", "Wizard"]),
+    );
+    assert!(parsed.triggers.is_empty(), "{:?}", parsed.triggers);
+    let granted = parsed
+        .statics
+        .iter()
+        .flat_map(|def| def.modifications.iter())
+        .find_map(|modification| match modification {
+            ContinuousModification::GrantTrigger { trigger } => Some(trigger),
+            _ => None,
+        })
+        .expect("granted trigger");
+    assert_eq!(granted.mode, TriggerMode::BecomesTarget);
+    assert_eq!(
+        granted.constraint,
+        Some(TriggerConstraint::MaxTimesPerTurn { max: 2 })
+    );
+    let execute = granted.execute.as_deref().expect("granted trigger body");
+    assert!(
+        !has_unimplemented(execute),
+        "the limit sentence must not become an unimplemented clause: {execute:?}"
+    );
+    // Reach-guard: the reveal and both land / nonland branches parsed.
+    assert!(
+        matches!(&*execute.effect, Effect::RevealTop { .. }),
+        "{:?}",
+        execute.effect
+    );
+    let land_branch = execute.sub_ability.as_deref().expect("land branch");
+    assert!(
+        matches!(
+            &*land_branch.effect,
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                ..
+            }
+        ),
+        "{:?}",
+        land_branch.effect
+    );
+    let nonland_branch = land_branch.else_ability.as_deref().expect("nonland branch");
+    assert!(
+        matches!(
+            &*nonland_branch.effect,
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                ..
+            }
+        ),
+        "{:?}",
+        nonland_branch.effect
+    );
+    assert!(land_branch.sub_ability.is_none(), "{land_branch:?}");
+    assert!(nonland_branch.sub_ability.is_none(), "{nonland_branch:?}");
+}
+
 /// CR 201.5 + CR 608.2c + CR 122.1: a counter-threshold continuation whose
 /// subject is a gendered self-reference ("on her") gates the rest of the
 /// instruction, and its "remove those counters" anaphor names the counted KIND
@@ -53384,4 +53521,245 @@ fn spell_quality_disjunction_does_not_split_property_or_inside_relative_clause()
             "the {spell_type:?} leg must keep the artifact-or-land target restriction, got {leg:?}"
         );
     }
+}
+
+// -----------------------------------------------------------------------
+// CR 109.2 + CR 603.10a: permanent-naming zone-change subjects default to a
+// battlefield origin (graveyard and exile), while "card" subjects and printed
+// "from anywhere" tails stay unrestricted.
+// -----------------------------------------------------------------------
+
+#[test]
+fn permanent_subject_put_into_exile_halves_default_to_battlefield_origin() {
+    let vondam = parse_trigger_lines(
+        "Whenever another creature you control dies or is put into exile, put a +1/+1 counter on Syr Vondam and you gain 1 life.",
+        "Syr Vondam, Sunstar Exemplar",
+    );
+    let vondam_exile = vondam
+        .iter()
+        .find(|def| def.destination == Some(Zone::Exile))
+        .expect("Syr Vondam must have an exile leg");
+    assert_eq!(vondam_exile.mode, TriggerMode::ChangesZone);
+    assert_eq!(vondam_exile.origin, Some(Zone::Battlefield));
+
+    let kaya = parse_trigger_lines(
+        "When enchanted permanent dies or is put into exile, return that card to the battlefield under your control.",
+        "Kaya's Ghostform",
+    );
+    let kaya_exile = kaya
+        .iter()
+        .find(|def| def.destination == Some(Zone::Exile))
+        .expect("Kaya's Ghostform must have an exile leg");
+    assert_eq!(kaya_exile.mode, TriggerMode::ChangesZone);
+    assert_eq!(kaya_exile.origin, Some(Zone::Battlefield));
+}
+
+#[test]
+fn enchanted_permanent_graveyard_subjects_default_to_battlefield_origin() {
+    let genju = parse_trigger_line(
+        "When enchanted Forest is put into a graveyard, you may return this card from your graveyard to your hand.",
+        "Genju of the Cedars",
+    );
+    assert_eq!(genju.mode, TriggerMode::ChangesZone);
+    assert_eq!(genju.origin, Some(Zone::Battlefield));
+    assert_eq!(genju.destination, Some(Zone::Graveyard));
+    assert_eq!(
+        genju.valid_card,
+        Some(TargetFilter::AttachedTo),
+        "CR 303.4m: a definite enchanted host subject is the permanent this is attached to"
+    );
+
+    // Gremlin Infestation's printed text (g.jsonl:413): "enchanted artifact"
+    // is parsed by the shared attached-to reader, not a zone-change-only pass.
+    let gremlin = parse_trigger_line(
+        "When enchanted artifact is put into a graveyard, create a 2/2 red Gremlin creature token.",
+        "Gremlin Infestation",
+    );
+    assert_eq!(gremlin.mode, TriggerMode::ChangesZone);
+    assert_eq!(gremlin.origin, Some(Zone::Battlefield));
+    assert_eq!(gremlin.destination, Some(Zone::Graveyard));
+    assert_eq!(
+        gremlin.valid_card,
+        Some(TargetFilter::AttachedTo),
+        "CR 303.4m: enchanted artifact must resolve to AttachedTo"
+    );
+
+    // CR 303.4: indefinite "an enchanted creature" stays EnchantedBy.
+    let eidolon = parse_trigger_line(
+        "Whenever an enchanted creature dies, draw a card for each Aura you controlled that was attached to it.",
+        "Hateful Eidolon",
+    );
+    assert_eq!(eidolon.mode, TriggerMode::ChangesZone);
+    let Some(TargetFilter::Typed(tf)) = &eidolon.valid_card else {
+        panic!(
+            "expected a Typed enchanted-creature subject, got {:?}",
+            eidolon.valid_card
+        );
+    };
+    assert!(
+        tf.properties
+            .iter()
+            .any(|prop| matches!(prop, FilterProp::EnchantedBy)),
+        "Hateful Eidolon's indefinite \"an enchanted creature\" stays EnchantedBy, got {tf:?}"
+    );
+}
+
+/// CR 603.6c + CR 603.10a: assert that a trigger's EFFECTIVE source-zone
+/// constraint is unrestricted, mirroring the runtime precedence in
+/// `trigger_matchers::match_changes_zone` / `zone_change_origin`: a non-empty
+/// `zone_change_clauses` list supersedes the scalar fields and each leg is
+/// read through its own `origin`; otherwise a non-empty `origin_zones` takes
+/// precedence over the scalar `origin`; otherwise `origin: None` means `Any`.
+/// A plain `origin == None` check alone would miss a battlefield-only
+/// `origin_zones` or clause leg.
+fn assert_effective_origin_is_unrestricted(def: &TriggerDefinition, card: &str) {
+    if !def.zone_change_clauses.is_empty() {
+        for (index, clause) in def.zone_change_clauses.iter().enumerate() {
+            assert!(
+                matches!(clause.origin, OriginConstraint::Any),
+                "{card}: zone_change_clauses[{index}].origin supersedes the scalar origin fields at runtime and must be Any, got {:?}",
+                clause.origin
+            );
+        }
+        return;
+    }
+    assert!(
+        def.origin_zones.is_empty(),
+        "{card}: origin_zones takes precedence over scalar origin at runtime and must not restrict the source zone, got {:?}",
+        def.origin_zones
+    );
+    assert_eq!(
+        def.origin, None,
+        "{card}: scalar origin must be None (Any) at runtime, got {:?}",
+        def.origin
+    );
+}
+
+#[test]
+fn card_subjects_and_from_anywhere_keep_unrestricted_origin() {
+    // Sand Scout (verbatim Oracle text; absent from the fixture): "land cards
+    // ... from anywhere" keeps the unrestricted origin and Land + Card + Owned.
+    let sand_scout = parse_trigger_line(
+        "Whenever one or more land cards are put into your graveyard from anywhere, create a 1/1 red, green, and white Sand Warrior creature token. This ability triggers only once each turn.",
+        "Sand Scout",
+    );
+    assert_eq!(sand_scout.mode, TriggerMode::ChangesZoneAll);
+    assert_eq!(sand_scout.origin, None);
+    assert_effective_origin_is_unrestricted(&sand_scout, "Sand Scout");
+    assert_eq!(sand_scout.destination, Some(Zone::Graveyard));
+    assert!(sand_scout.batched);
+    let Some(TargetFilter::Typed(tf)) = &sand_scout.valid_card else {
+        panic!(
+            "expected Sand Scout's Typed land-card subject, got {:?}",
+            sand_scout.valid_card
+        );
+    };
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Land),
+        "Sand Scout must keep the Land type, got {tf:?}"
+    );
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Card),
+        "Sand Scout must keep the Card type, got {tf:?}"
+    );
+    assert!(
+        tf.properties.contains(&FilterProp::Owned {
+            controller: ControllerRef::You
+        }),
+        "Sand Scout must keep the Owned you scope, got {tf:?}"
+    );
+
+    // The War Doctor (t.jsonl:406; verbatim Oracle text): "other cards ... from
+    // anywhere" keeps the unrestricted origin and Card + Another subject.
+    let war_doctor = parse_trigger_lines(
+        "Whenever one or more other permanents phase out and whenever one or more other cards are put into exile from anywhere, put a time counter on The War Doctor.",
+        "The War Doctor",
+    );
+    let exile_card = war_doctor
+        .iter()
+        .find(|def| def.destination == Some(Zone::Exile))
+        .expect("The War Doctor must have an exile leg");
+    assert_eq!(exile_card.mode, TriggerMode::ChangesZone);
+    assert_eq!(exile_card.origin, None);
+    assert_effective_origin_is_unrestricted(exile_card, "The War Doctor");
+    assert!(exile_card.batched);
+    let Some(TargetFilter::Typed(tf)) = &exile_card.valid_card else {
+        panic!(
+            "expected The War Doctor's Typed card subject, got {:?}",
+            exile_card.valid_card
+        );
+    };
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Card),
+        "The War Doctor must keep the Card type, got {tf:?}"
+    );
+    assert!(
+        tf.properties.contains(&FilterProp::Another),
+        "The War Doctor must keep Another, got {tf:?}"
+    );
+
+    // Kaya, Spirits' Justice (k.jsonl:87; verbatim Oracle text): the mixed
+    // "and/or" subject splits into one clause per leg, each with its own origin.
+    let kaya = parse_trigger_line(
+        "Whenever one or more creatures you control and/or creature cards in your graveyard are put into exile, you may choose a creature card from among them. Until end of turn, target token you control becomes a copy of it, except it has flying.",
+        "Kaya, Spirits' Justice",
+    );
+    assert_eq!(kaya.mode, TriggerMode::ChangesZone);
+    assert_eq!(kaya.destination, Some(Zone::Exile));
+    assert_eq!(
+        kaya.zone_change_clauses.len(),
+        2,
+        "Kaya's mixed subject must split into two clauses, got {:?}",
+        kaya.zone_change_clauses
+    );
+
+    let battlefield_leg = &kaya.zone_change_clauses[0];
+    assert_eq!(
+        battlefield_leg.origin,
+        OriginConstraint::Equals(Zone::Battlefield),
+        "CR 603.10a: the creatures-you-control leg starts on the battlefield"
+    );
+    assert_eq!(battlefield_leg.destination, Some(Zone::Exile));
+    let Some(TargetFilter::Typed(tf)) = &battlefield_leg.valid_card else {
+        panic!(
+            "expected the battlefield leg's Typed subject, got {:?}",
+            battlefield_leg.valid_card
+        );
+    };
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Creature),
+        "battlefield leg must keep Creature, got {tf:?}"
+    );
+    assert_eq!(tf.controller, Some(ControllerRef::You));
+    assert!(
+        !tf.properties
+            .iter()
+            .any(|prop| matches!(prop, FilterProp::InZone { .. })),
+        "battlefield leg must not carry the graveyard InZone, got {tf:?}"
+    );
+
+    let graveyard_leg = &kaya.zone_change_clauses[1];
+    assert_eq!(
+        graveyard_leg.origin,
+        OriginConstraint::Equals(Zone::Graveyard),
+        "CR 109.2a: the creature-cards-in-your-graveyard leg starts in the graveyard"
+    );
+    assert_eq!(graveyard_leg.destination, Some(Zone::Exile));
+    let Some(TargetFilter::Typed(tf)) = &graveyard_leg.valid_card else {
+        panic!(
+            "expected the graveyard leg's Typed subject, got {:?}",
+            graveyard_leg.valid_card
+        );
+    };
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Creature),
+        "graveyard leg must keep Creature, got {tf:?}"
+    );
+    assert_eq!(tf.controller, Some(ControllerRef::You));
+    assert!(
+        tf.properties.contains(&FilterProp::InZone {
+            zone: Zone::Graveyard
+        }),
+        "graveyard leg must keep InZone Graveyard, got {tf:?}"
+    );
 }

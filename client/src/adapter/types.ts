@@ -3413,6 +3413,7 @@ export type WaitingFor =
   | { type: "MeldPairChoice"; data: { player: PlayerId; choices: MeldSelection[] } }
   | { type: "MeldAttackTargetChoice"; data: { player: PlayerId; context: MeldSelection; valid_targets: AttackTarget[] } }
   | { type: "EntryAttackTargetChoice"; data: { player: PlayerId; object_id: ObjectId; valid_targets: AttackTarget[]; purpose?: AttackTargetChoicePurpose } }
+  | { type: "EntryBlockingAttackerChoice"; data: { player: PlayerId; object_id: ObjectId; valid_attackers: ObjectId[] } }
   | { type: "ActivationCostOneOfChoice"; data: { player: PlayerId; costs: SerializedAbilityCost[]; pending_cast: PendingCast } }
   | {
       type: "MulliganDecision";
@@ -5148,6 +5149,15 @@ export interface DerivedViews {
   priority_window_identity?: number;
   /** Authoritative transition count; compare only for equality, including decreases. */
   state_revision?: number;
+  /**
+   * The viewer's own applied Un-card touch: the touched permanent incarnation
+   * and the board's revision when the engine began applying the touch. It
+   * equals the revision the player pressed on unless something changed the
+   * board in between, and then the press is refused. Absent for every other
+   * viewer and whenever the board moved past the touch. Mirrors
+   * `engine::game::derived_views::OwnTouchView`.
+   */
+  own_touch?: { target: { object_id: ObjectId; incarnation: number }; from_revision: number };
   /** Viewer-visible object ids in each player's exile pile, keyed by PlayerId. */
   visible_exile_object_ids?: Record<string, ObjectId[]>;
   /**

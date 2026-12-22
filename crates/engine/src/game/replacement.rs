@@ -66,7 +66,7 @@ use crate::types::proposed_event::{
     AppliedReplacementKey, BoundSearchFoundCandidate, BoundSearchFoundDisposition,
     BoundSearchFoundGrant, CopyTokenSpec, CounterCause, CounterMoveStage, CounterPlacement,
     DrawEventStage, EnterWithGrant, EnterWithGrants, EtbTapState, ProposedEvent, ReplacementId,
-    SearchFoundDisposition, TokenAttackRequest, TokenBatch, TokenSpec,
+    SearchFoundDisposition, TokenAttackRequest, TokenBatch, TokenBlockingChoice, TokenSpec,
 };
 use crate::types::replacements::ReplacementEvent;
 use crate::types::zones::Zone;
@@ -1767,6 +1767,9 @@ pub fn replacement_choice_waiting_for(player: PlayerId, state: &GameState) -> Wa
     // prompt on its parked creation. Without this every caller that renders
     // after `NeedsChoice` would clobber the branch or copy-source choice with
     // a degenerate zero-option ordering prompt.
+    if pending_entry_copy_choice_is_live(state) {
+        return state.waiting_for.clone();
+    }
     if pending_token_substitute_prompt_is_live(state) {
         return state.waiting_for.clone();
     }
@@ -7225,6 +7228,175 @@ fn resolve_token_append_count(
     .unwrap_or_default()
 }
 
+/// CR 614.1a: whether a token appender's resolved total uses the canonical
+/// proportional form (each admitted batch gets its own share).
+fn token_append_is_proportional(
+    additional: &crate::types::ability::AdditionalTokenSpec,
+    total: u32,
+    admitted_counts: &[Option<u32>],
+) -> bool {
+    let admitted_total: u64 = admitted_counts
+        .iter()
+        .flatten()
+        .map(|&count| u64::from(count))
+        .sum();
+    // The canonical proportional form resolves to exactly admitted_total unless
+    // u32 -> i32 saturation clamped event_amount; guard that too so Σ shares
+    // always equals the resolved total.
+    additional.is_proportional() && u64::from(total) == admitted_total
+}
+
+/// CR 509.4 + CR 614.1a + CR 616.1f: the blocking request one token an
+/// appending replacement adds inherits from the event's admitted batches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppendedTokenBlocking {
+    /// No admitted batch enters blocking: the added token is unspecified.
+    Unspecified,
+    /// Every admitted batch pins the same attacker: inherit that pin (a later
+    /// stale pin enters, never blocks — CR 509.4a).
+    Named(ObjectIncarnationRef),
+    /// Admitted batches disagree, or one already leaves the attacker to its
+    /// controller: the added token's controller chooses on entry (CR 509.4).
+    ControllerChooses,
+}
+
+/// The blocking state of one admitted batch view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AdmittedBlocking {
+    pin: Option<ObjectIncarnationRef>,
+    choice: TokenBlockingChoice,
+}
+
+impl AdmittedBlocking {
+    fn of_view(view: &ProposedEvent) -> Self {
+        let ProposedEvent::CreateToken { spec, copy, .. } = view else {
+            unreachable!("a token batch view is a CreateToken event");
+        };
+        Self::of_spec(spec, copy.as_deref())
+    }
+
+    fn of_spec(spec: &TokenSpec, copy: Option<&CopyTokenSpec>) -> Self {
+        let chooses = spec.blocking_choice == TokenBlockingChoice::ControllerChooses
+            || copy
+                .is_some_and(|copy| copy.blocking_choice == TokenBlockingChoice::ControllerChooses);
+        if chooses {
+            return Self {
+                pin: None,
+                choice: TokenBlockingChoice::ControllerChooses,
+            };
+        }
+        Self {
+            pin: spec
+                .blocking_attacker_ref()
+                .or_else(|| copy.and_then(|copy| copy.blocking_attacker)),
+            choice: TokenBlockingChoice::Pinned,
+        }
+    }
+
+    fn into_request(self) -> AppendedTokenBlocking {
+        match self.choice {
+            TokenBlockingChoice::ControllerChooses => AppendedTokenBlocking::ControllerChooses,
+            TokenBlockingChoice::Pinned => match self.pin {
+                Some(pin) => AppendedTokenBlocking::Named(pin),
+                None => AppendedTokenBlocking::Unspecified,
+            },
+        }
+    }
+}
+
+impl AppendedTokenBlocking {
+    /// The one typed constructor for an appended token's blocking request.
+    /// `proportional_origin` is the admitted list position of the batch whose
+    /// share is being appended under a proportional appender; `None` is the
+    /// fixed/capped/multiplied rule applied once over every admitted view.
+    fn for_appended_token(
+        admitted: &[AdmittedBlocking],
+        proportional_origin: Option<usize>,
+    ) -> Self {
+        if let Some(origin) = proportional_origin {
+            return admitted
+                .get(origin)
+                .copied()
+                .map_or(Self::Unspecified, AdmittedBlocking::into_request);
+        }
+        let Some(first) = admitted.first().copied() else {
+            return Self::Unspecified;
+        };
+        if first.choice == TokenBlockingChoice::Pinned {
+            if let Some(pin) = first.pin {
+                let unanimous = admitted.iter().all(|view| {
+                    view.choice == TokenBlockingChoice::Pinned && view.pin == Some(pin)
+                });
+                if unanimous {
+                    return Self::Named(pin);
+                }
+            }
+        }
+        let any_choice = admitted
+            .iter()
+            .any(|view| view.choice == TokenBlockingChoice::ControllerChooses);
+        let any_pin = admitted.iter().any(|view| view.pin.is_some());
+        if any_choice || any_pin {
+            Self::ControllerChooses
+        } else {
+            Self::Unspecified
+        }
+    }
+
+    /// CR 509.4: write this request onto an appended token's spec through the
+    /// one disjoint setter contract.
+    fn apply_to(self, spec: &mut TokenSpec) {
+        match self {
+            Self::Unspecified => spec.set_blocking_intent(TokenBlockingChoice::Pinned, None),
+            Self::Named(pin) => spec.set_blocking_intent(TokenBlockingChoice::Pinned, Some(pin)),
+            Self::ControllerChooses => {
+                spec.set_blocking_intent(TokenBlockingChoice::ControllerChooses, None)
+            }
+        }
+    }
+}
+
+/// CR 614.1a + CR 614.6 + CR 509.4: split a token-appending replacement's
+/// resolved total across the admitted batch views of one owner. Only the
+/// canonical proportional form (`EventContextAmount`, Chatterfang/Bilbo) is
+/// split: each admitted batch gets its own count `c_i`, so each appended batch
+/// inherits its originating batch's creating-instruction riders
+/// (`blocking_attacker`, `tapped`, `enters_attacking`). Every other count
+/// (fixed, wrapped, multiplied or capped) gives the whole total to the first
+/// admitted view, preserving the previous placement. Returns one entry per
+/// input view: `Some(share)` for an admitted view (including `Some(0)` so the
+/// applier does not re-resolve the quantity per view), `None` for a
+/// non-admitted view.
+///
+/// With Halving Season applied after Chatterfang, the two 1-Squirrel batches
+/// halve to one Squirrel, on the second batch. When Halving Season applies first,
+/// Chatterfang considers only the surviving batches: a batch halved to zero is
+/// not admitted. Totals are the same as for an unsplit append.
+fn distribute_token_append_count(
+    additional: &crate::types::ability::AdditionalTokenSpec,
+    total: u32,
+    admitted_counts: &[Option<u32>],
+) -> Vec<Option<u32>> {
+    let admitted: Vec<(usize, u32)> = admitted_counts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, count)| count.map(|count| (index, count)))
+        .collect();
+    let proportional = token_append_is_proportional(additional, total, admitted_counts);
+    let mut shares = vec![None; admitted_counts.len()];
+    for (position, &(index, count)) in admitted.iter().enumerate() {
+        let share = if proportional {
+            count
+        } else if position == 0 {
+            total
+        } else {
+            0
+        };
+        shares[index] = Some(share);
+    }
+    shares
+}
+
 fn create_token_applier(
     event: ProposedEvent,
     rid: ReplacementId,
@@ -7237,6 +7409,7 @@ fn create_token_applier(
 struct CompoundTokenAdjustment {
     append_count: Option<u32>,
     reduced_count: Option<u32>,
+    appended_blocking: Option<AppendedTokenBlocking>,
 }
 
 fn apply_create_token_replacement(
@@ -7308,6 +7481,17 @@ fn apply_create_token_replacement(
         applied,
     } = event
     {
+        // CR 509.4 + CR 614.1a + CR 616.1f: freeze the blocking request an
+        // appended token inherits from the admitted event as the appender
+        // sees it (the event's own single view on the whole-event path; the
+        // compound path passes the same constructor's decision down).
+        let whole_event_appended_blocking = (additional_spec.is_some() || ensure_specs.is_some())
+            .then(|| {
+                AppendedTokenBlocking::for_appended_token(
+                    &[AdmittedBlocking::of_spec(spec.as_ref(), copy.as_deref())],
+                    None,
+                )
+            });
         // CR 111.2 + CR 614.1a: Apply controller redirect (Crafty Cutpurse).
         // CR 111.2: "The token enters the battlefield under that player's
         // control" — the default the replacement is overriding.
@@ -7388,8 +7572,15 @@ fn apply_create_token_replacement(
                 // CR 608.2k) travels verbatim — no re-resolution. Mirrors
                 // the `sacrifice_at` rider rule in
                 // `keep_creating_instruction_entry`.
-                if spec.blocking_attacker.is_some() {
-                    substitute_spec.set_blocking_attacker_ref(spec.blocking_attacker_ref());
+                match spec.blocking_choice {
+                    TokenBlockingChoice::ControllerChooses => {
+                        substitute_spec.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+                    }
+                    TokenBlockingChoice::Pinned => {
+                        if let Some(pin) = spec.blocking_attacker_ref() {
+                            substitute_spec.set_blocking_attacker_ref(Some(pin));
+                        }
+                    }
                 }
                 match copy.as_deref() {
                     Some(batch_copy) => {
@@ -7427,6 +7618,11 @@ fn apply_create_token_replacement(
                 .unwrap_or_else(|| {
                     resolve_token_append_count(state, rid, source_controller, &payload.count, count)
                 });
+            let appended_blocking = compound_adjustment
+                .as_ref()
+                .and_then(|adjustment| adjustment.appended_blocking)
+                .or(whole_event_appended_blocking)
+                .unwrap_or(AppendedTokenBlocking::Unspecified);
             let mut extra = Box::new(payload.spec);
             // Fill in the replacement source's runtime identity. The parser
             // stores placeholder ObjectId(0) / PlayerId(0) since these cannot
@@ -7456,15 +7652,12 @@ fn apply_create_token_replacement(
                     |batch_copy| batch_copy.attack_request.for_added_token(),
                 );
             }
-            // CR 614.6 + the Chatterfang ruling ("... applies to both
-            // the original tokens and the Squirrels"): the appended
-            // batch is part of the one modified event, so it inherits
-            // the creating instruction's blocking rider (CR 509.4)
-            // alongside tapped. Pinned-incarnation id travels verbatim
-            // (CR 400.7 + CR 608.2k) — no re-resolution.
-            if spec.blocking_attacker.is_some() {
-                extra.set_blocking_attacker_ref(spec.blocking_attacker_ref());
-            }
+            // CR 614.6 + CR 509.4 + CR 616.1f: the appended batch is part of
+            // the one modified event, so the event-level constructor decides
+            // whether it inherits the unanimous pin or leaves the attacker to
+            // its controller as it enters. Pinned-incarnation ids travel
+            // verbatim (CR 400.7 + CR 608.2k) — no re-resolution.
+            appended_blocking.apply_to(extra.as_mut());
             if append_count > 0 {
                 push_appended_token_batch(
                     &mut appended,
@@ -7495,6 +7688,11 @@ fn apply_create_token_replacement(
                 .get(&rid.source)
                 .map(|o| o.controller)
                 .unwrap_or(owner);
+            let appended_blocking = compound_adjustment
+                .as_ref()
+                .and_then(|adjustment| adjustment.appended_blocking)
+                .or(whole_event_appended_blocking)
+                .unwrap_or(AppendedTokenBlocking::Unspecified);
             for mut extra in specs {
                 if token_specs_share_subtype(&extra, &spec) {
                     continue;
@@ -7504,6 +7702,9 @@ fn apply_create_token_replacement(
                 // CR 614.1c + CR 614.6: as for an added batch above — its own
                 // entry state, carrying the creating instruction's `tapped`.
                 extra.tapped |= spec.tapped;
+                // CR 614.6 + CR 509.4: each added token carries the blocking
+                // instruction of the batch this replacement expands.
+                appended_blocking.apply_to(&mut extra);
                 push_appended_token_batch(
                     &mut appended,
                     &applied,
@@ -7600,6 +7801,7 @@ fn create_entry_copy_spec_for_replacement(
     };
     Some(CopyTokenSpec {
         blocking_attacker: None,
+        blocking_choice: Default::default(),
         values: Box::new(values),
         display,
         extra_keywords: Vec::new(),
@@ -11418,6 +11620,64 @@ fn captured_replacement_continuation(
         .map(|rider| PostReplacementContinuation::Resolved(Box::new(rider)))
 }
 
+/// CR 614.12a + CR 707.5 + CR 603.12 + CR 608.2c: build the resolved post-copy
+/// rider for a card `BecomeCopy` replacement whose copy target was chosen
+/// pre-delivery. Propagates the chosen donor into the rider through
+/// `effects::should_propagate_parent_targets` (matching
+/// `effects::resolve_rider_with_parent_context`), so "When you do, exile that
+/// card" (`TargetFilter::ParentTarget`, Superior Spider-Man) exiles the chosen
+/// donor rather than the entering permanent, while self-referential riders ("If
+/// you do, it gains haste", The Fourteenth Doctor) keep `SelfRef` bound to
+/// `source_id`.
+fn pre_delivery_copy_rider_continuation(
+    state: &GameState,
+    source_id: ObjectId,
+    repl_def: &ReplacementDefinition,
+    ability: Option<&AbilityDefinition>,
+    controller: PlayerId,
+    copy: &crate::types::proposed_event::CopyTokenSpec,
+) -> Option<PostReplacementContinuation> {
+    let donor_targets: Vec<TargetRef> = copy
+        .donor
+        .map(|donor| TargetRef::Object(donor.object_id))
+        .into_iter()
+        .collect();
+    let (parent, mut rider) = if let Some(runtime) = state.replacement_rider(repl_def) {
+        let rider = runtime.sub_ability.as_deref()?.clone();
+        let mut parent = runtime.clone();
+        parent.targets = donor_targets;
+        (parent, rider)
+    } else {
+        let def = ability?;
+        let copy_node = EventModifiers::first_non_modifier_ability(Some(def)).unwrap_or(def);
+        let rider_def = copy_node.sub_ability.as_deref()?;
+        let parent = crate::game::ability_utils::build_resolved_from_def_with_targets(
+            copy_node,
+            source_id,
+            controller,
+            donor_targets,
+        );
+        let rider = crate::game::ability_utils::build_resolved_from_def_with_targets(
+            rider_def,
+            source_id,
+            controller,
+            Vec::new(),
+        );
+        (parent, rider)
+    };
+    if crate::game::effects::should_propagate_parent_targets(&parent, &rider) {
+        rider.mirror_targets_from(&parent);
+    }
+    if rider
+        .condition
+        .as_ref()
+        .is_some_and(crate::types::ability::AbilityCondition::is_optional_effect_performed)
+    {
+        rider.condition = None;
+    }
+    Some(PostReplacementContinuation::Resolved(Box::new(rider)))
+}
+
 fn has_prevention_additional_effect(state: &GameState, definition: &ReplacementDefinition) -> bool {
     definition.execute.is_some() || state.replacement_rider(definition).is_some()
 }
@@ -13625,6 +13885,10 @@ fn object_replacement_candidate_applies_on_entry_board(
                 // ExiledCardByIndex target only after the optional exile cost
                 // is paid, so an empty pre-payment lookup cannot disqualify
                 // that replacement.
+                let event_co_entrants = match event {
+                    ProposedEvent::ZoneChange { co_entrants, .. } => co_entrants.as_deref(),
+                    _ => None,
+                };
                 if !matches!(target, TargetFilter::ExiledCardByIndex { .. })
                     && find_entry_copy_targets_on_entry_board(
                         state,
@@ -13632,6 +13896,7 @@ fn object_replacement_candidate_applies_on_entry_board(
                         obj.id,
                         replacement_player,
                         None,
+                        event_co_entrants,
                         entry_board,
                     )
                     .is_empty()
@@ -16361,8 +16626,59 @@ pub(super) fn copy_entry_board(
     crate::game::filter::pre_entry_board(state, &co_entrants)
 }
 
+/// CR 614.12a + CR 707.2: the pre-event board on which an enter-as-copy
+/// replacement's copy donors are judged.
+/// - Token batches phase out co-entrant tokens on the battlefield (`pre_entry_board`).
+/// - Simultaneous card entries restore earlier-delivered co-entrants to their
+///   origin zones (`BattlefieldEntrantProjection::pre_event_board`), so
+///   battlefield donor filters exclude every co-entrant while non-battlefield
+///   donor filters (e.g. Echoing Deeps copying a graveyard land returned in the
+///   same Splendid Reclamation) still see every card that was in that zone
+///   before the event, in either delivery order.
+fn entry_copy_donor_board<'a>(
+    state: &'a GameState,
+    entrant: ObjectId,
+    event_co_entrants: Option<&crate::types::proposed_event::CoEntrants>,
+    entry_board: Option<&'a GameState>,
+) -> std::borrow::Cow<'a, GameState> {
+    if let Some(board) = entry_board {
+        return std::borrow::Cow::Borrowed(board);
+    }
+    if state
+        .liminal_entries
+        .get(&entrant)
+        .is_some_and(|entry| entry.object.is_token_projection())
+        || state.last_created_token_ids.contains(&entrant)
+    {
+        let co_entrants = super::effects::token_copy::entering_token_co_entrants(state, entrant);
+        return super::filter::pre_entry_board(state, &co_entrants);
+    }
+    if let Some(co_entrants) = event_co_entrants {
+        return super::filter::BattlefieldEntrantProjection::pre_event_board(
+            state,
+            Some(co_entrants),
+        )
+        .unwrap_or(std::borrow::Cow::Borrowed(state));
+    }
+    // CR 614.12a: when no explicit `CoEntrants` was passed, fall back to the
+    // parked logical owner — the same authority `zone_pipeline::paused_entry_aura_board`
+    // rebuilds from.
+    let co_entrants = state
+        .resolution_stack
+        .paused_owner_group_of(entrant)
+        .and_then(|group| {
+            crate::types::proposed_event::CoEntrants::for_entrant(
+                group.announced_members(),
+                entrant,
+            )
+        });
+    super::filter::BattlefieldEntrantProjection::pre_event_board(state, co_entrants.as_deref())
+        .unwrap_or(std::borrow::Cow::Borrowed(state))
+}
+
 /// CR 614.12a + CR 707.5: applicability and selection read the same donors
-/// before entry, without the co-entrants or their continuous effects.
+/// before entry, in their pre-event source zone, without co-entrants on the
+/// battlefield or their continuous effects.
 pub(super) fn find_entry_copy_targets(
     state: &GameState,
     target: &TargetFilter,
@@ -16370,7 +16686,51 @@ pub(super) fn find_entry_copy_targets(
     controller: PlayerId,
     max_mana_value: Option<u32>,
 ) -> Vec<ObjectId> {
-    find_entry_copy_targets_on_entry_board(state, target, entrant, controller, max_mana_value, None)
+    find_entry_copy_targets_on_entry_board(
+        state,
+        target,
+        entrant,
+        controller,
+        max_mana_value,
+        None,
+        None,
+    )
+}
+
+/// CR 614.12a + CR 707.2: the pre-event copy source for `donor_id` when the
+/// donor board differs from live state (an earlier-delivered co-entrant
+/// restored to its origin zone, or a battlefield donor whose characteristics
+/// a co-entrant's continuous effect changed live). `None` when the live board
+/// IS the pre-event board, so the ordinary live read is already correct.
+pub(super) fn pre_event_copy_source(
+    state: &GameState,
+    entrant: ObjectId,
+    donor_id: ObjectId,
+) -> Option<crate::game::effects::token_copy::CopySource> {
+    pre_event_copy_source_for_entry(state, entrant, donor_id, None)
+}
+
+pub(super) fn pre_event_copy_source_for_entry(
+    state: &GameState,
+    entrant: ObjectId,
+    donor_id: ObjectId,
+    event_co_entrants: Option<&crate::types::proposed_event::CoEntrants>,
+) -> Option<crate::game::effects::token_copy::CopySource> {
+    let board = entry_copy_donor_board(state, entrant, event_co_entrants, None);
+    if matches!(board, std::borrow::Cow::Borrowed(_)) {
+        return None;
+    }
+    let donor_obj = board.objects.get(&donor_id)?;
+    let departed = super::effects::token_copy::capture_departed_copy_source(&board, donor_obj)?;
+    let incarnation = state
+        .objects
+        .get(&donor_id)
+        .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+        .unwrap_or_else(|| crate::types::identifiers::ObjectIncarnationRef::from_object(donor_obj));
+    Some(crate::game::effects::token_copy::CopySource::from_departed(
+        incarnation,
+        departed,
+    ))
 }
 
 fn find_entry_copy_targets_on_entry_board(
@@ -16379,25 +16739,17 @@ fn find_entry_copy_targets_on_entry_board(
     entrant: ObjectId,
     controller: PlayerId,
     max_mana_value: Option<u32>,
+    event_co_entrants: Option<&crate::types::proposed_event::CoEntrants>,
     entry_board: Option<&GameState>,
 ) -> Vec<ObjectId> {
-    let co_entrants = super::effects::token_copy::entering_token_co_entrants(state, entrant);
-    let board = entry_board.map_or_else(
-        || super::filter::pre_entry_board(state, &co_entrants),
-        std::borrow::Cow::Borrowed,
-    );
-    let mut donors = super::engine_replacement::find_copy_targets(
+    let board = entry_copy_donor_board(state, entrant, event_co_entrants, entry_board);
+    super::engine_replacement::find_copy_targets(
         &board,
         target,
         entrant,
         controller,
         max_mana_value,
-    );
-    // The projection only phases out battlefield co-entrants; donors may be
-    // in other zones and must be excluded there too.
-    let co_entrant_set: HashSet<ObjectId> = co_entrants.into_iter().collect();
-    donors.retain(|id| !co_entrant_set.contains(id));
-    donors
+    )
 }
 
 /// CR 614.12 + CR 707.9: When an "enters as a copy" choice is made, the copy
@@ -17381,6 +17733,15 @@ fn apply_replacement_with(
                             amount: PreventionAmount::All
                         } | ShieldKind::PreventionOneShot
                     ) || consulted_prevention_rider(state, &proposed, rid).is_some());
+                let pre_delivery_card_copy = as_enters_copy_shape(repl_def)
+                    && matches!(
+                        &proposed,
+                        ProposedEvent::ZoneChange {
+                            object_id,
+                            to: Zone::Battlefield,
+                            ..
+                        } if *object_id == rid.source && proposed.already_applied(&rid)
+                    );
                 let post_effect = match (branch, &repl_def.mode) {
                     // CR 614.6 + CR 611.2b: SearchFound binds its exact
                     // ChangeZone-plus-permission tree into the modified event.
@@ -17391,6 +17752,30 @@ fn apply_replacement_with(
                             || discard_placement.is_some() =>
                     {
                         None
+                    }
+                    // CR 614.12a + CR 707.5 + CR 603.12: a card enter-as-copy
+                    // replacement already resolved its copy pre-delivery. Bind
+                    // only its post-copy rider (`sub_ability`) with the chosen
+                    // donor as parent target; if the donor vanished before
+                    // answering (`enter_as_copy: None`, CR 609.3), neither
+                    // `BecomeCopy` nor its rider runs.
+                    (ReplacementBranch::Execute, _) if pre_delivery_card_copy => {
+                        if let ProposedEvent::ZoneChange {
+                            enter_as_copy: Some(copy),
+                            ..
+                        } = &proposed
+                        {
+                            pre_delivery_copy_rider_continuation(
+                                state,
+                                rid.source,
+                                repl_def,
+                                ability,
+                                replacement_controller,
+                                copy,
+                            )
+                        } else {
+                            None
+                        }
                     }
                     // CR 615.5 + CR 615.10: the batch binds an accepted
                     // optional rider here, once the joint amount is known.
@@ -17681,12 +18066,13 @@ fn apply_replacement_with(
                             )))
                 });
                 let post_effect = post_effect.filter(|_| {
-                    !(matches!(
-                        proposed,
-                        ProposedEvent::CreateToken { .. }
-                            | ProposedEvent::ZoneChange { .. }
-                            | ProposedEvent::OutsideGameCardEntry { .. }
-                    ) && entry_copy.is_some())
+                    pre_delivery_card_copy
+                        || !(matches!(
+                            proposed,
+                            ProposedEvent::CreateToken { .. }
+                                | ProposedEvent::ZoneChange { .. }
+                                | ProposedEvent::OutsideGameCardEntry { .. }
+                        ) && entry_copy.is_some())
                 });
                 let mut modifiers = event_modifiers_for_ability(
                     ability,
@@ -18619,6 +19005,12 @@ fn same_token_kind<'a>(
 /// each batch it matches (Parallel Lives doubles each batch, Ojer Taq triples
 /// only the creature batches).
 ///
+/// A token-appending replacement's total is resolved once over every admitted
+/// batch, then dispatched on the typed count: the canonical proportional form
+/// (`EventContextAmount`, Chatterfang/Bilbo) is split per admitted batch so
+/// each appended batch inherits its originating batch's creating-instruction
+/// riders; any other count gives the whole total to the first admitted batch.
+///
 /// Applicability is settled for every batch before anything is applied, so an
 /// earlier batch's application cannot change which later batches it reaches.
 /// `rid` is marked on every batch of `owner` (admitted or not) before it
@@ -18663,16 +19055,59 @@ fn apply_replacement_to_token_batches(
         return Ok(ProposedEvent::from_token_batch_views(views)
             .expect("a compound token event's views reassemble"));
     }
-    // CR 614.5 + CR 616.1f: the chosen appender acts once on the owner's
-    // current admitted batches. Its output stays in the same pending event.
-    let mut append_count = token_append_definition(state, rid).map(|(definition, controller)| {
-        let admitted_count = views
+    // CR 614.1a + CR 614.5 + CR 614.6: resolve the appender's total once over
+    // every admitted batch of this owner (the "that many" of the single event),
+    // then dispatch on the typed count: the proportional form gives each
+    // admitted batch its own share so each appended batch inherits its
+    // originating batch's creating-instruction riders; every other count gives
+    // the whole total to the first admitted batch as before.
+    let mut append_blocking: Vec<Option<AppendedTokenBlocking>> = vec![None; views.len()];
+    let append_counts = token_append_definition(state, rid).map(|(definition, controller)| {
+        let admitted_counts: Vec<Option<u32>> = views
             .iter()
             .zip(&admits)
-            .filter(|(_, admitted)| **admitted)
-            .filter_map(|(view, _)| view.create_token_count())
+            .map(|(view, admitted)| admitted.then(|| view.create_token_count().unwrap_or(0)))
+            .collect();
+        let admitted_total = admitted_counts
+            .iter()
+            .flatten()
+            .copied()
             .fold(0u32, u32::saturating_add);
-        resolve_token_append_count(state, rid, controller, &definition.count, admitted_count)
+        let total =
+            resolve_token_append_count(state, rid, controller, &definition.count, admitted_total);
+        let proportional = token_append_is_proportional(definition, total, &admitted_counts);
+        // CR 509.4 + CR 614.6: freeze the appended token's blocking request
+        // from the admitted (nonzero) batch views at the moment this appender
+        // applies. `for_appended_token` is the single typed authority.
+        let admitted_blocking: Vec<(usize, AdmittedBlocking)> = views
+            .iter()
+            .zip(&admits)
+            .enumerate()
+            .filter(|(_, (view, admitted))| {
+                **admitted && view.create_token_count().unwrap_or(0) > 0
+            })
+            .map(|(index, (view, _))| (index, AdmittedBlocking::of_view(view)))
+            .collect();
+        let requests: Vec<AdmittedBlocking> = admitted_blocking
+            .iter()
+            .map(|(_, blocking)| *blocking)
+            .collect();
+        if proportional {
+            for (slot, &(view_index, _)) in admitted_blocking.iter().enumerate() {
+                append_blocking[view_index] = Some(AppendedTokenBlocking::for_appended_token(
+                    &requests,
+                    Some(slot),
+                ));
+            }
+        } else {
+            let whole = AppendedTokenBlocking::for_appended_token(&requests, None);
+            for (index, admitted) in admits.iter().enumerate() {
+                if *admitted {
+                    append_blocking[index] = Some(whole);
+                }
+            }
+        }
+        distribute_token_append_count(definition, total, &admitted_counts)
     });
     let reduced_counts = stored_replacement_definition(state, rid)
         .filter(|def| def.quantity_modification == Some(QuantityModification::Half))
@@ -18684,13 +19119,17 @@ fn apply_replacement_to_token_batches(
             continue;
         }
         let reduced_count = reduced_counts.as_ref().and_then(|counts| counts[index]);
+        let append_count = append_counts
+            .as_ref()
+            .and_then(|counts| counts.get(index).copied().flatten());
+        let appended_blocking = append_blocking.get(index).copied().flatten();
         let adjustment = (append_count.is_some() || reduced_count.is_some()).then_some(
             CompoundTokenAdjustment {
                 append_count,
                 reduced_count,
+                appended_blocking,
             },
         );
-        append_count = append_count.map(|_| 0);
         match apply_single_replacement(
             state,
             view,
@@ -18804,6 +19243,7 @@ trait SubstituteEntryTarget {
     fn set_enters_attacking(&mut self, enters_attacking: bool);
     fn set_attack_request(&mut self, request: TokenAttackRequest);
     fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef);
+    fn set_blocking_choice(&mut self, choice: TokenBlockingChoice);
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>);
 }
 
@@ -18825,6 +19265,13 @@ impl SubstituteEntryTarget for TokenSpec {
     }
     fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef) {
         self.set_blocking_attacker_ref(Some(attacker));
+    }
+    fn set_blocking_choice(&mut self, choice: TokenBlockingChoice) {
+        self.blocking_choice = choice;
+        if matches!(choice, TokenBlockingChoice::ControllerChooses) {
+            self.blocking_attacker = None;
+            self.blocking_attacker_incarnation = None;
+        }
     }
 
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
@@ -18849,7 +19296,13 @@ impl SubstituteEntryTarget for CopyTokenSpec {
         self.attack_request = request;
     }
     fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef) {
-        self.blocking_attacker = Some(attacker);
+        self.set_blocking_attacker_ref(Some(attacker));
+    }
+    fn set_blocking_choice(&mut self, choice: TokenBlockingChoice) {
+        self.blocking_choice = choice;
+        if matches!(choice, TokenBlockingChoice::ControllerChooses) {
+            self.blocking_attacker = None;
+        }
     }
 
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
@@ -18868,8 +19321,15 @@ fn keep_creating_instruction_entry(orig: &TokenSpec, sub: &mut impl SubstituteEn
     if !orig.attack_request.is_unspecified() {
         sub.set_attack_request(orig.attack_request.clone());
     }
-    if let Some(attacker) = orig.blocking_attacker_ref() {
-        sub.set_blocking_attacker(attacker);
+    match orig.blocking_choice {
+        TokenBlockingChoice::ControllerChooses => {
+            sub.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+        }
+        TokenBlockingChoice::Pinned => {
+            if let Some(attacker) = orig.blocking_attacker_ref() {
+                sub.set_blocking_attacker(attacker);
+            }
+        }
     }
     if orig.sacrifice_at.is_some() {
         sub.set_sacrifice_at(orig.sacrifice_at.clone());
@@ -18929,7 +19389,7 @@ fn substitute_token_batch(
             spec.tapped = copy.tapped;
             spec.enters_attacking = copy.enters_attacking;
             spec.attack_request = copy.attack_request.clone();
-            spec.set_blocking_attacker_ref(copy.blocking_attacker);
+            spec.set_blocking_intent(copy.blocking_choice, copy.blocking_attacker);
             Ok(ProposedEvent::CreateToken {
                 owner,
                 spec: Box::new(spec),
@@ -19601,6 +20061,17 @@ fn copy_token_entry_counters(
         })
 }
 
+/// CR 509.4: the attacker a copy batch is put onto the battlefield blocking,
+/// pinned as id + incarnation (CR 400.7).
+fn copy_blocking_attacker(copy: Option<&CopyTokenSpec>) -> Option<ObjectIncarnationRef> {
+    copy.and_then(|copy| copy.blocking_attacker)
+}
+
+/// CR 509.4: the copy payload's blocking choice; absent normalizes to Pinned.
+fn copy_blocking_choice(copy: Option<&CopyTokenSpec>) -> TokenBlockingChoice {
+    copy.map_or(TokenBlockingChoice::Pinned, |copy| copy.blocking_choice)
+}
+
 fn token_batch_outcomes_equal(
     state: &GameState,
     left: &[crate::types::proposed_event::TokenBatch],
@@ -19620,6 +20091,19 @@ fn token_batch_outcomes_equal(
                 || batch.spec.enter_with_counters != other.spec.enter_with_counters
                 || !copy_token_entry_counters(batch.copy.as_deref())
                     .eq(copy_token_entry_counters(other.copy.as_deref()))
+                // CR 616.1 + CR 509.4: who blocks whom decides combat, so two
+                // replacement orders that leave the same token kinds blocking
+                // different attackers are different outcomes and the affected
+                // player must choose the order. `same_token_kind` compares
+                // copiable values only, so the pinned blocking attacker (id +
+                // incarnation, CR 400.7) is compared here on the probe spec
+                // and on a copy batch's payload alike.
+                || batch.spec.blocking_attacker_ref() != other.spec.blocking_attacker_ref()
+                || batch.spec.blocking_choice != other.spec.blocking_choice
+                || copy_blocking_attacker(batch.copy.as_deref())
+                    != copy_blocking_attacker(other.copy.as_deref())
+                || copy_blocking_choice(batch.copy.as_deref())
+                    != copy_blocking_choice(other.copy.as_deref())
                 || batch.spec.enters_attacking != other.spec.enters_attacking
                 || batch.spec.attack_request != other.spec.attack_request
                 || batch.spec.attach_to != other.spec.attach_to
@@ -20828,11 +21312,230 @@ pub(crate) fn pending_entry_named_choice_is_live(state: &GameState) -> bool {
         && as_enters_choice_for_entry(state, &pending.proposed, *rid).is_some()
 }
 
+/// CR 614.12a + CR 707.5: a self-scoped enter-as-a-copy replacement whose
+/// copy target is chosen by a player before the permanent enters (Clone,
+/// Copy Enchantment, Vesuva, Echoing Deeps, Spark Double, Callidus Assassin,
+/// Mockingbird, Phyrexian Metamorph). Predetermined copy sources
+/// (`SpecificObject`, `ExiledCardByIndex`) do not prompt here.
+fn as_enters_copy_shape(repl_def: &ReplacementDefinition) -> bool {
+    if repl_def.event != ReplacementEvent::Moved
+        || repl_def.destination_zone != Some(Zone::Battlefield)
+        || repl_def.valid_card != Some(TargetFilter::SelfRef)
+    {
+        return false;
+    }
+    let Some(real_work) = EventModifiers::first_non_modifier_ability(repl_def.execute.as_deref())
+    else {
+        return false;
+    };
+    matches!(
+        &*real_work.effect,
+        Effect::BecomeCopy { target, .. }
+            if !matches!(
+                target,
+                TargetFilter::SpecificObject { .. } | TargetFilter::ExiledCardByIndex { .. }
+            )
+    )
+}
+
+/// CR 614.12a + CR 707.5: the interactive `BecomeCopy` replacement for a
+/// card's battlefield entry, when `rid` is that entrant's own copy replacement
+/// and the entrant is not using a liminal entry flow (tokens / meld).
+fn as_enters_copy_for_entry<'a>(
+    state: &'a GameState,
+    proposed: &ProposedEvent,
+    rid: ReplacementId,
+) -> Option<&'a AbilityDefinition> {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        to: Zone::Battlefield,
+        ..
+    } = proposed
+    else {
+        return None;
+    };
+    if rid.source != *object_id || state.liminal_entries.contains_key(object_id) {
+        return None;
+    }
+    let def = replacement_definition_for_id(state, rid)?;
+    if !as_enters_copy_shape(def) {
+        return None;
+    }
+    EventModifiers::first_non_modifier_ability(def.execute.as_deref())
+}
+
+/// Read the `BecomeCopy` execute ability of a parked pre-entry copy replacement.
+pub(super) fn entry_copy_replacement_effect(
+    state: &GameState,
+    rid: ReplacementId,
+) -> Option<&AbilityDefinition> {
+    let def = replacement_definition_for_id(state, rid)?;
+    EventModifiers::first_non_modifier_ability(def.execute.as_deref())
+        .filter(|real| matches!(&*real.effect, Effect::BecomeCopy { .. }))
+}
+
+struct AsEntersCopyChoice {
+    player: PlayerId,
+    source_id: ObjectId,
+    valid_targets: Vec<ObjectId>,
+    max_mana_value: Option<u32>,
+}
+
+fn as_enters_copy_choice(
+    state: &GameState,
+    proposed: &ProposedEvent,
+    rid: ReplacementId,
+) -> Option<AsEntersCopyChoice> {
+    as_enters_copy_choice_on_entry_board(state, proposed, rid, None)
+}
+
+/// CR 614.12a + CR 707.5: an unanswered, possible pre-entry copy choice for a
+/// card's battlefield `ZoneChange`. Returns `None` when `rid` is not one, is
+/// already applied, or has no legal copy donor on the pre-event board
+/// (CR 609.3 — then it applies without copying).
+fn as_enters_copy_choice_on_entry_board(
+    state: &GameState,
+    proposed: &ProposedEvent,
+    rid: ReplacementId,
+    entry_board: Option<&GameState>,
+) -> Option<AsEntersCopyChoice> {
+    if proposed.already_applied(&rid) {
+        return None;
+    }
+    let real_work = as_enters_copy_for_entry(state, proposed, rid)?;
+    let Effect::BecomeCopy { target, .. } = &*real_work.effect else {
+        return None;
+    };
+    let ProposedEvent::ZoneChange {
+        object_id,
+        co_entrants,
+        controller_override,
+        ..
+    } = proposed
+    else {
+        return None;
+    };
+    let entrant = state.entering_or_live_object(*object_id)?;
+    let player = controller_override.unwrap_or_else(|| replacement_source_player(entrant));
+    let max_mana_value = crate::ai_support::copy_target_mana_value_ceiling(
+        entrant.mana_spent_to_cast_amount,
+        real_work,
+    );
+    let valid_targets = find_entry_copy_targets_on_entry_board(
+        state,
+        target,
+        *object_id,
+        player,
+        max_mana_value,
+        co_entrants.as_deref(),
+        entry_board,
+    );
+    if valid_targets.is_empty() {
+        return None;
+    }
+    Some(AsEntersCopyChoice {
+        player,
+        source_id: *object_id,
+        valid_targets,
+        max_mana_value,
+    })
+}
+
+/// CR 614.12a + CR 707.5: raise the pre-entry `CopyTargetChoice` for the
+/// parked card entry before battlefield delivery. The answer resumes through
+/// `engine_replacement::handle_entry_copy_choice` so Aura host legality
+/// (`consult_aura_host_post_replace`) decides `Remained` /
+/// `UnhostedOwnersGraveyard` before any battlefield entry occurs (CR 303.4g).
+fn raise_as_enters_copy_choice(
+    state: &mut GameState,
+    choice: AsEntersCopyChoice,
+) -> ReplacementResult {
+    let AsEntersCopyChoice {
+        player,
+        source_id,
+        valid_targets,
+        max_mana_value,
+    } = choice;
+    state.set_waiting_for(WaitingFor::CopyTargetChoice {
+        player,
+        source_id,
+        valid_targets,
+        max_mana_value,
+        purpose: CopyTargetPurpose::BecomeCopy,
+    });
+    ReplacementResult::NeedsChoice(player)
+}
+
+/// CR 614.12a + CR 707.5: park a card's battlefield entry on its own
+/// enter-as-a-copy choice inside `pipeline_loop`, before delivery.
+fn park_as_enters_copy_choice(
+    state: &mut GameState,
+    proposed: ProposedEvent,
+    depth: u16,
+    rid: ReplacementId,
+    choice: AsEntersCopyChoice,
+) -> ReplacementResult {
+    state.pending_replacement = Some(PendingReplacement {
+        damage_delivery_owner: None,
+        settled_damage_guards: Vec::new(),
+        proposed,
+        sacrifice_provenance: None,
+        destroy_provenance: None,
+        candidates: vec![rid],
+        search_found_candidates: Vec::new(),
+        ordering_peers: Vec::new(),
+        depth,
+        is_optional: false,
+        choice_player: None,
+        exile_controller: None,
+        exile_duration: None,
+        exile_tracking: crate::types::game_state::ZoneDeliveryExileTracking::None,
+        excess_recipient: None,
+        lifelink_bonus: 0,
+        source_incarnation: None,
+        may_cost_paid: false,
+        may_cost_remaining: None,
+        delivery_boundary: None,
+        unrepresentable_life_change: state.ingress_life_policy(),
+        token_substitute: None,
+    });
+    raise_as_enters_copy_choice(state, choice)
+}
+
+/// CR 614.12a + CR 707.5: whether `state.waiting_for` is the live pre-entry
+/// `CopyTargetChoice` of a parked card battlefield entry.
+pub(crate) fn pending_entry_copy_choice_is_live(state: &GameState) -> bool {
+    let WaitingFor::CopyTargetChoice {
+        source_id,
+        purpose: CopyTargetPurpose::BecomeCopy,
+        ..
+    } = &state.waiting_for
+    else {
+        return false;
+    };
+    let Some(pending) = state.pending_replacement.as_ref() else {
+        return false;
+    };
+    if pending.is_optional || pending.token_substitute.is_some() {
+        return false;
+    }
+    let [rid] = pending.candidates.as_slice() else {
+        return false;
+    };
+    rid.source == *source_id
+        && !pending.proposed.already_applied(rid)
+        && as_enters_copy_for_entry(state, &pending.proposed, *rid).is_some()
+}
+
 /// CR 614.1c + CR 614.12a: the shape whose life payment is made before the
 /// permanent enters: a mandatory `Moved` self-replacement whose execute is a
 /// single any-amount `PayLife` cost (no follow-up chain, no condition).
 /// Mirrors `as_enters_choice_type`; the payment answer rides the event's
 /// `enter_with_choices` exactly like a pre-entry choice.
+pub(super) fn as_enters_payment_shape_pub(def: &ReplacementDefinition) -> bool {
+    as_enters_payment_shape(def)
+}
+
 fn as_enters_payment_shape(def: &ReplacementDefinition) -> bool {
     if def.event != ReplacementEvent::Moved
         || !matches!(def.mode, ReplacementMode::Mandatory)
@@ -22193,6 +22896,13 @@ fn pipeline_loop(
             if let Some(choice) = as_enters_named_choice(state, &proposed, rid) {
                 return park_as_enters_named_choice(state, proposed, depth, rid, choice, events);
             }
+            // CR 614.12a + CR 707.5: an enter-as-a-copy choice is made before the
+            // permanent enters so Aura host legality decides before delivery.
+            if let Some(copy_choice) =
+                as_enters_copy_choice_on_entry_board(state, &proposed, rid, discovery_board)
+            {
+                return park_as_enters_copy_choice(state, proposed, depth, rid, copy_choice);
+            }
             // CR 614.12a: an as-enters life payment is made before the
             // permanent enters (determined-0 auto-commits inline via the
             // funnel and falls through to the ordinary apply below).
@@ -22267,6 +22977,13 @@ fn pipeline_loop(
             // CR 614.12a: an as-enters choice is made before the permanent enters.
             if let Some(choice) = as_enters_named_choice(state, &proposed, rid) {
                 return park_as_enters_named_choice(state, proposed, depth, rid, choice, events);
+            }
+            // CR 614.12a + CR 707.5: an enter-as-a-copy choice is made before the
+            // permanent enters so Aura host legality decides before delivery.
+            if let Some(copy_choice) =
+                as_enters_copy_choice_on_entry_board(state, &proposed, rid, discovery_board)
+            {
+                return park_as_enters_copy_choice(state, proposed, depth, rid, copy_choice);
             }
             // CR 614.12a: an as-enters life payment is made before the
             // permanent enters (determined-0 auto-commits inline via the
@@ -24923,6 +25640,18 @@ fn continue_replacement_impl(
                 );
             }
         }
+        // CR 614.12a + CR 707.5: an accepted optional enter-as-a-copy
+        // replacement chooses its copy donor before the permanent enters, so
+        // CR 616.1f rediscovery and the pre-delivery Aura host consult judge
+        // the realized copy before any battlefield entry occurs (CR 303.4g).
+        if chosen_index == 0 && paid_may_cost {
+            if let Some(copy_choice) = as_enters_copy_choice(state, &proposed, rid) {
+                pending.candidates = vec![rid];
+                pending.is_optional = false;
+                state.pending_replacement = Some(pending);
+                return raise_as_enters_copy_choice(state, copy_choice);
+            }
+        }
 
         let accept = chosen_index == 0 && paid_may_cost;
         let folds_discard_placement = discard_library_placement(
@@ -25240,7 +25969,10 @@ fn continue_replacement_impl(
     // selects its turn to apply; it does not silently accept its "may" branch.
     // Re-park it through the same optional seam used for a lone candidate, then
     // re-scan the modified event so the other candidates remain available.
-    if replacement_is_optional(state, rid) {
+    // CR 614.12a: an optional replacement whose pre-entry sub-choice (e.g.
+    // `CopyTargetChoice`) was already answered marked `rid` applied on the
+    // event before resuming here; skip re-offering accept/decline and apply it.
+    if replacement_is_optional(state, rid) && !pending.proposed.already_applied(&rid) {
         state.replacement_auto_choice_tail = None;
         let Some(affected) = replacement_choice_player(state, &pending.proposed, rid) else {
             let actor = pending
@@ -25312,6 +26044,14 @@ fn apply_chosen_mandatory_replacement(
         pending.is_optional = false;
         state.pending_replacement = Some(pending);
         return raise_as_enters_named_choice(state, rid.source, choice, events);
+    }
+    // CR 614.12a + CR 707.5: accepting or ordering an enter-as-a-copy
+    // replacement chooses the copy source now, before the permanent enters.
+    if let Some(copy_choice) = as_enters_copy_choice(state, &proposed, rid) {
+        pending.candidates = vec![rid];
+        pending.is_optional = false;
+        state.pending_replacement = Some(pending);
+        return raise_as_enters_copy_choice(state, copy_choice);
     }
     // CR 614.12a: choosing an as-enters payment's turn to apply makes its
     // payment now, before the permanent enters (determined-0 auto-commits
@@ -25503,6 +26243,18 @@ pub(crate) fn held_entry_prompt_is_current(
                 terms_max > 0 && payer == *player && terms_max == *max
             })
         }
+        WaitingFor::CopyTargetChoice {
+            player,
+            source_id,
+            valid_targets,
+            max_mana_value,
+            purpose: CopyTargetPurpose::BecomeCopy,
+        } => as_enters_copy_choice(state, &pending.proposed, *rid).is_some_and(|choice| {
+            choice.player == *player
+                && choice.source_id == *source_id
+                && choice.valid_targets == *valid_targets
+                && choice.max_mana_value == *max_mana_value
+        }),
         _ => false,
     }
 }
@@ -25930,6 +26682,7 @@ mod tests {
         walker.base_loyalty = Some(3);
         let spec = CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &walker,
             )),
@@ -31605,6 +32358,7 @@ mod tests {
             let spec = TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: TokenCharacteristics {
                     display_name: "Soldier".to_string(),
                     power: Some(1),
@@ -33786,6 +34540,7 @@ mod tests {
         TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Test Token".to_string(),
                 power: Some(1),
@@ -39214,6 +39969,7 @@ mod tests {
         let squirrel_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Squirrel".to_string(),
                 power: Some(1),
@@ -39248,6 +40004,7 @@ mod tests {
         let plant_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Plant".to_string(),
                 power: Some(0),
@@ -39326,6 +40083,7 @@ mod tests {
             TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -39420,6 +40178,7 @@ mod tests {
         TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: name.to_string(),
                 power: creature.then_some(1),
@@ -39653,6 +40412,7 @@ mod tests {
         let food_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Food".to_string(),
                 power: None,
@@ -40073,6 +40833,7 @@ mod tests {
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
         let copy = CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(values),
             display: DisplayIdentity {
                 display_source: DisplaySource::Token,
@@ -40260,6 +41021,7 @@ mod tests {
         TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: name.to_string(),
                 power: (core == CoreType::Creature).then_some(1),
@@ -40519,6 +41281,7 @@ mod tests {
         let soldier_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Soldier".to_string(),
                 power: Some(1),
@@ -41066,6 +41829,7 @@ mod tests {
             TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -41190,6 +41954,7 @@ mod tests {
             TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -41377,6 +42142,7 @@ mod tests {
             spec: Box::new(TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: crate::types::proposed_event::TokenCharacteristics {
                     display_name: "Token".to_string(),
                     power: None,
@@ -44143,6 +44909,107 @@ mod tests {
             hand_before,
             "no leg is paid before the whole choice is refused"
         );
+    }
+
+    fn append_spec_with_count(
+        count: crate::types::ability::QuantityExpr,
+    ) -> crate::types::ability::AdditionalTokenSpec {
+        crate::types::ability::AdditionalTokenSpec {
+            spec: compound_test_token_spec("Squirrel", CoreType::Creature, ObjectId(0)),
+            count,
+        }
+    }
+
+    fn proportional_append_spec() -> crate::types::ability::AdditionalTokenSpec {
+        use crate::types::ability::AdditionalTokenSpec;
+        append_spec_with_count(AdditionalTokenSpec::proportional_count())
+    }
+
+    fn assert_append_shares(
+        additional: &crate::types::ability::AdditionalTokenSpec,
+        total: u32,
+        admitted_counts: &[Option<u32>],
+        expected: &[Option<u32>],
+    ) {
+        let shares = super::distribute_token_append_count(additional, total, admitted_counts);
+        assert_eq!(shares.as_slice(), expected);
+        assert_eq!(
+            shares.iter().flatten().copied().sum::<u32>(),
+            total,
+            "shares must sum to the resolved total"
+        );
+    }
+
+    /// CR 614.1a + CR 614.6 + CR 616.1f: the canonical proportional appender
+    /// gives each admitted batch its own count, skipping non-admitted views, and
+    /// the shares always sum to the resolved total.
+    #[test]
+    fn distribute_token_append_count_proportional_shares_follow_admitted_counts() {
+        let proportional = proportional_append_spec();
+        assert_append_shares(&proportional, 4, &[Some(1), Some(3)], &[Some(1), Some(3)]);
+        assert_append_shares(
+            &proportional,
+            4,
+            &[Some(1), None, Some(3)],
+            &[Some(1), None, Some(3)],
+        );
+        assert_append_shares(&proportional, 3, &[Some(3)], &[Some(3)]);
+    }
+
+    /// CR 614.1a + CR 614.6 + CR 616.1f: every other typed count (fixed, wrapped
+    /// or the saturation fallback where total != admitted_total) keeps the whole
+    /// resolved total on the first admitted view, including the divisibility
+    /// case Fixed(1) over [0, 1] where S == 1.
+    #[test]
+    fn distribute_token_append_count_non_proportional_keeps_total_on_first_admitted() {
+        use crate::types::ability::QuantityExpr;
+        let fixed_one = append_spec_with_count(QuantityExpr::Fixed { value: 1 });
+        let multiplied = append_spec_with_count(QuantityExpr::Multiply {
+            factor: 2,
+            inner: Box::new(crate::types::ability::AdditionalTokenSpec::proportional_count()),
+        });
+        let proportional = proportional_append_spec();
+        assert_append_shares(&fixed_one, 1, &[Some(0), Some(1)], &[Some(1), Some(0)]);
+        assert_append_shares(&fixed_one, 1, &[Some(1), Some(3)], &[Some(1), Some(0)]);
+        assert_append_shares(&fixed_one, 3, &[Some(3)], &[Some(3)]);
+        assert_append_shares(&multiplied, 6, &[Some(1), Some(2)], &[Some(6), Some(0)]);
+        // Saturation guard: i32 clamping makes total < admitted_total.
+        assert_append_shares(&proportional, 2, &[Some(1), Some(2)], &[Some(2), Some(0)]);
+        assert_append_shares(
+            &fixed_one,
+            1,
+            &[None, Some(1), Some(2)],
+            &[None, Some(1), Some(0)],
+        );
+    }
+
+    /// CR 614.1a + CR 614.6: a resolved total of zero gives every admitted view
+    /// `Some(0)` (so the applier never re-resolves per view) and leaves
+    /// non-admitted views `None`, for both typed forms.
+    #[test]
+    fn distribute_token_append_count_zero_total_keeps_admitted_zero_shares() {
+        use crate::types::ability::QuantityExpr;
+        let fixed_one = append_spec_with_count(QuantityExpr::Fixed { value: 1 });
+        let proportional = proportional_append_spec();
+        let expected: Vec<Option<u32>> = vec![Some(0), None, Some(0)];
+        for additional in [&proportional, &fixed_one] {
+            assert_append_shares(additional, 0, &[Some(1), None, Some(2)], &expected);
+        }
+    }
+
+    /// CR 614.1a + CR 616.1f: typed dispatch — only the canonical
+    /// `EventContextAmount` form is proportional; `Fixed(1)` and a wrapper such
+    /// as `Multiply` are not.
+    #[test]
+    fn additional_token_spec_is_proportional_only_for_canonical_event_context_amount() {
+        use crate::types::ability::QuantityExpr;
+        assert!(proportional_append_spec().is_proportional());
+        assert!(!append_spec_with_count(QuantityExpr::Fixed { value: 1 }).is_proportional());
+        let multiplied = append_spec_with_count(QuantityExpr::Multiply {
+            factor: 2,
+            inner: Box::new(crate::types::ability::AdditionalTokenSpec::proportional_count()),
+        });
+        assert!(!multiplied.is_proportional());
     }
 }
 
