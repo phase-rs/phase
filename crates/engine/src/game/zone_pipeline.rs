@@ -18,7 +18,7 @@ use crate::types::ability::{
     TargetFilter, TargetRef,
 };
 use crate::types::counter::CounterType;
-use crate::types::events::GameEvent;
+use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent};
 use crate::types::game_state::{
     BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan, EnteringAuraAuthority,
     ExileLinkKind, FaceState, GameState, GraveyardArrival, HeldDecisionPrompt,
@@ -333,10 +333,19 @@ pub(crate) fn finalize_outside_game_card_entry(
     if let Some((object_id, name)) = entered {
         let entry_event_start = events.len();
         crate::game::layers::flush_layers(state);
-        if zones::record_and_emit_entry_from_no_zone(state, object_id, events).is_some() {
+        if let Some(record) = zones::record_and_emit_entry_from_no_zone(state, object_id, events) {
             // The LastCreated slot also names conjured cards.
             crate::game::effects::token::record_last_created_token(state, object_id);
-            events.push(GameEvent::ObjectConjured { object_id, name });
+            events.push(GameEvent::ObjectConjured {
+                object_id,
+                name,
+                // The only outside-game entrant is a card chosen from a spellbook.
+                audience: ConjuredCardAudience::for_arrival(
+                    record.arrival.owner,
+                    record.to_zone,
+                    ConjuredCardName::Secret,
+                ),
+            });
             zones::settle_battlefield_entry_observations(state, &events[entry_event_start..]);
         }
     }

@@ -2326,7 +2326,9 @@ fn arms_scavenger_copy_drafts_and_grants_only_its_own_pick() {
     // The picked card is a newly conjured object, even if an earlier draft
     // happened to choose a card of the same name.
     let mut conjured = upkeep.events.iter().filter_map(|event| match event {
-        GameEvent::ObjectConjured { object_id, name } => Some((*object_id, name)),
+        GameEvent::ObjectConjured {
+            object_id, name, ..
+        } => Some((*object_id, name)),
         _ => None,
     });
     let (pick_b, name) = conjured

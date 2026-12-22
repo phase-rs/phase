@@ -6664,7 +6664,11 @@ impl AdvanceOperands for GameEvent {
                 player: _,
                 object_id,
             }
-            | Self::ObjectConjured { object_id, name: _ }
+            | Self::ObjectConjured {
+                object_id,
+                name: _,
+                audience: _,
+            }
             | Self::CardCopyCreated { object_id, name: _ }
             | Self::ControllerChanged {
                 object_id,

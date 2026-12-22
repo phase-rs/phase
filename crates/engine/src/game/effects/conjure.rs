@@ -8,7 +8,7 @@ use crate::types::ability::{
     ResolvedAbility, TargetFilter,
 };
 use crate::types::card::CardFace;
-use crate::types::events::GameEvent;
+use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent};
 use crate::types::game_state::GameState;
 use crate::types::game_state::RandomDraw;
 use crate::types::identifiers::{CardId, ObjectId};
@@ -81,6 +81,17 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    resolve_with_named_card(state, ability, ConjuredCardName::Announced, events)
+}
+
+/// [`resolve`], told whether the names in the instruction are its public text or
+/// the outcome of a secret choice (a spellbook draft).
+pub(super) fn resolve_with_named_card(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    named_card: ConjuredCardName,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
     let (cards, destination, tapped, library_position, library_players) = match &ability.effect {
         Effect::Conjure {
             cards,
@@ -150,15 +161,28 @@ pub fn resolve(
         //   abilities) — not just a name. A name->registry round-trip would miss
         //   here because the registry only preloads statically-named conjures.
         // An unresolved reference conjures nothing.
-        let identity = match &conjure_card.source {
-            ConjureSource::Named { name } => ConjuredIdentity::named(state, name),
+        let (identity, name_disclosure) = match &conjure_card.source {
+            ConjureSource::Named { name } => (ConjuredIdentity::named(state, name), named_card),
             ConjureSource::Duplicate { duplicate_of } => {
-                match resolve_duplicate_reference(state, ability, duplicate_of)
-                    .and_then(|id| compute_current_copiable_values(state, id))
-                {
-                    Some(values) => ConjuredIdentity::Duplicate(Box::new(values)),
-                    None => continue,
-                }
+                let Some(original) = resolve_duplicate_reference(state, ability, duplicate_of)
+                else {
+                    continue;
+                };
+                let Some(values) = compute_current_copiable_values(state, original) else {
+                    continue;
+                };
+                // CR 400.2 + CR 708.5: only a face-up original in a public zone
+                // tells every player which card the duplicate is.
+                let name_disclosure = match state.objects.get(&original) {
+                    Some(object) if object.zone.is_public() && !object.face_down => {
+                        ConjuredCardName::Announced
+                    }
+                    _ => ConjuredCardName::Secret,
+                };
+                (
+                    ConjuredIdentity::Duplicate(Box::new(values)),
+                    name_disclosure,
+                )
             }
         };
         let card_name = match &identity {
@@ -246,6 +270,11 @@ pub fn resolve(
                 events.push(GameEvent::ObjectConjured {
                     object_id: obj_id,
                     name: card_name.clone(),
+                    audience: ConjuredCardAudience::for_arrival(
+                        recipient,
+                        destination,
+                        name_disclosure,
+                    ),
                 });
 
                 // `create_object` appended this copy to the bottom of the recipient's

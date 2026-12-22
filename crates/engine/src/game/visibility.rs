@@ -8,7 +8,9 @@ use crate::types::ability_visit::{
 };
 use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
-use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
+use crate::types::events::{
+    ConjuredCardAudience, GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView,
+};
 use crate::types::game_state::{
     CastOfferKind, DamageRow, DigSecondKeepPrompt, DistributionScope, GameState,
     LibraryKnowledgeStamp, PayCostKind, ReplacementChoiceKind, StackEntryKind, WaitingFor,
@@ -2115,6 +2117,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // and cost-recipient relationships. It is server authority and must not
     // expose one player's mana history to another viewer.
     filtered.reset_resolved_rules_journal();
+    // CR 400.2: the created-object ledger is rules state. It would mark which card
+    // a conjure put into a hidden zone, even after that card is seen elsewhere.
+    filtered.last_created_token_ids.clear();
     // Delayed-trigger allocation and firing receipts are server authority.
     // Server transport serializes this filtered state directly, so clear every
     // root carrier here as well as in the dedicated WASM client projection.
@@ -4536,6 +4541,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // Apply the same cast mask to retained events and rebuilt prompt copies.
     let mut redact_retained_event = |event: &mut GameEvent| {
         project_retained_pile_event(event, viewer);
+        redact_retained_conjure_event(event, &can_view_private_for_player);
         redact_spell_cast_event(event, state, viewer);
         redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
     };
@@ -5181,11 +5187,68 @@ fn event_visible_to_viewer(
                 _ => true,
             }
         }
+        // CR 400.2: a card that came from outside the game into a hidden zone. Not
+        // even its owner may look at a library card (CR 401.2).
+        GameEvent::ZoneChanged {
+            from: None,
+            to: Zone::Hand,
+            record,
+            ..
+        } => can_view_private_for_player(record.arrival.owner),
+        GameEvent::ZoneChanged {
+            from: None,
+            to: Zone::Library,
+            ..
+        } => false,
+        GameEvent::ObjectConjured { audience, .. } => {
+            conjured_card_visible_to(*audience, can_view_private_for_player)
+        }
         // CR 400.2 + CR 405.1: the stack is public, the spell was announced to
         // everyone (CR 601.2a); the event carries only ids and a zone, no card
         // identity.
         GameEvent::SpellCastCancelled { .. } => true,
         _ => true,
+    }
+}
+
+/// CR 400.2 + CR 401.2: whether a viewer may learn which object a conjure
+/// created.
+fn conjured_card_visible_to(
+    audience: ConjuredCardAudience,
+    can_view_private_for_player: impl Fn(PlayerId) -> bool,
+) -> bool {
+    match audience {
+        ConjuredCardAudience::Everyone => true,
+        ConjuredCardAudience::HiddenZone {
+            owner,
+            zone: Zone::Hand,
+            ..
+        } => can_view_private_for_player(owner),
+        ConjuredCardAudience::HiddenZone { .. } | ConjuredCardAudience::Unrecorded => false,
+    }
+}
+
+/// CR 400.2: a retained event keeps its slot, so a conjure the viewer may not
+/// see loses its name and object there instead of being dropped.
+fn redact_retained_conjure_event(
+    event: &mut GameEvent,
+    can_view_private_for_player: &impl Fn(PlayerId) -> bool,
+) {
+    match event {
+        GameEvent::ObjectConjured {
+            object_id,
+            name,
+            audience,
+        } if !conjured_card_visible_to(*audience, can_view_private_for_player) => {
+            *object_id = ObjectId(0);
+            HIDDEN_CARD_NAME.clone_into(name);
+        }
+        GameEvent::AbilityTriggered { causes, .. } => {
+            for cause in causes {
+                redact_retained_conjure_event(cause, can_view_private_for_player);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -7017,6 +7080,9 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.static_definitions.clear();
         obj.printed_ref = None;
         obj.foretold = false;
+        // A perpetual change follows the card into the hidden zone and would
+        // tell it apart there.
+        obj.perpetual_mods.clear();
         redact_secret_agenda_choices(obj);
     }
 }

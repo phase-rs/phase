@@ -5,7 +5,7 @@ use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
 use crate::types::ability::{AbilityTag, TargetRef};
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
-use crate::types::events::{GameEvent, PlayerActionKind};
+use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent, PlayerActionKind};
 use crate::types::game_state::{GameState, StackObjectClass, ZoneChangeRecord};
 use crate::types::identifiers::ObjectId;
 use crate::types::log::{
@@ -761,6 +761,9 @@ fn should_exclude_event(event: &GameEvent) -> bool {
             ..
         } => true,
         GameEvent::HiddenSearchViewed { .. } => true,
+        // CR 400.2: the paired `ObjectConjured` narrates a conjure into a hidden
+        // zone without the object.
+        GameEvent::ZoneChanged { from: None, to, .. } => !to.is_public(),
         // CR 701.17a + CR 701.17c: the paired `ZoneChanged` already names the milled
         // card; this event exists for mill triggers, so narrating it would duplicate
         // that line.
@@ -2011,7 +2014,39 @@ fn format_segments_inner(
             text(" token is created"),
         ],
 
-        GameEvent::ObjectConjured { object_id, name } => vec![
+        // CR 400.2: every player reads this log. A card conjured into a hidden zone
+        // is never identified as an object, and named only if the instruction said
+        // which card it is.
+        GameEvent::ObjectConjured {
+            object_id: _,
+            name,
+            audience:
+                ConjuredCardAudience::HiddenZone {
+                    owner,
+                    zone,
+                    name: disclosure,
+                },
+        } => vec![
+            text("Conjured: "),
+            text(match disclosure {
+                ConjuredCardName::Announced => name,
+                ConjuredCardName::Secret => "a card",
+            }),
+            text(" into "),
+            player_seg(state, *owner),
+            text("'s "),
+            LogSegment::Zone(*zone),
+        ],
+        GameEvent::ObjectConjured {
+            object_id: _,
+            name: _,
+            audience: ConjuredCardAudience::Unrecorded,
+        } => vec![text("Conjured: a card")],
+        GameEvent::ObjectConjured {
+            object_id,
+            name,
+            audience: ConjuredCardAudience::Everyone,
+        } => vec![
             text("Conjured: "),
             LogSegment::CardName {
                 name: name.clone(),

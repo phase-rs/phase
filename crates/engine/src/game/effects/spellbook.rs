@@ -210,5 +210,10 @@ pub fn complete_draft(
         source_id,
         controller,
     );
-    super::conjure::resolve(state, &conjure, events)
+    super::conjure::resolve_with_named_card(
+        state,
+        &conjure,
+        crate::types::events::ConjuredCardName::Secret,
+        events,
+    )
 }
