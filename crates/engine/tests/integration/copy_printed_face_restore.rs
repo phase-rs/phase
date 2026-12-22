@@ -1715,8 +1715,10 @@ fn a_prompt_does_not_name_the_card_that_its_face_down_source_copied() {
     let mut runner = token_board(phase, &[QUEEN], &[ALTERATION], &[hex, BEARS]);
     let queen = alter(&mut runner, QUEEN, hex);
     let bears = card(&runner, P1, BEARS);
-    let counters = &mut runner.state_mut().objects.get_mut(&bears).unwrap().counters;
-    counters.insert(CounterType::Plus1Plus1, 1);
+    let object = runner.state_mut().objects.get_mut(&bears).unwrap();
+    object
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Plus1Plus1, 1);
     fund_any(&mut runner, P0, &[ManaType::Black; 2]);
     let mut waiting = GameAction::ActivateAbility {
         source_id: queen,
@@ -1816,5 +1818,6 @@ fn a_discard_prompt_does_not_name_the_card_that_its_source_copied() {
         .unwrap();
     assert_eq!(runner.state().objects[&discarded].zone, Zone::Graveyard);
     runner.resolve_top();
-    assert_eq!(runner.state().objects[&bears].power, Some(4));
+    let power = runner.state().objects[&bears].power(Reader::Outside);
+    assert_eq!(power, Some(4));
 }
