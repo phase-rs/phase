@@ -3768,6 +3768,70 @@ fn a_failed_adventure_keeps_its_name_when_the_card_moves_on_in_the_same_action()
     );
 }
 
+/// CR 608.2b + CR 616.1: Stomp's move to the graveyard waits for P0 to order Rest in Peace and
+/// Dauthi Voidwalker. The card is Bonecrusher Giant again by then, but the spell that didn't
+/// resolve is Stomp, and it is reported once, after the answer.
+#[test]
+fn a_failed_adventure_paused_by_competing_replacements_is_named_once_after_the_answer() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Dauthi Voidwalker", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Red); 2]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_object(bears)
+        .commit();
+    assert_eq!(runner.state().objects[&giant].name, "Stomp");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(unsummon).target_object(bears).commit();
+    // Two passes resolve Unsummon, and two more take Stomp off the stack.
+    for _ in 0..4 {
+        let passed = runner.act(GameAction::PassPriority).expect("pass priority");
+        assert_eq!(failure_rows(&passed), Vec::<Vec<LogSegment>>::new());
+    }
+    let state = runner.state();
+    assert_eq!(state.objects[&bears].zone, Zone::Hand);
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0,
+                candidate_count: 2,
+                ..
+            }
+        ),
+        "{:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.objects[&giant].zone, Zone::Stack);
+    assert_eq!(state.objects[&giant].name, "Bonecrusher Giant");
+
+    let answered = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("choose a replacement");
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+    assert_eq!(
+        failure_rows(&answered),
+        [vec![
+            LogSegment::CardName {
+                name: "Stomp".into(),
+                object_id: giant,
+            },
+            LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
+}
+
 /// Activates P0's first ability of `source` at `target` and leaves it on the stack.
 fn activate_onto_stack(runner: &mut GameRunner, source: ObjectId, target: ObjectId) -> ObjectId {
     let depth = runner.state().stack.len();

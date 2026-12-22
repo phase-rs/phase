@@ -283,6 +283,113 @@ fn naming_for_a_permanent_entering_from_hand_omits_the_source_until_entry() {
     assert_eq!(row.presentation.importance, LogImportance::Context);
 }
 
+/// Mirage Mirror becomes a copy of P1's Garth One-Eye, and P0 names Black Lotus with the copied
+/// ability, after P1's Murder has destroyed the Mirror if `destroyed`.
+fn name_with_a_copy_of_garth(destroyed: bool) -> (ObjectId, ActionResult) {
+    let db = crate::support::shared_card_db().expect("committed card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db);
+    let garth = scenario.add_real_card(P1, "Garth One-Eye", Zone::Battlefield, db);
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Blue); 2]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Black); 3]);
+    let mut runner = scenario.build();
+
+    runner.activate(mirror, 0).target_object(garth).resolve();
+    assert_eq!(runner.state().objects[&mirror].name, "Garth One-Eye");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: mirror,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the copied ability");
+    if destroyed {
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        runner.cast(murder).target_object(mirror).commit();
+        runner.resolve_top();
+        let source = &runner.state().objects[&mirror];
+        assert_eq!(source.zone, Zone::Graveyard);
+        assert_eq!(source.name, "Mirage Mirror");
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    let prompt = runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(
+            prompt.waiting_for,
+            WaitingFor::NamedChoice {
+                player: P0,
+                choice_type: ChoiceType::CardName { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        prompt.waiting_for
+    );
+    let named = runner
+        .act(GameAction::ChooseOption {
+            choice: "Black Lotus".into(),
+        })
+        .expect("name a card");
+    (mirror, named)
+}
+
+/// The source ids of the `CardNamed` events.
+fn naming_sources(result: &ActionResult) -> Vec<Option<ObjectId>> {
+    result
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CardNamed { source_id, .. } => Some(*source_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 113.7a + CR 400.7: the ability still resolves after its source is destroyed, but the card
+/// in the graveyard is a new object, not the Garth One-Eye that had the ability.
+#[test]
+fn naming_for_a_source_destroyed_in_response_omits_the_source() {
+    let (_, named) = name_with_a_copy_of_garth(true);
+    assert_eq!(naming_sources(&named), [None]);
+    assert_eq!(
+        card_naming_row(&named).segments,
+        [
+            LogSegment::PlayerName {
+                name: "Player 1".into(),
+                player_id: P0,
+            },
+            LogSegment::Text(" names ".into()),
+            LogSegment::Text("Black Lotus".into()),
+        ]
+    );
+}
+
+#[test]
+fn naming_for_a_source_still_on_the_battlefield_names_the_source() {
+    let (mirror, named) = name_with_a_copy_of_garth(false);
+    assert_eq!(naming_sources(&named), [Some(mirror)]);
+    assert_eq!(
+        card_naming_row(&named).segments,
+        [
+            LogSegment::PlayerName {
+                name: "Player 1".into(),
+                player_id: P0,
+            },
+            LogSegment::Text(" names ".into()),
+            LogSegment::Text("Black Lotus".into()),
+            LogSegment::Text(" for ".into()),
+            LogSegment::CardName {
+                name: "Garth One-Eye".into(),
+                object_id: mirror,
+            },
+        ]
+    );
+}
+
 #[test]
 fn no_matching_card_discards_nothing_and_controller_draws() {
     let (mut setup, spell) = setup(&["Opt", "Shock"]);
