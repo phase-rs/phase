@@ -55,8 +55,8 @@ export function TargetsIllegalAnnouncer() {
         clear();
         return;
       }
-      const events = next.acceptedEvents;
-      if (!events?.length || events === previous.acceptedEvents) return;
+      const events = next.announcedEvents;
+      if (!events?.length || events === previous.announcedEvents) return;
 
       let created: AnnouncedLine[] | undefined;
       for (const event of events) {

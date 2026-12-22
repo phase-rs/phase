@@ -10,7 +10,7 @@ import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
 import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
-import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
+import { endTargetsIllegalHolds, targetsIllegalAnnouncementCuts, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
 import { director } from "../animation/director";
 import { skipsDrawMotion } from "../animation/cardFlightTiming";
 import { commitPresentationTail, discardPresentationTail } from "../animation/presentationTail";
@@ -185,6 +185,17 @@ interface RewindPublication {
   targets: RewindOption[];
 }
 
+interface EventArrival {
+  events: readonly GameEvent[];
+  cuts: number;
+}
+
+/** The events no lost connection or undo has overtaken since they arrived. */
+function announcedSince(arrivals: readonly EventArrival[]): readonly GameEvent[] {
+  const cuts = targetsIllegalAnnouncementCuts();
+  return arrivals.filter((arrival) => arrival.cuts === cuts).flatMap((arrival) => arrival.events);
+}
+
 interface PendingRemoteUpdate {
   kind: "remote";
   snapshot: EngineSnapshot;
@@ -194,6 +205,8 @@ interface PendingRemoteUpdate {
   /** Owns its sidecar arrays after the first merge; intermediate snapshots are gone. */
   merged: boolean;
   hiddenAtArrival: boolean;
+  /** Each caller's events with the announcement cuts seen when they arrived. */
+  arrivals: EventArrival[];
   onlyPriorityPasses: boolean;
   /** Newest source sequence per cue type for foreground catch-up. */
   summonCues?: Map<SummonCue, number>;
@@ -1009,6 +1022,7 @@ async function runAction(
     if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshotResult.state);
   }
   const { events } = result;
+  const announcementCuts = targetsIllegalAnnouncementCuts();
   if (binding && receipt && (!canPresentTyped() || localMutationWasPublished(binding, receipt))) {
     return finishTyped(receipt, events);
   }
@@ -1171,6 +1185,7 @@ async function runAction(
     const committed = useGameStore.getState().commitEngineSnapshot(snapshotResult, {
       events,
       presentedEvents: shown.status === "applied" ? events : undefined,
+      announcedEvents: result.stale ? [] : announcedSince([{ events, cuts: announcementCuts }]),
       logEntries: result.log_entries ?? [],
       undoCheckpoint: checkpoint ?? undefined,
       turnCheckpoint: turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
@@ -1658,6 +1673,7 @@ export async function dispatchInteraction(
 
     const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
       events: result.events,
+      announcedEvents: result.stale ? [] : undefined,
       logEntries: result.log_entries ?? [],
       extraState: { restoredStackAutomation: null },
     });
@@ -1736,9 +1752,10 @@ async function processRemoteUpdateInner(
   logEntries: GameLogEntry[] = [],
   generation: DispatchGeneration,
   rewindPublication?: RewindPublication,
-  queued?: Pick<PendingRemoteUpdate, "hiddenAtArrival" | "merged" | "summonCues">,
+  queued?: Pick<PendingRemoteUpdate, "hiddenAtArrival" | "merged" | "summonCues" | "arrivals">,
 ): Promise<void> {
   if (!isCurrentDispatchGeneration(generation)) return;
+  const arrivals = queued?.arrivals ?? [{ events, cuts: targetsIllegalAnnouncementCuts() }];
   const state = snapshot.state;
   const stale = snapshot.seq < useGameStore.getState().lastCommittedSeq;
   // Hidden and merged batches have no intermediate snapshots to present.
@@ -1813,6 +1830,7 @@ async function processRemoteUpdateInner(
     events,
     presentEvents: !skipAnimation,
     presentedEvents: skipAnimation ? undefined : events,
+    announcedEvents: announcedSince(arrivals),
     logEntries,
     extraState: { restoredStackAutomation: null },
   });
@@ -1924,6 +1942,7 @@ function enqueueRemoteUpdate(
         rewindPublication,
         merged: false,
         hiddenAtArrival,
+        arrivals: [{ events, cuts: targetsIllegalAnnouncementCuts() }],
         onlyPriorityPasses,
         waiters,
         ...sharedRemoteSettlement(waiters),
@@ -1955,6 +1974,7 @@ function enqueueRemoteUpdate(
       if (last.logEntries) last.logEntries = [...last.logEntries];
     }
     for (const event of events) last.events.push(event);
+    last.arrivals.push({ events, cuts: targetsIllegalAnnouncementCuts() });
     if (logEntries && logEntries.length > 0) {
       const merged = (last.logEntries ??= []);
       for (const entry of logEntries) merged.push(entry);

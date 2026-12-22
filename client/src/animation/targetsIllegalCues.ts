@@ -57,6 +57,7 @@ let watchedDocument: Document | null = null;
 let noticeSeed = 0;
 let holdSeed = 0;
 let clearCount = 0;
+let announcementCuts = 0;
 
 function publish(): void {
   snapshot = cues.size === 0 ? EMPTY_CUES : Array.from(cues.values());
@@ -133,6 +134,19 @@ export function clearTargetsIllegalCues(): void {
     if (hadCues) publish();
   }
   for (const listener of clearListeners) listener();
+}
+
+/** Rises when a lost connection or an undo overtakes the game: a failure that
+ *  arrived before it is no longer announced. A skip or a hidden tab doesn't
+ *  count, since the failure still happened and hasn't been said yet. */
+export function targetsIllegalAnnouncementCuts(): number {
+  return announcementCuts;
+}
+
+/** Clears every cue and keeps failures still waiting for their commit unspoken. */
+export function cutTargetsIllegalAnnouncements(): void {
+  announcementCuts += 1;
+  clearTargetsIllegalCues();
 }
 
 function onVisibilityChange(): void {

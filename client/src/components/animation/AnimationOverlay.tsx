@@ -20,7 +20,7 @@ import { clearCardLandings } from "../../animation/cardLanding.ts";
 import { clearReleaseOrigins } from "../../animation/releaseOrigin.ts";
 import { boardFlightTimingAtLaunch, stackSlideWaitMs } from "../../animation/boardMotion.ts";
 import { holdFlightVeil } from "../../animation/presenters/flightVeilHold.ts";
-import { cancelTargetsIllegalHolds, clearTargetsIllegalCues, targetsIllegalHoldFor, type TargetsIllegalHold } from "../../animation/targetsIllegalCues.ts";
+import { cancelTargetsIllegalHolds, clearTargetsIllegalCues, cutTargetsIllegalAnnouncements, targetsIllegalHoldFor, type TargetsIllegalHold } from "../../animation/targetsIllegalCues.ts";
 import { presentEffect } from "../../animation/choreography/index.ts";
 import { createClassicPresenter, nextDeathCloneId } from "../../animation/presenters/classic.ts";
 import { createCardVfxPresenter } from "../../animation/presenters/cardVfx.ts";
@@ -535,6 +535,8 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           || next.abandonedSnapshotSeq !== previous.abandonedSnapshotSeq) cancel();
     });
     const unsubscribeGame = useGameStore.subscribe((next, previous) => {
+      if ((next.pendingUndoId !== null && next.pendingUndoId !== previous.pendingUndoId)
+          || next.rewindCount !== previous.rewindCount) cutTargetsIllegalAnnouncements();
       if (next.pendingUndoId !== previous.pendingUndoId
           || next.rewindCount !== previous.rewindCount
           || next.gameSessionGeneration !== previous.gameSessionGeneration) cancel();

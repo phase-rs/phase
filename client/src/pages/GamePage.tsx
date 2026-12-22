@@ -75,7 +75,7 @@ import { AnimationOverlay } from "../components/animation/AnimationOverlay.tsx";
 import { TriggerTagLayer } from "../components/animation/TriggerTagLayer.tsx";
 import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
 import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
-import { clearTargetsIllegalCues } from "../animation/targetsIllegalCues.ts";
+import { clearTargetsIllegalCues, cutTargetsIllegalAnnouncements } from "../animation/targetsIllegalCues.ts";
 import { RevealOverlay } from "../components/animation/RevealOverlay.tsx";
 import { TurnBanner } from "../components/animation/TurnBanner.tsx";
 import { DiceRollOverlay } from "../components/animation/DiceRollOverlay.tsx";
@@ -1915,7 +1915,7 @@ function GamePageContent({
   const isReconnecting = reconnectState.status !== "idle";
   const connectionLost = isReconnecting || opponentDisconnected || pauseReason !== null;
   useEffect(() => {
-    if (connectionLost) clearTargetsIllegalCues();
+    if (connectionLost) cutTargetsIllegalAnnouncements();
   }, [connectionLost]);
   useEffect(() => () => clearTargetsIllegalCues(), []);
   const connectionLostLink = connectionLostExitLink(connectionLostExit);

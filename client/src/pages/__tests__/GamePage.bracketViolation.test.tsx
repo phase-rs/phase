@@ -33,6 +33,7 @@ import type { TransportConnection, TransportPeer } from "../../network/transport
 import { WebSocketAdapter } from "../../adapter/ws-adapter";
 import {
   getTargetsIllegalCuesSnapshot,
+  targetsIllegalAnnouncementCuts,
   resetTargetsIllegalCues,
   showTargetsIllegalCue,
 } from "../../animation/targetsIllegalCues";
@@ -643,9 +644,11 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
   ] as P2PAdapterEvent[])("clears targets-illegal cues on a peer's $type", (event) => {
     renderGamePage("/game/test-game-123?mode=p2p-host");
     showTargetsIllegalCue({ key: "slot-a", objectId: 1, mode: "slot" });
+    const cuts = targetsIllegalAnnouncementCuts();
     expect(capturedOnP2PEvent).toBeDefined();
     act(() => capturedOnP2PEvent?.(event));
     expect(getTargetsIllegalCuesSnapshot()).toEqual([]);
+    expect(targetsIllegalAnnouncementCuts(), "failures still waiting for their commit stay unspoken").toBe(cuts + 1);
   });
 
   it("passes Two-Headed Giant to GameProvider for a direct local URL", () => {

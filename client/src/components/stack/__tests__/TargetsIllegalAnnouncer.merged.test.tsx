@@ -13,7 +13,7 @@ import { nextSnapshotSeq } from "../../../adapter/types.ts";
 import { director } from "../../../animation/director.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import {
-  clearTargetsIllegalCues,
+  cutTargetsIllegalAnnouncements,
   endTargetsIllegalHolds,
   getTargetsIllegalCuesSnapshot,
   resetTargetsIllegalCues,
@@ -26,7 +26,8 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
 import { resetStackThroughput } from "../../../utils/stackThroughput.ts";
-import { abandonPendingDispatches, processRemoteUpdate } from "../../../game/dispatch.ts";
+import { abandonPendingDispatches, dispatchAction, processRemoteUpdate } from "../../../game/dispatch.ts";
+import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { TargetsIllegalAnnouncer } from "../TargetsIllegalAnnouncer.tsx";
 
 const BOLT = 80;
@@ -143,6 +144,84 @@ describe("TargetsIllegalAnnouncer across remote updates", () => {
     expect(lines()).toEqual([]);
   });
 
+  it("keeps a stale reply's failure in history without speaking it, though the newer board is accepted", async () => {
+    await receive(state([boltEntry]));
+    render(<TargetsIllegalAnnouncer />);
+    const failure = resolved(BOLT);
+    const newer = snapshot(state([kavuEntry]));
+    useGameStore.setState({
+      adapter: buildEngineAdapterMock(state([boltEntry]), {
+        // ws-adapter.ts answers a reply older than its cached board this way.
+        submitAction: vi.fn().mockResolvedValue({ events: [failure], delivery: "advanced", stale: true }),
+        getSnapshot: vi.fn().mockResolvedValue(newer),
+      }),
+      gameMode: "online",
+      aiSeatIds: [],
+    });
+
+    await act(async () => { await dispatchAction({ type: "PassPriority" }, 0); });
+
+    expect(useGameStore.getState().lastCommittedSeq, "the newer board is accepted").toBe(newer.seq);
+    expect(useGameStore.getState().eventHistory).toEqual([failure]);
+    expect(lines()).toEqual([]);
+    await receive(state([]), [resolved(KAVU)]);
+    expect(lines()).toEqual(["Flametongue Kavu: all targets illegal"]);
+  });
+
+  it.each([
+    { cause: "a disconnect", overtake: cutTargetsIllegalAnnouncements, spoken: [] },
+    { cause: "an undo", overtake: () => useGameStore.setState({ pendingUndoId: 1 }), spoken: [] },
+    { cause: "a skip", overtake: () => director.skip("all"), spoken: ["Lightning Bolt: all targets illegal"] },
+  ])("during the failed card's exit, $cause leaves $spoken.length line(s) at the commit", async ({ overtake, spoken }) => {
+    await receive(state([boltEntry]));
+    render(
+      <>
+        <div data-stack-entry={BOLT} ref={(card) => {
+          if (card) card.getBoundingClientRect = () => new DOMRect(100, 100, 80, 120);
+        }} />
+        <AnimationOverlay containerRef={containerRef} />
+        <TargetsIllegalAnnouncer />
+      </>,
+    );
+    const failed = snapshot(state([]));
+    let run!: Promise<void>;
+    await act(async () => {
+      run = processRemoteUpdate(failed, [boltExit, resolved(BOLT)]);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(useGameStore.getState().lastCommittedSeq, "the exit is still playing").toBeLessThan(failed.seq);
+    act(overtake);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); await run; });
+
+    expect(useGameStore.getState().lastCommittedSeq).toBe(failed.seq);
+    expect(useGameStore.getState().eventHistory).toEqual([boltExit, resolved(BOLT)]);
+    expect(lines()).toEqual(spoken);
+  });
+
+  it("after a disconnect, a merged catch-up speaks only the failure that arrived later", async () => {
+    const initial = state([boltEntry, kavuEntry]);
+    await receive(initial);
+    render(<TargetsIllegalAnnouncer />);
+    const first = processRemoteUpdate(snapshot(initial), [
+      { type: "LifeChanged", data: { player_id: 1, amount: -1 } },
+    ], []);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    const restoreHidden = hideDocument(true);
+    let merged: Promise<unknown>;
+    try {
+      const before = processRemoteUpdate(snapshot(state([kavuEntry])), [boltExit, resolved(BOLT)], []);
+      cutTargetsIllegalAnnouncements();
+      merged = Promise.all([before, processRemoteUpdate(snapshot(state([])), [resolved(KAVU)], [])]);
+    } finally {
+      restoreHidden();
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    await act(async () => { await Promise.all([first, merged]); });
+
+    expect(lines()).toEqual(["Flametongue Kavu: all targets illegal"]);
+  });
+
   it("names a failure from its preceding accepted board even if React batches the commits", async () => {
     const view = <StrictMode><TargetsIllegalAnnouncer /></StrictMode>;
     const { rerender } = render(view);
@@ -201,7 +280,7 @@ describe("TargetsIllegalAnnouncer across remote updates", () => {
       act(() => {
         if (cause === "skip") director.skip("all");
         else if (cause === "undo") useGameStore.setState({ pendingUndoId: 1 });
-        else if (cause === "disconnect") clearTargetsIllegalCues();
+        else if (cause === "disconnect") cutTargetsIllegalAnnouncements();
         else {
           const restoreHidden = hideDocument(true);
           try {

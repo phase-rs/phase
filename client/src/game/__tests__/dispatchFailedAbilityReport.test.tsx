@@ -29,8 +29,10 @@ const browser = vi.hoisted(() => {
   return { animate, htmlAnimate, matchMedia };
 });
 
-import type { GameAction, GameEvent, GameState, StackEntryDisplay } from "../../adapter/types.ts";
-import { nextSnapshotSeq } from "../../adapter/types.ts";
+import type {
+  GameAction, GameEvent, GameState, StackEntryDisplay, StackTargetDisplay, TargetRef,
+} from "../../adapter/types.ts";
+import { HIDDEN_CARD_NAME, nextSnapshotSeq } from "../../adapter/types.ts";
 import { cancelPresentationTails } from "../../animation/presentationTail.ts";
 import {
   clearTargetsIllegalCues,
@@ -464,16 +466,32 @@ describe("a failed ability's report does not delay the commit", () => {
 });
 
 describe("a failed spell above another spell", () => {
+  // The engine's own events and boards for two Lightning Bolts ("Lightning Bolt
+  // deals 3 damage to any target."): one at the opponent, one above it at
+  // Grizzly Bears that Unsummon has just returned to their owner's hand.
+  const LIVE = 139;
   const FAILED = 140;
-  // Two Lightning Bolts: "Lightning Bolt deals 3 damage to any target."
-  const failedBolt = buildGameObject({
-    id: FAILED, card_id: 703, name: "Lightning Bolt", zone: "Stack",
+  const BEARS = 150;
+  const bolt = (id: number) => buildGameObject({
+    id, card_id: id, name: "Lightning Bolt", zone: "Stack",
     owner: 0, controller: 0, display_visible_to_viewer: true,
   });
-  const failedEntry = buildStackEntry({
-    id: FAILED, source_id: FAILED, controller: 0,
-    kind: { type: "Spell", data: { card_id: 703, ability: { targets: [] } } },
+  const boltEntry = (id: number, target: TargetRef) => buildStackEntry({
+    id, source_id: id, controller: 0,
+    kind: { type: "Spell", data: { card_id: id, ability: { targets: [target] } } },
   });
+  const returnedBears = buildGameObject({
+    id: BEARS, card_id: 0, name: HIDDEN_CARD_NAME, zone: "Hand", owner: 1, controller: 1,
+    face_down: true, display_visible_to_viewer: false,
+  });
+  const liveTarget: TargetRef = { Player: 1 };
+  const failedTarget: TargetRef = { Object: BEARS };
+  const boltDetails = (target: StackTargetDisplay): StackEntryDisplay => ({
+    source_name: "Lightning Bolt", kind_label: "Spell", controller: 0,
+    ability_description: "Lightning Bolt deals 3 damage to any target.", targets: [target],
+  });
+  const liveDetails = boltDetails({ target: liveTarget, label: "Player 2" });
+  const failedDetails = boltDetails({ target: failedTarget, label: HIDDEN_CARD_NAME, current: false });
   const exitEvent: GameEvent = { type: "ZoneChanged", data: { object_id: FAILED, from: "Stack", to: "Graveyard" } };
   const failure: GameEvent = { type: "StackResolved", data: { object_id: FAILED, outcome: "AllTargetsIllegal" } };
 
@@ -482,14 +500,14 @@ describe("a failed spell above another spell", () => {
   async function commitMs(events: GameEvent[], onFrame?: () => void): Promise<number> {
     resetAll();
     const pre = buildGameState({
-      objects: buildObjectMap(otherCard, failedBolt),
-      stack: [otherEntry, failedEntry],
-      derived: { stack_entry_details: { [String(OTHER_ENTRY)]: otherDetails, [String(FAILED)]: otherDetails } },
+      objects: buildObjectMap(bolt(LIVE), bolt(FAILED), returnedBears),
+      stack: [boltEntry(LIVE, liveTarget), boltEntry(FAILED, failedTarget)],
+      derived: { stack_entry_details: { [String(LIVE)]: liveDetails, [String(FAILED)]: failedDetails } },
     });
     const post = buildGameState({
-      objects: buildObjectMap(otherCard, { ...failedBolt, zone: "Graveyard" as const }),
-      stack: [otherEntry],
-      derived: { stack_entry_details: { [String(OTHER_ENTRY)]: otherDetails } },
+      objects: buildObjectMap(bolt(LIVE), { ...bolt(FAILED), zone: "Graveyard" as const }, returnedBears),
+      stack: [boltEntry(LIVE, liveTarget)],
+      derived: { stack_entry_details: { [String(LIVE)]: liveDetails } },
     });
     useGameStore.setState({ gameState: pre, waitingFor: null, lastCommittedSeq: 0 });
     const view = render(
@@ -512,6 +530,7 @@ describe("a failed spell above another spell", () => {
         run = processRemoteUpdate({ state: post, legalResult: buildLegalActionsResult(), seq }, events, []);
         await flushMicrotasks();
       });
+      expect(stackRow(FAILED), "the failed Bolt still names the target it lost").toHaveTextContent(HIDDEN_CARD_NAME);
       onFrame?.();
       while (useGameStore.getState().lastCommittedSeq !== seq && performance.now() - startedAt < 2000) {
         await act(async () => {
@@ -547,7 +566,7 @@ describe("a failed spell above another spell", () => {
       expect(card).toHaveAttribute("inert");
       expect(card!.style.pointerEvents).toBe("none");
       expect(card!.contains(document.activeElement)).toBe(false);
-      expect(stackRow(OTHER_ENTRY)).not.toHaveAttribute("inert");
+      expect(stackRow(LIVE)).not.toHaveAttribute("inert");
       greyFrames += 1;
     });
     expect(withFailure).toBe(without);
