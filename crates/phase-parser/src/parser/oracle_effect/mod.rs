@@ -2286,15 +2286,11 @@ fn strip_reveal_top_count_gate(
 /// reveal-top is the chain's sole instruction, so the set holds only its
 /// revealed cards.
 fn reveal_top_gate_condition(filter: TargetFilter) -> AbilityCondition {
-    AbilityCondition::when_you_do_with_guard(revealed_set_contains(filter, Comparator::GE, 1))
+    AbilityCondition::when_you_do_with_guard(revealed_set_contains(filter))
 }
 
 // CR 701.20a + CR 608.2c: test existence in the producer's disclosed set.
-fn revealed_set_contains(
-    filter: TargetFilter,
-    comparator: Comparator,
-    threshold: i32,
-) -> AbilityCondition {
+fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
     AbilityCondition::QuantityCheck {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::FilteredTrackedSetSize {
@@ -2303,8 +2299,8 @@ fn revealed_set_contains(
                 destination: None,
             },
         },
-        comparator,
-        rhs: QuantityExpr::Fixed { value: threshold },
+        comparator: Comparator::GE,
+        rhs: QuantityExpr::Fixed { value: 1 },
     }
 }
 

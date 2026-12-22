@@ -31247,6 +31247,11 @@ fn rebound_ability(
 
 /// CR 608.2c + CR 701.20d: reordering ends disclosure and publishes the
 /// remainder. Count matches now, leaving the comparison at its written step.
+///
+/// Only the literal-name presence check is frozen: it is the one guard the
+/// parser proves against this reveal-then-place-the-whole-pile shape, and it
+/// refuses every other guard there (`reveal_outcome_unbound`). A count this
+/// binder does not recognize stays live.
 fn rebind_placed_reveal_count(
     state: &GameState,
     reveal: &ResolvedAbility,
@@ -31286,14 +31291,22 @@ fn rebind_placed_reveal_count(
         return None;
     }
     let value = crate::game::quantity::resolve_quantity_with_targets(state, lhs, guarded);
+    let check = guarded.condition.clone();
     Some(rebound_ability(reveal, |owned| {
-        if let Some(AbilityCondition::QuantityCheck { lhs, .. }) = owned
+        // One printed guard can govern several instructions, each carrying
+        // the same check. They all read the one reveal.
+        let mut node = owned
             .sub_ability
             .as_deref_mut()
-            .and_then(|placement| placement.sub_ability.as_deref_mut())
-            .and_then(|guarded| guarded.condition.as_mut())
-        {
-            *lhs = QuantityExpr::Fixed { value };
+            .and_then(|placement| placement.sub_ability.as_deref_mut());
+        while let Some(current) = node {
+            if current.condition != check {
+                break;
+            }
+            if let Some(AbilityCondition::QuantityCheck { lhs, .. }) = current.condition.as_mut() {
+                *lhs = QuantityExpr::Fixed { value };
+            }
+            node = current.sub_ability.as_deref_mut();
         }
     }))
 }
@@ -36452,8 +36465,12 @@ fn resolve_chain_body(
     // tokens this `Token` instruction's one creation event created: the
     // instruction publishes them to its own population
     // (`rebind_token_population`), on the continuation the pending-tail park
-    // below carries. The two producers are distinct effects, so one rebound
-    // slot serves both (this frame repeats at every nested chain step).
+    // below carries. The producers are distinct effects, so one rebound slot
+    // serves them all (this frame repeats at every nested chain step).
+    //
+    // CR 608.2c + CR 701.20d: a `RevealTop` whose whole pile is then placed
+    // binds no population. It freezes its presence count on the continuation
+    // (`rebind_placed_reveal_count`).
     let population_owned = match ability.effect {
         Effect::RevealTop {
             player: TargetFilter::Controller,

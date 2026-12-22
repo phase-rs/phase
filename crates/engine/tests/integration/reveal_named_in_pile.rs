@@ -7,7 +7,8 @@ use engine::game::coverage::card_face_coverage;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCondition, QuantityExpr, QuantityRef, TargetFilter, TargetRef, TypeFilter, TypedFilter,
+    AbilityCondition, Effect, QuantityExpr, QuantityRef, TargetFilter, TargetRef, TypeFilter,
+    TypedFilter,
 };
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
@@ -155,9 +156,31 @@ fn two_matches_damage_the_announced_creature_once() {
     resolve(&mut runner, spell, target, true);
 }
 
-// Synthetic: no printed Stomping Slabs tests the land count in the
-// remaining set. Change just the filter on a committed cast. There are
-// five lands before placement and none in the remainder.
+// Synthetic: no printed card puts a second instruction under this guard.
+// Nearest printed form: Stomping Slabs' single damage instruction. A second
+// instruction carrying the same check must read the same reveal.
+#[test]
+fn every_instruction_under_the_guard_reads_the_reveal() {
+    let (mut runner, spell, target) = cast(&SEVENTH, false);
+    let reveal = runner.state_mut().stack[0].ability_mut().unwrap();
+    let placement = reveal.sub_ability.as_deref_mut().unwrap();
+    let damage = placement.sub_ability.as_deref_mut().unwrap();
+    let mut gain = damage.clone();
+    gain.effect = Effect::GainLife {
+        amount: QuantityExpr::Fixed { value: 7 },
+        player: TargetFilter::Controller,
+    };
+    gain.sub_ability = None;
+    damage.sub_ability = Some(Box::new(gain));
+    let life = runner.state().players[0].life;
+    resolve(&mut runner, spell, target, true);
+    assert_eq!(runner.state().players[0].life, life + 7);
+}
+
+// Synthetic: no printed card tests a land count over this pile, and the
+// parser refuses that guard. This pins the binder's restriction: it freezes
+// only the literal-name check, so a count it does not recognize stays live
+// (five lands were revealed, none are in the remainder).
 #[test]
 fn unrelated_count_stays_live_after_placement() {
     let (mut runner, spell, target) = cast(&SEVENTH, false);

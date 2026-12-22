@@ -2181,7 +2181,7 @@ pub(super) fn named_reveal_condition(description: &str) -> Option<AbilityConditi
     let filter = revealed_description_filter(description)?;
     (crate::types::ability::is_card_with_chosen_name(&filter)
         || crate::types::ability::is_card_with_literal_name(&filter))
-    .then(|| super::revealed_set_contains(filter, Comparator::GE, 1))
+    .then(|| super::revealed_set_contains(filter))
 }
 
 fn revealed_description_filter(description: &str) -> Option<TargetFilter> {

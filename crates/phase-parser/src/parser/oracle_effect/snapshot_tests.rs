@@ -5173,10 +5173,30 @@ fn literal_reveal_refuses_unproven_piles() {
     }
 }
 
-// Synthetic: no printed Stomping Slabs uses plural agreement with a singular
-// card or adds trailing words to its reveal guard.
+// The positive case is Stomping Slabs' printed guard. The refusals are
+// synthetic: no printed card uses plural agreement with a singular card or
+// adds trailing words to this guard.
 #[test]
 fn literal_reveal_requires_singular_agreement_and_complete_guard() {
+    let (gate, body) = conditions::single_reveal_guard(
+        "If a card named Stomping Slabs was revealed this way, ~ deals 7 damage to any target.",
+        conditions::named_reveal_condition,
+    )
+    .expect("the printed guard binds");
+    assert_eq!(body, "~ deals 7 damage to any target.");
+    assert!(
+        matches!(
+            &gate,
+            AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::FilteredTrackedSetSize { filter, .. },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            } if crate::types::ability::is_card_with_literal_name(filter)
+        ),
+        "{gate:?}"
+    );
     for suffix in ["were revealed this way", "was revealed this way twice"] {
         let text =
             format!("If a card named Stomping Slabs {suffix}, ~ deals 7 damage to any target.");
