@@ -175,6 +175,17 @@ impl ReconnectManager {
             .collect()
     }
 
+    /// Start one seat's grace over from `at`; a seat without a record stays
+    /// without one.
+    pub fn restart_grace(&mut self, game_code: &str, player: PlayerId, at: Instant) {
+        if let Some(info) = self
+            .disconnected
+            .get_mut(&format!("{}:{}", game_code, player.0))
+        {
+            info.disconnect_time = at;
+        }
+    }
+
     /// Erase one seat's record.
     pub fn consume(&mut self, game_code: &str, player: PlayerId) {
         self.disconnected

@@ -28,7 +28,7 @@ use engine::types::action_rejection::ActionRejection;
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::format::{validate_starting_life_bounds, FormatConfig, GameFormat};
-use engine::types::game_state::{GameState, PersistedGameState, PlayerDeckPool};
+use engine::types::game_state::{GameState, PersistedGameState, PlayerDeckPool, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionPreview, InteractionPreviewRequest, InteractionSessionId, InteractionSubmission,
@@ -2538,6 +2538,27 @@ impl GameSession {
             ),
             takeback,
         )
+    }
+
+    /// Whether `player` is out of a game that goes on without them: eliminated
+    /// (CR 800.4a: they have left the game) while some human seat is still
+    /// playing. Leaving such a seat's connection ends nothing, so its reconnect
+    /// grace never lapses.
+    ///
+    /// False once the game is over, which covers every two-player game, and for
+    /// a game only AI seats are still in, whose absent humans' grace is what
+    /// reclaims it.
+    pub fn is_out_of_running_game(&self, player: PlayerId) -> bool {
+        let eliminated = |seat: PlayerId| {
+            self.state
+                .players
+                .get(usize::from(seat.0))
+                .is_some_and(|p| p.is_eliminated)
+        };
+        self.game_started
+            && !matches!(self.state.waiting_for, WaitingFor::GameOver { .. })
+            && eliminated(player)
+            && self.human_seats().into_iter().any(|seat| !eliminated(seat))
     }
 
     /// Mark a seat disconnected. The registry half — recording the grace-period
