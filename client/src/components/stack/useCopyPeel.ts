@@ -2,6 +2,7 @@ import { useLayoutEffect, useState, type RefObject } from "react";
 
 import type { GameEvent, ObjectId } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 
 /** How long a copy takes to lift off the spell it copies, at normal speed. */
 export const COPY_PEEL_MS = 480;
@@ -73,6 +74,11 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
         frame = requestAnimationFrame(settle);
         return;
       }
+      // Motion switched off while it waited, or the original scrolled out of sight: just show the copy.
+      if (!(usePreferencesStore.getState().animationSpeedMultiplier > 0) || !inSight(original)) {
+        card.style.visibility = "";
+        return;
+      }
       undo = fly(card, original, pace);
     };
     frame = requestAnimationFrame(settle);
@@ -83,6 +89,17 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
     };
   }, [flight, ref]);
   return flight !== null;
+}
+
+/** Whether no scrolling box around `element` has it scrolled wholly out of view. */
+function inSight(element: HTMLElement): boolean {
+  const box = element.getBoundingClientRect();
+  for (let node = element.parentElement; node && node !== element.ownerDocument.body; node = node.parentElement) {
+    if (node.scrollHeight <= node.clientHeight + 1) continue;
+    const view = node.getBoundingClientRect();
+    if (box.bottom <= view.top || box.top >= view.bottom) return false;
+  }
+  return true;
 }
 
 /** Out of the original, swinging left, into its own place. Returns how to end it early. */
