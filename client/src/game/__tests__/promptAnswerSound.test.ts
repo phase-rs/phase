@@ -151,7 +151,7 @@ async function unreadAnswer() {
   await useGameStore.getState().resumeGame("prompt-sounds", adapter, { state: boards[0] });
 
   /** The next answer takes board `from` to the one after it. */
-  const answer = async (from: number, events: GameEvent[], read: boolean) => {
+  const answer = async (from: number, events: GameEvent[], read: boolean, beforeReply?: () => Promise<void>) => {
     adapter.getState.mockResolvedValue(boards[from + 1]);
     const receipt: LocalMutationResult = {
       kind: "completed", before: positions[from], after: positions[from + 1],
@@ -161,6 +161,7 @@ async function unreadAnswer() {
     mutateLocal.mockImplementationOnce(async (_request, admission) => {
       admission.posted();
       admission.settled(receipt);
+      await beforeReply?.();
       return receipt;
     });
     await useGameStore.getState().dispatch({ type: "ChooseBranch", data: { index: 0 } });
@@ -197,12 +198,19 @@ describe("the sound follows the answer's own board", () => {
   it("is silent for an answer that a later answer's board published over first", async () => {
     const game = await unreadAnswer();
     const playSfx = cues();
-    game.holdRetry();
+    let reply!: () => void;
+    let applied!: () => void;
+    const held = new Promise<void>((resolve) => { reply = resolve; });
+    const reached = new Promise<void>((resolve) => { applied = resolve; });
 
-    await game.answer(0, [cast], false);
+    // The engine has applied the first answer, but its reply is still on the way
+    // when the second answer's board, which covers it, publishes.
+    const first = game.answer(0, [cast], true, () => { applied(); return held; });
+    await reached;
     await game.answer(1, [land], true);
     await vi.waitFor(() => expect(game.shown()).toBe(game.positions[2].position));
-    game.release();
+    reply();
+    await first;
     await game.settle();
 
     expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["LandPlayed"]);
@@ -252,8 +260,9 @@ describe("a native-engine P2P host's own answer", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
     const state = buildGameState();
     const legal = await buildEngineAdapterMock(state).getLegalActions();
-    const host = Object.create(P2PHostAdapter.prototype) as unknown as Record<string, unknown> & P2PHostAdapter & {
+    const host = Object.create(P2PHostAdapter.prototype) as unknown as {
       handleNativeRevision: (revision: number, reports: Map<number, unknown>) => Promise<void>;
+      onEvent: P2PHostAdapter["onEvent"];
     };
     // The reply, and the sidecar's own publication of the same revision.
     Object.assign(host, {
@@ -281,7 +290,7 @@ describe("a native-engine P2P host's own answer", () => {
     host.onEvent((event) => {
       if (event.type === "stateChanged") void processRemoteUpdate({ state, legalResult: legal, seq: event.snapshot.seq }, event.events);
     });
-    useGameStore.setState({ gameMode: "p2p-host", gameState: state, adapter: host });
+    useGameStore.setState({ gameMode: "p2p-host", gameState: state, adapter: host as unknown as EngineAdapter });
     const playSfx = cues();
 
     await useGameStore.getState().dispatch({ type: "ChooseBranch", data: { index: 0 } });
