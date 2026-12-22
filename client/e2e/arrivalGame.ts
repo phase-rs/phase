@@ -2,7 +2,7 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 import { readdirSync, readFileSync } from "node:fs";
-import { expect, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 // A two-player game built from the engine's own card fixtures and loaded into the
 // real client, for the arrival spec. Object IDs are fixed so a spec can name them.
