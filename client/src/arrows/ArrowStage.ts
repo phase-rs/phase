@@ -78,6 +78,8 @@ interface End {
   missing: boolean;
   /** Where it was drawn last, and whether that was on a plate. */
   point: Point | null;
+  /** The same place as shares of the surface's size from its middle. */
+  landing: Point | null;
   onPlate: boolean;
   /** Set while the end glides to another surface. */
   glide: { readonly dx: number; readonly dy: number; readonly at: number } | null;
@@ -94,8 +96,10 @@ interface Arrow {
   comesOut: boolean;
   /** How much of the line has come out, 0 to 1. It never goes back. */
   out: number;
-  /** The tip has yet to glide to a new place: another target, or another side of the row. */
+  /** The game gave it another target, and the tip has yet to glide there. */
   turned: boolean;
+  /** The tip has yet to glide to another place on the same card. */
+  shifted: boolean;
   bow: number;
   /** It comes from beside its target rather than from above or below. */
   fromBeside: boolean;
@@ -111,7 +115,7 @@ interface Arrow {
 }
 
 const ease = (share: number) => 1 - (1 - Math.min(1, Math.max(0, share))) ** 3;
-const freshEnd = (): End => ({ found: null, missing: true, point: null, onPlate: false, glide: null });
+const freshEnd = (): End => ({ found: null, missing: true, point: null, landing: null, onPlate: false, glide: null });
 
 /**
  * Draws every combat arrow. An arrow is born once, stays the same element for as long
@@ -187,6 +191,7 @@ export class ArrowStage {
    *  screen. An arrow for the same pair keeps its element and is simply there. */
   private startOver(wanted: ReadonlyMap<string, ArrowRelation>): void {
     this.struck = false;
+    this.size = null;
     for (const [key, arrow] of this.arrows) {
       if (wanted.has(key)) {
         Object.assign(arrow, { from: freshEnd(), to: freshEnd(), born: null, comesOut: false, leaving: false, lostAt: null });
@@ -209,6 +214,7 @@ export class ArrowStage {
       comesOut: !present,
       out: 0,
       turned: false,
+      shifted: false,
       bow: 0,
       fromBeside: false,
       sideways: false,
@@ -427,8 +433,8 @@ export class ArrowStage {
       const sideways = members.every(({ fromBeside }) => fromBeside);
       const lean = leanToward(to, sources, sideways);
       for (const arrow of members) {
-        if (arrow.sideways !== sideways && arrow.born !== null) arrow.turned = true;
-        const there = arrow.born === null || arrow.turned || Math.abs(lean - arrow.lean) < 0.02;
+        if (arrow.sideways !== sideways && arrow.born !== null) arrow.shifted = true;
+        const there = arrow.born === null || arrow.turned || arrow.shifted || Math.abs(lean - arrow.lean) < 0.02;
         if (!there) closingUp = true;
         arrow.lean = there ? lean : arrow.lean + (lean - arrow.lean) * share;
         arrow.sideways = sideways;
@@ -464,9 +470,20 @@ export class ArrowStage {
     // The start is always on its card. The tip glides only to another target or between a
     // card and the plate standing for it; a card built anew takes its arrow along at once.
     from.point = start;
-    const changes = !to.missing && (arrow.turned || to.onPlate !== to.found.plate);
-    const toMoves = glide(to, end, changes, now, input.motionScale);
-    if (!to.missing) arrow.turned = false;
+    const middle = boxOf(target);
+    let since: Point | null = null;
+    if (!to.missing && (arrow.turned || to.onPlate !== to.found.plate)) {
+      since = to.point;
+    } else if (!to.missing && arrow.shifted && to.landing) {
+      // On the same card it glides from where it stood on it, wherever the card is now.
+      since = { x: middle.x + to.landing.x * middle.width, y: middle.y + to.landing.y * middle.height };
+    }
+    const toMoves = glide(to, end, since, now, input.motionScale);
+    to.landing = { x: (to.point!.x - middle.x) / (middle.width || 1), y: (to.point!.y - middle.y) / (middle.height || 1) };
+    if (!to.missing) {
+      arrow.turned = false;
+      arrow.shifted = false;
+    }
     const whole = curveOf(start, to.point!, arrow.bow);
     arrow.out = arrow.comesOut && input.motionScale > 0 ? Math.min(1, arrow.out + elapsed / (DRAW_MS * input.motionScale)) : 1;
     arrow.drawing.draw(whole, arrow.out < 1 ? drawnPart(whole, ease(arrow.out)) : whole, card, {
@@ -569,13 +586,9 @@ function aimOf(plate: Element, rect: LiveRect, seat: PlayerId | undefined): numb
   return life && life.width > 0 ? life.left + life.width / 2 : rect.left + rect.width / 2;
 }
 
-/** Puts an end at `point`, gliding there when it `changes` surface. True while gliding. */
-function glide(end: End, point: Point, changes: boolean, now: number, motionScale: number): boolean {
-  if (changes) {
-    end.glide = end.point && motionScale > 0
-      ? { dx: end.point.x - point.x, dy: end.point.y - point.y, at: now }
-      : null;
-  }
+/** Puts an end at `point`, gliding there from `since` if there is one. True while gliding. */
+function glide(end: End, point: Point, since: Point | null, now: number, motionScale: number): boolean {
+  if (since) end.glide = motionScale > 0 ? { dx: since.x - point.x, dy: since.y - point.y, at: now } : null;
   end.onPlate = end.found!.plate;
   const left = end.glide ? 1 - ease((now - end.glide.at) / (GLIDE_MS * motionScale)) : 0;
   if (!end.glide || !(left > 0)) {

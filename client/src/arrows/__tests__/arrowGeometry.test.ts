@@ -32,6 +32,12 @@ describe("ends on cards", () => {
     expect(leanToward(card(400, 200), [{ x: 0, y: 200 }, { x: 800, y: 200 }], true)).toBe(0);
   });
 
+  it("copes with a card of which only an edge is left", () => {
+    const edge = { ...card(400, 200), height: 0 };
+    expect(leanToward(edge, [{ x: 900, y: 200 }], false)).toBe(0);
+    expect(leanToward(edge, [{ x: 900, y: 210 }], false)).toBe(1);
+  });
+
   it("reaches the edge of a turned card", () => {
     expect(reachToward(card(0, 0), { x: 500, y: 0 })).toBeCloseTo(80);
     expect(reachToward(card(0, 0, 90), { x: 500, y: 0 })).toBeCloseTo(60);

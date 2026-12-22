@@ -355,6 +355,46 @@ describe("ArrowLayer", () => {
     expect(tip("21:30").y).toBe(tip("20:30").y);
   });
 
+  it.each([
+    ["grows", new DOMRect(200, 150, 200, 150)],
+    ["shrinks", new DOMRect(240, 180, 80, 60)],
+  ])("stays on a card that the board moves from beside it to above it, also if it %s", (_, there) => {
+    twoAttackers();
+    const attacker = place("objectId", 30, 800, 150);
+    place("objectId", 20, 200, 500);
+    show(game({}, { blocks: [[20, 30]] }));
+    settle();
+    moved();
+    frame(() => { boxes.set(attacker, there); });
+    expect(inside(tip("20:30"), there), "in the frame of the move").toBe(true);
+    for (let count = 0; count < 20; count++) {
+      moved();
+      frame();
+      expect(inside(tip("20:30"), there), `frame ${count}`).toBe(true);
+    }
+    expect(tip("20:30").y).toBeGreaterThan(there.y + there.height / 2);
+  });
+
+  it("is the right size at once after an undo from a crowded board", () => {
+    twoAttackers();
+    const blockers = Array.from({ length: 9 }, (_, index) => {
+      place("objectId", 40 + index, 40 + index * 100, 250);
+      return 40 + index;
+    });
+    const width = (key: string) => Number(arrow(key)!.querySelector("[data-arrow-line]")!.getAttribute("stroke-width"));
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    const alone = width("100->p1");
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }, { blocks: blockers.map((id) => [id, HILL_GIANT]) }));
+    settle();
+    expect(width("100->p1")).toBeLessThan(alone);
+    act(() => {
+      useGameStore.setState((state) => ({ rewindCount: state.rewindCount + 1, gameState: game({ [HILL_GIANT]: ON_SEAT_1 }) }));
+    });
+    frame();
+    expect(width("100->p1")).toBe(alone);
+  });
+
   it("stands two blocks from opposite sides in one column", () => {
     twoAttackers();
     place("objectId", 30, 500, 200);

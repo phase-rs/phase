@@ -134,7 +134,11 @@ export function tailPoint(from: Box, { slot, count }: Place, scale: number): Poi
 /** Which side of `to` the arrows from these sources land on, -1 to 1: one answer for all of
  *  them, so their tips form one row. It passes through 0 where they come from both sides. */
 export function leanToward(to: Box, sources: readonly Point[], sideways: boolean): number {
-  const leans = sources.map((from) => (sideways ? (from.x - to.x) / to.width : (from.y - to.y) / to.height));
+  const leans = sources.map((from) => {
+    const [distance, extent] = sideways ? [from.x - to.x, to.width] : [from.y - to.y, to.height];
+    // A card scrolled out of its row keeps an edge without height.
+    return distance === 0 ? 0 : distance / extent;
+  });
   return leans.reduce((sum, lean) => sum + Math.max(-1, Math.min(1, lean)), 0) / leans.length;
 }
 
