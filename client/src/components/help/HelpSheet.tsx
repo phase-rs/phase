@@ -181,6 +181,11 @@ export function HelpSheet() {
     if (!open || troubleshootingOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // Window capture lets this top layer claim the press before any
+        // DialogShell window listener behind it; preventDefault marks the
+        // press as taken. A repeat belongs to whichever layer took the first
+        // press, so it closes nothing here.
+        if (event.repeat || event.defaultPrevented) return;
         event.preventDefault();
         setOpen(false);
         return;
@@ -202,8 +207,8 @@ export function HelpSheet() {
       }
     };
 
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [open, setOpen, troubleshootingOpen]);
 
   const summary = currentPromptSummary({
