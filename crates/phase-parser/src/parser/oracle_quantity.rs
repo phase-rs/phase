@@ -2807,7 +2807,7 @@ fn parse_control_gained_this_way(input: &str) -> OracleResult<'_, QuantityRef> {
     .parse(input)
 }
 
-fn parse_filtered_revealed_this_way(lower: &str) -> Option<QuantityRef> {
+pub(super) fn parse_filtered_revealed_this_way(lower: &str) -> Option<QuantityRef> {
     for suffix in [" revealed this way", "revealed this way"] {
         let result: OracleResult<'_, &str> =
             terminated(take_until(suffix), tag(suffix)).parse(lower);

@@ -395,6 +395,7 @@ mod hankyu_two_hop_granter_cost;
 mod harms_way_redirect;
 mod harrow_regression;
 mod hatchery_sliver_dynamic_replicate;
+mod haunting_imitation;
 mod havi_the_all_father;
 mod hawkeye_avenging_archer_dealt_damage_draw;
 mod hazel_of_the_rootbloom;

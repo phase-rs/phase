@@ -27267,6 +27267,12 @@ fn resolve_after_scope_with_created_seats(
     events: &mut Vec<GameEvent>,
     depth: u32,
 ) -> Result<ResolutionProgress, EffectError> {
+    #[cfg(test)]
+    tests::OBSERVED_TAIL.with_borrow_mut(|slot| {
+        if let Some(tails) = slot {
+            tails.push(after_scope.clone());
+        }
+    });
     let Some(handoff) = handoff else {
         return resolve_ability_chain_step(state, after_scope, events, depth);
     };
@@ -31245,6 +31251,84 @@ fn rebound_ability(
     Box::new(owned)
 }
 
+/// CR 608.2c + CR 701.20a: count the disclosed cards across all seats
+/// before creating copies can extend the tracked set. Only the detached
+/// sibling checking that same population reads the frozen count.
+fn bind_scoped_reveal_count(
+    state: &GameState,
+    reveal: &ResolvedAbility,
+    copy: &mut ResolvedAbility,
+) {
+    use crate::types::ability::Comparator;
+
+    if reveal.player_scope != Some(PlayerFilter::All)
+        || !matches!(
+            reveal.effect,
+            Effect::RevealTop {
+                player: TargetFilter::ScopedPlayer,
+                count: 1
+            }
+        )
+        || reveal.optional
+        || reveal.condition.is_some()
+        || reveal.repeat_for.is_some()
+        || !plain_instruction_node(copy)
+        || copy.sub_link != SubAbilityLink::SequentialSibling
+        || copy.source_id != reveal.source_id
+        || copy.scoped_player.is_some()
+    {
+        return;
+    }
+    let Effect::CopyTokenOf {
+        target:
+            TargetFilter::TrackedSetFiltered {
+                id: TrackedSetId(0),
+                filter,
+                caused_by: None,
+            },
+        source_filter: None,
+        owner: TargetFilter::Controller,
+        count: QuantityExpr::Fixed { value: 1 },
+        ..
+    } = &copy.effect
+    else {
+        return;
+    };
+    let Some(guard) = copy.sub_ability.as_deref_mut() else {
+        return;
+    };
+    if guard.sub_link != SubAbilityLink::SequentialSibling
+        || guard.source_id != reveal.source_id
+        || guard.scoped_player.is_some()
+        || guard.player_scope.is_some()
+        || guard.repeat_for.is_some()
+    {
+        return;
+    }
+    let Some(AbilityCondition::QuantityCheck {
+        lhs:
+            lhs @ QuantityExpr::Ref {
+                qty:
+                    QuantityRef::FilteredTrackedSetSize {
+                        filter: checked,
+                        caused_by: None,
+                        destination: None,
+                    },
+            },
+        comparator: Comparator::EQ,
+        rhs: QuantityExpr::Fixed { value: 0 },
+    }) = guard.condition.as_ref()
+    else {
+        return;
+    };
+    if filter == checked {
+        let value = crate::game::quantity::resolve_quantity_with_targets(state, lhs, guard);
+        if let Some(AbilityCondition::QuantityCheck { lhs, .. }) = guard.condition.as_mut() {
+            *lhs = QuantityExpr::Fixed { value };
+        }
+    }
+}
+
 /// CR 608.2c + CR 701.20d: reordering ends disclosure and publishes the
 /// remainder. Count matches now, leaving the comparison at its written step.
 ///
@@ -33741,6 +33825,7 @@ fn resolve_chain_body(
                 }
             }
             if let Some(mut after_scope) = after_scope {
+                bind_scoped_reveal_count(state, ability, &mut after_scope);
                 if is_discard_effect(&scoped_template.effect)
                     && scoped_template.context.discard_cause == DiscardCause::Effect
                 {
@@ -42285,6 +42370,102 @@ fn resolve_add_pending_enters_modifications(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Observe the production handoff before the first copy, independently
+    // of whether the eventual zero/nonzero result would change.
+    thread_local! {
+        pub(super) static OBSERVED_TAIL: std::cell::RefCell<Option<Vec<ResolvedAbility>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[test]
+    fn scoped_reveal_freezes_only_the_matching_sibling_before_copying() {
+        use crate::types::ability::Comparator;
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Each player reveals the top card of their library. For each creature card revealed this way, create a token that's a copy of that card, except it's 1/1, it's a Spirit in addition to its other types, and it has flying. If no creature cards were revealed this way, return Haunting Imitation to its owner's hand.",
+            "Haunting Imitation", &[], &["Sorcery".to_string()], &[],
+        );
+        let [def] = parsed.abilities.as_slice() else {
+            panic!("expected one spell")
+        };
+        let original = &def
+            .sub_ability
+            .as_ref()
+            .unwrap()
+            .sub_ability
+            .as_ref()
+            .unwrap()
+            .condition;
+        assert!(matches!(
+            original,
+            Some(AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::FilteredTrackedSetSize { .. }
+                },
+                ..
+            })
+        ));
+        for hits in 0..=2 {
+            let mut scenario = GameScenario::new();
+            for (i, player) in [P0, P1].into_iter().enumerate() {
+                if i < hits {
+                    scenario.add_creature_to_library_top(player, "Grizzly Bears", 2, 2);
+                } else {
+                    scenario.add_land_to_library_top(player, "Forest");
+                }
+            }
+            let mut runner = scenario.build();
+            let mut ability = crate::game::ability_utils::build_resolved_from_def_with_targets(
+                def,
+                ObjectId(900),
+                P0,
+                vec![],
+            );
+            // Synthetic: no printed card follows Haunting Imitation's return
+            // with a second count of the same population. It must stay live.
+            let guard = ability
+                .sub_ability
+                .as_deref_mut()
+                .unwrap()
+                .sub_ability
+                .as_deref_mut()
+                .unwrap();
+            let mut later = guard.clone();
+            later.effect = Effect::GainLife {
+                player: TargetFilter::Controller,
+                amount: QuantityExpr::Fixed { value: 1 },
+            };
+            guard.sub_ability = Some(Box::new(later));
+            OBSERVED_TAIL.set(Some(Vec::new()));
+            resolve_ability_chain(runner.state_mut(), &ability, &mut vec![], 0).unwrap();
+            let tails = OBSERVED_TAIL.take().unwrap();
+            let [copy] = tails.as_slice() else {
+                panic!("expected one detached tail")
+            };
+            assert!(matches!(copy.effect, Effect::CopyTokenOf { .. }));
+            let bound = copy.sub_ability.as_deref().unwrap();
+            assert_eq!(
+                bound.condition,
+                Some(AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Fixed { value: hits as i32 },
+                    comparator: Comparator::EQ,
+                    rhs: QuantityExpr::Fixed { value: 0 },
+                })
+            );
+            assert_eq!(&bound.sub_ability.as_ref().unwrap().condition, original);
+            assert_eq!(
+                &ability
+                    .sub_ability
+                    .as_ref()
+                    .unwrap()
+                    .sub_ability
+                    .as_ref()
+                    .unwrap()
+                    .condition,
+                original
+            );
+        }
+    }
 
     pub(super) fn optional_effect_is_infeasible(
         state: &GameState,
