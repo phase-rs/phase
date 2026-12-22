@@ -255,16 +255,19 @@ export function ManaPaymentUI() {
   // extra pinned mana simply stays in the pool at finalize.
   const pinPips = useCallback((pipIds: number[]) => {
     // One queue place for the whole fill; each read skips a unit the engine
-    // already reports pinned, and the fill ends once its payment has closed.
+    // already reports pinned or no longer in the pool (an undone tap took it
+    // back), and the fill ends once its payment has closed.
     const payment = paymentIdentity(useGameStore.getState());
     const pending = [...pipIds];
     const next = (): GameAction | undefined => {
       const live = useGameStore.getState();
       if (payment === undefined || paymentIdentity(live) !== payment) return undefined;
-      const { gameState: g } = live;
+      const { gameState: g, waitingFor: prompt } = live;
       const pinned = g?.derived?.mana_ability_payment?.pinned_pool_units ?? g?.pending_cast?.pinned_pool_units ?? [];
+      const payer = prompt?.type === "ManaPayment" || prompt?.type === "ManaAbilityManaPayment" ? prompt.data.player : undefined;
+      const pool = payer === undefined ? [] : g?.players[payer]?.mana_pool.mana ?? [];
       for (let pipId = pending.shift(); pipId !== undefined; pipId = pending.shift()) {
-        if (!pinned.includes(pipId)) return { type: "SpendPoolMana", data: { pip_id: pipId } };
+        if (!pinned.includes(pipId) && pool.some((unit) => unit.pip_id === pipId)) return { type: "SpendPoolMana", data: { pip_id: pipId } };
       }
       return undefined;
     };

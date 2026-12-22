@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { ManaPaymentUI, ManaSourceSelectionUI } from "../ManaPaymentUI";
 import { useGameStore } from "../../../stores/gameStore";
-import type { GameObject, GameState, ManaSourceSelection } from "../../../adapter/types";
+import type { GameAction, GameObject, GameState, ManaSourceSelection } from "../../../adapter/types";
 import { buildGameObjectWithCoreTypes, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildGameState,
@@ -18,6 +18,12 @@ import {
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 
 const dispatch = vi.hoisted(() => vi.fn());
+const dispatchActionRun = vi.hoisted(() => vi.fn((_next: () => GameAction | undefined) => Promise.resolve()));
+
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../game/dispatch.ts")>()),
+  dispatchActionRun,
+}));
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
   useGameDispatch: () => dispatch,
@@ -65,6 +71,7 @@ describe("ManaPaymentUI", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
     dispatch.mockClear();
+    dispatchActionRun.mockClear();
   });
 
   afterEach(() => {
@@ -206,6 +213,60 @@ describe("ManaPaymentUI", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Pay" }));
     expect(dispatch).toHaveBeenCalledWith({ type: "PassPriority" });
+  });
+
+  function show(gameState: GameState) {
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
+      });
+    });
+  }
+
+  /** The state with one more mana source on the battlefield, whose colorless units are the whole pool. */
+  function withColorlessPool(state: GameState, name: string, coreType: string, pipIds: number[]): GameState {
+    const source = buildGameObjectWithCoreTypes([coreType], { id: 23, card_id: 23, name, zone: "Battlefield" });
+    return {
+      ...state,
+      objects: { ...state.objects, 23: source },
+      players: buildPlayers([
+        { id: 0, mana_pool: { mana: pipIds.map((pip_id) => ({ color: "Colorless", source_id: 23, pip_id, snow: false, restrictions: [] })) } },
+        1,
+      ]),
+    };
+  }
+
+  it("leaves out of a waiting fill the mana that an undone tap took back", () => {
+    const withPool = (pipIds: number[]) =>
+      withColorlessPool(createGameState({ pending_cast: buildPendingCast({ object_id: 300 }) }), "Wastes", "Land", pipIds);
+    show(withPool([41, 42]));
+    render(<ManaPaymentUI />);
+    fireEvent.click(screen.getByRole("button", { name: /Wastes/ }), { shiftKey: true });
+    const next = dispatchActionRun.mock.calls[0][0];
+
+    show(withPool([42]));
+
+    expect(next()).toEqual({ type: "SpendPoolMana", data: { pip_id: 42 } });
+    expect(next()).toBeUndefined();
+  });
+
+  it("reads a waiting fill's pins from the mana ability's own payment, not the outer spell's", () => {
+    const withPins = (own: number[]) => {
+      const state = withColorlessPool(manualSignetWindowState(own), "Sol Ring", "Artifact", [31, 32]);
+      return { ...state, pending_cast: buildPendingCast({ ...state.pending_cast, object_id: 300, pinned_pool_units: [32] }) };
+    };
+    show(withPins([]));
+    render(<ManaPaymentUI />);
+    fireEvent.click(screen.getByRole("button", { name: /Sol Ring/ }), { shiftKey: true });
+    const next = dispatchActionRun.mock.calls[0][0];
+
+    // The reply to an earlier click on the same chip arrives first.
+    show(withPins([31]));
+
+    expect(next()).toEqual({ type: "SpendPoolMana", data: { pip_id: 32 } });
+    expect(next()).toBeUndefined();
   });
 
   it("shows the convoke payment hint during convoke mana payment", () => {
