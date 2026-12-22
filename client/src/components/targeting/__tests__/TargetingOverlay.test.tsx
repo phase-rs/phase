@@ -1193,7 +1193,6 @@ describe("TargetingOverlay", () => {
   });
 
   it("renders the entry-blocking attacker prompt", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = createGameState({
       waiting_for: {
         type: "EntryBlockingAttackerChoice",
@@ -1205,7 +1204,6 @@ describe("TargetingOverlay", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
       });
     });
 
@@ -1236,7 +1234,6 @@ describe("TargetingOverlay", () => {
       [42, "Choose which attacker Soldier blocks"],
       [43, "Choose which attacker Thopter blocks"],
     ] as const) {
-      const dispatch = vi.fn().mockResolvedValue([]);
       const gameState = createGameState({
         objects,
         waiting_for: {
@@ -1249,7 +1246,6 @@ describe("TargetingOverlay", () => {
         useGameStore.setState({
           gameState,
           waitingFor: gameState.waiting_for,
-          dispatch,
         });
       });
 
@@ -1282,7 +1278,6 @@ describe("TargetingOverlay", () => {
     });
 
     for (const token of [hidden, unnamed, redacted]) {
-      const dispatch = vi.fn().mockResolvedValue([]);
       const gameState = createGameState({
         objects: buildObjectMap(token),
         waiting_for: {
@@ -1295,7 +1290,6 @@ describe("TargetingOverlay", () => {
         useGameStore.setState({
           gameState,
           waitingFor: gameState.waiting_for,
-          dispatch,
         });
       });
 
