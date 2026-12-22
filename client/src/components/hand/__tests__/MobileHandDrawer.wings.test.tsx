@@ -61,6 +61,8 @@ describe("hand drawer wings", () => {
     expect(container.childElementCount).toBe(0);
     rerender(<HandBadge keepsPlace />);
     expect(container.querySelector("button")).toHaveClass("invisible");
+    // A transition would leave it on screen, and open to a press, while it ran.
+    expect(container.querySelector("button")!.className).not.toContain("transition");
   });
 
   it("names the wing zones in its title, and each card that has no art", () => {
