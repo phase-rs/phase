@@ -93,8 +93,8 @@ pub fn resolve(
             continue;
         }
         if let Some(obj) = state.objects.get_mut(&id) {
-            obj.face_down = false;
             obj.clear_face_down_marks_record();
+            obj.face_down = false;
             // The existing pile turn-up path does not turn individual components up.
             if obj.component_face_down != Some(true) {
                 if let Some(back) = obj.back_face.take() {

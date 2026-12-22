@@ -420,13 +420,17 @@ fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
         assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
 
         // Exercise the current pile turn-up path, not component turning under CR 730.2f.
-        fund(&mut runner, P1, &[Red, Colorless]);
-        runner.act(GameAction::PassPriority).unwrap();
-        runner.cast(open).target_object(host).commit();
-        pass_round(&mut runner);
-        assert_eq!(runner.state().objects[&open].zone, Zone::Graveyard);
-        assert!(!runner.state().objects[&host].face_down);
-        assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
+        // The pile may also have been turned down before an older save.
+        let older = GameRunner::from_state(older_save(runner.state(), host));
+        for mut game in [runner, older] {
+            fund(&mut game, P1, &[Red, Colorless]);
+            game.act(GameAction::PassPriority).unwrap();
+            game.cast(open).target_object(host).commit();
+            pass_round(&mut game);
+            assert_eq!(game.state().objects[&open].zone, Zone::Graveyard);
+            assert!(!game.state().objects[&host].face_down);
+            assert_rows(game.state(), host, &[CantBeBlocked { source_name: None }]);
+        }
     }
 }
 

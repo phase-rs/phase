@@ -5363,8 +5363,8 @@ impl GameObject {
         self.case_solved_public = self.public_case_solved();
     }
 
-    /// Records, as this permanent is turned face down, what everyone knows of its marks.
-    pub(crate) fn record_public_marks_on_turning_down(&mut self) {
+    /// Records, before this permanent is turned over, what everyone knows of its marks.
+    pub(crate) fn record_what_everyone_saw(&mut self) {
         self.record_public_marks();
         self.face_down_marks_public =
             Some(!self.is_face_down_component() || self.turned_down_in_public());
@@ -5376,11 +5376,14 @@ impl GameObject {
         self.case_solved_public = false;
     }
 
-    /// The permanent is face up again, so it has no hidden marks to record. A pile whose
-    /// component was already hidden when it was turned down keeps the record: that card's
-    /// face is not rebuilt when the pile turns up, so none of its marks are published.
+    /// The permanent is about to be turned face up, so it has no hidden marks to record. A
+    /// pile whose component was already hidden when it was turned down keeps the record: that
+    /// card's face is not rebuilt when the pile turns up, so none of its marks are published.
+    /// In an older save that is settled here, while the pile still shows that it was down.
     pub(crate) fn clear_face_down_marks_record(&mut self) {
-        if self.component_face_down != Some(true) {
+        if self.component_face_down == Some(true) {
+            self.record_what_everyone_saw();
+        } else {
             self.forget_face_down_marks();
         }
     }
