@@ -398,8 +398,8 @@ export function ActionButton() {
     : showStackPanel ? "resolve" : destination?.type === "NextTurn" ? "amber" : "step";
   const priorityDescriptionId = showStackPanel ? resolveTooltipId : priorityTooltipId;
 
-  // The request ends when the current turn does, whoever's turn it is, and reads End turn on every turn (Howard 2026-12-18).
-  const passTurnLabel = t("actionButton.endTurn");
+  // The request ends when the current turn does, whoever's turn it is; a turn that is not yours is not yours to end, so there it reads Pass All.
+  const passTurnLabel = otherTurn ? t("actionButton.passAll") : t("actionButton.endTurn");
   const passWordList = passTurnLabel.split(" ");
   const passLast = passWordList.pop() ?? "";
   const passHead = passWordList.length > 0 ? `${passWordList.join(" ")} ` : "";

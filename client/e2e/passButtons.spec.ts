@@ -298,7 +298,7 @@ test.describe("another player's turn", () => {
     test(`${seats} seats: the main button says Pass Priority, and passes it`, async ({ page }) => {
       await load(page, state(seats, "PreCombatMain", { populated: true, active: 1 }), "en", true);
       const panel = page.locator("[data-action-button-panel]");
-      await expect(panel.getByRole("button", { name: "End turn", exact: true })).toBeEnabled();
+      await expect(panel.getByRole("button", { name: "Pass All", exact: true })).toBeEnabled();
       await expect(panel.getByRole("button", { name: "Go to Combat", exact: true })).toHaveCount(0);
       await panel.getByRole("button", { name: "Pass Priority", exact: true }).click();
       await expect(panel.getByRole("button", { name: "Waiting", exact: true })).toBeDisabled();
@@ -969,10 +969,10 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
         await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), language, true);
         const panel = page.locator("[data-action-button-panel]");
         await expect(panel.getByRole("button", { name: advance.passPriority, exact: true })).toBeEnabled();
-        await expect(panel.getByRole("button", { name: actionButton.endTurn, exact: true })).toBeEnabled();
+        await expect(panel.getByRole("button", { name: actionButton.passAll, exact: true })).toBeEnabled();
         await expect(panel.getByRole("button", { name: actionButton.resolveAll, exact: true })).toBeEnabled();
         const mainLabels = [advance.passPriority, advance.toNextTurn, actionButton.resolve, ...Object.values<string>(advance.goTo)];
-        const problems = await panel.evaluate(async (panelRoot, { mainLabels, stopPassing }) => {
+        const problems = await panel.evaluate(async (panelRoot, { mainLabels, stopPassing, endTurn }) => {
           const root = panelRoot as HTMLElement;
           // Swapped outside React, a label is fitted a frame later (the fit's ResizeObserver); in the app React refits it in the same commit.
           const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -1058,16 +1058,18 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
           const walker = document.createTreeWalker(leftLabel, NodeFilter.SHOW_TEXT);
           for (let n = walker.nextNode(); n; n = walker.nextNode()) textNodes.push(n as Text);
           if (textNodes.length === 0) {
-            problems.push("the End turn label has no text to swap");
+            problems.push("the pass-turn label has no text to swap");
           } else {
-            // Keep the End turn markup (the nowrap span and arrow); swap only its plain text nodes.
-            textNodes[0].data = stopPassing;
-            for (const node of textNodes.slice(1)) node.data = "";
-            await frames();
-            measure(`left "${stopPassing}"`, false);
+            // Keep the pass-turn markup (the nowrap span and arrow); swap only its plain text nodes.
+            for (const words of [stopPassing, endTurn]) {
+              textNodes[0].data = words;
+              for (const node of textNodes.slice(1)) node.data = "";
+              await frames();
+              measure(`left "${words}"`, false);
+            }
           }
           return problems;
-        }, { mainLabels, stopPassing: actionButton.stopPassing });
+        }, { mainLabels, stopPassing: actionButton.stopPassing, endTurn: actionButton.endTurn });
         expect(problems).toEqual([]);
       });
     }
@@ -1080,16 +1082,60 @@ test.describe("another player's turn, 768px", () => {
   test.use({ viewport: { width: 768, height: 1024 } });
 
   for (const language of ["de", "pl"]) {
-    test(`${language}: Pass Priority, End turn and Resolve all fit over a stack`, async ({ page }) => {
+    test(`${language}: Pass Priority, Pass All and Resolve all fit over a stack`, async ({ page }) => {
       const { advance, actionButton } = game(language);
       await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), language, true);
       await expect(page.locator("[data-action-button-panel]").getByRole("button", { name: advance.passPriority, exact: true })).toBeEnabled();
       const measured = await measureCornerPanel(page);
-      expect(measured.rows.flatMap((row) => row.buttons.map((button) => button.text))).toEqual([advance.passPriority, actionButton.endTurn, actionButton.resolveAll]);
+      expect(measured.rows.flatMap((row) => row.buttons.map((button) => button.text))).toEqual([advance.passPriority, actionButton.passAll, actionButton.resolveAll]);
       expectCleanPanel(measured, { touch: false, handRow: false });
     });
   }
 });
+
+// On a narrow touch screen and a mouse desktop, in Polish (the longest words), switching from the viewer's own turn
+// to another player's turn keeps the second corner button in the same box; its words change from End turn to Pass All
+// and stay inside it.
+for (const [width, height, touch] of [[320, 568, true], [1024, 768, false]] as const) {
+  test.describe(`the pass-turn button on another player's turn, ${width}x${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
+
+    test("pl: End turn becomes Pass All in the same box, with its words inside", async ({ page }) => {
+      const { actionButton } = game("pl");
+      const panel = page.locator("[data-action-button-panel]");
+      const read = (el: Element) => {
+        const rect = el.getBoundingClientRect();
+        const outside: string[] = [];
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const node = n as Text;
+          for (const match of (node.textContent ?? "").matchAll(/\S+/g)) {
+            const range = document.createRange();
+            range.setStart(node, match.index!);
+            range.setEnd(node, match.index! + match[0].length);
+            for (const glyph of Array.from(range.getClientRects()).filter((r) => r.width > 0)) {
+              if (glyph.left < rect.left - 0.5 || glyph.right > rect.right + 0.5 || glyph.top < rect.top - 0.5 || glyph.bottom > rect.bottom + 0.5) outside.push(match[0]);
+            }
+          }
+        }
+        return { box: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, text: (el.textContent ?? "").trim(), outside };
+      };
+      await load(page, state(2, "PreCombatMain", { populated: true }), "pl", true);
+      await expect(panel.getByRole("button", { name: actionButton.endTurn, exact: true })).toBeEnabled();
+      const ownTurn = await panel.locator(".corner-action-turn").evaluate(read);
+      await load(page, state(2, "PreCombatMain", { populated: true, active: 1 }), "pl", true);
+      await expect(panel.getByRole("button", { name: actionButton.passAll, exact: true })).toBeEnabled();
+      const otherTurn = await panel.locator(".corner-action-turn").evaluate(read);
+      expect(ownTurn.text).toBe(actionButton.endTurn);
+      expect(otherTurn.text).toBe(actionButton.passAll);
+      expect(ownTurn.outside).toEqual([]);
+      expect(otherTurn.outside).toEqual([]);
+      for (const key of ["x", "y", "width", "height"] as const) {
+        expect(Math.abs(otherTurn.box[key] - ownTurn.box[key]), key).toBeLessThanOrEqual(0.5);
+      }
+    });
+  });
+}
 
 for (const viewport of VIEWPORTS) {
   test.describe(`${viewport.width}px`, () => {
