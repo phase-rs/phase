@@ -116046,13 +116046,38 @@ fn put_those_cards_after_a_look_moves_the_whole_looked_at_set() {
          Stomping Slabs deals 7 damage to any target.",
         "Stomping Slabs",
         &[],
-        &["Instant".to_string()],
+        &["Sorcery".to_string()],
         &[],
     );
     let root = parsed
         .abilities
         .first()
         .expect("Stomping Slabs must parse to one spell ability");
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    let placement = root.sub_ability.as_deref().unwrap();
+    let damage = placement.sub_ability.as_deref().unwrap();
+    assert!(root.condition.is_none() && placement.condition.is_none());
+    assert_eq!(damage.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(matches!(
+        &*damage.effect,
+        Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: 7 },
+            target: TargetFilter::Any,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&damage.condition, Some(AbilityCondition::QuantityCheck {
+        lhs: QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize { filter, caused_by: None, destination: None } },
+        comparator: Comparator::GE, rhs: QuantityExpr::Fixed { value: 1 }
+    }) if matches!(filter.as_ref(), TargetFilter::Typed(card)
+        if card.type_filters == [TypeFilter::Card] && matches!(card.properties.as_slice(), [FilterProp::Named { name }] if name == "Stomping Slabs"))),
+        "{damage:?}"
+    );
     let effects = chain(root);
     assert!(
         matches!(effects[0], Effect::RevealTop { .. }),

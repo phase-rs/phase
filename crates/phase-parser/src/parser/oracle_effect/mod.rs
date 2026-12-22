@@ -2286,11 +2286,15 @@ fn strip_reveal_top_count_gate(
 /// reveal-top is the chain's sole instruction, so the set holds only its
 /// revealed cards.
 fn reveal_top_gate_condition(filter: TargetFilter) -> AbilityCondition {
-    AbilityCondition::when_you_do_with_guard(revealed_set_contains(filter))
+    AbilityCondition::when_you_do_with_guard(revealed_set_contains(filter, Comparator::GE, 1))
 }
 
 // CR 701.20a + CR 608.2c: test existence in the producer's disclosed set.
-fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
+fn revealed_set_contains(
+    filter: TargetFilter,
+    comparator: Comparator,
+    threshold: i32,
+) -> AbilityCondition {
     AbilityCondition::QuantityCheck {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::FilteredTrackedSetSize {
@@ -2299,8 +2303,8 @@ fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
                 destination: None,
             },
         },
-        comparator: Comparator::GE,
-        rhs: QuantityExpr::Fixed { value: 1 },
+        comparator,
+        rhs: QuantityExpr::Fixed { value: threshold },
     }
 }
 
@@ -54972,6 +54976,33 @@ fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
     }
 }
 
+/// CR 608.2c + CR 701.20a: bind a pile only across the placement of all
+/// its members. Before assembly a public library reveal can still be a Dig.
+fn placed_library_reveal(clauses: &[ClauseIr]) -> bool {
+    let [reveal, placement] = clauses else {
+        return false;
+    };
+    if !clauses
+        .iter()
+        .all(|c| c.disposition.is_plain_emit() && is_plain_effect_clause(c))
+        || !crate::types::ability::places_whole_tracked_set(&placement.parsed.effect)
+    {
+        return false;
+    }
+    match &reveal.parsed.effect {
+        Effect::RevealTop {
+            player: TargetFilter::Controller,
+            count,
+        } => *count > 1,
+        effect @ Effect::Dig {
+            count: QuantityExpr::Fixed { value },
+            source,
+            ..
+        } => *value > 1 && source.is_library() && is_plain_reveal_top_dig(effect),
+        _ => false,
+    }
+}
+
 /// CR 701.20a + CR 608.2c: assembly turns an unpatched public Dig into
 /// RevealTop. Only its immediate child receives that reveal's object.
 fn single_top_reveal(clause: &ClauseIr) -> bool {
@@ -57665,7 +57696,7 @@ fn parse_effect_chain_ir_body(
         let (condition, text, named_hand_guard) = if condition.is_none() {
             let adjacent = builder.clauses().last().is_some_and(single_top_reveal);
             let guard = conditions::single_reveal_guard(&text, |description| {
-                if let Some(gate) = conditions::chosen_name_reveal_condition(description) {
+                if let Some(gate) = conditions::named_reveal_condition(description) {
                     Some(gate)
                 } else if hand_or_search {
                     None
@@ -57680,7 +57711,15 @@ fn parse_effect_chain_ir_body(
             });
             match guard {
                 Some((gate @ AbilityCondition::QuantityCheck { .. }, body)) => {
-                    if !named_hand_reveal(builder.clauses()) {
+                    let literal = matches!(&gate, AbilityCondition::QuantityCheck {
+                        lhs: QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize { filter, .. } }, ..
+                    } if crate::types::ability::is_card_with_literal_name(filter));
+                    let bound = if literal {
+                        placed_library_reveal(builder.clauses())
+                    } else {
+                        named_hand_reveal(builder.clauses())
+                    };
+                    if !bound {
                         unimplemented_clause(
                             &mut builder,
                             "reveal_outcome_unbound",
@@ -57689,7 +57728,7 @@ fn parse_effect_chain_ir_body(
                         );
                         continue;
                     }
-                    (Some(gate), body, true)
+                    (Some(gate), body, !literal)
                 }
                 _ if hand_or_search => (None, text, false),
                 Some((gate, body))

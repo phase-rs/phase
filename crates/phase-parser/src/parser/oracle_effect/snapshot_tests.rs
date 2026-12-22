@@ -5153,3 +5153,35 @@ fn single_top_reveal_consumes_the_whole_description_and_guard() {
         );
     }
 }
+
+// Synthetic: no printed Stomping Slabs omits or separates these instructions,
+// uses a single or optional reveal, or substitutes a private look or search.
+#[test]
+fn literal_reveal_refuses_unproven_piles() {
+    for prefix in [
+        "",
+        "Reveal the top card of your library, then put those cards on the bottom of your library in any order.",
+        "You may reveal the top seven cards of your library, then put those cards on the bottom of your library in any order.",
+        "Look at the top seven cards of your library, then put those cards on the bottom of your library in any order.",
+        "Search your library for a card and reveal it.",
+        "Reveal the top seven cards of your library.",
+        "Reveal the top seven cards of your library, then put those cards on the bottom of your library in any order. Draw a card.",
+    ] {
+        let text = format!("{prefix} If a card named Stomping Slabs was revealed this way, ~ deals 7 damage to any target.");
+        let def = parse_effect_chain(text.trim(), AbilityKind::Spell);
+        assert!(chain_effects(&def).iter().any(|e| matches!(e, Effect::Unimplemented { name, .. } if name == "reveal_outcome_unbound")), "{text}: {def:?}");
+    }
+}
+
+// Synthetic: no printed Stomping Slabs uses plural agreement with a singular
+// card or adds trailing words to its reveal guard.
+#[test]
+fn literal_reveal_requires_singular_agreement_and_complete_guard() {
+    for suffix in ["were revealed this way", "was revealed this way twice"] {
+        let text =
+            format!("If a card named Stomping Slabs {suffix}, ~ deals 7 damage to any target.");
+        assert!(
+            conditions::single_reveal_guard(&text, conditions::named_reveal_condition).is_none()
+        );
+    }
+}

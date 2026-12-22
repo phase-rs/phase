@@ -30047,6 +30047,30 @@ pub fn whole_hand_reveal_target(effect: &Effect) -> Option<&TargetFilter> {
     }
 }
 
+/// CR 201.2a + CR 201.5: a literal name qualifies the card noun independently
+/// of the source's own name.
+pub fn is_card_with_literal_name(filter: &TargetFilter) -> bool {
+    matches!(filter, TargetFilter::Typed(card)
+        if card.type_filters == [TypeFilter::Card] && card.controller.is_none()
+            && matches!(card.properties.as_slice(), [FilterProp::Named { .. }]))
+}
+
+/// CR 608.2c: "those cards" places the entire active population.
+pub fn places_whole_tracked_set(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            },
+            count: QuantityExpr::Ref {
+                qty: QuantityRef::TrackedSetSize
+            },
+            ..
+        }
+    )
+}
+
 /// CR 201.2a + CR 201.4: the card noun qualified only by the chosen name.
 pub fn is_card_with_chosen_name(filter: &TargetFilter) -> bool {
     matches!(filter, TargetFilter::And { filters }

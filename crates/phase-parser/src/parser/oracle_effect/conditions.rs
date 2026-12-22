@@ -2175,12 +2175,13 @@ fn revealed_description_condition(description: &str) -> Option<AbilityCondition>
     ))
 }
 
-/// CR 608.2c + CR 701.20a: test membership in the disclosed hand while
+/// CR 608.2c + CR 701.20a: test membership in the disclosed population while
 /// preserving the following instruction's own target.
-pub(super) fn chosen_name_reveal_condition(description: &str) -> Option<AbilityCondition> {
+pub(super) fn named_reveal_condition(description: &str) -> Option<AbilityCondition> {
     let filter = revealed_description_filter(description)?;
-    crate::types::ability::is_card_with_chosen_name(&filter)
-        .then(|| super::revealed_set_contains(filter))
+    (crate::types::ability::is_card_with_chosen_name(&filter)
+        || crate::types::ability::is_card_with_literal_name(&filter))
+    .then(|| super::revealed_set_contains(filter, Comparator::GE, 1))
 }
 
 fn revealed_description_filter(description: &str) -> Option<TargetFilter> {
