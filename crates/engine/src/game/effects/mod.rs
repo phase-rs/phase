@@ -16497,7 +16497,7 @@ fn condition_tests_scoped_player(condition: &AbilityCondition) -> bool {
 /// CR 608.2c + CR 109.5: whether a `player_scope` life-loss head is gated on a
 /// fact about the whole table rather than about the player being iterated ("If
 /// you control a Vampire, each opponent loses 2 life and you gain 2 life"). The
-/// fan-out driver settles such a gate once, before any seat acts: the "if"
+/// fan-out driver settles such a gate before the fan-out: the "if"
 /// covers the whole clause, including the unscoped instructions that
 /// `split_player_scope_chain` detaches, and a "this way" ledger must not be
 /// re-read between seats.
@@ -33038,7 +33038,7 @@ fn resolve_chain_body(
         return drive_repeat_for_outermost(state, ability, events, depth, payment_choice);
     }
 
-    // CR 608.2c: a table-wide gate on the whole clause is checked once, before
+    // CR 608.2c: a table-wide gate on the whole clause is settled before
     // the fan-out and its split. True: the seats and the detached tail run
     // ungated. False: no fan-out; the false-condition path below resolves the
     // clause once for its controller.

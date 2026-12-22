@@ -5,6 +5,7 @@
 //! CR 109.5: "you" in these abilities is their controller, not the opponent the
 //! instruction is currently being performed for.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -236,11 +237,25 @@ fn assert_each_opponent_lost_the_big_one(r: &GameRunner, b: &Board) {
 #[test]
 fn flare_of_malice_takes_each_opponents_own_greatest_mana_value() {
     let mut s = table();
-    let b = board(&mut s);
+    let mut b = board(&mut s);
+    // P1's greatest mana value is a planeswalker. P2's greatest power is a
+    // one-mana creature, so it is not P2's greatest mana value.
+    let wurm = b.one_big;
+    b.one_big = card(&mut s, P1, "Karn Liberated", Zone::Battlefield);
+    let dreadnought = card(&mut s, P2, "Phyrexian Dreadnought", Zone::Battlefield);
     let flare = card(&mut s, P0, "Flare of Malice", Zone::Hand);
     let mut r = s.build();
-    cast(&mut r, flare);
+    r.cast(flare).commit();
+    // Reach guard: Karn has its loyalty, so only the sacrifice can move it.
+    assert_eq!(zone(&r, b.one_big), Zone::Battlefield);
+    assert_eq!(
+        r.state().objects[&b.one_big].loyalty(Reader::Outside),
+        Some(6)
+    );
+    settle(&mut r);
     assert_each_opponent_lost_the_big_one(&r, &b);
+    assert_eq!(zone(&r, wurm), Zone::Battlefield);
+    assert_eq!(zone(&r, dreadnought), Zone::Battlefield);
 }
 
 /// CR 118.9: the sacrifice is paid rather than the mana cost.
@@ -285,14 +300,45 @@ fn origin_of_black_widow_makes_each_opponent_sacrifice_their_own() {
     let b = board(&mut s);
     let saga = card(&mut s, P0, "Origin of Black Widow", Zone::Hand);
     let mut r = s.build();
-    cast(&mut r, saga);
-    let graveyard = |ids: [ObjectId; 2]| {
-        ids.iter()
-            .filter(|id| zone(&r, **id) == Zone::Graveyard)
-            .count()
-    };
-    assert_eq!(graveyard([b.one_small, b.one_big]), 1);
-    assert_eq!(graveyard([b.two_small, b.two_big]), 1);
+    r.cast(saga).commit();
+    let mut picks = Vec::new();
+    for _ in 0..200 {
+        match r.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if r.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                r.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::EffectZoneChoice {
+                player,
+                cards,
+                count,
+                ..
+            } => {
+                let own = if player == P1 {
+                    [b.one_small, b.one_big]
+                } else {
+                    [b.two_small, b.two_big]
+                };
+                assert_eq!(count, 1);
+                assert_eq!(cards.len(), 2);
+                assert!(own.iter().all(|id| cards.contains(id)));
+                // Not the first offered, so a default pick cannot pass.
+                let pick = cards[1];
+                let kept = cards[0];
+                picks.push((player, pick, kept));
+                r.act(GameAction::SelectCards { cards: vec![pick] })
+                    .expect("offered card is a legal pick");
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    assert!(r.state().stack.is_empty());
+    let choosers: Vec<PlayerId> = picks.iter().map(|(player, ..)| *player).collect();
+    assert_eq!(choosers, [P1, P2]);
+    for (_, pick, kept) in picks {
+        assert_eq!(zone(&r, pick), Zone::Graveyard);
+        assert_eq!(zone(&r, kept), Zone::Battlefield);
+    }
     assert_eq!(zone(&r, b.mine), Zone::Battlefield);
 }
 
@@ -380,6 +426,39 @@ fn eradicator_valkyrie_boast_makes_each_opponent_sacrifice_their_own() {
     assert_eq!(graveyard([b.two_small, b.two_big]), 1);
     // Only the cost's sacrifice comes from the activating player.
     assert_eq!(zone(&r, b.mine), Zone::Graveyard);
+    assert_eq!(zone(&r, valkyrie), Zone::Battlefield);
+}
+
+#[test]
+fn eradicator_valkyrie_boast_takes_a_lone_planeswalker() {
+    let mut s = table();
+    let mine = card(&mut s, P0, "Colossal Dreadmaw", Zone::Battlefield);
+    let jace = card(&mut s, P1, "Jace Beleren", Zone::Battlefield);
+    let two = [
+        card(&mut s, P2, "Savannah Lions", Zone::Battlefield),
+        card(&mut s, P2, "Hill Giant", Zone::Battlefield),
+    ];
+    let valkyrie = card(&mut s, P0, "Eradicator Valkyrie", Zone::Battlefield);
+    let mut r = s.build();
+    // CR 702.142a: Boast requires the source to have attacked this turn.
+    r.state_mut().creatures_attacked_this_turn.insert(valkyrie);
+    r.act(GameAction::ActivateAbility {
+        source_id: valkyrie,
+        ability_index: 0,
+        payment_mode: Default::default(),
+    })
+    .expect("activate Boast");
+    // Reach guard: Jace has its loyalty, so only the sacrifice can move it.
+    assert_eq!(zone(&r, jace), Zone::Battlefield);
+    assert_eq!(r.state().objects[&jace].loyalty(Reader::Outside), Some(3));
+    settle(&mut r);
+    assert_eq!(zone(&r, jace), Zone::Graveyard);
+    let gone = two
+        .iter()
+        .filter(|id| zone(&r, **id) == Zone::Graveyard)
+        .count();
+    assert_eq!(gone, 1);
+    assert_eq!(zone(&r, mine), Zone::Graveyard);
     assert_eq!(zone(&r, valkyrie), Zone::Battlefield);
 }
 
