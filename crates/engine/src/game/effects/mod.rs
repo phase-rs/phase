@@ -22217,9 +22217,11 @@ fn publish_tracked_set_with_damage_delivery(
             // is revealed this way" counts only this disclosure. Even an
             // empty event window must start a new row, not extend a chain.
             if reads_named_hand_reveal(producer) {
-                state.chain_tracked_set_id = None;
+                let ids = affected.into_iter().map(|(id, _)| id).collect();
+                publish_fresh_tracked_set(state, ids);
+            } else {
+                publish_tracked_set_with_causes(state, affected);
             }
-            publish_tracked_set_with_causes(state, affected);
         }
         (
             TrackedSetPublicationMode::Normal,
@@ -61758,7 +61760,10 @@ mod tests {
             Zone::Hand,
         );
         for ids in [vec![], vec![miss]] {
-            let old = publish_fresh_tracked_set(&mut state, vec![prior]);
+            publish_scoped_reveal(&mut state, PlayerId(0), vec![prior]);
+            let old = state.chain_tracked_set_id.expect("prior disclosure");
+            let generation = state.tracked_set_publication_generation;
+            assert_eq!(state.scoped_reveal_sets[&PlayerId(0)].0, generation);
             let events = if ids.is_empty() {
                 vec![]
             } else {
@@ -61779,6 +61784,11 @@ mod tests {
                 },
             );
             let current = state.chain_tracked_set_id.expect("published disclosure");
+            assert!(state.scoped_reveal_sets.is_empty());
+            assert_eq!(
+                state.tracked_set_publication_generation,
+                generation.wrapping_add(1)
+            );
             assert_ne!(old, current);
             assert_eq!(state.tracked_object_sets[&current], ids);
             assert_eq!(state.tracked_object_sets[&old], vec![prior]);

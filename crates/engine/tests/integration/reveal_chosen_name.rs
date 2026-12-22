@@ -72,6 +72,32 @@ fn disclosures(events: &[GameEvent]) -> Vec<(PlayerId, &[ObjectId])> {
         .collect()
 }
 
+fn library_actions(events: &[GameEvent]) -> Vec<(PlayerId, PlayerActionKind)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::PlayerPerformedAction {
+                player_id,
+                action:
+                    action @ (PlayerActionKind::SearchedLibrary
+                    | PlayerActionKind::ShuffledLibrary),
+                ..
+            } => Some((*player_id, *action)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn moved_from_library(e: &GameEvent) -> bool {
+    matches!(
+        e,
+        GameEvent::ZoneChanged {
+            from: Some(Zone::Library),
+            ..
+        }
+    )
+}
+
 fn settled(runner: &GameRunner) {
     assert!(runner.state().stack.is_empty());
     assert!(
@@ -206,13 +232,16 @@ impl Combat {
         assert_eq!(self.runner.state().phase, Phase::PreCombatMain);
     }
 
-    // CR 510.2: only actual combat damage should have put the trigger on the stack.
     fn attack(&mut self) {
-        let runner = &mut self.runner;
+        Self::attack_with(&mut self.runner, self.source);
+    }
+
+    // CR 510.2: only actual combat damage should have put the trigger on the stack.
+    fn attack_with(runner: &mut GameRunner, source: ObjectId) {
         let before = runner.life(P1);
         runner.advance_to_combat();
         runner
-            .declare_attackers(&[(self.source, AttackTarget::Player(P1))])
+            .declare_attackers(&[(source, AttackTarget::Player(P1))])
             .unwrap();
         // Drive the current priority window without re-entering the
         // declare-attackers step. Stop before passing on the damage trigger.
@@ -233,7 +262,7 @@ impl Combat {
         assert_eq!(runner.state().phase, Phase::CombatDamage);
         assert_eq!(runner.life(P1), before - 3);
         assert_eq!(runner.state().stack.len(), 1);
-        assert_eq!(runner.state().stack[0].source_id, self.source);
+        assert_eq!(runner.state().stack[0].source_id, source);
     }
 
     // CR 701.23a + CR 701.23b + CR 701.24a: failing to find still
@@ -243,33 +272,12 @@ impl Combat {
         // After an earlier shuffle, the normal draw step may have drawn the flyer.
         let flyer_zone = runner.state().objects[&self.flyer].zone;
         let events = name_card(runner, name, &self.hand);
-        let actions = |events: &[GameEvent]| {
-            events
-                .iter()
-                .filter_map(|e| match e {
-                    GameEvent::PlayerPerformedAction {
-                        player_id,
-                        action:
-                            action @ (PlayerActionKind::SearchedLibrary
-                            | PlayerActionKind::ShuffledLibrary),
-                        ..
-                    } => Some((*player_id, *action)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        let moved = |e: &GameEvent| {
-            matches!(
-                e,
-                GameEvent::ZoneChanged {
-                    from: Some(Zone::Library),
-                    ..
-                }
-            )
-        };
-        assert!(!events.iter().any(moved));
+        assert!(!events.iter().any(moved_from_library));
         if let Some(cards) = search {
-            assert_eq!(actions(&events), [(P0, PlayerActionKind::SearchedLibrary)]);
+            assert_eq!(
+                library_actions(&events),
+                [(P0, PlayerActionKind::SearchedLibrary)]
+            );
             assert_eq!(
                 runner.state().named_card_name_this_resolution.as_deref(),
                 Some(name)
@@ -286,7 +294,10 @@ impl Combat {
                 .act(GameAction::SelectCards { cards })
                 .unwrap()
                 .events;
-            assert_eq!(actions(&tail), [(P0, PlayerActionKind::ShuffledLibrary)]);
+            assert_eq!(
+                library_actions(&tail),
+                [(P0, PlayerActionKind::ShuffledLibrary)]
+            );
             if found {
                 assert_eq!(disclosures(&tail), [(P0, &[self.flyer][..])]);
                 let reveal = tail
@@ -309,11 +320,11 @@ impl Combat {
                 assert!(reveal < delivery && delivery < shuffle);
                 assert_eq!(runner.state().objects[&self.flyer].zone, Zone::Hand);
             } else {
-                assert!(disclosures(&tail).is_empty() && !tail.iter().any(moved));
+                assert!(disclosures(&tail).is_empty() && !tail.iter().any(moved_from_library));
                 assert_eq!(runner.state().objects[&self.flyer].zone, Zone::Library);
             }
         } else {
-            assert!(actions(&events).is_empty());
+            assert!(library_actions(&events).is_empty());
             assert_eq!(runner.state().objects[&self.flyer].zone, flyer_zone);
         }
         settled(runner);
@@ -325,6 +336,31 @@ fn isperia_delivers_then_shuffles() {
     let mut game = Combat::new(&["Forest", BOLT]);
     game.attack();
     game.resolve(BOLT, Some(vec![game.flyer]));
+}
+
+// CR 701.23a + CR 608.2c: with no eligible card, the search and
+// subsequent shuffle both finish in the naming action.
+#[test]
+fn isperia_no_flyer_shuffles_without_a_search_choice() {
+    let db = shared_card_db().unwrap();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario.add_real_card(P0, "Isperia the Inscrutable", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P1, BOLT, Zone::Hand, db);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    let mut runner = start(scenario);
+    Combat::attack_with(&mut runner, source);
+    let events = name_card(&mut runner, BOLT, &[bolt]);
+    assert_eq!(
+        library_actions(&events),
+        [
+            (P0, PlayerActionKind::SearchedLibrary),
+            (P0, PlayerActionKind::ShuffledLibrary),
+        ]
+    );
+    assert!(!events.iter().any(moved_from_library));
+    settled(&runner);
 }
 
 #[test]
