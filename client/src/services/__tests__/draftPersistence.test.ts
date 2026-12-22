@@ -59,6 +59,7 @@ import {
   loadDraftHostSession,
   loadDraftIntergameCommands,
   loadDraftSettlementOutbox,
+  onActiveDraftPodChange,
   prepareDraftHostLocator,
   prepareDraftHostSessionTransfer,
   publishDraftHostLocator,
@@ -2432,5 +2433,63 @@ describe("draftPersistence", () => {
         review_seconds: 45,
       });
     });
+  });
+});
+
+describe("the stored host locator's change announcement", () => {
+  const meta = {
+    id: "pod-A",
+    roomCode: "AAAAA",
+    kind: "Premier",
+    podSize: 8,
+    hostDisplayName: "Host",
+    tournamentFormat: "Swiss",
+    podPolicy: "Competitive",
+    phase: "lobby",
+    pickCount: 0,
+    updatedAt: Date.now(),
+  } as const;
+
+  beforeEach(() => {
+    localStorage.clear();
+    mockStore.clear();
+    idb.get.mockReset();
+    idb.get.mockImplementation((key) => Promise.resolve(mockStore.get(key) ?? undefined));
+  });
+
+  it("tells this tab's listener of each locator write and each locator step, until it unsubscribes", async () => {
+    const heard = vi.fn();
+    const unsubscribe = onActiveDraftPodChange(heard);
+
+    saveActiveDraftPod(meta);
+    expect(heard).toHaveBeenCalledTimes(1);
+    const stored = inspectActiveDraftPod();
+    if (stored.type !== "present") throw new Error("No locator stored");
+    await expect(clearActiveDraftPodIfUnresumable(stored.capture, async () => ({ type: "absent" })))
+      .resolves.toEqual({ type: "cleared" });
+    expect(heard).toHaveBeenCalledTimes(2);
+    saveActiveDraftPod(meta);
+    clearActiveDraftPod();
+    expect(heard).toHaveBeenCalledTimes(4);
+    unsubscribe();
+    saveActiveDraftPod(meta);
+
+    expect(heard).toHaveBeenCalledTimes(4);
+  });
+
+  it("tells a listener of another tab's writes to the locator and to its resource's generation, and of a cleared storage, and of no other key", () => {
+    const heard = vi.fn();
+    const unsubscribe = onActiveDraftPodChange(heard);
+    const another = (key: string | null) => window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage }));
+
+    another(ACTIVE_DRAFT_POD_KEY);
+    another("phase-active-draft-pod-generation");
+    another(null);
+    another("phase-active-draft-guest");
+    expect(heard).toHaveBeenCalledTimes(3);
+    unsubscribe();
+    another(ACTIVE_DRAFT_POD_KEY);
+
+    expect(heard).toHaveBeenCalledTimes(3);
   });
 });

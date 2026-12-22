@@ -1182,9 +1182,13 @@ export class DraftHostLocatorUnavailable extends Error {
  * throws `DraftHostLocatorUnavailable`.
  */
 async function withDraftHostLocator<T>(body: () => T | Promise<T>): Promise<T> {
-  const result = await runCrossTabTransaction(ACTIVE_DRAFT_POD_RESOURCE, body, "run-unguarded");
-  if (result.status === "skipped") throw new DraftHostLocatorUnavailable(result.reason);
-  return result.value;
+  try {
+    const result = await runCrossTabTransaction(ACTIVE_DRAFT_POD_RESOURCE, body, "run-unguarded");
+    if (result.status === "skipped") throw new DraftHostLocatorUnavailable(result.reason);
+    return result.value;
+  } finally {
+    announceActiveDraftPodChange();
+  }
 }
 
 /**
@@ -1445,6 +1449,37 @@ function recordNamesPod(loaded: DraftHostSessionLoadResult, pod: ActiveDraftPodM
 
 export function saveActiveDraftPod(meta: ActiveDraftPodMeta): void {
   localStorage.setItem(ACTIVE_DRAFT_POD_KEY, JSON.stringify(meta));
+  announceActiveDraftPodChange();
+}
+
+const activeDraftPodListeners = new Set<{ readonly notify: () => void }>();
+
+/** Tells this tab's listeners that the stored host locator may lead elsewhere; another tab raises no storage event here. */
+function announceActiveDraftPodChange(): void {
+  for (const listener of [...activeDraftPodListeners]) listener.notify();
+}
+
+/**
+ * Calls `listener` whenever where the stored host locator leads may have
+ * changed: a write of the locator, and a step of the locator's transaction,
+ * which a record's landing is, whether this tab or another made it. Another
+ * tab's step is seen through the locator resource's generation, which every
+ * step publishes; with no lock manager no generation is published, so another
+ * tab's landing is not seen. Returns the unsubscribe.
+ */
+export function onActiveDraftPodChange(listener: () => void): () => void {
+  const entry = { notify: listener };
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === ACTIVE_DRAFT_POD_KEY || event.key === ACTIVE_DRAFT_POD_GENERATION_KEY) {
+      listener();
+    }
+  };
+  activeDraftPodListeners.add(entry);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    activeDraftPodListeners.delete(entry);
+    window.removeEventListener("storage", onStorage);
+  };
 }
 
 export function loadActiveDraftPod(): ActiveDraftPodMeta | null {
@@ -1483,6 +1518,7 @@ export function inspectActiveDraftPod(): ActiveDraftPodLoadResult {
 
 export function clearActiveDraftPod(): void {
   localStorage.removeItem(ACTIVE_DRAFT_POD_KEY);
+  announceActiveDraftPodChange();
 }
 
 // ── Active Guest Meta ─────────────────────────────────────────────────

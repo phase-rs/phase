@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clear as idbClear } from "idb-keyval";
-import { createElement } from "react";
+import { createElement, useEffect, type ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -144,6 +144,14 @@ vi.mock("../../adapter/p2p-draft-host", async (importOriginal) => {
 vi.mock("../../adapter/p2p-draft-guest", () => ({ P2PDraftGuest: vi.fn() }));
 // The landing page's chrome reaches the account controls, which no row here reads.
 vi.mock("../../components/chrome/ScreenChrome", () => ({ ScreenChrome: () => null }));
+vi.mock("../../components/menu/MenuShell", () => ({
+  MenuShell: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("../../components/draft/HostControls", () => {
+  const empty: readonly [] = [];
+  return { HostControls: () => null, useHostDraftTopActions: () => empty };
+});
+vi.mock("../../components/draft/SetSelector", () => ({ SetSelector: () => null }));
 vi.mock("../../adapter/p2p-adapter", () => ({ P2PHostAdapter: vi.fn(), P2PGuestAdapter: vi.fn() }));
 
 /** Where a context stops: it never returns from the named step once its real write is done. */
@@ -214,6 +222,8 @@ async function newContext(stop: Stop = "none", wrap?: (real: PersistenceModule) 
     // The failure check compares against this context's own pod orchestration.
     isHostedPodRecoveryFailureCurrent: pod.isHostedPodRecoveryFailureCurrent,
     connectionError: lifecycle.DRAFT_RECOVERY_CONNECTION_ERROR,
+    hostedPodRouteIdentity: pod.hostedPodRouteIdentity,
+    isHostedPodRecoveryInFlight: pod.isHostedPodRecoveryInFlight,
   };
 }
 
@@ -355,9 +365,10 @@ async function saveProgress(roomCode: string) {
 }
 
 /** The production saved-pod resume in a fresh context. */
-async function freshReader() {
+async function freshReader(route?: { state: unknown }) {
   const reader = await newContext();
-  const outcome = await reader.pod.getState().resumeHostedPod({ entry: "host", routeToken: 1, silent: true });
+  const shownPod = route === undefined ? undefined : reader.hostedPodRouteIdentity(route.state) ?? undefined;
+  const outcome = await reader.pod.getState().resumeHostedPod({ entry: "host", routeToken: 1, silent: true, shownPod });
   const { role, hostPersistenceId, roomCode } = reader.lifecycle.getState();
   return { outcome, state: { role, hostPersistenceId, roomCode } };
 }
@@ -366,11 +377,11 @@ async function freshReader() {
  * The draft landing page over this context's shared storage, and the routes
  * its buttons opened.
  */
-function renderLandingPage(): string[] {
-  const opened: string[] = [];
+function renderLandingPage(): Visit[] {
+  const opened: Visit[] = [];
   function Opened() {
-    const { pathname, search } = useLocation();
-    opened.push(`${pathname}${search}`);
+    const { pathname, search, state } = useLocation();
+    opened.push({ path: `${pathname}${search}`, state: state ?? null });
     return null;
   }
   render(createElement(
@@ -384,6 +395,91 @@ function renderLandingPage(): string[] {
     ),
   ));
   return opened;
+}
+
+/** A location a router showed, with the state its navigation carried. */
+interface Visit { path: string; state: unknown }
+
+/**
+ * The landing page and the pod page of the context built last: import them
+ * right after its `newContext`, before any other context is built, so they
+ * run on that context's own stores and persistence.
+ */
+async function pagesOfLastContext() {
+  const { DraftLandingPage: Landing } = await import("../../pages/DraftLandingPage");
+  const { DraftPodPage } = await import("../../pages/DraftPodPage");
+  return { Landing, DraftPodPage };
+}
+
+/** Renders the pages from the landing route, and records every location the router showed. */
+function renderPages(pages: Awaited<ReturnType<typeof pagesOfLastContext>>): Visit[] {
+  const visits: Visit[] = [];
+  function Recorder() {
+    const location = useLocation();
+    useEffect(() => {
+      visits.push({ path: `${location.pathname}${location.search}`, state: location.state ?? null });
+    }, [location]);
+    return null;
+  }
+  render(createElement(
+    MemoryRouter,
+    { initialEntries: ["/draft"] },
+    createElement(Recorder),
+    createElement(
+      Routes,
+      null,
+      createElement(Route, { path: "/draft", element: createElement(pages.Landing) }),
+      createElement(Route, { path: "/draft-pod", element: createElement(pages.DraftPodPage) }),
+    ),
+  ));
+  return visits;
+}
+
+/** The `localStorage` text by key, to tell which keys another context's real writes changed. */
+function storageSnapshot(): Map<string, string> {
+  const snapshot = new Map<string, string>();
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index)!;
+    snapshot.set(key, localStorage.getItem(key)!);
+  }
+  return snapshot;
+}
+
+/**
+ * Raises in this window the storage events a browser raises in another tab
+ * for the keys that changed since `before`, which happy-dom does not; returns the keys.
+ */
+function deliverStorageEventsSince(before: Map<string, string>): string[] {
+  const after = storageSnapshot();
+  const keys = [...new Set([...before.keys(), ...after.keys()])]
+    .filter((key) => before.get(key) !== after.get(key))
+    .sort();
+  for (const key of keys) {
+    window.dispatchEvent(new StorageEvent("storage", {
+      key,
+      oldValue: before.get(key) ?? null,
+      newValue: after.get(key) ?? null,
+      storageArea: localStorage,
+    }));
+  }
+  return keys;
+}
+
+async function activePodCard() {
+  return screen.findByRole("button", { name: /Premier Pod/ });
+}
+
+const shownA = { hostedPod: { id: "pod-A", roomCode: "AAAAA" } };
+
+/** Waits until the pod page's entry has ended: back on the landing route, or settled on a pod or a failure. */
+async function entryEnded(reader: Context, visits: Visit[]) {
+  await vi.waitFor(() => {
+    expect(visits.length).toBeGreaterThanOrEqual(2);
+    const back = visits.at(-1)?.path === "/draft";
+    const settled = !reader.isHostedPodRecoveryInFlight()
+      && (reader.lifecycle.getState().hostPersistenceId !== null || reader.pod.getState().hostRecoveryFailure !== null);
+    expect(back || settled).toBe(true);
+  }, { timeout: 3000 });
 }
 
 /**
@@ -483,8 +579,8 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     expect(within(card).queryByText("Room BBBBB")).toBeNull();
     expect(within(card).queryByText("Lobby")).toBeNull();
     await user.click(card);
-    expect(opened).toEqual(["/draft-pod?entry=host"]);
-    const reader = await freshReader();
+    expect(opened).toEqual([{ path: "/draft-pod?entry=host", state: shownA }]);
+    const reader = await freshReader(opened[0]);
     expect(reader.outcome).toBe("resumed");
     expect(reader.state).toEqual({ role: "host", hostPersistenceId: "pod-A", roomCode: "AAAAA" });
   });
@@ -512,8 +608,8 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     expect(within(card).getByText("8 seats")).toBeInTheDocument();
     expect(within(card).queryByText("Room AAAAA")).toBeNull();
     await user.click(card);
-    expect(opened).toEqual(["/draft-pod?entry=host"]);
-    const reader = await freshReader();
+    expect(opened).toEqual([{ path: "/draft-pod?entry=host", state: { hostedPod: { id: "pod-B", roomCode: "BBBBB" } } }]);
+    const reader = await freshReader(opened[0]);
     expect(reader.outcome).toBe("resumed");
     expect(reader.state).toMatchObject({ hostPersistenceId: "pod-B", roomCode: "BBBBB" });
   });
@@ -545,8 +641,8 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     expect(within(card).queryByText("Room AAAAA")).toBeNull();
     expect(within(card).queryByText("Deck Building")).toBeNull();
     await user.click(card);
-    expect(opened).toEqual(["/draft-pod?entry=host"]);
-    const reader = await freshReader();
+    expect(opened).toEqual([{ path: "/draft-pod?entry=host", state: { hostedPod: { id: "pod-B", roomCode: "BBBBB" } } }]);
+    const reader = await freshReader(opened[0]);
     expect(reader.outcome).toBe("resumed");
     expect(reader.state).toMatchObject({ hostPersistenceId: "pod-B", roomCode: "BBBBB" });
   });
@@ -1326,5 +1422,344 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     expect(outcome).toBe("absent");
     expect(held.pod.getState().hostRecoveryFailure).toBeNull();
     await vi.waitFor(() => expect(held.pod.getState().allowedPodSizes).not.toBeNull());
+  });
+  it.each(["let through", "refused"] as const)(
+    "opens nothing and shows the newer pod when the card showed the committed pod and the newer record landed before the click, its landing settle %s",
+    async (settle) => {
+      const a = await newContext();
+      await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+      const releaseB = openGate();
+      const b = await newContext("gate-after-publication");
+      const hosting = hostIn(b, "pod-B", "BBBBB");
+      await waitForStops(1);
+      const reader = await newContext();
+      const visits = renderPages(await pagesOfLastContext());
+      const card = await activePodCard();
+      expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+      if (settle === "refused") refuseLocatorStepsAfterTheLanding();
+      releaseB();
+      await expect(hosting).resolves.toEqual({ status: "opened" });
+      uninstallWebLocks();
+      // Reach: the newer record landed after the card read, and the card has not read again.
+      expect(await recordType(b, "pod-B")).toBe("admitted");
+      expect(storedLocator()?.predecessor === undefined).toBe(settle === "let through");
+      expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+
+      await userEvent.setup().click(card);
+      await entryEnded(reader, visits);
+
+      expect(reader.lifecycle.getState().hostPersistenceId).toBeNull();
+      expect(harness.hosts.filter((host) => host.roomCode === "BBBBB")).toHaveLength(1);
+      expect(reader.pod.getState().hostRecoveryFailure).toBeNull();
+      expect(visits).toEqual([
+        { path: "/draft", state: null },
+        { path: "/draft-pod?entry=host", state: shownA },
+        { path: "/draft", state: null },
+      ]);
+      const shown = await activePodCard();
+      await vi.waitFor(() => expect(within(shown).getByText("Room BBBBB")).toBeInTheDocument());
+      expect(storedLocator()?.id).toBe("pod-B");
+    },
+  );
+
+  it("opens the committed pod the card showed when the newer installation is still interrupted at the click", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const b = await newContext("after-publication");
+    void hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const reader = await newContext();
+    const visits = renderPages(await pagesOfLastContext());
+    const card = await activePodCard();
+    expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+    // Reach: the newer locator is stored and its record never landed.
+    expect(storedLocator()?.id).toBe("pod-B");
+    expect(await recordType(b, "pod-B")).toBe("absent");
+
+    await userEvent.setup().click(card);
+    await entryEnded(reader, visits);
+
+    expect(reader.lifecycle.getState()).toMatchObject({ role: "host", hostPersistenceId: "pod-A", roomCode: "AAAAA" });
+    expect(reader.pod.getState().hostRecoveryFailure).toBeNull();
+    expect(visits).toEqual([
+      { path: "/draft", state: null },
+      { path: "/draft-pod?entry=host", state: shownA },
+    ]);
+  });
+
+  it.each([
+    ["refused", "after its resolution"],
+    ["let through", "after its resolution"],
+    ["refused", "before its locator publication"],
+    ["let through", "before its locator publication"],
+  ] as const)(
+    "opens nothing and records no failure when the newer record lands, its landing settle %s, while the entry the card bound to the committed pod is held %s",
+    async (settle, where) => {
+      const a = await newContext();
+      await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+      const releaseB = openGate();
+      const b = await newContext("gate-after-publication");
+      const hosting = hostIn(b, "pod-B", "BBBBB");
+      await waitForStops(1);
+      const held = hold();
+      let reached = false;
+      let resolution: unknown = null;
+      const refusals: unknown[] = [];
+      const reader = await newContext("none", (real) => ({
+        resolveActiveDraftPod: async (...args: Parameters<PersistenceModule["resolveActiveDraftPod"]>) => {
+          const result = await real.resolveActiveDraftPod(...args);
+          if (where === "after its resolution" && resolution === null) {
+            resolution = result;
+            reached = true;
+            await held.held;
+          }
+          return result;
+        },
+        publishDraftHostLocator: async (...args: Parameters<PersistenceModule["publishDraftHostLocator"]>) => {
+          if (where === "before its locator publication" && !reached) {
+            reached = true;
+            await held.held;
+          }
+          try {
+            return await real.publishDraftHostLocator(...args);
+          } catch (error) {
+            refusals.push(error);
+            throw error;
+          }
+        },
+      }));
+      const visits = renderPages(await pagesOfLastContext());
+      const card = await activePodCard();
+      expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+      await userEvent.setup().click(card);
+      await vi.waitFor(() => expect(reached).toBe(true));
+      if (settle === "refused") refuseLocatorStepsAfterTheLanding();
+      releaseB();
+      await expect(hosting).resolves.toEqual({ status: "opened" });
+      uninstallWebLocks();
+      expect(await recordType(b, "pod-B")).toBe("admitted");
+      held.release();
+      await entryEnded(reader, visits);
+
+      expect(reader.pod.getState().hostRecoveryFailure).toBeNull();
+      expect(reader.lifecycle.getState().hostPersistenceId).toBeNull();
+      expect(harness.hosts.filter((host) => host.roomCode === "BBBBB")).toHaveLength(1);
+      expect(visits).toEqual([
+        { path: "/draft", state: null },
+        { path: "/draft-pod?entry=host", state: shownA },
+        { path: "/draft", state: null },
+      ]);
+      const shown = await activePodCard();
+      await vi.waitFor(() => expect(within(shown).getByText("Room BBBBB")).toBeInTheDocument());
+      expect(storedLocator()?.id).toBe("pod-B");
+      // Reach: the entry went on to publish the committed pod's locator and the publication refused it.
+      if (where === "after its resolution") expect(resolution).toMatchObject({ via: "predecessor", pod: { id: "pod-A" } });
+      expect(refusals).toHaveLength(1);
+      expect(String(refusals[0])).toContain("Draft host locator changed");
+    },
+  );
+
+  it.each(["refused", "let through"] as const)(
+    "opens nothing and records no failure when the newer record lands, its landing settle %s, and its host saves progress while the entry the card bound to the committed pod is held after its resolution",
+    async (settle) => {
+      const a = await newContext();
+      await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+      const releaseB = openGate();
+      const b = await newContext("gate-after-publication");
+      const hosting = hostIn(b, "pod-B", "BBBBB");
+      await waitForStops(1);
+      const held = hold();
+      let reached = false;
+      let resolution: unknown = null;
+      const refusals: unknown[] = [];
+      const reader = await newContext("none", (real) => ({
+        resolveActiveDraftPod: async (...args: Parameters<PersistenceModule["resolveActiveDraftPod"]>) => {
+          const result = await real.resolveActiveDraftPod(...args);
+          if (resolution === null) {
+            resolution = result;
+            reached = true;
+            await held.held;
+          }
+          return result;
+        },
+        publishDraftHostLocator: async (...args: Parameters<PersistenceModule["publishDraftHostLocator"]>) => {
+          try {
+            return await real.publishDraftHostLocator(...args);
+          } catch (error) {
+            refusals.push(error);
+            throw error;
+          }
+        },
+      }));
+      const visits = renderPages(await pagesOfLastContext());
+      const card = await activePodCard();
+      expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+      await userEvent.setup().click(card);
+      await vi.waitFor(() => expect(reached).toBe(true));
+      if (settle === "refused") refuseLocatorStepsAfterTheLanding();
+      releaseB();
+      await expect(hosting).resolves.toEqual({ status: "opened" });
+      uninstallWebLocks();
+      expect(await recordType(b, "pod-B")).toBe("admitted");
+      const updatedAt = () => (JSON.parse(localStorage.getItem(ACTIVE_DRAFT_POD_KEY) ?? "{}") as { updatedAt?: unknown }).updatedAt;
+      const landedAt = updatedAt();
+      await saveProgress("BBBBB");
+      held.release();
+      await entryEnded(reader, visits);
+
+      expect(reader.pod.getState().hostRecoveryFailure).toBeNull();
+      expect(reader.lifecycle.getState().hostPersistenceId).toBeNull();
+      expect(harness.hosts.filter((host) => host.roomCode === "BBBBB")).toHaveLength(1);
+      expect(visits).toEqual([
+        { path: "/draft", state: null },
+        { path: "/draft-pod?entry=host", state: shownA },
+        { path: "/draft", state: null },
+      ]);
+      const shown = await activePodCard();
+      await vi.waitFor(() => expect(within(shown).getByText("Room BBBBB")).toBeInTheDocument());
+      expect(storedLocator()?.id).toBe("pod-B");
+      // Reach: the entry resolved to the committed pod, the progress write moved
+      // the locator it captured, and no publication was attempted.
+      expect(resolution).toMatchObject({ via: "predecessor", pod: { id: "pod-A" } });
+      expect(updatedAt()).not.toBe(landedAt);
+      expect(refusals).toHaveLength(0);
+    },
+  );
+
+  it("opens nothing on a retry the card bound to the committed pod when the newer record landed after the failure", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const releaseB = openGate();
+    const b = await newContext("gate-after-publication");
+    const hosting = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const reader = await newContext();
+    const visits = renderPages(await pagesOfLastContext());
+    const card = await activePodCard();
+    expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+    const user = userEvent.setup();
+    // The entry's own locator step is refused, so its recovery of the committed pod fails while the locator still leads to it.
+    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    await user.click(card);
+    const retry = await screen.findByRole("button", { name: "Try Reconnecting" });
+    expect(reader.pod.getState().hostRecoveryFailure).not.toBeNull();
+    uninstallWebLocks();
+    releaseB();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    expect(await recordType(b, "pod-B")).toBe("admitted");
+
+    await user.click(retry);
+    await vi.waitFor(() => expect(visits.at(-1)?.path === "/draft" || reader.lifecycle.getState().hostPersistenceId !== null).toBe(true), { timeout: 5000 });
+
+    expect(reader.lifecycle.getState().hostPersistenceId).toBeNull();
+    expect(harness.hosts.filter((host) => host.roomCode === "BBBBB")).toHaveLength(1);
+    expect(reader.pod.getState().hostRecoveryFailure).toBeNull();
+    expect(visits).toEqual([
+      { path: "/draft", state: null },
+      { path: "/draft-pod?entry=host", state: shownA },
+      { path: "/draft", state: null },
+    ]);
+    const shown = await activePodCard();
+    await vi.waitFor(() => expect(within(shown).getByText("Room BBBBB")).toBeInTheDocument());
+  });
+
+  it.each(["let through", "refused"] as const)(
+    "shows the newer pod on the card without a remount when its record lands in another context, its landing settle %s",
+    async (settle) => {
+      const a = await newContext();
+      await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+      const releaseB = openGate();
+      const b = await newContext("gate-after-publication");
+      const hosting = hostIn(b, "pod-B", "BBBBB");
+      await waitForStops(1);
+      await newContext();
+      renderPages(await pagesOfLastContext());
+      const card = await activePodCard();
+      expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+      const before = storageSnapshot();
+      if (settle === "refused") refuseLocatorStepsAfterTheLanding();
+      else installSharedLocks();
+      releaseB();
+      await expect(hosting).resolves.toEqual({ status: "opened" });
+      uninstallWebLocks();
+      expect(await recordType(b, "pod-B")).toBe("admitted");
+
+      const changed = deliverStorageEventsSince(before);
+
+      await vi.waitFor(() => expect(within(card).getByText("Room BBBBB")).toBeInTheDocument());
+      expect(within(card).queryByText("Room AAAAA")).toBeNull();
+      expect(screen.getByRole("button", { name: /Premier Pod/ })).toBe(card);
+      // Reach: with the settle refused only the locator resource's generation announced the landing.
+      expect(changed).toEqual(settle === "refused"
+        ? ["phase-active-draft-pod-generation"]
+        : ["phase-active-draft-pod", "phase-active-draft-pod-generation"]);
+    },
+  );
+
+  it("shows the newer pod on the card of the context whose record lands, with no storage event", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const releaseB = openGate();
+    const b = await newContext("gate-after-publication");
+    const pages = await pagesOfLastContext();
+    const hosting = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    renderPages(pages);
+    const card = await activePodCard();
+    expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+    const dispatched = vi.spyOn(window, "dispatchEvent");
+
+    releaseB();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+
+    await vi.waitFor(() => expect(within(card).getByText("Room BBBBB")).toBeInTheDocument());
+    expect(dispatched.mock.calls.filter(([event]) => event instanceof StorageEvent)).toEqual([]);
+    dispatched.mockRestore();
+    // Reach: the record landed with no lock manager, so no generation was published either.
+    expect(await recordType(b, "pod-B")).toBe("admitted");
+    expect(localStorage.getItem("phase-active-draft-pod-generation")).toBeNull();
+  });
+  it("opens nothing in the context hosting the newer pod when its card still showed the committed pod at the click", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const releaseB = openGate();
+    const reread = hold();
+    let reads = 0;
+    const b = await newContext("gate-after-publication", (real) => ({
+      loadResolvedActiveDraftPod: async () => {
+        reads += 1;
+        if (reads >= 2) await reread.held;
+        return real.loadResolvedActiveDraftPod();
+      },
+    }));
+    const pages = await pagesOfLastContext();
+    const hosting = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const visits = renderPages(pages);
+    const card = await activePodCard();
+    expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+    releaseB();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    // Any later read of the card is held, so the card still shows what it read before the landing.
+    expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+    expect(b.lifecycle.getState()).toMatchObject({ role: "host", hostPersistenceId: "pod-B", roomCode: "BBBBB" });
+
+    const entry = vi.spyOn(b.pod.getState(), "resumeHostedPod");
+    await userEvent.setup().click(card);
+    await vi.waitFor(() => expect(entry).toHaveBeenCalledTimes(1));
+    const outcome = await entry.mock.results[0]!.value;
+
+    expect(outcome).toBe("moved");
+    await vi.waitFor(() => expect(visits).toHaveLength(3));
+    expect(visits).toEqual([
+      { path: "/draft", state: null },
+      { path: "/draft-pod?entry=host", state: shownA },
+      { path: "/draft", state: null },
+    ]);
+    expect(b.lifecycle.getState()).toMatchObject({ role: "host", hostPersistenceId: "pod-B", roomCode: "BBBBB" });
+    expect(b.pod.getState().hostRecoveryFailure).toBeNull();
+    reread.release();
+    const shown = await activePodCard();
+    await vi.waitFor(() => expect(within(shown).getByText("Room BBBBB")).toBeInTheDocument());
   });
 });

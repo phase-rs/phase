@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   clearActiveDraftGuest: vi.fn(),
   loadGame: vi.fn(async () => null),
   inspectActiveNativeDraft: vi.fn((): ActiveNativeDraftLoadResult => ({ type: "absent" })),
+  onActiveDraftPodChange: vi.fn((_listener: () => void) => () => {}),
 }));
 
 vi.mock("react-router", async (importOriginal) => ({
@@ -48,6 +49,7 @@ vi.mock("../../services/draftPersistence", () => ({
   clearActiveDraftPod: mocks.clearActiveDraftPod,
   clearActiveDraftGuest: mocks.clearActiveDraftGuest,
   inspectActiveNativeDraft: mocks.inspectActiveNativeDraft,
+  onActiveDraftPodChange: mocks.onActiveDraftPodChange,
 }));
 vi.mock("../../services/gamePersistence", () => ({ loadGame: mocks.loadGame }));
 
@@ -233,7 +235,9 @@ describe("DraftLandingPage Commander Draft entry", () => {
     expect(resume).toBeEnabled();
     await user.click(resume);
 
-    expect(mocks.navigate).toHaveBeenCalledWith("/draft-pod?entry=host");
+    expect(mocks.navigate).toHaveBeenCalledWith("/draft-pod?entry=host", {
+      state: { hostedPod: { id: "pod-1", roomCode: "ABCDE" } },
+    });
     expect(mocks.clearActiveDraftPod).not.toHaveBeenCalled();
   });
 
@@ -339,6 +343,30 @@ describe("DraftLandingPage Commander Draft entry", () => {
 
     expect(within(card).getByText("Room NEWER")).toBeInTheDocument();
     expect(screen.queryByText("Room OLDER")).toBeNull();
+  });
+
+  it("shows the newest read's pod when a read started by an announced change answers before the mount's read", async () => {
+    const replies: Array<(pod: ActiveDraftPodMeta | null) => void> = [];
+    const pending = () => new Promise<ActiveDraftPodMeta | null>((resolve) => { replies.push(resolve); });
+    mocks.loadResolvedActiveDraftPod.mockImplementationOnce(pending).mockImplementationOnce(pending);
+    const unsubscribe = vi.fn();
+    mocks.onActiveDraftPodChange.mockImplementationOnce(() => unsubscribe);
+    const { unmount } = renderPage();
+    const announce = mocks.onActiveDraftPodChange.mock.calls.at(-1)?.[0];
+    expect(announce).toBeTypeOf("function");
+    act(() => announce!());
+    // Reach guard: the mount's read and the announced read are both in flight.
+    expect(replies).toHaveLength(2);
+
+    await act(async () => replies[1](podMeta({ roomCode: "NEWER" })));
+    const card = await screen.findByRole("button", { name: /Commander Pod/ });
+    expect(within(card).getByText("Room NEWER")).toBeInTheDocument();
+    await act(async () => replies[0](podMeta({ roomCode: "OLDER" })));
+
+    expect(within(card).getByText("Room NEWER")).toBeInTheDocument();
+    expect(screen.queryByText("Room OLDER")).toBeNull();
+    unmount();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 });
 
