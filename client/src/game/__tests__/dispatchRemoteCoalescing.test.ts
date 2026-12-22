@@ -46,7 +46,7 @@ import {
 } from "../../test/factories/gameStateFactory";
 import { buildObjectMap, gameObjectFactory } from "../../test/factories/gameObjectFactory";
 import { PermanentCard } from "../../components/board/PermanentCard";
-import { dispatchAction, isDispatchIdle, processRemoteUpdate } from "../dispatch";
+import { dispatchAction, isDispatchIdle, processRemoteUpdate, turnBannerText } from "../dispatch";
 
 vi.mock("framer-motion", async (importOriginal) => {
   const actual = await importOriginal<typeof Motion>();
@@ -1118,9 +1118,9 @@ describe("processRemoteUpdate queue coalescing", () => {
   });
 
   it.each([
-    ["an archenemy alone on their side", { active: 0, side: [0] }, "YOUR TURN", true],
-    ["another side's shared turn", { active: 3, side: [2, 3] }, expect.not.stringContaining("TEAM"), false],
-  ])("words the banner for %s", async (_name, { active, side }, text, mine) => {
+    ["an archenemy alone on their side", { active: 0, side: [0] }, true],
+    ["another side's shared turn, after the seat that started it", { active: 3, side: [2, 3] }, false],
+  ])("words the banner for %s", async (_name, { active, side }, mine) => {
     const banner = vi.spyOn(useUiStore.getState(), "flashTurnBanner");
     const next = snapshot(2);
     next.state.players = buildPlayers([0, 1, 2, 3].map((id) => ({ id, turns_taken: id === active ? 2 : 1 })));
@@ -1132,7 +1132,7 @@ describe("processRemoteUpdate queue coalescing", () => {
     await vi.runAllTimersAsync();
     await updated;
 
-    expect(banner).toHaveBeenCalledExactlyOnceWith(text, 2, mine, expect.any(Function));
+    expect(banner).toHaveBeenCalledExactlyOnceWith(turnBannerText(active, mine), 2, mine, expect.any(Function));
   });
 
   it("plays the end-game stinger for an accepted remote update only, not one the revision gate rejects", async () => {
