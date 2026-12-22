@@ -34,6 +34,18 @@ const nativePlayerDefaults = (() => {
 })();
 
 const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
+const vileBileTrigger = {
+  mode: "Touched",
+  execute: {
+    kind: "Spell",
+    effect: { type: "LoseLife", amount: { type: "Fixed", value: 2 }, target: { type: "TriggeringPlayer" } },
+    cost: null, sub_ability: null, duration: null, description: null, target_prompt: null, condition: null,
+    optional_targeting: false, optional: false, forward_result: false,
+  },
+  valid_card: { type: "SelfRef" }, origin: null, destination: null, trigger_zones: ["Battlefield"],
+  phase: null, optional: false, damage_kind: "Any", secondary: false, valid_target: { type: "Player" },
+  valid_source: null, description: "Touch", constraint: null, condition: null, batched: false,
+};
 const land = (name: string, subtypes: string[], supertypes: string[], oracle_text: string | null) => ({
   name, mana_cost: { type: "NoCost" }, card_type: { supertypes, core_types: ["Land"], subtypes },
   power: null, toughness: null, loyalty: null, defense: null, oracle_text, ...noAbilities,
@@ -74,6 +86,13 @@ const database = {
     card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
     power: null, toughness: null, loyalty: null, defense: null, oracle_text: "{T}: Add {C}{C}.", ...noAbilities,
   },
+  "glass casket": {
+    name: "Glass Casket", mana_cost: { type: "Cost", generic: 1, shards: ["White"] },
+    card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "When this artifact enters, exile target creature an opponent controls with mana value 3 or less until this artifact leaves the battlefield.",
+    ...noAbilities,
+  },
   bonesplitter: {
     name: "Bonesplitter", mana_cost: { type: "Cost", generic: 1, shards: [] },
     card_type: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
@@ -89,6 +108,17 @@ const database = {
     "(As a Siege enters, choose an opponent to protect it. You and others can attack it. When it's defeated, exile it, then cast it transformed.)\nWhen this Siege enters, tap target artifact or creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)"),
   "invasion of zendikar": battle("Invasion of Zendikar", "Green",
     "(As a Siege enters, choose an opponent to protect it. You and others can attack it. When it's defeated, exile it, then cast it transformed.)\nWhen this Siege enters, search your library for up to two basic land cards, put them onto the battlefield tapped, then shuffle."),
+  pacifism: {
+    name: "Pacifism", mana_cost: { type: "Cost", generic: 1, shards: ["White"] },
+    card_type: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "Enchant creature\nEnchanted creature can't attack or block.", ...noAbilities,
+  },
+  "vile bile": {
+    ...creature("Vile Bile", 1, ["Black"], ["Ooze"], 2, 2,
+      "Whenever a player's skin or fingernail touches this creature, that player loses 2 life."),
+    triggers: [vileBileTrigger],
+  },
 };
 type Key = keyof typeof database;
 
@@ -96,10 +126,14 @@ type Layout = "focused" | "split";
 type Setup = {
   seats: number; layout: Layout; display: "art_crop" | "full_card"; tapRotation: "mtga" | "classic";
   /** Creatures per seat (every second one tapped, a Thopter token among them). */
-  creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; /** Copies in that group (3). */ copies?: number; /** Cards have images. */ art?: boolean; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number; /** Lands per seat beyond the three, each with its own counters so none pile up. */ moreLands?: number; /** Artifacts per seat beyond Sol Ring, likewise distinct. */ moreArtifacts?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
+  creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; /** Copies in that group (3). */ copies?: number; /** Cards have images. */ art?: boolean; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number; /** Lands per seat beyond the three, each with its own counters so none pile up. */ moreLands?: number; /** Artifacts per seat beyond Sol Ring, likewise distinct. */ moreArtifacts?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; /** Pacifism Auras attached to each seat's second creature. */ auras?: number; /** One Grizzly Bears exiled by seat 0's Glass Casket, so its exile ghost shows. */ exileGhost?: boolean; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
   /** A seat whose first three creatures are attacking you (Serra Angel has vigilance, so it stays untapped). */ attackingSeat?: number;
   /** The viewer's declare-attackers step: a click on a creature picks it and plays its lunge. */ declare?: boolean;
   /** A card of the list to stand last on each seat; the list's last one takes its place, so no card appears twice and stacks. */ lastCreature?: Key;
+  /** Seat 1 gets a group of five identical untapped touchable Vile Biles. */
+  vileBiles?: boolean;
+  /** Store the Un-card actions preference as opted in. */
+  unCardActions?: boolean;
 };
 
 const creatureKeys: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise", "elvish mystic", "wall of omens", "goblin guide", "dark confidant", "stoneforge mystic", "noble hierarch", "wall of blossoms"];
@@ -119,9 +153,10 @@ function boardObject(key: Key, id: number, owner: number, overrides: Record<stri
   };
 }
 
-function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, extras = {}, attackingSeat, declare = false, lastCreature }: Setup) {
+function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, auras = 0, exileGhost = false, extras = {}, attackingSeat, declare = false, lastCreature, vileBiles = false }: Setup) {
   const isTapped = (alternate: boolean) => (tappedCreatures ? false : mode === "all" ? true : mode === "none" ? false : alternate);
   const objects: ReturnType<typeof boardObject>[] = [];
+  const touchable: { object_id: number; incarnation: number }[] = [];
   let nextId = 100;
   for (let seat = 0; seat < seats; seat++) {
     // Distinct lands, the middle one untapped: identical permanents would form a staggered stack by design.
@@ -141,6 +176,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     for (let index = 0; index < (extras.battles ?? 0); index++) {
       objects.push(boardObject(index % 2 === 0 ? "invasion of kamigawa" : "invasion of zendikar", nextId++, seat, { tapped: isTapped(index % 2 === 0), defense: index + 1, counters: { defense: index + 1 } }));
     }
+    const creatureStart = objects.length;
     for (let index = 0; index < creatures; index++) {
       const tapped = tappedCreatures ? tappedCreatures.includes(index) : isTapped(index % 2 === 1);
       if (index === 2) {
@@ -157,6 +193,24 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
         objects.push(boardObject(key, nextId++, seat, { tapped, ...(index >= creatureKeys.length ? { counters: { charge: index } } : {}) }));
       }
     }
+    if (vileBiles && seat === 1) {
+      const triggers = database["vile bile"].triggers;
+      for (let copy = 0; copy < 5; copy++) {
+        const object = boardObject("vile bile", nextId++, seat, {
+          tapped: false, trigger_definitions: triggers, base_trigger_definitions: triggers,
+          base_characteristics_initialized: true,
+        });
+        objects.push(object);
+        touchable.push({ object_id: object.id, incarnation: 0 });
+      }
+    }
+    if (auras > 0 && objects.length - creatureStart >= 2) {
+      // Attached to each seat's second creature; the host lists it and it points back (both sides of the link).
+      const host = objects[creatureStart + 1];
+      const attached = Array.from({ length: auras }, () => boardObject("pacifism", nextId++, (seat + 1) % seats, { attached_to: { type: "Object", data: host.id } }));
+      Object.assign(host, { attachments: attached.map((object) => object.id) });
+      objects.push(...attached);
+    }
     if (equipment > 0) {
       // CR 301.5: Equipment is an artifact permanent attached to a creature; the host lists it and it points back (both sides of the link).
       const host = objects.find((object) => object.owner === seat && object.name === "Serra Angel");
@@ -172,7 +226,14 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
   // Isamaru as every seat's commander, in the command zone.
   const commanders = extras.commander ? Array.from({ length: seats }, (_, seat) => boardObject("isamaru", nextId++, seat, { zone: "Command", is_commander: true })) : [];
   const stackObjects = extras.stack ? [boardObject("serra angel", nextId++, 0, { zone: "Stack" }), boardObject("grizzly bears", nextId++, 0, { zone: "Stack" })] : [];
-  const all = [...objects, ...stackObjects, ...commanders];
+  const exileHost = exileGhost ? boardObject("glass casket", nextId++, 0) : undefined;
+  if (exileHost) objects.push(exileHost);
+  const exiledObjects = exileHost ? [boardObject("grizzly bears", nextId++, 1, { zone: "Exile" })] : [];
+  const exiled = exiledObjects[0];
+  const exileLinks = exileHost && exiled
+    ? [{ exiled_id: exiled.id, source_id: exileHost.id, kind: { UntilSourceLeaves: { return_zone: "Battlefield" } } }]
+    : [];
+  const all = [...objects, ...exiledObjects, ...stackObjects, ...commanders];
   const formatConfig = extras.twoHG
     ? { ...nativeDefaults.format_config as Record<string, unknown>, format: "TwoHeadedGiant", team_based: true, min_players: 4, max_players: 4, starting_life: 30 }
     : nativeDefaults.format_config;
@@ -184,10 +245,11 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(all.map((object) => [object.id, object])),
     battlefield: objects.map((object) => object.id),
-    stack: stackObjects.map((object) => ({ id: object.id, source_id: object.id, controller: 0, kind: { type: "Spell", data: { card_id: object.id, actual_mana_spent: 4 } } })), exile: [], command_zone: commanders.map((object) => object.id), next_object_id: 5000,
+    stack: stackObjects.map((object) => ({ id: object.id, source_id: object.id, controller: 0, kind: { type: "Spell", data: { card_id: object.id, actual_mana_spent: 4 } } })), exile: exiledObjects.map((object) => object.id), ...(exileLinks.length ? { exile_links: exileLinks } : {}), command_zone: commanders.map((object) => object.id), next_object_id: 5000,
     priority_player: 0, priority_passes: [],
     waiting_for: { type: "Priority", data: { player: 0 } },
     priority_passing_modes: { 0: "FullControl" },
+    ...(touchable.length ? { un_actions: { enabled_players: [0, 1], touchable } } : {}),
     // CR 508.1f + CR 702.20b: Declaring attackers taps them unless they have vigilance.
     ...(attackers.length === 0 ? {} : {
       active_player: attackingSeat, phase: "DeclareBlockers",
@@ -220,7 +282,7 @@ async function loadBoard(page: Page, setup: Setup, state = boardState(setup)) {
   if (setup.extras?.art) await page.route("https://cards.scryfall.io/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="#345"/></svg>' }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
-  await page.addInitScript(({ display, tapRotation, layout, cardSize, log, motion }) => {
+  await page.addInitScript(({ display, tapRotation, layout, cardSize, log, motion, unCardActions }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
@@ -229,9 +291,14 @@ async function loadBoard(page: Page, setup: Setup, state = boardState(setup)) {
         animationSpeedMultiplier: motion ? 1 : 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0,
         battlefieldCardDisplay: display, tapRotation, logPanelLastChoice: log,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
+        // First-run tips stay hidden: the FlowHelpNudge tip ("Phase skips are automatic … Learn Flow") sits in the bottom-right
+        // corner and, once the land row is lower on the taller board, covers the exiled Glass Casket ghost, so "every control in a
+        // seat still gets its tap" failed with "the exile ghost has no exposed point". The tips are not what this spec tests.
+        dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
+        ...(unCardActions ? { unCardActionsEnabled: true } : {}),
       },
     }));
-  }, { display: setup.display, tapRotation: setup.tapRotation, layout: setup.layout, cardSize: setup.cardSize ?? "medium", log: setup.log ?? "closed", motion: setup.motion ?? false });
+  }, { display: setup.display, tapRotation: setup.tapRotation, layout: setup.layout, cardSize: setup.cardSize ?? "medium", log: setup.log ?? "closed", motion: setup.motion ?? false, unCardActions: setup.unCardActions ?? false });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(state));
@@ -737,7 +804,14 @@ for (const [seats, width, height] of sampled([...shrinkCases], (entry) => entry.
       expect(seat.zoom, `${seat.seat} is not zoomed any further`).toBeGreaterThanOrEqual(untapped[index].zoom * (what === "an attacking opponent" ? 0.99 : 1));
       // Half a pixel is rounding. A fitted creature row fills its lane exactly, so it may give up at most 2.5% of its faces' width to
       // the tilt's room (measured: 0.6% for one tap, 2.0% for an attack); every other row keeps its faces whole. Nothing ever grows.
-      const smaller = Object.entries(seat.widths).filter(([id, width]) => width < untapped[index].widths[id] * (untapped[index].fitted.includes(id) ? 0.975 : 1) * (what === "an attacking opponent" ? 0.99 : 1) - 0.5)
+      // An attack at 4 seats and 2560x1440 gives up 5.3% (264px to 250px): the lowered hand leaves the seat 120px more height, so its
+      // fitted faces are 23% wider than main's (215px, which gives up 1.7% to 211px) and the same lane width takes more of them for
+      // the tilt. Nothing is smaller than on main: the absolute check below holds every attacked face at main's attacked size.
+      const fitGiveUp = what === "an attacking opponent" ? 0.94 : 0.975;
+      if (what === "an attacking opponent" && seats === 4 && width === 2560 && seat.seat !== "player-area-0") {
+        expect(untapped[index].fitted.filter((id) => seat.widths[id] < 211), `${seat.seat} fitted faces smaller than main's attacked 211px`).toEqual([]);
+      }
+      const smaller = Object.entries(seat.widths).filter(([id, width]) => width < untapped[index].widths[id] * (untapped[index].fitted.includes(id) ? fitGiveUp : 1) * (what === "an attacking opponent" ? 0.99 : 1) - 0.5)
         .map(([id, width]) => `card ${id}: ${untapped[index].widths[id].toFixed(1)} to ${width.toFixed(1)}px`);
       expect(smaller, `${seat.seat} cards drawn smaller than untapped`).toEqual([]);
       const larger = Object.entries(seat.widths).filter(([id, width]) => width > untapped[index].widths[id] + 0.5)
@@ -889,7 +963,16 @@ for (const [name, viewport, hasTouch] of [["desktop mouse", sizes.desktop, false
           (window as unknown as { __down: string[] }).__down.push((event.target as Element).closest("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? "none");
         }, true);
       });
-      const [x, y] = probes.inside[0].p;
+      // On the tablet the empty hand extends over a lower corner. Tap
+      // through that strip so the actual touch path covers the overlap.
+      const strip = await page.locator("[data-player-hand]").boundingBox();
+      const through = strip && probes.inside.find(({ p: [x, y] }) =>
+        x >= strip.x && x < strip.x + strip.width && y >= strip.y && y < strip.y + strip.height);
+      if (hasTouch) {
+        await expect(page.locator("[data-hand-card]")).toHaveCount(0);
+        // The slim hand no longer reaches over the creature rows, so there may be no strip to tap through; then the first probe stands in.
+      }
+      const [x, y] = (through || probes.inside[0]).p;
       if (hasTouch) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
       expect(await page.evaluate(() => (window as unknown as { __down: string[] }).__down[0])).toBe(probes.id);
     });
@@ -1117,7 +1200,7 @@ const ACCEPTED_SHRINK: Record<string, number> = {
   "p1440-3p-art_crop-1c-none-split": 0.918,
   "p1440-3p-art_crop-4c-none-split": 0.918,
   "p1440-4p-art_crop-1c-none-split": 0.918,
-  "p1440-4p-art_crop-4c-none-split": 0.918,
+  "p1440-4p-art_crop-4c-none-split": 0.83, // was 0.918: the hand's band floor (241px against main's 200px at 1440p) takes about 8% more of the viewer's row
   "p1440-3p-full_card-1c-none-split": 0.955,
   "p1440-3p-full_card-4c-none-split": 0.955,
   "p1440-3p-full_card-8c-none-split": 0.955,
@@ -1270,10 +1353,14 @@ test("1366x768 2 seats focused, 80 creatures: an open pile's roomy grid moves no
 
 // Replaces the two wrapped-grid tests of the old overview. Three faces fit a line upright at a width a gap short of their tilt's room:
 // the gap closes (never below its floor) and every card keeps its line; with a whole gap to spare nothing moves.
+// The pile only exists where a crowd cannot be fitted at a readable face (44px tall). The lowered hand gives the seat more room
+// than main's (333px against 264px at this size), so 80 creatures now fit as faces in the full-card view and there is no pile to
+// open; 120 overflow here as 80 do on main (measured: the drawer button appears at 120, 160 and 240).
+const PILE_CREATURES = 120;
 for (const [display, art] of [["art_crop", false], ["full_card", true]] as const) {
   test(`1366x768 2 seats focused, ${display}: a tap in an open pile's wrapped grid keeps every line and the widest gap that fits`, async ({ page }) => {
     await page.setViewportSize({ width: 1366, height: 768 });
-    await loadSandbox(page, { seats: 2, layout: "focused", display, tapRotation: "mtga", creatures: 80, tappedCreatures: [], extras: { art } });
+    await loadSandbox(page, { seats: 2, layout: "focused", display, tapRotation: "mtga", creatures: PILE_CREATURES, tappedCreatures: [], extras: { art } });
     const grid = await openPile(page);
     const row = grid.locator("[data-battlefield-row]").first();
     const read = () => row.evaluate((node) => {
@@ -2130,6 +2217,831 @@ for (const [width, height, hasTouch] of [[1024, 768, false], [1920, 1080, false]
         });
         expect(problems, `seat ${seat}`).toEqual([]);
       }
+    });
+  });
+}
+
+for (const input of ["mouse", "touch"] as const) {
+  test.describe(`a tap on an attached Equipment still reaches its card (${input})`, () => {
+    test.use({ hasTouch: input === "touch" });
+    test(`a tap on an attached Equipment still reaches its card (${input})`, async ({ page }) => {
+      await page.setViewportSize({ width: 1366, height: 1024 });
+      await loadBoard(page, { seats: 3, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", equipment: 2 });
+      await page.waitForTimeout(5000);
+      await expect(page.locator("[data-seat-hold]")).toHaveCount(0);
+
+      const hostSelector = "[data-permanent-card]:has([data-attach-peek])";
+      const viewerHosts = page.getByTestId("player-area-0").locator(hostSelector);
+      const host = (await viewerHosts.count()) > 0
+        ? viewerHosts.first()
+        : page.locator(`[data-testid^="player-area-"]:not([data-testid="player-area-0"]) ${hostSelector}`).first();
+      await host.click({ force: true });
+      await page.waitForTimeout(1500);
+
+      const at = await page.evaluate(() => {
+        const attachments = Array.from(document.querySelectorAll("[data-attach-peek] [data-permanent-card]"));
+        for (const attachment of attachments) {
+          const host = attachment.closest("[data-attach-peek]")?.closest("[data-permanent-card]");
+          if (!host) continue;
+          const rect = attachment.getBoundingClientRect();
+          const cols = 12;
+          const rows = 12;
+          for (let c = cols - 1; c >= 0; c--) {
+            for (let r = 0; r < rows; r++) {
+              const x = rect.left + ((c + 0.5) / cols) * rect.width;
+              const y = rect.top + ((r + 0.5) / rows) * rect.height;
+              if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
+              const hit = document.elementFromPoint(x, y);
+              if (!hit || hit.closest("[data-permanent-card]") !== attachment) continue;
+              const seen = { hostPointerUp: 0, attachmentPointerUp: 0, hostClick: 0, attachmentClick: 0 };
+              Reflect.set(window, "tapSeen", seen);
+              const landsOn = (event: Event, card: Element) => event.target instanceof Element && event.target.closest("[data-permanent-card]") === card;
+              host.addEventListener("pointerup", (event) => { if (landsOn(event, host)) seen.hostPointerUp += 1; });
+              attachment.addEventListener("pointerup", (event) => { if (landsOn(event, attachment)) seen.attachmentPointerUp += 1; });
+              host.addEventListener("click", (event) => { if (landsOn(event, host)) seen.hostClick += 1; });
+              attachment.addEventListener("click", (event) => { if (landsOn(event, attachment)) seen.attachmentClick += 1; });
+              return { x, y };
+            }
+          }
+        }
+        throw new Error("no point on an attached Equipment");
+      });
+
+      if (input === "touch") await page.touchscreen.tap(at.x, at.y);
+      else await page.mouse.click(at.x, at.y);
+      await page.waitForTimeout(700);
+
+      const seen: unknown = await page.evaluate(() => Reflect.get(window, "tapSeen"));
+      expect(seen).toEqual(input === "mouse"
+        ? { hostPointerUp: 1, attachmentPointerUp: 0, hostClick: 1, attachmentClick: 0 }
+        : { hostPointerUp: 1, attachmentPointerUp: 0, hostClick: 0, attachmentClick: 1 });
+    });
+  });
+}
+
+// Every control in a seat still gets its tap: the seat guard refuses a lift whose press did not end where it began,
+// so a pointer captured by another element (a host card, an exile ghost, a command-zone card, a drag handle) must not
+// turn an honest tap into a refusal. The sweep copies the guard's PRESS_TARGET selector, taps every control with a
+// visible point, and stops clicks at document capture so no tap changes the game and one page serves the sweep.
+type SweepControl = {
+  seat: string; tag: string; objectId: string | null; label: string; element: Element;
+  x: number; y: number; expected: string; expectedId: number; exception: boolean; attached: boolean;
+};
+type SweepProbe = {
+  controls: SweepControl[]; skipped: number; current: Element | null;
+  pointerUpWindow: number; pointerUpDocument: number; clickWindow: number; clickDocument: number;
+  clickTarget: "self" | "other" | "none"; landed: string; landedId: number | null; capture: string;
+  pickPoint: (element: Element) => { x: number; y: number } | null;
+};
+type SweepRecord = {
+  seat: string; tag: string; objectId: string | null; label: string; capturedBy: string;
+  clickTarget: "self" | "other" | "none"; landing: string; landingId: number | null;
+  expected: string; expectedId: number; exception: boolean; attached: boolean; refused: string[];
+};
+const SWEEP_SELECTOR = '[data-permanent-card], [data-grouped-ids], [data-object-id], [data-command-dock], a, button, input, select, textarea, [tabindex], [role="button"]';
+let mouseAttached: string[] | undefined;
+
+for (const input of ["mouse", "touch"] as const) {
+  test.describe(`every control in a seat still gets its tap (${input})`, () => {
+    test.use({ hasTouch: input === "touch" });
+    test(`every control in a seat still gets its tap (${input})`, async ({ page }) => {
+      test.setTimeout(300_000);
+      await page.setViewportSize({ width: 1366, height: 1024 });
+      await loadBoard(page, {
+        seats: 3, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none",
+        equipment: 2, auras: 1, exileGhost: true, extras: { group: "staggered", commander: true, battles: 2, moreArtifacts: 2 },
+      });
+      await page.waitForTimeout(5000);
+      await expect(page.locator("[data-seat-hold]")).toHaveCount(0);
+      await expect(page.locator("[data-exile-ghost]:visible")).toHaveCount(1);
+
+      // Fan out the attachments as the attached-Equipment test does.
+      const hostSelector = "[data-permanent-card]:has([data-attach-peek])";
+      const viewerHosts = page.getByTestId("player-area-0").locator(hostSelector);
+      const host = (await viewerHosts.count()) > 0
+        ? viewerHosts.first()
+        : page.locator(`[data-testid^="player-area-"]:not([data-testid="player-area-0"]) ${hostSelector}`).first();
+      await host.click({ force: true });
+      await page.waitForTimeout(1500);
+      await expect(page.locator("[data-seat-hold]")).toHaveCount(0);
+
+      // The exile ghost belongs to the Glass Casket that exiled it, and a tap
+      // on the ghost's exposed edge still lands on that card.
+      await expect(page.locator("[data-exile-ghost]:visible")).toHaveCount(1);
+      const ghostPoint = await page.evaluate(() => {
+        const ghost = document.querySelector("[data-exile-ghost]");
+        if (!ghost) return null;
+        const rect = ghost.getBoundingClientRect();
+        const host = ghost.closest("[data-permanent-card]");
+        const hostRect = host?.getBoundingClientRect();
+        const centerX = hostRect ? hostRect.left + hostRect.width / 2 : rect.left + rect.width / 2;
+        const centerY = hostRect ? hostRect.top + hostRect.height / 2 : rect.top + rect.height / 2;
+        let point: { x: number; y: number } | null = null;
+        let best = -1;
+        const grid = 16;
+        for (let row = 0; row < grid; row++) {
+          for (let col = 0; col < grid; col++) {
+            const x = rect.left + ((col + 0.5) / grid) * rect.width;
+            const y = rect.top + ((row + 0.5) / grid) * rect.height;
+            if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || hit.closest("[data-exile-ghost]") !== ghost) continue;
+            const distance = (x - centerX) ** 2 + (y - centerY) ** 2;
+            if (distance > best) {
+              best = distance;
+              point = { x, y };
+            }
+          }
+        }
+        return point;
+      });
+      if (ghostPoint === null) throw new Error("the exile ghost has no exposed point");
+      await page.evaluate(() => {
+        const ghost = document.querySelector("[data-exile-ghost]");
+        const source = ghost?.closest("[data-permanent-card]") ?? null;
+        Reflect.set(window, "__ghostTap", { landed: null });
+        // The guard sits on window capture; listening below it lets a swallowed click fail as "none arrived".
+        document.addEventListener("click", (event) => {
+          const target = event.target instanceof Element ? event.target : null;
+          const card = target?.closest("[data-permanent-card]") ?? null;
+          const probe = Reflect.get(window, "__ghostTap") as { landed: string | null };
+          probe.landed = card === null
+            ? "none"
+            : card === source
+              ? "Glass Casket"
+              : `${card.getAttribute("data-object-id") ?? "other"}:${(card.textContent ?? "").trim().slice(0, 30)}`;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }, { capture: true, once: true });
+      });
+      if (input === "touch") await page.touchscreen.tap(ghostPoint.x, ghostPoint.y);
+      else await page.mouse.click(ghostPoint.x, ghostPoint.y);
+      await page.waitForFunction(() => {
+        const value: unknown = Reflect.get(window, "__ghostTap");
+        return value !== undefined && typeof value === "object" && value !== null && "landed" in value && value.landed !== null;
+      }, undefined, { timeout: 2000 }).catch(() => undefined);
+      const ghostLanded = await page.evaluate(() => {
+        const value = Reflect.get(window, "__ghostTap");
+        if (typeof value === "object" && value !== null && "landed" in value && typeof value.landed === "string") {
+          return value.landed;
+        }
+        return "none arrived";
+      });
+      expect(ghostLanded).toBe("Glass Casket");
+      if (input === "mouse") await page.mouse.move(0, 0);
+      // Let any guard press from the ghost tap retire before the sweep reuses the pointer.
+      await page.waitForTimeout(1100);
+
+      const initial = await page.evaluate(({ selectors, input }) => {
+        const labelOf = (element: Element): string => {
+          const aria = element.getAttribute("aria-label");
+          if (aria && aria.trim()) return aria.trim();
+          return (element.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 30);
+        };
+        const objectIdOf = (element: Element): string | null => {
+          const value = element.getAttribute("data-object-id");
+          return value && value.trim() ? value.trim() : null;
+        };
+        const controlIds = new WeakMap<Element, number>();
+        let nextControlId = 0;
+        const controlIdOf = (element: Element): number => {
+          let id = controlIds.get(element);
+          if (id === undefined) {
+            id = ++nextControlId;
+            controlIds.set(element, id);
+          }
+          return id;
+        };
+        const descriptorOf = (element: Element): string => {
+          const seat = element.closest("[data-play-surface]")?.getAttribute("data-play-surface") ?? "";
+          return `#${controlIdOf(element)} ${seat}/${element.tagName.toLowerCase()}/${objectIdOf(element) ?? "-"}/${labelOf(element)}`;
+        };
+        const hostOf = (element: Element): Element | null =>
+          element.matches("[data-permanent-card]") ? element.parentElement?.closest("[data-permanent-card]") ?? null : null;
+        const probe: SweepProbe = {
+          controls: [], skipped: 0, current: null,
+          pointerUpWindow: 0, pointerUpDocument: 0, clickWindow: 0, clickDocument: 0,
+          clickTarget: "none", landed: "none", landedId: null, capture: "none",
+          pickPoint: () => null,
+        };
+        Reflect.set(window, "__sweepProbe", probe);
+        const options = { capture: true };
+        window.addEventListener("pointerup", () => { probe.pointerUpWindow += 1; }, options);
+        window.addEventListener("click", (event) => {
+          probe.clickWindow += 1;
+          const target = event.target instanceof Element ? event.target.closest(selectors) : null;
+          probe.clickTarget = target === null ? "none" : target === probe.current ? "self" : "other";
+          probe.landedId = target === null ? null : controlIdOf(target);
+          probe.landed = target === null ? "none" : descriptorOf(target);
+        }, options);
+        document.addEventListener("pointerup", () => { probe.pointerUpDocument += 1; }, options);
+        document.addEventListener("click", (event) => {
+          probe.clickDocument += 1;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }, options);
+        window.addEventListener("gotpointercapture", (event) => {
+          const target = event.target instanceof Element ? event.target.closest(selectors) : null;
+          if (!target) {
+            probe.capture = "none";
+            return;
+          }
+          probe.capture = target === probe.current
+            ? "self"
+            : `other: ${objectIdOf(target) ?? (labelOf(target) || target.tagName.toLowerCase())}`;
+        }, options);
+
+        const raw: { seat: string; element: Element; rect: DOMRect }[] = [];
+        for (const seatEl of Array.from(document.querySelectorAll("[data-play-surface]"))) {
+          const seat = seatEl.getAttribute("data-play-surface") ?? "";
+          for (const element of Array.from(seatEl.querySelectorAll(selectors))) {
+            const rect = element.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) raw.push({ seat, element, rect });
+          }
+        }
+        const gridPoints = (rect: DOMRect, count: number): { x: number; y: number }[] => {
+          const points: { x: number; y: number }[] = [];
+          for (let row = 0; row < count; row++) {
+            for (let col = 0; col < count; col++) {
+              points.push({
+                x: rect.left + ((col + 0.5) / count) * rect.width,
+                y: rect.top + ((row + 0.5) / count) * rect.height,
+              });
+            }
+          }
+          return points;
+        };
+        const candidatePoints = (rect: DOMRect): { x: number; y: number }[] => {
+          const count = 24;
+          const points = gridPoints(rect, count);
+          for (const inset of [1, 2, 4]) {
+            for (let index = 0; index < count; index++) {
+              const x = rect.left + ((index + 0.5) / count) * rect.width;
+              const y = rect.top + ((index + 0.5) / count) * rect.height;
+              points.push(
+                { x, y: rect.top + inset },
+                { x, y: rect.top + rect.height - inset },
+                { x: rect.left + inset, y },
+                { x: rect.left + rect.width - inset, y },
+              );
+            }
+          }
+          return points;
+        };
+        const ownerAt = (x: number, y: number): Element | null => {
+          if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return null;
+          const hit = document.elementFromPoint(x, y);
+          return hit ? hit.closest(selectors) : null;
+        };
+        const coarseBlockers = (): { x: number; y: number; element: Element }[] => {
+          const samples: { x: number; y: number; element: Element }[] = [];
+          for (const seatEl of Array.from(document.querySelectorAll("[data-play-surface]"))) {
+            for (const other of Array.from(seatEl.querySelectorAll(selectors))) {
+              const rect = other.getBoundingClientRect();
+              if (!(rect.width > 0 && rect.height > 0)) continue;
+              for (const point of gridPoints(rect, 12)) {
+                if (ownerAt(point.x, point.y) === other) samples.push({ ...point, element: other });
+              }
+            }
+          }
+          return samples;
+        };
+        const findPoint = (
+          element: Element,
+          blockers?: { x: number; y: number; element: Element }[],
+        ): { x: number; y: number } | null => {
+          const rect = element.getBoundingClientRect();
+          if (!(rect.width > 0 && rect.height > 0)) return null;
+          const points = candidatePoints(rect).filter((point) => ownerAt(point.x, point.y) === element);
+          if (points.length === 0) return null;
+          const samples = blockers ?? coarseBlockers();
+          let best = points[0];
+          let bestClearance = -1;
+          for (const point of points) {
+            let nearest = Infinity;
+            for (const sample of samples) {
+              if (sample.element === element) continue;
+              const dx = point.x - sample.x;
+              const dy = point.y - sample.y;
+              const distance = dx * dx + dy * dy;
+              if (distance < nearest) nearest = distance;
+            }
+            if (nearest > bestClearance) {
+              bestClearance = nearest;
+              best = point;
+            }
+          }
+          return best;
+        };
+        probe.pickPoint = (element) => findPoint(element);
+        const skippedLabels: string[] = [];
+        const blockers = coarseBlockers();
+        for (const { seat, element } of raw) {
+          const best = findPoint(element, blockers);
+          if (best === null) {
+            probe.skipped += 1;
+            skippedLabels.push(labelOf(element));
+            continue;
+          }
+          const host = hostOf(element);
+          const attached = host !== null;
+          const exception = input === "mouse" && attached;
+          const expectedElement = exception ? host! : element;
+          probe.controls.push({
+            seat, tag: element.tagName.toLowerCase(), objectId: objectIdOf(element), label: labelOf(element),
+            element, x: best.x, y: best.y,
+            expected: descriptorOf(expectedElement), expectedId: controlIdOf(expectedElement), exception, attached,
+          });
+        }
+        return { count: probe.controls.length, skipped: probe.skipped, skippedLabels };
+      }, { selectors: SWEEP_SELECTOR, input });
+
+      let skipped = initial.skipped;
+      for (const label of initial.skippedLabels) console.log(`SWEEP ${input} skipped ${label}`);
+      const records: SweepRecord[] = [];
+      for (let index = 0; index < initial.count; index++) {
+        await expect(page.locator("[data-seat-hold]")).toHaveCount(0, { timeout: 5000 });
+        const point = await page.evaluate(({ index, selectors }) => {
+          const value: unknown = Reflect.get(window, "__sweepProbe");
+          if (!value) throw new Error("sweep probe missing");
+          const probe = value as SweepProbe;
+          const control = probe.controls[index];
+          if (!control) return null;
+          probe.current = control.element;
+          probe.pointerUpWindow = 0;
+          probe.pointerUpDocument = 0;
+          probe.clickWindow = 0;
+          probe.clickDocument = 0;
+          probe.clickTarget = "none";
+          probe.landed = "none";
+          probe.landedId = null;
+          probe.capture = "none";
+          const visiblePoint = (x: number, y: number) => {
+            if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return false;
+            const hit = document.elementFromPoint(x, y);
+            return hit !== null && hit.closest(selectors) === control.element;
+          };
+          if (control.element.isConnected && visiblePoint(control.x, control.y)) return { x: control.x, y: control.y };
+          if (!control.element.isConnected) return { skipped: control.label };
+          const picked = probe.pickPoint(control.element);
+          if (!picked) return { skipped: control.label };
+          control.x = picked.x;
+          control.y = picked.y;
+          return picked;
+        }, { index, selectors: SWEEP_SELECTOR });
+        if (point === null) {
+          skipped += 1;
+          continue;
+        }
+        if ("skipped" in point) {
+          skipped += 1;
+          console.log(`SWEEP ${input} skipped ${point.skipped}`);
+          continue;
+        }
+
+        if (input === "touch") await page.touchscreen.tap(point.x, point.y);
+        else await page.mouse.click(point.x, point.y);
+        await page.waitForFunction(() => {
+          const value: unknown = Reflect.get(window, "__sweepProbe");
+          return value !== undefined && (value as SweepProbe).clickWindow > 0;
+        }, undefined, { timeout: 1500 }).catch(() => undefined);
+        if (input === "mouse") await page.mouse.move(0, 0);
+        const opened = await page.evaluate(() => document.querySelector('[role="dialog"], [data-card-preview]') !== null);
+        if (opened) {
+          await page.keyboard.press("Escape");
+          await page.waitForTimeout(100);
+        }
+
+        const record = await page.evaluate((index) => {
+          const value: unknown = Reflect.get(window, "__sweepProbe");
+          if (!value) throw new Error("sweep probe missing");
+          const probe = value as SweepProbe;
+          const control = probe.controls[index];
+          const refused: string[] = [];
+          if (probe.pointerUpWindow > 0 && probe.pointerUpDocument === 0) refused.push("pointerup");
+          if (probe.clickWindow > 0 && probe.clickDocument === 0) refused.push("click");
+          return {
+            seat: control.seat, tag: control.tag, objectId: control.objectId, label: control.label,
+            capturedBy: probe.capture,
+            clickTarget: probe.clickTarget,
+            landing: probe.landed,
+            landingId: probe.landedId,
+            expected: control.expected,
+            expectedId: control.expectedId,
+            exception: control.exception,
+            attached: control.attached,
+            refused,
+          };
+        }, index);
+        console.log(`SWEEP ${input} ${JSON.stringify(record)}`);
+        records.push(record);
+      }
+
+      const mismatches = records
+        .filter((record) => record.landingId !== record.expectedId)
+        .map((record) => `${record.label}: expected ${record.expected}, got ${record.landing}`);
+      expect(mismatches).toEqual([]);
+      const attached = records.filter((record) => record.attached);
+      const attachedCards = attached.map((record) => `${record.seat}/${record.tag}/${record.objectId ?? "-"}/${record.label}`);
+      if (input === "mouse") {
+        expect(attachedCards.length, "attached cards tapped with the mouse").toBeGreaterThanOrEqual(7);
+        mouseAttached = attachedCards;
+      } else {
+        expect(attachedCards.length, "attached cards tapped with touch").toBeGreaterThanOrEqual(7);
+        if (mouseAttached) expect(attachedCards, "same attached cards tapped with touch").toEqual(mouseAttached);
+      }
+      const capturedByOther = records.filter((record) => record.capturedBy.startsWith("other")).length;
+      const refused = records.filter((record) => record.refused.length > 0).length;
+      console.log(`SWEEP ${input} total=${records.length} skipped=${skipped} capturedByOther=${capturedByOther} refused=${refused}`);
+      expect(records.length).toBeGreaterThanOrEqual(40);
+      expect(capturedByOther).toBeGreaterThanOrEqual(1);
+      expect(records.flatMap((record) => record.refused)).toEqual([]);
+    });
+  });
+}
+
+async function enterLayoutEdit(page: Page) {
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "Visual", exact: true })
+    .or(page.getByRole("button", { name: "Visual", exact: true })).click();
+  await page.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+}
+
+const nextPaint = (page: Page) => page.evaluate(() => new Promise<void>((resolve) => {
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+}));
+
+for (const stale of [true, false] as const) {
+  test(`a layout drag started on a card ends ${stale ? "when the card goes stale" : "on a normal lift"} (mouse)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loadBoard(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 0, tapped: "none" });
+    await enterLayoutEdit(page);
+    const lands = page.locator('[data-testid="player-area-0"] [data-flex-zone="lands-col"]');
+    await expect(lands).toHaveCount(1);
+    const leftEdge = () => lands.evaluate((element) => element.getBoundingClientRect().left);
+    const before = await leftEdge();
+    const point = await page.evaluate((selector) => {
+      const cell = document.querySelector<HTMLElement>(selector);
+      if (!cell) throw new Error("player 0 lands cell missing");
+      const rect = cell.getBoundingClientRect();
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + rect.height / 2;
+      let best: { x: number; y: number; cardId: string } | null = null;
+      let bestDistance = Infinity;
+      const grid = 32;
+      for (let row = 0; row < grid; row++) {
+        for (let col = 0; col < grid; col++) {
+          const x = rect.left + ((col + 0.5) / grid) * rect.width;
+          const y = rect.top + ((row + 0.5) / grid) * rect.height;
+          if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
+          const hit = document.elementFromPoint(x, y);
+          if (!hit) continue;
+          const card = hit.closest("[data-permanent-card]");
+          if (!card || !cell.contains(card)) continue;
+          if (hit.closest('button, input, select, textarea, a, [role="button"], [role="slider"], [role="separator"]')) continue;
+          const cardId = card.getAttribute("data-permanent-card");
+          if (!cardId) continue;
+          const distance = (x - centerX) ** 2 + (y - centerY) ** 2;
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            best = { x, y, cardId };
+          }
+        }
+      }
+      if (!best) throw new Error("no card point in player 0's lands cell");
+      return best;
+    }, '[data-testid="player-area-0"] [data-flex-zone="lands-col"]');
+    const dragPx = 60;
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    for (let step = 1; step <= 6; step++) {
+      await page.mouse.move(point.x + (dragPx * step) / 6, point.y);
+      await page.waitForTimeout(16);
+    }
+    await nextPaint(page);
+    const dragged = await leftEdge();
+    expect(Math.abs(dragged - before), "the cell follows the mouse while the drag is on").toBeGreaterThan(20);
+    if (stale) {
+      await page.getByTestId("player-area-0").locator(`[data-permanent-card="${point.cardId}"]`).evaluate((element) => {
+        const current = Number(element.getAttribute("data-object-incarnation") ?? "0");
+        element.setAttribute("data-object-incarnation", String(current + 1));
+      });
+    }
+    await page.mouse.up();
+    // The lift springs the cell back: poll its left edge until it stops moving (no mouse movement while polling).
+    const settleDeadline = Date.now() + 5000;
+    let rest = await leftEdge();
+    let previous = rest;
+    let lastStep = 0;
+    let steadyReads = 1;
+    while (steadyReads < 5) {
+      if (Date.now() >= settleDeadline) {
+        throw new Error(`player 0 lands cell left edge did not settle within 5 s (at ${rest.toFixed(2)} px, last change ${lastStep.toFixed(2)} px)`);
+      }
+      await page.waitForTimeout(100);
+      rest = await leftEdge();
+      lastStep = Math.abs(rest - previous);
+      steadyReads = lastStep < 0.1 ? steadyReads + 1 : 1;
+      previous = rest;
+    }
+    for (let step = 1; step <= 10; step++) {
+      await page.mouse.move(point.x + dragPx + (150 * step) / 10, point.y);
+      await page.waitForTimeout(16);
+    }
+    await nextPaint(page);
+    const after = await leftEdge();
+    expect(Math.abs(after - rest), stale ? "the refused drag ends instead of following the mouse" : "the lifted drag does not follow the mouse").toBeLessThanOrEqual(2);
+  });
+}
+
+type TouchResultGate = {
+  requestId: number | null;
+  responseHeld: boolean;
+  released: boolean;
+  releasedAt: number | null;
+  pointerdownAt: number | null;
+  pointerdownOnCard: boolean;
+  stackAtPointerdown: boolean;
+  heldAtPointerdown: boolean;
+  pointerupAt: number | null;
+  stackAt: number | null;
+  arm(): void;
+  release(): void;
+};
+
+/** Holds the engine's reply to the touch a hover submits (`UnAction`/`TouchObject`) until release(), so a press that follows the
+ *  move starts before that touch can commit. Only that request's reply is buffered; every other request and reply
+ *  passes through. Records page-side timestamps for the press and the first `[data-stack-entry]`. */
+async function holdTouchResult(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    let deliver: (() => void) | null = null;
+    const gate: TouchResultGate = {
+      requestId: null,
+      responseHeld: false,
+      released: false,
+      releasedAt: null,
+      pointerdownAt: null,
+      pointerdownOnCard: false,
+      stackAtPointerdown: false,
+      heldAtPointerdown: false,
+      pointerupAt: null,
+      stackAt: null,
+      // The board loader presses buttons of its own; arm the recording just before the gesture under test.
+      arm() {
+        gate.requestId = null;
+        gate.responseHeld = false;
+        gate.released = false;
+        gate.releasedAt = null;
+        gate.pointerdownAt = null;
+        gate.pointerdownOnCard = false;
+        gate.stackAtPointerdown = false;
+        gate.heldAtPointerdown = false;
+        gate.pointerupAt = null;
+        gate.stackAt = null;
+        deliver = null;
+      },
+      release() {
+        if (gate.released) return;
+        gate.released = true;
+        gate.releasedAt = performance.now();
+        const held = deliver;
+        deliver = null;
+        held?.();
+      },
+    };
+    (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate = gate;
+
+    const postMessage = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]) {
+      const request = message as { type?: string; id?: number } | null;
+      if (gate.requestId === null && (request?.type === "submitAction" || request?.type === "mutateLocal")
+        && typeof request.id === "number" && JSON.stringify(message).includes('"type":"TouchObject"')) {
+        gate.requestId = request.id;
+      }
+      return Reflect.apply(postMessage, this, [message, ...rest]);
+    } as unknown as typeof Worker.prototype.postMessage;
+
+    // The worker client installs its reply handler with `worker.onmessage = ...`; wrap that assignment so the held reply can be
+    // buffered and replayed from release().
+    let owner: object = Worker.prototype;
+    let descriptor = Object.getOwnPropertyDescriptor(owner, "onmessage");
+    while (!descriptor) {
+      const parent = Object.getPrototypeOf(owner) as object | null;
+      if (!parent) break;
+      owner = parent;
+      descriptor = Object.getOwnPropertyDescriptor(owner, "onmessage");
+    }
+    const nativeSet = descriptor?.set;
+    if (!nativeSet) throw new Error("Worker.onmessage is not an accessor");
+    const handlers = new WeakMap<Worker, unknown>();
+    Object.defineProperty(Worker.prototype, "onmessage", {
+      configurable: true,
+      enumerable: descriptor?.enumerable ?? true,
+      get(this: Worker) {
+        return handlers.get(this) ?? null;
+      },
+      set(this: Worker, handler: unknown) {
+        handlers.set(this, handler);
+        if (typeof handler !== "function") {
+          Reflect.apply(nativeSet, this, [handler]);
+          return;
+        }
+        Reflect.apply(nativeSet, this, [function (this: Worker, event: MessageEvent) {
+          const reply = event.data as { type?: string; id?: number } | null;
+          if (gate.requestId !== null && !gate.released && reply?.id === gate.requestId
+            && (reply.type === "result" || reply.type === "error")) {
+            gate.responseHeld = true;
+            deliver = () => Reflect.apply(handler, this, [event]);
+            return;
+          }
+          return Reflect.apply(handler, this, [event]);
+        }]);
+      },
+    });
+
+    const observeStack = () => {
+      if (gate.stackAt === null && document.querySelector("[data-stack-entry]") !== null) {
+        gate.stackAt = performance.now();
+      }
+    };
+    new MutationObserver(observeStack).observe(document, { childList: true, subtree: true });
+    // On window and before the app loads: a refused press stops its events there, and the recording must still hear them.
+    window.addEventListener("pointerdown", (event) => {
+      if (gate.pointerdownAt !== null) return;
+      gate.pointerdownAt = performance.now();
+      gate.pointerdownOnCard = event.target instanceof Element && event.target.closest("[data-permanent-card]") !== null;
+      gate.stackAtPointerdown = document.querySelector("[data-stack-entry]") !== null;
+      gate.heldAtPointerdown = gate.responseHeld && !gate.released;
+    }, true);
+    window.addEventListener("pointerup", () => {
+      if (gate.pointerdownAt !== null && gate.pointerupAt === null) gate.pointerupAt = performance.now();
+    }, true);
+  });
+}
+
+async function recordTouchMessages(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const recorded: string[] = [];
+    (window as Window & { __unTouchMessages?: string[] }).__unTouchMessages = recorded;
+    const original = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]) {
+      try {
+        const json = typeof message === "string" ? message : JSON.stringify(message);
+        if (/TouchObject/.test(json)) recorded.push(json);
+      } catch {
+        // A message JSON cannot serialize is not an Un-card touch.
+      }
+      return Reflect.apply(original, this, [message, ...rest]);
+    } as unknown as typeof Worker.prototype.postMessage;
+  });
+}
+
+async function touchPoint(page: Page): Promise<{ x: number; y: number }> {
+  const count = page.getByRole("button", { name: "Expand Vile Bile group", exact: true });
+  await expect(count).toBeVisible();
+  const box = await count.boundingBox();
+  if (!box) throw new Error("the touchable pile's count button has no box");
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+async function waitForTouchDecision(page: Page, timeout = 300): Promise<void> {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const ready = await page.evaluate(() => {
+      const sent = (window as Window & { __unTouchMessages?: string[] }).__unTouchMessages?.length ?? 0;
+      const stack = document.querySelectorAll("[data-stack-entry]").length;
+      return sent > 0 && stack > 0;
+    });
+    if (ready) return;
+    if (Date.now() >= deadline) throw new Error(`the touch did not put its trigger on the stack within ${timeout} ms`);
+    await page.waitForTimeout(10);
+  }
+}
+
+async function loadTouchBoard(page: Page, display: "full_card" | "art_crop", unCardActions: boolean): Promise<void> {
+  await recordTouchMessages(page);
+  await loadBoard(page, {
+    seats: 2, layout: "focused", display, tapRotation: "mtga", creatures: 0, tapped: "none",
+    vileBiles: true, unCardActions,
+  });
+  if (unCardActions) {
+    await page.waitForFunction(() => document.querySelector("[data-un-touch-object-id]") !== null);
+  } else {
+    await page.waitForFunction(() => document.querySelector("[data-un-touch-object-id]") === null);
+  }
+}
+
+async function reportUntouch(page: Page, title: string, expectTouch: boolean): Promise<void> {
+  const opened = await page.getByRole("button", { name: "Collapse Vile Bile group", exact: true })
+    .waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false);
+  const touches = await page.evaluate(() => (window as Window & { __unTouchMessages?: string[] }).__unTouchMessages?.length ?? 0);
+  const stack = await page.locator("[data-stack-entry]").count();
+  console.log(`UNTOUCH ${title} touches=${touches} opened=${opened} stack=${stack}`);
+  expect(opened, `${title}: the pile opened`).toBe(true);
+  if (expectTouch) expect(touches, `${title}: at least one TouchObject was sent`).toBeGreaterThanOrEqual(1);
+  else expect(touches, `${title}: no TouchObject was sent`).toBe(0);
+}
+
+for (const display of ["full_card", "art_crop"] as const) {
+  test.describe(`touchable Vile Bile pile, ${display}`, () => {
+    test.use({ viewport: { width: 1366, height: 768 }, hasTouch: true });
+
+    const held = `a held finger tap on a touchable pile's count opens the pile (${display})`;
+    test(held, async ({ page }) => {
+      await loadTouchBoard(page, display, true);
+      const point = await touchPoint(page);
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await waitForTouchDecision(page);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await reportUntouch(page, held, true);
+    });
+
+    const quick = `a quick finger tap on a touchable pile's count opens the pile (${display})`;
+    test(quick, async ({ page }) => {
+      await loadTouchBoard(page, display, true);
+      const point = await touchPoint(page);
+      await page.touchscreen.tap(point.x, point.y);
+      await waitForTouchDecision(page);
+      await reportUntouch(page, quick, true);
+    });
+
+    const mouse = `a mouse that enters and clicks a touchable pile's count opens the pile (${display})`;
+    test(mouse, async ({ page }) => {
+      await holdTouchResult(page);
+      await loadTouchBoard(page, display, true);
+      await page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!.arm());
+      const point = await touchPoint(page);
+      await page.mouse.move(2, 2);
+      await page.mouse.move(point.x, point.y);
+      await expect.poll(
+        () => page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate?.requestId ?? null),
+        { message: `${mouse}: moving onto the count sent the TouchObject action` },
+      ).not.toBeNull();
+      // The reply must already be sitting in the gate: otherwise the press could race its arrival.
+      await expect.poll(
+        () => page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate?.responseHeld === true),
+        { message: `${mouse}: the engine answered the touch and its result was held back before the press` },
+      ).toBe(true);
+      await page.mouse.down();
+      const press = await page.evaluate(() => {
+        const gate = (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!;
+        return {
+          pointerdownAt: gate.pointerdownAt,
+          pointerdownOnCard: gate.pointerdownOnCard,
+          stackAtPointerdown: gate.stackAtPointerdown,
+          heldAtPointerdown: gate.heldAtPointerdown,
+          pointerupAt: gate.pointerupAt,
+        };
+      });
+      expect(press.pointerdownAt, `${mouse}: the button press was heard as a pointerdown`).not.toBeNull();
+      expect(press.pointerdownOnCard, `${mouse}: the pointerdown was heard on the count's card`).toBe(true);
+      expect(press.stackAtPointerdown, `${mouse}: no [data-stack-entry] existed when the button went down`).toBe(false);
+      expect(press.heldAtPointerdown, `${mouse}: the held touch result was still held when the button went down`).toBe(true);
+      expect(press.pointerupAt, `${mouse}: the button is still down before the result is released`).toBeNull();
+      await page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!.release());
+      await expect.poll(
+        () => page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate?.stackAt != null),
+        { message: `${mouse}: releasing the held result puts the touch trigger on the stack` },
+      ).toBe(true);
+      const beforeUp = await page.evaluate(() => {
+        const gate = (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!;
+        return { pointerupAt: gate.pointerupAt };
+      });
+      expect(beforeUp.pointerupAt, `${mouse}: no pointerup is heard while the trigger is on the stack`).toBeNull();
+      await page.mouse.up();
+      await expect.poll(
+        () => page.evaluate(() => (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate?.pointerupAt != null),
+        { message: `${mouse}: the mouse release was heard as a pointerup` },
+      ).toBe(true);
+      const times = await page.evaluate(() => {
+        const gate = (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!;
+        return { pointerdownAt: gate.pointerdownAt, releasedAt: gate.releasedAt, stackAt: gate.stackAt, pointerupAt: gate.pointerupAt };
+      });
+      expect(times.pointerdownAt, `${mouse}: pointerdown was recorded`).not.toBeNull();
+      expect(times.releasedAt, `${mouse}: the result release was recorded`).not.toBeNull();
+      expect(times.stackAt, `${mouse}: the first [data-stack-entry] was recorded`).not.toBeNull();
+      expect(times.pointerupAt, `${mouse}: pointerup was recorded`).not.toBeNull();
+      expect(times.pointerdownAt!, `${mouse}: pointerdown happened before the result was released`)
+        .toBeLessThan(times.releasedAt!);
+      expect(times.releasedAt!, `${mouse}: the result was released before the stack entry appeared`)
+        .toBeLessThanOrEqual(times.stackAt!);
+      expect(times.stackAt!, `${mouse}: the stack entry appeared before pointerup`)
+        .toBeLessThan(times.pointerupAt!);
+      await reportUntouch(page, mouse, true);
+    });
+
+    const baseline = `a held finger tap on a touchable pile's count opens the pile without Un-card actions (${display})`;
+    test(baseline, async ({ page }) => {
+      await loadTouchBoard(page, display, false);
+      const point = await touchPoint(page);
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await page.waitForTimeout(150);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await reportUntouch(page, baseline, false);
     });
   });
 }

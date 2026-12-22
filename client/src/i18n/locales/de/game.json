@@ -917,7 +917,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} Mana",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} Farben",
+    "paidColorsSpent_one": "{{count}} Farbe",
+    "paidColorsSpent_few": "{{count}} Farben",
+    "paidColorsSpent_many": "{{count}} Farben",
+    "paidColorsSpent_other": "{{count}} Farben",
     "paidKicked": "verstärkt",
     "paidKickedTimes": "verstärkt ×{{count}}",
     "paidAdditionalCost": "Zusatzkosten",
@@ -2258,6 +2261,16 @@
     "attachments": "Mit {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Nachwuchs-Kosten von {{cost}} bezahlen?",
+      "pay": "Nachwuchs bezahlen",
+      "without": "Ohne Nachwuchs fortfahren"
+    },
+    "buyback": {
+      "question": "Rückkaufkosten von {{cost}} bezahlen?",
+      "pay": "Rückkauf bezahlen",
+      "without": "Ohne Rückkauf fortfahren"
+    },
     "kicker": {
       "question": "Bonus {{cost}} bezahlen?",
       "multi": "Multibonus {{cost}} bezahlen?",
@@ -3364,8 +3377,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} Mana",
     "detailsTitle": "Details zur Leiste",
-    "moreAria": "Weitere Details zur Leiste anzeigen"
+    "moreAria": "Weitere Details zur Leiste anzeigen",
+    "phaseGroupBeginning": "Beginn",
+    "phaseGroupCombat": "Kampf",
+    "phaseGroupEnding": "Ende",
+    "phaseGroupSteps": "Schritte"
   },
   "stateDisplay": {
     "turn": {

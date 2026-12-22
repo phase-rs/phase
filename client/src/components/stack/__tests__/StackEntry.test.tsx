@@ -998,6 +998,50 @@ describe("StackEntry", () => {
     expect(badge).toHaveAttribute("title", "Unimplemented: cascade");
   });
 
+  it("shows the paid colors spent with the right plural for one and two", () => {
+    const entry: StackEntryType = buildStackEntry({
+      id: 79,
+      source_id: 52,
+      controller: 0,
+      kind: { type: "Spell", data: { card_id: 9, actual_mana_spent: 0 } },
+    });
+    const gameState = createGameState({
+      objects: buildObjectMap(
+        buildGameObject({ id: 52, card_id: 9, name: "Prismatic Ending", zone: "Stack" }),
+      ),
+      stack: [entry],
+    });
+
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+
+    const details = { source_name: "Prismatic Ending", kind_label: "Spell" };
+    const { rerender } = render(
+      <StackEntry
+        entry={entry}
+        index={0}
+        isTop
+        cardSize={{ width: 120, height: 168 }}
+        details={{ ...details, paid: [{ type: "ColorsSpent", data: { distinct: 1 } }] }}
+      />,
+    );
+
+    expect(screen.getByTestId("stack-paid-chip")).toHaveTextContent("1 color");
+    expect(screen.getByTestId("stack-paid-chip")).not.toHaveTextContent("1 colors");
+
+    rerender(
+      <StackEntry
+        entry={entry}
+        index={0}
+        isTop
+        cardSize={{ width: 120, height: 168 }}
+        details={{ ...details, paid: [{ type: "ColorsSpent", data: { distinct: 2 } }] }}
+      />,
+    );
+    expect(screen.getByTestId("stack-paid-chip")).toHaveTextContent("2 colors");
+  });
+
   it("shows no warning for a fully-supported spell on the stack", () => {
     // Discriminating guard: without it the test above would still pass if the
     // badge were rendered unconditionally for every stack entry.

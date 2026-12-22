@@ -13246,6 +13246,61 @@ fn strip_constraint_does_not_affect_effect() {
     assert_eq!(result, "draw a card");
 }
 
+/// CR 603.2: the per-turn count combinator. No printed card reads "triggers only
+/// <N> times each turn" or "triggers only the first <N> time(s) each turn"; those
+/// cases exercise the combinator's number handling (Oracle writes 2 as "twice"
+/// and 3+ as "<N> times"), not a card. Nadu, Winged Wisdom prints "twice".
+#[test]
+fn triggers_only_times_each_turn_parses_count_forms() {
+    for (input, expected) in [
+        ("triggers only twice each turn", 2),
+        ("triggers only the first two times each turn", 2),
+        ("triggers only three times each turn", 3),
+        ("triggers only the first 1 time each turn", 1),
+    ] {
+        assert_eq!(
+            parse_triggers_only_times_each_turn(input).ok(),
+            Some(("", expected)),
+            "{input}"
+        );
+    }
+    for input in [
+        "triggers only once each turn",
+        "triggers only once",
+        "triggers only if sahir is in the command zone or on the battlefield",
+        "triggers only from the battlefield",
+    ] {
+        assert!(
+            parse_triggers_only_times_each_turn(input).is_err(),
+            "{input} must not parse as a count limit"
+        );
+    }
+    // The once forms keep their own constraints.
+    assert_eq!(
+        parse_trigger_constraint("this ability triggers only once each turn."),
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        })
+    );
+    assert_eq!(
+        parse_trigger_constraint("this ability triggers only once."),
+        Some(TriggerConstraint::OncePerGame)
+    );
+}
+
+#[test]
+fn strip_constraint_strips_count_limit_and_leaves_quoted_one() {
+    assert_eq!(
+        strip_constraint_sentences(
+            "reveal the top card of your library. this ability triggers only twice each turn."
+        ),
+        "reveal the top card of your library"
+    );
+    // CR 113.1a: Nadu's quoted limit belongs to the granted trigger.
+    let nadu = "creatures you control have \"whenever this creature becomes the target of a spell or ability, reveal the top card of your library. if it's a land card, put it onto the battlefield. otherwise, put it into your hand. this ability triggers only twice each turn.\"";
+    assert_eq!(strip_constraint_sentences(nadu), nadu);
+}
+
 #[test]
 fn strip_constraint_leaves_a_quoted_granted_restriction_in_place() {
     // CR 113.1a + CR 603.1: the quoted sentence belongs to the granted ability.
@@ -30892,27 +30947,36 @@ fn trigger_cast_instant_sorcery_same_name_as_graveyard_card() {
 
 #[test]
 fn trigger_dealt_damage_by_source_dies() {
-    // CR 700.4 + CR 120.1: "a creature dealt damage by ~ this turn dies"
+    // CR 700.4 + CR 120.1 + CR 603.4: "a creature dealt damage by this creature
+    // this turn dies" (Sengir Vampire) is an event-time damage-history gate,
+    // not an intervening-if clause.
     let def = parse_trigger_line(
-            "Whenever a creature dealt damage by Syr Konrad, the Grim this turn dies, each opponent loses 1 life.",
-            "Syr Konrad, the Grim",
-        );
+        "Whenever a creature dealt damage by this creature this turn dies, put a +1/+1 counter on this creature.",
+        "Sengir Vampire",
+    );
     assert_eq!(def.mode, TriggerMode::ChangesZone);
     assert_eq!(def.origin, Some(Zone::Battlefield));
     assert_eq!(def.destination, Some(Zone::Graveyard));
     assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(TypedFilter::creature()))
+    );
+    assert_eq!(
         def.condition,
-        Some(TriggerCondition::DealtDamageBySourceThisTurn)
+        Some(TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::DealtDamageBySourceThisTurn),
+        })
     );
 }
 
 #[test]
 fn trigger_another_creature_damaged_by_spider_you_controlled_dies() {
-    // Issue #1206 — Shelob, Child of Ungoliant
+    // Issue #1206 — Shelob, Child of Ungoliant ("dealt damage this turn by
+    // [source]" word order, wrapped in EventTime per CR 603.4).
     let def = parse_trigger_line(
-            "Whenever another creature dealt damage this turn by a Spider you controlled dies, create a token that's a copy of that creature, except it's a Food artifact with \"{2}, {T}, Sacrifice ~: You gain 3 life,\" and it loses all other card types.",
-            "Shelob, Child of Ungoliant",
-        );
+        "Whenever another creature dealt damage this turn by a Spider you controlled dies, create a token that's a copy of that creature, except it's a Food artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life,\" and it loses all other card types.",
+        "Shelob, Child of Ungoliant",
+    );
     assert_eq!(def.mode, TriggerMode::ChangesZone);
     assert_eq!(def.origin, Some(Zone::Battlefield));
     assert_eq!(def.destination, Some(Zone::Graveyard));
@@ -30924,13 +30988,69 @@ fn trigger_another_creature_damaged_by_spider_you_controlled_dies() {
     );
     assert_eq!(
         def.condition,
-        Some(TriggerCondition::DealtDamageThisTurnBySource {
-            source: TargetFilter::Typed(
-                TypedFilter::default()
-                    .subtype("Spider".to_string())
-                    .controller(ControllerRef::You)
-            )
+        Some(TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::DealtDamageThisTurnBySource {
+                source: TargetFilter::Typed(
+                    TypedFilter::default()
+                        .subtype("Spider".to_string())
+                        .controller(ControllerRef::You)
+                )
+            }),
         })
+    );
+}
+
+#[test]
+fn trigger_dealt_damage_by_equipped_host_dies() {
+    // Issue #10754 — CR 700.4 + CR 120.1 + CR 301.5a + CR 603.4: "a creature
+    // dealt damage by equipped creature this turn dies" is an event-time
+    // damage-history death trigger with the Equipment's host as the source.
+    for (line, name) in [
+        (
+            "Whenever a creature dealt damage by equipped creature this turn dies, return that card to the battlefield under your control. Attach this Equipment to that creature.",
+            "Scythe of the Wretched",
+        ),
+        (
+            "Whenever a creature dealt damage by equipped creature this turn dies, you may exile that card. If you do, create a 2/2 black Zombie creature token.",
+            "Unscythe, Killer of Kings",
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        assert_eq!(def.mode, TriggerMode::ChangesZone, "{name}");
+        assert_eq!(def.origin, Some(Zone::Battlefield), "{name}");
+        assert_eq!(def.destination, Some(Zone::Graveyard), "{name}");
+        assert_eq!(
+            def.valid_card,
+            Some(TargetFilter::Typed(TypedFilter::creature())),
+            "{name}"
+        );
+        assert_eq!(
+            def.condition,
+            Some(TriggerCondition::EventTime {
+                condition: Box::new(TriggerCondition::DealtDamageThisTurnBySource {
+                    source: TargetFilter::AttachedTo,
+                }),
+            }),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn trigger_vampiric_embrace_enchanted_damage_history_dies_stays_unsupported() {
+    // Vampiric Embrace is fenced out of the damage-history dies head until its
+    // "put a +1/+1 counter on that creature" anaphor (enchanted creature, not
+    // the dying creature) and CR 704.5m post-host-death Aura observation are
+    // supported. Keeping it Unknown prevents it from mis-firing or counting as
+    // supported in coverage.
+    let def = parse_trigger_line(
+        "Whenever a creature dealt damage by enchanted creature this turn dies, put a +1/+1 counter on that creature.",
+        "Vampiric Embrace",
+    );
+    assert!(
+        matches!(def.mode, TriggerMode::Unknown(_)),
+        "Vampiric Embrace's dies trigger must stay Unknown, got {:?}",
+        def.mode
     );
 }
 
@@ -35503,6 +35623,72 @@ fn neyith_fight_or_become_blocked_not_split() {
     );
     assert_eq!(triggers.len(), 1);
     assert_eq!(triggers[0].mode, TriggerMode::Fight);
+}
+
+/// CR 603.1 + CR 603.2 + CR 701.8a + CR 701.21a: Jaws, Relentless Predator —
+/// "Whenever a noncreature artifact is sacrificed or destroyed, Jaws deals 1
+/// damage to each opponent." The second leg elides its auxiliary ("or [is]
+/// destroyed"). It names a second trigger event, so the line lowers to one
+/// `Sacrificed` and one `Destroyed` definition sharing the subject and effect.
+/// Before the split the "or destroyed" leg was dropped.
+#[test]
+fn elided_passive_auxiliary_splits_sacrificed_or_destroyed_jaws() {
+    let triggers = parse_trigger_lines(
+        "Whenever a noncreature artifact is sacrificed or destroyed, Jaws deals 1 damage to each opponent.",
+        "Jaws, Relentless Predator",
+    );
+    assert_eq!(triggers.len(), 2);
+    assert_eq!(triggers[0].mode, TriggerMode::Sacrificed);
+    assert_eq!(triggers[1].mode, TriggerMode::Destroyed);
+    let subject = Some(TargetFilter::Typed(
+        TypedFilter::new(TypeFilter::Artifact)
+            .with_type(TypeFilter::Non(Box::new(TypeFilter::Creature))),
+    ));
+    for trigger in &triggers {
+        assert_eq!(trigger.valid_card, subject);
+        assert_eq!(trigger.trigger_zones, vec![Zone::Battlefield]);
+        assert!(matches!(
+            trigger.execute.as_deref().map(|ability| &*ability.effect),
+            Some(Effect::DamageEachPlayer { .. })
+        ));
+    }
+    assert_eq!(
+        triggers[1].description.as_deref(),
+        Some("Whenever a noncreature artifact is destroyed, ~ deals 1 damage to each opponent.")
+    );
+}
+
+/// A quantity disjunction inside a state condition ("there are four or more …
+/// counters", Force Bubble) has "are <word> or" before its "or" and must not
+/// split. Both guards of `elided_passive_auxiliary` reject it ("are four" is no
+/// passive event head, and "more depletion counters …" is not one bare word);
+/// this pins the line's outcome, not either guard alone.
+#[test]
+fn elided_passive_auxiliary_ignores_quantity_disjunction() {
+    let triggers = parse_trigger_lines(
+        "When there are four or more depletion counters on this enchantment, sacrifice it.",
+        "Force Bubble",
+    );
+    assert_eq!(triggers.len(), 1);
+    assert!(!matches!(triggers[0].mode, TriggerMode::Unknown(_)));
+}
+
+/// Trial and Error: "Whenever Trial and Error is countered or fizzles, …". The
+/// second leg is a finite verb, not an elided participle, and the first leg is
+/// not a passive event head, so the line is not split into a fabricated
+/// "is fizzles" arm.
+#[test]
+fn elided_passive_auxiliary_needs_a_passive_event_first_leg() {
+    let triggers = parse_trigger_lines(
+        "Whenever Trial and Error is countered or fizzles, you may copy it and choose new targets for the copy.",
+        "Trial and Error",
+    );
+    assert_eq!(triggers.len(), 1);
+    assert!(
+        matches!(&triggers[0].mode, TriggerMode::Unknown(head) if head.contains("or fizzles")),
+        "{:?}",
+        triggers[0].mode
+    );
 }
 
 #[test]
@@ -49024,6 +49210,74 @@ fn niambi_quoted_once_each_turn_restricts_only_the_granted_trigger() {
             .is_some_and(|e| e.sub_ability.is_none()),
         "the restriction must not leak into the granted body"
     );
+}
+
+/// Nadu, Winged Wisdom (verbatim MTGJSON Oracle text). CR 603.2 + CR 113.1a: the
+/// quoted "This ability triggers only twice each turn." is the granted trigger's
+/// own per-turn limit, not a clause of its body.
+#[test]
+fn nadu_granted_trigger_limits_to_twice_each_turn() {
+    let text = "Flying\nCreatures you control have \"Whenever this creature becomes the target of a spell or ability, reveal the top card of your library. If it's a land card, put it onto the battlefield. Otherwise, put it into your hand. This ability triggers only twice each turn.\"";
+    let owned = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let parsed = parse_oracle_text(
+        text,
+        "Nadu, Winged Wisdom",
+        &owned(&["Flying"]),
+        &owned(&["Legendary", "Creature"]),
+        &owned(&["Bird", "Wizard"]),
+    );
+    assert!(parsed.triggers.is_empty(), "{:?}", parsed.triggers);
+    let granted = parsed
+        .statics
+        .iter()
+        .flat_map(|def| def.modifications.iter())
+        .find_map(|modification| match modification {
+            ContinuousModification::GrantTrigger { trigger } => Some(trigger),
+            _ => None,
+        })
+        .expect("granted trigger");
+    assert_eq!(granted.mode, TriggerMode::BecomesTarget);
+    assert_eq!(
+        granted.constraint,
+        Some(TriggerConstraint::MaxTimesPerTurn { max: 2 })
+    );
+    let execute = granted.execute.as_deref().expect("granted trigger body");
+    assert!(
+        !has_unimplemented(execute),
+        "the limit sentence must not become an unimplemented clause: {execute:?}"
+    );
+    // Reach-guard: the reveal and both land / nonland branches parsed.
+    assert!(
+        matches!(&*execute.effect, Effect::RevealTop { .. }),
+        "{:?}",
+        execute.effect
+    );
+    let land_branch = execute.sub_ability.as_deref().expect("land branch");
+    assert!(
+        matches!(
+            &*land_branch.effect,
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                ..
+            }
+        ),
+        "{:?}",
+        land_branch.effect
+    );
+    let nonland_branch = land_branch.else_ability.as_deref().expect("nonland branch");
+    assert!(
+        matches!(
+            &*nonland_branch.effect,
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                ..
+            }
+        ),
+        "{:?}",
+        nonland_branch.effect
+    );
+    assert!(land_branch.sub_ability.is_none(), "{land_branch:?}");
+    assert!(nonland_branch.sub_ability.is_none(), "{nonland_branch:?}");
 }
 
 /// CR 201.5 + CR 608.2c + CR 122.1: a counter-threshold continuation whose

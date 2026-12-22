@@ -4187,7 +4187,7 @@ use crate::types::keywords::{FlashbackCost, KeywordKind, WardCost};
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, StepEndManaAction};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::statics::{
-    CostModifyMode, ProhibitionScope, SearchProhibitionSubject, StaticMode,
+    CostModifyMode, ProhibitionScope, RuleModExemptionAction, SearchProhibitionSubject, StaticMode,
 };
 use crate::types::triggers::{PlaneswalkRole, TriggerMode};
 use crate::types::zones::Zone;
@@ -30881,7 +30881,12 @@ fn hall_of_echoes_parses_copy_and_timed_legend_rule_exemption() {
     let [definition] = static_abilities.as_slice() else {
         panic!("expected only the legend rule exemption: {static_abilities:?}");
     };
-    assert_eq!(definition.mode, StaticMode::LegendRuleDoesntApply);
+    assert_eq!(
+        definition.mode,
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        }
+    );
     assert_eq!(
         definition.affected,
         Some(TargetFilter::Typed(
@@ -30891,7 +30896,9 @@ fn hall_of_echoes_parses_copy_and_timed_legend_rule_exemption() {
     assert_eq!(
         definition.modifications,
         [ContinuousModification::AddStaticMode {
-            mode: StaticMode::LegendRuleDoesntApply,
+            mode: StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            },
         }],
     );
     assert!(exemption.sub_ability.is_none());

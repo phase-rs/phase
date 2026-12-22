@@ -47,7 +47,8 @@ import {
 } from "../ws-adapter";
 import { NativeP2PBridge } from "../p2p-adapter";
 import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
-import { kickerActions, kickerCases, kickerProjection } from "./kickerFixture";
+import { kickerActions } from "./kickerFixture";
+import { declarationCases, declarationProjection } from "./buybackFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
@@ -2595,6 +2596,30 @@ describe("WebSocketAdapter", () => {
       data: { state: createMockState(), derived: { activation_preview_text: update }, events: [], log_entries: [] },
     }));
     expect((await adapter.getSnapshot()).state.derived?.activation_preview_text).toEqual(update);
+  });
+
+  it("retains own_touch unchanged across StateUpdate and GameStarted", async () => {
+    const ownTouch = { target: { object_id: 7, incarnation: 0 }, from_revision: 10 };
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate",
+      data: {
+        state: createMockState(),
+        derived: { state_revision: 11, own_touch: ownTouch },
+        events: [],
+        log_entries: [],
+      },
+    }));
+    expect((await adapter.getState()).derived?.own_touch).toEqual(ownTouch);
+
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "GameStarted",
+      data: {
+        state: createMockState(),
+        derived: { state_revision: 12, own_touch: ownTouch },
+        your_player: 0,
+      },
+    }));
+    expect((await adapter.getSnapshot()).state.derived?.own_touch).toEqual(ownTouch);
   });
 
   describe("teammates projection retention", () => {
@@ -5257,7 +5282,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     { normalTotal: undefined, viewer: 1 },
     { normalTotal: 0, viewer: 0 },
     { normalTotal: 2, viewer: 1 },
-    ...kickerCases.flatMap((payment) => [
+    ...declarationCases.flatMap((payment) => [
       { normalTotal: 0, viewer: 0, payment },
       { normalTotal: 2, viewer: 1, payment },
     ]),
@@ -5265,7 +5290,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     { normalTotal: 2, viewer: 1, payment: true },
   ])("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes (normal total=$normalTotal, viewer=$viewer, payment=$payment)", async ({ normalTotal, viewer, payment }) => {
     const { deriveChoice, expectChoice, chooser } = typeof payment === "string"
-      ? kickerProjection(payment)
+      ? declarationProjection(payment)
       : { chooser: 0, deriveChoice: payment ? paymentDerived : ponderDerived, expectChoice: payment ? expectPaymentView : expectPonderView };
     const initial = createMockState();
     const changed = {

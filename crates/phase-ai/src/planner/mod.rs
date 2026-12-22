@@ -1740,9 +1740,12 @@ impl<'a> PlannerServices<'a> {
             // partially-quiesced state to the cheap leaf evaluator is the same
             // approximation the deadline makes elsewhere. This breaks AFTER the
             // crossing apply (at loop-top on the next iteration), so quiesce is
-            // bounded to at most one in-flight apply past expiry. It does NOT
-            // bound intra-step cost inside `deterministic_choice` (Case 3); low
-            // risk because the Ugin cascade resolves via Case 1 forced-pass.
+            // bounded to at most one in-flight apply past expiry. Case 3 passes
+            // the deadline into `deterministic_choice_with_deadline`, whose
+            // `DeclareAttackers` arm hands it to the engine swarm witness (checked
+            // between block declarations); other Case-3 arms remain unbounded
+            // intra-step, low risk because the Ugin cascade resolves via Case 1
+            // forced-pass.
             if self.deadline.expired() {
                 break;
             }
@@ -1817,12 +1820,13 @@ impl<'a> PlannerServices<'a> {
                 .waiting_for
                 .acting_player()
                 .unwrap_or(self.ai_player);
-            if let Some(action) = crate::search::deterministic_choice(
+            if let Some(action) = crate::search::deterministic_choice_with_deadline(
                 cursor.state(),
                 acting_player,
                 self.config,
                 &actions,
                 None,
+                self.deadline,
             ) {
                 match self.quiesce_step(node, &mut cursor, action) {
                     QuiesceStep::Advanced(next) => {
@@ -3409,6 +3413,90 @@ pub(crate) mod tests {
             unchanged.stack.len(),
             stack_before,
             "revert-failing: quiesce must break at loop top on an expired deadline"
+        );
+    }
+
+    /// Quiescence's Case 3 hands the planner's deadline to
+    /// `deterministic_choice_with_deadline`, whose `DeclareAttackers` arm hands it
+    /// to the attack policy, which runs the engine swarm witness under it. The
+    /// test reads the deadline the witness call received
+    /// (`combat_ai::SWARM_WITNESS_DEADLINES`), not how long quiescence took, so
+    /// the runner's speed cannot decide it. That the witness stops mid-replay once
+    /// that deadline expires is the engine's
+    /// `swarm_witness_abstains_once_the_search_deadline_expires`.
+    ///
+    /// Issue #12273's board (`test_support::issue_12273_board`): Benalish Marshal
+    /// ("Other creatures you control get +1/+1."), Elite Vanguard, Soldier of the
+    /// Pantheon and two Soldier tokens attack, with Glorious Anthem ("Creatures you
+    /// control get +1/+1.") on the battlefield, into Archetype of Courage
+    /// ("Creatures you control have first strike. …") and Mikaeus, the Lunarch at
+    /// 3 life. Every legal block leaves at least 10 damage, so under the planner's
+    /// ten-minute deadline the witness replays all 36 declarations and certifies
+    /// the alpha strike.
+    ///
+    /// Fails if quiescence hands the attack policy `Deadline::none()` instead of
+    /// its own deadline: the witness then records `none`, which the planner's
+    /// live deadline is not.
+    #[test]
+    fn quiescence_hands_its_search_deadline_to_the_swarm_witness() {
+        let (runner, _) = crate::test_support::issue_12273_board();
+        let state = runner.state().clone();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::DeclareAttackers {
+                    player: PlayerId(0),
+                    ..
+                }
+            ),
+            "fixture must reach P0's DeclareAttackers: {:?}",
+            state.waiting_for
+        );
+
+        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        assert!(
+            !config.execution_mode.is_measurement(),
+            "config must be non-measurement so the injected deadline is honored"
+        );
+        let policies = PolicyRegistry::default();
+        let planner_deadline = engine::util::Deadline::after(LIVE_TIME_BUDGET_MS);
+        assert_ne!(
+            planner_deadline,
+            engine::util::Deadline::none(),
+            "witness: the planner's deadline differs from the `none` a dropped handoff passes"
+        );
+        let mut services = PlannerServices::with_deadline(
+            PlayerId(0),
+            &config,
+            &policies,
+            crate::context::AiContext::empty(&config.weights),
+            Some(planner_deadline),
+        );
+        assert_eq!(
+            services.deadline, planner_deadline,
+            "fixture: the planner runs under the injected deadline"
+        );
+
+        crate::combat_ai::SWARM_WITNESS_DEADLINES.with_borrow_mut(Vec::clear);
+        let quiesced = services.quiesce(&state);
+        let deadlines = crate::combat_ai::SWARM_WITNESS_DEADLINES.take();
+
+        assert_eq!(
+            deadlines.len(),
+            1,
+            "reach guard: Case 3 runs the attack policy, which runs the swarm witness once"
+        );
+        assert_eq!(
+            deadlines[0], planner_deadline,
+            "quiescence must hand its deadline to the swarm witness"
+        );
+        assert_eq!(
+            quiesced
+                .combat
+                .as_ref()
+                .map(|combat| combat.attackers.len()),
+            Some(5),
+            "reach guard: Case 3 applied the certified alpha strike"
         );
     }
 
@@ -5213,7 +5301,7 @@ pub(crate) mod tests {
 
     /// A wall-clock budget no decision in these tests comes near (ten minutes):
     /// a deadline started from it is still live when the decision ends.
-    const LIVE_TIME_BUDGET_MS: u32 = 600_000;
+    pub(crate) const LIVE_TIME_BUDGET_MS: u32 = 600_000;
 
     /// [`run_ai_decision`] for a seat configured as `config`.
     fn run_ai_decision_with(prompt: &GameState, config: AiConfig) -> AiDecision {

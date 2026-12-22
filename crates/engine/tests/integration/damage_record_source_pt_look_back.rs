@@ -179,3 +179,68 @@ fn damage_record_source_pt_json_round_trips() {
     assert_eq!(decoded.source_power.read(Reader::Outside), None);
     assert_eq!(decoded.source_toughness.read(Reader::Outside), None);
 }
+
+/// CR 113.7a + CR 608.2h: Mogg Fanatic ("Sacrifice this creature: It deals 1 damage to any
+/// target.") is in the graveyard when its ability resolves, so the damage record holds its P/T as
+/// it last existed on the battlefield: 4/4 after Giant Growth ("Target creature gets +3/+3 until
+/// end of turn."), 1/1 without it.
+#[test]
+fn a_departed_sources_damage_record_holds_its_last_known_pt() {
+    for (pumped, pt) in [(true, Some(4)), (false, Some(1))] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let fanatic = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Mogg Fanatic",
+                1,
+                1,
+                "Sacrifice this creature: It deals 1 damage to any target.",
+            )
+            .id();
+        let growth = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Giant Growth",
+                true,
+                "Target creature gets +3/+3 until end of turn.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 0,
+            })
+            .id();
+        let mut runner = scenario.build();
+        if pumped {
+            add_mana(&mut runner, ManaType::Green);
+            runner.cast(growth).target_object(fanatic).resolve();
+            let object = &runner.state().objects[&fanatic];
+            assert_eq!(
+                (
+                    object.power(Reader::Outside),
+                    object.toughness(Reader::Outside)
+                ),
+                (Some(4), Some(4)),
+                "reach: Giant Growth resolved"
+            );
+        }
+        let life = runner.life(P1);
+        runner.activate(fanatic, 0).target_player(P1).resolve();
+        assert_eq!(runner.life(P1), life - 1, "pumped: {pumped}");
+        assert_eq!(
+            runner.state().objects[&fanatic].zone,
+            Zone::Graveyard,
+            "pumped: {pumped}"
+        );
+        let records: Vec<_> = (runner.state().damage_dealt_this_turn.iter())
+            .filter(|record| record.source_id == fanatic)
+            .map(|record| {
+                (
+                    record.source_power.read(Reader::Outside),
+                    record.source_toughness.read(Reader::Outside),
+                )
+            })
+            .collect();
+        assert_eq!(records, [(pt, pt)], "pumped: {pumped}");
+    }
+}

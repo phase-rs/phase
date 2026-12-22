@@ -917,7 +917,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} couleurs",
+    "paidColorsSpent_one": "{{count}} couleur",
+    "paidColorsSpent_few": "{{count}} couleurs",
+    "paidColorsSpent_many": "{{count}} couleurs",
+    "paidColorsSpent_other": "{{count}} couleurs",
     "paidKicked": "kické",
     "paidKickedTimes": "kické ×{{count}}",
     "paidAdditionalCost": "coût supplémentaire",
@@ -2258,6 +2261,16 @@
     "attachments": "Avec {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Payer le coût de progéniture de {{cost}} ?",
+      "pay": "Payer la progéniture",
+      "without": "Continuer sans progéniture"
+    },
+    "buyback": {
+      "question": "Payer le coût de rappel de {{cost}} ?",
+      "pay": "Payer le rappel",
+      "without": "Continuer sans rappel"
+    },
     "kicker": {
       "question": "Payer le kick {{cost}} ?",
       "multi": "Payer le multikick {{cost}} ?",
@@ -3364,8 +3377,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} manas",
     "detailsTitle": "Détails de la barre",
-    "moreAria": "Afficher plus de détails de la barre"
+    "moreAria": "Afficher plus de détails de la barre",
+    "phaseGroupBeginning": "Début",
+    "phaseGroupCombat": "Combat",
+    "phaseGroupEnding": "Fin",
+    "phaseGroupSteps": "Étapes"
   },
   "stateDisplay": {
     "turn": {

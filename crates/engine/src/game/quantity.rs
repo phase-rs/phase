@@ -27635,6 +27635,7 @@ mod tests {
         state.current_trigger_event = Some(crate::types::events::GameEvent::CreatureDestroyed {
             object_id: dead_id,
             source_id: None,
+            incarnation: None,
         });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::Power {

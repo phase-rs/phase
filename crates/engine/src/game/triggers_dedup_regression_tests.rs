@@ -914,6 +914,7 @@ fn sacrifice_observer_fires_once_per_event() {
     let event = GameEvent::PermanentSacrificed {
         object_id: victim,
         player_id: PlayerId(0),
+        incarnation: None,
     };
 
     process_triggers(&mut state, &[event]);
@@ -2651,6 +2652,7 @@ fn issue_451_who_controls_sacrifice_trigger_gates_at_runtime() {
     let sac_event = GameEvent::PermanentSacrificed {
         object_id: ObjectId(777),
         player_id: sacrificer,
+        incarnation: None,
     };
 
     // No one controls an artifact → the who-controls intervening-if fails.

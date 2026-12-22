@@ -34,6 +34,7 @@ use crate::types::ability::{
     PossessionAxis, QuantityModification, RepeatContinuation, RuntimeHandler, SeatDirection,
     TurnJournalKind, VoteTally, VoteVisibility, VoterScope,
 };
+use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard};
 use crate::types::statics::CostModifyMode;
@@ -19040,6 +19041,472 @@ fn effect_turn_the_exiled_cards_face_up() {
         ),
         "expected TurnFaceUp {{ ExiledBySource }}, got: {e:?}"
     );
+}
+
+// --- TurnFaceUp target accessor / timing classification (SHAPE tests) ---
+
+const KAUST_ORACLE: &str = "Whenever a creature you control that was turned face up this turn deals combat damage to a player, draw a card.\n{T}: Turn target face-down attacking creature you control face up.";
+const EXPOSE_THE_CULPRIT_ORACLE: &str = "Choose one or both —\n• Turn target face-down creature face up.\n• Exile any number of face-up creatures you control with disguise in a face-down pile, shuffle that pile, then cloak them. (To cloak a card, put it onto the battlefield face down as a 2/2 creature with ward {2}. Turn it face up any time for its mana cost if it's a creature card.)";
+const IXIDOR_ORACLE: &str =
+    "Face-down creatures get +1/+1.\n{2}{U}: Turn target face-down creature face up.";
+const SKIRK_ALARMIST_ORACLE: &str = "Haste\n{T}: Turn target face-down creature you control face up. At the beginning of the next end step, sacrifice it.";
+const BREAK_OPEN_ORACLE: &str = "Turn target face-down creature an opponent controls face up.";
+const BUSTLE_ORACLE: &str = "Creatures you control get +2/+2 and gain trample until end of turn. You may turn a creature you control face up.";
+const UGINS_MASTERY_ORACLE: &str = "Whenever you cast a colorless creature spell, manifest the top card of your library. (Put it onto the battlefield face down as a 2/2 creature. Turn it face up any time for its mana cost if it's a creature card.)\nWhenever you attack with creatures with total power 6 or greater, you may turn a face-down creature you control face up.";
+const ZIMONE_MYSTERY_UNRAVELER_ORACLE: &str = "Landfall — Whenever a land you control enters, manifest dread if this is the first time this ability has resolved this turn. Otherwise, you may turn a permanent you control face up. (To manifest dread, look at the top two cards of your library. Put one onto the battlefield face down as a 2/2 creature and the other into your graveyard. Turn it face up any time for its mana cost if it's a creature card.)";
+const CLONE_SHELL_ORACLE: &str = "Imprint — When this creature enters, look at the top four cards of your library, exile one face down, then put the rest on the bottom of your library in any order.\nWhen this creature dies, turn the exiled card face up. If it's a creature card, put it onto the battlefield under your control.";
+const COMPLEATED_CLONE_SHELL_ORACLE: &str = "Imprint — When Compleated Clone Shell enters the battlefield, look at four random cards from your sideboard and exile one face down.\nWhen Compleated Clone Shell dies, turn the exiled card face up. You may cast it without paying its mana cost.";
+const SUMMONERS_EGG_ORACLE: &str = "Imprint — When this creature enters, you may exile a card from your hand face down.\nWhen this creature dies, turn the exiled card face up. If it's a creature card, put it onto the battlefield under your control.";
+const CREATION_OF_AVACYN_ORACLE: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Search your library for a card, exile it face down, then shuffle.\nII — Turn the exiled card face up. If it's a creature card, you lose life equal to its mana value.\nIII — You may put the exiled card onto the battlefield if it's a creature card. If you don't put it onto the battlefield, put it into its owner's hand.";
+const ETRATA_DEADLY_FUGITIVE_ORACLE: &str = "Deathtouch\nFace-down creatures you control have \"{2}{U}{B}: Turn this creature face up. If you can't, exile it, then you may cast the exiled card without paying its mana cost.\"\nWhenever an Assassin you control deals combat damage to an opponent, cloak the top card of that player's library.";
+const HAUNTWOODS_SHRIEKER_ORACLE: &str = "Whenever this creature attacks, manifest dread. (Look at the top two cards of your library. Put one onto the battlefield face down as a 2/2 creature and the other into your graveyard. Turn it face up any time for its mana cost if it's a creature card.)\n{1}{G}: Reveal target face-down permanent. If it's a creature card, you may turn it face up.";
+const YARUS_ROAR_OF_THE_OLD_GODS_ORACLE: &str = "Other creatures you control have haste.\nWhenever one or more face-down creatures you control deal combat damage to a player, draw a card.\nWhenever a face-down creature you control dies, return it to the battlefield face down under its owner's control if it's a permanent card, then turn it face up.";
+
+/// Every `Effect::TurnFaceUp` definition node reachable from `parsed` (abilities,
+/// triggers, statics, replacements, and nested carriers), as
+/// `(target_choice_timing, optional, target, extract_is_some)`.
+fn collected_turn_face_up_nodes(
+    parsed: &crate::parser::oracle::ParsedAbilities,
+) -> Vec<(TargetChoiceTiming, bool, TargetFilter, bool)> {
+    use crate::types::ability_visit::{nodes, DefinitionNode};
+    use std::ops::ControlFlow;
+    let mut out = Vec::new();
+    let mut collect = |node: DefinitionNode<'_>| {
+        if let DefinitionNode::Ability(def) = node {
+            if let Effect::TurnFaceUp { target } = def.effect.as_ref() {
+                out.push((
+                    def.target_choice_timing,
+                    def.optional,
+                    target.clone(),
+                    extract_target_filter_from_effect(&def.effect).is_some(),
+                ));
+            }
+        }
+        ControlFlow::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut collect);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut collect);
+    }
+    for static_def in &parsed.statics {
+        let _ = nodes::visit_static(static_def, &mut collect);
+    }
+    for replacement in &parsed.replacements {
+        let _ = nodes::visit_replacement(replacement, &mut collect);
+    }
+    out
+}
+
+/// CR 601.2c + CR 608.2c: the parser's declared-slot registry must number a
+/// Stack-timed TurnFaceUp's single slot so later chained clauses ("sacrifice
+/// it" on Skirk Alarmist) can bind it instead of going Indeterminate.
+#[test]
+fn parser_turn_face_up_stack_slot_is_numbered_in_declared_slot_registry() {
+    let mut ctx = ParseContext::default();
+    let ir = parse_effect_chain_ir(
+        "Turn target face-down creature you control face up. At the beginning of the next end step, sacrifice it.",
+        AbilityKind::Activated,
+        &mut ctx,
+    );
+    let registry = super::chain_declared_slot_registry(&ir.clauses);
+    let DeclaredSlotRegistry::Known(entries) = registry else {
+        panic!("Stack-timed TurnFaceUp chain must have a known declared-slot registry");
+    };
+    assert!(
+        !entries.is_empty(),
+        "the TurnFaceUp slot must be numbered, not dropped"
+    );
+    assert_eq!(
+        entries[0].index,
+        Some(0),
+        "the Stack-timed TurnFaceUp target is declared slot 0"
+    );
+    assert!(
+        matches!(entries[0].filter, TargetFilter::Typed(_)),
+        "slot 0 must carry the parsed face-down creature filter, got {:?}",
+        entries[0].filter
+    );
+}
+
+/// CR 115.1 + CR 115.1a + CR 115.1c + CR 115.1d: scalar literal-`target`
+/// turn-face-up clauses are Stack-timed and surface their filter through the
+/// target accessors (Kaust, Expose, Ixidor, Skirk, Break Open).
+#[test]
+fn parser_turn_face_up_targeted_forms_are_stack_timed() {
+    let kaust = parse_oracle_text(
+        KAUST_ORACLE,
+        "Kaust, Eyes of the Glade",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let kaust_nodes = collected_turn_face_up_nodes(&kaust);
+    assert!(
+        !kaust_nodes.is_empty(),
+        "Kaust activation must emit TurnFaceUp"
+    );
+    for (timing, _, target, extracted) in &kaust_nodes {
+        assert_eq!(
+            *timing,
+            TargetChoiceTiming::Stack,
+            "Kaust literal target is Stack-timed"
+        );
+        assert!(*extracted, "Kaust target must surface through the accessor");
+        assert!(!target.is_context_ref());
+        assert!(
+            target_filter_tree_has_property(target, |p| matches!(p, FilterProp::FaceDown)),
+            "Kaust target must be FaceDown: {target:?}"
+        );
+        assert!(
+            target_filter_tree_has_property(target, |p| matches!(p, FilterProp::Attacking { .. })),
+            "Kaust target must be Attacking: {target:?}"
+        );
+        assert!(target_filter_tree_has_controller(
+            target,
+            &ControllerRef::You
+        ));
+    }
+
+    let expose = parse_oracle_text(
+        EXPOSE_THE_CULPRIT_ORACLE,
+        "Expose the Culprit",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert!(expose.modal.is_some(), "Expose the Culprit is modal");
+    let expose_nodes = collected_turn_face_up_nodes(&expose);
+    assert!(
+        !expose_nodes.is_empty(),
+        "Expose mode 0 must emit TurnFaceUp"
+    );
+    for (timing, _, target, extracted) in &expose_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Stack);
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_property(target, |p| matches!(
+            p,
+            FilterProp::FaceDown
+        )));
+    }
+
+    let ixidor = parse_oracle_text(
+        IXIDOR_ORACLE,
+        "Ixidor, Reality Sculptor",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let ixidor_nodes = collected_turn_face_up_nodes(&ixidor);
+    assert!(!ixidor_nodes.is_empty(), "Ixidor must emit TurnFaceUp");
+    for (timing, _, target, extracted) in &ixidor_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Stack);
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_property(target, |p| matches!(
+            p,
+            FilterProp::FaceDown
+        )));
+    }
+
+    let skirk = parse_oracle_text(
+        SKIRK_ALARMIST_ORACLE,
+        "Skirk Alarmist",
+        &["Haste".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let skirk_nodes = collected_turn_face_up_nodes(&skirk);
+    assert!(
+        !skirk_nodes.is_empty(),
+        "Skirk Alarmist must emit TurnFaceUp"
+    );
+    for (timing, _, target, extracted) in &skirk_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Stack);
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_property(target, |p| matches!(
+            p,
+            FilterProp::FaceDown
+        )));
+        assert!(target_filter_tree_has_controller(
+            target,
+            &ControllerRef::You
+        ));
+    }
+
+    let break_open = parse_oracle_text(
+        BREAK_OPEN_ORACLE,
+        "Break Open",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let break_open_nodes = collected_turn_face_up_nodes(&break_open);
+    assert!(
+        !break_open_nodes.is_empty(),
+        "Break Open must emit TurnFaceUp"
+    );
+    for (timing, _, target, extracted) in &break_open_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Stack);
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_property(target, |p| matches!(
+            p,
+            FilterProp::FaceDown
+        )));
+        assert!(target_filter_tree_has_controller(
+            target,
+            &ControllerRef::Opponent
+        ));
+    }
+}
+
+/// CR 115.1a + CR 115.1d + CR 115.10a + CR 608.2d: described untargeted
+/// turn-face-up clauses are Resolution-timed (Bustle spell, Ugin's Mastery
+/// emitted triggered body, Zimone).
+/// Ugin's attack trigger head remains unsupported (`TriggerMode::Unknown`);
+/// only its emitted body's timing/filter is asserted here.
+#[test]
+fn parser_turn_face_up_described_forms_are_resolution_timed() {
+    let bustle = parse_oracle_text(BUSTLE_ORACLE, "Bustle", &[], &["Sorcery".to_string()], &[]);
+    let bustle_nodes = collected_turn_face_up_nodes(&bustle);
+    assert_eq!(bustle_nodes.len(), 1, "Bustle has one optional turn-up sub");
+    let (timing, optional, target, extracted) = &bustle_nodes[0];
+    assert_eq!(*timing, TargetChoiceTiming::Resolution);
+    assert!(*optional, "Bustle's \"You may\" surface must be present");
+    assert!(*extracted, "described filter surfaces through the accessor");
+    assert!(!target.is_context_ref());
+    assert!(target_filter_tree_has_controller(
+        target,
+        &ControllerRef::You
+    ));
+    assert!(
+        !target_filter_tree_has_property(target, |p| matches!(p, FilterProp::FaceDown)),
+        "Bustle says \"a creature\", not a face-down creature: {target:?}"
+    );
+
+    let ugin = parse_oracle_text(
+        UGINS_MASTERY_ORACLE,
+        "Ugin's Mastery",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let ugin_nodes = collected_turn_face_up_nodes(&ugin);
+    assert!(
+        !ugin_nodes.is_empty(),
+        "Ugin's emitted body must contain TurnFaceUp"
+    );
+    for (timing, _, target, extracted) in &ugin_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Resolution);
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_property(target, |p| matches!(
+            p,
+            FilterProp::FaceDown
+        )));
+        assert!(target_filter_tree_has_controller(
+            target,
+            &ControllerRef::You
+        ));
+    }
+    let ugin_turn_trigger = ugin
+        .triggers
+        .iter()
+        .find(|trigger| {
+            trigger.execute.as_deref().is_some_and(|execute| {
+                let mut defs = Vec::new();
+                collect_test_tree(execute, true, &mut defs);
+                defs.iter()
+                    .any(|def| matches!(&*def.effect, Effect::TurnFaceUp { .. }))
+            })
+        })
+        .expect("reach: the emitted TurnFaceUp body lives on a parsed trigger");
+    assert!(
+        matches!(ugin_turn_trigger.mode, TriggerMode::Unknown(_)),
+        "Ugin's Mastery attack trigger head remains an honest unsupported parse disposition, got {:?}",
+        ugin_turn_trigger.mode
+    );
+
+    let zimone = parse_oracle_text(
+        ZIMONE_MYSTERY_UNRAVELER_ORACLE,
+        "Zimone, Mystery Unraveler",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let zimone_nodes = collected_turn_face_up_nodes(&zimone);
+    assert!(
+        !zimone_nodes.is_empty(),
+        "Zimone otherwise branch must emit TurnFaceUp"
+    );
+    for (timing, optional, target, extracted) in &zimone_nodes {
+        assert_eq!(*timing, TargetChoiceTiming::Resolution);
+        assert!(*optional, "Zimone's \"you may\" surface must be present");
+        assert!(*extracted);
+        assert!(!target.is_context_ref());
+        assert!(target_filter_tree_has_controller(
+            target,
+            &ControllerRef::You
+        ));
+        assert!(
+            !target_filter_tree_has_property(target, |p| matches!(p, FilterProp::FaceDown)),
+            "Zimone says \"a permanent\", not a face-down permanent: {target:?}"
+        );
+    }
+}
+
+/// CR 115.10a + CR 608.2d: context-reference TurnFaceUp nodes remain slotless
+/// (no extracted target filter) and are not promoted to Resolution timing.
+fn assert_context_turn_face_up_stays_slotless(
+    name: &str,
+    oracle: &str,
+    types: &[&str],
+    subtypes: &[&str],
+    keywords: &[&str],
+) {
+    let type_strings: Vec<String> = types.iter().map(|s| s.to_string()).collect();
+    let subtype_strings: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+    let keyword_strings: Vec<String> = keywords.iter().map(|s| s.to_string()).collect();
+    let parsed = parse_oracle_text(
+        oracle,
+        name,
+        &keyword_strings,
+        &type_strings,
+        &subtype_strings,
+    );
+    let nodes = collected_turn_face_up_nodes(&parsed);
+    assert!(
+        !nodes.is_empty(),
+        "{name}: expected a parsed TurnFaceUp node in the context-ref class"
+    );
+    for (timing, _, target, extracted) in nodes {
+        assert!(
+            target.is_context_ref(),
+            "{name}: target must be a context reference: {target:?}"
+        );
+        assert!(
+            !extracted,
+            "{name}: context-ref TurnFaceUp must surface no stack target filter"
+        );
+        assert_ne!(
+            timing,
+            TargetChoiceTiming::Resolution,
+            "{name}: context refs stay slotless and must not be promoted to Resolution timing"
+        );
+    }
+}
+
+#[test]
+fn parser_turn_face_up_context_refs_stay_slotless() {
+    assert_context_turn_face_up_stays_slotless(
+        "Clone Shell",
+        CLONE_SHELL_ORACLE,
+        &["Creature"],
+        &["Construct"],
+        &[],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "Compleated Clone Shell",
+        COMPLEATED_CLONE_SHELL_ORACLE,
+        &["Creature"],
+        &["Phyrexian", "Construct"],
+        &[],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "Summoner's Egg",
+        SUMMONERS_EGG_ORACLE,
+        &["Creature"],
+        &["Construct"],
+        &[],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "The Creation of Avacyn",
+        CREATION_OF_AVACYN_ORACLE,
+        &["Enchantment"],
+        &["Saga"],
+        &[],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "Etrata, Deadly Fugitive",
+        ETRATA_DEADLY_FUGITIVE_ORACLE,
+        &["Creature"],
+        &["Assassin"],
+        &["Deathtouch"],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "Hauntwoods Shrieker",
+        HAUNTWOODS_SHRIEKER_ORACLE,
+        &["Creature"],
+        &["Beast"],
+        &[],
+    );
+    assert_context_turn_face_up_stays_slotless(
+        "Yarus, Roar of the Old Gods",
+        YARUS_ROAR_OF_THE_OLD_GODS_ORACLE,
+        &["Creature"],
+        &["Centaur", "Druid"],
+        &[],
+    );
+}
+
+/// CR 400.7j + CR 608.2c: Yarus's returned face-down card is forwarded to the
+/// "then turn it face up" sub-ability (`forward_result: true`, `ParentTarget`).
+#[test]
+fn parser_yarus_death_chain_forwards_returned_card_to_turn_face_up() {
+    let parsed = parse_oracle_text(
+        YARUS_ROAR_OF_THE_OLD_GODS_ORACLE,
+        "Yarus, Roar of the Old Gods",
+        &[],
+        &["Creature".to_string()],
+        &["Centaur".to_string(), "Druid".to_string()],
+    );
+    let dies = parsed
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .find(|execute| {
+            matches!(
+                &*execute.effect,
+                Effect::ChangeZone {
+                    destination: Zone::Battlefield,
+                    ..
+                }
+            )
+        })
+        .expect("Yarus must parse a return-to-battlefield dies trigger");
+    assert!(
+        dies.forward_result,
+        "CR 400.7j + CR 608.2c: the returned permanent must forward to the following turn-up instruction"
+    );
+    assert!(
+        matches!(
+            &*dies.effect,
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                target: TargetFilter::TriggeringSource,
+                ..
+            }
+        ),
+        "unexpected Yarus return effect: {:?}",
+        dies.effect
+    );
+    let turn_up = dies
+        .sub_ability
+        .as_deref()
+        .expect("Yarus must chain the turn-up as a sub-ability");
+    match &*turn_up.effect {
+        Effect::TurnFaceUp { target } => {
+            assert!(matches!(target, TargetFilter::ParentTarget));
+            assert!(target.is_context_ref());
+            assert_eq!(extract_target_filter_from_effect(&turn_up.effect), None);
+            assert_ne!(turn_up.target_choice_timing, TargetChoiceTiming::Resolution);
+        }
+        other => panic!("expected TurnFaceUp {{ ParentTarget }}, got {other:?}"),
+    }
 }
 
 #[test]
@@ -49800,6 +50267,712 @@ fn paid_chosen_target_cast_is_during_resolution_for_each_supported_zone() {
     }
 }
 
+/// CR 608.2g + CR 608.2d: the bare paid "you may cast that card / it / the
+/// exiled card." whose referent a prior clause of the same resolution exiled is
+/// cast as the granting ability resolves (DuringResolution) and is mandatory
+/// (no redundant OptionalEffectChoice). Pinned over the three-card printed
+/// class (Chandra, Torch of Defiance; Vaan, Street Thief; Evolving Door) with
+/// verbatim full-card Oracle text.
+#[test]
+fn bare_paid_same_chain_exile_anaphor_casts_resolve_during_resolution() {
+    fn assert_paid_during_resolution_cast(
+        def: &AbilityDefinition,
+        expected_target: TargetFilter,
+        card: &str,
+    ) {
+        let Effect::CastFromZone {
+            target,
+            without_paying_mana_cost,
+            mode,
+            cast_transformed,
+            alt_ability_cost,
+            constraint,
+            duration,
+            driver,
+            mana_spend_permission,
+            additional_cost,
+            cast_cost_modifier,
+        } = &*def.effect
+        else {
+            panic!("{card}: expected CastFromZone, got {:?}", def.effect);
+        };
+        assert_eq!(*target, expected_target, "{card}: cast target");
+        assert!(!*without_paying_mana_cost, "{card}: the cast is paid");
+        assert_eq!(*mode, Cast, "{card}: cast mode");
+        assert!(!*cast_transformed, "{card}: not cast transformed");
+        assert!(alt_ability_cost.is_none(), "{card}: no alternative cost");
+        assert!(constraint.is_none(), "{card}: no constraint");
+        assert!(duration.is_none(), "{card}: no lingering duration");
+        assert_eq!(
+            *driver, DuringResolution,
+            "{card}: CR 608.2g — cast as the granting ability resolves"
+        );
+        assert!(
+            mana_spend_permission.is_none(),
+            "{card}: pays the printed cost with normal mana"
+        );
+        assert!(additional_cost.is_none(), "{card}: no additional cost");
+        assert!(cast_cost_modifier.is_none(), "{card}: no cost modifier");
+        assert!(
+            !def.optional,
+            "{card}: CR 608.2d — the paid resolution offer carries the may; no redundant OptionalEffectChoice"
+        );
+    }
+
+    // Chandra, Torch of Defiance — "[+1]: Exile the top card of your library.
+    // You may cast that card. If you don't, Chandra deals 2 damage to each opponent."
+    let chandra = parse_oracle_text(
+        "[+1]: Exile the top card of your library. You may cast that card. If you don't, Chandra deals 2 damage to each opponent.\n[+1]: Add {R}{R}.\n[−3]: Chandra deals 4 damage to target creature.\n[−7]: You get an emblem with \"Whenever you cast a spell, this emblem deals 5 damage to any target.\"",
+        "Chandra, Torch of Defiance",
+        &[],
+        &["Planeswalker".to_string()],
+        &["Chandra".to_string()],
+    );
+    let chandra_ability = chandra
+        .abilities
+        .iter()
+        .position(|ability| {
+            ability.cost == Some(AbilityCost::Loyalty { amount: 1 })
+                && matches!(&*ability.effect, Effect::ExileTop { .. })
+        })
+        .map(|index| &chandra.abilities[index])
+        .expect("Chandra: the +1 exile-top loyalty ability must parse");
+    let mut chandra_casts = Vec::new();
+    collect_cast_from_zone_defs(chandra_ability, &mut chandra_casts);
+    assert_eq!(
+        chandra_casts.len(),
+        1,
+        "Chandra: reach guard — exactly one CastFromZone in the ability chain, got {chandra_casts:?}"
+    );
+    let chandra_cast = &chandra_casts[0];
+    assert_paid_during_resolution_cast(chandra_cast, TargetFilter::ParentTarget, "Chandra");
+    let chandra_damage = chandra_cast
+        .sub_ability
+        .as_deref()
+        .expect("Chandra: the decline branch must chain under the cast");
+    assert!(
+        matches!(
+            &*chandra_damage.effect,
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 2 },
+                player_filter: PlayerFilter::Opponent,
+                ..
+            }
+        ),
+        "Chandra: expected 2 damage to each opponent, got {:?}",
+        chandra_damage.effect
+    );
+    assert!(
+        matches!(
+            chandra_damage.condition.as_ref(),
+            Some(AbilityCondition::Not { condition })
+                if matches!(
+                    condition.as_ref(),
+                    AbilityCondition::EffectOutcome {
+                        signal: crate::types::ability::EffectOutcomeSignal::OptionalEffectPerformed,
+                    }
+                )
+        ),
+        "Chandra: the damage branch must be gated on Not(OptionalEffectPerformed), got {:?}",
+        chandra_damage.condition
+    );
+    for ability in &chandra.abilities {
+        crate::parser::test_support::assert_no_unimplemented(ability);
+    }
+
+    // Vaan, Street Thief — the combat-damage trigger's "exile ... You may cast
+    // it. If you don't, create a Treasure token."
+    let vaan = parse_oracle_text(
+        "Whenever one or more Scouts, Pirates, and/or Rogues you control deal combat damage to a player, exile the top card of that player's library. You may cast it. If you don't, create a Treasure token.\nWhenever you cast a spell you don't own, put a +1/+1 counter on each Scout, Pirate, and Rogue you control.",
+        "Vaan, Street Thief",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Scout".to_string()],
+    );
+    let mut vaan_casts = Vec::new();
+    for ability in &vaan.abilities {
+        collect_cast_from_zone_defs(ability, &mut vaan_casts);
+        crate::parser::test_support::assert_no_unimplemented(ability);
+    }
+    for trigger in &vaan.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut vaan_casts);
+            crate::parser::test_support::assert_no_unimplemented(execute);
+        }
+    }
+    assert_eq!(
+        vaan_casts.len(),
+        1,
+        "Vaan: reach guard — exactly one CastFromZone in the card, got {vaan_casts:?}"
+    );
+    let vaan_cast = &vaan_casts[0];
+    assert_paid_during_resolution_cast(vaan_cast, TargetFilter::ParentTarget, "Vaan");
+    let vaan_trigger = vaan
+        .triggers
+        .iter()
+        .position(|trigger| {
+            trigger
+                .execute
+                .as_deref()
+                .is_some_and(|execute| matches!(&*execute.effect, Effect::ExileTop { .. }))
+        })
+        .map(|index| &vaan.triggers[index])
+        .expect("Vaan: the damage trigger must root on ExileTop");
+    let vaan_prerequisite = vaan_trigger
+        .execute
+        .as_deref()
+        .and_then(|execute| execute.sub_ability.as_deref())
+        .expect("Vaan: the trigger must chain from ExileTop to the cast");
+    assert!(
+        matches!(&*vaan_prerequisite.effect, Effect::CastFromZone { .. }),
+        "Vaan: reach guard — the prior ExileTop clause must be in the same chain as the cast, got {:?}",
+        vaan_prerequisite.effect
+    );
+    let vaan_treasure = vaan_cast
+        .sub_ability
+        .as_deref()
+        .expect("Vaan: the decline branch must chain under the cast");
+    assert!(
+        matches!(&*vaan_treasure.effect, Effect::Token { name, .. } if name == "Treasure"),
+        "Vaan: expected a Treasure token on decline, got {:?}",
+        vaan_treasure.effect
+    );
+    assert!(
+        matches!(
+            vaan_treasure.condition.as_ref(),
+            Some(AbilityCondition::Not { condition })
+                if matches!(
+                    condition.as_ref(),
+                    AbilityCondition::EffectOutcome {
+                        signal: crate::types::ability::EffectOutcomeSignal::OptionalEffectPerformed,
+                    }
+                )
+        ),
+        "Vaan: the Treasure branch must be gated on Not(OptionalEffectPerformed), got {:?}",
+        vaan_treasure.condition
+    );
+
+    // Evolving Door — "Exile that card, then shuffle. You may cast the exiled
+    // card." The "the exiled card" anaphor binds the Exiled-caused tracked set.
+    let evolving_door = parse_oracle_text(
+        "{1}, {T}, Sacrifice a creature: Count the colors of the sacrificed creature, then search your library for a creature card that's exactly that many colors plus one. Exile that card, then shuffle. You may cast the exiled card. Activate only as a sorcery.",
+        "Evolving Door",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let mut door_casts = Vec::new();
+    for ability in &evolving_door.abilities {
+        collect_cast_from_zone_defs(ability, &mut door_casts);
+    }
+    for trigger in &evolving_door.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut door_casts);
+        }
+    }
+    assert_eq!(
+        door_casts.len(),
+        1,
+        "Evolving Door: reach guard — exactly one CastFromZone in the card, got {door_casts:?}"
+    );
+    let door_cast = &door_casts[0];
+    assert_paid_during_resolution_cast(
+        door_cast,
+        TargetFilter::TrackedSetFiltered {
+            id: TrackedSetId(0),
+            filter: Box::new(TargetFilter::Any),
+            caused_by: Some(ThisWayCause::Exiled),
+        },
+        "Evolving Door",
+    );
+    let door_ability = evolving_door
+        .abilities
+        .first()
+        .expect("Evolving Door: the activated ability must parse");
+    assert!(
+        matches!(
+            &*door_ability.effect,
+            Effect::Unimplemented {
+                name,
+                description: Some(description),
+            } if name == "unrecognized_clause_head"
+                && description == "Count the colors of the sacrificed creature"
+        ),
+        "Evolving Door: coverage honesty — the pre-existing color-count head must remain Unimplemented, got {:?}",
+        door_ability.effect
+    );
+}
+
+/// CR 611.2a: a stated "this turn" duration keeps the paid same-chain cast as a
+/// lingering permission (Emry, Lurker of the Loch).
+#[test]
+fn durational_this_turn_same_chain_cast_stays_lingering() {
+    let emry = parse_oracle_text(
+        "Affinity for artifacts (This spell costs {1} less to cast for each artifact you control.)\nWhen Emry enters, mill four cards.\n{T}: Choose target artifact card in your graveyard. You may cast that card this turn. (You still pay its costs. Timing rules still apply.)",
+        "Emry, Lurker of the Loch",
+        &[],
+        &["Creature".to_string()],
+        &["Merfolk".to_string(), "Wizard".to_string()],
+    );
+    let mut casts = Vec::new();
+    for ability in &emry.abilities {
+        collect_cast_from_zone_defs(ability, &mut casts);
+    }
+    for trigger in &emry.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut casts);
+        }
+    }
+    assert_eq!(
+        casts.len(),
+        1,
+        "Emry: reach guard — exactly one CastFromZone in the card, got {casts:?}"
+    );
+    let cast = &casts[0];
+    let Effect::CastFromZone {
+        driver, duration, ..
+    } = &*cast.effect
+    else {
+        unreachable!("filtered above");
+    };
+    assert_eq!(
+        *driver,
+        CastFromZoneDriver::PER_OBJECT_LINGERING,
+        "Emry: CR 611.2a — a stated \"this turn\" duration means a lingering permission, not a during-resolution cast"
+    );
+    assert_eq!(
+        *duration,
+        Some(Duration::UntilEndOfTurn),
+        "Emry: the printed duration must reach the effect's duration slot"
+    );
+    assert!(
+        !cast.optional,
+        "Emry: the lingering grant's may is not a redundant resolution-time prompt"
+    );
+    let chosen_target = emry
+        .abilities
+        .iter()
+        .position(|ability| matches!(&*ability.effect, Effect::TargetOnly { .. }))
+        .map(|index| &emry.abilities[index])
+        .expect("Emry: reach guard — the {T} ability must root on the chosen-target clause");
+    assert!(
+        matches!(
+            chosen_target.sub_ability.as_deref().map(|sub| &*sub.effect),
+            Some(Effect::CastFromZone { .. })
+        ),
+        "Emry: reach guard — the lingering cast must chain under the chosen-target clause"
+    );
+}
+
+/// CR 608.2g + CR 607.2a (gate-exclusion shape; pre-existing engine lowering,
+/// out of scope): linked-exile "from among cards exiled with it" is not the
+/// bare same-chain-exile class because no prior clause of the trigger chain
+/// exiled the cards; current lowering stays lingering.
+#[test]
+fn linked_exile_paid_cast_stays_lingering() {
+    let kylox = parse_oracle_text(
+        "Collect evidence 6: This Vehicle becomes an artifact creature until end of turn.\nWhenever this Vehicle attacks, you may cast an instant or sorcery spell from among cards exiled with it. If that spell would be put into a graveyard, put it on the bottom of its owner's library instead.\nCrew 2",
+        "Kylox's Voltstrider",
+        &[],
+        &["Artifact".to_string()],
+        &["Vehicle".to_string()],
+    );
+    let mut casts = Vec::new();
+    for ability in &kylox.abilities {
+        collect_cast_from_zone_defs(ability, &mut casts);
+    }
+    for trigger in &kylox.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut casts);
+        }
+    }
+    assert_eq!(
+        casts.len(),
+        1,
+        "Kylox's Voltstrider: reach guard — exactly one CastFromZone in the card, got {casts:?}"
+    );
+    let cast = &casts[0];
+    let Effect::CastFromZone {
+        target,
+        without_paying_mana_cost,
+        driver,
+        ..
+    } = &*cast.effect
+    else {
+        unreachable!("filtered above");
+    };
+    assert_eq!(
+        *driver,
+        CastFromZoneDriver::PER_OBJECT_LINGERING,
+        "Kylox's Voltstrider: gate-exclusion shape — current lingering lowering stays"
+    );
+    assert!(!*without_paying_mana_cost, "Kylox's Voltstrider: paid cast");
+    assert!(
+        cast.optional,
+        "Kylox's Voltstrider: gate-exclusion shape — optional stays true"
+    );
+    assert!(
+        target.references_exiled_by_source(),
+        "Kylox's Voltstrider: the target must retain ExiledBySource, got {target:?}"
+    );
+    let attack_trigger = kylox
+        .triggers
+        .iter()
+        .position(|trigger| matches!(trigger.mode, crate::types::triggers::TriggerMode::Attacks))
+        .map(|index| &kylox.triggers[index])
+        .expect("Kylox's Voltstrider: the attack trigger must parse");
+    let execute = attack_trigger
+        .execute
+        .as_deref()
+        .expect("Kylox's Voltstrider: attack trigger body");
+    assert!(
+        matches!(&*execute.effect, Effect::CastFromZone { .. }),
+        "Kylox's Voltstrider: reach guard — the cast is the trigger chain root with no prior exile publisher, got {:?}",
+        execute.effect
+    );
+}
+
+/// CR 608.2g + CR 707.12 (gate-exclusion shape; pre-existing engine lowering,
+/// out of scope): "the copy" anaphor in a same-chain-exile cast is excluded
+/// structurally even though a prior clause exiled a card, so Kaervek the
+/// Punisher and Nashi, Moon's Legacy stay lingering.
+#[test]
+fn copy_spell_cast_anaphor_stays_lingering_in_same_chain_exile() {
+    let cases = [
+        (
+            "Kaervek, the Punisher",
+            "Whenever you commit a crime, exile up to one target black card from your graveyard and copy it. You may cast the copy. If you do, you lose 2 life. (Targeting opponents, anything they control, and/or cards in their graveyards is a crime. Copies of permanent spells become tokens.)",
+            &["Creature"][..],
+            &["Human", "Warlock"][..],
+        ),
+        (
+            "Nashi, Moon's Legacy",
+            "Menace, ward {1}\nWhenever Nashi attacks, exile up to one target legendary or Rat card from your graveyard and copy it. You may cast the copy. (You still pay its costs. A copy of a permanent spell becomes a token.)",
+            &["Creature"][..],
+            &["Rat", "Shaman"][..],
+        ),
+    ];
+    for (name, oracle, types, subtypes) in cases {
+        let types: Vec<String> = types.iter().map(|s| s.to_string()).collect();
+        let subtypes: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+        let parsed = parse_oracle_text(oracle, name, &[], &types, &subtypes);
+        let mut casts = Vec::new();
+        for ability in &parsed.abilities {
+            collect_cast_from_zone_defs(ability, &mut casts);
+        }
+        for trigger in &parsed.triggers {
+            if let Some(execute) = trigger.execute.as_deref() {
+                collect_cast_from_zone_defs(execute, &mut casts);
+            }
+        }
+        assert_eq!(
+            casts.len(),
+            1,
+            "{name}: reach guard — exactly one CastFromZone in the card, got {casts:?}"
+        );
+        let cast = &casts[0];
+        let Effect::CastFromZone {
+            target,
+            without_paying_mana_cost,
+            driver,
+            ..
+        } = &*cast.effect
+        else {
+            unreachable!("filtered above");
+        };
+        assert_eq!(
+            *driver,
+            CastFromZoneDriver::PER_OBJECT_LINGERING,
+            "{name}: gate-exclusion shape — copy cast stays lingering"
+        );
+        assert!(!*without_paying_mana_cost, "{name}: paid cast");
+        assert!(
+            cast.optional,
+            "{name}: gate-exclusion shape — optional stays true"
+        );
+        assert_eq!(
+            *target,
+            TargetFilter::ParentTarget,
+            "{name}: the copy anaphor keeps ParentTarget"
+        );
+
+        let mut node = parsed
+            .triggers
+            .iter()
+            .find_map(|trigger| trigger.execute.as_deref())
+            .expect("trigger body");
+        let mut saw_exile = false;
+        let mut saw_copy = false;
+        let mut saw_cast_after_both = false;
+        loop {
+            match &*node.effect {
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    ..
+                } => saw_exile = true,
+                Effect::CopySpell { .. } => saw_copy = true,
+                Effect::CastFromZone { .. } => {
+                    saw_cast_after_both = saw_exile && saw_copy;
+                    break;
+                }
+                _ => {}
+            }
+            match node.sub_ability.as_deref() {
+                Some(next) => node = next,
+                None => break,
+            }
+        }
+        assert!(
+            saw_cast_after_both,
+            "{name}: reach guard — a prior exile + CopySpell must precede the cast in the same chain (saw_exile={saw_exile}, saw_copy={saw_copy})"
+        );
+    }
+}
+
+/// CR 608.2g + CR 611.2a: an unmodeled "as long as ... remains exiled" duration
+/// (Fear of the Unknown) and the plural-pronoun permission (Princess Luna) both
+/// stay lingering.
+#[test]
+fn qualified_or_plural_same_chain_cast_stays_lingering() {
+    let fear = parse_oracle_text(
+        "Trample\nWhen you cast this spell, choose a playtest card you own from outside the game. Exile it. You may cast that card as long as it remains exiled. Mana of any type can be spent to cast that spell. (In a sealed event, outside the game is your sideboard.)",
+        "Fear of the Unknown",
+        &[],
+        &["Enchantment".to_string(), "Creature".to_string()],
+        &["Nightmare".to_string()],
+    );
+    let mut fear_casts = Vec::new();
+    for ability in &fear.abilities {
+        collect_cast_from_zone_defs(ability, &mut fear_casts);
+    }
+    for trigger in &fear.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut fear_casts);
+        }
+    }
+    assert_eq!(
+        fear_casts.len(),
+        1,
+        "Fear of the Unknown: reach guard — exactly one CastFromZone in the card, got {fear_casts:?}"
+    );
+    let fear_cast = &fear_casts[0];
+    let Effect::CastFromZone {
+        target: fear_target,
+        driver: fear_driver,
+        duration: fear_duration,
+        ..
+    } = &*fear_cast.effect
+    else {
+        unreachable!("filtered above");
+    };
+    assert_eq!(
+        *fear_driver,
+        CastFromZoneDriver::PER_OBJECT_LINGERING,
+        "Fear of the Unknown: duration-qualified cast stays lingering"
+    );
+    assert!(
+        fear_cast.optional,
+        "Fear of the Unknown: gate-exclusion shape — optional stays true"
+    );
+    assert!(
+        matches!(
+            fear_target,
+            TargetFilter::TrackedSetFiltered {
+                id,
+                filter,
+                caused_by: Some(ThisWayCause::Exiled),
+            } if *id == TrackedSetId(0) && matches!(**filter, TargetFilter::Any)
+        ),
+        "Fear of the Unknown: target must stay the Exiled-caused tracked set, got {fear_target:?}"
+    );
+    assert!(
+        fear_duration.is_none(),
+        "Fear of the Unknown: the unmodeled \"as long as ... remains exiled\" phrase leaves duration None at base"
+    );
+    let mut fear_node = fear
+        .triggers
+        .iter()
+        .find_map(|trigger| trigger.execute.as_deref())
+        .expect("Fear of the Unknown: trigger body");
+    let mut fear_saw_unimplemented = false;
+    let mut fear_saw_exile = false;
+    let mut fear_saw_cast_after_exile = false;
+    loop {
+        match &*fear_node.effect {
+            Effect::Unimplemented { .. } => fear_saw_unimplemented = true,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            } => fear_saw_exile = true,
+            Effect::CastFromZone { .. } => {
+                fear_saw_cast_after_exile = fear_saw_exile;
+                break;
+            }
+            _ => {}
+        }
+        match fear_node.sub_ability.as_deref() {
+            Some(next) => fear_node = next,
+            None => break,
+        }
+    }
+    assert!(
+        fear_saw_unimplemented && fear_saw_cast_after_exile,
+        "Fear of the Unknown: reach guard — a prior Unimplemented + exile clause must precede the cast in the same chain (saw_unimplemented={fear_saw_unimplemented}, saw_exile={fear_saw_exile})"
+    );
+
+    let luna = parse_oracle_text(
+        "Flying\nWhen this creature transforms into Princess Luna, choose up to six cards you own from outside the game with a moon in their art, then exile those cards. As long as those cards remain exiled, you may cast them, and your friends may cast them with your permission. (Gifts are appreciated.)",
+        "Princess Luna",
+        &[],
+        &["Creature".to_string()],
+        &["Alicorn".to_string()],
+    );
+    let mut luna_casts = Vec::new();
+    for ability in &luna.abilities {
+        collect_cast_from_zone_defs(ability, &mut luna_casts);
+    }
+    for trigger in &luna.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut luna_casts);
+        }
+    }
+    assert_eq!(
+        luna_casts.len(),
+        1,
+        "Princess Luna: reach guard — exactly one CastFromZone in the card, got {luna_casts:?}"
+    );
+    let luna_cast = &luna_casts[0];
+    let Effect::CastFromZone {
+        target: luna_target,
+        driver: luna_driver,
+        ..
+    } = &*luna_cast.effect
+    else {
+        unreachable!("filtered above");
+    };
+    assert_eq!(
+        *luna_driver,
+        CastFromZoneDriver::PER_OBJECT_LINGERING,
+        "Princess Luna: plural-pronoun cast stays lingering"
+    );
+    assert!(
+        luna_cast.optional,
+        "Princess Luna: gate-exclusion shape — optional stays true"
+    );
+    assert_eq!(
+        *luna_target,
+        TargetFilter::ParentTarget,
+        "Princess Luna: the plural-pronoun target keeps ParentTarget"
+    );
+    let mut luna_node = luna
+        .triggers
+        .iter()
+        .find_map(|trigger| trigger.execute.as_deref())
+        .expect("Princess Luna: trigger body");
+    let mut luna_saw_exile = false;
+    let mut luna_saw_cast_after_exile = false;
+    loop {
+        match &*luna_node.effect {
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            } => luna_saw_exile = true,
+            Effect::CastFromZone { .. } => {
+                luna_saw_cast_after_exile = luna_saw_exile;
+                break;
+            }
+            _ => {}
+        }
+        match luna_node.sub_ability.as_deref() {
+            Some(next) => luna_node = next,
+            None => break,
+        }
+    }
+    assert!(
+        luna_saw_cast_after_exile,
+        "Princess Luna: reach guard — a prior exile clause must precede the cast in the same chain"
+    );
+}
+
+/// CR 608.2g + CR 118.9: a free same-chain-exile cast ("without paying its mana
+/// cost") is already DuringResolution and stays so.
+#[test]
+fn free_same_chain_exile_cast_stays_during_resolution() {
+    let bring_to_light = parse_oracle_text(
+        "Converge — Search your library for a creature, instant, or sorcery card with mana value less than or equal to the number of colors of mana spent to cast this spell, exile that card, then shuffle. You may cast that card without paying its mana cost.",
+        "Bring to Light",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let mut casts = Vec::new();
+    for ability in &bring_to_light.abilities {
+        collect_cast_from_zone_defs(ability, &mut casts);
+        crate::parser::test_support::assert_no_unimplemented(ability);
+    }
+    assert_eq!(
+        casts.len(),
+        1,
+        "Bring to Light: reach guard — exactly one CastFromZone in the card, got {casts:?}"
+    );
+    let cast = &casts[0];
+    let Effect::CastFromZone {
+        target,
+        without_paying_mana_cost,
+        driver,
+        duration,
+        ..
+    } = &*cast.effect
+    else {
+        unreachable!("filtered above");
+    };
+    assert!(
+        *without_paying_mana_cost,
+        "Bring to Light: the cast is free"
+    );
+    assert_eq!(
+        *driver, DuringResolution,
+        "Bring to Light: reach guard — the free same-chain cast already resolves during resolution"
+    );
+    assert!(
+        duration.is_none(),
+        "Bring to Light: no lingering duration on the free cast"
+    );
+    assert_eq!(
+        *target,
+        TargetFilter::ParentTarget,
+        "Bring to Light: the free anaphor keeps ParentTarget"
+    );
+    let root = bring_to_light
+        .abilities
+        .first()
+        .expect("Bring to Light: the spell ability must parse");
+    let mut node = root;
+    let mut saw_exile = false;
+    let mut saw_cast = false;
+    loop {
+        match &*node.effect {
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            } => saw_exile = true,
+            Effect::CastFromZone { .. } => {
+                saw_cast = true;
+                break;
+            }
+            _ => {}
+        }
+        match node.sub_ability.as_deref() {
+            Some(next) => node = next,
+            None => break,
+        }
+    }
+    assert!(
+        saw_exile && saw_cast,
+        "Bring to Light: reach guard — a prior ChangeZone{{Exile}} must precede the cast in the same chain"
+    );
+}
+
 /// CR 701.20a + CR 608.2c + CR 122.6 + CR 614.1c: the WHOLE Wakanda Forever!
 /// card (verbatim Oracle text) parses to an honest, fully-supported AST — a
 /// reveal-six Dig whose FIRST keep routes a permanent to the battlefield with
@@ -53994,19 +55167,170 @@ fn opponent_gains_control_rewrites_to_give_control() {
                 TargetFilter::ParentTarget,
                 "target must be ParentTarget ('it' = the damaged object)"
             );
-            match recipient {
-                TargetFilter::Typed(tf) => {
-                    assert_eq!(
-                        tf.controller,
-                        Some(ControllerRef::Opponent),
-                        "recipient must be an opponent"
-                    );
-                }
-                other => panic!("expected Typed(Opponent), got {other:?}"),
-            }
+            assert_eq!(
+                *recipient,
+                TargetFilter::Opponent,
+                "untargeted 'an opponent of your choice' normalizes to bare Opponent (CR 115.10a); GIVE intent kept"
+            );
         }
         other => panic!("expected GiveControl, got {other:?}"),
     }
+}
+
+/// CR 115.10a + #8057, SHAPE: Vislor Turlough's untargeted "an opponent"
+/// recipient normalizes to bare `TargetFilter::Opponent` so the announcement
+/// gate (which fires on declared `Typed{Opponent}`) does not claim a slot for
+/// it. Full verbatim Oracle text; the ETB trigger is `triggers[0]`.
+#[test]
+fn give_control_untargeted_recipient_normalizes_to_bare_opponent_shape() {
+    let parsed = parse_oracle_text(
+        "Deal with the Black Guardian \u{2014} When Vislor Turlough enters, you may have an opponent gain control of it. If you do, it's goaded for as long as they control it.\nAt the beginning of your end step, draw a card, then you lose life equal to the number of cards in your hand.\nDoctor's companion (You can have two commanders if the other is the Doctor.)",
+        "Vislor Turlough",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let execute = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("the ETB trigger has a body");
+    match &*execute.effect {
+        Effect::GiveControl { target, recipient } => {
+            assert_eq!(
+                *target,
+                TargetFilter::SelfRef,
+                "GIVE intent kept: target is still the entering creature"
+            );
+            assert_eq!(
+                *recipient,
+                TargetFilter::Opponent,
+                "untargeted 'an opponent' normalizes to bare Opponent"
+            );
+        }
+        other => panic!("expected GiveControl, got {other:?}"),
+    }
+}
+
+/// CR 115.1 + #8057, SHAPE: declared recipients keep their verbatim filter —
+/// the untargeted normalization must not touch "target opponent" / "target
+/// player". Guards against an over-broad rewrite (green at base and after).
+#[test]
+fn give_control_declared_recipients_keep_verbatim_shape() {
+    let none: Vec<String> = vec![];
+    let creature = vec!["Creature".to_string()];
+    let sorcery = vec!["Sorcery".to_string()];
+    let declared_opponent = TargetFilter::Typed(TypedFilter {
+        type_filters: vec![],
+        controller: Some(ControllerRef::Opponent),
+        properties: vec![],
+    });
+
+    // Iroh: the declared "target opponent" inside a "you may have" trigger.
+    let iroh = parse_oracle_text(
+        "When Iroh enters, create a Food token.\nAt the beginning of combat on your turn, you may have target opponent gain control of target permanent you control. When you do, create a 1/1 white Ally creature token. Put a +1/+1 counter on that token for each permanent you own that your opponents control.",
+        "Iroh, Tea Master",
+        &none,
+        &creature,
+        &none,
+    );
+    let execute = iroh.triggers[1]
+        .execute
+        .as_deref()
+        .expect("the combat trigger has a body");
+    match &*execute.effect {
+        Effect::GiveControl { recipient, .. } => assert_eq!(
+            *recipient, declared_opponent,
+            "Iroh's declared recipient is untouched"
+        ),
+        other => panic!("expected GiveControl, got {other:?}"),
+    }
+
+    // Donate + Harmless Offering: the two declared spell shapes.
+    for (name, oracle, expected) in [
+        (
+            "Donate",
+            "Target player gains control of target permanent you control.",
+            TargetFilter::Player,
+        ),
+        (
+            "Harmless Offering",
+            "Target opponent gains control of target permanent you control.",
+            declared_opponent.clone(),
+        ),
+    ] {
+        let parsed = parse_oracle_text(oracle, name, &none, &sorcery, &none);
+        match &*parsed.abilities[0].effect {
+            Effect::GiveControl { recipient, .. } => {
+                assert_eq!(
+                    *recipient, expected,
+                    "{name}'s declared recipient is untouched"
+                )
+            }
+            other => panic!("expected GiveControl for {name}, got {other:?}"),
+        }
+    }
+}
+
+/// CR 115.1c + #8057/F2, SHAPE: Crown of Doom's "Target player other than
+/// this artifact's owner" subject fails closed to `Effect::Unimplemented`
+/// (no player-scoped counterpart to `FilterProp::Another` exists, so the
+/// exclusion is inexpressible — the parser must not report a bare `Player`
+/// recipient as fully supported). Full verbatim MTGJSON Oracle text; the
+/// {2} activated ability is `abilities[0]`, the attack trigger stays a
+/// `Pump` (intact). Reach-guard: Donate's bare "Target player" still lowers
+/// to `GiveControl` (the guard fires on the exclusion, not the player shape).
+#[test]
+fn give_control_player_exclusion_subject_fails_closed_shape() {
+    let none: Vec<String> = vec![];
+    let artifact = vec!["Artifact".to_string()];
+    let sorcery = vec!["Sorcery".to_string()];
+
+    // Crown of Doom: full verbatim Oracle (trigger + {2} activated ability).
+    let crown = parse_oracle_text(
+        "Whenever a creature attacks you or a planeswalker you control, it gets +2/+0 until end of turn.\n{2}: Target player other than this artifact's owner gains control of it. Activate only during your turn.",
+        "Crown of Doom",
+        &none,
+        &artifact,
+        &none,
+    );
+    assert!(
+        matches!(&*crown.abilities[0].effect, Effect::Unimplemented { .. }),
+        "Crown's exclusion subject fails closed, got {:?}",
+        crown.abilities[0].effect
+    );
+    // The attack trigger is untouched by the subject guard.
+    assert_eq!(crown.triggers.len(), 1, "Crown keeps its attack trigger");
+    assert!(
+        matches!(
+            &*crown.triggers[0]
+                .execute
+                .as_deref()
+                .expect("the attack trigger has a body")
+                .effect,
+            Effect::Pump { .. }
+        ),
+        "Crown's trigger still pumps the attacker"
+    );
+
+    // Reach-guard: Donate's bare "Target player" (no exclusion) still lowers.
+    let donate = parse_oracle_text(
+        "Target player gains control of target permanent you control.",
+        "Donate",
+        &none,
+        &sorcery,
+        &none,
+    );
+    assert!(
+        matches!(
+            &*donate.abilities[0].effect,
+            Effect::GiveControl {
+                recipient: TargetFilter::Player,
+                ..
+            }
+        ),
+        "Donate still parses GiveControl{{Player}}, got {:?}",
+        donate.abilities[0].effect
+    );
 }
 
 #[test]
@@ -125683,4 +127007,249 @@ fn gollum_damage_history_subject_uses_printed_order_and_commits_to_gaps() {
             "{source}: {effect:?}"
         );
     }
+}
+
+/// Every `ChangeZone` / `ChangeZoneAll` put over a tracked set in a parsed card,
+/// with its choice timing, in tree order. The shared definition walk reaches
+/// trigger bodies, die rows and sub-ability chains.
+fn tracked_set_put_nodes(parsed: &ParsedAbilities) -> Vec<(Effect, TargetChoiceTiming)> {
+    let mut out = Vec::new();
+    let mut visit = |node: DefinitionNode<'_>| {
+        let DefinitionNode::Ability(def) = node else {
+            return std::ops::ControlFlow::Continue(());
+        };
+        if matches!(
+            &*def.effect,
+            Effect::ChangeZone {
+                target: TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. },
+                ..
+            } | Effect::ChangeZoneAll {
+                target: TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. },
+                ..
+            }
+        ) {
+            out.push(((*def.effect).clone(), def.target_choice_timing));
+        }
+        std::ops::ControlFlow::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut visit);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut visit);
+    }
+    out
+}
+
+const ANZRAGS_RAMPAGE: &str = "Destroy all artifacts you don't control, then exile the top X cards of your library, where X is the number of artifacts that were put into graveyards from the battlefield this turn. You may put a creature card exiled this way onto the battlefield. It gains haste. Return it to your hand at the beginning of the next end step.";
+
+/// CR 608.2c + CR 608.2d: a singular indefinite tracked-set put ("a creature
+/// card exiled this way") is ONE member chosen while the effect is applied:
+/// a single `ChangeZone` over the tracked set, still optional, forwarding the
+/// moved object to "It gains haste" / "Return it", timed at resolution.
+/// Plural and counted forms keep their existing lowering.
+#[test]
+fn put_singular_tracked_set_member_is_a_single_pick() {
+    // Positive: Anzrag's Rampage (verbatim).
+    let def = parse_effect_chain(ANZRAGS_RAMPAGE, AbilityKind::Spell);
+    let mut node = Some(&def);
+    let mut pick = None;
+    while let Some(current) = node {
+        if matches!(
+            &*current.effect,
+            Effect::ChangeZone {
+                target: TargetFilter::TrackedSetFiltered { .. },
+                ..
+            } | Effect::ChangeZoneAll {
+                target: TargetFilter::TrackedSetFiltered { .. },
+                ..
+            }
+        ) {
+            pick = Some(current);
+            break;
+        }
+        node = current.sub_ability.as_deref();
+    }
+    let pick = pick.expect("Anzrag's Rampage must lower a tracked-set put");
+    let Effect::ChangeZone {
+        destination,
+        target: TargetFilter::TrackedSetFiltered { filter, .. },
+        up_to,
+        ..
+    } = &*pick.effect
+    else {
+        panic!(
+            "\"a creature card exiled this way\" must be a single ChangeZone, got {:?}",
+            pick.effect
+        );
+    };
+    assert_eq!(*destination, Zone::Battlefield);
+    assert!(
+        !up_to,
+        "the pick is optional through \"you may\", not up-to"
+    );
+    assert!(
+        typed_leg(filter).is_some_and(|tf| tf.type_filters == vec![TypeFilter::Creature]),
+        "the pick keeps its creature filter, got {filter:?}"
+    );
+    assert!(pick.optional, "\"You may put\" stays optional");
+    assert!(
+        pick.forward_result,
+        "the moved creature is forwarded to \"It gains haste\" / \"Return it\""
+    );
+    assert_eq!(pick.target_choice_timing, TargetChoiceTiming::Resolution);
+
+    // Negative (printed): Zimone's Experiment's "put all … revealed this way"
+    // puts stay whole-set moves.
+    let zimone = parse_printed(
+        "Zimone's Experiment",
+        &["Sorcery"],
+        &[],
+        "Look at the top five cards of your library. You may reveal up to two creature and/or land cards from among them, then put the rest on the bottom of your library in a random order. Put all land cards revealed this way onto the battlefield tapped and put all creature cards revealed this way into your hand.",
+    );
+    let nodes = tracked_set_put_nodes(&zimone);
+    assert_eq!(nodes.len(), 2, "{nodes:?}");
+    assert!(
+        nodes
+            .iter()
+            .all(|(effect, _)| matches!(effect, Effect::ChangeZoneAll { .. })),
+        "{nodes:?}"
+    );
+
+    // Negative (printed): Mind Roots' counted "up to one" pick stays a
+    // single up-to ChangeZone.
+    let mind_roots = parse_printed(
+        "Mind Roots",
+        &["Sorcery"],
+        &[],
+        "Target player discards two cards. Put up to one land card discarded this way onto the battlefield tapped under your control.",
+    );
+    let nodes = tracked_set_put_nodes(&mind_roots);
+    assert_eq!(nodes.len(), 1, "{nodes:?}");
+    assert!(
+        matches!(&nodes[0].0, Effect::ChangeZone { up_to: true, .. }),
+        "Mind Roots' pick stays up-to: {nodes:?}"
+    );
+}
+
+/// CR 608.2c: each printed singular "a/an <type> card … this way" / "from
+/// among them" put whose lowering this change moves is a single `ChangeZone`
+/// pick over the tracked set, and no tracked-set node of the card stays a
+/// whole-set `ChangeZoneAll`.
+#[test]
+fn singular_from_among_and_this_way_puts_are_single_picks() {
+    let cases: [(&str, &str, &[&str], &[&str]); 7] = [
+        (
+            "Aminatou's Augury",
+            "Exile the top eight cards of your library. You may put a land card from among them onto the battlefield. Until end of turn, for each nonland card type, you may cast a spell of that type from among the exiled cards without paying its mana cost.",
+            &["Sorcery"],
+            &[],
+        ),
+        (
+            "Elvish Elegy",
+            "Mill three cards, then each creature card in your graveyard perpetually gets +1/+1. You may put an Elf or land card from among the milled cards into your hand.",
+            &["Kindred", "Sorcery"],
+            &["Elf"],
+        ),
+        (
+            "Glint Raker",
+            "Flying\nThis creature gets +X/+0, where X is the greatest mana value among artifacts you control.\nWhenever this creature deals combat damage to a player, you may reveal that many cards from the top of your library. Put an artifact card revealed this way into your hand and the rest into your graveyard.",
+            &["Creature"],
+            &["Drake"],
+        ),
+        (
+            "Itazura, Lingering Wick",
+            "At the beginning of your upkeep, exile the top three cards of your library. Each opponent secretly chooses a number 0 or greater. Then those numbers are revealed. Choose an opponent with the highest number. Itazura deals that much damage to them, then they may cast a spell from among those cards without paying its mana cost. You put a card from among them that wasn't cast this way into your hand.",
+            &["Legendary", "Creature"],
+            &["Spirit"],
+        ),
+        (
+            "Journey to the Lost City",
+            "At the beginning of your upkeep, exile the top four cards of your library, then roll a d20.\n1\u{2014}9 | You may put a land card from among those cards onto the battlefield.\n10\u{2014}19 | Create a 2/2 green Wolf creature token, then put a +1/+1 counter on it for each creature card among those cards.\n20 | Put all permanent cards exiled with this enchantment onto the battlefield, then sacrifice it.",
+            &["Enchantment"],
+            &[],
+        ),
+        (
+            "Lonis, Cryptozoologist",
+            "Whenever another nontoken creature you control enters, investigate.\n{T}, Sacrifice X Clues: Target opponent reveals the top X cards of their library. You may put a nonland permanent card with mana value X or less from among them onto the battlefield under your control. That player puts the rest on the bottom of their library in a random order.",
+            &["Legendary", "Creature"],
+            &["Snake", "Elf", "Scout"],
+        ),
+        (
+            "Lord of the Void",
+            "Flying\nWhenever this creature deals combat damage to a player, exile the top seven cards of that player's library, then put a creature card from among them onto the battlefield under your control.",
+            &["Creature"],
+            &["Demon"],
+        ),
+    ];
+    for (name, oracle, types, subtypes) in cases {
+        let nodes = tracked_set_put_nodes(&parse_printed(name, types, subtypes, oracle));
+        assert!(
+            nodes.iter().any(|(effect, timing)| matches!(
+                (effect, timing),
+                (Effect::ChangeZone { .. }, TargetChoiceTiming::Resolution)
+            )),
+            "{name}: expected a resolution-timed single ChangeZone pick, got {nodes:?}"
+        );
+        assert!(
+            nodes
+                .iter()
+                .all(|(effect, _)| !matches!(effect, Effect::ChangeZoneAll { .. })),
+            "{name}: the singular put must not lower to a whole-set move, got {nodes:?}"
+        );
+    }
+}
+
+/// CR 608.2d + CR 115.10a: a non-targeted pick from a published tracked set is
+/// chosen while the effect is applied, so it is `Resolution`-timed even with
+/// no singular change (Xenagos's "any number of", Mind Roots' "up to one").
+/// A mill-continuation pick builds its own definition and keeps its timing.
+#[test]
+fn tracked_set_member_picks_are_resolution_timed() {
+    let xenagos = parse_printed(
+        "Xenagos, the Reveler",
+        &["Legendary", "Planeswalker"],
+        &["Xenagos"],
+        "[+1]: Add X mana in any combination of {R} and/or {G}, where X is the number of creatures you control.\n[0]: Create a 2/2 red and green Satyr creature token with haste.\n[\u{2212}6]: Exile the top seven cards of your library. You may put any number of creature and/or land cards from among them onto the battlefield.",
+    );
+    let mind_roots = parse_printed(
+        "Mind Roots",
+        &["Sorcery"],
+        &[],
+        "Target player discards two cards. Put up to one land card discarded this way onto the battlefield tapped under your control.",
+    );
+    let anzrag = parse_printed("Anzrag's Rampage", &["Sorcery"], &[], ANZRAGS_RAMPAGE);
+    for (name, parsed) in [
+        ("Xenagos, the Reveler", &xenagos),
+        ("Mind Roots", &mind_roots),
+        ("Anzrag's Rampage", &anzrag),
+    ] {
+        let nodes = tracked_set_put_nodes(parsed);
+        assert_eq!(nodes.len(), 1, "{name}: {nodes:?}");
+        assert!(
+            matches!(
+                &nodes[0],
+                (Effect::ChangeZone { .. }, TargetChoiceTiming::Resolution)
+            ),
+            "{name}: {nodes:?}"
+        );
+    }
+
+    // Negative: Ravenous Gigamole's mill-continuation pick is built by the
+    // continuation, not the timing classifier, and keeps its Stack default.
+    let gigamole = parse_printed(
+        "Ravenous Gigamole",
+        &["Creature"],
+        &["Mole", "Horror"],
+        "When this creature enters, mill three cards. You may put a creature card from among the cards milled this way into your hand. If you don't, put a +1/+1 counter on this creature. (To mill a card, put the top card of your library into your graveyard.)",
+    );
+    let nodes = tracked_set_put_nodes(&gigamole);
+    assert_eq!(nodes.len(), 1, "{nodes:?}");
+    assert!(
+        matches!(
+            &nodes[0],
+            (Effect::ChangeZone { .. }, TargetChoiceTiming::Stack)
+        ),
+        "{nodes:?}"
+    );
 }
