@@ -930,6 +930,8 @@
     "collapsePanel": "Collapse stack panel",
     "expandPanelWithCount": "Show the stack ({{count}}), next: {{next}}",
     "allTargets": "All targets",
+    "allTargetsIllegal": "All targets illegal",
+    "allTargetsIllegalAnnouncement": "{{name}}: all targets illegal",
     "moreTargets_one": "+{{count}} more",
     "moreTargets_other": "+{{count}} more",
     "moreTargets_few": "+{{count}} more",

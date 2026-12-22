@@ -894,6 +894,8 @@
     "collapsePanel": "Comprimi il pannello della pila",
     "expandPanelWithCount": "Mostra la pila ({{count}}), prossimo: {{next}}",
     "allTargets": "Tutti i bersagli",
+    "allTargetsIllegal": "Tutti i bersagli sono illegali",
+    "allTargetsIllegalAnnouncement": "{{name}}: tutti i bersagli sono illegali",
     "moreTargets_one": "+{{count}} altro",
     "moreTargets_other": "+{{count}} altri",
     "moreTargets_few": "+{{count}} altri",

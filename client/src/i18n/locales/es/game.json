@@ -894,6 +894,8 @@
     "collapsePanel": "Contraer el panel de la pila",
     "expandPanelWithCount": "Mostrar la pila ({{count}}), siguiente: {{next}}",
     "allTargets": "Todos los objetivos",
+    "allTargetsIllegal": "Todos los objetivos son ilegales",
+    "allTargetsIllegalAnnouncement": "{{name}}: todos los objetivos son ilegales",
     "moreTargets_one": "+{{count}} más",
     "moreTargets_other": "+{{count}} más",
     "moreTargets_few": "+{{count}} más",

@@ -894,6 +894,8 @@
     "collapsePanel": "Réduire le panneau de la pile",
     "expandPanelWithCount": "Afficher la pile ({{count}}), prochain : {{next}}",
     "allTargets": "Toutes les cibles",
+    "allTargetsIllegal": "Toutes les cibles sont illégales",
+    "allTargetsIllegalAnnouncement": "{{name}} : toutes les cibles sont illégales",
     "moreTargets_one": "+{{count}} de plus",
     "moreTargets_other": "+{{count}} de plus",
     "moreTargets_few": "+{{count}} de plus",

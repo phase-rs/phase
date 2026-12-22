@@ -894,6 +894,8 @@
     "collapsePanel": "Stapelleiste einklappen",
     "expandPanelWithCount": "Stapel anzeigen ({{count}}), als Nächstes: {{next}}",
     "allTargets": "Alle Ziele",
+    "allTargetsIllegal": "Alle Ziele illegal",
+    "allTargetsIllegalAnnouncement": "{{name}}: Alle Ziele illegal",
     "moreTargets_one": "+{{count}} weiteres",
     "moreTargets_other": "+{{count}} weitere",
     "moreTargets_few": "+{{count}} weitere",

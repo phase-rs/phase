@@ -894,6 +894,8 @@
     "collapsePanel": "Recolher o painel da pilha",
     "expandPanelWithCount": "Mostrar a pilha ({{count}}), próximo: {{next}}",
     "allTargets": "Todos os alvos",
+    "allTargetsIllegal": "Todos os alvos são ilegais",
+    "allTargetsIllegalAnnouncement": "{{name}}: todos os alvos são ilegais",
     "moreTargets_one": "+{{count}} mais",
     "moreTargets_other": "+{{count}} mais",
     "moreTargets_few": "+{{count}} mais",

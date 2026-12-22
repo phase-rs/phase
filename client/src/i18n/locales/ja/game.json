@@ -930,6 +930,8 @@
     "collapsePanel": "スタックパネルを折りたたむ",
     "expandPanelWithCount": "スタックを表示（{{count}}件）、次: {{next}}",
     "allTargets": "すべての対象",
+    "allTargetsIllegal": "すべての対象が不適正",
+    "allTargetsIllegalAnnouncement": "{{name}}：すべての対象が不適正",
     "moreTargets_one": "他{{count}}件",
     "moreTargets_other": "他{{count}}件",
     "moreTargets_few": "他{{count}}件",

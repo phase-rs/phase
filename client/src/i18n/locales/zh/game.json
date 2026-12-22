@@ -2892,6 +2892,8 @@
     "dockRight": "将堆叠停靠在右侧",
     "expandPanelWithCount": "显示堆叠（{{count}}），下一个：{{next}}",
     "allTargets": "全部目标",
+    "allTargetsIllegal": "所有目标均不合法",
+    "allTargetsIllegalAnnouncement": "{{name}}：所有目标均不合法",
     "moreTargets_one": "另有{{count}}个",
     "moreTargets_other": "另有{{count}}个",
     "moreTargets_few": "另有{{count}}个",
