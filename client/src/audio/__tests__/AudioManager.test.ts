@@ -513,7 +513,7 @@ describe("AudioManager", () => {
     ["three draws at once", 3, 1.45],
   ])("plays %s at the theme's draw level", async (_, count, boost) => {
     const { volume } = PLANESWALKER_THEME.sfx.find((entry) => entry.eventType === "CardDrawn")!;
-    expect(volume).toBeLessThan(1);
+    expect(volume ?? 1).toBeLessThan(1);
     audioManager.warmUp();
     await audioManager.preloadSfx();
     mockCreateGain.mockClear();
