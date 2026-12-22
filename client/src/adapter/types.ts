@@ -4434,6 +4434,8 @@ export type GameEvent =
   | { type: "ShortcutRepetition"; data: { controller: PlayerId; repetition: number } }
   | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number; source_incarnation?: number; target_incarnation?: number } }
   | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number } }
+  // CR 707.10: a copy of a spell was put on the stack; it was not cast.
+  | { type: "SpellCopied"; data: { card_id: CardId; controller: PlayerId; object_id: ObjectId; original_id: ObjectId } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }
   | { type: "SpellCastCancelled"; data: { player_id: PlayerId; object_id: ObjectId; returned_to: Zone | null } }
   | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number } }
