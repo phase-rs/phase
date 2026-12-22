@@ -122,6 +122,7 @@ export class ArrowStage {
   private frame = 0;
   private stillFrames = 0;
   private lastFrame = 0;
+  private drawnAt = 0;
   private struckUntil = 0;
   private struckRun: number | null = null;
   private struck = false;
@@ -219,8 +220,9 @@ export class ArrowStage {
     if (this.frame === 0) this.frame = requestAnimationFrame(this.tick);
   };
 
-  /** Cards and plates can change size without anything else happening. */
-  private readonly sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => this.wake());
+  /** Reports after the page is laid out and before it is painted. Cards and plates can
+   *  change size without anything else happening, and `tick` asks for a report each frame. */
+  private readonly sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => this.catchUp());
   private readonly sized = new Set<Element>();
 
   private watchSizes(): void {
@@ -248,6 +250,26 @@ export class ArrowStage {
     this.stopWatching = null;
   }
 
+  /** The board fits its cards in frames of its own, which can come after this one's `tick`.
+   *  Draws again then, so no arrow is painted where its card no longer is. */
+  private catchUp(): void {
+    if (!this.input || this.arrows.size === 0) return;
+    const seen: Seen = new Map();
+    const moved = [...this.arrows.values()].some(({ leaving, from, to }) => !leaving && [from, to].some(({ found, missing }) => {
+      const rect = found && !missing ? rectOf(found.element, seen) : null;
+      return found && rect && Math.abs(rect.left - found.rect.left) + Math.abs(rect.top - found.rect.top)
+        + Math.abs(rect.width - found.rect.width) + Math.abs(rect.height - found.rect.height) > 0.5;
+    }));
+    if (!moved) return;
+    if (this.showsSomething(this.input)) this.draw(this.input, this.drawnAt, 0);
+    this.wake();
+  }
+
+  /** Nothing of a combat that has dealt its damage shows, whatever moves meanwhile. */
+  private showsSomething({ damageDone }: StageInput): boolean {
+    return !(damageDone || this.struck) || [...this.arrows.values()].some(({ strength }) => strength > 0);
+  }
+
   private readonly tick = (now: number): void => {
     this.frame = 0;
     const input = this.input;
@@ -256,8 +278,7 @@ export class ArrowStage {
     this.lastFrame = now;
     this.noteStrike(input, now);
 
-    // Nothing of a combat that has dealt its damage shows, whatever moves meanwhile.
-    if ((input.damageDone || this.struck) && [...this.arrows.values()].every(({ strength }) => strength === 0)) {
+    if (!this.showsSomething(input)) {
       for (const [key, arrow] of this.arrows) {
         if (!arrow.leaving) continue;
         arrow.drawing.group.remove();
@@ -267,6 +288,16 @@ export class ArrowStage {
       return;
     }
 
+    const busy = this.draw(input, now, elapsed);
+    this.watchSizes();
+    this.sizes?.unobserve(document.documentElement);
+    this.sizes?.observe(document.documentElement);
+    this.rest(busy || this.struck || input.run !== null);
+  };
+
+  /** Finds every end and draws every arrow. True while one has further to go. */
+  private draw(input: StageInput, now: number, elapsed: number): boolean {
+    this.drawnAt = now;
     // All reading first, then all writing, so the page is laid out once.
     const seen: Seen = new Map();
     const matches = new Map<string, NodeListOf<Element>>();
@@ -292,9 +323,8 @@ export class ArrowStage {
       }
     }
     this.cutLabels(labels);
-    this.watchSizes();
-    this.rest(busy || this.struck || input.run !== null);
-  };
+    return busy;
+  }
 
   /** Asks for the next frame, or stops until something moves again. */
   private rest(busy: boolean): void {

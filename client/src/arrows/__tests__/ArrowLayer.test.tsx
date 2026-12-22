@@ -20,6 +20,8 @@ describe("ArrowLayer", () => {
   let boxes: Map<Element, DOMRect>;
   let frames: Map<number, FrameRequestCallback>;
   let clock: number;
+  /** What the page's size observers would be told before it is painted. */
+  let reports: (() => void)[];
 
   beforeEach(() => {
     boxes = new Map();
@@ -29,6 +31,13 @@ describe("ArrowLayer", () => {
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
       frames.set(++id, callback);
       return id;
+    });
+    reports = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { reports.push(callback); }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
     });
     vi.spyOn(window, "cancelAnimationFrame").mockImplementation((frame) => { frames.delete(frame); });
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
@@ -48,6 +57,7 @@ describe("ArrowLayer", () => {
     });
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   function place(attribute: "objectId" | "playerHud", id: number, x: number, y: number): HTMLElement {
@@ -263,6 +273,18 @@ describe("ArrowLayer", () => {
     expect(tip("21:30").y).toBe(tip("20:30").y);
     expect(tip("20:30").x - tip("21:30").x).toBeGreaterThanOrEqual(12);
     expect(inside(tip("20:30"), boxes.get(attacker)!)).toBe(true);
+  });
+
+  it("is on its card in the very frame that the board moves it, also after the layer has drawn", () => {
+    twoAttackers();
+    const bears = place("objectId", 20, 250, 200);
+    show(game({}, { blocks: [[20, HILL_GIANT]] }));
+    settle();
+    frames.clear();
+    boxes.set(bears, new DOMRect(700, 90, 80, 60));
+    act(() => { for (const report of reports) report(); });
+    expect(inside(start("20:100"), boxes.get(bears)!)).toBe(true);
+    settle();
   });
 
   it("leaves once, without a trace", () => {
