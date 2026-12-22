@@ -4368,6 +4368,7 @@ impl AdvanceOperands for SpellContext {
             triggering_spell,
             source_ability_provenance: _,
             announced_this_ability: _,
+            copied_face: _,
             linked_exile_reader,
             prior_player_choices: _,
             table_quality_choice_seat: _,

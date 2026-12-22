@@ -46046,6 +46046,24 @@ impl PendingReplacement {
         }
     }
 
+    /// CR 708.5: the source of a parked token event may be face down by now, so the choosing
+    /// player's view must not name the card it copied.
+    pub(crate) fn redact_copied_faces(&mut self) {
+        let boundary = self.delivery_boundary.as_deref_mut().map(|boundary| {
+            let (ReplacementBoundary::Event(event)
+            | ReplacementBoundary::FinalSpellMove { event, .. }) = boundary;
+            event
+        });
+        for event in std::iter::once(&mut self.proposed).chain(boundary) {
+            if let ProposedEvent::CreateToken { spec, appended, .. } = event {
+                spec.copied_face = None;
+                for batch in appended {
+                    batch.spec.copied_face = None;
+                }
+            }
+        }
+    }
+
     /// CR 730.3c: the mutable proposal or its pinned boundary can name a
     /// physical departure; admission must check both.
     pub(crate) fn carries_merge_departure(&self) -> bool {
@@ -60767,11 +60785,8 @@ mod tests {
         );
     }
 
-    /// SHAPE (serialized resume state): the compound token-event cursor rides a
-    /// counter-additions completion across a pause, so it must round-trip.
-    #[test]
-    fn continue_token_event_delivery_serde_roundtrip() {
-        let spec = TokenSpec {
+    fn squirrel_spec() -> TokenSpec {
+        TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             characteristics: crate::types::proposed_event::TokenCharacteristics {
@@ -60795,7 +60810,15 @@ mod tests {
             source_id: ObjectId(3),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
-        };
+            copied_face: None,
+        }
+    }
+
+    /// SHAPE (serialized resume state): the compound token-event cursor rides a
+    /// counter-additions completion across a pause, so it must round-trip.
+    #[test]
+    fn continue_token_event_delivery_serde_roundtrip() {
+        let spec = squirrel_spec();
         let action = PendingCounterPostAction::ContinueTokenEventDelivery {
             delivery: Box::new(PendingTokenEventDelivery {
                 remaining: vec![PositionedTokenBatch {
@@ -86951,6 +86974,46 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             legacy.unrepresentable_life_change,
             UnrepresentablePolicy::IgnoreImpossible
         );
+    }
+
+    /// CR 708.5: a second order prompt can keep the earlier event too.
+    #[test]
+    fn redacting_copied_faces_covers_every_token_event_of_a_parked_record() {
+        let mut spec = squirrel_spec();
+        spec.copied_face = Some(PrintedCardRef {
+            oracle_id: "id".to_string(),
+            face_name: "Ginger, Queen of Sweets".to_string(),
+        });
+        let batch = TokenBatch {
+            redirected_to: None,
+            owner: PlayerId(0),
+            spec: Box::new(spec.clone()),
+            copy: None,
+            enter_tapped: EtbTapState::Unspecified,
+            count: 1,
+            applied: HashSet::new(),
+        };
+        let event = ProposedEvent::CreateToken {
+            redirected_to: None,
+            owner: PlayerId(0),
+            spec: Box::new(spec),
+            copy: None,
+            enter_tapped: EtbTapState::Unspecified,
+            count: 1,
+            appended: vec![batch],
+            applied: HashSet::new(),
+        };
+        let mut parked = pending_life_gain_replacement(UnrepresentablePolicy::IgnoreImpossible);
+        parked.proposed = event;
+        parked.pin_delivery_boundary();
+        let faces = |parked: &PendingReplacement| {
+            let json = serde_json::to_string(parked).unwrap();
+            json.matches("copied_face").count()
+        };
+        assert_eq!(faces(&parked), 4);
+        parked.redact_copied_faces();
+        assert!(parked.delivery_boundary.is_some());
+        assert_eq!(faces(&parked), 0);
     }
 
     /// Wire shape of the parked token-substitute record: it round-trips, is

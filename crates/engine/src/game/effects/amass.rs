@@ -227,6 +227,7 @@ fn create_army_token(
         controller: ability.controller,
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        copied_face: None,
     };
 
     let proposed = ProposedEvent::CreateToken {
@@ -432,6 +433,7 @@ mod tests {
                     sacrifice_at: None,
                     source_id: ObjectId(0),
                     controller: P0,
+                    copied_face: None,
                 },
                 crate::types::ability::AdditionalTokenSpec::proportional_count(),
             );

@@ -11,16 +11,19 @@ use engine::game::printed_cards::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::types::ability::{ContinuousModification, TargetFilter, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card::TokenImageRef;
 use engine::types::game_state::{
-    CastingVariant, CopiedCardData, PersistedGameState, PersistedRestoreFinalization,
-    ReplacementChoiceKind, WaitingFor,
+    CastPaymentMode, CastingVariant, CopiedCardData, PersistedGameState,
+    PersistedRestoreFinalization, ReplacementCandidateSummary, ReplacementChoiceKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::proposed_event::ProposedEvent;
 use engine::types::zones::Zone;
 use serde_json::Value;
 
@@ -1123,4 +1126,582 @@ fn copy_effect_writes_an_empty_printed_reference_as_null() {
     // Loading a save uses a missing key to recognize copies written by v0.1.35
     // and earlier, so the key must always be written.
     assert_eq!(json.get("printed_ref"), Some(&Value::Null));
+}
+
+const QUEEN: &str = "Hornet Queen";
+const GINGER: &str = "Ginger, Queen of Sweets";
+const CAVALRY: &str = "Drogskol Cavalry";
+const INSTIGATOR: &str = "Goblin Instigator";
+const ALTERATION: &str = "Metamorphic Alteration";
+const SLIP: &str = "Slip Out the Back";
+const CYBER: &str = "Cyber Conversion";
+const WEAVE: &str = "Mirrorweave";
+const ART: &str = "right art";
+const NO_ART: &str = "no art";
+
+/// P0 is the active player and has `field` and `hand`. P1 has `foes` and an answer to everything.
+fn token_board(phase: Phase, field: &[&str], hand: &[&str], foes: &[&str]) -> GameRunner {
+    let answers = [SLIP, "Unsummon", CYBER, WEAVE, "Disenchant", "Murder"];
+    let mut scenario = scenario_at(phase, 0);
+    for (player, zone, names) in [
+        (P0, Zone::Battlefield, field),
+        (P0, Zone::Hand, hand),
+        (P1, Zone::Battlefield, foes),
+        (P1, Zone::Hand, &answers[..]),
+        (P0, Zone::Library, &["Forest"; 3][..]),
+        (P1, Zone::Library, &["Forest"; 3][..]),
+    ] {
+        for name in names {
+            scenario.add_real_card(player, name, zone, db());
+        }
+    }
+    build(scenario)
+}
+
+/// The first of `player`'s cards with this printed name.
+fn card(runner: &GameRunner, player: PlayerId, name: &str) -> ObjectId {
+    let objects = runner.state().objects.values();
+    objects
+        .filter(|object| object.owner == player && object.base_name == name)
+        .map(|object| object.id)
+        .min()
+        .unwrap()
+}
+
+fn fund_any(runner: &mut GameRunner, player: PlayerId, colors: &[ManaType]) {
+    for &color in colors {
+        let mana = ManaUnit::new(color, ObjectId(0), false, vec![]);
+        runner.state_mut().add_mana_to_pool(player, mana).unwrap();
+    }
+}
+
+/// P0's card `name` becomes a copy of P1's `donor`.
+fn alter(runner: &mut GameRunner, name: &str, donor: &str) -> ObjectId {
+    let (aura, source) = (card(runner, P0, ALTERATION), card(runner, P0, name));
+    let donor = card(runner, P1, donor);
+    fund(runner, ManaType::Blue, 2);
+    let cast = runner.cast(aura).target_object(source).copy_target(donor);
+    cast.resolve().assert_zone(&[aura], Zone::Battlefield);
+    source
+}
+
+/// P0 casts Mythos of Illuna on P1's `donor`.
+fn mythos_token(runner: &mut GameRunner, donor: &str) -> ObjectId {
+    let (mythos, donor) = (
+        card(runner, P0, "Mythos of Illuna"),
+        card(runner, P1, donor),
+    );
+    fund(runner, ManaType::Blue, 4);
+    runner.cast(mythos).target_object(donor).commit();
+    runner.pass_both_players();
+    let tokens: Vec<_> = runner.state().battlefield.iter().copied().collect();
+    let made = |id: &ObjectId| runner.state().objects[id].is_token;
+    tokens.into_iter().find(made).expect("Mythos makes a token")
+}
+
+/// P1 casts `answer` on `target`. It resolves, and what waits on the stack still waits.
+fn respond(runner: &mut GameRunner, answer: &str, target: ObjectId) {
+    let waiting = runner.state().stack.len();
+    if !matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1) {
+        runner.pass_holding_team().unwrap();
+    }
+    let color = match answer {
+        "Disenchant" => ManaType::White,
+        "Murder" => ManaType::Black,
+        _ => ManaType::Blue,
+    };
+    let spell = card(runner, P1, answer);
+    let cost = runner.state().objects[&spell].mana_cost.mana_value();
+    fund_any(runner, P1, &vec![color; cost as usize]);
+    runner.cast(spell).target_object(target).commit();
+    runner.pass_both_players();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), waiting, "{answer}");
+}
+
+/// P1 answers with `answer`, after which `source` no longer is what it was.
+fn answer_source(runner: &mut GameRunner, answer: &str, source: ObjectId) {
+    let target = match answer {
+        "Disenchant" => card(runner, P0, ALTERATION),
+        WEAVE => card(runner, P1, BEARS),
+        _ => source,
+    };
+    respond(runner, answer, target);
+    let object = runner.state().objects.get(&source);
+    let changed = match answer {
+        SLIP => object.is_some_and(|now| now.is_phased_out_permanent()),
+        CYBER => object.is_some_and(|now| now.face_down && now.printed_ref.is_none()),
+        WEAVE => object.is_some_and(|now| now.name == BEARS),
+        "Disenchant" => object.is_some_and(|now| now.layer1_copy_effect.is_none()),
+        _ => object.is_none_or(|now| now.zone == Zone::Hand),
+    };
+    assert!(changed, "{answer}");
+}
+
+/// The mana value and the art of each `token` that P0 has once the waiting ability resolves.
+fn made(runner: &mut GameRunner, token: &str, source: &str) -> Vec<(u32, &'static str)> {
+    runner.resolve_top();
+    let objects = runner.state().battlefield.iter();
+    objects
+        .map(|id| &runner.state().objects[id])
+        .filter(|object| object.is_token && object.controller == P0 && object.name == token)
+        .map(|object| {
+            let art = object.token_image_ref.as_ref().map(|image| {
+                let id = &image.preset_id;
+                engine::game::token_presets::known_token_preset_by_id(id).unwrap()
+            });
+            let art = match art {
+                None => NO_ART,
+                Some(preset) if preset.source_card_names.iter().any(|name| name == source) => ART,
+                Some(_) => "other art",
+            };
+            (object.mana_cost.mana_value(), art)
+        })
+        .collect()
+}
+
+/// Notes in `wrong` when the waiting ability makes something else, in play or after a load.
+fn check(
+    wrong: &mut Vec<String>,
+    case: &str,
+    runner: &GameRunner,
+    (token, source): (&str, &str),
+    expected: &[(u32, &str)],
+) {
+    let live = GameRunner::from_state(runner.state().clone());
+    for (when, mut runner) in [("live", live), ("loaded", restore_saved_copy(save(runner)))] {
+        let made = made(&mut runner, token, source);
+        if made != expected {
+            wrong.push(format!("{case}, {when}: {made:?}, not {expected:?}"));
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum GingerSource {
+    Copy,
+    Printed,
+    UnderGemrazer,
+    Token,
+}
+
+/// P0 is the monarch, and at P1's upkeep Ginger's trigger waits. It comes from P0's `source`.
+fn ginger_trigger(
+    source: GingerSource,
+    rule: CopiedCardData,
+    field: &[&str],
+) -> (GameRunner, ObjectId) {
+    let printed = matches!(source, GingerSource::Printed | GingerSource::UnderGemrazer);
+    let hand = [ALTERATION, "Gemrazer", "Mythos of Illuna"];
+    let foes: &[&str] = if printed { &[BEARS] } else { &[GINGER, BEARS] };
+    let own = if printed { GINGER } else { QUEEN };
+    let field = [&[own], field].concat();
+    let mut runner = token_board(Phase::PostCombatMain, &field, &hand, foes);
+    runner.state_mut().copied_card_data = rule;
+    let id = match source {
+        GingerSource::Copy => alter(&mut runner, QUEEN, GINGER),
+        GingerSource::Printed => card(&runner, P0, GINGER),
+        GingerSource::Token => mythos_token(&mut runner, GINGER),
+        GingerSource::UnderGemrazer => {
+            let (gemrazer, ginger) = (card(&runner, P0, "Gemrazer"), card(&runner, P0, GINGER));
+            fund(&mut runner, ManaType::Green, 3);
+            let cast = runner
+                .cast(gemrazer)
+                .casting_variant(CastingVariant::Mutate);
+            let cast = cast.alternative_cast(AlternativeCastDecision::Alternative);
+            cast.target_object(ginger).commit();
+            runner.advance_until_stack_empty();
+            let side = MergeSide::Top;
+            runner
+                .act(GameAction::ChooseMutateMergeSide { side })
+                .unwrap();
+            runner.pass_both_players();
+            assert_face(&runner.state().objects[&ginger], "Gemrazer");
+            ginger
+        }
+    };
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    runner.state_mut().monarch = Some(P0);
+    while runner.state().phase != Phase::Upkeep {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, id);
+    (runner, id)
+}
+
+/// The Gingerbrute costs {1}, and its catalog entry is where that cost comes from. CR 113.7a: what
+/// happens to Ginger while her trigger waits does not change it.
+#[test]
+fn a_waiting_ginger_trigger_makes_a_gingerbrute_that_costs_one_whatever_happens_to_its_source() {
+    use GingerSource::*;
+    let mut wrong = Vec::new();
+    for (source, answers) in [
+        (Copy, &[SLIP, "Unsummon", CYBER, WEAVE, "Disenchant"][..]),
+        (Printed, &[SLIP, "Unsummon", CYBER, WEAVE]),
+        (Token, &["Unsummon"]),
+        (UnderGemrazer, &[""]),
+    ] {
+        for answer in answers {
+            let (mut runner, id) = ginger_trigger(source, CopiedCardData::BroughtByAbility, &[]);
+            if !answer.is_empty() {
+                answer_source(&mut runner, answer, id);
+            }
+            let case = format!("{source:?} {answer}");
+            check(
+                &mut wrong,
+                &case,
+                &runner,
+                ("Gingerbrute", GINGER),
+                &[(1, ART)],
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// P0 activates the first ability that `source` has now.
+fn activate_first(runner: &mut GameRunner, source: ObjectId, colors: &[ManaType]) {
+    fund_any(runner, P0, colors);
+    let ability = GameAction::ActivateAbility {
+        source_id: source,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    runner.act(ability).unwrap();
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, source);
+}
+
+/// Hornet Queen is a copy of Drogskol Cavalry, and "{3}{W}: Create a 1/1 white Spirit creature
+/// token with flying." waits.
+fn cavalry_ability(rule: CopiedCardData) -> (GameRunner, ObjectId) {
+    let foes = [CAVALRY, BEARS];
+    let mut runner = token_board(Phase::PostCombatMain, &[QUEEN], &[ALTERATION], &foes);
+    runner.state_mut().copied_card_data = rule;
+    let queen = alter(&mut runner, QUEEN, CAVALRY);
+    activate_first(&mut runner, queen, &[ManaType::White; 4]);
+    (runner, queen)
+}
+
+const SPIRIT: (&str, &str) = ("Spirit", CAVALRY);
+
+#[test]
+fn an_activated_ability_of_a_copy_keeps_the_token_art_of_the_copied_card() {
+    let mut wrong = Vec::new();
+    let (mut runner, queen) = cavalry_ability(CopiedCardData::BroughtByAbility);
+    answer_source(&mut runner, "Disenchant", queen);
+    check(&mut wrong, "copy ended", &runner, SPIRIT, &[(0, ART)]);
+
+    // The cost sacrifices the source, so the copy is gone before the ability resolves.
+    let mut runner = token_board(
+        Phase::PostCombatMain,
+        &[QUEEN],
+        &[ALTERATION],
+        &["Broodspinner"],
+    );
+    let queen = alter(&mut runner, QUEEN, "Broodspinner");
+    let cost = [[ManaType::Black; 3], [ManaType::Green; 3]].concat();
+    activate_first(&mut runner, queen, &cost);
+    assert_eq!(runner.state().objects[&queen].zone, Zone::Graveyard);
+    // One Insect for the creature card and one for the Aura.
+    let insect = ("Insect", "Broodspinner");
+    check(&mut wrong, "sacrificed", &runner, insect, &[(0, ART); 2]);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn an_enters_trigger_of_a_copy_keeps_the_token_art_of_the_copied_card() {
+    let goblin = ("Goblin", INSTIGATOR);
+    let mut wrong = Vec::new();
+    let hand = [CLONE, "Mythos of Illuna"];
+    let start = || token_board(Phase::PostCombatMain, &[], &hand, &[INSTIGATOR, BEARS]);
+
+    let mut runner = start();
+    let clone = card(&runner, P0, CLONE);
+    let donor = card(&runner, P1, INSTIGATOR);
+    fund(&mut runner, ManaType::Blue, 4);
+    runner.cast(clone).commit();
+    runner.pass_both_players();
+    let copy = GameAction::ChooseReplacement { index: 0 };
+    runner.act(copy).unwrap();
+    let target = Some(TargetRef::Object(donor));
+    runner.act(GameAction::ChooseTarget { target }).unwrap();
+    assert_face(&runner.state().objects[&clone], INSTIGATOR);
+    assert_eq!(runner.state().stack.len(), 1);
+    answer_source(&mut runner, "Unsummon", clone);
+    check(&mut wrong, "Clone", &runner, goblin, &[(0, ART)]);
+
+    let token_trigger = |answer| {
+        let mut runner = start();
+        let token = mythos_token(&mut runner, INSTIGATOR);
+        assert_eq!(runner.state().stack.len(), 1);
+        answer_source(&mut runner, answer, token);
+        runner
+    };
+    let runner = token_trigger(WEAVE);
+    check(&mut wrong, "token copy", &runner, goblin, &[(0, ART)]);
+    // Only in play: a save with a face-down token copy that has a trigger does not load.
+    let face_down = made(&mut token_trigger(CYBER), goblin.0, goblin.1);
+    if face_down != [(0, ART)] {
+        wrong.push(format!("face-down token copy: {face_down:?}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+const XIRA: &str = "Xira, the Golden Sting";
+
+/// Xira attacks and puts an egg counter on Bears. She stops being Xira, the Bears die, and her
+/// delayed trigger waits.
+fn xira_delayed_trigger(own: &str, answer: &str, rule: CopiedCardData) -> GameRunner {
+    let foes: &[&str] = if own == QUEEN {
+        &[XIRA, BEARS]
+    } else {
+        &[BEARS, BEARS]
+    };
+    let mut runner = token_board(Phase::PreCombatMain, &[own], &[ALTERATION], foes);
+    runner.state_mut().copied_card_data = rule;
+    let source = match own {
+        QUEEN => alter(&mut runner, QUEEN, XIRA),
+        _ => card(&runner, P0, own),
+    };
+    // P1's last Bears get the egg. Mirrorweave takes the first.
+    let bears = |object: &&GameObject| object.owner == P1 && object.base_name == BEARS;
+    let objects = runner.state().objects.values().filter(bears);
+    let egg = objects.map(|object| object.id).max().unwrap();
+    runner.advance_to_phase(Phase::BeginCombat);
+    let attack = [(source, AttackTarget::Player(P1))];
+    runner.declare_attackers(&attack).unwrap();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ) {
+        let target = Some(TargetRef::Object(egg));
+        runner.act(GameAction::ChooseTarget { target }).unwrap();
+    }
+    runner.resolve_top();
+    assert_eq!(runner.state().delayed_triggers.len(), 1);
+    answer_source(&mut runner, answer, source);
+    runner.pass_holding_team().unwrap();
+    let murder = card(&runner, P1, "Murder");
+    fund_any(&mut runner, P1, &[ManaType::Black; 3]);
+    runner.cast(murder).target_object(egg).commit();
+    runner.pass_both_players();
+    assert_eq!(runner.state().objects[&egg].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 1, "the delayed trigger waits");
+    runner
+}
+
+#[test]
+fn a_delayed_trigger_of_a_copy_keeps_the_token_art_of_the_copied_card() {
+    let mut wrong = Vec::new();
+    for (own, answer) in [(QUEEN, "Disenchant"), (XIRA, WEAVE)] {
+        let runner = xira_delayed_trigger(own, answer, CopiedCardData::BroughtByAbility);
+        check(&mut wrong, own, &runner, ("Insect", XIRA), &[(0, ART)]);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_reflexive_trigger_of_a_copy_keeps_the_token_art_of_the_copied_card() {
+    let caesar = "Caesar, Legion's Emperor";
+    let field = [QUEEN, BEARS];
+    let mut runner = token_board(Phase::PreCombatMain, &field, &[ALTERATION], &[caesar]);
+    let queen = alter(&mut runner, QUEEN, caesar);
+    runner.advance_to_phase(Phase::BeginCombat);
+    let attack = [(queen, AttackTarget::Player(P1))];
+    runner.declare_attackers(&attack).unwrap();
+    for _ in 0..12 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::EffectZoneChoice { .. } => GameAction::SelectCards {
+                cards: vec![card(&runner, P0, BEARS)],
+            },
+            WaitingFor::AbilityModeChoice { .. } => {
+                let indices = vec![0, 1];
+                runner.act(GameAction::SelectModes { indices }).unwrap();
+                break;
+            }
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).unwrap();
+    }
+    assert_eq!(runner.state().stack.len(), 1, "the reflexive trigger waits");
+    answer_source(&mut runner, "Unsummon", queen);
+    let mut wrong = Vec::new();
+    check(
+        &mut wrong,
+        "reflexive",
+        &runner,
+        ("Soldier", caesar),
+        &[(0, ART); 2],
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Removes `key` everywhere in `value` and says how often it was there.
+fn remove_key(value: &mut Value, key: &str) -> usize {
+    match value {
+        Value::Object(map) => {
+            let own = usize::from(map.remove(key).is_some());
+            own + map
+                .values_mut()
+                .map(|value| remove_key(value, key))
+                .sum::<usize>()
+        }
+        Value::Array(items) => items.iter_mut().map(|item| remove_key(item, key)).sum(),
+        _ => 0,
+    }
+}
+
+/// A save from before the copied card was kept: a trigger still names it in what it saved of its
+/// source, and an activated ability has only the source as it is now.
+#[test]
+fn an_older_save_uses_what_it_has_for_the_token_of_a_waiting_ability() {
+    let load_without = |runner: &GameRunner, key: &str| {
+        let mut saved = save(runner);
+        assert!(remove_key(&mut saved["state"]["stack"], key) > 0, "{key}");
+        restore_saved_copy(saved)
+    };
+    let rule = CopiedCardData::BroughtByAbility;
+    let (mut runner, queen) = ginger_trigger(GingerSource::Copy, rule, &[]);
+    answer_source(&mut runner, "Unsummon", queen);
+    let mut older = load_without(&runner, "printed_origin");
+    assert_eq!(made(&mut older, "Gingerbrute", GINGER), [(1, ART)]);
+
+    let (mut runner, queen) = cavalry_ability(rule);
+    let mut older = load_without(&runner, "copied_face");
+    assert_eq!(made(&mut older, SPIRIT.0, SPIRIT.1), [(0, ART)]);
+    answer_source(&mut runner, "Disenchant", queen);
+    let mut older = load_without(&runner, "copied_face");
+    assert_eq!(made(&mut older, SPIRIT.0, SPIRIT.1), [(0, NO_ART)]);
+}
+
+fn names_copied_card(value: &impl serde::Serialize) -> bool {
+    let json = serde_json::to_string(value).unwrap();
+    json.contains("copied_face")
+}
+
+/// A recording from before the change plays as it was played.
+#[test]
+fn older_recordings_keep_the_older_token_lookup_for_waiting_abilities() {
+    use GingerSource::*;
+    let rule = CopiedCardData::HeldByPermanent;
+    let mut results = Vec::new();
+    for (source, answer) in [
+        (Copy, SLIP),
+        (Copy, "Unsummon"),
+        (Printed, WEAVE),
+        (UnderGemrazer, ""),
+    ] {
+        let (mut runner, id) = ginger_trigger(source, rule, &[]);
+        if !answer.is_empty() {
+            answer_source(&mut runner, answer, id);
+        }
+        let made = made(&mut runner, "Gingerbrute", GINGER);
+        results.push((format!("{source:?} {answer}"), made));
+    }
+    let (mut runner, queen) = cavalry_ability(rule);
+    answer_source(&mut runner, "Disenchant", queen);
+    assert!(!names_copied_card(&runner.state().stack));
+    let spirits = made(&mut runner, SPIRIT.0, SPIRIT.1);
+    results.push(("activated".to_string(), spirits));
+
+    let mut runner = xira_delayed_trigger(QUEEN, "Disenchant", rule);
+    assert!(!names_copied_card(&runner.state().stack));
+    let insects = made(&mut runner, "Insect", XIRA);
+    results.push(("delayed".to_string(), insects));
+
+    let wrong: Vec<_> = results
+        .iter()
+        .filter(|(_, made)| *made != [(0, NO_ART)])
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// CR 616.1: P0 orders Chatterfang and Peregrin Took while the Gingerbrute waits to be created.
+fn parked_gingerbrute() -> GameRunner {
+    let field = ["Chatterfang, Squirrel General", "Peregrin Took"];
+    let rule = CopiedCardData::BroughtByAbility;
+    let (mut runner, queen) = ginger_trigger(GingerSource::Copy, rule, &field);
+    answer_source(&mut runner, "Unsummon", queen);
+    runner.pass_both_players();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { player: P0, .. }
+    ));
+    let pending = runner.state().pending_replacement.as_ref().unwrap();
+    let ProposedEvent::CreateToken { spec, .. } = &pending.proposed else {
+        panic!("the token event waits: {pending:?}");
+    };
+    let face = spec.copied_face.as_ref().expect("the event keeps the card");
+    assert_eq!(face.face_name, GINGER);
+    runner
+}
+
+#[test]
+fn a_gingerbrute_that_waits_for_a_replacement_order_still_costs_one() {
+    let parked = parked_gingerbrute();
+    let loaded = restore_saved_copy(save(&parked));
+    for (when, mut runner) in [("live", parked), ("loaded", loaded)] {
+        let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
+            panic!("{when}: the order prompt survives");
+        };
+        let chatterfang = card(&runner, P0, "Chatterfang, Squirrel General");
+        let first = |candidate: &ReplacementCandidateSummary| candidate.source_id == chatterfang;
+        let index = candidates.iter().position(first).unwrap();
+        runner.act(GameAction::ChooseReplacement { index }).unwrap();
+        let mut tokens: Vec<_> = runner
+            .state()
+            .battlefield
+            .iter()
+            .map(|id| &runner.state().objects[id])
+            .filter(|object| object.is_token)
+            .map(|object| (object.name.as_str(), object.mana_cost.mana_value()))
+            .collect();
+        tokens.sort_unstable();
+        let expected = [("Food", 0), ("Gingerbrute", 1), ("Squirrel", 0)];
+        assert_eq!(tokens, expected, "{when}");
+    }
+}
+
+/// CR 708.5 + CR 400.2: a player who may not know the source does not learn which card it copied.
+#[test]
+fn a_view_does_not_name_the_card_that_a_hidden_source_copied() {
+    for answer in [CYBER, "Unsummon"] {
+        let (mut runner, queen) = cavalry_ability(CopiedCardData::BroughtByAbility);
+        answer_source(&mut runner, answer, queen);
+        assert!(names_copied_card(&runner.state().stack));
+        for view in [
+            filter_state_for_viewer(runner.state(), P1),
+            filter_state_for_unseated_viewer(runner.state()),
+        ] {
+            assert_eq!(view.stack.len(), 1);
+            assert!(!names_copied_card(&view.stack), "{answer}");
+        }
+    }
+
+    let runner = parked_gingerbrute();
+    let chooser = filter_state_for_viewer(runner.state(), P0);
+    assert!(matches!(
+        chooser.waiting_for,
+        WaitingFor::ReplacementChoice { player: P0, .. }
+    ));
+    let pending = chooser.pending_replacement.as_ref().unwrap();
+    assert!(matches!(
+        pending.proposed,
+        ProposedEvent::CreateToken { .. }
+    ));
+    assert!(!names_copied_card(&chooser));
+    for view in [
+        filter_state_for_viewer(runner.state(), P1),
+        filter_state_for_unseated_viewer(runner.state()),
+    ] {
+        assert!(view.pending_replacement.is_none());
+        assert!(!names_copied_card(&view));
+    }
+    assert!(names_copied_card(&save(&runner)));
 }

@@ -2258,6 +2258,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     } else if let Some(pending) = &mut filtered.pending_replacement {
         pending.damage_delivery_owner = None;
         pending.redact_terminal_spell_report();
+        pending.redact_copied_faces();
     }
     if let Some(post) = &mut filtered.pending_damage_post_loss {
         post.damage_delivery_owner = None;
@@ -2687,7 +2688,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
     // CR 708.5: the same abilities, when their source is a face-down permanent, keep no
-    // spellbook list, which would name the card.
+    // spellbook list and no copied card, which would name the card.
     for ability in filtered
         .delayed_triggers
         .iter_mut()

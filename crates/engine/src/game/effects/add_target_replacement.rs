@@ -2026,6 +2026,7 @@ mod tests {
             source_id: ObjectId(50),
             controller: PlayerId(1),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let proposed = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -2126,6 +2127,7 @@ mod tests {
             source_id: ObjectId(70),
             controller: PlayerId(1),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let proposed = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -2221,6 +2223,7 @@ mod tests {
             source_id: ObjectId(60),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let proposed = ProposedEvent::CreateToken {
             redirected_to: None,

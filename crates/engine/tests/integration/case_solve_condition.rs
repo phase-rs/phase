@@ -491,6 +491,49 @@ fn crimson_pulse_solves_under_mirrorweave_and_stays_solved_after_cleanup() {
     assert!(is_solved(&runner, original));
 }
 
+/// CR 603.4 + CR 719.3a: the Mirror has the condition only while it is a copy of the Case. The
+/// waiting solve trigger keeps it when the Mirror becomes a copy of something else.
+#[test]
+fn a_mirage_mirror_case_still_solves_after_it_becomes_a_copy_of_something_else() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    let original = scenario.add_real_card(P1, CRIMSON_PULSE, Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let weave = scenario.add_real_card(P1, "Mirrorweave", Zone::Hand, db());
+    let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Opalescence", Zone::Battlefield, db());
+    for player in [P0, P0, P1, P1, P1, P1] {
+        scenario.add_real_card(player, "Island", Zone::Battlefield, db());
+    }
+    let mut runner = build(scenario);
+    runner.activate(mirror, 0).target_object(original).resolve();
+    assert_settled(&runner);
+    assert_unsolved_crimson_pulse(&runner, mirror);
+    assert_eq!(hand_count(&runner, P0), 0);
+
+    runner.advance_to_end_step();
+    assert_eq!(runner.state().phase, Phase::End);
+    assert!(has_solve_on_stack(&runner, mirror));
+    // CR 613.1d: Opalescence makes the copied Case a creature.
+    let core_types = &runner.state().objects[&mirror].card_types.core_types;
+    assert!(core_types.contains(&CoreType::Creature));
+    runner.pass_holding_team().unwrap();
+    runner.cast(weave).target_object(bears).commit();
+    runner.resolve_top();
+
+    let copy = &runner.state().objects[&mirror];
+    assert_eq!(copy.name, "Grizzly Bears");
+    assert!(copy.copied_solve_condition.is_none());
+    let own = copy.case_state.as_ref();
+    assert!(own.is_none_or(|case| case.solve_condition.is_none()));
+    assert!(!is_solved(&runner, mirror));
+    assert!(has_solve_on_stack(&runner, mirror));
+
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert!(is_solved(&runner, mirror));
+}
+
 #[test]
 fn mirage_mirror_retains_its_solved_designation_after_the_copy_expires() {
     let mut scenario = GameScenario::new();

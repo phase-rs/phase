@@ -148,6 +148,7 @@ fn squirrel_spec() -> TokenSpec {
         source_id: ObjectId(0),
         controller: P0,
         attach_to: engine::types::proposed_event::TokenHostRequest::NotRequested,
+        copied_face: None,
     }
 }
 

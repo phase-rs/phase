@@ -88,9 +88,10 @@ fn has_list(effect: &Effect) -> ControlFlow<()> {
     }
 }
 
-/// Whether `ability` holds a spellbook list.
+/// Whether `ability` holds a spellbook list or the card its source copied.
 pub(crate) fn has_book(ability: &ResolvedAbility) -> bool {
-    visit_effect(&ability.effect, &mut has_list).is_break()
+    ability.context.copied_face.is_some()
+        || visit_effect(&ability.effect, &mut has_list).is_break()
         || ability
             .mode_abilities
             .iter()
@@ -107,8 +108,10 @@ pub(crate) fn source_has_book(source: &TriggerSourceContext) -> bool {
         .any(|entry| visit_trigger(entry.definition(), &mut has_list).is_break())
 }
 
-/// Removes the spellbook lists of `ability`, for a player who may not know its source.
+/// Removes the spellbook lists of `ability` and the card its source copied, for a player who may
+/// not know its source.
 pub(crate) fn clear_ability_books(ability: &mut ResolvedAbility) {
+    ability.context.copied_face = None;
     let _ = effects_mut::visit_effect(&mut ability.effect, &mut clear_book);
     for mode in &mut ability.mode_abilities {
         let _ = effects_mut::visit_ability_def(mode, &mut clear_book);
@@ -371,7 +374,8 @@ fn listed_drafts(values: &CopiableValues) -> Vec<Effect> {
     drafts
 }
 
-fn copied_from(ability: &ResolvedAbility) -> Option<CopyEffectInstanceRef> {
+/// The copy effect that gave the source this ability.
+pub(crate) fn copied_from(ability: &ResolvedAbility) -> Option<CopyEffectInstanceRef> {
     match ability.source_ability_provenance() {
         Some(AbilityProvenance::Characteristic(CharacteristicSetRef::Copied(copy))) => Some(copy),
         _ => None,
