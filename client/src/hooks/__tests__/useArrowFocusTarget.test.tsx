@@ -218,6 +218,23 @@ describe("useArrowFocusTarget", () => {
     }
   });
 
+  it("ignores the hover a browser reports when the board slides under a lifted finger", () => {
+    const button = mountCard("50");
+    const card = mountCard("7");
+    const { result } = renderFocus();
+
+    dispatchPointer(button, "pointerdown", { pointerType: "touch" });
+    dispatchPointer(button, "pointerup", { pointerType: "touch" });
+    dispatchPointer(card, "pointerover");
+    wait(1000);
+    expect(result.current).toBeNull();
+
+    // A mouse that really moves counts again.
+    dispatchPointer(card, "pointermove");
+    rest();
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+  });
+
   it("follows focus moved with the keyboard, but not the focus a click or tap leaves behind", () => {
     const card = mountCard("7");
     const { result } = renderFocus();

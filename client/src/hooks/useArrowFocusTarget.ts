@@ -79,6 +79,9 @@ let keyboardTarget: ArrowFocusTarget | null = null;
 /** What has been rested on for long enough. */
 let rested: ArrowFocusTarget | null = null;
 let restTimer: number | null = null;
+/** After a touch the browser can report a mouse over whatever the layout slid
+ *  under the lifted finger. That is nobody's hover until a mouse really moves. */
+let mouseGone = false;
 
 function emit(): void {
   for (const listener of listeners) listener();
@@ -113,7 +116,18 @@ function setKeyboard(next: ArrowFocusTarget | null): void {
   targetChanged();
 }
 
+function onPointerDown(event: PointerEvent): void {
+  mouseGone = event.pointerType === "touch";
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!mouseGone || event.pointerType === "touch") return;
+  mouseGone = false;
+  onPointerOver(event);
+}
+
 function onPointerOver(event: PointerEvent): void {
+  if (mouseGone && event.pointerType !== "touch") return;
   const next = anchorOf(event.target);
   if (next != null) setPointer(next);
 }
@@ -149,6 +163,8 @@ function onFocusOut(): void {
 
 function subscribe(listener: () => void): () => void {
   if (listeners.size === 0) {
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointermove", onPointerMove, true);
     document.addEventListener("pointerover", onPointerOver, true);
     document.addEventListener("pointerout", onPointerOut, true);
     document.addEventListener("pointerup", onPointerUp, true);
@@ -160,6 +176,8 @@ function subscribe(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
     if (listeners.size > 0) return;
+    document.removeEventListener("pointerdown", onPointerDown, true);
+    document.removeEventListener("pointermove", onPointerMove, true);
     document.removeEventListener("pointerover", onPointerOver, true);
     document.removeEventListener("pointerout", onPointerOut, true);
     document.removeEventListener("pointerup", onPointerUp, true);
@@ -170,6 +188,7 @@ function subscribe(listener: () => void): () => void {
     pointerTarget = null;
     keyboardTarget = null;
     rested = null;
+    mouseGone = false;
   };
 }
 
