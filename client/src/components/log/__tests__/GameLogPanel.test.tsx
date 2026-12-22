@@ -595,6 +595,49 @@ describe("GameLogPanel", () => {
     });
   });
 
+  describe("a name whose card has changed since", () => {
+    const BEARS = { id: 42, name: "Grizzly Bears", power: 2, toughness: 2 };
+    function openName(name: string, object: Parameters<typeof buildGameObject>[0]) {
+      useGameStore.setState({
+        gameState: buildGameState({ objects: buildObjectMap(buildGameObject(object)) }),
+        logHistory: [entry(0, "", { segments: [{ type: "CardName", value: { object_id: 42, name } }] })],
+      });
+      render(<><GameLogPanel /><GameCardPreview /></>);
+      fireEvent.click(screen.getByRole("button", { name }));
+    }
+
+    it.each([
+      ["lies face down on the battlefield", { ...BEARS, name: "Manifest", zone: "Battlefield", face_down: true, display_visible_to_viewer: false }],
+      ["lies face down and only the viewer may look at it", { ...BEARS, zone: "Battlefield", face_down: true, display_visible_to_viewer: true }],
+      ["is in a library", { ...BEARS, name: "Hidden Card", zone: "Library" }],
+      ["is a copy of another card now", { ...BEARS, name: "Serra Angel", zone: "Battlefield" }],
+    ] as const)("opens the named card when its object %s", (_, object) => {
+      openName("Grizzly Bears", object as Parameters<typeof buildGameObject>[0]);
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: null, inspectedCardName: "Grizzly Bears", previewSticky: true });
+      const preview = document.querySelector<HTMLElement>("[data-card-preview]")!;
+      expect(within(preview).getByRole("img", { name: "Grizzly Bears" })).toBeInTheDocument();
+      expect(within(preview).getAllByRole("img")).toHaveLength(1);
+    });
+
+    it("goes on showing the named card when its object is hidden or turned face down under the open preview", () => {
+      openName("Grizzly Bears", { ...BEARS, zone: "Battlefield" });
+      const shown = () => within(document.querySelector<HTMLElement>("[data-card-preview]")!).getAllByRole("img").map((image) => image.getAttribute("alt"));
+      expect(shown()).toEqual(["Grizzly Bears"]);
+      for (const object of [
+        { ...BEARS, name: "Hidden Card", zone: "Library" },
+        { ...BEARS, name: "Manifest", zone: "Battlefield", face_down: true, display_visible_to_viewer: false },
+      ] as const) {
+        act(() => useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(buildGameObject(object)) }) }));
+        expect(shown()).toEqual(["Grizzly Bears"]);
+      }
+    });
+
+    it("opens the object while it is still that card in the open", () => {
+      openName("Grizzly Bears", { ...BEARS, zone: "Battlefield" });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, inspectedCardName: "Grizzly Bears", previewSticky: true });
+    });
+  });
+
   function renderDoubleFacedLogCard() {
     setViewportWidth(1440);
     usePreferencesStore.setState({ cardPreviewMode: "follow", showCardPreviewFooter: true });

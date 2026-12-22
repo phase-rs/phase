@@ -8,6 +8,7 @@ import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { isOpenlyNamed } from "../../viewmodel/cardProps.ts";
 import {
   filterLogByView,
   timelineRowSeq,
@@ -237,8 +238,11 @@ export function GameLogPanel() {
   }, []);
 
   const inspectLogCardSticky = useCallback(
-    (objectId: ObjectId, fallbackCardName: string, pointerType?: string) => {
-      inspectObjectSticky(objectId, 0, "cursor", fallbackCardName, undefined, undefined, pointerType);
+    (objectId: ObjectId, cardName: string, pointerType?: string) => {
+      // The entry names a card at one moment. If its object is hidden or another card by now, the name opens the card it names.
+      const object = useGameStore.getState().gameState?.objects[objectId];
+      const target = !object || isOpenlyNamed(object, cardName) ? objectId : cardName;
+      inspectObjectSticky(target, 0, "cursor", cardName, undefined, undefined, pointerType);
     },
     [inspectObjectSticky],
   );
