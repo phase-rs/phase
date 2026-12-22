@@ -84,6 +84,10 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "types/game_state.rs",
         "validate_or_recover_legacy_damage_each_player_source",
     ),
+    (
+        "types/game_state.rs",
+        "resolve_legacy_give_control_recipients_untargeted",
+    ),
 ];
 
 fn is_cfg_test(attrs: &[Attribute]) -> bool {

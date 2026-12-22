@@ -3552,12 +3552,33 @@ pub struct DepartureCopyObservation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DepartureCombatSnapshot {
+pub struct DepartureCombatSnapshot {
     pub identity: ObjectIncarnationRef,
     pub status: ZoneChangeCombatStatus,
     pub block_pairs: Vec<BlockHistoryPair>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) departure_copy: Option<DepartureCopyObservation>,
+    /// CR 603.10a + CR 603.6e: the member's Aura/Equipment attachment edges
+    /// immediately before the batch's first member moved. Wrapped in `Option`
+    /// so a save created before this field existed (`None`) falls back to the
+    /// live object instead of overwriting live attachments with empty defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) departure_attachments: Option<DepartureAttachmentSnapshot>,
+}
+
+/// CR 603.10a + CR 603.6e + CR 301.5a + CR 303.4b: Pre-event attachment edges
+/// captured for one member of a simultaneous departure batch before the first
+/// member's exit severs live edges (CR 701.3d).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DepartureAttachmentSnapshot {
+    /// CR 603.10a + CR 603.6e: the member's Aura/Equipment attachments
+    /// immediately before the batch's first member moved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) attachments: Vec<AttachmentSnapshot>,
+    /// CR 603.10a + CR 301.5a + CR 303.4b: what the member was attached to
+    /// immediately before the batch's first member moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) attached_to: Option<AttachTarget>,
 }
 
 /// CR 506.4 / CR 508.1k / CR 509.1g / CR 509.1h: Combat role snapshot for an
@@ -8759,6 +8780,18 @@ pub enum PendingSacrificeMove {
     },
 }
 
+impl PendingSacrificeMove {
+    /// The permanent this consulted sacrifice moves (or keeps when prevented).
+    pub(crate) fn object_id(&self) -> Option<ObjectId> {
+        match self {
+            Self::Sacrifice { object_id, .. } | Self::InnerPrevented { object_id, .. } => {
+                Some(*object_id)
+            }
+            Self::DirectMove { zone_event } => zone_event.affected_object_id(),
+        }
+    }
+}
+
 /// CR 101.4 + CR 701.21a: Accumulated terminal state for a simultaneous
 /// player-scope sacrifice action that may span one or more CR 616.1 choices.
 /// The individual choice queue can become empty while the final proposed
@@ -8832,6 +8865,12 @@ pub struct PendingPlayerScopeSacrificeCompletion {
     /// batch has been consulted too. `None` while the batch is delivering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consult_pause: Option<PendingSacrificeProvenance>,
+    /// CR 603.10a + CR 608.2h: Pre-delivery battlefield snapshots for this
+    /// simultaneous sacrifice batch, captured immediately before the first
+    /// member moves so later deliveries still see pre-event attachment edges
+    /// even across a replacement-choice pause.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub departure_snapshots: Vec<DepartureCombatSnapshot>,
 }
 
 /// CR 702.110b + CR 701.21a + CR 616.1: A per-sacrifice consequence carried
@@ -15723,6 +15762,11 @@ pub enum PendingCostMoveResume {
         /// moves before a replacement-choice boundary.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 603.10a + CR 608.2h: Pre-event snapshots for this multi-object
+        /// cost move, retained across a replacement-choice pause so later
+        /// departures keep their pre-event attachment and combat observations.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        departure_snapshots: Vec<DepartureCombatSnapshot>,
     },
     SacrificeForCost {
         player: PlayerId,
@@ -15745,6 +15789,10 @@ pub enum PendingCostMoveResume {
         /// sacrifices before a replacement-choice boundary.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 603.10a + CR 608.2h: Pre-event snapshots for this simultaneous
+        /// sacrifice payment, retained across a replacement-choice pause.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        departure_snapshots: Vec<DepartureCombatSnapshot>,
     },
     /// CR 702.21a + CR 701.21 + CR 614.1 + CR 616.1: A ward sacrifice payment
     /// that must wait for a competing replacement choice before its unpaid
@@ -15934,10 +15982,36 @@ pub enum PendingCostMoveResume {
         /// is stamped as one simultaneous departure across replacement pauses.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 603.10a + CR 608.2h: Pre-event snapshots for this multi-object
+        /// turn-face-up cost move, retained across a replacement-choice pause.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        departure_snapshots: Vec<DepartureCombatSnapshot>,
     },
     /// CR 101.4 + CR 118.12a + CR 616.1: A settled player-scope unless poll
     /// whose cost discard paused on a replacement choice.
     PlayerScopeUnlessSettlement(Box<PlayerScopeUnlessSettlement>),
+}
+
+impl PendingCostMoveResume {
+    /// CR 603.10a + CR 608.2h: Pre-event departure snapshots carried by a
+    /// paused multi-object cost move or sacrifice payment.
+    pub(crate) fn departure_snapshots(&self) -> Option<&[DepartureCombatSnapshot]> {
+        match self {
+            Self::Cast {
+                departure_snapshots,
+                ..
+            }
+            | Self::SacrificeForCost {
+                departure_snapshots,
+                ..
+            }
+            | Self::TurnFaceUpCostMove {
+                departure_snapshots,
+                ..
+            } if !departure_snapshots.is_empty() => Some(departure_snapshots.as_slice()),
+            _ => None,
+        }
+    }
 }
 
 /// CR 702.37e: The kind of cost move being performed to turn a permanent face up.
@@ -27462,6 +27536,333 @@ impl GameState {
         Ok(())
     }
 
+    /// Restores or refuses `GiveControl` nodes saved before the recipient was a
+    /// declared target slot (releases v0.146.0 and earlier).
+    /// - CR 115.1 + CR 601.2c: a released node announced only its permanent, so
+    ///   its recipient was never a target; restore does not invent one.
+    /// - CR 102.2 / CR 800.4a: with exactly one living opponent (a two-player
+    ///   game, or a multiplayer game whose other opponents have left), a
+    ///   committed "target opponent" node resolves its recipient untargeted,
+    ///   as the released engine did.
+    /// - CR 608.2b + CR 608.2n: a node that is resolving, or whose targets are
+    ///   still being chosen, has frames or prompts built for the old layout,
+    ///   so restore refuses it; so does every other legacy node.
+    pub(crate) fn restore_or_refuse_legacy_give_control_recipients(
+        &mut self,
+    ) -> Result<(), PersistedRestoreError> {
+        if self.scan_legacy_give_control_recipients()? {
+            self.resolve_legacy_give_control_recipients_untargeted();
+        }
+        Ok(())
+    }
+
+    /// The three persisted prompt locations: the live prompt, the prompt parked
+    /// behind trigger ordering, and the staged payment's base prompt.
+    fn persisted_parked_prompts(&self) -> impl Iterator<Item = &WaitingFor> + '_ {
+        std::iter::once(&self.waiting_for)
+            .chain(
+                self.pending_trigger_order
+                    .as_ref()
+                    .and_then(|order| order.resume_after_ordering.as_deref()),
+            )
+            .chain(
+                self.payment_transaction
+                    .as_deref()
+                    .map(|transaction| &transaction.base_waiting_for),
+            )
+    }
+
+    /// Stack entries whose targets are still being announced: the trigger
+    /// entry awaiting its target choice and every copy in an Announce walk.
+    fn under_construction_entry_ids(&self) -> Vec<ObjectId> {
+        self.pending_trigger_entry
+            .into_iter()
+            .chain(self.persisted_parked_prompts().filter_map(|prompt| {
+                crate::game::effects::copy_choice::walk_of(prompt)
+                    .filter(|(walk, _)| walk.mode == CopyChoiceMode::Announce)
+                    .map(|(walk, _)| walk.copy_id)
+            }))
+            .collect()
+    }
+
+    /// The chain a parked target-slot prompt announces, with each slot's
+    /// offered targets, or `None` for any other prompt.
+    fn parked_slot_prompt_chain<'a>(
+        &'a self,
+        prompt: &'a WaitingFor,
+    ) -> Option<(&'a ResolvedAbility, Vec<&'a [TargetRef]>)> {
+        match prompt {
+            WaitingFor::TargetSelection {
+                pending_cast,
+                target_slots,
+                ..
+            } => Some((
+                pending_cast.ability.as_ref(),
+                target_slots
+                    .iter()
+                    .map(|slot| slot.legal_targets.as_slice())
+                    .collect(),
+            )),
+            WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                let chain = self
+                    .pending_trigger
+                    .as_deref()
+                    .map(|trigger| trigger.ability.as_ref())
+                    .or_else(|| {
+                        let entry_id = self.pending_trigger_entry?;
+                        self.stack
+                            .iter()
+                            .find(|entry| entry.id == entry_id)?
+                            .ability()
+                    })?;
+                Some((
+                    chain,
+                    target_slots
+                        .iter()
+                        .map(|slot| slot.legal_targets.as_slice())
+                        .collect(),
+                ))
+            }
+            WaitingFor::CopyRetarget {
+                copy_id,
+                target_slots,
+                announcer_election: None,
+                ..
+            } if crate::game::effects::copy_choice::walk_of(prompt)
+                .is_some_and(|(walk, _)| walk.mode == CopyChoiceMode::Announce) =>
+            {
+                let chain = self
+                    .stack
+                    .iter()
+                    .chain(self.persisted_staged_copy_entries())
+                    .find(|entry| entry.id == *copy_id)?
+                    .ability()?;
+                Some((
+                    chain,
+                    target_slots
+                        .iter()
+                        .map(|slot| slot.legal_alternatives.as_slice())
+                        .collect(),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// CR 601.2c: whether an in-flight cast has committed its announced targets
+    /// (it is paying costs and is not an activation or X cast whose target
+    /// declaration is still pending).
+    fn in_flight_cast_targets_committed(pending: &PendingCast) -> bool {
+        !pending.deferred_target_selection
+            && !(pending.activation_ability_index.is_some()
+                && pending.activation_target_selection.is_pending())
+    }
+
+    /// Every in-flight cast whose targets are committed (`Costs` stage), live
+    /// or stored in a parked prompt.
+    fn committed_in_flight_casts(&self) -> impl Iterator<Item = &PendingCast> + '_ {
+        let live_committed = self.pending_cast_stage() == Some(PendingCastStage::Costs);
+        let live = PendingCastOwner::ALL
+            .into_iter()
+            .filter(move |_| live_committed)
+            .filter_map(move |owner| self.pending_cast_at(owner));
+        let stored = self
+            .pending_trigger_order
+            .as_ref()
+            .and_then(|order| order.resume_after_ordering.as_deref())
+            .into_iter()
+            .chain(
+                self.payment_transaction
+                    .as_deref()
+                    .map(|transaction| &transaction.base_waiting_for),
+            )
+            .filter_map(WaitingFor::pending_cast_with_stage)
+            .filter(|(_, stage)| *stage == PendingCastStage::Costs)
+            .map(|(pending, _)| pending);
+        live.chain(stored)
+            .filter(|pending| Self::in_flight_cast_targets_committed(pending))
+    }
+
+    /// Read-only pass of [`Self::restore_or_refuse_legacy_give_control_recipients`]:
+    /// `Ok(true)` when a legacy node can be resolved untargeted, and an error
+    /// when any legacy node cannot.
+    fn scan_legacy_give_control_recipients(&self) -> Result<bool, PersistedRestoreError> {
+        use crate::game::ability_utils::{
+            chain_any, give_control_recipient_unannounced, untargeted_legacy_give_control_recipient,
+        };
+        use crate::types::ability::{give_control_recipient_slot_filter, TargetChoiceTiming};
+        let refuse = Err(PersistedRestoreError::LegacyGiveControlRecipientNotRestorable);
+
+        // CR 601.2c: a current target prompt always offers the required
+        // recipient slot (only players); a released prompt built its slots
+        // without it.
+        for prompt in self.persisted_parked_prompts() {
+            let Some((chain, slots)) = self.parked_slot_prompt_chain(prompt) else {
+                continue;
+            };
+            let gate_fires = chain_any(chain, &|node| {
+                node.target_choice_timing == TargetChoiceTiming::Stack
+                    && give_control_recipient_slot_filter(&node.effect).is_some()
+            });
+            let has_recipient_slot = slots.iter().any(|offered| {
+                !offered.is_empty()
+                    && offered
+                        .iter()
+                        .all(|target| matches!(target, TargetRef::Player(_)))
+            });
+            if gate_fires && !has_recipient_slot {
+                return refuse;
+            }
+        }
+
+        // CR 608.2n: a resolving entry or a staged copy holds legacy validated
+        // copies in its frames; an entry whose targets are still being
+        // announced has a partial old-layout announcement.
+        let under_construction = self.under_construction_entry_ids();
+        let resolving_or_staged = self
+            .resolving_stack_entry
+            .iter()
+            .chain(self.persisted_staged_copy_entries())
+            .filter_map(StackEntry::ability)
+            .any(|ability| chain_any(ability, &give_control_recipient_unannounced));
+        let partly_announced = |node: &ResolvedAbility| {
+            !node.targets.is_empty() && give_control_recipient_unannounced(node)
+        };
+        let announcing = self
+            .stack
+            .iter()
+            .filter(|entry| under_construction.contains(&entry.id))
+            .filter_map(StackEntry::ability)
+            .chain(
+                self.pending_trigger
+                    .as_deref()
+                    .map(|trigger| trigger.ability.as_ref()),
+            )
+            .any(|ability| chain_any(ability, &partly_announced));
+        if resolving_or_staged || announcing {
+            return refuse;
+        }
+
+        // CR 102.2 / CR 800.4a: a committed legacy node resolves untargeted
+        // only when its recipient is "target opponent" and exactly one living
+        // opponent remains.
+        let unrepairable = |node: &ResolvedAbility| {
+            give_control_recipient_unannounced(node)
+                && (untargeted_legacy_give_control_recipient(node).is_none()
+                    || crate::game::players::opponents(self, node.controller).len() != 1)
+        };
+        let committed: Vec<&ResolvedAbility> = self
+            .stack
+            .iter()
+            .filter(|entry| !under_construction.contains(&entry.id))
+            .chain(self.departed_activated_abilities.values())
+            .chain(self.departed_triggered_abilities.values())
+            .chain(
+                self.departed_stack_spells
+                    .values()
+                    .flat_map(|records| records.values().map(|record| &record.entry)),
+            )
+            .filter_map(StackEntry::ability)
+            .chain(
+                self.committed_in_flight_casts()
+                    .map(|pending| pending.ability.as_ref()),
+            )
+            .collect();
+        if committed
+            .iter()
+            .any(|ability| chain_any(ability, &unrepairable))
+        {
+            return refuse;
+        }
+        Ok(committed
+            .iter()
+            .any(|ability| chain_any(ability, &give_control_recipient_unannounced)))
+    }
+
+    /// Mutable pass of [`Self::restore_or_refuse_legacy_give_control_recipients`],
+    /// run only after the scan admitted every legacy node: rewrites each
+    /// committed legacy node's recipient to its untargeted population.
+    fn resolve_legacy_give_control_recipients_untargeted(&mut self) {
+        use crate::game::ability_utils::{
+            chain_for_each_mut, give_control_recipient_unannounced,
+            untargeted_legacy_give_control_recipient,
+        };
+        // CR 115.10a: the released engine resolved this recipient as an
+        // untargeted player; the node keeps its announced permanent targets.
+        fn untarget(ability: &mut ResolvedAbility) {
+            chain_for_each_mut(ability, &mut |node| {
+                if !give_control_recipient_unannounced(node) {
+                    return;
+                }
+                let Some(untargeted) = untargeted_legacy_give_control_recipient(node) else {
+                    return;
+                };
+                if let crate::types::ability::Effect::GiveControl { recipient, .. } =
+                    &mut node.effect
+                {
+                    *recipient = untargeted;
+                }
+            });
+        }
+
+        let under_construction = self.under_construction_entry_ids();
+        let live_committed = self.pending_cast_stage() == Some(PendingCastStage::Costs);
+        for entry in self.stack.iter_mut() {
+            if under_construction.contains(&entry.id) {
+                continue;
+            }
+            if let Some(ability) = entry.ability_mut() {
+                untarget(ability);
+            }
+        }
+        for (_, entry) in self
+            .departed_activated_abilities
+            .iter_mut()
+            .chain(self.departed_triggered_abilities.iter_mut())
+        {
+            if let Some(ability) = entry.ability_mut() {
+                untarget(ability);
+            }
+        }
+        for (_, records) in self.departed_stack_spells.iter_mut() {
+            for (_, record) in records.iter_mut() {
+                if let Some(ability) = record.entry.ability_mut() {
+                    untarget(ability);
+                }
+            }
+        }
+        if live_committed {
+            for owner in PendingCastOwner::ALL {
+                self.edit_pending_cast_at(owner, |pending| {
+                    if Self::in_flight_cast_targets_committed(pending) {
+                        untarget(&mut pending.ability);
+                    }
+                });
+            }
+        }
+        let stored = self
+            .pending_trigger_order
+            .as_mut()
+            .and_then(|order| order.resume_after_ordering.as_deref_mut())
+            .into_iter()
+            .chain(
+                self.payment_transaction
+                    .as_deref_mut()
+                    .map(|transaction| &mut transaction.base_waiting_for),
+            );
+        for prompt in stored {
+            let costs_stage = matches!(
+                prompt.pending_cast_with_stage(),
+                Some((_, PendingCastStage::Costs))
+            );
+            if let Some(pending) = prompt.pending_cast_mut() {
+                if costs_stage && Self::in_flight_cast_targets_committed(pending) {
+                    untarget(&mut pending.ability);
+                }
+            }
+        }
+    }
+
     /// CR 702.43a + CR 614.1a: refuse a save holding a modular dies-transfer
     /// ability whose keyword origin was never recorded (see
     /// [`PersistedRestoreError::LegacyModularTriggerNotRestorable`]).
@@ -28272,6 +28673,16 @@ pub enum PersistedRestoreError {
     /// and they are never re-derived from the restored board.
     #[error("RESTORE_INCOMPATIBLE_GRANTED_ABILITY_DONOR_VALUES: This saved game contains an ability one permanent gained from another, whose copy effect keeps \"this ability\", and it was made by an earlier version of the game that did not keep the last-known values of the permanent it was gained from, which are needed to tell that ability's own restrictions apart from the grant's. It cannot be continued. Load a current save or start a new game.")]
     LegacyGrantedAbilityDonorValuesNotRestorable,
+    /// CR 115.1 + CR 601.2c + CR 608.2b + CR 608.2n: a save written before
+    /// `GiveControl` spells and abilities declared a "target opponent" or
+    /// "target player" recipient as a target. Such a node is restored by
+    /// resolving its recipient untargeted only when it is committed (on the
+    /// stack, departed, or paying costs), its recipient is "target opponent",
+    /// and exactly one living opponent remains (CR 102.2 / CR 800.4a); every
+    /// other legacy node, including one resolving or whose targets are being
+    /// chosen, is refused.
+    #[error("RESTORE_INCOMPATIBLE_GIVE_CONTROL_RECIPIENT: This saved game contains a control-changing spell or ability from an earlier version of the game, which did not record the player chosen to gain control. That player can be recovered only when one opponent remains, when its text says \"target opponent\", and when it is not in the middle of resolving or of choosing its targets. It cannot be continued. Load a current save or start a new game.")]
+    LegacyGiveControlRecipientNotRestorable,
     /// CR 613.11: the old writer did not retain this emblem's relative order.
     #[error("old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
     AmbiguousLegacyHandSizeOrder { emblem: ObjectId },
@@ -28994,6 +29405,7 @@ impl PersistedGameState {
         state.refuse_unresolvable_persisted_stack()?;
         state.refuse_legacy_untagged_modular_trigger()?;
         state.refuse_unbound_crew_or_saddle_events()?;
+        state.restore_or_refuse_legacy_give_control_recipients()?;
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
         refuse_incomplete_departed_attachment_copies(&state)?;
@@ -29011,6 +29423,9 @@ impl PersistedGameState {
                         "recovery checkpoint: {error}"
                     ))
                 })?;
+            checkpoint
+                .state
+                .restore_or_refuse_legacy_give_control_recipients()?;
             refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
             checkpoint.state.refuse_legacy_untagged_modular_trigger()?;
             refuse_unbindable_replacement_explore(&checkpoint.state)?;
@@ -37260,6 +37675,26 @@ pub struct BlockDeclarationBackup {
     pub counters: Vec<(ObjectId, std::collections::BTreeMap<CounterType, u32>)>,
 }
 
+/// Presentation receipt for the most recent applied Un-card touch (no CR
+/// entry: presentation authority, not a rules fact). Runtime-only: never
+/// serialized, excluded from equality, and cleared on every successful action
+/// boundary unless that boundary is the touch it describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TouchReceipt {
+    /// The authenticated player who sent the touch (not necessarily the
+    /// Priority holder, e.g. under turn control).
+    pub actor: PlayerId,
+    /// The exact permanent incarnation that was touched.
+    pub target: ObjectIncarnationRef,
+    /// The board's revision when the engine began applying the touch. It
+    /// equals the revision the player pressed on unless something changed the
+    /// board in between, and then the press is refused.
+    pub from_revision: u64,
+    /// The board revision this touch produced; the receipt is published only
+    /// while the authoritative board is still at this revision.
+    pub at_revision: u64,
+}
+
 // A pre-entry board keeps its objects and their derived indexes together. Every
 // other field is refreshed exhaustively from live state by declare_game_state.
 macro_rules! refresh_pre_entry_context_field {
@@ -37891,6 +38326,12 @@ declare_game_state! {
     /// for a restored game.
     #[serde(skip, default)]
     pub priority_windows_opened: u64,
+    /// Presentation receipt of the latest applied Un-card touch, published only
+    /// to its actor while the board is still at the revision the touch produced.
+    /// Runtime-only: not serialized, excluded from `PartialEq`, restarts as
+    /// `None` for a restored game.
+    #[serde(skip, default)]
+    pub touch_receipt: Option<TouchReceipt>,
 
     // Runtime continuous effects (from resolved spells/abilities, not printed card text)
     #[serde(default)]
@@ -43414,18 +43855,10 @@ pub(crate) fn validate_restored_event_context_pins(state: &GameState) -> Result<
     })
 }
 
-/// A historical activated tap selection never announced an exact tap count.
-/// It cannot be resumed by trusting X from some other leg of its proposal.
+/// A saved tap-X prompt resumes only beside the payment authority that binds
+/// its count, and every saved tap prompt names its selection mode.
 fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), String> {
     use serde_json::Value;
-
-    fn has_legacy_tap_count(cost: &Value) -> bool {
-        crate::types::ability::is_legacy_tap_count_x(cost)
-            || (matches!(cost["type"].as_str(), Some("Composite" | "OneOf"))
-                && cost["costs"]
-                    .as_array()
-                    .is_some_and(|legs| legs.iter().any(has_legacy_tap_count)))
-    }
 
     /// Where a tap prompt sits, which decides the payment authority it can show.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43489,16 +43922,6 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
                         }
                         _ => {}
                     }
-                }
-
-                if has_legacy_tap_count(&value["activation_cost"])
-                    || (fields.contains_key("ability_snapshot")
-                        && fields.contains_key("source_id")
-                        && has_legacy_tap_count(&value["ability_snapshot"]["cost"]))
-                {
-                    return Err(format!(
-                        "{path}: legacy tap X activation did not lock an exact count"
-                    ));
                 }
 
                 let resolution = value
@@ -51143,6 +51566,7 @@ impl GameState {
             public_state_dirty: PublicStateDirty::all_dirty(),
             state_revision: 0,
             priority_windows_opened: 0,
+            touch_receipt: None,
             transient_continuous_effects: im::Vector::new(),
             next_continuous_effect_id: 1,
             // CR 116.2c: 0 is never a valid `EndEffectGroupId`.
@@ -53044,6 +53468,8 @@ impl GameState {
         clone.state_revision = 0;
         // Monotone window counter, not game position (CR 104.4b loop detection).
         clone.priority_windows_opened = 0;
+        // Presentation receipt, not game position.
+        clone.touch_receipt = None;
         // The Auto-pass expiry count advances at every turn start of the seat's side,
         // so a position one turn cycle later would never compare equal. It is product
         // state read only by the Auto-pass pick, never game position (CR 104.4b).
@@ -55931,6 +56357,7 @@ impl GameState {
             state_revision: _,
             // Monotone counter, not game position: excluded like the interaction ledger.
             priority_windows_opened: _,
+            touch_receipt: _,
             transient_continuous_effects: _,
             next_continuous_effect_id: _,
             next_end_effect_group_id: _,
@@ -57345,6 +57772,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         state_revision: _,
         // Monotone counter, not game position: excluded like the interaction ledger.
         priority_windows_opened: _,
+        touch_receipt: _,
         transient_continuous_effects: _,
         next_continuous_effect_id: _,
         next_end_effect_group_id: _,
@@ -58116,6 +58544,7 @@ impl PartialEq for GameState {
             // `priority_windows_opened` is INTENTIONALLY excluded: a monotone counter, not game
             // position. Unlike `state_revision` (compared above and copied by `same_position`),
             // excluding it means `same_position` needs no copy.
+            // `touch_receipt` is INTENTIONALLY excluded: presentation-only, not game position.
             && self.day_night == other.day_night
             && self.spells_cast_this_turn == other.spells_cast_this_turn
             && self.most_spells_cast_by_one_previous_active_player
@@ -71211,6 +71640,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![deferred_event],
             departure_record_indices: vec![],
+            departure_snapshots: vec![],
         });
         // No stack entry or other carrier names either incarnation.
         state
@@ -71268,10 +71698,13 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![],
             departure_record_indices: vec![],
+            departure_snapshots: vec![],
         };
         let json = serde_json::to_string(&root).expect("serialize the root");
         assert!(
-            !json.contains("deferred_cost_events") && !json.contains("departure_record_indices"),
+            !json.contains("deferred_cost_events")
+                && !json.contains("departure_record_indices")
+                && !json.contains("departure_snapshots"),
             "an empty ledger is not written: {json}"
         );
         // Reach guard: a non-empty ledger is written, and survives a round trip.
@@ -71285,6 +71718,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![],
             departure_record_indices: vec![4, 5],
+            departure_snapshots: vec![],
         };
         let populated_json = serde_json::to_string(&populated).expect("serialize");
         assert!(populated_json.contains("departure_record_indices"));
@@ -88366,6 +88800,7 @@ mod restored_exact_attack_authority_tests {
                         requested_cost_count: None,
                         deferred_cost_events: vec![],
                         departure_record_indices: vec![],
+                        departure_snapshots: vec![],
                     });
                     state.waiting_for.clone()
                 }
@@ -88385,6 +88820,7 @@ mod restored_exact_attack_authority_tests {
                         requested_cost_count: None,
                         deferred_cost_events: vec![],
                         departure_record_indices: vec![],
+                        departure_snapshots: vec![],
                     });
                     state.waiting_for.clone()
                 }
@@ -88403,6 +88839,7 @@ mod restored_exact_attack_authority_tests {
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
+                            departure_snapshots: vec![],
                         });
                     state.waiting_for.clone()
                 }
@@ -88891,6 +89328,7 @@ mod restored_exact_attack_authority_tests {
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
+                            departure_snapshots: vec![],
                         });
                 }
                 _ => unreachable!(),

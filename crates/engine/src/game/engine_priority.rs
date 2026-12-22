@@ -1851,6 +1851,7 @@ mod tests {
             requested_cost_count: None,
             deferred_cost_events: vec![cast_cost_event.clone()],
             departure_record_indices: Vec::new(),
+            departure_snapshots: Vec::new(),
         });
         cast_cost_state.waiting_for = WaitingFor::ReplacementChoice {
             player: PlayerId(0),
@@ -1888,6 +1889,7 @@ mod tests {
             remaining_cost: None,
             deferred_cost_events: vec![turn_up_cost_event.clone()],
             departure_record_indices: Vec::new(),
+            departure_snapshots: Vec::new(),
         });
         turn_up_state.waiting_for = WaitingFor::ReplacementChoice {
             player: PlayerId(0),

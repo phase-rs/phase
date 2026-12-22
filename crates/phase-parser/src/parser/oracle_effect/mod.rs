@@ -40977,15 +40977,30 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         // the subject as the recipient and keep the original target intact.
         // This covers Khârn the Betrayer's damage replacement and any other
         // "opponent/player gains control of [target]" oracle text.
+        // CR 115.1 vs CR 115.10a: a DECLARED subject ("target opponent", whose
+        // `subject.target` is set) keeps its verbatim filter — it names a
+        // CR 115.1 target the announcement gate claims. An UNTARGETED subject
+        // ("an opponent", `subject.target` unset) with the
+        // typeless-propertyless opponent shape normalizes to bare
+        // `TargetFilter::Opponent`, the CR 115.10a population it denotes, so
+        // the gate does not mistake it for a declared target; every other
+        // untargeted shape passes through identity.
         Effect::GainControl { target }
             if !matches!(
                 subject_filter,
                 TargetFilter::Controller | TargetFilter::SelfRef
             ) =>
         {
+            let recipient = if subject.target.is_none()
+                && crate::types::ability::is_declared_opponent_recipient_shape(&subject_filter)
+            {
+                TargetFilter::Opponent
+            } else {
+                subject_filter
+            };
             *effect = Effect::GiveControl {
                 target: target.clone(),
-                recipient: subject_filter,
+                recipient,
             };
         }
         // Object-targeting effects: inject subject filter only when the sentinel
@@ -43295,8 +43310,18 @@ enum CastAnaphor {
     /// published by the current resolution, while this form reads a durable
     /// linked-exile pool.
     OneOfLinked,
-    /// Every other anaphor; keeps `TargetFilter::ParentTarget`.
-    Other,
+    /// "that card" / "it" — singular pronouns naming the card or object an
+    /// earlier clause of this resolution produced.
+    ThatCard,
+    /// "them" / "those cards" — plural pronoun; a paid single-card offer
+    /// cannot consume it, so it keeps its pre-existing lowering.
+    PluralPronoun,
+    /// "the copy" — a copy cast, not casting the exiled card. Excluded
+    /// structurally by this gate; the existing lingering lowering is a
+    /// pre-existing rules deviation pinned unchanged by P4 (see Out of scope).
+    TheCopy,
+    /// "that spell" — a spell object, not a card in exile.
+    ThatSpell,
 }
 
 /// CR 707.10 + CR 608.2c: "copy each of those spells [twice]" (Finale of
@@ -43608,13 +43633,13 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                     CastAnaphor::SingularExiledCard,
                     tag::<_, _, E>("the exiled card"),
                 ),
-                value(CastAnaphor::Other, tag("those cards")),
+                value(CastAnaphor::PluralPronoun, tag("those cards")),
                 value(CastAnaphor::PluralCardsExiled, tag("cards exiled")),
-                value(CastAnaphor::Other, tag("that card")),
-                value(CastAnaphor::Other, tag("that spell")),
-                value(CastAnaphor::Other, tag("the copy")),
-                value(CastAnaphor::Other, tag("them")),
-                value(CastAnaphor::Other, tag("it")),
+                value(CastAnaphor::ThatCard, tag("that card")),
+                value(CastAnaphor::ThatSpell, tag("that spell")),
+                value(CastAnaphor::TheCopy, tag("the copy")),
+                value(CastAnaphor::PluralPronoun, tag("them")),
+                value(CastAnaphor::ThatCard, tag("it")),
             ))
             .parse(rest)
             .ok()
@@ -43654,10 +43679,10 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // rules (CR 305.2b / CR 305.3) and casts a spell as usual. A PAID Play
         // stays lingering (the paid resolution offer has no land arm), and the
         // batch anaphors ("cards exiled …", "one of those N cards") are excluded
-        // (no resolution-scoped batch window plays lands); the plural `Other`
-        // anaphors ("them", "those cards") select the driver and rely on the
-        // runtime single-card gate (`single_resolution_card`) to keep a
-        // multi-card binding on the lingering grant. CR 712.12: a
+        // (no resolution-scoped batch window plays lands); the plural-pronoun
+        // anaphors (`PluralPronoun`: `them`, `those cards`) select the driver
+        // and rely on the runtime single-card gate (`single_resolution_card`) to
+        // keep a multi-card binding on the lingering grant. CR 712.12: a
         // land//land modal card, bound anywhere but the graveyard, keeps the
         // lingering grant at runtime (`ResolutionPlayRoute::LingeringFaceElection`)
         // — that covers Hideaway exile and Djinn-class library cards, which the
@@ -43695,6 +43720,15 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // (`ExiledBySource`/`TrackedSet`, `parent_target_is_chosen == false`)
         // still keeps `LingeringPermission`.
         //
+        // CR 608.2g + CR 608.2d: the bare paid complement of Conduit's
+        // chosen-target case — "you may cast that card / it / the exiled card."
+        // with no duration and no qualifier, whose referent a prior clause of
+        // THIS chain exiled (Chandra, Torch of Defiance; Vaan, Street Thief;
+        // Evolving Door) — is also cast as the granting ability resolves. The
+        // typed anaphor gate below keeps copy, spell, and plural-pronoun forms
+        // out (P3/P4 pin the pre-existing linked-exile/copy-cast lowerings
+        // unchanged; see Out of scope).
+        //
         // CR 608.2g + CR 608.2c: "one of those [N] cards" picks ONE card from the
         // batch an earlier instruction of this resolution produced (Invasion of
         // Alara's two exiled cards). The same during-resolution cast, offered as a
@@ -43702,12 +43736,32 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         let mode_resolves_now = match mode {
             CardPlayMode::Cast => true,
             CardPlayMode::Play => match matched_anaphor {
-                CastAnaphor::SingularExiledCard | CastAnaphor::Other | CastAnaphor::OneOfLinked => {
-                    without_paying
-                }
+                CastAnaphor::SingularExiledCard
+                | CastAnaphor::ThatCard
+                | CastAnaphor::PluralPronoun
+                | CastAnaphor::TheCopy
+                | CastAnaphor::ThatSpell
+                | CastAnaphor::OneOfLinked => without_paying,
                 CastAnaphor::PluralCardsExiled | CastAnaphor::OneOfBatch => false,
             },
         };
+        // CR 608.2g + CR 608.2d: a bare paid "you may cast that card / it / the
+        // exiled card." whose referent a prior clause of THIS resolution exiled is
+        // cast as the granting ability resolves. A stated lifetime ("as long as it
+        // remains exiled", "this turn"), a qualifier, a copy anaphor, a plural
+        // pronoun, or a cast of a spell/copy is not this shape and keeps its
+        // existing lowering (only stated-lifetime grants derive lingering from
+        // CR 611.2a; linked-exile and copy-cast routes are pre-existing engine
+        // behavior, out of scope, pinned unchanged by P3/P4).
+        let bare_anaphor_end = all_consuming((multispace0, opt(tag::<_, _, E>("."))))
+            .parse(after_anaphor)
+            .is_ok();
+        let same_chain_exile_cast = bare_anaphor_end
+            && matches!(
+                matched_anaphor,
+                CastAnaphor::SingularExiledCard | CastAnaphor::ThatCard
+            )
+            && ctx.chain_prior_publishers.includes_exile();
         // CR 608.2g + CR 118.9: "you may cast that card by <non-mana cost> rather
         // than paying its mana cost" with no duration (Amped Raptor, The Infamous
         // Cruelclaw, Bismuth Mindrender) is cast as the ability resolves too:
@@ -43717,13 +43771,19 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             && match &alt_ability_cost {
                 None => {
                     (constraint.is_none() || without_paying)
-                        && (without_paying || ctx.parent_target_is_chosen)
+                        && (without_paying || ctx.parent_target_is_chosen || same_chain_exile_cast)
                 }
                 Some(_) => {
                     constraint.is_none()
                         && !without_paying
                         && mode == CardPlayMode::Cast
-                        && matches!(matched_anaphor, CastAnaphor::Other)
+                        && matches!(
+                            matched_anaphor,
+                            CastAnaphor::ThatCard
+                                | CastAnaphor::PluralPronoun
+                                | CastAnaphor::TheCopy
+                                | CastAnaphor::ThatSpell
+                        )
                 }
             };
         let one_cast_window = resolves_now && without_paying;
@@ -43823,7 +43883,11 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             CastAnaphor::PluralCardsExiled => {
                 parse_host_anchored_exiled_cards_tail(after_anaphor).is_ok()
             }
-            CastAnaphor::OneOfBatch | CastAnaphor::Other => false,
+            CastAnaphor::OneOfBatch
+            | CastAnaphor::ThatCard
+            | CastAnaphor::PluralPronoun
+            | CastAnaphor::TheCopy
+            | CastAnaphor::ThatSpell => false,
             CastAnaphor::OneOfLinked => true,
         };
         let target = if anchors_to_source_exile_ledger {
@@ -63441,6 +63505,23 @@ pub(super) struct PutZoneChangeParts {
     /// per-member iteration, where "it" is the iterated member
     /// ([`ParseContext::iterated_member_ref`]).
     pub(super) attach_host: Option<TargetFilter>,
+    /// CR 608.2c: `Singular` when a tracked-set anaphor is named by an
+    /// indefinite singular noun phrase ("a creature card exiled this way",
+    /// "a land card from among them"): one member is chosen, not the whole set
+    /// moved. `Plural` otherwise.
+    pub(super) tracked_set_number: AnaphorNumber,
+}
+
+/// CR 608.2c: the grammatical number of a put clause's object noun phrase
+/// head. An indefinite singular determiner ("a", "an", "one") names one
+/// object; anything else keeps the plural / whole-set reading.
+fn parse_put_object_determiner_number(target_lower: &str) -> AnaphorNumber {
+    alt((
+        value(AnaphorNumber::Singular, nom_primitives::parse_article),
+        value(AnaphorNumber::Singular, tag("one ")),
+    ))
+    .parse(target_lower)
+    .map_or(AnaphorNumber::Plural, |(_, number)| number)
 }
 
 /// CR 303.4i + CR 608.2c: the post-destination tail "[tapped] [under your
@@ -63708,6 +63789,14 @@ fn try_parse_put_zone_change_parts(
             let tracked_caused_by =
                 tracked_anaphor_cause(before.lower, from_among_anaphor.is_some());
             let is_tracked_anaphor = tracked_caused_by.is_some();
+            // CR 608.2c: "a creature card exiled this way" / "a land card from
+            // among them" names ONE member of the tracked set; "them", "those
+            // cards" and "the cards … this way" name all of it.
+            let tracked_set_number = if is_tracked_anaphor {
+                parse_put_object_determiner_number(&target_text.to_ascii_lowercase())
+            } else {
+                AnaphorNumber::Plural
+            };
             let target = match tracked_caused_by {
                 Some(caused_by) => TargetFilter::TrackedSetFiltered {
                     id: crate::types::identifiers::TrackedSetId(0),
@@ -63862,6 +63951,7 @@ fn try_parse_put_zone_change_parts(
                     choice_count,
                     enters_under: enters_under_spec,
                     attach_host: None,
+                    tracked_set_number: AnaphorNumber::Plural,
                 });
             }
             // CR 303.4i + CR 608.2c: "put <Aura card> onto the battlefield
@@ -63893,6 +63983,7 @@ fn try_parse_put_zone_change_parts(
                 choice_count,
                 enters_under: enters_under_spec,
                 attach_host,
+                tracked_set_number,
             });
         }
     }

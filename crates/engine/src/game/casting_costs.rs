@@ -3618,19 +3618,22 @@ struct Declaration<'a> {
     announcement: &'a StackEntry,
 }
 
-fn declaration(state: &GameState) -> Option<Declaration<'_>> {
+fn declaration(state: &GameState, expected: AdditionalCostOrigin) -> Option<Declaration<'_>> {
     use crate::types::game_state::SpellAlternativeCostElection::{Legacy, Offered};
     let WaitingFor::OptionalCostChoice {
         player,
         cost,
         times_kicked,
         pending_cast: pending,
-        origin: AdditionalCostOrigin::Other,
+        origin,
         gift_kind: None,
     } = &state.waiting_for
     else {
         return None;
     };
+    if *origin != expected {
+        return None;
+    }
     let spell = state.objects.get(&pending.object_id)?;
     // CR 601.2a: proposing the spell moves its card to the stack. This entry
     // represents it there; the engine keeps `obj.zone` at the origin until
@@ -3648,9 +3651,7 @@ fn declaration(state: &GameState) -> Option<Declaration<'_>> {
         || spell.card_id != pending.card_id
         || pending.ability.controller != *player
         || pending.ability.source_id != spell.id
-        || pending.additional_cost_prompt.is_some()
         || pending.paying_additional_cost.is_some()
-        || !pending.additional_cost_queue.is_empty()
         || matches!(pending.alternative_cost_election, Offered | Legacy)
     {
         return None;
@@ -3663,6 +3664,12 @@ fn declaration(state: &GameState) -> Option<Declaration<'_>> {
         pending,
         announcement,
     })
+}
+
+fn unkeyed_declaration(state: &GameState) -> Option<Declaration<'_>> {
+    let d = declaration(state, AdditionalCostOrigin::Other)?;
+    (d.pending.additional_cost_prompt.is_none() && d.pending.additional_cost_queue.is_empty())
+        .then_some(d)
 }
 
 // CR 702.27a: the printed optional slot mirrors the keyword's cost.
@@ -3685,10 +3692,14 @@ pub(super) fn unique_buyback(keywords: &[Keyword], offered: &AbilityCost) -> boo
         && instances.next().is_none()
 }
 
-/// CR 702.27a + CR 601.2b: prove only the declared addition. Prior keyed
-/// payments and changes to the total do not identify this keyword.
-pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
-    use crate::types::ability::{AdditionalCostRepeatability::Once, CharacteristicSetRef};
+/// CR 601.2a + CR 601.2b: a fixed optional addition belongs to one
+/// provisional spell, after any alternative price election. Kicker retains
+/// its own sequencing and announcement policy.
+fn fixed_keyword_offer<'a>(
+    state: &GameState,
+    declaration: &Declaration<'a>,
+) -> Option<(&'a AbilityCost, &'a ManaCost)> {
+    use crate::types::ability::AdditionalCostRepeatability::Once;
     use crate::types::game_state::SpellAlternativeCostElection::Undecided;
     let Declaration {
         player,
@@ -3696,7 +3707,7 @@ pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
         times_kicked: 0,
         pending: p,
         announcement,
-    } = declaration(state)?
+    } = *declaration
     else {
         return None;
     };
@@ -3729,7 +3740,15 @@ pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
     {
         return None;
     }
-    let spell = &state.objects[&p.object_id];
+    Some((offered, price))
+}
+
+fn printed_declaration_face<'a>(
+    state: &'a GameState,
+    declaration: &Declaration<'_>,
+) -> Option<&'a crate::types::card::CardFace> {
+    use crate::types::ability::CharacteristicSetRef;
+    let spell = &state.objects[&declaration.pending.object_id];
     let printed = spell.printed_ref.as_ref()?;
     let face = state.card_db.as_ref()?.get_face_by_printed_ref(printed)?;
     if spell.face_down
@@ -3738,15 +3757,31 @@ pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
         || spell.characteristic_set() != CharacteristicSetRef::Own
         || spell.base_printed_ref.as_ref() != Some(printed)
         || spell.name != printed.face_name
-        || ![&face.card_type, &spell.base_card_types, &spell.card_types]
-            .iter()
-            .all(|ty| {
-                ty.core_types
-                    .iter()
-                    .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
-            })
-        || face.additional_cost.as_ref() != Some(cost)
-        || spell.additional_cost.as_ref() != Some(cost)
+        || face.additional_cost.as_ref() != Some(declaration.cost)
+        || spell.additional_cost.as_ref() != Some(declaration.cost)
+    {
+        return None;
+    }
+    Some(face)
+}
+
+/// CR 702.27a + CR 601.2b: prove only the declared addition. Prior keyed
+/// payments and changes to the total do not identify this keyword.
+pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
+    let d = unkeyed_declaration(state)?;
+    let (offered, price) = fixed_keyword_offer(state, &d)?;
+    let Declaration {
+        player, pending: p, ..
+    } = d;
+    let spell = &state.objects[&p.object_id];
+    let face = printed_declaration_face(state, &d)?;
+    if ![&face.card_type, &spell.base_card_types, &spell.card_types]
+        .iter()
+        .all(|ty| {
+            ty.core_types
+                .iter()
+                .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
+        })
         || ![&face.keywords, &spell.base_keywords, &spell.keywords]
             .iter()
             .all(|ks| unique_buyback(ks, offered))
@@ -3755,6 +3790,80 @@ pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
             &super::casting::effective_spell_keywords(state, player, p.object_id),
             offered,
         )
+    {
+        return None;
+    }
+    Some(price.clone())
+}
+
+/// CR 601.2b: a restored prompt key identifies an instance, not its price.
+/// Reproduce the one-shot producer's policy without advancing the queue.
+fn keyed_declaration(
+    state: &GameState,
+    origin: AdditionalCostOrigin,
+) -> Option<(Declaration<'_>, &ManaCost)> {
+    let d = declaration(state, origin)?;
+    let (offered, price) = fixed_keyword_offer(state, &d)?;
+    let p = d.pending;
+    let head = p.additional_cost_queue.first()?;
+    let context = &p.ability.context;
+    if head.origin != origin
+        || p.additional_cost_prompt != Some(head.key())
+        || head.cost != *d.cost
+        || p.additional_cost_decided
+        || !p.declared_mana_additions.is_empty()
+        || !context.additional_cost_payments.is_empty()
+        || context.additional_cost_paid
+        || context.additional_cost_payment_count != 0
+    {
+        return None;
+    }
+
+    // Only a singleton declaration with no other outstanding obligation
+    // has a proven history here. Keep ordinals from the original queue.
+    let effective = build_effective_additional_cost_queue(state, d.player, p.object_id);
+    let position = effective
+        .iter()
+        .position(|instance| instance.key() == head.key())?;
+    let remaining = &effective[position..];
+    if remaining != p.additional_cost_queue.as_slice()
+        || remaining.len() != 1
+        || effective
+            .iter()
+            .filter(|instance| instance.origin == origin)
+            .count()
+            != 1
+        || !additional_cost_declaration_is_offerable(state, d.player, p, offered.clone()).ok()?
+    {
+        return None;
+    }
+    Some((d, price))
+}
+
+pub(super) fn unique_offspring(keywords: &[Keyword], price: &ManaCost) -> bool {
+    keywords
+        .iter()
+        .filter_map(|keyword| match keyword {
+            Keyword::Offspring(cost) => Some(cost),
+            _ => None,
+        })
+        .eq(std::iter::once(price))
+}
+
+/// CR 702.175a + CR 702.175b: each instance has its own election. The
+/// effective queue uses the instance-preserving grant collector, including
+/// equal and transient grants. A missing grant source alone proves nothing.
+pub(super) fn offspring_declaration(state: &GameState) -> Option<ManaCost> {
+    let (d, price) = keyed_declaration(state, AdditionalCostOrigin::Offspring)?;
+    let Declaration { pending: p, .. } = d;
+    let spell = &state.objects[&p.object_id];
+    let face = printed_declaration_face(state, &d)?;
+    if ![&face.card_type, &spell.base_card_types, &spell.card_types]
+        .iter()
+        .all(|ty| ty.core_types.contains(&CoreType::Creature))
+        || ![&face.keywords, &spell.base_keywords, &spell.keywords]
+            .iter()
+            .all(|ks| unique_offspring(ks, price))
     {
         return None;
     }
@@ -3777,7 +3886,7 @@ pub(super) fn kicker_declaration(
         times_kicked,
         pending,
         ..
-    } = declaration(state)?;
+    } = unkeyed_declaration(state)?;
     let AdditionalCost::Kicker {
         costs: offered,
         repeatability,
@@ -4400,82 +4509,6 @@ fn queued_replicate_ordinal(pending: &PendingCast, cost: &AbilityCost) -> Option
         AdditionalCost::Required(_) | AdditionalCost::Kicker { .. } | AdditionalCost::Choice(_) => {
             None
         }
-    }
-}
-
-// LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4: old casts tagged this exact tap cost
-// as Other. Advance the cutoff if an upstream migration extends that window.
-const _LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4: () = {
-    let digits = env!("CARGO_PKG_VERSION_MINOR").as_bytes();
-    let mut minor = 0u32;
-    let mut index = 0;
-    while index < digits.len() {
-        minor = minor * 10 + (digits[index] - b'0') as u32;
-        index += 1;
-    }
-    assert!(
-        matches!(env!("CARGO_PKG_VERSION_MAJOR").as_bytes(), b"0") && minor <= 148,
-        "LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4: see docs/LEGACY-COMPAT.md"
-    );
-};
-
-pub(crate) fn restore_conspire_payment_origin(state: &mut GameState) {
-    use crate::types::game_state::PendingCastOwner;
-
-    let Some(pending) = state.waiting_for.pending_cast_ref().or_else(|| {
-        PendingCastOwner::ALL
-            .into_iter()
-            .find_map(|owner| state.pending_cast_at(owner))
-    }) else {
-        return;
-    };
-    let Some(conspire @ AdditionalCost::Optional { .. }) =
-        effective_conspire_additional_cost(state, pending.ability.controller, pending.object_id)
-    else {
-        return;
-    };
-    let AdditionalCost::Optional { cost: tap_cost, .. } = &conspire else {
-        unreachable!()
-    };
-    let selecting = matches!(
-        &state.waiting_for,
-        WaitingFor::PayCost { resume: CostResume::SpellCost { cost, .. }, .. }
-            if cost.as_ref() == tap_cost
-    );
-    state.edit_waiting_for(|waiting_for| {
-        if let WaitingFor::OptionalCostChoice { origin, cost, .. } = waiting_for {
-            if *origin == AdditionalCostOrigin::Other && *cost == conspire {
-                *origin = AdditionalCostOrigin::Conspire;
-            }
-        }
-    });
-    for owner in PendingCastOwner::ALL {
-        state.edit_pending_cast_at(owner, |pending| {
-            for instance in &mut pending.additional_cost_queue {
-                if instance.origin == AdditionalCostOrigin::Other && instance.cost == conspire {
-                    instance.origin = AdditionalCostOrigin::Conspire;
-                }
-            }
-            let tap_is_declared = selecting
-                || pending
-                    .deferred_tapped_permanents
-                    .iter()
-                    .any(|tap| &tap.cost == tap_cost);
-            let payments = &mut pending.ability.context.additional_cost_payments;
-            if tap_is_declared
-                && !payments
-                    .iter()
-                    .any(|payment| payment.origin == AdditionalCostOrigin::Conspire)
-            {
-                if let Some(payment) = payments.iter_mut().rev().find(|payment| {
-                    payment.origin == AdditionalCostOrigin::Other
-                        && payment.origin_ordinal == 0
-                        && payment.count == 1
-                }) {
-                    payment.origin = AdditionalCostOrigin::Conspire;
-                }
-            }
-        });
     }
 }
 
@@ -6700,6 +6733,9 @@ pub(crate) struct CostMoveLedger {
     deferred_cost_events: Vec<GameEvent>,
     /// Per-turn LKI record identities of the battlefield departures so far.
     departure_record_indices: Vec<usize>,
+    /// CR 603.10a + CR 608.2h: Pre-event snapshots for the simultaneous cost
+    /// move, captured before the first member leaves the battlefield.
+    departure_snapshots: Vec<crate::types::game_state::DepartureCombatSnapshot>,
 }
 
 impl CostMoveLedger {
@@ -6707,17 +6743,44 @@ impl CostMoveLedger {
     pub(crate) fn resumed(
         deferred_cost_events: Vec<GameEvent>,
         departure_record_indices: Vec<usize>,
+        departure_snapshots: Vec<crate::types::game_state::DepartureCombatSnapshot>,
     ) -> Self {
         Self {
             deferred_cost_events,
             departure_record_indices,
+            departure_snapshots,
         }
     }
 
     /// Hand the ledger's parts to the typed resume root that carries them
-    /// across a pause: `(deferred_cost_events, departure_record_indices)`.
-    pub(crate) fn into_parts(self) -> (Vec<GameEvent>, Vec<usize>) {
-        (self.deferred_cost_events, self.departure_record_indices)
+    /// across a pause: `(deferred_cost_events, departure_record_indices, departure_snapshots)`.
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        Vec<GameEvent>,
+        Vec<usize>,
+        Vec<crate::types::game_state::DepartureCombatSnapshot>,
+    ) {
+        (
+            self.deferred_cost_events,
+            self.departure_record_indices,
+            self.departure_snapshots,
+        )
+    }
+
+    /// CR 603.10a + CR 608.2h: Capture pre-event snapshots for `chosen` before
+    /// the first permanent in this multi-object cost move leaves the battlefield.
+    pub(crate) fn capture_departures(&mut self, state: &GameState, chosen: &[ObjectId]) {
+        if self.departure_snapshots.is_empty() {
+            self.departure_snapshots =
+                crate::game::zones::capture_simultaneous_departure_snapshots(state, chosen);
+        }
+    }
+
+    pub(crate) fn departure_snapshots(
+        &self,
+    ) -> &[crate::types::game_state::DepartureCombatSnapshot] {
+        &self.departure_snapshots
     }
 
     /// CR 603.2c + CR 603.10a: A move of `chosen` paused for a replacement
@@ -6761,6 +6824,7 @@ impl CostMoveLedger {
         let Self {
             mut deferred_cost_events,
             mut departure_record_indices,
+            departure_snapshots: _,
         } = self;
         record_sacrifice_cost_departure_records(
             &mut departure_record_indices,
@@ -6894,6 +6958,9 @@ fn move_cost_objects(
     ledger: &mut CostMoveLedger,
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
+    if start_at_index == 0 {
+        ledger.capture_departures(state, chosen);
+    }
     for (index, &object_id) in chosen.iter().enumerate().skip(start_at_index) {
         let mut request = ZoneMoveRequest::cost(object_id, destination, pending.object_id);
         // CR 406.6: the delve exile is the casting spell's own cost, so a delivered
@@ -6901,7 +6968,12 @@ fn move_cost_objects(
         if cost_move_tracks_exile_by_source(completion) {
             request = request.track_exiled_by_source();
         }
-        match zone_pipeline::move_object(state, request, events) {
+        match crate::game::zones::with_departure_snapshot(
+            state,
+            ledger.departure_snapshots(),
+            object_id,
+            |state| zone_pipeline::move_object(state, request, events),
+        ) {
             ZoneMoveResult::Done => {
                 record_untracked_cost_exile(state, completion, object_id, pending.object_id);
             }
@@ -6924,6 +6996,7 @@ fn move_cost_objects(
                     requested_cost_count,
                     deferred_cost_events: std::mem::take(&mut ledger.deferred_cost_events),
                     departure_record_indices: std::mem::take(&mut ledger.departure_record_indices),
+                    departure_snapshots: std::mem::take(&mut ledger.departure_snapshots),
                 });
                 // A delivered move can surface its own post-effect prompt; only a live
                 // CR 616.1 ordering choice is synthesized here.
@@ -7293,6 +7366,7 @@ pub(crate) fn resume_interrupted_cost_payment(
             requested_cost_count,
             deferred_cost_events,
             departure_record_indices,
+            departure_snapshots,
         }) = state.pending_cost_move_resume.take()
         else {
             unreachable!("matched a cast cost-move continuation")
@@ -7325,10 +7399,11 @@ pub(crate) fn resume_interrupted_cost_payment(
             requested_cost_count,
             replacement_action_cost_event_start.unwrap_or(events.len()),
             true,
-            CostMoveLedger {
+            CostMoveLedger::resumed(
                 deferred_cost_events,
                 departure_record_indices,
-            },
+                departure_snapshots,
+            ),
             events,
         );
     }
@@ -8124,6 +8199,7 @@ fn pay_deferred_spell_sacrifices_at_commit(
         completion,
         Vec::new(),
         Vec::new(),
+        Vec::new(),
         events,
         cost_event_start,
     )
@@ -8142,6 +8218,7 @@ fn continue_deferred_spell_sacrifice_batch(
     mut completion: PendingSacrificeCostCompletion,
     deferred_cost_events: Vec<GameEvent>,
     departure_record_indices: Vec<usize>,
+    mut departure_snapshots: Vec<crate::types::game_state::DepartureCombatSnapshot>,
     events: &mut Vec<GameEvent>,
     cost_event_start: usize,
 ) -> Result<WaitingFor, EngineError> {
@@ -8174,13 +8251,35 @@ fn continue_deferred_spell_sacrifice_batch(
                     }
                 }
             }
+            // CR 603.10a + CR 601.2h: Capture the pre-event attachment and
+            // combat state of THIS payment's departing permanents before its
+            // first sacrifice moves and severs live edges (CR 701.3d). Each
+            // payment is its own simultaneous group, so a later payment must
+            // see the board the earlier ones produced, not their snapshot.
+            // A non-empty snapshot here means this payment paused midway.
+            if batch.next_delivery_offset == 0 && departure_snapshots.is_empty() {
+                departure_snapshots = crate::game::zones::capture_simultaneous_departure_snapshots(
+                    state,
+                    &chosen[payment.clone()],
+                );
+            }
             while let Some(outcome) = batch.deliveries.pop_front() {
                 batch.next_delivery_offset += 1;
                 let Some(delivery) = outcome else {
                     continue;
                 };
+                let member_id = delivery.sacrifice.object_id();
                 let depth = state.resolution_stack.len();
-                match sacrifice::deliver_consulted_sacrifice(state, delivery, events) {
+                let delivered = match member_id {
+                    Some(id) => crate::game::zones::with_departure_snapshot(
+                        state,
+                        &departure_snapshots,
+                        id,
+                        |state| sacrifice::deliver_consulted_sacrifice(state, delivery, events),
+                    ),
+                    None => sacrifice::deliver_consulted_sacrifice(state, delivery, events),
+                };
+                match delivered {
                     SacrificeDelivery::Delivered | SacrificeDelivery::Skipped => {}
                     SacrificeDelivery::NeedsChoice(choice_player) => {
                         batch.delivery_resume_at_depth = Some(depth);
@@ -8191,6 +8290,7 @@ fn continue_deferred_spell_sacrifice_batch(
             next_consult = payment.end;
             batch.next_delivery_offset = 0;
             batch.payment_index += 1;
+            departure_snapshots.clear();
         }
         None
     };
@@ -8204,6 +8304,7 @@ fn continue_deferred_spell_sacrifice_batch(
             completion,
             deferred_cost_events,
             departure_record_indices,
+            departure_snapshots,
             events,
             cost_event_start,
             choice_player,
@@ -8573,6 +8674,7 @@ fn pause_sacrifice_for_cost(
     completion: PendingSacrificeCostCompletion,
     mut deferred_cost_events: Vec<GameEvent>,
     mut departure_record_indices: Vec<usize>,
+    departure_snapshots: Vec<crate::types::game_state::DepartureCombatSnapshot>,
     events: &[GameEvent],
     cost_event_start: usize,
     choice_player: PlayerId,
@@ -8591,6 +8693,7 @@ fn pause_sacrifice_for_cost(
         completion,
         deferred_cost_events,
         departure_record_indices,
+        departure_snapshots,
     });
     // The inner sacrifice-zone-change pipeline has normally already installed
     // this prompt. Preserve a delivery-tail prompt if one owns the action
@@ -8886,6 +8989,7 @@ pub(crate) fn resume_sacrifice_for_cost(
         completion,
         deferred_cost_events,
         departure_record_indices,
+        departure_snapshots,
     }) = state.pending_cost_move_resume.take()
     else {
         unreachable!("sacrifice cost-move resume requires its typed continuation")
@@ -8904,6 +9008,7 @@ pub(crate) fn resume_sacrifice_for_cost(
             completion,
             deferred_cost_events,
             departure_record_indices,
+            departure_snapshots,
             events,
             replacement_action_cost_event_start,
         );
@@ -8932,8 +9037,13 @@ pub(crate) fn resume_sacrifice_for_cost(
             });
             return Ok(state.waiting_for.clone());
         }
-        match super::sacrifice::sacrifice_permanent(state, chosen[index], player, events)
-            .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+        match crate::game::zones::with_departure_snapshot(
+            state,
+            &departure_snapshots,
+            chosen[index],
+            |state| super::sacrifice::sacrifice_permanent(state, chosen[index], player, events),
+        )
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
         {
             super::sacrifice::SacrificeOutcome::Complete => {}
             // CR 601.2h + CR 602.2b: a mid-payment bar on the chosen victim
@@ -8953,6 +9063,7 @@ pub(crate) fn resume_sacrifice_for_cost(
                     completion,
                     deferred_cost_events,
                     departure_record_indices,
+                    departure_snapshots,
                     events,
                     replacement_action_cost_event_start,
                     choice_player,
@@ -9289,12 +9400,20 @@ pub(crate) fn handle_sacrifice_for_cost(
     // block after `finish_pending_cost_or_cast`).
     let cost_event_start = events.len();
 
-    // CR 601.2h + CR 616.1: A selected cost sacrifice can pause at any
-    // selected object. Keep the complete selection and event span on the
-    // typed root; resumption starts after the object resolved by the chooser.
+    // CR 601.2h + CR 603.10a + CR 616.1: Snapshot every departing permanent's
+    // pre-event attachment edges before the first sacrifice severs them
+    // (CR 701.3d). Keep the complete selection, event span, and snapshots on
+    // the typed root if a replacement choice pauses the loop.
+    let departure_snapshots =
+        crate::game::zones::capture_simultaneous_departure_snapshots(state, chosen);
     for (index, &id) in chosen.iter().enumerate() {
-        match super::sacrifice::sacrifice_permanent(state, id, player, events)
-            .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+        match crate::game::zones::with_departure_snapshot(
+            state,
+            &departure_snapshots,
+            id,
+            |state| super::sacrifice::sacrifice_permanent(state, id, player, events),
+        )
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
         {
             super::sacrifice::SacrificeOutcome::Complete => {}
             // CR 601.2h + CR 602.2b: a mid-payment bar on the chosen victim
@@ -9314,6 +9433,7 @@ pub(crate) fn handle_sacrifice_for_cost(
                     PendingSacrificeCostCompletion::SelectedNonSelf,
                     Vec::new(),
                     Vec::new(),
+                    departure_snapshots,
                     events,
                     cost_event_start,
                     choice_player,
@@ -9452,9 +9572,16 @@ pub(crate) fn handle_resolution_optional_sacrifice_for_cost(
         selected,
     };
     let cost_event_start = events.len();
+    let departure_snapshots =
+        crate::game::zones::capture_simultaneous_departure_snapshots(state, chosen);
     for (index, &id) in chosen.iter().enumerate() {
-        match super::sacrifice::sacrifice_permanent(state, id, player, events)
-            .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+        match crate::game::zones::with_departure_snapshot(
+            state,
+            &departure_snapshots,
+            id,
+            |state| super::sacrifice::sacrifice_permanent(state, id, player, events),
+        )
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
         {
             super::sacrifice::SacrificeOutcome::Complete => {}
             // CR 118.3: a mid-payment bar on the chosen victim fails the
@@ -9474,6 +9601,7 @@ pub(crate) fn handle_resolution_optional_sacrifice_for_cost(
                     completion,
                     Vec::new(),
                     Vec::new(),
+                    departure_snapshots,
                     events,
                     cost_event_start,
                     choice_player,
@@ -16389,6 +16517,7 @@ fn pay_additional_cost_with_source(
                             PendingSacrificeCostCompletion::SelfRef,
                             Vec::new(),
                             Vec::new(),
+                            Vec::new(),
                             events,
                             cost_event_start,
                             choice_player,
@@ -20055,13 +20184,15 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // CR 608.2c + CR 608.2g + CR 601.2i: A paid during-resolution cast is the
     // "performed optional" the moment its spell is on the stack and its mana is
     // paid — this line is reached only on full payment completion (a pause
-    // returns earlier, and a cancelled/rewound cast never emits SpellCast), so an
-    // unpayable or declined cast never latches. When the granting ability parked
-    // an "If you do, …" rider as a continuation (Conduit of Worlds: "you may cast
-    // that card. If you do, you can't cast additional spells this turn."), that
-    // rider's `EffectOutcome { OptionalEffectPerformed }` gate must now evaluate
-    // true. Mark only the first causal gate in source order: a later independent
-    // optional cast must remain unperformed until its own cast commits.
+    // returns earlier, and a cancelled/rewound cast never emits SpellCast), so a
+    // declined, cancelled, or unpayable cast never reaches this point and the
+    // decline branch runs instead. The commit latches the first causal gate in
+    // either polarity: positive "If you do, …" (Conduit of Worlds: "you may cast
+    // that card. If you do, you can't cast additional spells this turn.") or
+    // negated "If you don't, …" (Chandra, Torch of Defiance; Vaan, Street
+    // Thief). Mark only the first causal gate in source order: a later
+    // independent optional cast must remain unperformed until its own cast
+    // commits.
     if let Some(frame) = state.active_ability_continuation_frame_mut() {
         frame
             .pending
@@ -28717,6 +28848,7 @@ mod tests {
             },
             deferred_cost_events: Vec::new(),
             departure_record_indices: Vec::new(),
+            departure_snapshots: Vec::new(),
         });
     }
 

@@ -15515,6 +15515,22 @@ fn resolver_performed_outcome(
             &ability.effect,
             effect_events,
         )),
+        // CR 603.12 + CR 613.1b: a handoff that installed nothing was not done.
+        // Delegates to the single event-keyed authority rather than
+        // re-deriving — `mandatory_parent_effect_performed`'s
+        // `Effect::GiveControl` arm is the one place that mapping lives (an
+        // installed control effect is the instruction performed, even for a
+        // recipient who already controls the object).
+        //
+        // DO NOT enroll `Effect::GiveControl` in
+        // `effect_manages_own_outcome_flag` as a segregation tidy-up:
+        // mandatory parents already suppress via
+        // `when_you_do_mandatory_parent_did_nothing`, and the join equals that
+        // seed on every mandatory input — only optional-accept outcomes change.
+        Effect::GiveControl { .. } => Some(mandatory_parent_effect_performed(
+            &ability.effect,
+            effect_events,
+        )),
         // CR 701.3b: an attach that attached nothing was not done.
         Effect::Attach { .. } => Some(mandatory_parent_effect_performed(
             &ability.effect,
@@ -24155,6 +24171,14 @@ fn optional_instruction_is_infeasible(
         Effect::Draw { .. } | Effect::TargetOnly { .. } => {
             optional_draw_is_infeasible(state, ability)
         }
+        // CR 608.2b + CR 608.2d: if a targeted optional control handoff lost its
+        // recipient or its permanent (or an untargeted optional handoff's object
+        // left the battlefield), the choice is illegal/impossible and must not
+        // be offered.
+        Effect::GiveControl { .. } => {
+            let effective = hydrate_event_context_targets(state, ability);
+            gain_control::optional_give_control_is_infeasible(state, effective.as_ref())
+        }
         _ => false,
     }
 }
@@ -28346,10 +28370,33 @@ fn perform_player_scope_sacrifices(
         }
     }
 
+    // CR 603.10a + CR 701.21a: Capture pre-event battlefield snapshots before
+    // the first sacrifice in this simultaneous instruction moves and severs
+    // live attachment edges (CR 701.3d).
+    if completion.departure_snapshots.is_empty() && completion.sacrificed.is_empty() {
+        let delivery_ids: Vec<ObjectId> = completion
+            .pending_deliveries
+            .iter()
+            .filter_map(|delivery| delivery.sacrifice.object_id())
+            .collect();
+        completion.departure_snapshots =
+            crate::game::zones::capture_simultaneous_departure_snapshots(state, &delivery_ids);
+    }
     while !completion.pending_deliveries.is_empty() {
         let delivery = completion.pending_deliveries.remove(0);
+        let member_id = delivery.sacrifice.object_id();
         let events_before_card = events.len();
-        let outcome = crate::game::sacrifice::deliver_consulted_sacrifice(state, delivery, events);
+        let outcome = match member_id {
+            Some(id) => crate::game::zones::with_departure_snapshot(
+                state,
+                &completion.departure_snapshots,
+                id,
+                |state| {
+                    crate::game::sacrifice::deliver_consulted_sacrifice(state, delivery, events)
+                },
+            ),
+            None => crate::game::sacrifice::deliver_consulted_sacrifice(state, delivery, events),
+        };
         let completed =
             record_sacrifice_batch_events(&mut completion, &events[events_before_card..]);
         emit_sacrifice_batch_follow_ups(&mut completion, completed, events);
@@ -34074,7 +34121,10 @@ fn resolve_chain_body(
         && matches!(
             &ability.effect,
             // CR 121.2b: a declined offer must not fall through to a partial draw.
-            Effect::Draw { .. } | Effect::PutCounter { .. } | Effect::LoseLife { .. }
+            Effect::Draw { .. }
+                | Effect::PutCounter { .. }
+                | Effect::LoseLife { .. }
+                | Effect::GiveControl { .. }
         ))
         || become_copy::linked_copy_filter(ability).is_some();
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
@@ -38057,6 +38107,9 @@ fn resolve_chain_body(
             && !state.last_zone_changed_ids.is_empty()
             && matches!(ability.effect, Effect::ExileTop { .. })
             && !effect_uses_implicit_tracked_set_targets(&sub.effect)
+            // CR 608.2d: a resolution-owned zone choice announces its own pick
+            // from the exiled cards; the producer's moved ids are not its targets.
+            && !has_resolution_owned_zone_choice(sub)
         {
             // CR 309.4c + CR 607.1: Forward exiled card IDs to sub-ability
             // (linked ability pair — second refers to cards exiled by the first).
