@@ -49,8 +49,8 @@ const coveredByFading = (event: PointerEvent, button: HTMLElement | null) => {
 export function useCornerPressGuard() {
   const down = useRef<{ press: string | null; early: boolean } | null>(null);
   const clicked = useRef<string | null>(null);
-  /** The confirmation that already dropped a click since the last one that acted. */
-  const spent = useRef<string | null>(null);
+  /** Whether a confirmation has dropped a click since the last pointer click that acted. */
+  const spent = useRef(false);
 
   return {
     onPointerDownCapture: (event: PointerEvent) => {
@@ -70,14 +70,15 @@ export function useCornerPressGuard() {
       const press = button?.dataset.cornerPress ?? null;
       const began = down.current, previous = clicked.current;
       down.current = null;
+      const confirmation = button?.hasAttribute("data-corner-confirmation") ?? false;
       const dropped = (began !== null && (began.early || began.press !== press))
-        || (event.detail > 1 && previous !== null && previous !== press && spent.current !== press);
+        || (event.detail > 1 && previous !== null && previous !== press && !(confirmation && spent.current));
       if (!dropped) {
         clicked.current = press;
-        spent.current = null;
+        spent.current = false;
         return;
       }
-      if (began?.press === press && button?.hasAttribute("data-corner-confirmation")) spent.current = press;
+      if (confirmation) spent.current = true;
       event.preventDefault();
       event.stopPropagation();
     },

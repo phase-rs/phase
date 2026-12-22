@@ -139,6 +139,20 @@ describe("useCornerPressGuard", () => {
     expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
   });
 
+  it("keeps dropping a fast run after one of its clicks lands beside the buttons", () => {
+    // A disabled corner button takes no pointer events, so a click on it lands on the panel.
+    const view = render(<Panel press="endTurn" />);
+    const panel = view.container.firstElementChild!;
+    down();
+    click(1);
+    view.rerender(<Panel press="stopPassing" />);
+    fireEvent.pointerDown(panel);
+    fireEvent.click(panel, { detail: 2 });
+    down();
+    click(3);
+    expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
+  });
+
   it("spends one click of a fast run on a confirmation, and takes the next one only once its words show", () => {
     const view = render(<Panel press="attackNone" />);
     down();
