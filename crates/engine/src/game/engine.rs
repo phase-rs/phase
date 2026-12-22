@@ -23882,8 +23882,7 @@ fn mana_unit_eligible_for_cost(
     })
 }
 
-const SPLIT_SECOND_ACTIVATION_REFUSAL: &str =
-    "Split second prevents activating a non-mana ability";
+const SPLIT_SECOND_ACTIVATION_REFUSAL: &str = "Split second prevents activating a non-mana ability";
 
 /// CR 602.5 + CR 702.61a: refuse a keyword activation of `source_id` that
 /// [`super::casting::non_mana_keyword_activation_block_reason`] prohibits.
