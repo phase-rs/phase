@@ -429,6 +429,19 @@ describe("useArrowFocusTarget", () => {
     expect(result.current).toBeNull();
   });
 
+  it("keeps the card looked at while another layer loses its last arrow", () => {
+    const card = mountCard("8");
+    const [attack, block] = [ARROWS.slice(0, 1), ARROWS.slice(1)];
+    const { result, rerender } = renderHook(({ blocks, attacks }) => [useArrowFocusTarget(blocks), useArrowFocusTarget(attacks)], {
+      initialProps: { blocks: block, attacks: attack },
+    });
+    dispatchPointer(card, "pointerover");
+    rest();
+    expect(result.current[0]).toEqual({ kind: "object", id: "8" });
+    rerender({ blocks: [...block], attacks: [] });
+    expect(result.current[0]).toEqual({ kind: "object", id: "8" });
+  });
+
   it("measures a trembling hand from where its rest began", () => {
     const card = mountCard("7");
     const { result } = renderFocus();
