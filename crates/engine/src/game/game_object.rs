@@ -5323,13 +5323,12 @@ impl GameObject {
         self.face_down_marks_public.unwrap_or_else(|| {
             // A game saved before the record. Turning a pile face down stamped this cause on
             // a component that was already hidden too, but then it also replaced the
-            // component's stored face with a blank one.
+            // component's stored face, so that is no longer the Class.
             self.face_down_cause == Some(crate::types::ability::FaceDownCause::TurnedFaceDown)
                 && (self.component_face_down != Some(true)
-                    || self
-                        .back_face
-                        .as_ref()
-                        .is_some_and(|face| !face.name.is_empty()))
+                    || self.back_face.as_ref().is_some_and(|face| {
+                        face.card_types.subtypes.iter().any(|kind| kind == "Class")
+                    }))
         })
     }
 
@@ -5354,10 +5353,16 @@ impl GameObject {
                 || self.face_down_marks_public.is_none() && self.component_face_down == Some(true))
     }
 
+    /// Keeps the answer for the current marks. In an older save it depends on the stored
+    /// face, which turning up and hiding the card from a viewer both remove.
+    pub(crate) fn record_public_marks(&mut self) {
+        self.class_level_public = self.class_level.is_some() && self.public_class_level();
+        self.case_solved_public = self.public_case_solved();
+    }
+
     /// Records, as this permanent is turned face down, what everyone knows of its marks.
     pub(crate) fn record_public_marks_on_turning_down(&mut self) {
-        self.class_level_public = self.public_class_level();
-        self.case_solved_public = self.public_case_solved();
+        self.record_public_marks();
         self.face_down_marks_public =
             Some(!self.is_face_down_component() || self.turned_down_in_public());
     }

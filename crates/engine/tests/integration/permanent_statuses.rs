@@ -102,11 +102,13 @@ fn animate(runner: &mut GameRunner, opalescence: ObjectId, host: ObjectId) {
         .contains(&CoreType::Creature));
 }
 
-/// The game as the previous version saved it: without the records of what everyone saw and,
-/// once a pile had been turned face down, with a blank face stored for the card in it.
+/// The game as the previous version saved it, restored: without the records of what everyone
+/// saw and, once a pile had been turned face down, with a blank face in place of the card's.
 fn older_save(state: &GameState, host: ObjectId, pile_was_turned_down: bool) -> GameState {
-    let mut save = serde_json::to_value(state).unwrap();
-    let object = save["objects"][host.0.to_string()].as_object_mut().unwrap();
+    let mut save = crate::support::save(&GameRunner::from_state(state.clone()));
+    let object = save["state"]["objects"][host.0.to_string()]
+        .as_object_mut()
+        .unwrap();
     for field in [
         "face_down_marks_public",
         "class_level_public",
@@ -116,8 +118,9 @@ fn older_save(state: &GameState, host: ObjectId, pile_was_turned_down: bool) -> 
     }
     if pile_was_turned_down {
         object["back_face"]["name"] = serde_json::json!("");
+        object["back_face"]["card_types"]["subtypes"] = serde_json::json!([]);
     }
-    serde_json::from_value(save).unwrap()
+    crate::support::restore(&save).expect("restore the older save")
 }
 
 fn turn_down(runner: &mut GameRunner, cyber: ObjectId, host: ObjectId) {

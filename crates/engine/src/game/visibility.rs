@@ -7260,11 +7260,13 @@ fn reveal_face_down_printed_identity(obj: &mut crate::game::game_object::GameObj
     }
 }
 
+/// Runs before the stored face is removed, which an older save needs for the answer.
 fn redact_face_down_marks(obj: &mut crate::game::game_object::GameObject) {
-    if !obj.public_class_level() {
+    obj.record_public_marks();
+    if !obj.class_level_public {
         obj.class_level = None;
     }
-    if obj.public_case_solved() {
+    if obj.case_solved_public {
         if let Some(case) = &mut obj.case_state {
             case.solve_condition = None;
         }
@@ -7274,15 +7276,15 @@ fn redact_face_down_marks(obj: &mut crate::game::game_object::GameObject) {
 }
 
 fn redact_face_down_component(obj: &mut crate::game::game_object::GameObject) {
-    redact_backing_card(obj);
     redact_face_down_marks(obj);
+    redact_backing_card(obj);
 }
 
 fn redact_face_down_identity_from_observer(obj: &mut crate::game::game_object::GameObject) {
+    redact_face_down_marks(obj);
     obj.name = HIDDEN_CARD_NAME.to_string();
     redact_printed_identity(obj);
     obj.printed_ref = None;
-    redact_face_down_marks(obj);
     // CR 708.5 + CR 708.2: a face-down permanent has no name and no abilities,
     // and no player but its controller may look at the card underneath.
     // This applies equally to face-down conspiracies in the command zone (CR 905.4a / CR 702.106a).
