@@ -227,6 +227,19 @@ describe("useArrowFocusTarget", () => {
     expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 
+  it.each(["DeclareAttackers", "DeclareBlockers", "TargetSelection"] as const)("does not count the card the mouse is on when %s ends", (type) => {
+    useGameStore.setState({ waitingFor: { type, data: { player: 0 } } as never });
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerover");
+    act(() => {
+      useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 0 } } });
+    });
+
+    wait(1000);
+    expect(result.current).toBeNull();
+  });
+
   it("covers every member a collapsed group's representative stands for", () => {
     const representative = mountCard("6");
     representative.setAttribute("data-grouped-ids", "6 7 11");
@@ -339,6 +352,16 @@ describe("useArrowFocusTarget", () => {
 
     dispatchPointer(card, "pointerdown", { pointerType: "touch", x: 100 });
     dispatchPointer(card, "pointermove", { pointerType: "touch", x: 104 });
+    rest();
+    expect(result.current).toBeNull();
+  });
+
+  it("asks at the finger's last place when the card then slides from under it, without an event", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerdown", { pointerType: "touch", x: 100 });
+    dispatchPointer(card, "pointermove", { pointerType: "touch", x: 104 });
+    vi.mocked(document.elementFromPoint).mockImplementation((x) => (x <= 101 ? card : document.body));
     rest();
     expect(result.current).toBeNull();
   });
@@ -473,6 +496,18 @@ describe("useArrowFocusTarget", () => {
 
     card.remove();
     dispatchPointer(document.body, "pointerover", { x: 100 });
+    rest();
+    expect(result.current).toBeNull();
+  });
+
+  it("does not answer for a card that disappeared, without an event, before the rest was over", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerover", { x: 100 });
+    wait(ARROW_FOCUS_REST_MS / 2);
+
+    card.remove();
+    under = document.body;
     rest();
     expect(result.current).toBeNull();
   });
