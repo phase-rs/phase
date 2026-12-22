@@ -4854,6 +4854,9 @@ fn parse_subject_application_for(
             // keeps the created-object stamp.
             && !ctx.token_created_in_chain
         {
+            if ctx.seeded_outcome_target {
+                ctx.bound_outcome_target = true;
+            }
             return Some(SubjectApplication {
                 affected: TargetFilter::ParentTarget,
                 target: None,
