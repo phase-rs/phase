@@ -358,24 +358,61 @@ fn legacy_save_names_only_a_source_still_in_plain_sight() {
             resolve_opponent_response(&mut scenario.runner, spell, scenario.passage);
         }
         assert_named_grant(&scenario);
-
-        // Simulate the older save writer's missing display field, not a grant
-        // that bypasses the production resolver.
-        let mut legacy = save(&scenario.runner);
-        let grant = legacy["state"]["transient_continuous_effects"][0]
-            .as_object_mut()
-            .expect("saved grant");
-        assert_eq!(grant.remove("public_source_name"), Some(json!(PASSAGE)));
-        let restored = restore(&legacy).expect("restore the older save");
-        let mut row = json!({ "kind": "cant_be_blocked" });
-        if named {
-            row["source_name"] = json!(PASSAGE);
-        }
-        assert_wire_status(
-            &restored,
-            scenario.target,
-            scenario.non_target,
-            Some(&json!([row])),
-        );
+        assert_older_save_row(&scenario, named);
     }
+}
+
+/// The source is still on the battlefield, but as a face-down creature.
+#[test]
+fn legacy_save_does_not_name_a_source_that_was_turned_face_down() {
+    let mut setup = GameScenario::new();
+    let (passage, target, non_target) = place_passage_and_creatures(&mut setup);
+    let db = shared_card_db().expect("printed card fixture");
+    let [uprising, cyber] = ["Elemental Uprising", "Cyber Conversion"]
+        .map(|name| setup.add_real_card(P0, name, Zone::Hand, db));
+    let mut scenario = PassageScenario {
+        runner: setup.build(),
+        passage,
+        target,
+        non_target,
+        response: None,
+    };
+    let runner = &mut scenario.runner;
+    activate_passage(runner, passage, target);
+    runner.resolve_top();
+    for (spell, mana) in [
+        (uprising, [ManaType::Green, ManaType::Colorless]),
+        (cyber, [ManaType::Blue, ManaType::Blue]),
+    ] {
+        for kind in mana {
+            let unit = ManaUnit::new(kind, ObjectId(0), false, vec![]);
+            runner.state_mut().players[0].mana_pool.add(unit);
+        }
+        let outcome = runner.cast(spell).target_object(passage).resolve();
+        outcome.assert_zone(&[spell], Zone::Graveyard);
+    }
+    let source = &runner.state().objects[&passage];
+    assert_eq!((source.zone, source.face_down), (Zone::Battlefield, true));
+    assert_older_save_row(&scenario, false);
+}
+
+/// Drops the display field that the older save writer did not have, not the grant
+/// that the production resolver made, and reads the pill after a restore.
+fn assert_older_save_row(scenario: &PassageScenario, named: bool) {
+    let mut legacy = save(&scenario.runner);
+    let grant = legacy["state"]["transient_continuous_effects"][0]
+        .as_object_mut()
+        .expect("saved grant");
+    assert_eq!(grant.remove("public_source_name"), Some(json!(PASSAGE)));
+    let restored = restore(&legacy).expect("restore the older save");
+    let mut row = json!({ "kind": "cant_be_blocked" });
+    if named {
+        row["source_name"] = json!(PASSAGE);
+    }
+    assert_wire_status(
+        &restored,
+        scenario.target,
+        scenario.non_target,
+        Some(&json!([row])),
+    );
 }

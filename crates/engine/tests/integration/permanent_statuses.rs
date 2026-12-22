@@ -1,4 +1,4 @@
-use engine::game::derived_views::{derive_views, PermanentStatusView};
+use engine::game::derived_views::{derive_views, ClientGameStateRef, PermanentStatusView};
 use engine::game::layers::flush_layers;
 use engine::game::merge::MergeSide;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -400,9 +400,10 @@ fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
 
 #[test]
 fn marks_gained_by_a_public_copy_outlast_its_visible_face() {
-    for name in [CLASS, CASE] {
+    // The cloaked card is of the copied kind, or one whose name nothing else on the board has.
+    for (name, cloaked) in [(CLASS, CLASS), (CASE, CASE), (CLASS, BEARS)] {
         let mut scenario = scenario();
-        let host = card(&mut scenario, P0, name, Zone::Library);
+        let host = card(&mut scenario, P0, cloaked, Zone::Library);
         let land = card(&mut scenario, P0, "Forest", Zone::Library);
         let model = card(&mut scenario, P1, name, Zone::Battlefield);
         let coat = card(&mut scenario, P0, "Cryptic Coat", Zone::Hand);
@@ -472,6 +473,16 @@ fn marks_gained_by_a_public_copy_outlast_its_visible_face() {
                 turn_down(&mut runner, cyber, host);
             }
             assert_rows(runner.state(), host, &rows);
+            if cloaked == BEARS {
+                for viewer in [Some(P0), Some(P1), None] {
+                    let frame = ClientGameStateRef::wrap(runner.state(), viewer);
+                    assert_eq!(
+                        serde_json::to_string(&frame).unwrap().contains(BEARS),
+                        viewer == Some(P0),
+                        "the cloaked card, turned down: {turned_down}, viewer {viewer:?}"
+                    );
+                }
+            }
             if name == CASE {
                 for (viewer, frame) in [
                     (Some(P0), filter_state_for_viewer(runner.state(), P0)),
