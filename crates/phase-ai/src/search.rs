@@ -5070,13 +5070,15 @@ pub(crate) fn deterministic_choice_with_deadline(
             .map(|&id| (id, intrinsic_value(state, id)))
             .collect();
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let kept: Vec<_> = if *up_to && scored.first().is_some_and(|(_, v)| *v < 0.1) {
+        let ideal: Vec<_> = if *up_to && scored.first().is_some_and(|(_, v)| *v < 0.1) {
             // Up-to selection with no valuable cards — take nothing
             Vec::new()
         } else {
             scored.iter().take(*keep_count).map(|(id, _)| *id).collect()
         };
-        return Some(GameAction::SelectCards { cards: kept });
+        // The enumeration behind the contract is capped, so the ideal pick can
+        // be unissued (an "up to" dig over a wide pool); answer from the domain.
+        return Some(nearest_issued_selection(state, actions, &ideal));
     }
 
     // CR 401.2 + CR 401.4: the submission is a full ARRANGEMENT of the
@@ -5157,12 +5159,16 @@ pub(crate) fn deterministic_choice_with_deadline(
             .map(|&id| (id, intrinsic_value(state, id)))
             .collect();
         // CR 701.25a: the action is the ordered keep-on-top set; cards left out
-        // are milled. Keep the higher-value half on top (best drawn first) and
-        // let the worse half fall into the graveyard.
+        // are milled. Aim to keep the higher-value half on top (best drawn
+        // first) and let the worse half fall into the graveyard.
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         let keep_count = scored.len() / 2;
-        let top_cards: Vec<_> = scored.iter().take(keep_count).map(|(id, _)| *id).collect();
-        return Some(GameAction::SelectCards { cards: top_cards });
+        let ideal: Vec<_> = scored.iter().take(keep_count).map(|(id, _)| *id).collect();
+        // The engine issues a sample of the "any number" domain (none, each
+        // single card, all), so from four or more cards the half is unissued:
+        // a synthesized pair was refused by the contract and the AI controller
+        // halted on `SurveilChoice`. Answer from the issued domain.
+        return Some(nearest_issued_selection(state, actions, &ideal));
     }
 
     if let WaitingFor::ArrangePlanarDeckTopChoice {
@@ -6025,6 +6031,58 @@ fn is_plan_payoff_name(features: &DeckFeatures, name: &str) -> bool {
             .payoff_names
             .iter()
             .any(|n| n == name)
+}
+
+/// CR 608.2d: answer a "keep some of these cards" prompt with the issued
+/// selection nearest to the heuristic's `ideal` set.
+///
+/// `AiDecisionContract::contains_action` is set membership over a capped
+/// enumeration, so a selection synthesized from the prompt payload can be legal
+/// and still unissued, which `choose_action` reports as "no action" and the AI
+/// controller treats as a stuck seat (#6942, #6973). Ranking the issued
+/// selections makes membership hold by construction: the ideal set wins when it
+/// was issued; otherwise the selection with the fewest cards added to or
+/// dropped from it wins, ties going to the higher total value and then to the
+/// enumerator's order. The kept cards are returned best first, which is the
+/// top-of-library order for keep-on-top prompts; set membership ignores order.
+///
+/// A caller that passes no issued selection (a heuristic probe without a
+/// domain) gets the ideal set itself; every submission is still bound by the
+/// contract gate in `choose_action`.
+fn nearest_issued_selection(
+    state: &GameState,
+    actions: &[GameAction],
+    ideal: &[ObjectId],
+) -> GameAction {
+    let distance = |selection: &[ObjectId]| {
+        selection.iter().filter(|id| !ideal.contains(id)).count()
+            + ideal.iter().filter(|id| !selection.contains(id)).count()
+    };
+    let total_value = |selection: &[ObjectId]| {
+        selection
+            .iter()
+            .map(|&id| intrinsic_value(state, id))
+            .sum::<f64>()
+    };
+    // `min_by` keeps the first of equal elements, so full ties stay in the
+    // enumerator's order.
+    let nearest = issued_selections(actions)
+        .min_by(|a, b| {
+            distance(a).cmp(&distance(b)).then_with(|| {
+                total_value(b)
+                    .partial_cmp(&total_value(a))
+                    .unwrap_or(Ordering::Equal)
+            })
+        })
+        .map_or(ideal, Vec::as_slice);
+    let mut kept: Vec<_> = nearest
+        .iter()
+        .map(|&id| (id, intrinsic_value(state, id)))
+        .collect();
+    kept.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+    GameAction::SelectCards {
+        cards: kept.into_iter().map(|(id, _)| id).collect(),
+    }
 }
 
 /// The card selections the engine issued for the current prompt.
@@ -18302,6 +18360,75 @@ mod tests {
         assert_eq!(runner.state().library_of(holder).back(), Some(&expensive));
     }
 
+    /// CR 701.25a: an AI seat answering "surveil 4" must submit an answer the
+    /// engine issued. The keep-the-better-half heuristic used to build a pair,
+    /// which the issued domain (none, one, or all of the cards) does not contain;
+    /// `choose_action` then returned `None` and the AI controller halted with
+    /// `ai-controller-stuck:SurveilChoice` — the reported turn-35 soft-lock
+    /// (Mirko, Obsessive Theorist returned Dream Eater, whose ETB surveils 4).
+    #[test]
+    fn surveil_four_is_answered_from_the_engine_issued_domain() {
+        let player = PlayerId(0);
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // Library top-first: two lands, then two large creatures, so the most
+        // valuable cards are not the issued prefix.
+        let dreadnought = scenario
+            .add_creature_to_library_top(player, "Phyrexian Dreadnought", 12, 12)
+            .with_mana_cost(ManaCost::generic(1))
+            .id();
+        scenario
+            .add_creature_to_library_top(player, "Craw Wurm", 6, 4)
+            .with_mana_cost(ManaCost::generic(6));
+        scenario.add_land_to_library_top(player, "Forest");
+        scenario.add_land_to_library_top(player, "Island");
+        let spell = scenario
+            .add_spell_to_hand(player, "Surveil Four", false)
+            .from_oracle_text_with_keywords(&["Surveil"], "Surveil 4.")
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(spell).commit();
+        while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("priority passes resolve the spell");
+        }
+        let state = runner.state();
+        let WaitingFor::SurveilChoice {
+            player: chooser,
+            cards,
+        } = &state.waiting_for
+        else {
+            panic!(
+                "surveil 4 must reach a surveil prompt, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*chooser, player);
+        assert_eq!(cards.len(), 4, "premise: four cards are looked at");
+
+        let contract = test_contract(state);
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let action = choose_action(state, player, &config, &mut SmallRng::seed_from_u64(42))
+            .expect("the AI must answer a surveil it owes, never decline it");
+        assert!(
+            contract.contains_action(state, &action),
+            "the answer must be inside the engine-issued domain: {action:?}"
+        );
+        runner
+            .act(action)
+            .expect("the issued surveil answer must resolve");
+        assert!(
+            !matches!(runner.state().waiting_for, WaitingFor::SurveilChoice { .. }),
+            "the surveil prompt must be answered"
+        );
+        assert_eq!(
+            runner.state().library_of(player).front(),
+            Some(&dreadnought),
+            "the most valuable looked-at card stays on top"
+        );
+    }
+
     /// Build a mandatory `EffectZoneChoice { Sacrifice }` over an artifact land
     /// and a 1/1 MV-2 creature. Returns `(state, land, creature)`.
     fn forced_sacrifice_state() -> (GameState, ObjectId, ObjectId) {
@@ -20710,6 +20837,17 @@ mod tests {
         (0..count).map(|_| vanilla_in_hand(state, player)).collect()
     }
 
+    /// Turn pool cards into 6/6 creatures so they outrank the vanilla rest of
+    /// the pool, which a value-ranking heuristic would otherwise tie on.
+    fn make_prize_creatures(state: &mut GameState, prizes: &[ObjectId]) {
+        for prize in prizes {
+            let object = state.objects.get_mut(prize).expect("prize is in pool");
+            object.card_types.core_types.push(CoreType::Creature);
+            object.set_power(Some(6));
+            object.set_toughness(Some(6));
+        }
+    }
+
     /// A minimal resolved ability to hang a `pending_effect` off.
     fn stub_pending_effect(source: ObjectId, controller: PlayerId) -> Box<ResolvedAbility> {
         Box::new(ResolvedAbility::new(
@@ -20820,9 +20958,62 @@ mod tests {
                 explore_completion: None,
             }
         });
+        // Sibling of the wide surveil row below: an "up to" dig whose candidate
+        // sizes overflow the engine's 64-selection cap, with its best cards past
+        // the issued prefix, so the AI's own top-`keep_count` pick is unissued.
+        push("DigChoice::up_to_wider_than_cap", &|state| {
+            let pool = hand_pool(state, PlayerId(0), 10);
+            make_prize_creatures(state, &pool[7..]);
+            WaitingFor::DigChoice {
+                mode: engine::types::game_state::DigChoiceMode::Select,
+                player: PlayerId(0),
+                library_owner: PlayerId(0),
+                cards: pool.clone(),
+                keep_count: 3,
+                public_keep_count: Some(3),
+                up_to: true,
+                selectable_cards: pool,
+                kept_destination: None,
+                rest_destination: None,
+                rest_remainder: engine::types::ability::DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: engine::types::ability::DigRestOrder::Preserve,
+                source_id: None,
+                enter_tapped: false,
+                enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
+                constraint: None,
+                explore_completion: None,
+            }
+        });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
             player: PlayerId(0),
             cards: hand_pool(state, PlayerId(0), 2),
+        });
+        // The row above cannot discriminate: keeping the better half of two
+        // cards is a single card, which the enumerator issues. From four cards
+        // the better half is a pair, and the engine issues only none, one or all
+        // for an "any number" keep-on-top set, so a synthesized pair is refused
+        // by the contract — the reported turn-35 soft-lock (Dream Eater's
+        // "surveil 4" answered by an AI seat). The prize cards sit last so a
+        // stable sort of a tied pool cannot land on an issued prefix by accident.
+        // The cards are in the library: the reducer refuses to keep a card on
+        // top that is not there, so a hand pool would be dropped by the legality
+        // gate before the heuristic ran and the row would pass vacuously.
+        push("SurveilChoice::keeps_part_of_four", &|state| {
+            let cards: Vec<_> = (0..4)
+                .map(|_| {
+                    let id = CardId(state.next_object_id);
+                    create_object(state, id, PlayerId(0), "Card".to_string(), Zone::Library)
+                })
+                .collect();
+            make_prize_creatures(state, &cards[2..]);
+            WaitingFor::SurveilChoice {
+                player: PlayerId(0),
+                cards,
+            }
         });
         push("RevealChoice", &|state| WaitingFor::RevealChoice {
             player: PlayerId(0),
