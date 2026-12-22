@@ -1197,12 +1197,12 @@ export function MyDecks({
   const legalPreconCandidates = useMemo(() => {
     if (selectedFormatForCompatibility !== "Commander") return [];
     if (deckBracketConstraint === null) return filteredPreconCandidates;
+    const bracketFilterActive =
+      deckBracketConstraint.cedhMode || deckBracketConstraint.bracketFilter.length > 0;
     return filteredPreconCandidates.filter((candidate) => {
       const tag = legalBracketTags.get(candidate.id);
-      return candidateMatchesBracketConstraint(
-        tag ?? { bracket: candidate.bracket ?? null, declaredBracket: candidate.bracket ?? null },
-        deckBracketConstraint,
-      );
+      if (tag === undefined) return !bracketFilterActive;
+      return candidateMatchesBracketConstraint(tag, deckBracketConstraint);
     });
   }, [
     filteredPreconCandidates,
@@ -2174,10 +2174,42 @@ export function MyDecks({
         </div>
       )}
 
-      {visibleDeckCount === 0 ? (
-        <div className="flex w-full flex-col gap-6">
+      <div className="flex w-full flex-col gap-6">
+        {/* Quick actions: import/precon entry points + folder controls. */}
+        <div className="flex flex-col gap-3">
+          {mode === "manage" && visibleDeckCount > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCreateFolder}
+                className={menuButtonClass({ tone: "neutral", size: "sm" })}
+              >
+                {t("folder.newFolder")}
+              </button>
+              {renderedSectionIds.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setCollapsedFolderIds(renderedSectionIds)}
+                    className="rounded px-2 py-1 text-xs text-slate-400 ring-1 ring-white/10 transition-colors hover:bg-white/5 hover:text-white"
+                  >
+                    {t("myDecks.collapseAll")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCollapsedFolderIds([])}
+                    className="rounded px-2 py-1 text-xs text-slate-400 ring-1 ring-white/10 transition-colors hover:bg-white/5 hover:text-white"
+                  >
+                    {t("myDecks.expandAll")}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           {deckSelectionGrid}
           {randomPoolControls}
+        </div>
+        {visibleDeckCount === 0 ? (
           <div className="flex w-full flex-col items-center justify-center gap-4 rounded-[20px] border border-dashed border-white/10 bg-black/12 px-6 py-12 text-center">
             <div className="text-lg font-medium text-white">{t("myDecks.empty.title")}</div>
             <div className="max-w-md text-sm leading-6 text-slate-400">
@@ -2194,44 +2226,8 @@ export function MyDecks({
               </button>
             )}
           </div>
-        </div>
-      ) : (
-        <div className="flex w-full flex-col gap-6">
-          {/* Quick actions: import/precon entry points + folder controls. */}
-          <div className="flex flex-col gap-3">
-            {mode === "manage" && (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCreateFolder}
-                  className={menuButtonClass({ tone: "neutral", size: "sm" })}
-                >
-                  {t("folder.newFolder")}
-                </button>
-                {renderedSectionIds.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setCollapsedFolderIds(renderedSectionIds)}
-                      className="rounded px-2 py-1 text-xs text-slate-400 ring-1 ring-white/10 transition-colors hover:bg-white/5 hover:text-white"
-                    >
-                      {t("myDecks.collapseAll")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCollapsedFolderIds([])}
-                      className="rounded px-2 py-1 text-xs text-slate-400 ring-1 ring-white/10 transition-colors hover:bg-white/5 hover:text-white"
-                    >
-                      {t("myDecks.expandAll")}
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-            {deckSelectionGrid}
-            {randomPoolControls}
-          </div>
-
+        ) : (
+          <>
           {/* User decks: a flat grid until the user creates a folder or stars a
               deck, then collapsible Starred / folder / Unfiled sections. */}
           {!hasUserOrganization ? (
@@ -2364,8 +2360,9 @@ export function MyDecks({
               )}
             </DeckSection>
           )}
-        </div>
-      )}
+          </>
+        )}
+      </div>
       {gridAttributions.map((attribution) => (
         <FeedAttribution key={attribution.url} attribution={attribution} />
       ))}

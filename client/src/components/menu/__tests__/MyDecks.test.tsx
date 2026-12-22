@@ -1847,6 +1847,105 @@ describe("MyDecks", () => {
     }
   });
 
+  it("hides illegal precons from a filtered cEDH grid while keeping legal ones pickable", async () => {
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    const legalCedu: AiDeckCandidate = {
+      ...preconCandidate("BundledCedh_InallaThoracle_Demo", "cEDH Demo - Inalla Thoracle Combo (BCDI)"),
+      source: { type: "precon", deckId: "BundledCedh_InallaThoracle_Demo", code: "BCDI" },
+      bracket: 5,
+      declaredBracket: 5,
+    };
+    const prefs = usePreferencesStore.getState();
+    const restoreBracketFilter = prefs.aiBracketFilter;
+    const restoreCedhMode = prefs.cedhMode;
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [], cedhMode: true });
+    });
+    try {
+      const onSelectDeck = vi.fn();
+      render(
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={onSelectDeck}
+          randomSelectionMode="defer"
+          aiCatalog={{
+            candidates: [legalCedu],
+            allCandidates: [legalCedu],
+          }}
+        />,
+      );
+
+      expect(await screen.findByText("cEDH Demo - Inalla Thoracle Combo (BCDI)")).toBeInTheDocument();
+      // Present in the raw bundled catalog (bracket 5) but absent from the legal
+      // catalog because Mana Crypt is banned in Commander.
+      expect(screen.queryByText("cEDH Demo - Heliod Combo (BCDH)")).not.toBeInTheDocument();
+
+      await userEvent.click(screen.getByText("cEDH Demo - Inalla Thoracle Combo (BCDI)"));
+      await waitFor(() =>
+        expect(onSelectDeck).toHaveBeenCalledWith("[Pre-built] cEDH Demo - Inalla Thoracle Combo (BCDI)"),
+      );
+    } finally {
+      act(() => {
+        usePreferencesStore.setState({
+          aiBracketFilter: restoreBracketFilter,
+          cedhMode: restoreCedhMode,
+        });
+      });
+    }
+  });
+
+  it("keeps the random-pool tree mounted and focused when a no-match bracket empties the grid", async () => {
+    saveDeck("Core Deck", { main: [{ name: "Island", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    const prefs = usePreferencesStore.getState();
+    const restoreBracketFilter = prefs.aiBracketFilter;
+    const restoreCedhMode = prefs.cedhMode;
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [], cedhMode: false });
+    });
+    try {
+      render(
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={vi.fn()}
+          randomSelectionMode="defer"
+          aiCatalog={{
+            candidates: [legalCandidate("Core Deck", 2)],
+            allCandidates: [legalCandidate("Core Deck", 2)],
+          }}
+        />,
+      );
+
+      await screen.findByText("Core Deck");
+      await userEvent.click(screen.getByRole("button", { name: /Your random pool/ }));
+      await userEvent.click(screen.getByRole("button", { name: /Unfiled/ }));
+      const bracketButton = screen.getByRole("button", { name: /^1 / });
+      bracketButton.focus();
+
+      await userEvent.keyboard(" ");
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([1]);
+      expect(document.activeElement).toBe(bracketButton);
+      expect(screen.getByRole("checkbox", { name: "Core Deck" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Core Deck 99 cards" })).not.toBeInTheDocument();
+
+      await userEvent.keyboard(" ");
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([]);
+      expect(document.activeElement).toBe(bracketButton);
+      expect(await screen.findByText("Core Deck", { selector: "p" })).toBeInTheDocument();
+    } finally {
+      act(() => {
+        usePreferencesStore.setState({
+          aiBracketFilter: restoreBracketFilter,
+          cedhMode: restoreCedhMode,
+        });
+      });
+    }
+  });
+
   it("warns zero selected when the only selected deck is absent from the legal catalog", async () => {
     saveDeck("Pauper Deck", { main: [{ name: "Lightning Bolt", count: 60 }], sideboard: [] });
     saveDeck("Standard Deck", { main: [{ name: "Island", count: 60 }], sideboard: [] });
