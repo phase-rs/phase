@@ -24,9 +24,11 @@ export function ArrowLayer() {
   const minimal = usePreferencesStore((s) => s.vfxQuality) === "minimal";
   const motionScale = useArrowMotionScale();
   const striking = useAnimationStore((s) => s.activeStep?.effects.some(
-    ({ event }) => event.type === "DamageDealt" && event.data.is_combat,
+    ({ event }) => event.type === "GroupedDamageFlurry" || (event.type === "DamageDealt" && event.data.is_combat),
   ) ?? false);
-  const presenting = useAnimationStore((s) => s.isPlaying);
+  // A step enqueued on its own belongs to no run.
+  const run = useAnimationStore((s) => (s.activeStep ? s.activeStep.runId ?? -1 : null));
+  const cancellation = useAnimationStore((s) => s.presentationCancellationGeneration);
   const damageDone = gameState?.combat?.regular_damage_done ?? false;
 
   const relations = useMemo(
@@ -43,7 +45,7 @@ export function ArrowLayer() {
 
   useLayoutEffect(() => {
     stageRef.current ??= new ArrowStage(planeRef.current!, [edgeRef.current!, labelRef.current!]);
-    stageRef.current.update({ relations, focus, motionScale, minimal, session, striking, presenting, damageDone });
+    stageRef.current.update({ relations, focus, motionScale, minimal, session, striking, run, cancellation, damageDone });
   });
   useEffect(() => () => {
     stageRef.current?.dispose();

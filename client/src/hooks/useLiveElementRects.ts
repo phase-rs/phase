@@ -92,7 +92,8 @@ function liveRectOf(element: Element, measure?: (element: Element) => LiveRect):
   const raw = element.getBoundingClientRect();
   const rect: LiveRect = measure ? measure(element) : visibleRect(element);
   const box: LiveRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height, outline: rect.outline };
-  return measure || rect.top !== raw.top || rect.height !== raw.height ? box : outlined(element, box);
+  const clipped = rect.top !== raw.top || rect.height !== raw.height || rect.left !== raw.left || rect.width !== raw.width;
+  return measure || clipped ? box : outlined(element, box);
 }
 
 /** A tilted card's bounding box reaches well past the card, so an arrow ending
@@ -283,8 +284,13 @@ function anyCardAnimating(): boolean {
   });
 }
 
-/** True for a mutation that is only an arrow overlay drawing itself. */
+/** Glows and embers that move for as long as combat lasts and never move anything else. */
+const AMBIENT_SELECTOR = "[data-ambient-motion]";
+
+/** True for a mutation that moves no card or plate: an arrow overlay drawing itself, or
+ *  an endless decoration's next frame. */
 function isOverlayMutation(record: MutationRecord): boolean {
+  if (record.type === "attributes" && record.target instanceof Element && record.target.closest(AMBIENT_SELECTOR)) return true;
   if (record.target instanceof Element && record.target.closest(OVERLAY_SELECTOR)) {
     return true;
   }

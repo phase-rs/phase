@@ -49,7 +49,8 @@ describe("plateTipPoint", () => {
     const tips = Array.from({ length: 30 }, (_, index) => plateTipPoint(plate, 350, { x: 900, y: 800 }, { slot: index - 14.5, count: 30 }, 1).x);
     expect(Math.min(...tips)).toBeGreaterThanOrEqual(300);
     expect(Math.max(...tips)).toBeLessThanOrEqual(500);
-    expect(tips[29]).toBeGreaterThan(tips[0]);
+    const gaps = tips.slice(1).map((x, index) => x - tips[index]);
+    expect(Math.min(...gaps)).toBeGreaterThan(4);
   });
 });
 

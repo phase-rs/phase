@@ -112,12 +112,15 @@ export function outlinePath({ x, y, width, height, turn }: Box): string {
   return `M${corner(-1, -1)}L${corner(1, -1)}L${corner(1, 1)}L${corner(-1, 1)}Z`;
 }
 
-/** Offsets of `count` neighbours around the middle of `room`, `spacing` apart where they fit. */
-function spread(slot: number, count: number, spacing: number, room: number): number {
-  return slot * (count > 1 ? Math.min(spacing, room * SPREAD_SHARE / (count - 1)) : spacing);
+/** How far apart `count` neighbours stand: `spacing`, or closer so all fit in `room`. */
+function stepOf(count: number, spacing: number, room: number): number {
+  return count > 1 ? Math.min(spacing, room * SPREAD_SHARE / (count - 1)) : spacing;
 }
 
-/** The place of an arrow among those sharing an end: 0 in the middle, whole steps apart. */
+const spread = (slot: number, count: number, spacing: number, room: number) => slot * stepOf(count, spacing, room);
+
+/** The place of an arrow among those sharing an end: 0 in the middle, whole steps apart.
+ *  Both numbers pass through fractions while the others close up. */
 export interface Place {
   readonly slot: number;
   readonly count: number;
@@ -153,9 +156,12 @@ export function plateTipPoint(
       y: plate.top + plate.height / 2 + spread(slot, count, PLATE_TIP_SPACING * scale, plate.height),
     };
   }
-  const x = aimX + spread(slot, count, PLATE_TIP_SPACING * scale, plate.width);
+  // The whole row of tips moves aside where the life total is near the plate's edge.
+  const step = stepOf(count, PLATE_TIP_SPACING * scale, plate.width);
+  const half = step * (count - 1) / 2;
+  const middle = Math.min(right - half, Math.max(plate.left + half, aimX));
   return {
-    x: Math.min(right, Math.max(plate.left, x)),
+    x: middle + slot * step,
     y: from.y < plate.top + plate.height / 2 ? plate.top - gap : bottom + gap,
   };
 }
@@ -198,20 +204,36 @@ export function drawnPart(curve: Curve, share: number): Curve {
 
 /** The shallowest bow that keeps clear of other cards' names, power boxes and counts. */
 export function chooseBow(from: Point, tip: Point, labels: readonly Label[], ownIds: readonly string[]): number {
-  const others = labels.filter(({ ids }) => !ids.some((id) => ownIds.includes(id)));
+  // The deepest bow leaves the straight line by half its depth.
+  const reach = Math.hypot(tip.x - from.x, tip.y - from.y) * 0.14;
+  const others = labels
+    .filter(({ ids, x, y, width, height }) => {
+      const near = reach + (width + height) / 2;
+      return x > Math.min(from.x, tip.x) - near && x < Math.max(from.x, tip.x) + near
+        && y > Math.min(from.y, tip.y) - near && y < Math.max(from.y, tip.y) + near
+        && !ids.some((id) => ownIds.includes(id));
+    })
+    .map(({ x, y, width, height, turn }) => ({
+      x, y, halfWidth: width / 2, halfHeight: height / 2, cos: Math.cos(turn), sin: Math.sin(turn),
+    }));
   const side = tip.x >= from.x ? 1 : -1;
   let best = { bow: 0, cost: Infinity };
   for (const depth of BOWS) {
     const bow = depth * side;
     const curve = curveOf(from, tip, bow);
-    const crossed = new Set<Label | "edge">();
+    const crossed = new Set<unknown>();
     for (let i = 1; i < BOW_SAMPLES; i++) {
       const point = pointOn(curve, i / BOW_SAMPLES);
       if (point.x < SCREEN_MARGIN || point.y < SCREEN_MARGIN
         || point.x > window.innerWidth - SCREEN_MARGIN || point.y > window.innerHeight - SCREEN_MARGIN) {
         crossed.add("edge");
       }
-      for (const label of others) if (contains(label, point)) crossed.add(label);
+      for (const label of others) {
+        const dx = point.x - label.x;
+        const dy = point.y - label.y;
+        if (Math.abs(dx * label.cos + dy * label.sin) <= label.halfWidth
+          && Math.abs(dy * label.cos - dx * label.sin) <= label.halfHeight) crossed.add(label);
+      }
     }
     const cost = crossed.size + Math.abs(depth) * 6;
     if (cost < best.cost) best = { bow, cost };

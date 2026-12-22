@@ -24,6 +24,7 @@ import {
 } from "./arrowGeometry.ts";
 import { ArrowDrawing, arrowScale } from "./arrowLook.ts";
 import type { ArrowRelation } from "./arrowRelations.ts";
+import type { PlayerId } from "../adapter/types.ts";
 
 const DRAW_MS = 260;
 const FADE_MS = 150;
@@ -33,8 +34,9 @@ const GLIDE_MS = 200;
 const CLOSE_UP_MS = 75;
 /** A card can be off the page for a moment while the board is rebuilt around it. */
 const LOST_MS = 250;
-/** Combat damage can come in several steps with short gaps between them. */
-const STRIKE_GAP_MS = 250;
+/** A striking card is still on its way back when its step ends, and first strike and
+ *  regular damage can follow each other closely. */
+const STRIKE_HOLD_MS = 600;
 const STILL_FRAMES = 3;
 /** A frame that took longer than this counts as this long. */
 const LONGEST_FRAME_MS = 50;
@@ -50,8 +52,10 @@ export interface StageInput {
   readonly session: string;
   /** Combat damage is on screen right now. */
   readonly striking: boolean;
-  /** An animation of any kind is still to finish. */
-  readonly presenting: boolean;
+  /** The presentation playing now; one run can deal damage in several steps. */
+  readonly run: number | null;
+  /** Changes when the player skips or the game drops a presentation. */
+  readonly cancellation: number;
   /** This combat has dealt all its damage. */
   readonly damageDone: boolean;
 }
@@ -59,14 +63,20 @@ export interface StageInput {
 interface FoundEnd {
   readonly element: Element;
   readonly rect: LiveRect;
+  /** A seat's plate rather than a card. */
+  readonly plate: boolean;
+  /** Where on it to point, across: a seat's life total, or the middle. */
+  readonly aim: number;
 }
 
 /** One end of an arrow: what it is attached to, and how far it still is from there. */
 interface End {
   found: FoundEnd | null;
-  /** The surface it was drawn on last, and where. */
-  attached: Element | null;
+  /** The search came up empty this time; `found` is where it was before. */
+  missing: boolean;
+  /** Where it was drawn last, and whether that was on a plate. */
   point: Point | null;
+  onPlate: boolean;
   /** Set while the end glides to another surface. */
   glide: { readonly dx: number; readonly dy: number; readonly at: number } | null;
 }
@@ -74,12 +84,16 @@ interface End {
 interface Arrow {
   relation: ArrowRelation;
   readonly drawing: ArrowDrawing;
-  readonly from: End;
-  readonly to: End;
+  from: End;
+  to: End;
   /** When it first had both its ends; null until then. */
   born: number | null;
   /** Comes out of its card, rather than having been there already. */
   comesOut: boolean;
+  /** How much of the line has come out, 0 to 1. It never goes back. */
+  out: number;
+  /** The game gave the attack another target, and the tip has yet to turn to it. */
+  turned: boolean;
   bow: number;
   sideways: boolean;
   head: Place;
@@ -90,7 +104,7 @@ interface Arrow {
 }
 
 const ease = (share: number) => 1 - (1 - Math.min(1, Math.max(0, share))) ** 3;
-const freshEnd = (): End => ({ found: null, attached: null, point: null, glide: null });
+const freshEnd = (): End => ({ found: null, missing: true, point: null, onPlate: false, glide: null });
 
 /**
  * Draws every combat arrow. An arrow is born once, stays the same element for as long
@@ -106,6 +120,7 @@ export class ArrowStage {
   private stillFrames = 0;
   private lastFrame = 0;
   private struckUntil = 0;
+  private struckRun: number | null = null;
   private struck = false;
   private stopWatching: (() => void) | null = null;
   private shownLabels = "";
@@ -114,9 +129,11 @@ export class ArrowStage {
   constructor(private readonly plane: SVGGElement, private readonly labels: readonly SVGPathElement[]) {}
 
   update(input: StageInput): void {
-    const present = input.session !== this.input?.session;
-    this.input = input;
     const wanted = new Map(input.relations.map((relation) => [relation.key, relation]));
+    const present = input.session !== this.input?.session;
+    if (present) this.startOver(wanted);
+    if (input.cancellation !== this.input?.cancellation) this.struck = false;
+    this.input = input;
     const freed: Arrow[] = [];
     for (const [key, arrow] of this.arrows) {
       const relation = wanted.get(key);
@@ -137,6 +154,7 @@ export class ArrowStage {
         const [arrow] = freed.splice(turned, 1);
         this.arrows.delete(arrow.relation.key);
         arrow.relation = relation;
+        arrow.turned = true;
         arrow.drawing.group.dataset.arrowKey = key;
         this.arrows.set(key, arrow);
       } else {
@@ -155,6 +173,20 @@ export class ArrowStage {
     this.arrows.clear();
   }
 
+  /** Another game, or this one at another moment: nothing carries over from what was on
+   *  screen. An arrow for the same pair keeps its element and is simply there. */
+  private startOver(wanted: ReadonlyMap<string, ArrowRelation>): void {
+    this.struck = false;
+    for (const [key, arrow] of this.arrows) {
+      if (wanted.has(key)) {
+        Object.assign(arrow, { from: freshEnd(), to: freshEnd(), born: null, comesOut: false, leaving: false, lostAt: null });
+      } else {
+        arrow.drawing.group.remove();
+        this.arrows.delete(key);
+      }
+    }
+  }
+
   private create(relation: ArrowRelation, present: boolean): Arrow {
     const drawing = new ArrowDrawing(this.plane, relation.tone);
     drawing.group.dataset.arrowKey = relation.key;
@@ -165,6 +197,8 @@ export class ArrowStage {
       to: freshEnd(),
       born: null,
       comesOut: !present,
+      out: 0,
+      turned: false,
       bow: 0,
       sideways: false,
       head: { slot: 0, count: 1 },
@@ -181,7 +215,31 @@ export class ArrowStage {
     if (this.frame === 0) this.frame = requestAnimationFrame(this.tick);
   };
 
+  /** Cards and plates can change size without anything else happening. */
+  private readonly sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => this.wake());
+  private readonly sized = new Set<Element>();
+
+  private watchSizes(): void {
+    const wanted = new Set<Element>([document.documentElement, document.body]);
+    for (const { from, to } of this.arrows.values()) {
+      if (from.found) wanted.add(from.found.element);
+      if (to.found) wanted.add(to.found.element);
+    }
+    for (const element of this.sized) {
+      if (wanted.has(element)) continue;
+      this.sized.delete(element);
+      this.sizes?.unobserve(element);
+    }
+    for (const element of wanted) {
+      if (this.sized.has(element)) continue;
+      this.sized.add(element);
+      this.sizes?.observe(element);
+    }
+  }
+
   private sleep(): void {
+    this.sizes?.disconnect();
+    this.sized.clear();
     this.stopWatching?.();
     this.stopWatching = null;
   }
@@ -194,14 +252,29 @@ export class ArrowStage {
     this.lastFrame = now;
     this.noteStrike(input, now);
 
+    // Nothing of a combat that has dealt its damage shows, whatever moves meanwhile.
+    if ((input.damageDone || this.struck) && [...this.arrows.values()].every(({ strength }) => strength === 0)) {
+      for (const [key, arrow] of this.arrows) {
+        if (!arrow.leaving) continue;
+        arrow.drawing.group.remove();
+        this.arrows.delete(key);
+      }
+      this.rest(this.struck);
+      return;
+    }
+
     // All reading first, then all writing, so the page is laid out once.
-    const seen = new Map<Element, LiveRect | null>();
+    const seen: Seen = new Map();
     const matches = new Map<string, NodeListOf<Element>>();
     for (const arrow of this.arrows.values()) {
-      arrow.from.found = findEnd(arrow.relation.from, matches, seen) ?? arrow.from.found;
-      arrow.to.found = findEnd(arrow.relation.to, matches, seen) ?? arrow.to.found;
-      const lost = !isSeen(arrow.from.found, seen) || !isSeen(arrow.to.found, seen);
-      arrow.lostAt = lost ? arrow.lostAt ?? now : null;
+      for (const [end, selectors, seat] of [
+        [arrow.from, arrow.relation.from, undefined],
+        [arrow.to, arrow.relation.to, arrow.relation.seat],
+      ] as const) {
+        if (arrow.leaving) follow(end, seen);
+        else look(end, selectors, seat, matches, seen);
+      }
+      arrow.lostAt = arrow.from.missing || arrow.to.missing ? arrow.lostAt ?? now : null;
     }
     const labels = this.arrows.size > 0 ? readLabels(seen) : [];
     this.shareEnds(input.motionScale === 0 ? 1 : 1 - Math.exp(-elapsed / CLOSE_UP_MS));
@@ -215,22 +288,28 @@ export class ArrowStage {
       }
     }
     this.cutLabels(labels);
+    this.watchSizes();
+    this.rest(busy || this.struck || input.run !== null);
+  };
 
+  /** Asks for the next frame, or stops until something moves again. */
+  private rest(busy: boolean): void {
     if (this.arrows.size === 0) {
       this.lastFrame = 0;
       this.sleep();
       return;
     }
-    this.stillFrames = busy || this.struck || cardsInMotion() ? 0 : this.stillFrames + 1;
+    this.stillFrames = busy || cardsInMotion() ? 0 : this.stillFrames + 1;
     if (this.stillFrames < STILL_FRAMES) this.frame = requestAnimationFrame(this.tick);
     else this.lastFrame = 0;
-  };
+  }
 
   /** Arrows make way for combat damage, and come back if the combat goes on. */
-  private noteStrike({ striking, presenting }: StageInput, now: number): void {
-    if (striking || (this.struck && presenting)) {
+  private noteStrike({ striking, run }: StageInput, now: number): void {
+    if (striking || (this.struck && run !== null && run === this.struckRun)) {
       this.struck = true;
-      this.struckUntil = now + STRIKE_GAP_MS;
+      this.struckRun = run;
+      this.struckUntil = now + STRIKE_HOLD_MS;
     } else if (now >= this.struckUntil) {
       this.struck = false;
     }
@@ -258,10 +337,13 @@ export class ArrowStage {
       };
       members.sort((a, b) => along(a) - along(b) || (a.relation.key < b.relation.key ? -1 : 1));
       members.forEach((arrow, index) => {
-        const slot = index - (members.length - 1) / 2;
-        const was = arrow[end].slot;
-        const next = arrow.born === null || Math.abs(slot - was) < 0.01 ? slot : was + (slot - was) * share;
-        arrow[end] = { slot: next, count: members.length };
+        const goal = { slot: index - (members.length - 1) / 2, count: members.length };
+        const { slot, count } = arrow[end];
+        const there = Math.abs(goal.slot - slot) + Math.abs(goal.count - count) < 0.02;
+        // Place and number close up together, so the row never outgrows its card on the way.
+        arrow[end] = arrow.born === null || there
+          ? goal
+          : { slot: slot + (goal.slot - slot) * share, count: count + (goal.count - count) * share };
       });
     };
     for (const members of heads.values()) order(members, "from", "head");
@@ -285,20 +367,22 @@ export class ArrowStage {
       arrow.sideways = Math.abs(end.x - start.x) > Math.abs(end.y - start.y);
     }
     const start = card ? tailPoint(card, arrow.tail, scale) : stubPoint(target);
-    const isPlate = relation.seat !== undefined || to.found.element.hasAttribute("data-player-hud");
-    const end = isPlate
-      ? plateTipPoint(target, aimOf(to.found, relation.seat), start, arrow.head, scale)
+    const end = to.found.plate
+      ? plateTipPoint(target, to.found.aim, start, arrow.head, scale)
       : cardTipPoint(boxOf(target), start, arrow.head, arrow.sideways, scale);
     if (arrow.born === null) {
       arrow.bow = stub ? 0 : chooseBow(start, end, labels, (relation.objectIds ?? []).map(String));
       arrow.born = now;
     }
 
-    const fromMoves = settle(from, start, now, input.motionScale);
-    const toMoves = settle(to, end, now, input.motionScale);
-    const whole = curveOf(from.point!, to.point!, arrow.bow);
-    const out = arrow.comesOut && input.motionScale > 0 ? ease((now - arrow.born) / (DRAW_MS * input.motionScale)) : 1;
-    arrow.drawing.draw(whole, out < 1 ? drawnPart(whole, out) : whole, card, {
+    // The start is always on its card. The tip glides only to another target or between a
+    // card and the plate standing for it; a card built anew takes its arrow along at once.
+    from.point = start;
+    const toMoves = glide(to, end, arrow.turned || to.onPlate !== to.found.plate, now, input.motionScale);
+    if (!to.missing) arrow.turned = false;
+    const whole = curveOf(start, to.point!, arrow.bow);
+    arrow.out = arrow.comesOut && input.motionScale > 0 ? Math.min(1, arrow.out + elapsed / (DRAW_MS * input.motionScale)) : 1;
+    arrow.drawing.draw(whole, arrow.out < 1 ? drawnPart(whole, ease(arrow.out)) : whole, card, {
       scale,
       blocked: relation.blocked,
       concerning: relation.concerning,
@@ -311,9 +395,9 @@ export class ArrowStage {
     const change = goal - arrow.strength;
     arrow.strength = Math.abs(change) <= step ? goal : arrow.strength + Math.sign(change) * step;
     arrow.drawing.group.setAttribute("opacity", String(arrow.strength));
-    return fromMoves || toMoves || out < 1 || arrow.strength !== goal
+    return toMoves || arrow.out < 1 || arrow.strength !== goal
       || (arrow.lostAt !== null && now - arrow.lostAt <= LOST_MS)
-      || [arrow.head, arrow.tail].some(({ slot, count }) => !Number.isInteger(slot + (count - 1) / 2));
+      || !Number.isInteger(arrow.head.count + arrow.head.slot * 2) || !Number.isInteger(arrow.tail.count + arrow.tail.slot * 2);
   }
 
   private strengthOf(arrow: Arrow, { focus, damageDone }: StageInput, now: number): number {
@@ -330,56 +414,77 @@ export class ArrowStage {
   }
 }
 
-/** Where `element` shows, read once per frame. The still picture a seat shows while it
- *  finds its size repeats its cards; only the cards themselves count. */
-function rectOf(element: Element, seen: Map<Element, LiveRect | null>): LiveRect | null {
+type Seen = Map<Element, LiveRect | null>;
+
+/** Where each surface was when it last showed. */
+const lastShown = new WeakMap<Element, LiveRect>();
+
+/** While a seat finds its size, a still picture covers it and the cards underneath are
+ *  laid out invisibly. What the player sees is where they were before. */
+const isHeld = (element: Element) => element.closest("[data-seat-held]") !== null;
+
+/** Where `element` shows, read once per frame. */
+function rectOf(element: Element, seen: Seen): LiveRect | null {
   let rect = seen.get(element);
   if (rect === undefined) {
-    rect = element.closest("[data-seat-hold]") ? null : shownRect(element);
+    if (isHeld(element)) {
+      rect = lastShown.get(element) ?? null;
+    } else {
+      rect = shownRect(element);
+      if (rect) lastShown.set(element, rect);
+    }
     seen.set(element, rect);
   }
   return rect;
 }
 
-/** The first surface that shows, in the order the selectors name them. */
-function findEnd(
-  selectors: AnchorSelectors,
-  matches: Map<string, NodeListOf<Element>>,
-  seen: Map<Element, LiveRect | null>,
-): FoundEnd | null {
+/** Finds the first surface that shows, in the order the selectors name them. */
+function look(end: End, selectors: AnchorSelectors, seat: PlayerId | undefined, matches: Map<string, NodeListOf<Element>>, seen: Seen): void {
   for (const selector of selectors) {
     let elements = matches.get(selector);
     if (!elements) {
       elements = document.querySelectorAll(selector);
       matches.set(selector, elements);
     }
-    for (const element of elements) {
+    for (const element of Array.from(elements)) {
+      if (end.found && element !== end.found.element && isHeld(element)) {
+        // Built anew under the still picture, which goes on showing the old one.
+        end.missing = false;
+        return;
+      }
       const rect = rectOf(element, seen);
-      if (rect) return { element, rect };
+      if (!rect) continue;
+      const plate = element.hasAttribute("data-player-hud");
+      end.found = { element, rect, plate, aim: plate ? aimOf(element, rect, seat) : rect.left + rect.width / 2 };
+      end.missing = false;
+      return;
     }
   }
-  return null;
+  end.missing = true;
 }
 
-function isSeen(end: FoundEnd | null, seen: ReadonlyMap<Element, LiveRect | null>): boolean {
-  return end !== null && Boolean(seen.get(end.element));
+/** A leaving arrow stays with the surfaces it had. Its card may show up in another zone,
+ *  and the arrow has no business there. */
+function follow(end: End, seen: Seen): void {
+  if (!end.found?.element.isConnected) return;
+  const rect = rectOf(end.found.element, seen);
+  if (rect) end.found = { ...end.found, rect };
 }
 
 /** Where on a plate to point: its life total, or its middle. */
-function aimOf({ element, rect }: FoundEnd, seat: number | undefined): number {
-  const life = seat === undefined ? null : element.querySelector(`[data-life-total="${seat}"]`)?.getBoundingClientRect();
+function aimOf(plate: Element, rect: LiveRect, seat: PlayerId | undefined): number {
+  const life = seat === undefined ? null : plate.querySelector(`[data-life-total="${seat}"]`)?.getBoundingClientRect();
   return life && life.width > 0 ? life.left + life.width / 2 : rect.left + rect.width / 2;
 }
 
-/** Moves an end to `point`: with its card at once, to another surface in a glide. True while gliding. */
-function settle(end: End, point: Point, now: number, motionScale: number): boolean {
-  const element = end.found!.element;
-  if (end.attached !== element) {
-    end.attached = element;
+/** Puts an end at `point`, gliding there when it `changes` surface. True while gliding. */
+function glide(end: End, point: Point, changes: boolean, now: number, motionScale: number): boolean {
+  if (changes) {
     end.glide = end.point && motionScale > 0
       ? { dx: end.point.x - point.x, dy: end.point.y - point.y, at: now }
       : null;
   }
+  end.onPlate = end.found!.plate;
   const left = end.glide ? 1 - ease((now - end.glide.at) / (GLIDE_MS * motionScale)) : 0;
   if (!end.glide || !(left > 0)) {
     end.glide = null;
@@ -390,15 +495,15 @@ function settle(end: End, point: Point, now: number, motionScale: number): boole
   return true;
 }
 
-function readLabels(seen: Map<Element, LiveRect | null>): Label[] {
+function readLabels(seen: Seen): Label[] {
   const labels: Label[] = [];
-  for (const card of document.querySelectorAll("[data-permanent-card]")) {
+  for (const card of Array.from(document.querySelectorAll("[data-permanent-card]"))) {
     const rect = rectOf(card, seen);
     if (!rect || rect.height === 0) continue;
     const ids = [card.getAttribute("data-permanent-card") ?? "", ...(card.getAttribute("data-grouped-ids")?.split(/\s+/) ?? [])];
     labels.push(...cardLabels(boxOf(rect), ids));
   }
-  for (const count of document.querySelectorAll("[data-pile-count], [data-pile-count-overhang]")) {
+  for (const count of Array.from(document.querySelectorAll("[data-pile-count], [data-pile-count-overhang]"))) {
     const rect = rectOf(count, seen);
     if (rect) labels.push({ ...boxOf(rect), ids: [] });
   }

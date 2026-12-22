@@ -42,6 +42,11 @@ function element<Name extends keyof SVGElementTagNameMap>(
   return created;
 }
 
+/** Setting an attribute repaints, even to the same value; most are the same from frame to frame. */
+function write(target: Element, name: string, value: string): void {
+  if (target.getAttribute(name) !== value) target.setAttribute(name, value);
+}
+
 let nextId = 0;
 
 /** The drawing of one arrow: it comes out of its card, glows, and ends in a bright head.
@@ -97,20 +102,20 @@ export class ArrowDrawing {
     const path = `M ${from.x} ${from.y} Q ${bend.x} ${bend.y} ${tip.x - Math.cos(angle) * back} ${tip.y - Math.sin(angle) * back}`;
     const thickness = scale * (window.innerWidth < PHONE_WIDTH ? PHONE_LINE_SHARE : 1) * (look.concerning ? 1 : QUIET_SHARE);
     for (const [line, width] of [[this.shade, SHADE_WIDTH], [this.glow, GLOW_WIDTH], [this.core, CORE_WIDTH]] as const) {
-      line.setAttribute("d", path);
-      line.setAttribute("stroke-width", String(width * thickness));
-      line.setAttribute("stroke-linecap", look.blocked ? "butt" : "round");
-      if (look.blocked) line.setAttribute("stroke-dasharray", `${BLOCKED_DASH * scale} ${BLOCKED_DASH * scale}`);
+      write(line, "d", path);
+      write(line, "stroke-width", String(width * thickness));
+      write(line, "stroke-linecap", look.blocked ? "butt" : "round");
+      if (look.blocked) write(line, "stroke-dasharray", `${BLOCKED_DASH * scale} ${BLOCKED_DASH * scale}`);
       else line.removeAttribute("stroke-dasharray");
     }
-    this.glow.setAttribute("visibility", look.minimal ? "hidden" : "inherit");
+    write(this.glow, "visibility", look.minimal ? "hidden" : "inherit");
     // The whole line can be read at once; coming out is only emphasis.
-    this.faint.setAttribute("visibility", complete ? "hidden" : "inherit");
-    this.faint.setAttribute("stroke-width", String(FAINT_WIDTH * thickness));
-    this.faint.setAttribute("d", `M ${whole.from.x} ${whole.from.y} Q ${whole.bend.x} ${whole.bend.y} ${whole.tip.x} ${whole.tip.y}`);
+    write(this.faint, "visibility", complete ? "hidden" : "inherit");
+    write(this.faint, "stroke-width", String(FAINT_WIDTH * thickness));
+    write(this.faint, "d", `M ${whole.from.x} ${whole.from.y} Q ${whole.bend.x} ${whole.bend.y} ${whole.tip.x} ${whole.tip.y}`);
     const size = scale * (look.concerning ? 1 : QUIET_SHARE);
-    this.head.setAttribute("d", `M0 0L${-17 * size} ${-6.5 * size}L${-12.5 * size} 0L${-17 * size} ${6.5 * size}Z`);
-    this.head.setAttribute("transform", `translate(${tip.x} ${tip.y}) rotate(${angle * 180 / Math.PI})`);
+    write(this.head, "d", `M0 0L${-17 * size} ${-6.5 * size}L${-12.5 * size} 0L${-17 * size} ${6.5 * size}Z`);
+    write(this.head, "transform", `translate(${tip.x} ${tip.y}) rotate(${angle * 180 / Math.PI})`);
     this.paint(whole, source);
   }
 
@@ -121,11 +126,11 @@ export class ArrowDrawing {
     const rest = 1 - leaves;
     const [shade, glow, core] = this.gradients;
     const place = (gradient: SVGLinearGradientElement, offsets: readonly number[]) => {
-      gradient.setAttribute("x1", String(from.x));
-      gradient.setAttribute("y1", String(from.y));
-      gradient.setAttribute("x2", String(tip.x));
-      gradient.setAttribute("y2", String(tip.y));
-      offsets.forEach((offset, index) => gradient.children[index].setAttribute("offset", String(offset)));
+      write(gradient, "x1", String(from.x));
+      write(gradient, "y1", String(from.y));
+      write(gradient, "x2", String(tip.x));
+      write(gradient, "y2", String(tip.y));
+      offsets.forEach((offset, index) => write(gradient.children[index], "offset", String(offset)));
     };
     place(shade, [leaves * 0.35, leaves]);
     place(glow, [leaves * 0.35, leaves, leaves + rest * 0.45]);

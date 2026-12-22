@@ -262,7 +262,7 @@ describe("ArrowLayer", () => {
   });
 
   const strike = {
-    duration: 900, snapshotSeq: 1,
+    duration: 900, snapshotSeq: 1, runId: 1,
     effects: [{ duration: 900, event: { type: "DamageDealt", data: { source_id: HILL_GIANT, target: { Player: 1 }, amount: 3, is_combat: true } } }],
   } as unknown as QueuedStep;
 
@@ -281,6 +281,156 @@ describe("ArrowLayer", () => {
     show(game({ [HILL_GIANT]: ON_SEAT_1 }, { done: true }));
     settle();
     expect(strength("100->p1"), "all damage is dealt").toBe(0);
+  });
+
+  it("returns at once when the player skips the strike, whatever plays next", () => {
+    twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    act(() => { useAnimationStore.setState({ activeStep: strike, isPlaying: true }); });
+    for (let count = 0; count < 20; count++) frame();
+    expect(strength("100->p1")).toBe(0);
+    act(() => {
+      useAnimationStore.setState((state) => ({
+        activeStep: { ...strike, effects: [], runId: 2 },
+        presentationCancellationGeneration: state.presentationCancellationGeneration + 1,
+      }));
+    });
+    for (let count = 0; count < 12; count++) frame();
+    expect(strength("100->p1")).toBe(1);
+  });
+
+  it("makes way for damage shown as one flurry", () => {
+    twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    const event = { type: "GroupedDamageFlurry" as const, data: { player_id: 1, source_ids: [HILL_GIANT], total_damage: 12, hit_count: 12 } };
+    act(() => { useAnimationStore.setState({ activeStep: { ...strike, effects: [{ duration: 900, event }] }, isPlaying: true }); });
+    for (let count = 0; count < 20; count++) frame();
+    expect(strength("100->p1")).toBe(0);
+  });
+
+  it("moves with a card that is built anew, without trailing behind", () => {
+    const { giant, jace } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_JACE }));
+    settle();
+    const element = arrow("100->o50");
+    giant.remove();
+    jace.remove();
+    const giantAgain = place("objectId", HILL_GIANT, 700, 520);
+    const jaceAgain = place("objectId", JACE, 150, 120);
+    frame();
+    expect(arrow("100->o50")).toBe(element);
+    expect(inside(start("100->o50"), boxes.get(giantAgain)!)).toBe(true);
+    expect(inside(tip("100->o50"), boxes.get(jaceAgain)!)).toBe(true);
+  });
+
+  it("keeps every tip and tail on its card while the others leave", () => {
+    twoAttackers();
+    const pile = place("objectId", 30, 600, 300);
+    const blockers = Array.from({ length: 9 }, (_, index) => {
+      const card = place("objectId", 40 + index, 100 + index * 90, 40);
+      return { id: 40 + index, card };
+    });
+    show(game({}, { blocks: blockers.map(({ id }) => [id, 30]) }));
+    settle();
+    show(game({}, { blocks: [[48, 30]] }));
+    for (let count = 0; count < 60; count++) {
+      moved();
+      frame();
+      expect(inside(tip("48:30"), boxes.get(pile)!), `frame ${count}`).toBe(true);
+    }
+  });
+
+  it("stays with what the player sees while a seat finds its size under its still picture", () => {
+    const { giant } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_JACE }));
+    settle();
+    const seen = start("100->o50");
+    const seat = document.createElement("div");
+    seat.setAttribute("data-seat-held", "");
+    giant.replaceWith(seat);
+    seat.append(giant);
+    boxes.set(giant, new DOMRect(400, 700, 320, 240));
+    frame();
+    expect(start("100->o50")).toEqual(seen);
+    giant.remove();
+    const again = place("objectId", HILL_GIANT, 430, 700);
+    seat.append(again);
+    frame();
+    expect(start("100->o50"), "the row was built anew").toEqual(seen);
+    seat.removeAttribute("data-seat-held");
+    moved();
+    frame();
+    expect(inside(start("100->o50"), boxes.get(again)!)).toBe(true);
+    seat.remove();
+  });
+
+  it("doesn't follow a creature that left combat to where it went", () => {
+    twoAttackers();
+    const bears = place("objectId", 20, 250, 200);
+    show(game({}, { blocks: [[20, HILL_GIANT]] }));
+    settle();
+    const at = start("20:100");
+    bears.remove();
+    place("objectId", 20, 900, 700);
+    show(game({}));
+    frame();
+    frame();
+    expect(start("20:100")).toEqual(at);
+  });
+
+  it("lets go of a former target that another arrow still points at", () => {
+    const { seat2 } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1, [SERRA_ANGEL]: ON_SEAT_1 }));
+    settle();
+    seat2.remove();
+    show(game({ [HILL_GIANT]: ON_SEAT_2, [SERRA_ANGEL]: ON_SEAT_1 }));
+    settle();
+    expect([strength("100->p2"), strength("101->p1")]).toEqual([0, 1]);
+  });
+
+  it("never draws a finished arrow back in when motion is turned on", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    frame();
+    act(() => { usePreferencesStore.setState({ animationSpeedMultiplier: 1 }); });
+    frame();
+    expect(tip("100->p1").y).toBeLessThan(80);
+  });
+
+  it("sleeps through the glow and embers of combat", async () => {
+    const { giant } = twoAttackers();
+    const line = document.createElement("div");
+    line.setAttribute("data-ambient-motion", "");
+    const ember = line.appendChild(document.createElement("div"));
+    document.body.append(line);
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    ember.style.left = "40%";
+    await act(async () => { await Promise.resolve(); });
+    expect(frames.size).toBe(0);
+    giant.style.left = "3px";
+    await act(async () => { await Promise.resolve(); });
+    expect(frames.size).toBe(1);
+    line.remove();
+  });
+
+  it("carries nothing over from a strike or another target into an undone game", () => {
+    twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1, [SERRA_ANGEL]: ON_SEAT_1 }));
+    settle();
+    act(() => { useAnimationStore.setState({ activeStep: strike, isPlaying: true }); });
+    for (let count = 0; count < 20; count++) frame();
+    act(() => {
+      useAnimationStore.setState({ activeStep: null, isPlaying: false });
+      useGameStore.setState((state) => ({ rewindCount: state.rewindCount + 1, gameState: game({ [HILL_GIANT]: ON_JACE }) }));
+    });
+    frame();
+    expect(document.querySelectorAll("[data-arrow-key]")).toHaveLength(1);
+    expect(strength("100->o50")).toBe(1);
+    expect(tip("100->o50").x).toBeGreaterThan(800);
   });
 
   it("doesn't send out arrows that an undo or a loaded game brings back", () => {
