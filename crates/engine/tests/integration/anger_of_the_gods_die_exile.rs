@@ -1407,6 +1407,108 @@ fn pillar_of_flame_exile_rider_resumes_after_original_hit_replacement_order() {
     doom_blade_destination(&mut runner, kill_original, original, Zone::Graveyard);
 }
 
+/// CR 616.1: only the shielded creature needs a replacement order. Choosing
+/// Furnace first leaves two damage after prevention. CR 614.1a + CR 704.5g:
+/// all three lethally damaged creatures go to exile, including the creature
+/// already marked with damage when the game was saved.
+#[test]
+fn anger_parked_recipient_prefix_round_trips_and_appends_answered_damage() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // DamageAll visits creatures in battlefield order.
+    let [first, shielded, last] =
+        [(); 3].map(|()| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
+    let furnace = scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
+    let hands = scenario.add_real_card(P0, "Mending Hands", Zone::Hand, db);
+    let anger = scenario
+        .add_spell_to_hand(P0, "Anger of the Gods", false)
+        .with_mana_cost(cost(1, &[ManaCostShard::Red, ManaCostShard::Red]))
+        .from_oracle_text(ANGER)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        pool(&[
+            ManaType::White,
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+
+    runner
+        .cast(hands)
+        .target_object(shielded)
+        .resolve()
+        .assert_zone(&[hands], Zone::Graveyard);
+    assert_completed(&runner);
+
+    let paused = runner.cast(anger).resolve();
+    let WaitingFor::ReplacementChoice {
+        player,
+        candidates,
+        kind: ReplacementChoiceKind::Order,
+        ..
+    } = paused.final_waiting_for()
+    else {
+        panic!(
+            "expected a damage replacement order, got {:?}",
+            paused.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(candidates.len(), 2);
+    let furnace_index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id == furnace)
+        .expect("Furnace of Rath must be offered alongside the prevention shield");
+    assert_damage(paused.events(), anger, first, &[6]);
+    assert_damage(paused.events(), anger, shielded, &[]);
+    assert_damage(paused.events(), anger, last, &[]);
+    assert_eq!(
+        runner.state().objects[&first].damage_marked(Reader::Outside),
+        6
+    );
+
+    let first_pin = ObjectIncarnationRef::from_object(&runner.state().objects[&first]);
+    let first_receipt = serde_json::to_value([first_pin]).expect("serialize the first recipient");
+    let assert_prefix = |runner: &GameRunner| {
+        let continuation = runner
+            .state()
+            .active_ability_continuation()
+            .expect("the remaining damage and rider are parked");
+        let rider = std::iter::successors(Some(continuation.chain.as_ref()), |node| {
+            node.sub_ability.as_deref()
+        })
+        .find(|node| matches!(*node.effect, Effect::AddTargetReplacement { .. }))
+        .expect("the parked batch ends with the exile rider");
+        let result = serde_json::to_value(&rider.context.direct_damage_result)
+            .expect("serialize the parked damage result");
+        assert_eq!(result.get("exact_recipients"), Some(&first_receipt));
+    };
+    assert_prefix(&runner);
+
+    let saved = serde_json::to_string(runner.state()).expect("save at the replacement choice");
+    let mut resumed = GameRunner::from_state(
+        serde_json::from_str(&saved).expect("restore at the replacement choice"),
+    );
+    assert_prefix(&resumed);
+    let answer = resumed
+        .act(GameAction::ChooseReplacement {
+            index: furnace_index,
+        })
+        .expect("double the shielded hit before preventing four damage");
+    assert_completed(&resumed);
+    assert_damage(&answer.events, anger, first, &[]);
+    assert_prevented(&answer.events, anger, shielded, 4);
+    assert_damage(&answer.events, anger, shielded, &[2]);
+    assert_damage(&answer.events, anger, last, &[6]);
+    for victim in [first, shielded, last] {
+        assert_eq!(resumed.state().objects[&victim].zone, Zone::Exile);
+    }
+}
+
 /// CR 120.8 + CR 608.2c: X=0 deals no damage, but the legal spell still shuffles
 /// itself into its owner's library. X=1 is the positive control for the rider.
 #[test]

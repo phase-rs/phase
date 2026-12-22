@@ -118852,6 +118852,45 @@ fn single_target_die_exile_distinguishes_delivery_from_declared_target() {
     }
 }
 
+// SHAPE: no known printed card combines a damage self-replacement with this
+// rider. Anger of the Gods is the nearest printed card (without the override).
+#[test]
+fn die_exile_rider_after_cast_variant_instead_keeps_tracked_set_binding() {
+    let def = parse_effect_chain(
+        "~ deals 3 damage to each creature. If its surge cost was paid, instead ~ deals 4 damage to each creature. If a creature dealt damage this way would die this turn, exile it instead.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        *def.effect,
+        Effect::DamageAll {
+            amount: QuantityExpr::Fixed { value: 3 },
+            ..
+        }
+    ));
+    let instead = def.sub_ability.as_deref().expect("damage override");
+    assert!(matches!(
+        instead.condition,
+        Some(AbilityCondition::CastVariantPaidInstead { .. })
+    ));
+    assert!(matches!(
+        *instead.effect,
+        Effect::DamageAll {
+            amount: QuantityExpr::Fixed { value: 4 },
+            ..
+        }
+    ));
+    let rider = instead.sub_ability.as_deref().expect("die-exile rider");
+    assert!(matches!(
+        *rider.effect,
+        Effect::AddTargetReplacement {
+            target: ReplacementRecipient::Filter(TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            }),
+            ..
+        }
+    ));
+}
+
 #[test]
 fn compound_damage_keeps_its_binding_and_a_creature_source_reads_recipients() {
     let spike = parse_oracle_text(

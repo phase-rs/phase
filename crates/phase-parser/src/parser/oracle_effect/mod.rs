@@ -36362,7 +36362,22 @@ fn bind_die_exile_rider_antecedent(
             ) && producer.parsed.sub_ability.is_none()
                 && producer.parsed.distribute.is_none()
                 && producer.parsed.multi_target.is_none()
-                && producer.multi_target.is_none();
+                && producer.multi_target.is_none()
+                // An "instead" branch can put the rider behind the direct child
+                // of the base damage instruction, where no receipt is allocated.
+                && !clauses.iter().any(|clause| {
+                    clause
+                        .condition
+                        .iter()
+                        .chain(&clause.parsed.condition)
+                        .any(AbilityCondition::is_instead_override)
+                        || matches!(
+                            clause.disposition,
+                            ClauseDisposition::ReplaceMeaning {
+                                kind: ReplaceMeaningKind::Instead { .. }
+                            }
+                        )
+                });
             if let Effect::AddTargetReplacement { target, .. } = &mut *rider.effect {
                 if exact {
                     *target = ReplacementRecipient::PriorDamageRecipients;
