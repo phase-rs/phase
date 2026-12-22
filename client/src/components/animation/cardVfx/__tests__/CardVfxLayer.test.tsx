@@ -10,6 +10,7 @@ import { useGameSleeveImage } from "../../../../services/gameSleeves";
 import { CARD_BACK_URL } from "../../../../services/scryfall.ts";
 import { assetKey, catalogRoot, packId } from "../../../../services/visualPacks/types.ts";
 import { DAMAGE_CAUSE_IMPACT_MS } from "../../../../animation/types.ts";
+import { resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
 import { BOARD_CAST_MS, type BoardFlightTiming } from "../../../../animation/boardMotion.ts";
 import { cancelPresentationTails, discardPresentationTail, presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../../stores/animationStore.ts";
@@ -343,6 +344,7 @@ async function readyLayer(options?: Parameters<typeof renderLayer>[0]) {
 let unveilSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
+  resetDrawApproachEstimate();
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
   });
