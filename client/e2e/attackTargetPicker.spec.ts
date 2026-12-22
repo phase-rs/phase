@@ -28,7 +28,14 @@ const card = (name: string, core: string, generic: number, shards: string[], sta
   toughness: stats ? { type: "Fixed", value: stats[1] } : null,
   loyalty: null, defense: null, oracle_text: null, ...noAbilities,
 });
+/** "No more than one creature can attack each combat." */
+const arbiterStatic = {
+  mode: { MaxAttackersEachCombat: { max: 1, defender: null } }, affected: null, modifications: [], condition: null,
+  affected_zone: null, effect_zone: null, active_zones: [], characteristic_defining: false,
+  description: "No more than one creature can attack each combat.",
+};
 const database = {
+  "silent arbiter": { ...card("Silent Arbiter", "Creature", 4, [], [1, 5]), static_abilities: [arbiterStatic] },
   "serra angel": card("Serra Angel", "Creature", 3, ["White", "White"], [4, 4]),
   "grizzly bears": card("Grizzly Bears", "Creature", 1, ["Green"], [2, 2]),
   "jace beleren": card("Jace Beleren", "Planeswalker", 1, ["Blue", "Blue"]),
@@ -90,7 +97,7 @@ const RAIL_LAYOUT = {
   dragged: { widgets: { actionRail: { dx: -120, dy: -60 } } },
 };
 
-async function openPicker(page: Page, seats: number, walkers: number, rail: Rail, log: "open" | "closed" = "closed"): Promise<Locator> {
+async function openPicker(page: Page, seats: number, walkers: number, rail: Rail, log: "open" | "closed" = "closed", state = attackState(seats, walkers)): Promise<Locator> {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -108,7 +115,7 @@ async function openPicker(page: Page, seats: number, walkers: number, rail: Rail
   }, [RAIL_LAYOUT[rail], log] as const);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(attackState(seats, walkers)));
+  await page.getByRole("textbox").fill(JSON.stringify(state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await page.getByRole("button", { name: "Attack with All", exact: true }).click({ timeout: 30_000 });
   await page.getByRole("button", { name: "Confirm Attackers (3)", exact: true }).click();
@@ -204,6 +211,108 @@ test("Cancel returns focus to a Confirm Attackers opener its activation never fo
 
   await reopened.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(confirm).toBeFocused();
+});
+
+test("an attack the engine refuses keeps the chosen targets", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Each creature may attack, but Silent Arbiter lets only one of them, so the engine refuses all three (CR 508.1c).
+  const state = attackState(4, 0);
+  const arbiter = boardObject("silent arbiter", 200, 1, { static_definitions: [arbiterStatic], base_static_definitions: [arbiterStatic] });
+  Object.assign(state.objects, { [arbiter.id]: arbiter });
+  state.battlefield.push(arbiter.id);
+  const dialog = await openPicker(page, 4, 0, "docked", "closed", state);
+  await dialog.getByRole("button", { name: "Distribute", exact: true }).click();
+  await dialog.getByRole("button", { name: "Even Split All", exact: true }).click();
+  const declare = dialog.getByRole("button", { name: "Declare 3 Attackers", exact: true });
+  await declare.click();
+  await expect(page.getByText(/^That action is not /)).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "Confirm Attackers (3)", exact: true }).click();
+  await expect(declare).toBeEnabled();
+});
+
+test("an open window outlives a life change, and drops only the target of an opponent who concedes", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // No local control concedes for another seat. The sandbox's Set Life button carries that seat's own concession to the
+  // engine instead: the action, the four-player game it lands in and everything it sends back are real.
+  await page.addInitScript(() => {
+    const view = window as unknown as { __concede?: number; __attacks?: unknown };
+    const send = Worker.prototype.postMessage as (...args: unknown[]) => void;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const command = (args[0] as { request?: { command?: { actor: number; action?: { type: string; data?: unknown } } } } | null)?.request?.command;
+      const seat = view.__concede;
+      if (command?.action?.type === "Debug" && seat !== undefined) {
+        delete view.__concede;
+        command.actor = seat;
+        command.action = { type: "Concede", data: { player_id: seat } };
+      }
+      if (command?.action?.type === "DeclareAttackers") view.__attacks = (command.action.data as { attacks: unknown }).attacks;
+      send.apply(this, args);
+    } as typeof Worker.prototype.postMessage;
+  });
+  const dialog = await openPicker(page, 4, 0, "docked", "closed");
+  await dialog.getByRole("button", { name: "Distribute", exact: true }).click();
+  await dialog.getByRole("button", { name: "Even Split All", exact: true }).click();
+  const declare = dialog.getByRole("button", { name: "Declare 3 Attackers", exact: true });
+  await expect(declare).toBeEnabled();
+  const totals = dialog.getByRole("list", { name: "Attack totals" }).getByRole("listitem");
+  await expect(totals).toHaveCount(3);
+
+  await page.keyboard.press("Backquote");
+  await page.getByRole("button", { name: "actions", exact: true }).click();
+  await page.getByRole("button", { name: /^Set Life \+?$/ }).click();
+  await page.getByRole("spinbutton").fill("39");
+  const apply = page.getByRole("button", { name: "Set Life", exact: true });
+  await apply.click();
+  await expect(page.getByText("SetLife applied", { exact: true })).toBeVisible();
+  await expect(page.getByText("39", { exact: true }).first()).toBeVisible();
+  await expect(declare).toBeEnabled();
+
+  await page.evaluate(() => { (window as unknown as { __concede?: number }).__concede = 2; });
+  await apply.click();
+  await expect(dialog.getByRole("button", { name: "Assign 1 more", exact: true })).toBeDisabled();
+  await expect(totals).toHaveCount(2);
+  await page.keyboard.press("Backquote");
+
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm Attackers (3)", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Assign 1 more", exact: true })).toBeDisabled();
+  await dialog.getByRole("button", { name: /^Assign one to / }).and(page.locator(":enabled:visible")).first().click();
+  await declare.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Confirm Attackers/ })).toHaveCount(0);
+  // The two attackers aimed at the opponents still in the game went where they were sent before the concession.
+  const attacks = await page.evaluate(() => (window as unknown as { __attacks?: [number, unknown][] }).__attacks);
+  expect(attacks).toHaveLength(3);
+  expect(attacks).toContainEqual([100, { type: "Player", data: 1 }]);
+  expect(attacks).toContainEqual([102, { type: "Player", data: 3 }]);
+});
+
+test("Cancel keeps the chosen targets, except those of an attacker taken out on the board", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const dialog = await openPicker(page, 4, 0, "docked");
+  await dialog.getByRole("button", { name: "Distribute", exact: true }).click();
+  await dialog.getByRole("button", { name: "Even Split All", exact: true }).click();
+  const declare = dialog.getByRole("button", { name: "Declare 3 Attackers", exact: true });
+  await expect(declare).toBeEnabled();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const confirm = page.getByRole("button", { name: "Confirm Attackers (3)", exact: true });
+  await confirm.click();
+  await expect(declare).toBeEnabled();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  const angel = page.locator('[data-permanent-card="100"]');
+  await angel.click();
+  await expect(page.getByRole("button", { name: "Confirm Attackers (2)", exact: true })).toBeVisible();
+  await angel.click();
+  await confirm.click();
+  await expect(dialog.getByRole("button", { name: "Assign 1 more", exact: true })).toBeDisabled();
+  await dialog.getByRole("button", { name: /^Assign one to / }).and(page.locator(":enabled:visible")).first().click();
+  await declare.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Confirm Attackers/ })).toHaveCount(0);
 });
 
 test("the attack dialog's last row and Cancel are reachable by keyboard with the rail resized", async ({ page }) => {

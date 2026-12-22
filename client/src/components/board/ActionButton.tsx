@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -214,6 +214,13 @@ export function ActionButton() {
   // The picker returns focus here on Cancel even when Safari's pointer
   // activation left the button unfocused.
   const confirmAttackersRef = useRef<HTMLButtonElement>(null);
+  // The window closes with the attack buttons: when the attack is over, is no longer this player's
+  // to declare, or belongs to another seat or game. Anything else that changes meanwhile (a new
+  // token, an untapped creature, a departed opponent) leaves it open; the window itself drops a
+  // target that is gone.
+  const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const attackSeat = mode === "combat-attackers" && waitingFor?.type === "DeclareAttackers" ? waitingFor.data.player : null;
+  useLayoutEffect(() => setShowTargetPicker(false), [attackSeat, gameSessionGeneration]);
   const isMultiTarget = hasMultipleAttackTargets(gameState);
   const validAttackTargets = getValidAttackTargets(gameState);
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
@@ -348,6 +355,8 @@ export function ActionButton() {
   }
 
   function handleClearAttackers() {
+    // Reachable with the window moved aside: it goes too, or its Cancel would bring back its tab.
+    setShowTargetPicker(false);
     clearCombatSelection();
     setCombatMode("attackers");
   }
