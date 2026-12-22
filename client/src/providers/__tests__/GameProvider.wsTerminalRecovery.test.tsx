@@ -624,6 +624,7 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
       saveWsSession({ ...session, terminalOnly: true });
       await commitFullTerminalDelivery(recipientAt(session.serverUrl), delivery);
       useMultiplayerStore.getState().setActivePlayerId(1 as never);
+      useMultiplayerStore.setState({ playerNames: new Map([[1, "Last table's player"]]) });
 
       const { events } = mountProvider();
       await waitFor(() => expect(events).toHaveBeenCalledWith({
@@ -631,8 +632,9 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
         delivery: { ...delivery, finalView: undefined },
       }));
 
-      // A previous game's seat must not label this recovered result.
+      // A previous game's seat and names must not label this recovered result.
       expect(useMultiplayerStore.getState().activePlayerId).toBeNull();
+      expect(useMultiplayerStore.getState().playerNames.size).toBe(0);
     });
   });
 

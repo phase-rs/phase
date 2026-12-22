@@ -242,6 +242,24 @@ describe("GameOverScreen — reviewing the board after the game", () => {
     expect(await lines()).toEqual(["Opp 1:0", "Opp 2, Opp 3, and Opp 4:40"]);
   });
 
+  it("keeps each team's seats together after a draw that leaves nobody in", async () => {
+    useMultiplayerStore.setState({ activePlayerId: SPECTATOR_PLAYER_ID });
+    setGameStoreForTest({
+      gameState: gameStateFactory
+        .withPlayers(...[0, 1, 2, 3].map((id) => ({ id, life: 0, is_eliminated: true })))
+        .gameOver(null).build({
+          format_config: buildFormatConfig({ format: "TwoHeadedGiant" }),
+          // With no side left in, the engine sends neither a pool nor an individual starting total.
+          derived: {
+            teammates: { 0: [1], 1: [0], 2: [3], 3: [2] },
+            life_projections: { 0: { tier: "Low" }, 1: { tier: "Low" }, 2: { tier: "Low" }, 3: { tier: "Low" } },
+          },
+        }),
+    });
+    renderResult("spectate");
+    expect(await lines()).toEqual(["Opp 1 and Opp 2:0", "Opp 3 and Opp 4:0"]);
+  });
+
   it("shows no totals from a board that is not the final one", async () => {
     useMultiplayerStore.setState({ activePlayerId: 0 });
     setGameStoreForTest({ gameState: table({ waiting_for: { type: "Priority", data: { player: 0 } } }) });
@@ -249,6 +267,7 @@ describe("GameOverScreen — reviewing the board after the game", () => {
     act(() => useGameStore.setState({ waitingFor: { type: "GameOver", data: { winner: 2 } } }));
     expect(await screen.findByRole("button", { name: "Final board unavailable" })).toBeInTheDocument();
     expect(screen.queryAllByRole("listitem")).toEqual([]);
+    expect(screen.queryByText(/^You:/)).toBeNull();
     act(() => useGameStore.setState({ gameState: table() }));
     expect(await lines()).toHaveLength(4);
   });

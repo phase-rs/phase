@@ -1697,6 +1697,8 @@ export function GameProvider({
           // unknown until `playerIdentity` delivers it (a terminal-only recovery
           // never does).
           useMultiplayerStore.getState().setActivePlayerId(reconnectSession.playerId ?? null);
+          // The same delivery brings this table's names, so those of the last table must not label this result.
+          useMultiplayerStore.setState({ playerNames: new Map() });
           const outcome = await recoverFullTerminal(
             {
               serverUrl: reconnectSession.serverUrl,
