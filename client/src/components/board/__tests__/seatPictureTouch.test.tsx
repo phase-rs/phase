@@ -49,8 +49,11 @@ const pass = (ms: number) => act(async () => {
 
 describe("Un-card touches through a seat's still picture", () => {
   let release: () => void;
+  /** Whether a finger lands on the first card too, before the picture comes. */
+  let fingerFirst = false;
 
   beforeEach(() => {
+    fingerFirst = false;
     dispatched.length = 0;
     vi.useFakeTimers();
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
@@ -81,6 +84,7 @@ describe("Un-card touches through a seat's still picture", () => {
       : root.querySelectorAll("button")[0].parentElement!.parentElement!);
     // The picture is what a hit test finds, unless it is out of the way.
     vi.spyOn(document, "elementFromPoint").mockImplementation((x) => {
+      if (x >= 400) return document.body;
       if (x >= 300) return outside;
       const picture = hold();
       return picture && picture.style.display !== "none" ? under(picture, x) : under(getByTestId("content"), x);
@@ -88,7 +92,7 @@ describe("Un-card touches through a seat's still picture", () => {
     const pointer = (type: string, x: number, pointerId: number, pointerType: string) => {
       document.elementFromPoint(x, 10)!.dispatchEvent(new PointerEvent(type, {
         bubbles: true, cancelable: true, pointerId, pointerType, isPrimary: true, button: 0,
-        clientX: x, clientY: 10, screenX: x, screenY: 10, relatedTarget: null,
+        clientX: x, clientY: 10, screenX: x, screenY: 10, relatedTarget: null, detail: type === "click" ? 1 : 0,
       }));
     };
     const mouse = (type: string, x: number) => pointer(type, x, 1, "mouse");
@@ -96,6 +100,7 @@ describe("Un-card touches through a seat's still picture", () => {
     mouse("pointerover", 10);
     mouse("pointermove", 10);
     expect(dispatched).toEqual([touchOf(1)]);
+    if (fingerFirst) finger("pointerover", 10);
     container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
     await pass(910);
     expect(hold()).not.toBeNull();
@@ -268,5 +273,100 @@ describe("Un-card touches through a seat's still picture", () => {
 
     finger("pointerover", 70);
     expect(dispatched).toEqual([touchOf(1), touchOf(2), touchOf(2)]);
+  });
+
+  // What a pointer does while the picture is up, step by step, and the touches in all. Vile Bile 1 is
+  // touched first. In the seat, 0-50 is Vile Bile 1, 60-110 is Vile Bile 2 and the rest is blank;
+  // outside it, 300-350 is Vile Bile 4 and 400 is bare board. The replay comes 50 ms after a press.
+  type Step = "still" | "uncover" | "replay" | "down" | "up" | "out" | number;
+  const SEQUENCES: [string, Step[], number[]][] = [
+    ["stays still", ["still", "uncover", "still", 11], [1]],
+    ["moves within the card", [20, "uncover", 21], [1]],
+    ["moves to blank picture and back after it", [55, "uncover", 10], [1, 1]],
+    ["moves to blank picture and back before it goes", [55, 10, "uncover", 11], [1, 1]],
+    ["stops on blank picture", [55, "uncover", "still"], [1]],
+    ["stops on another card's picture", [70, "uncover", "still"], [1]],
+    ["moves onto another card's picture and on, on the live card", [70, "uncover", 71], [1, 2]],
+    ["moves onto another card's picture and back", [70, 10, "uncover", 11], [1, 1]],
+    ["moves to a card outside the seat", [310, 311], [1, 4]],
+    ["moves to a card outside the seat and back", [310, 10, "uncover", 11], [1, 4, 1]],
+    ["moves to bare board and back", [400, 10, "uncover", 11], [1, 1]],
+    ["leaves the window and comes back to the point", ["out", 10, "uncover", 11], [1, 1]],
+    ["leaves the window and comes back after the picture", ["out", "uncover", 10], [1, 1]],
+  ];
+  const PRESSES: [string, Step[], number[]][] = [
+    ["presses the card it is on", ["down", "up", "replay", 11], [1]],
+    ["presses another card", [70, "down", "up", "replay", 71], [1, 2]],
+    ["holds a press through the replay, off the card and back", [70, "down", "replay", 55, 70, "up", "replay", 71], [1, 2, 2]],
+    ["presses and moves within the card", [70, "down", 72, "up", "replay", 73], [1, 2]],
+    ["presses and moves to blank picture", [70, "down", "up", 55, "replay", 70], [1, 2, 2]],
+    ["presses and moves to the other card", [70, "down", "up", 10, "replay", 11], [1, 2, 1]],
+    ["presses and moves to a card outside", [70, "down", "up", 310, "replay", 311], [1, 4, 2]],
+    ["presses and moves to bare board", [70, "down", "up", 400, "replay", 70], [1, 2, 2]],
+    ["presses and leaves the window", [70, "down", "up", "out", "replay", 70], [1, 2, 2]],
+    ["presses blank picture", [55, "down", "up", "replay", 10], [1, 1]],
+    ["presses blank picture and moves to a card outside", [55, "down", "up", 310, "replay", 311], [1, 4]],
+    ["presses its card, then another", ["down", "up", 70, "down", "up", "replay", 71], [1, 2]],
+    ["presses another card, then its own", [70, "down", "up", 10, "down", "up", "replay", 11], [1, 2, 1]],
+    ["presses one card twice", [70, "down", "up", "down", "up", "replay", 71], [1, 2]],
+    ["presses one card twice with a move off it between", [70, "down", "up", 55, 70, "down", "up", "replay", 71], [1, 2, 2]],
+  ];
+
+  async function play(steps: readonly Step[], pointerType: "mouse" | "touch") {
+    const { hold, live, mouse, finger } = await setup();
+    const send = pointerType === "mouse" ? mouse : finger;
+    let x = 10;
+    for (const step of steps) {
+      if (step === "uncover") {
+        live[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+        expect(hold()).toBeNull();
+      } else if (step === "replay") await pass(400);
+      else if (step === "down" || step === "up" || step === "out") {
+        send(`pointer${step}`, x);
+        // The click tells the seat that the press is complete.
+        if (step === "up") send("click", x);
+      }
+      else {
+        if (step !== "still") x = step;
+        // A finger's events all come as moves: the browser captures it where it landed.
+        if (pointerType === "mouse") send("pointerover", x);
+        send("pointermove", x);
+      }
+    }
+    return [...dispatched];
+  }
+
+  it.each(SEQUENCES)("a mouse that %s", async (_name, steps, touches) => {
+    expect(await play(steps, "mouse")).toEqual(touches.map(touchOf));
+  });
+
+  it.each(PRESSES)("a mouse that %s", async (_name, steps, touches) => {
+    expect(await play(steps, "mouse")).toEqual(touches.map(touchOf));
+  });
+
+  /** Taps a finger makes on the picture; each landing is a contact of its own. */
+  const TAPS: [string, number[], number[]][] = [
+    ["a card", [70], [2]],
+    ["one card twice", [70, 70], [2, 2]],
+    ["two cards", [10, 70], [1, 2]],
+    ["blank picture, then a card", [55, 70], [2]],
+  ];
+  it.each(TAPS)("a finger that taps %s before the replay", async (_name, places, touches) => {
+    const { finger } = await setup();
+    for (const x of places) for (const type of ["pointerover", "pointerdown", "pointerup", "pointerout", "click"]) finger(type, x);
+    await pass(400);
+    expect(dispatched.slice(1)).toEqual(touches.map(touchOf));
+    finger("pointerover", 71);
+    expect(dispatched.slice(1), "the next landing").toEqual([...touches, 2].map(touchOf));
+  });
+
+  // The mouse of the setup rests on Vile Bile 1; a finger lands on it as a contact of its own.
+  // Resting is contact for a finger: it touches the card the picture uncovers under it.
+  const FINGER_SEQUENCES = SEQUENCES.filter(([, steps]) => !steps.includes("out")).map(([name, steps, touches]) => (
+    [name, steps, name === "stops on another card's picture" ? [1, 2] : touches] as const
+  ));
+  it.each(FINGER_SEQUENCES)("a finger that %s", async (_name, steps, touches) => {
+    fingerFirst = true;
+    expect((await play(steps, "touch")).slice(1)).toEqual(touches.map(touchOf));
   });
 });

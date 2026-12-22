@@ -90,7 +90,9 @@ describe("Un-card touch pointer boundary", () => {
 
     // A later valid entry on each route still sends exactly one touch.
     dispatchImpl = () => Promise.resolve({ status: "applied" });
+    under = elsewhere;
     over(elsewhere, 1);
+    under = card;
     over(card, 1);
     under = elsewhere;
     capturedMove(5);
@@ -613,6 +615,59 @@ describe("Un-card touch pointer boundary", () => {
 
       fire("pointermove", card, 1, 101, 100);
       expect(dispatched).toEqual([touchAction]);
+    });
+
+    describe("when the page slides the touched card out from under the still mouse", () => {
+      let cardX = 0;
+      const at = (type: "pointerover" | "pointermove", target: Element, x: number) => {
+        target.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", clientX: x, clientY: 10, screenX: x, screenY: 10,
+        }));
+      };
+      beforeEach(() => {
+        cardX = 0;
+        vi.spyOn(card, "getBoundingClientRect").mockImplementation(() => new DOMRect(cardX, 0, 50, 50));
+        at("pointermove", card, 40);
+        expect(dispatched).toEqual([touchAction]);
+        cardX = 100;
+        at("pointerover", elsewhere, 40);
+        at("pointermove", elsewhere, 40);
+      });
+
+      it("counts the mouse moving straight back onto it as a new touch", () => {
+        at("pointerover", card, 110);
+        at("pointermove", card, 110);
+        expect(dispatched).toEqual([touchAction, touchAction]);
+      });
+
+      it.each(["reported", "not reported yet"])("keeps the one contact when the card slides back under it, %s", (report) => {
+        cardX = 0;
+        if (report === "reported") at("pointerover", card, 40);
+        at("pointerover", card, 41);
+        at("pointermove", card, 41);
+        expect(dispatched).toEqual([touchAction]);
+      });
+    });
+
+    it("counts the mouse moving onto the card's face from a control that appeared under it", () => {
+      const control = document.createElement("button");
+      control.setAttribute(ATTACHMENT_CONTROL_ATTRIBUTE, "");
+      let shown = false;
+      const under = (x: number) => (shown && x > 30 ? control : card);
+      Object.defineProperty(document, "elementFromPoint", { value: under, configurable: true });
+      vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 50, 50));
+      const at = (type: string, x: number) => under(x).dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", clientX: x, clientY: 10, screenX: x, screenY: 10,
+      }));
+      at("pointermove", 40);
+      expect(dispatched).toEqual([touchAction]);
+      card.append(control);
+      shown = true;
+      at("pointerover", 40);
+      expect(dispatched).toEqual([touchAction]);
+      at("pointerover", 20);
+      at("pointermove", 20);
+      expect(dispatched).toEqual([touchAction, touchAction]);
     });
 
     it("touches the card a captured mouse is dragged onto in one move", () => {

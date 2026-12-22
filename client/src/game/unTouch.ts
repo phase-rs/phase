@@ -59,19 +59,24 @@ function leavePictureContact(pointerId: number): void {
 }
 
 /**
- * Where a pointer last was on the screen, which follows the player's hand: moving
+ * Where a pointer last was. The screen point follows the player's hand: moving
  * the window changes a mouse's client point while the hand stays still.
  */
-interface ScreenPoint {
+interface PointerPoint {
   screenX: number;
   screenY: number;
+  clientX: number;
+  clientY: number;
 }
 
 /**
  * Each pointer's last position; for a mouse, only once it has proved motion.
  * `null` once the pointer has left the window: wherever it comes back, it has moved.
  */
-const positionByPointer = new Map<number, ScreenPoint | null>();
+const positionByPointer = new Map<number, PointerPoint | null>();
+
+/** The mice that the card they are on has slid out from under, or been covered, by what the browser last reported. */
+const slidOff = new Set<number>();
 
 function isOnPicture(element: Element | null | undefined): boolean {
   return element?.closest("[data-seat-hold]") != null;
@@ -89,7 +94,8 @@ function elementAt(event: PointerEvent): Element | null {
  * card shown at a still mouse's point was put there by the page, not by the mouse.
  */
 function rememberPosition(event: PointerEvent): void {
-  positionByPointer.set(event.pointerId, { screenX: event.screenX, screenY: event.screenY });
+  const { screenX, screenY, clientX, clientY } = event;
+  positionByPointer.set(event.pointerId, { screenX, screenY, clientX, clientY });
 }
 
 /** Whether `event` is at the screen point already remembered for its pointer. */
@@ -259,6 +265,27 @@ function pointerOverHit(
   pointerOverTouchable(pointerId, touchableAt(element, clientX, clientY));
 }
 
+/** Notes whether a still mouse has its card under it: the page can slide the card away, and back. */
+function noteStillMouse(event: PointerEvent, element: Element | null): void {
+  const entry = overByPointer.get(event.pointerId);
+  if (!entry || isOnPicture(element)) return;
+  if (isSameObject(touchableAt(element, event.clientX, event.clientY), entry)) slidOff.delete(event.pointerId);
+  else slidOff.add(event.pointerId);
+}
+
+/**
+ * Ends the contact of a mouse that moves back onto a card that had slid out from under it. If
+ * the card is back where the mouse stood, with nothing over it there, the mouse never left it.
+ */
+function endSlidContact(event: PointerEvent, element: Element | null): void {
+  if (isOnPicture(element) || !slidOff.delete(event.pointerId)) return;
+  const last = positionByPointer.get(event.pointerId);
+  const there = last ? document.elementFromPoint?.(last.clientX, last.clientY) ?? element : null;
+  const isBack = last != null
+    && isSameObject(touchableAt(there, last.clientX, last.clientY), overByPointer.get(event.pointerId));
+  if (!isBack) overByPointer.set(event.pointerId, null);
+}
+
 /**
  * A finger landing, or a mouse that has proved motion, reports the card it is
  * now on through `pointerOverHit`, so one entry is never counted twice. A mouse
@@ -271,7 +298,8 @@ function onPointerOver(event: PointerEvent): void {
   const element = event.pointerType === "mouse" ? elementAt(event) : event.target as Element | null;
   if (event.pointerType === "mouse") {
     if (!positionByPointer.has(event.pointerId)) return;
-    if (isSamePoint(event)) return;
+    if (isSamePoint(event)) return noteStillMouse(event, element);
+    endSlidContact(event, element);
   }
   rememberPosition(event);
   pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
@@ -291,7 +319,10 @@ function onPointerOver(event: PointerEvent): void {
  */
 function onPointerMove(event: PointerEvent): void {
   const element = elementAt(event);
-  if (event.pointerType === "mouse" && isSamePoint(event)) return;
+  if (event.pointerType === "mouse") {
+    if (isSamePoint(event)) return noteStillMouse(event, element);
+    endSlidContact(event, element);
+  }
   rememberPosition(event);
   pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
 }
@@ -307,6 +338,7 @@ function onPointerDown(event: PointerEvent): void {
   const { pointerId } = event;
   const element = event.target instanceof Element ? event.target : null;
   if (event.pointerType === "mouse") {
+    if (!isOnPicture(element)) slidOff.delete(pointerId);
     rememberPosition(event);
     pointerOverHit(pointerId, element, event.clientX, event.clientY);
   }
@@ -339,6 +371,7 @@ function onReplayedPress(event: PointerEvent, original: Event): void {
 function onPointerOut(event: PointerEvent): void {
   if (event.relatedTarget !== null) return;
   leavePictureContact(event.pointerId);
+  slidOff.delete(event.pointerId);
   pointerOverTouchable(event.pointerId, null);
   positionByPointer.set(event.pointerId, null);
 }
@@ -402,5 +435,6 @@ export function retainTouchTracking(): () => void {
     overByPointer.clear();
     positionByPointer.clear();
     pictureContacts.clear();
+    slidOff.clear();
   };
 }
