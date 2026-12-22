@@ -167,6 +167,9 @@ export interface CardFlightSpec {
    *  source a token comes out of. */
   sourceId: ObjectId;
   route: CardFlightRoute;
+  /** CR 733.1: the flight returns an undone cast to its origin zone. It is
+   *  cut when the hand surface changes, unlike other flights to the hand. */
+  returnsCancelledCast?: true;
   /** The face the viewer may see before the event, from the engine's
    *  per-viewer visibility; `null` shows the card back. */
   startFace: AnimationImageSnapshot | null;
@@ -272,6 +275,18 @@ function routedObjectFor(event: AnimationEvent, pre: GameState | null, post: Gam
       return castAnnounced(event.data.object_id, pre) ? null : castOf(event.data.object_id, pre, post);
     case "StackPushed":
       return castOf(event.data.object_id, pre, post);
+    case "SpellCastCancelled": {
+      // CR 733.1: an undone cast returns its card from the stack placeholder to
+      // its origin zone. A cast from outside the game has no zone to fly to.
+      const { object_id: objectId, returned_to: returnedTo } = event.data;
+      if (returnedTo === null || returnedTo === "Battlefield" || returnedTo === "Stack") return null;
+      // The card's owner routes the return; the event's player is the caster,
+      // who can differ from the owner (and is not a substitute for a missing
+      // post state).
+      const owner = post?.objects[objectId]?.owner;
+      if (owner === undefined) return null;
+      return { objectId, sourceId: objectId, route: { from: "Stack", to: returnedTo, ownerId: owner } };
+    }
     case "TokenCreated":
       return tokenOf(event.data.object_id, event.data.source_id, pre, post);
     default:
@@ -346,28 +361,41 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   const drawTiming = drawEvent ? context.draw?.timing : undefined;
   const batch = drawTiming ? null : batchIndex(event, stepEvents);
   const { objectId } = routed;
+  const cancelling = event.type === "SpellCastCancelled";
   const boardMode = isBoardFlightEvent(event, post) ? boardFlightMode(routed.route) : null;
   const overCap = (drawTiming?.slotIndex ?? batch?.index ?? 0) >= FLIGHT_BATCH_MAX;
   const arrivalOnly = overCap && boardMode === "resolve-permanent" && event.type === "ZoneChanged";
   if ((overCap && !arrivalOnly) || drawTiming?.pace === 0) return null;
   const endObject = post?.objects[objectId];
+  const before = pre?.objects[objectId];
   // A face-down board-flight card (morph/disguise) shows its back even when the engine
   // reveals its identity to the viewer (CR 708.5); only the viewer's visible face is drawn.
+  // CR 733.1: a cancelled face-down cast keeps its back on the arrival too. The
+  // card can be face up again where it returns (a morph cast from hand), and the
+  // flight must not turn it over on the way.
   const endFace = (boardMode && routed.route.to === "Library")
     || (boardMode && endObject?.face_down === true)
+    || (cancelling && before?.face_down === true)
     || ((quiet || (boardMode && routed.route.to !== "Stack")) && endObject?.zone !== routed.route.to)
       ? null : visibleAnimationImageSnapshot(endObject);
   // A token has no face before it exists; it comes out of its source already showing it.
-  const before = pre?.objects[objectId];
-  const startFace = (drawEvent && !endFace)
-    || ((quiet || boardMode) && before?.zone !== routed.route.from)
-    || (boardMode && (before?.face_down === true || endObject?.face_down === true))
-    ? null
-    : routed.sourceId === objectId ? visibleAnimationImageSnapshot(before) : endFace;
+  // CR 733.1: undoing the cast returns the spell to its origin zone. The departure
+  // face comes from the viewer's pre-cancel state unless a face-down cast hides it.
+  const startFace = cancelling
+    ? (before?.face_down === true || endObject?.face_down === true)
+      ? null
+      : visibleAnimationImageSnapshot(before)
+    : (drawEvent && !endFace)
+      || ((quiet || boardMode) && before?.zone !== routed.route.from)
+      || (boardMode && (before?.face_down === true || endObject?.face_down === true))
+      ? null
+      : routed.sourceId === objectId ? visibleAnimationImageSnapshot(before) : endFace;
   const { from, to } = routed.route;
   const libraryPile = event.type === "ZoneChanged"
     ? event.data.record?.library_pile_seat ?? (drawEvent || to === "Library" ? resolvePileSeat(pre, "library", routed.route.ownerId) : undefined)
-    : post?.derived?.stack_library_pile_seats?.[objectId];
+    : cancelling && to === "Library"
+      ? resolvePileSeat(post ?? pre, "library", routed.route.ownerId)
+      : post?.derived?.stack_library_pile_seats?.[objectId];
   const prePileBack = libraryBack(pre, libraryPile);
   const postPileBack = libraryBack(post, libraryPile);
   const startBack = from === "Library"
@@ -381,6 +409,7 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
     kind: "flight",
     ...routed,
     route: libraryPile === undefined ? routed.route : { ...routed.route, libraryPileSeat: libraryPile },
+    ...(cancelling && { returnsCancelledCast: true as const }),
     startFace,
     endFace,
     startBack,

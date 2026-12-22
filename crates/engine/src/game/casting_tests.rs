@@ -61828,15 +61828,14 @@ fn bomat_courier_activates_empty_handed_casting_path() {
     assert_eq!(state.objects[&lib_card].zone, Zone::Hand);
 }
 
-/// CR 107.3a + CR 601.2b: the X-sentinel `TapCreatures` activation cost
-/// ("{T}, Tap X untapped artifacts you control: …") is shared by 9 printed
-/// cards, headed by Glacian, Powerstone Engineer. X is chosen freely by the
-/// controller within `[0, eligible]`, so all three cost-payment checkpoints —
-/// the payability gate (`cost_payability::has_enough_tap_creatures`), the
-/// interactive dispatcher (`surface_next_unpaid_interactive_activation_cost`),
-/// and the selection-completion validator (`pay_tap_creatures_selection` /
-/// `handle_tap_creatures_for_spell_cost`) — must treat the `u32::MAX` sentinel
-/// as a range, and the chosen count must bind the ability's X.
+/// CR 107.3a + CR 601.2b: the announced-X `TapCreatures` activation cost
+/// ("{T}, Tap X untapped artifacts you control: …",
+/// `TapCreaturesRequirement::AnnouncedX`) is shared by 9 printed cards, headed
+/// by Glacian, Powerstone Engineer. The controller announces X within
+/// `[0, eligible]` before paying, so the payability gate
+/// (`cost_payability::has_enough_tap_creatures`) must accept any announceable
+/// X; the payment then taps exactly the announced X, which binds the
+/// ability's X.
 mod x_sentinel_tap_creatures_activation_cost {
     use super::*;
     use crate::types::ability::{TapCreaturesRequirement, TapCreaturesSelectionMode};
@@ -61902,10 +61901,11 @@ mod x_sentinel_tap_creatures_activation_cost {
             .position(|ability| ability.kind == AbilityKind::Activated)
             .expect("Glacian's Oracle text must parse to an activated ability");
 
-        // Positive reach guard: this fixture must reach the X-SENTINEL arm of
+        // Positive reach guard: this fixture must reach the announced-X arm of
         // every checkpoint, not a degenerate fixed-count branch. If the parser
-        // ever stops emitting the u32::MAX sentinel, these tests would silently
-        // stop testing the fix, so assert the shape the fix is written against.
+        // ever stops emitting `TapCreaturesRequirement::AnnouncedX`, these tests
+        // would silently stop testing the fix, so assert the shape the fix is
+        // written against.
         let cost = parsed.abilities[index]
             .cost
             .clone()
@@ -61925,7 +61925,7 @@ mod x_sentinel_tap_creatures_activation_cost {
                     ..
                 }
             )),
-            "Glacian's cost must include the u32::MAX X-sentinel TapCreatures leg, got {costs:?}"
+            "Glacian's cost must include the announced-X TapCreatures leg, got {costs:?}"
         );
 
         let source = create_object(

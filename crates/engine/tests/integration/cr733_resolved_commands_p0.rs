@@ -115,6 +115,20 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Serde-skipped presentation counter written only by the action boundary (advance_priority_window), the concession departure, takeback, the between-games carry and the payment-recovery shadow hydration; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    // The compressed P0 snapshot also predates the runtime-only touch receipt. The successful end
+    // of every action boundary overwrites it (finish_action_boundary_with_lifecycle): a receipt
+    // for a clean Un-card touch, otherwise none. The viewer projection and the loop normalizer
+    // clear it on their clones. A rejected action and a takeback restore it with the whole board;
+    // it is published only to the player who touched, and only while the state revision is still
+    // the one that touch produced. Saves skip it.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "touch_receipt",
+            "classification": "out_of_reachable_closure",
+            "reason": "Serde-skipped presentation receipt, overwritten at the successful end of every action boundary (finish_action_boundary_with_lifecycle) and cleared on clones by the viewer projection and the loop normalizer; a rejection or takeback restores it only with the whole board, and a load starts with none. No ability-cost, mana-ability or replacement-resolution writer, and no rule reads it."
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")

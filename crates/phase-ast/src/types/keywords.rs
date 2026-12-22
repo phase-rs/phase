@@ -257,10 +257,9 @@ mod replicate_codec_tests {
     }
 
     #[test]
-    fn replicate_payload_leaves_legacy_tap_x_owner_scoped_and_numeric_blight_decodable() {
+    fn legacy_tap_x_sentinel_is_refused_and_numeric_blight_decodes() {
         // CR 107.3a + CR 107.3f: a bare legacy tap-X sentinel can't say whether
-        // X was announced or chosen at resolution, so a standalone cost refuses
-        // it. Its owning ability decodes it (see LEGACY_TAP_COUNT_X_2026Q4).
+        // X was announced or chosen at resolution, so the cost refuses it.
         let tap = serde_json::from_value::<AbilityCost>(json!({
             "type": "TapCreatures",
             "count": u32::MAX,

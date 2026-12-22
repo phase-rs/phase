@@ -18,6 +18,12 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 
+const cancelDispatch = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../hooks/useGameDispatch.ts", () => ({
+  useGameDispatch: () => cancelDispatch,
+}));
+
 function mockDescriptionOverflow(overflowing: boolean): void {
   vi.spyOn(HTMLDivElement.prototype, "clientWidth", "get").mockReturnValue(100);
   vi.spyOn(HTMLDivElement.prototype, "scrollWidth", "get").mockReturnValue(overflowing ? 120 : 100);
@@ -45,6 +51,8 @@ function createGameState(overrides: Partial<GameState> = {}): GameState {
 
 describe("TargetingOverlay", () => {
   beforeEach(() => {
+    cancelDispatch.mockClear();
+    cancelDispatch.mockResolvedValue(undefined);
     act(() => {
       // `playerNames` is reset too: the overlay's player-target controls label
       // themselves from it, so a name left behind by another suite would change
@@ -258,7 +266,7 @@ describe("TargetingOverlay", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("confirms selected creatures for mana ability costs", () => {
@@ -581,7 +589,7 @@ describe("TargetingOverlay", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("informs the player when the target slot is a spell on the stack", () => {
@@ -1640,7 +1648,7 @@ describe("TargetingOverlay", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("cancels station selection back to priority when the engine offers it", () => {
@@ -1676,7 +1684,7 @@ describe("TargetingOverlay", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("cancels equip target selection when the engine offers it", () => {
@@ -1717,7 +1725,7 @@ describe("TargetingOverlay", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("hides Cancel in every in-scope flow without an engine offer", () => {
@@ -1883,7 +1891,7 @@ describe("TargetingOverlay", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("keeps BlightChoice cancel without an engine offer", () => {
@@ -1919,7 +1927,7 @@ describe("TargetingOverlay", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("shows the Ward Blight amount and lets only the payer decline", () => {

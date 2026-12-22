@@ -4516,82 +4516,6 @@ fn queued_replicate_ordinal(pending: &PendingCast, cost: &AbilityCost) -> Option
     }
 }
 
-// LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4: old casts tagged this exact tap cost
-// as Other. Advance the cutoff if an upstream migration extends that window.
-const _LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4: () = {
-    let digits = env!("CARGO_PKG_VERSION_MINOR").as_bytes();
-    let mut minor = 0u32;
-    let mut index = 0;
-    while index < digits.len() {
-        minor = minor * 10 + (digits[index] - b'0') as u32;
-        index += 1;
-    }
-    assert!(
-        matches!(env!("CARGO_PKG_VERSION_MAJOR").as_bytes(), b"0") && minor <= 148,
-        "LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4: see docs/LEGACY-COMPAT.md"
-    );
-};
-
-pub(crate) fn restore_conspire_payment_origin(state: &mut GameState) {
-    use crate::types::game_state::PendingCastOwner;
-
-    let Some(pending) = state.waiting_for.pending_cast_ref().or_else(|| {
-        PendingCastOwner::ALL
-            .into_iter()
-            .find_map(|owner| state.pending_cast_at(owner))
-    }) else {
-        return;
-    };
-    let Some(conspire @ AdditionalCost::Optional { .. }) =
-        effective_conspire_additional_cost(state, pending.ability.controller, pending.object_id)
-    else {
-        return;
-    };
-    let AdditionalCost::Optional { cost: tap_cost, .. } = &conspire else {
-        unreachable!()
-    };
-    let selecting = matches!(
-        &state.waiting_for,
-        WaitingFor::PayCost { resume: CostResume::SpellCost { cost, .. }, .. }
-            if cost.as_ref() == tap_cost
-    );
-    state.edit_waiting_for(|waiting_for| {
-        if let WaitingFor::OptionalCostChoice { origin, cost, .. } = waiting_for {
-            if *origin == AdditionalCostOrigin::Other && *cost == conspire {
-                *origin = AdditionalCostOrigin::Conspire;
-            }
-        }
-    });
-    for owner in PendingCastOwner::ALL {
-        state.edit_pending_cast_at(owner, |pending| {
-            for instance in &mut pending.additional_cost_queue {
-                if instance.origin == AdditionalCostOrigin::Other && instance.cost == conspire {
-                    instance.origin = AdditionalCostOrigin::Conspire;
-                }
-            }
-            let tap_is_declared = selecting
-                || pending
-                    .deferred_tapped_permanents
-                    .iter()
-                    .any(|tap| &tap.cost == tap_cost);
-            let payments = &mut pending.ability.context.additional_cost_payments;
-            if tap_is_declared
-                && !payments
-                    .iter()
-                    .any(|payment| payment.origin == AdditionalCostOrigin::Conspire)
-            {
-                if let Some(payment) = payments.iter_mut().rev().find(|payment| {
-                    payment.origin == AdditionalCostOrigin::Other
-                        && payment.origin_ordinal == 0
-                        && payment.count == 1
-                }) {
-                    payment.origin = AdditionalCostOrigin::Conspire;
-                }
-            }
-        });
-    }
-}
-
 pub(crate) fn restore_additional_cost_prompt_key(state: &mut GameState) {
     state.edit_waiting_for(|waiting_for| {
         if let WaitingFor::OptionalCostChoice {
@@ -20892,13 +20816,15 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // CR 608.2c + CR 608.2g + CR 601.2i: A paid during-resolution cast is the
     // "performed optional" the moment its spell is on the stack and its mana is
     // paid — this line is reached only on full payment completion (a pause
-    // returns earlier, and a cancelled/rewound cast never emits SpellCast), so an
-    // unpayable or declined cast never latches. When the granting ability parked
-    // an "If you do, …" rider as a continuation (Conduit of Worlds: "you may cast
-    // that card. If you do, you can't cast additional spells this turn."), that
-    // rider's `EffectOutcome { OptionalEffectPerformed }` gate must now evaluate
-    // true. Mark only the first causal gate in source order: a later independent
-    // optional cast must remain unperformed until its own cast commits.
+    // returns earlier, and a cancelled/rewound cast never emits SpellCast), so a
+    // declined, cancelled, or unpayable cast never reaches this point and the
+    // decline branch runs instead. The commit latches the first causal gate in
+    // either polarity: positive "If you do, …" (Conduit of Worlds: "you may cast
+    // that card. If you do, you can't cast additional spells this turn.") or
+    // negated "If you don't, …" (Chandra, Torch of Defiance; Vaan, Street
+    // Thief). Mark only the first causal gate in source order: a later
+    // independent optional cast must remain unperformed until its own cast
+    // commits.
     if let Some(frame) = state.active_ability_continuation_frame_mut() {
         frame
             .pending
