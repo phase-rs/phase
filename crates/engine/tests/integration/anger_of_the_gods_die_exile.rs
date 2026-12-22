@@ -1230,27 +1230,37 @@ fn doom_blade_destination(
     outcome.assert_zone(&[victim], expected);
 }
 
-/// The `exact_recipients` of the one parked exile rider. It can sit below the top
-/// resolution frame, so the whole stack is searched; reading it as JSON keeps this
-/// compiling against a build whose damage result lacks the field.
-fn parked_recipients(state: &GameState) -> Option<Value> {
-    fn collect<'a>(value: &'a Value, riders: &mut Vec<&'a Value>) {
+/// The `exact_recipients` of the one parked exile rider from `source`. It can sit
+/// below the top resolution frame, so the whole stack is searched; reading it as
+/// JSON keeps this compiling against a build whose damage result lacks the field.
+fn parked_recipients(state: &GameState, source: ObjectId) -> Option<Value> {
+    fn collect<'a>(value: &'a Value, source: &Value, riders: &mut Vec<&'a Value>) {
         match value {
             Value::Object(fields) => {
-                if value["effect"]["type"] == "AddTargetReplacement" {
+                // Only a resolved ability has a source and a context; the printed
+                // definitions the frames also carry have neither.
+                if value["effect"]["type"] == "AddTargetReplacement"
+                    && value["source_id"] == *source
+                    && value["context"].is_object()
+                {
                     riders.push(value);
                 }
-                fields.values().for_each(|child| collect(child, riders));
+                fields
+                    .values()
+                    .for_each(|child| collect(child, source, riders));
             }
-            Value::Array(items) => items.iter().for_each(|child| collect(child, riders)),
+            Value::Array(items) => items
+                .iter()
+                .for_each(|child| collect(child, source, riders)),
             _ => {}
         }
     }
 
     let stack =
         serde_json::to_value(&state.resolution_stack).expect("serialize the resolution stack");
+    let source = serde_json::to_value(source).expect("serialize the source id");
     let mut riders = Vec::new();
-    collect(&stack, &mut riders);
+    collect(&stack, &source, &mut riders);
     assert_eq!(riders.len(), 1, "exactly one parked exile rider: {stack}");
     riders[0]["context"]["direct_damage_result"]
         .get("exact_recipients")
@@ -1445,13 +1455,13 @@ fn pillar_of_flame_exile_rider_resumes_after_original_hit_replacement_order() {
     // and in types/ability.rs.
     let empty_receipt = Some(serde_json::json!([]));
     assert_eq!(
-        parked_recipients(runner.state()),
+        parked_recipients(runner.state(), pillar),
         empty_receipt,
         "reach-guard: the parked rider carries a measured-empty receipt list"
     );
     let saved = save(&runner);
     runner = GameRunner::from_state(restore(&saved).expect("restore at the replacement choice"));
-    assert_eq!(parked_recipients(runner.state()), empty_receipt);
+    assert_eq!(parked_recipients(runner.state(), pillar), empty_receipt);
     let furnace_index = furnace_choice_index(runner.state(), furnace);
 
     let resumed = runner
@@ -1536,14 +1546,17 @@ fn anger_parked_recipient_prefix_round_trips_and_appends_answered_damage() {
     let first_pin = ObjectIncarnationRef::from_object(&runner.state().objects[&first]);
     let first_receipt = serde_json::to_value([first_pin]).expect("serialize the first recipient");
     assert_eq!(
-        parked_recipients(runner.state()),
+        parked_recipients(runner.state(), anger),
         Some(first_receipt.clone())
     );
 
     let saved = save(&runner);
     let mut resumed =
         GameRunner::from_state(restore(&saved).expect("restore at the replacement choice"));
-    assert_eq!(parked_recipients(resumed.state()), Some(first_receipt));
+    assert_eq!(
+        parked_recipients(resumed.state(), anger),
+        Some(first_receipt)
+    );
     let furnace_index = furnace_choice_index(resumed.state(), furnace);
     // The restore settles nothing: all three are still on the battlefield.
     for (victim, marked) in [(first, 6), (shielded, 0), (last, 0)] {
@@ -1945,7 +1958,7 @@ fn the_war_doctor_rider_survives_restore_at_a_lifelink_gain_choice() {
             "{branch}"
         );
         assert_eq!(
-            parked_recipients(state),
+            parked_recipients(state, doctor),
             Some(expected_recipients.clone()),
             "{branch}"
         );
