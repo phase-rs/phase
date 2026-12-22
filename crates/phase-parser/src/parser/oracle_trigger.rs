@@ -16889,17 +16889,22 @@ fn parse_single_subject<'a>(text: &'a str, ctx: &mut ParseContext) -> (TargetFil
         }
     }
 
-    // "equipped creature" / "enchanted creature/land/permanent" / "enchanted <basic-type>"
-    // → AttachedTo. The Enchant keyword already constrains the attach target's type,
-    // so `AttachedTo` alone is sufficient here (CR 702.5a). Utopia Sprawl's
-    // "enchanted Forest" trigger lowercases to "enchanted forest" before this runs.
-    // Use nom alt() for the set of fixed attached-to prefixes (input already lowercase).
+    // "equipped creature" / "enchanted creature/artifact/land/permanent/planeswalker" /
+    // "enchanted <basic-type>" → AttachedTo. The Enchant keyword already constrains the
+    // attach target's type, so `AttachedTo` alone is sufficient here (CR 702.5a).
+    // Utopia Sprawl's "enchanted Forest" trigger lowercases to "enchanted forest" before
+    // this runs. Use nom alt() for the set of fixed attached-to prefixes (input already
+    // lowercase). CR 205.3i: basic land types. CR 702.5a: every definite "enchanted <type>"
+    // zone-change subject in the corpus (Gremlin Infestation / Tezzeret's Touch / Viridian
+    // Harvest: artifact; Kaya's Ghostform: permanent; the Genju cycle: basic land types).
     fn parse_attached_to_prefix(input: &str) -> OracleResult<'_, ()> {
         alt((
             value((), tag("equipped creature ")),
             value((), tag("enchanted creature ")),
+            value((), tag("enchanted artifact ")),
             value((), tag("enchanted land ")),
             value((), tag("enchanted permanent ")),
+            value((), tag("enchanted planeswalker ")),
             // CR 205.3i: basic land types — used by Auras that enchant a specific basic
             // (Utopia Sprawl's "enchanted Forest", Thriving Isle-style "enchanted Island", etc.).
             value((), tag("enchanted plains ")),
@@ -16918,8 +16923,10 @@ fn parse_single_subject<'a>(text: &'a str, ctx: &mut ParseContext) -> (TargetFil
         alt((
             value((), tag("equipped creature")),
             value((), tag("enchanted creature")),
+            value((), tag("enchanted artifact")),
             value((), tag("enchanted land")),
             value((), tag("enchanted permanent")),
+            value((), tag("enchanted planeswalker")),
             // CR 205.3i: basic land types (exact-match end-of-input variants).
             value((), tag("enchanted plains")),
             value((), tag("enchanted island")),
@@ -19081,16 +19088,26 @@ fn try_parse_event(
     ))
     .parse(rest)
     {
-        // CR 603.6c: the source-zone constraint. `Any` when the clause names no
-        // source zone; the vocabulary is "the battlefield" and bare "anywhere"
+        // CR 603.6c: the source-zone constraint. An absent "from" tail uses the
+        // shared permanent-subject default; a printed "from anywhere" stays
+        // `Any`. The vocabulary is "the battlefield" and bare "anywhere"
         // (`parse_exiled_origin_zone`). The possessive zones ("your graveyard",
         // ...) are not readable here because `Exiled` has no owner scope
         // (CR 108.4a). A "from <zone>" tail this grammar cannot read must not
         // silently widen the trigger to every origin — the #10195 defect class —
         // so the arm fails closed. Mirrors the sibling arm's fail-closed contract.
-        let Ok((tail, origin)) = parse_origin_constraint_tail(after_verb, parse_exiled_origin_zone)
+        let has_from = value((), tag::<_, _, OracleError<'_>>("from "))
+            .parse(after_verb.trim_start())
+            .is_ok();
+        let Ok((tail, parsed_origin)) =
+            parse_origin_constraint_tail(after_verb, parse_exiled_origin_zone)
         else {
             return None;
+        };
+        let origin = if has_from {
+            parsed_origin
+        } else {
+            destination_zone_change_origin(subject, None)
         };
         // CR 603.6c: a residual zone-list or exclusion tail ("... or your
         // graveyard", "from anywhere other than ...") means the origin was not
@@ -26636,8 +26653,10 @@ fn parse_zone_change_clause(subject: &TargetFilter, rest: &str) -> Option<ZoneCh
         if !tail.trim().is_empty() {
             return None;
         }
-        let origin =
-            destination_graveyard_origin(subject, (!after_gy.trim().is_empty()).then_some(origin));
+        let origin = destination_zone_change_origin(
+            subject,
+            (!after_gy.trim().is_empty()).then_some(origin),
+        );
         // CR 400.3 + CR 109.5: the graveyard possessive scopes the card's owner.
         let valid_card = Some(scope_to_destination_owner(
             subject.clone(),
@@ -26701,8 +26720,8 @@ fn parse_disjunctive_zone_change_condition(condition: &str) -> Option<Vec<ZoneCh
         let mut ctx = ParseContext::default();
         let clause_text = clause_text.trim();
         let (subject, verb) = parse_trigger_subject(clause_text, &mut ctx);
-        let subject = if subject_ends_with_card_noun(&clause_text[..clause_text.len() - verb.len()])
-        {
+        let subject_text = &clause_text[..clause_text.len() - verb.len()];
+        let subject = if subject_ends_with_card_noun(subject_text) {
             with_card_qualifier(subject)
         } else {
             subject
@@ -26757,7 +26776,7 @@ fn try_parse_put_into_graveyard(
     let Ok((_, (possessive, origin))) = put_into_graveyard_head(rest, origins) else {
         return Some(unknown_trigger_definition(rest));
     };
-    let origin = destination_graveyard_origin(subject, origin);
+    let origin = destination_zone_change_origin(subject, origin);
     // CR 603.2 + CR 603.6c: destination triggers must observe the matching event;
     // "from anywhere" is not a leaves-the-battlefield trigger. A single-zone
     // exclusion drops scalar SelfRef into a clause, so even a pure-self subject
@@ -26899,17 +26918,147 @@ fn put_into_graveyard_head(
     }
 }
 
-/// CR 110.1 + CR 109.2: a permanent (but not a permanent card) starts on
-/// the battlefield unless the printed head explicitly supplies an origin.
-fn destination_graveyard_origin(
+/// CR 109.2a: a subject pinned to an explicit zone ("creature cards
+/// in your graveyard") names a card in that zone, so its zone change starts there.
+fn subject_names_explicit_zone(filter: &TargetFilter) -> Option<Zone> {
+    match filter {
+        TargetFilter::Typed(typed) => {
+            let mut pinned = None;
+            for prop in &typed.properties {
+                if let FilterProp::InZone { zone } = prop {
+                    match pinned {
+                        Some(existing) if existing != *zone => return None,
+                        _ => pinned = Some(*zone),
+                    }
+                }
+            }
+            pinned
+        }
+        TargetFilter::And { filters } => filters.iter().find_map(subject_names_explicit_zone),
+        _ => None,
+    }
+}
+
+/// CR 109.2 + CR 109.2a + CR 603.10a: the origin of one leg of a mixed subject.
+/// A printed "from" wins; an explicit zone phrase names that zone; otherwise the
+/// permanent-subject default applies.
+fn subject_clause_origin(
+    filter: &TargetFilter,
+    printed_origin: Option<OriginConstraint>,
+) -> OriginConstraint {
+    if let Some(origin) = printed_origin {
+        return origin;
+    }
+    if let Some(zone) = subject_names_explicit_zone(filter) {
+        return OriginConstraint::Equals(zone);
+    }
+    destination_zone_change_origin(filter, None)
+}
+
+/// CR 109.2 + CR 603.10a: an `Or` subject whose legs do not share one default
+/// origin (e.g. Kaya, Spirits' Justice: "creatures you control and/or creature
+/// cards in your graveyard") cannot use one scalar origin — the battlefield leg
+/// is observed as it last existed on the battlefield, the graveyard-card leg as
+/// it existed in the graveyard. Split the subject into one `ZoneChangeClause` per
+/// leg, each with its own origin and subject.
+fn split_subject_zone_change_clauses(
+    subject: &TargetFilter,
+    destination: Zone,
+    printed_origin: Option<OriginConstraint>,
+) -> Option<Vec<ZoneChangeClause>> {
+    let TargetFilter::Or { filters } = subject else {
+        return None;
+    };
+    if filters.is_empty() {
+        return None;
+    }
+    let origins: Vec<OriginConstraint> = filters
+        .iter()
+        .map(|leg| subject_clause_origin(leg, printed_origin.clone()))
+        .collect();
+    if origins.windows(2).all(|pair| pair[0] == pair[1]) {
+        return None;
+    }
+    Some(
+        filters
+            .iter()
+            .zip(origins)
+            .map(|(leg, origin)| ZoneChangeClause {
+                origin,
+                destination: Some(destination),
+                destination_constraint: DestinationConstraint::Any,
+                valid_card: Some(leg.clone()),
+            })
+            .collect(),
+    )
+}
+
+/// CR 109.2 + CR 110.1 + CR 603.10a: An ability whose subject names a permanent
+/// (by a permanent core type, a subtype, or an attachment/enchanted subject)
+/// and not a "card" observes a battlefield object, so an unqualified zone
+/// change defaults to a battlefield origin. A "card"-qualified subject or a
+/// printed "from anywhere" origin keeps the unrestricted `Any` reading.
+fn subject_names_permanent(filter: &TargetFilter) -> bool {
+    fn type_filter_names_permanent(filter: &TypeFilter) -> bool {
+        match filter {
+            TypeFilter::Card => false,
+            TypeFilter::Permanent
+            | TypeFilter::Creature
+            | TypeFilter::Land
+            | TypeFilter::Artifact
+            | TypeFilter::Enchantment
+            | TypeFilter::Planeswalker
+            | TypeFilter::Battle
+            | TypeFilter::Kindred
+            | TypeFilter::Subtype(_) => true,
+            TypeFilter::AnyOf(inner) => {
+                !inner.is_empty() && inner.iter().all(type_filter_names_permanent)
+            }
+            TypeFilter::Instant
+            | TypeFilter::Sorcery
+            | TypeFilter::Scheme
+            | TypeFilter::Any
+            | TypeFilter::Non(_) => false,
+        }
+    }
+    match filter {
+        TargetFilter::AttachedTo => true,
+        TargetFilter::Typed(typed) => {
+            if typed.type_filters.contains(&TypeFilter::Card) {
+                return false;
+            }
+            // A filter pinned to another zone (e.g. "creature cards in your
+            // graveyard") is not a battlefield permanent.
+            if typed.properties.iter().any(
+                |prop| matches!(prop, FilterProp::InZone { zone } if *zone != Zone::Battlefield),
+            ) {
+                return false;
+            }
+            typed.type_filters.iter().any(type_filter_names_permanent)
+                || typed.properties.iter().any(|prop| {
+                    matches!(
+                        prop,
+                        FilterProp::EnchantedBy | FilterProp::AttachedTo { .. }
+                    )
+                })
+        }
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(subject_names_permanent)
+        }
+        TargetFilter::And { filters } => filters.iter().any(subject_names_permanent),
+        _ => false,
+    }
+}
+
+/// CR 110.1 + CR 109.2: a subject naming a permanent starts on the battlefield
+/// unless the printed head explicitly supplies an origin. Shared by every
+/// graveyard/exile zone-change arm so their default origin stays in lockstep.
+fn destination_zone_change_origin(
     subject: &TargetFilter,
     origin: Option<OriginConstraint>,
 ) -> OriginConstraint {
     origin.unwrap_or_else(|| {
-        if matches!(subject, TargetFilter::Typed(typed)
-            if typed.type_filters.contains(&TypeFilter::Permanent)
-                && !typed.type_filters.contains(&TypeFilter::Card))
-        {
+        if subject_names_permanent(subject) {
             OriginConstraint::Equals(Zone::Battlefield)
         } else {
             OriginConstraint::Any
@@ -27331,7 +27480,7 @@ fn try_parse_put_into_exile_from(
     .ok()?;
 
     let after_verb = after_verb.trim_start();
-    let origin = if let Ok((after_from, ())) =
+    let printed_origin = if let Ok((after_from, ())) =
         value((), tag::<_, _, OracleError<'_>>("from ")).parse(after_verb)
     {
         let after_from = after_from.trim_start();
@@ -27343,19 +27492,33 @@ fn try_parse_put_into_exile_from(
         if !tail.trim().is_empty() {
             return None;
         }
-        origin
+        // CR 603.6c: a printed "from anywhere" stays unrestricted; only an
+        // absent "from" tail falls through to the permanent-subject default.
+        Some(match origin {
+            Some(zone) => OriginConstraint::Equals(zone),
+            None => OriginConstraint::Any,
+        })
     } else if after_verb.is_empty() {
         None
     } else {
         // Unknown trailing text — bail rather than silently truncate.
         return None;
     };
+    let origin = destination_zone_change_origin(subject, printed_origin.clone());
 
     let mut def = make_base();
     def.mode = TriggerMode::ChangesZone;
     def.destination = Some(Zone::Exile);
-    def.origin = origin;
+    match origin {
+        OriginConstraint::Any => {}
+        OriginConstraint::Equals(zone) => def.origin = Some(zone),
+        OriginConstraint::OneOf(zones) => def.origin_zones = zones,
+        OriginConstraint::NotEquals(zone) => def.origin_zones = origin_zones_except(&[zone]),
+    }
     def.valid_card = Some(subject.clone());
+    if let Some(clauses) = split_subject_zone_change_clauses(subject, Zone::Exile, printed_origin) {
+        def.zone_change_clauses = clauses;
+    }
     if filter_references_self(subject) {
         def.trigger_zones = vec![Zone::Battlefield, Zone::Graveyard, Zone::Exile];
     }
@@ -27416,7 +27579,7 @@ fn try_parse_one_or_more_put_into_graveyard(
             }
             with_card_qualifier(filter)
         };
-        let origin = destination_graveyard_origin(&base_filter, origin);
+        let origin = destination_zone_change_origin(&base_filter, origin);
         let valid_card = Some(scope_to_destination_owner(
             base_filter,
             destination_owner.clone(),
