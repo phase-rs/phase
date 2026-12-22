@@ -26,13 +26,18 @@ describe("MobilePhaseChip", () => {
     ).toHaveTextContent("Main Phase 1");
   });
 
-  it("uses the viewer's seat color when the viewer shares the active team's turn", () => {
+  it.each([
+    ["the viewer's seat color when the viewer shares the active team's turn", { active: 1, side: [0, 1], color: 0 }],
+    // LOTR: The Two Towers Horde: the two commanders take the side's turns alternately.
+    ["the active player's seat color on another side's turn", { active: 3, side: [2, 3], color: 3 }],
+  ])("uses %s", (_name, { active, side, color }) => {
     const { gameMode, gameState } = useGameStore.getState();
     useGameStore.setState({
       gameMode: "ai",
       gameState: buildGameState({
-        active_player: 1,
-        derived: { turn: { owner: { type: "Team", data: [0, 1] } } },
+        seat_order: [0, 1, 2, 3],
+        active_player: active,
+        derived: { turn: { owner: { type: "Team", data: side } } },
       }),
     });
 
@@ -40,7 +45,7 @@ describe("MobilePhaseChip", () => {
       render(<MobilePhaseChip />);
 
       const dot = screen.getByRole("button", { name: /Current phase/ }).querySelector<HTMLElement>("span");
-      expect(dot?.style.backgroundColor).toBe(SEAT_COLORS[0]);
+      expect(dot?.style.backgroundColor).toBe(SEAT_COLORS[color]);
     } finally {
       cleanup();
       useGameStore.setState({ gameMode, gameState });

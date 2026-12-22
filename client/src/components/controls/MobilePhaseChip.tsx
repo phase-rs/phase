@@ -52,9 +52,11 @@ export function MobilePhaseChip({
   const { t } = useTranslation("game");
   const [sheetOpen, setSheetOpen] = useState(false);
   const phase = useGameStore((s) => s.gameState?.phase);
-  const { perspective, turn, turnSeats } = useStateDisplay();
+  const activePlayer = useGameStore((s) => s.gameState?.active_player);
+  const { perspective, turn } = useStateDisplay();
   const phaseStops = usePreferencesStore((s) => s.phaseStops);
-  const turnSeatColor = useSeatColor(turn === "mine" ? perspective : turnSeats[0]);
+  // Another side's turn takes the active player's color, the player the turn banner names.
+  const turnSeatColor = useSeatColor(turn === "mine" ? perspective : activePlayer);
 
   if (phase === undefined) return null;
 

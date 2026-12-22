@@ -1060,14 +1060,14 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(isDispatchIdle()).toBe(true);
   });
 
-  it.each(["local", "remote"] as const)("plays a victory stinger for a winning teammate on the %s path", async (path) => {
+  it.each(["submitted action", "remote update"] as const)("plays a victory stinger for a winning teammate after a %s online", async (path) => {
     const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => undefined);
     const ending = snapshot(2);
     ending.state.players = buildPlayers([0, 1, 2, 3]);
     ending.state.waiting_for = { type: "GameOver", data: { winner: 1 } };
     ending.state.derived = { game_winners: [0, 1] };
     const events: GameEvent[] = [{ type: "GameOver", data: { winner: 1 } }];
-    useGameStore.setState({ gameMode: "ai" });
+    useGameStore.setState({ gameMode: "online" });
 
     const dispatch = () => {
       const adapter = {
@@ -1079,7 +1079,7 @@ describe("processRemoteUpdate queue coalescing", () => {
       useGameStore.setState({ adapter, gameState: start.state, waitingFor: start.state.waiting_for });
       return dispatchAction(LOCAL_PREFERENCE, 0);
     };
-    const updated = path === "remote" ? processRemoteUpdate(ending, events) : dispatch();
+    const updated = path === "remote update" ? processRemoteUpdate(ending, events) : dispatch();
     await vi.runAllTimersAsync();
     await updated;
 

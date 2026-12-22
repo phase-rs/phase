@@ -142,23 +142,29 @@ describe("GameOverScreen — reviewing the board after the game", () => {
     expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
   });
 
-  it("shows a win to a departed teammate and reads the opponent's life, not the teammate's", async () => {
-    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: true });
+  // Door to Nothingness took hero 1 out; later the archenemy, seat 0, conceded.
+  it("shows a win to a hero who is out and reads the archenemy's life, not a teammate's", async () => {
+    useMultiplayerStore.setState({ activePlayerId: 1, isSpectator: true });
     try {
       setGameStoreForTest({
         gameState: gameStateFactory
-          .withPlayers({ id: 0, life: 17, is_eliminated: true }, { id: 1, life: 23 }, { id: 2, life: 0 }, 3)
-          .gameOver(1).build({
-            format_config: buildFormatConfig({ format: "TwoHeadedGiant" }),
-            eliminated_players: [0],
-            derived: { game_winners: [0, 1], teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } },
+          .withPlayers(
+            { id: 0, life: 31, is_eliminated: true },
+            { id: 1, life: 17, is_eliminated: true },
+            { id: 2, life: 23 },
+            { id: 3, life: 12 },
+          )
+          .gameOver(2).build({
+            format_config: buildFormatConfig({ format: "Archenemy" }),
+            eliminated_players: [1, 0],
+            derived: { game_winners: [1, 2, 3], teammates: { 0: [], 1: [2, 3], 2: [1, 3], 3: [1, 2] } },
           }),
       });
 
       renderResult();
 
       expect.soft(screen.queryByRole("heading", { name: "VICTORY" })).toBeInTheDocument();
-      expect(await screen.findByText(/^You:/)).toHaveTextContent("Opponent: 0");
+      expect(await screen.findByText(/^You:/)).toHaveTextContent("Opponent: 31");
     } finally {
       useMultiplayerStore.setState({ isSpectator: false });
     }
