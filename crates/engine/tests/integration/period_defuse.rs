@@ -131,7 +131,11 @@ fn answered(base: &GameState, how: Loop, spell: &str, land: &str, target: Object
     let mut planted = base.clone();
     let card = plant(&mut planted, spell, P1, Zone::Hand);
     plant(&mut planted, land, P1, Zone::Battlefield);
-    let window = declare(planted);
+    cast_at(declare(planted), how, card, target)
+}
+
+/// From the responder `window`, P1 shortens at place 0 and casts `card` at `target`.
+fn cast_at(window: GameState, how: Loop, card: ObjectId, target: ObjectId) -> Answered {
     let mut state = window.clone();
     apply(&mut state, P1, SHORTEN_0).expect("shorten at place 0");
     let card_id = state.objects[&card].card_id;
@@ -566,17 +570,21 @@ fn remint(mut state: GameState) -> GameState {
     panic!("no offer: {:?}", state.waiting_for);
 }
 
-/// Pawn of Ulamog's declined "you may create" lapses; its Food is minted in the period, so a cost
-/// stop naming it is no defuse.
+/// Exiling Pawn of Ulamog removes only a declined "you may create", so the period performs; P1
+/// holds the answer when the period is recorded.
 #[test]
-fn pw_a_cost_stop_naming_a_minted_food_is_unproven() {
+fn pw_exiling_a_pawn_whose_trigger_was_declined_is_no_defuse() {
     let mut restored = familiar(&[]);
     let pawn = plant(&mut restored, "Pawn of Ulamog", P0, Zone::Battlefield);
+    let swords = plant(&mut restored, "Swords to Plowshares", P1, Zone::Hand);
+    plant(&mut restored, "Plains", P1, Zone::Battlefield);
     apply(&mut restored, P0, GameAction::DeclineShortcut).expect("decline");
-    let reminted = remint(restored);
-    assert_eq!(ctrl_verdict(&reminted, Loop::Familiar, &[]), Performs);
-    let a = swords_at(&reminted, pawn);
-    assert_eq!(f_and_s(&a), (Unproven, Unproven));
+    let (window, ctrl) = s_ctrl(&remint(restored), Loop::Familiar, &[]);
+    assert!(at_empty_stack(&ctrl), "{:?}", ctrl.waiting_for);
+    assert_eq!(verdict(&window, &ctrl), Performs);
+    let a = cast_at(window, Loop::Familiar, swords, pawn);
+    assert_eq!(a.s.objects[&pawn].zone, Zone::Exile);
+    assert_eq!(f_and_s(&a), (Performs, Performs));
 }
 
 // ------------------------------------------------------------------ Phyrexian Altar boards
