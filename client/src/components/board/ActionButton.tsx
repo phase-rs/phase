@@ -158,6 +158,14 @@ function BlockPrompt({ text }: { text: string }) {
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
   }, [place]);
+  // DraggableWidget moves the rail by its inline transform while it is dragged, which renders nothing here.
+  useEffect(() => {
+    const widget = ref.current?.closest("[data-flex-zone]");
+    if (!widget) return;
+    const observer = new MutationObserver(place);
+    observer.observe(widget, { attributes: true, attributeFilter: ["style"] });
+    return () => observer.disconnect();
+  }, [place]);
   return (
     <div ref={ref} data-block-prompt="" className="pointer-events-none absolute bottom-full right-0 mb-3 w-max max-w-[calc(100vw-2rem)] rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg">
       {text}
