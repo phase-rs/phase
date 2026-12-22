@@ -76,7 +76,7 @@ fn filter_uses_scoped_player(filter: &TargetFilter) -> bool {
 
 /// CR 608.2d: the battlefield permanents an untargeted "return a [filter]"
 /// instruction may choose from, evaluated in the resolving ability's context.
-fn untargeted_battlefield_pool(
+pub(crate) fn untargeted_battlefield_pool(
     state: &GameState,
     ability: &ResolvedAbility,
     filter: &TargetFilter,

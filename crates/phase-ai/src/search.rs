@@ -115,7 +115,7 @@ const MAX_CASTS_OF_SAME_CARD_PER_TURN: usize = 3;
 // through the bounded, policy-scored priority path.
 const LARGE_BOARD_FAST_PRIORITY_BATTLEFIELD_OBJECTS: usize = 128;
 
-fn has_large_battlefield(state: &GameState) -> bool {
+pub(crate) fn has_large_battlefield(state: &GameState) -> bool {
     state.battlefield.len() >= LARGE_BOARD_FAST_PRIORITY_BATTLEFIELD_OBJECTS
 }
 
@@ -4217,6 +4217,7 @@ fn score_candidates_core_for_root(
     }
     let prepared = services.validate_prepared_candidates(state, prepared);
     let mut sweep = PolicySweep::new(state, &ctx);
+    sweep.admit_land_gate(ai_player, config, services.deadline);
     let gated = gate_prepared_candidates(
         &mut sweep,
         prepared.clone(),
@@ -29328,5 +29329,228 @@ one on the bottom of your library.";
                 "control: with the submitter restored the early return passes"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod land_root_tests {
+    use super::*;
+    use crate::policies::context::{PolicyContext, SearchDepth, LAND_ANALYSES};
+    use crate::tactical_gate::land_tests::{hard, land_ids, setup};
+    use engine::game::scenario::P0;
+    use engine::types::format::FormatConfig;
+    use engine::util::Deadline;
+
+    #[test]
+    fn c2_prepared_domains() {
+        for (phase, cobra) in [
+            (Phase::PreCombatMain, true),
+            (Phase::PostCombatMain, true),
+            (Phase::PostCombatMain, false),
+        ] {
+            let (state, ids, spells) = if cobra {
+                setup(
+                    &["Forest"; 2],
+                    &["Forest", "Temple of Enlightenment"],
+                    &["Lotus Cobra"],
+                    phase,
+                    FormatConfig::standard(),
+                )
+            } else {
+                setup(
+                    &["Island"],
+                    &["Island", "Temple of Enlightenment"],
+                    &[],
+                    phase,
+                    FormatConfig::standard(),
+                )
+            };
+            let config = hard();
+            let ctx = build_decision_context_for_semantic_owner(&state, P0);
+            let services = PlannerServices::with_deadline(
+                P0,
+                &config,
+                PolicyRegistry::shared(),
+                build_ai_context(&state, P0, &config),
+                Some(Deadline::none()),
+            );
+            let prepared = services.validate_prepared_candidates(
+                &state,
+                prepare_payment_candidates(&state, ctx.candidates.clone()),
+            );
+            let before = prepared
+                .iter()
+                .map(|p| p.candidate.action.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(before.len(), ctx.candidates.len());
+            let mut sweep = PolicySweep::new(&state, &ctx);
+            sweep.admit_land_gate(P0, &config, services.deadline);
+            let after =
+                gate_prepared_candidates(&mut sweep, prepared, P0, &config, &services.context)
+                    .into_iter()
+                    .map(|g| g.candidate.action)
+                    .collect::<Vec<_>>();
+            let winner = ids[usize::from(!cobra)];
+            for (actions, gated) in [(&before, false), (&after, true)] {
+                let pass = !gated || phase == Phase::PreCombatMain;
+                assert_eq!(actions.contains(&GameAction::PassPriority), pass);
+                assert_eq!(
+                    land_ids(actions),
+                    if gated { vec![winner] } else { ids.clone() }
+                );
+                assert_eq!(
+                    actions
+                        .iter()
+                        .filter_map(|a| match a {
+                            GameAction::CastSpell { object_id, .. } => Some(*object_id),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>(),
+                    spells
+                );
+                assert_eq!(
+                    actions.len(),
+                    usize::from(pass) + usize::from(cobra) + if gated { 1 } else { 2 },
+                    "{actions:?}"
+                );
+            }
+            let choice = if cobra {
+                prefer_land_drop(&state, P0, &after).unwrap()
+            } else {
+                assert_eq!(after.len(), 1);
+                after[0].clone()
+            };
+            assert!(matches!(choice,GameAction::PlayLand{object_id,..} if object_id==winner));
+            assert_eq!(score_candidates(&state, P0, &config), vec![(choice, 1.0)]);
+        }
+    }
+
+    #[test]
+    fn c4_lethal_precedes_analysis() {
+        let config = hard();
+        for life in [3, 4] {
+            let (mut s, ids, spells) = setup(
+                &["Mountain"],
+                &["Forest", "Temple of Enlightenment"],
+                &["Lightning Bolt"],
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            s.players[1].life = life;
+            s.players[2].is_eliminated = true;
+            s.players[3].is_eliminated = true;
+            let actions = build_decision_context(&s)
+                .candidates
+                .into_iter()
+                .map(|c| c.action)
+                .collect::<Vec<_>>();
+            assert_eq!(land_ids(&actions), ids);
+            let bolt = actions
+                .iter()
+                .find(|a| matches!(a,GameAction::CastSpell{object_id,..} if *object_id==spells[0]))
+                .unwrap();
+            let certified =
+                certified_lethal_priority_action(&s, P0, &config, &actions, Deadline::none());
+            assert_eq!(certified.as_ref(), (life == 3).then_some(bolt));
+            LAND_ANALYSES.set(0);
+            let chosen =
+                choose_action(&s, P0, &config, &mut ChaCha20Rng::seed_from_u64(1)).unwrap();
+            assert_eq!(LAND_ANALYSES.get(), usize::from(life == 4));
+            if life == 3 {
+                assert_eq!(&chosen, bolt);
+            } else {
+                assert!(matches!(chosen,GameAction::PlayLand{object_id,..} if object_id==ids[0]));
+            }
+        }
+    }
+
+    #[test]
+    fn k1_only_the_ordinary_root_analyzes() {
+        let config = hard();
+        let mut rng = ChaCha20Rng::seed_from_u64(1);
+        for n in [0, LARGE_BOARD_FAST_PRIORITY_BATTLEFIELD_OBJECTS] {
+            let (s, ids, _) = setup(
+                &vec!["Forest"; n],
+                &["Forest", "Temple of Enlightenment"],
+                &[],
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            let ctx = build_decision_context(&s);
+            let actions = ctx
+                .candidates
+                .iter()
+                .map(|c| c.action.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(land_ids(&actions), ids);
+            let session = AiSession::arc_from_game(&s);
+            LAND_ANALYSES.set(0);
+            if n > 0 {
+                assert!(large_board_main_phase_fast_action_from_actions(
+                    &s, P0, &actions, &config, &session
+                )
+                .is_some());
+                assert_eq!(LAND_ANALYSES.get(), 0);
+                let mut sweep = PolicySweep::new(&s, &ctx);
+                sweep.admit_land_gate(P0, &config, Deadline::none());
+                assert!(sweep.land_gate.is_none());
+                assert_eq!(LAND_ANALYSES.get(), 0);
+            }
+            let expected = usize::from(n == 0);
+            LAND_ANALYSES.set(0);
+            assert!(!score_candidates(&s, P0, &config).is_empty());
+            assert_eq!(LAND_ANALYSES.get(), expected);
+            LAND_ANALYSES.set(0);
+            assert!(choose_action(&s, P0, &config, &mut rng).is_some());
+            assert_eq!(LAND_ANALYSES.get(), expected);
+            let policies = PolicyRegistry::shared();
+            let services = PlannerServices::new_default(P0, &config, policies);
+            let candidate = ctx
+                .candidates
+                .iter()
+                .find(|c| matches!(c.action, GameAction::PlayLand { .. }))
+                .unwrap();
+            LAND_ANALYSES.set(0);
+            let _ = services.tactical_score(&s, &ctx, candidate, P0, SearchDepth::Lookahead);
+            assert_eq!(LAND_ANALYSES.get(), 0);
+            let policy = PolicyContext {
+                state: &s,
+                decision: &ctx,
+                candidate,
+                ai_player: P0,
+                config: &config,
+                context: &services.context,
+                cast_facts: None,
+                search_depth: SearchDepth::Root,
+            };
+            LAND_ANALYSES.set(0);
+            let _ = policies.verdicts(&policy);
+            assert_eq!(LAND_ANALYSES.get(), 0);
+            LAND_ANALYSES.set(0);
+            emit_trace_for_candidate(&s, &ctx, candidate, P0, &config, &services.context);
+            assert_eq!(LAND_ANALYSES.get(), 0);
+        }
+        let (s, _, _) = setup(
+            &["Mountain", "Plains", "Swamp"],
+            &[],
+            &[],
+            Phase::PostCombatMain,
+            FormatConfig::standard(),
+        );
+        let ctx = build_decision_context(&s);
+        assert!(ctx
+            .candidates
+            .iter()
+            .any(|c| c.action == GameAction::PassPriority));
+        assert!(!ctx
+            .candidates
+            .iter()
+            .any(|c| matches!(c.action, GameAction::PlayLand { .. })));
+        LAND_ANALYSES.set(0);
+        assert_eq!(
+            choose_action(&s, P0, &config, &mut rng),
+            Some(GameAction::PassPriority)
+        );
+        assert_eq!(LAND_ANALYSES.get(), 0);
     }
 }

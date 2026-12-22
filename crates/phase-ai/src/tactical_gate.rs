@@ -205,6 +205,17 @@ pub(crate) fn gate_prepared_candidates(
         .filter_map(|prepared| {
             let source_index = prepared.source_index;
             let candidate = prepared.candidate;
+            if let Some(gate) = &sweep.land_gate {
+                match &candidate.action {
+                    GameAction::PlayLand { object_id, .. }
+                        if gate.lands.contains(&(*object_id, GateDecision::Reject)) =>
+                    {
+                        return None
+                    }
+                    GameAction::PassPriority if gate.pass == GateDecision::Reject => return None,
+                    _ => {}
+                }
+            }
             let decision_result = {
                 let policy_ctx = PolicyContext {
                     state,
@@ -12905,6 +12916,331 @@ mod tests {
                 GateDecision::Reject,
                 "lethal {lethal}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod land_tests {
+    use super::*;
+    use crate::config::{create_config_for_players, AiDifficulty, Platform};
+    use crate::policies::context::LAND_ANALYSES;
+    use engine::game::scenario::{GameScenario, P0};
+    use engine::types::format::FormatConfig;
+    use engine::util::Deadline;
+    use std::sync::OnceLock;
+    pub(crate) fn db() -> &'static engine::database::CardDatabase {
+        static DB: OnceLock<engine::database::CardDatabase> = OnceLock::new();
+        DB.get_or_init(|| {
+            engine::database::CardDatabase::from_integration_fixture_cached().unwrap()
+        })
+    }
+    pub(crate) fn hard() -> AiConfig {
+        create_config_for_players(AiDifficulty::Hard, Platform::Native, 4).into_measurement(42)
+    }
+    pub(crate) fn setup(
+        board: &[&str],
+        lands: &[&str],
+        spells: &[&str],
+        phase: Phase,
+        format: FormatConfig,
+    ) -> (GameState, Vec<ObjectId>, Vec<ObjectId>) {
+        let mut s = GameScenario::new_with_format(format, 4, 42);
+        s.at_phase(phase);
+        for p in (0..4).map(PlayerId) {
+            s.with_life(p, 40);
+        }
+        for n in board {
+            s.add_real_card(P0, n, Zone::Battlefield, db());
+        }
+        let ids = lands
+            .iter()
+            .map(|n| s.add_real_card(P0, n, Zone::Hand, db()))
+            .collect();
+        let casts = spells
+            .iter()
+            .map(|n| s.add_real_card(P0, n, Zone::Hand, db()))
+            .collect();
+        (s.build().state().clone(), ids, casts)
+    }
+    pub(crate) fn land_ids(actions: &[GameAction]) -> Vec<ObjectId> {
+        let mut ids = actions
+            .iter()
+            .filter_map(|a| match a {
+                GameAction::PlayLand { object_id, .. } => Some(*object_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    }
+    fn check(
+        state: &GameState,
+        config: &AiConfig,
+        all: &[ObjectId],
+        keep: &[ObjectId],
+        pass: bool,
+    ) {
+        let decision = engine::ai_support::build_decision_context_for_semantic_owner(state, P0);
+        let mut sweep = PolicySweep::new(state, &decision);
+        let before = decision
+            .candidates
+            .iter()
+            .map(|c| c.action.clone())
+            .collect::<Vec<_>>();
+        let sorted = |ids: &[ObjectId]| {
+            let mut ids = ids.to_vec();
+            ids.sort();
+            ids
+        };
+        assert_eq!(land_ids(&before), sorted(all));
+        assert!(before.contains(&GameAction::PassPriority));
+        sweep.admit_land_gate(P0, config, Deadline::none());
+        let after = gate_candidates_in_sweep(
+            &mut sweep,
+            decision.candidates.clone(),
+            P0,
+            config,
+            &AiContext::empty(&config.weights),
+        )
+        .into_iter()
+        .map(|g| g.candidate.action)
+        .collect::<Vec<_>>();
+        assert_eq!(land_ids(&after), sorted(keep), "{before:?}");
+        assert_eq!(after.contains(&GameAction::PassPriority), pass);
+        if all.len() > 4 {
+            assert_eq!(before, after);
+        }
+    }
+    #[test]
+    fn hazards_uncertainty_and_limits() {
+        for (board, lands, keep) in [
+            (
+                vec![],
+                vec!["Gateway Plaza", "Temple of Enlightenment"],
+                vec![1],
+            ),
+            (vec!["Forest"; 2], vec!["Gateway Plaza"], vec![0]),
+            (vec!["Forest"], vec!["Simic Growth Chamber"], vec![0]),
+            (vec![], vec!["Command Bridge"], vec![0]),
+            (vec![], vec!["Command Bridge", "Forest"], vec![0, 1]),
+            (vec!["Plains"], vec!["Karoo", "Plains"], vec![0, 1]),
+            (
+                vec![],
+                vec!["Gateway Plaza", "Branchloft Pathway", "Forest"],
+                vec![1, 2],
+            ),
+            (
+                vec![],
+                vec!["Temple of Enlightenment", "Island", "Forest", "Mountain"],
+                vec![0],
+            ),
+            (
+                vec![],
+                vec![
+                    "Temple of Enlightenment",
+                    "Island",
+                    "Forest",
+                    "Mountain",
+                    "Swamp",
+                ],
+                vec![0, 1, 2, 3, 4],
+            ),
+            (
+                vec!["Lotus Cobra"],
+                vec!["Forest", "Temple of Enlightenment"],
+                vec![0, 1],
+            ),
+            (
+                vec!["Icetill Explorer"],
+                vec!["Forest", "Temple of Enlightenment"],
+                vec![0, 1],
+            ),
+            (vec![], vec!["Forest", "Temple of Enlightenment"], vec![1]),
+        ] {
+            let (s, ids, _) = setup(
+                &board,
+                &lands,
+                &[],
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            check(
+                &s,
+                &hard(),
+                &ids,
+                &keep.iter().map(|&i| ids[i]).collect::<Vec<_>>(),
+                true,
+            );
+        }
+    }
+    #[test]
+    fn n1_graveyard_permission() {
+        for permission in [false, true] {
+            let mut s = GameScenario::new_n_player(4, 42);
+            s.at_phase(Phase::PreCombatMain);
+            if permission {
+                s.add_real_card(P0, "Crucible of Worlds", Zone::Battlefield, db());
+            }
+            let gy = s.add_real_card(P0, "Island", Zone::Graveyard, db());
+            let island = s.add_real_card(P0, "Island", Zone::Hand, db());
+            let temple = s.add_real_card(P0, "Temple of Enlightenment", Zone::Hand, db());
+            let r = s.build();
+            assert_eq!(r.state().objects[&gy].zone, Zone::Graveyard);
+            if permission {
+                check(
+                    r.state(),
+                    &hard(),
+                    &[gy, island, temple],
+                    &[gy, island, temple],
+                    true,
+                );
+            } else {
+                check(r.state(), &hard(), &[island, temple], &[temple], true);
+            }
+        }
+    }
+    #[test]
+    fn tied_siblings_and_partial_maxima() {
+        for (board, lands, spells, one_opponent) in [
+            (
+                vec!["Island"; 2],
+                vec!["Island", "Island", "Radiant Summit"],
+                vec!["Arcane Signet"],
+                false,
+            ),
+            (
+                vec!["Forest", "Forest", "Forest", "Karplusan Forest"],
+                vec!["Terramorphic Expanse", "Forest"],
+                vec![],
+                false,
+            ),
+            (
+                vec!["Swamp", "Forest", "Island"],
+                vec!["Thriving Grove", "Undergrowth Stadium"],
+                vec!["Corpsejack Menace"],
+                true,
+            ),
+            (
+                vec!["Swamp", "Forest", "Forest", "Forest"],
+                vec!["Evolving Wilds", "Swamp"],
+                vec!["Massacre Wurm"],
+                false,
+            ),
+            (
+                vec!["Plains"; 2],
+                vec!["Plains", "Prairie Stream"],
+                vec!["Aethergeode Miner"],
+                false,
+            ),
+            (
+                vec!["Island", "Forest"],
+                vec!["Academy Ruins", "Forest"],
+                vec!["Growth Spiral"],
+                false,
+            ),
+            (
+                vec!["Island", "Mountain"],
+                vec!["Swamp", "Forest"],
+                vec![],
+                false,
+            ),
+            (
+                vec!["Forest", "Plains"],
+                vec!["Evolving Wilds", "Forest"],
+                vec![],
+                false,
+            ),
+            (
+                vec!["Forest", "Forest", "Island"],
+                vec!["Zanarkand, Ancient Metropolis", "Temple of Enlightenment"],
+                vec!["Llanowar Elves"],
+                false,
+            ),
+            (
+                vec!["Mountain"; 3],
+                vec!["Swamp", "Foreboding Ruins", "Mountain"],
+                vec!["Goldspan Dragon"],
+                false,
+            ),
+            (
+                vec!["Plains"; 2],
+                vec!["Castle Vantress", "Sea of Clouds"],
+                vec!["Mindwhisker"],
+                true,
+            ),
+            (
+                vec!["Plains"],
+                vec!["Plains", "Razorverge Thicket"],
+                vec!["Massacre Wurm"],
+                false,
+            ),
+            (
+                vec!["Forest"; 2],
+                vec!["Forest", "Forest"],
+                vec!["Lotus Cobra"],
+                false,
+            ),
+        ] {
+            let (mut s, ids, _) = setup(
+                &board,
+                &lands,
+                &spells,
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            if one_opponent {
+                s.players[2].is_eliminated = true;
+                s.players[3].is_eliminated = true;
+            }
+            if board.contains(&"Karplusan Forest") {
+                s.players[0].life = 1;
+            }
+            check(&s, &hard(), &ids, &ids, true);
+        }
+        let (s, ids, _) = setup(
+            &["Mountain"; 2],
+            &["Treasure Vault", "Foreboding Ruins", "Swamp", "Mountain"],
+            &["Read the Bones"],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        check(&s, &hard(), &ids, &ids[1..3], true);
+    }
+    #[test]
+    fn p1_and_domain_controls() {
+        for phase in [Phase::PreCombatMain, Phase::PostCombatMain] {
+            let (s, ids, _) = setup(
+                &["Plains", "Mountain", "Swamp"],
+                &["Island", "Forest"],
+                &[],
+                phase,
+                FormatConfig::standard(),
+            );
+            check(&s, &hard(), &ids, &ids, phase == Phase::PreCombatMain);
+        }
+        let (s, ids, _) = setup(
+            &[],
+            &["Island", "Temple of Enlightenment"],
+            &[],
+            Phase::PreCombatMain,
+            FormatConfig::two_headed_giant(),
+        );
+        assert!(s.format_config.topology().has_shared_team_turns());
+        check(&s, &hard(), &ids, &ids, true);
+        let (s, ids, _) = setup(
+            &[],
+            &["Island", "Temple of Enlightenment"],
+            &[],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        for k in [2, 0] {
+            let mut cfg = hard();
+            cfg.search.determinization_samples = k;
+            LAND_ANALYSES.set(0);
+            check(&s, &cfg, &ids, if k == 0 { &ids[1..] } else { &ids }, true);
+            assert_eq!(LAND_ANALYSES.get(), usize::from(k == 0));
         }
     }
 }

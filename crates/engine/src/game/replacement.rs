@@ -3010,6 +3010,116 @@ pub(super) fn entry_payment(
     }
 }
 
+/// CR 614.12: project the declined life payment, without predicting the live choice.
+pub(crate) fn entry_payment_decline_action(
+    state: &GameState,
+    land: ObjectId,
+    actor: PlayerId,
+) -> Option<crate::types::actions::GameAction> {
+    let EntryPayment::Life {
+        declined: Some(EtbTapState::Tapped),
+        ..
+    } = entry_payment(state, land, actor)?
+    else {
+        return None;
+    };
+    crate::ai_support::candidate_actions(state)
+        .into_iter()
+        .map(|c| c.action)
+        .find(|a| {
+            matches!(
+                a,
+                crate::types::actions::GameAction::ChooseReplacement { index: 1 }
+            )
+        })
+}
+
+/// CR 614.12: estimate another hand land's entry on the current board.
+/// Assume this board persists to the next land drop. Other sources, ordering
+/// dependencies and changes of face make the estimate unavailable.
+pub(crate) fn self_entry_tap_outlook(
+    state: &GameState,
+    land: ObjectId,
+    actor: PlayerId,
+) -> Option<EtbTapState> {
+    let obj = state.objects.get(&land)?;
+    if obj.face_down
+        || obj.is_copy
+        || obj.layer1_copy_effect.is_some()
+        || obj.base_name_origin.is_some()
+        || obj.copied_from_zone.is_some()
+        || obj
+            .back_face
+            .as_ref()
+            .is_some_and(|b| b.layout_kind == Some(crate::types::card::LayoutKind::Modal))
+    {
+        return None;
+    }
+    let self_moved = |d: &ReplacementDefinition| {
+        d.event == ReplacementEvent::Moved && matches!(d.valid_card, Some(TargetFilter::SelfRef))
+    };
+    let taps = |a: &AbilityDefinition| {
+        a.sub_ability.is_none()
+            && a.condition.is_none()
+            && matches!(
+                enter_tapped_commute_class(&a.effect),
+                Some(CommuteClass::EnterTapped)
+            )
+    };
+    let defs = obj.replacement_definitions.as_slice();
+    if defs.iter().any(|d| as_enters_choice_type(d).is_some())
+        && defs.iter().any(|d| {
+            self_moved(d) && d.condition.is_some() && d.execute.as_deref().is_some_and(taps)
+        })
+    {
+        return None;
+    }
+    let event = ProposedEvent::zone_change(land, Zone::Hand, Zone::Battlefield, None);
+    // CR 110.5b: permanents enter untapped by default.
+    let mut result = EtbTapState::Untapped;
+    for rid in find_applicable_replacements(state, &event, replacement_registry()) {
+        let def = replacement_definition_for_id(state, rid)?;
+        if rid.source != land || !self_moved(def) {
+            return None;
+        }
+        if as_enters_choice_type(def).is_some() {
+            continue;
+        }
+        match (&def.mode, def.execute.as_deref()) {
+            (ReplacementMode::Mandatory, Some(a)) if taps(a) => result = EtbTapState::Tapped,
+            (ReplacementMode::Mandatory, Some(a))
+                if a.sub_ability.is_none() && a.condition.is_none() =>
+            {
+                let Effect::RevealFromHand {
+                    filter,
+                    on_decline: Some(decline),
+                } = &*a.effect
+                else {
+                    return None;
+                };
+                if !taps(decline) {
+                    return None;
+                }
+                let ability = super::ability_utils::build_resolved_from_def(a, land, actor);
+                if super::effects::reveal_from_hand::eligible_cards(state, &ability, filter)
+                    .is_empty()
+                {
+                    result = EtbTapState::Tapped;
+                }
+            }
+            (
+                ReplacementMode::MayCost {
+                    cost: AbilityCost::PayLife { .. },
+                    decline: Some(a),
+                },
+                None,
+            ) if taps(a) => result = EtbTapState::Tapped,
+            _ => return None,
+        }
+    }
+    Some(result)
+}
+
 pub(crate) fn pending_replacement_cost_payer(
     state: &GameState,
     pending: &PendingReplacement,
@@ -44890,5 +45000,157 @@ mod departed_token_park_tests {
             pending_candidates_are_current(runner.state(), &pending),
             "the substitute park reads current"
         );
+    }
+}
+
+#[cfg(test)]
+mod land_development {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::proposed_event::EntryOwnershipActor;
+    #[test]
+    fn outlook_matches_populated_candidates() {
+        let db = crate::test_support::shared_card_db();
+        for (name, board, opponent, witness, seats, expected, tapped) in [
+            (
+                "Clifftop Retreat",
+                vec![],
+                Some("Mountain"),
+                None,
+                4,
+                1,
+                true,
+            ),
+            (
+                "Clifftop Retreat",
+                vec!["Radiant Summit"],
+                None,
+                None,
+                4,
+                0,
+                false,
+            ),
+            ("Castle Vantress", vec!["Island"], None, None, 4, 0, false),
+            ("Castle Vantress", vec![], None, None, 4, 1, true),
+            (
+                "Seachrome Coast",
+                vec!["Forest"; 2],
+                None,
+                None,
+                4,
+                0,
+                false,
+            ),
+            (
+                "Razorverge Thicket",
+                vec!["Forest"; 3],
+                None,
+                None,
+                4,
+                1,
+                true,
+            ),
+            (
+                "Prairie Stream",
+                vec!["Island", "Radiant Summit"],
+                None,
+                None,
+                4,
+                1,
+                true,
+            ),
+            (
+                "Prairie Stream",
+                vec!["Island", "Forest"],
+                None,
+                None,
+                4,
+                0,
+                false,
+            ),
+            ("Sea of Clouds", vec![], None, None, 2, 1, true),
+            ("Spire Garden", vec![], None, None, 3, 0, false),
+            ("Undergrowth Stadium", vec![], None, None, 4, 0, false),
+            ("Thriving Bluff", vec![], None, None, 4, 2, true),
+            ("Thriving Grove", vec![], None, None, 4, 2, true),
+            ("Thran Portal", vec!["Island"; 2], None, None, 4, 1, false),
+            ("Thran Portal", vec!["Island"; 3], None, None, 4, 2, true),
+            ("Forest", vec![], Some("Root Maze"), None, 4, 1, true),
+            ("Blood Crypt", vec![], None, None, 4, 1, true),
+            (
+                "Foreboding Ruins",
+                vec![],
+                None,
+                Some("Blood Crypt"),
+                4,
+                1,
+                false,
+            ),
+            (
+                "Port Town",
+                vec![],
+                None,
+                Some("Prairie Stream"),
+                4,
+                1,
+                false,
+            ),
+            ("Unclaimed Territory", vec![], None, None, 4, 1, false),
+            ("Forest", vec![], None, None, 4, 0, false),
+            ("Port Town", vec![], None, Some("Blood Crypt"), 4, 1, true),
+        ] {
+            let mut s = GameScenario::new_n_player(seats, 42);
+            s.at_phase(crate::types::phase::Phase::PreCombatMain)
+                .with_life(P0, 40);
+            for card in board {
+                s.add_real_card(P0, card, Zone::Battlefield, db);
+            }
+            if let Some(card) = opponent {
+                s.add_real_card(P1, card, Zone::Battlefield, db);
+            }
+            let id = s.add_real_card(P0, name, Zone::Hand, db);
+            let _other = witness.map(|card| s.add_real_card(P0, card, Zone::Hand, db));
+            let r = s.build();
+            let mut event = ProposedEvent::zone_change(id, Zone::Hand, Zone::Battlefield, None);
+            let bare = find_applicable_replacements(r.state(), &event, replacement_registry());
+            if let ProposedEvent::ZoneChange {
+                controller_override,
+                performed_by,
+                ownership_actor,
+                ..
+            } = &mut event
+            {
+                *controller_override = Some(P0);
+                *performed_by = Some(P0);
+                *ownership_actor = EntryOwnershipActor::Player(P0);
+            }
+            let full = find_applicable_replacements(r.state(), &event, replacement_registry());
+
+            assert_eq!(bare, full);
+            assert_eq!(full.len(), expected);
+            let forecast = super::self_entry_tap_outlook(r.state(), id, P0);
+            let expect = if name == "Thran Portal" || opponent == Some("Root Maze") {
+                None
+            } else if tapped {
+                Some(EtbTapState::Tapped)
+            } else {
+                Some(EtbTapState::Untapped)
+            };
+            assert_eq!(forecast, expect, "{name}");
+        }
+    }
+
+    #[test]
+    fn modal_faces_have_no_outlook() {
+        let db = crate::test_support::shared_card_db();
+        for name in ["Tangled Florahedron", "Branchloft Pathway"] {
+            let mut scenario = GameScenario::new_n_player(4, 42);
+            scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+            let id = scenario.add_real_card(P0, name, Zone::Hand, db);
+            let runner = scenario.build();
+            assert!(runner.state().objects[&id].back_face.is_some());
+            assert_eq!(self_entry_tap_outlook(runner.state(), id, P0), None);
+        }
     }
 }

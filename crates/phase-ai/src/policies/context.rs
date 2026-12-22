@@ -36,12 +36,21 @@ pub enum SearchDepth {
     Lookahead,
 }
 
+#[cfg(test)]
+thread_local! {pub(crate) static LAND_ANALYSES:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
+
+pub(crate) struct LandGate {
+    pub(crate) lands: Vec<(ObjectId, crate::tactical_gate::GateDecision)>,
+    pub(crate) pass: crate::tactical_gate::GateDecision,
+}
+
 /// Scratch space for one candidate sweep on an immutable board. Each dealer
 /// shares a single bounded forecast memo and prepared replacement index.
 pub struct PolicySweep<'a> {
     pub(crate) state: &'a GameState,
     pub(crate) decision: &'a AiDecisionContext,
     pub(crate) stack: super::stack_awareness::StackForecast<'a>,
+    pub(crate) land_gate: Option<LandGate>,
     dealers: std::collections::HashMap<ObjectId, DivisionDamage<'a>>,
 }
 
@@ -51,7 +60,47 @@ impl<'a> PolicySweep<'a> {
             state,
             decision,
             stack: super::stack_awareness::StackForecast::new(state),
+            land_gate: None,
             dealers: Default::default(),
+        }
+    }
+
+    /// Explicit opt-in for the ordinary root. All other sweeps stay inert.
+    pub(crate) fn admit_land_gate(
+        &mut self,
+        ai_player: PlayerId,
+        config: &AiConfig,
+        deadline: engine::util::Deadline,
+    ) {
+        use engine::ai_support::{analyze_land_plays, LandAnalysisLimits};
+        if config.search.determinization_samples != 0
+            || crate::search::has_large_battlefield(self.state)
+            || !matches!(self.state.waiting_for, WaitingFor::Priority { player } if player == ai_player)
+        {
+            return;
+        }
+        const LIMITS: LandAnalysisLimits = LandAnalysisLimits {
+            max_lands: 4,
+            max_spell_sources: 16,
+        };
+        let lands = self
+            .decision
+            .candidates
+            .iter()
+            .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
+            .take(usize::from(LIMITS.max_lands) + 1)
+            .cloned()
+            .collect::<Vec<_>>();
+        if lands.is_empty() || lands.len() > usize::from(LIMITS.max_lands) {
+            return;
+        }
+        #[cfg(test)]
+        LAND_ANALYSES.with(|n| n.set(n.get() + 1));
+        if let Some(analysis) = analyze_land_plays(self.state, ai_player, &lands, LIMITS, deadline)
+        {
+            self.land_gate = Some(super::land_sequencing::land_gate(
+                self.state, ai_player, &analysis, &lands,
+            ));
         }
     }
 

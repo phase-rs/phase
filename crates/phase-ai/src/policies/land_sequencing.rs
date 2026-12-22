@@ -334,12 +334,16 @@ fn is_etb_self_trigger(trigger: &TriggerDefinition) -> bool {
 /// colors are read first (card-local), and only a land that produces at least
 /// one color triggers the battlefield and hand scans.
 fn unmet_colors_covered(ctx: &PolicyContext<'_>, face: &LandFace<'_>) -> usize {
+    colors_covered(ctx.state, ctx.ai_player, face)
+}
+
+fn colors_covered(state: &GameState, player: PlayerId, face: &LandFace<'_>) -> usize {
     let produced = land_produced_color_types(face.subtypes, face.abilities);
     if produced.is_empty() {
         return 0;
     }
-    let (supply, land_count) = ai_land_supply(ctx.state, ctx.ai_player);
-    let demand = hand_color_demand(ctx.state, ctx.ai_player, land_count);
+    let (supply, land_count) = ai_land_supply(state, player);
+    let demand = hand_color_demand(state, player, land_count);
     produced
         .into_iter()
         .filter_map(mana_type_to_demand_index)
@@ -421,6 +425,105 @@ fn type_filter_is_land(tf: &TypeFilter) -> bool {
         TypeFilter::AnyOf(inner) => inner.iter().any(type_filter_is_land),
         _ => false,
     }
+}
+
+// A total preorder. Equal keys preserve distinct physical cards.
+type LandKey = ((u32, usize), bool, i8, bool, usize);
+
+fn land_key(
+    state: &GameState,
+    player: PlayerId,
+    f: &engine::ai_support::LandPlayFacts,
+    root_cast: bool,
+) -> Option<LandKey> {
+    let enabled = f.enabled_now.as_ref()?;
+    // CR 202.3: use mana value, independent of what the player would spend.
+    let value = enabled
+        .iter()
+        .map(|id| state.objects[id].effective_mana_value())
+        .max()
+        .unwrap_or_default();
+    let untapped = f.entry == engine::types::zones::EtbTapState::Untapped;
+    let colors =
+        land_face(&state.objects[&f.land]).map_or(0, |face| colors_covered(state, player, &face));
+    Some((
+        (value, enabled.len()),
+        untapped && (root_cast || !enabled.is_empty()),
+        -i8::try_from(f.tapped_left_behind?).ok()?,
+        untapped,
+        colors,
+    ))
+}
+
+pub(super) fn land_gate(
+    state: &GameState,
+    player: PlayerId,
+    analysis: &engine::ai_support::LandAnalysis,
+    issued: &[CandidateAction],
+) -> super::context::LandGate {
+    use crate::tactical_gate::GateDecision::{Allow, Reject};
+    use engine::ai_support::{LandRider, ReturnPool, UnlessPayment};
+    use engine::types::phase::Phase;
+    let mut safe = Vec::new();
+    let mut rank = true;
+    let mut lands = Vec::with_capacity(issued.len());
+    for (candidate, slot) in issued.iter().zip(&analysis.lands) {
+        let GameAction::PlayLand { object_id, .. } = candidate.action else {
+            unreachable!("only issued lands")
+        };
+        let decision = match slot {
+            Some(f)
+                if matches!(
+                    f.rider,
+                    LandRider::ReturnsLand {
+                        pool: ReturnPool::OnlyTheEntrant
+                    } | LandRider::SacrificeUnless {
+                        payment: UnlessPayment::Unpayable
+                    }
+                ) =>
+            {
+                Reject
+            }
+            Some(f)
+                if f.rider == LandRider::None
+                    && f.enabled_now.is_some()
+                    && f.tapped_left_behind.is_some() =>
+            {
+                safe.push((lands.len(), f));
+                Allow
+            }
+            _ => {
+                rank = false;
+                Allow
+            }
+        };
+        lands.push((object_id, decision));
+    }
+    if rank && safe.len() > 1 {
+        let keys = safe
+            .iter()
+            .map(|(index, f)| {
+                (
+                    *index,
+                    land_key(state, player, f, !analysis.castable_at_root.is_empty())
+                        .expect("complete facts, at most three other lands"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let best = keys.iter().map(|(_, k)| *k).max();
+        for (index, key) in keys {
+            if Some(key) < best {
+                lands[index].1 = Reject;
+            }
+        }
+    }
+    let pass =
+        if state.phase == Phase::PostCombatMain && safe.iter().any(|(i, _)| lands[*i].1 == Allow) {
+            Reject
+        } else {
+            Allow
+        };
+    super::context::LandGate { lands, pass }
 }
 
 #[cfg(test)]
@@ -983,5 +1086,114 @@ mod tests {
                     .policy_penalties
                     .land_tempo_rider_penalty,
         );
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+    use crate::tactical_gate::{land_tests::setup, GateDecision};
+    use engine::ai_support::{
+        analyze_land_plays, candidate_actions, LandAnalysisLimits, LandRider, UnlessPayment,
+    };
+    use engine::game::scenario::P0;
+    use engine::types::{format::FormatConfig, phase::Phase};
+    #[test]
+    fn unknown_never_ranks_or_erases_loss() {
+        for (board, lands) in [
+            (vec![], vec!["Command Bridge", "Forest"]),
+            (vec!["Plains"], vec!["Karoo", "Plains"]),
+            (
+                vec![],
+                vec!["Gateway Plaza", "Branchloft Pathway", "Forest"],
+            ),
+        ] {
+            let (s, ids, _) = setup(
+                &board,
+                &lands,
+                &[],
+                Phase::PostCombatMain,
+                FormatConfig::standard(),
+            );
+            let issued = candidate_actions(&s)
+                .into_iter()
+                .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
+                .collect::<Vec<_>>();
+            assert_eq!(issued.len(), ids.len());
+            let a = analyze_land_plays(
+                &s,
+                P0,
+                &issued,
+                LandAnalysisLimits {
+                    max_lands: 4,
+                    max_spell_sources: 16,
+                },
+                engine::util::Deadline::none(),
+            )
+            .unwrap();
+            let first = a.lands.iter().flatten().find(|f| f.land == ids[0]).unwrap();
+            let loss = ids.len() == 3;
+            assert_eq!(
+                first.rider,
+                LandRider::SacrificeUnless {
+                    payment: if loss {
+                        UnlessPayment::Unpayable
+                    } else {
+                        UnlessPayment::NotModeled
+                    }
+                }
+            );
+            if loss {
+                assert!(a.lands.iter().any(Option::is_none));
+            }
+            let gate = land_gate(&s, P0, &a, &issued);
+            for id in ids.iter() {
+                assert!(gate.lands.contains(&(
+                    *id,
+                    if loss && *id == ids[0] {
+                        GateDecision::Reject
+                    } else {
+                        GateDecision::Allow
+                    }
+                )));
+            }
+            assert_eq!(
+                gate.pass,
+                if loss {
+                    GateDecision::Allow
+                } else {
+                    GateDecision::Reject
+                }
+            );
+        }
+    }
+    #[test]
+    fn lexicographic_key_order() {
+        let mut keys = Vec::<LandKey>::new();
+        for bits in 0..64u32 {
+            keys.push((
+                ((bits >> 5) & 1, ((bits >> 4) & 1) as usize),
+                bits & 8 != 0,
+                -i8::from(bits & 4 == 0),
+                bits & 2 != 0,
+                (bits & 1) as usize,
+            ));
+        }
+        for (i, a) in keys.iter().enumerate() {
+            assert_eq!(a.cmp(a), std::cmp::Ordering::Equal);
+            for b in &keys[i + 1..] {
+                assert!(a < b);
+                for c in &keys {
+                    if b <= c {
+                        assert!(a < c);
+                    }
+                }
+            }
+        }
+        let best = keys.iter().copied().max();
+        for _ in 0..keys.len() {
+            keys.rotate_left(1);
+            assert_eq!(keys.iter().copied().max(), best);
+        }
     }
 }

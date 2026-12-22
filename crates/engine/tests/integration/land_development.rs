@@ -1,0 +1,724 @@
+use crate::support::shared_card_db;
+use engine::ai_support::legal_actions;
+use engine::ai_support::{
+    analyze_land_plays, candidate_actions, CandidateAction, LandAnalysis, LandAnalysisLimits,
+    LandAnalysisWork, LandPlayFacts, LandRider, ReturnPool, UnlessPayment,
+};
+use engine::game::scenario::GameRunner;
+use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::WaitingFor;
+use engine::types::phase::Phase;
+use engine::types::{
+    game_state::GameState, identifiers::ObjectId, player::PlayerId, zones::EtbTapState,
+};
+use engine::util::Deadline;
+
+use engine::types::zones::Zone;
+
+#[test]
+fn entry_candidates_and_real_play() {
+    for (name, board, opponent, witness, seats, _expected, tapped) in [
+        (
+            "Clifftop Retreat",
+            vec![],
+            Some("Mountain"),
+            None,
+            4,
+            1,
+            true,
+        ),
+        (
+            "Clifftop Retreat",
+            vec!["Radiant Summit"],
+            None,
+            None,
+            4,
+            0,
+            false,
+        ),
+        ("Castle Vantress", vec!["Island"], None, None, 4, 0, false),
+        ("Castle Vantress", vec![], None, None, 4, 1, true),
+        (
+            "Seachrome Coast",
+            vec!["Forest"; 2],
+            None,
+            None,
+            4,
+            0,
+            false,
+        ),
+        (
+            "Razorverge Thicket",
+            vec!["Forest"; 3],
+            None,
+            None,
+            4,
+            1,
+            true,
+        ),
+        (
+            "Prairie Stream",
+            vec!["Island", "Radiant Summit"],
+            None,
+            None,
+            4,
+            1,
+            true,
+        ),
+        (
+            "Prairie Stream",
+            vec!["Island", "Forest"],
+            None,
+            None,
+            4,
+            0,
+            false,
+        ),
+        ("Sea of Clouds", vec![], None, None, 2, 1, true),
+        ("Spire Garden", vec![], None, None, 3, 0, false),
+        ("Undergrowth Stadium", vec![], None, None, 4, 0, false),
+        ("Thriving Bluff", vec![], None, None, 4, 2, true),
+        ("Thriving Grove", vec![], None, None, 4, 2, true),
+        ("Thran Portal", vec!["Island"; 2], None, None, 4, 1, false),
+        ("Thran Portal", vec!["Island"; 3], None, None, 4, 2, true),
+        ("Forest", vec![], Some("Root Maze"), None, 4, 1, true),
+        ("Blood Crypt", vec![], None, None, 4, 1, true),
+        (
+            "Foreboding Ruins",
+            vec![],
+            None,
+            Some("Blood Crypt"),
+            4,
+            1,
+            false,
+        ),
+        (
+            "Port Town",
+            vec![],
+            None,
+            Some("Prairie Stream"),
+            4,
+            1,
+            false,
+        ),
+        (
+            "Port Town",
+            vec![],
+            None,
+            Some("Prairie Stream"),
+            4,
+            1,
+            true,
+        ),
+        ("Port Town", vec![], None, Some("Blood Crypt"), 4, 1, true),
+    ] {
+        let db = shared_card_db().unwrap();
+        let mut s = GameScenario::new_n_player(seats, 42);
+        s.at_phase(Phase::PreCombatMain).with_life(P0, 40);
+        for card in board {
+            s.add_real_card(P0, card, Zone::Battlefield, db);
+        }
+        if let Some(card) = opponent {
+            s.add_real_card(P1, card, Zone::Battlefield, db);
+        }
+        let id = s.add_real_card(P0, name, Zone::Hand, db);
+        let other = witness.map(|card| s.add_real_card(P0, card, Zone::Hand, db));
+        let mut r = s.build();
+        let root = r.state().clone();
+        let play = legal_actions(r.state())
+            .into_iter()
+            .find(|a| matches!(a,GameAction::PlayLand{object_id,..} if *object_id==id))
+            .unwrap();
+        r.act(play).unwrap();
+        match name {
+            "Blood Crypt" => {
+                let WaitingFor::ReplacementChoice {
+                    player: P0,
+                    candidates,
+                    ..
+                } = &r.state().waiting_for
+                else {
+                    panic!()
+                };
+                let index = candidates
+                    .iter()
+                    .position(|c| c.description == "Decline")
+                    .unwrap();
+                r.act(GameAction::ChooseReplacement { index }).unwrap();
+            }
+            "Thriving Grove" | "Thriving Bluff" | "Thran Portal" => {
+                if name == "Thran Portal" && tapped {
+                    assert!(matches!(
+                        r.state().waiting_for,
+                        WaitingFor::ReplacementChoice {
+                            kind: engine::types::game_state::ReplacementChoiceKind::Order,
+                            player: P0,
+                            candidate_count: 2,
+                            ..
+                        }
+                    ));
+                    let mut alt = engine::game::scenario::GameRunner::from_state(r.state().clone());
+                    alt.act(GameAction::ChooseReplacement { index: 1 }).unwrap();
+                    assert!(matches!(
+                        alt.state().waiting_for,
+                        WaitingFor::NamedChoice { player: P0, .. }
+                    ));
+                    alt.act(legal_actions(alt.state()).into_iter().next().unwrap())
+                        .unwrap();
+                    assert!(matches!(
+                        alt.state().waiting_for,
+                        WaitingFor::Priority { player: P0 }
+                    ));
+                    assert_eq!(alt.state().objects[&id].zone, Zone::Battlefield);
+                    assert!(alt.state().objects[&id].tapped);
+                    r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+                }
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::NamedChoice { player: P0, .. }
+                ));
+                let answer = legal_actions(r.state()).into_iter().next().unwrap();
+                r.act(answer).unwrap();
+            }
+            "Foreboding Ruins" | "Port Town"
+                if !(name == "Port Town" && witness == Some("Blood Crypt")) =>
+            {
+                let WaitingFor::RevealChoice {
+                    player: P0,
+                    cards,
+                    optional: true,
+                    ..
+                } = &r.state().waiting_for
+                else {
+                    panic!()
+                };
+                assert_eq!(cards, &[other.unwrap()]);
+                r.act(GameAction::SelectCards {
+                    cards: if tapped { vec![] } else { cards.clone() },
+                })
+                .unwrap();
+            }
+            _ => {}
+        }
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
+        assert_eq!(r.state().objects[&id].tapped, tapped, "{name}");
+        assert_eq!(r.state().players[0].life, 40);
+        if name != "Thran Portal"
+            && !(name == "Port Town" && witness == Some("Prairie Stream") && tapped)
+        {
+            let facts = analyze(&root);
+            assert_eq!(
+                fact(&facts, id).entry,
+                if tapped {
+                    EtbTapState::Tapped
+                } else {
+                    EtbTapState::Untapped
+                },
+                "{name}"
+            );
+            if name == "Blood Crypt" {
+                assert_eq!(facts.work.decline_queries, 1);
+            }
+        }
+    }
+}
+
+const LIMITS: LandAnalysisLimits = LandAnalysisLimits {
+    max_lands: 4,
+    max_spell_sources: 16,
+};
+fn issued(s: &GameState) -> Vec<CandidateAction> {
+    candidate_actions(s)
+        .into_iter()
+        .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
+        .collect()
+}
+fn analyze(s: &GameState) -> LandAnalysis {
+    analyze_land_plays(s, P0, &issued(s), LIMITS, Deadline::none()).unwrap()
+}
+fn fact(a: &LandAnalysis, id: ObjectId) -> &LandPlayFacts {
+    a.lands
+        .iter()
+        .flatten()
+        .find(|f| f.land == id)
+        .unwrap_or_else(|| panic!("{id:?} missing from {a:?}"))
+}
+fn position(board: &[&str], hand: &[&str]) -> (GameRunner, Vec<ObjectId>) {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new_n_player(4, 42);
+    s.at_phase(Phase::PreCombatMain);
+    for p in (0..4).map(PlayerId) {
+        s.with_life(p, 40);
+        for _ in 0..3 {
+            s.add_real_card(p, "Wastes", Zone::Library, db);
+        }
+    }
+    for name in board {
+        s.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let ids = hand
+        .iter()
+        .map(|n| s.add_real_card(P0, n, Zone::Hand, db))
+        .collect();
+    (s.build(), ids)
+}
+fn play(r: &mut GameRunner, id: ObjectId) {
+    let a = issued(r.state())
+        .into_iter()
+        .find(|c| matches!(c.action,GameAction::PlayLand{object_id,..} if object_id==id))
+        .unwrap();
+    r.act(a.action).unwrap();
+}
+fn next_main(r: &mut GameRunner) {
+    let turn = r.state().turn_number;
+    for _ in 0..400 {
+        let s = r.state();
+        if s.turn_number > turn
+            && s.active_player == P0
+            && s.phase == Phase::PreCombatMain
+            && matches!(s.waiting_for, WaitingFor::Priority { player: P0 })
+        {
+            return;
+        }
+        let action = match &s.waiting_for {
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::ScryChoice { player: P0, .. } => GameAction::SelectCards { cards: vec![] },
+            w => panic!("{w:?}"),
+        };
+        r.act(action).unwrap();
+    }
+    panic!("next main not reached")
+}
+
+#[test]
+fn e1_thresholds_and_e2_witnesses() {
+    let check = |board: &[&str], name: &str, eliminated: usize, tapped: bool| {
+        let (mut r, ids) = position(board, &[name]);
+        for p in r.state_mut().players.iter_mut().rev().take(eliminated) {
+            p.is_eliminated = true;
+        }
+        let root = r.state().clone();
+        play(&mut r, ids[0]);
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(
+            r.state().objects[&ids[0]].tapped,
+            tapped,
+            "{name} {board:?}"
+        );
+        assert_eq!(
+            fact(&analyze(&root), ids[0]).entry == EtbTapState::Tapped,
+            tapped
+        );
+    };
+    for n in 0..=3 {
+        for name in ["Seachrome Coast", "Razorverge Thicket"] {
+            check(&vec!["Island"; n], name, 0, n > 2);
+        }
+        if n <= 2 {
+            check(&vec!["Forest"; n], "Prairie Stream", 0, n < 2);
+            for name in ["Sea of Clouds", "Spire Garden", "Undergrowth Stadium"] {
+                check(&[], name, n, n == 2);
+            }
+        }
+    }
+    check(&[], "Clifftop Retreat", 0, true);
+    check(&["Plains"], "Clifftop Retreat", 0, false);
+    for (name, witness) in [("Port Town", "Island"), ("Foreboding Ruins", "Swamp")] {
+        check(&[], name, 0, true);
+        for owner in [P0, P1] {
+            let db = shared_card_db().unwrap();
+            let mut s = GameScenario::new_n_player(4, 42);
+            s.at_phase(Phase::PreCombatMain);
+            let id = s.add_real_card(P0, name, Zone::Hand, db);
+            let card = s.add_real_card(owner, witness, Zone::Hand, db);
+            let mut r = s.build();
+            let root = r.state().clone();
+            play(&mut r, id);
+            if owner == P0 {
+                assert!(
+                    matches!(&r.state().waiting_for,WaitingFor::RevealChoice{player:P0,cards,..} if cards==&[card])
+                );
+                r.act(GameAction::SelectCards { cards: vec![card] })
+                    .unwrap();
+            }
+            assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(r.state().objects[&id].tapped, owner != P0);
+            assert_eq!(
+                fact(&analyze(&root), id).entry == EtbTapState::Tapped,
+                owner != P0
+            );
+        }
+    }
+}
+
+#[test]
+fn e4_outlook_and_e5_consumed_witness() {
+    for (name, board) in [
+        ("Clifftop Retreat", vec![]),
+        ("Castle Vantress", vec![]),
+        ("Seachrome Coast", vec!["Island"; 2]),
+        ("Razorverge Thicket", vec![]),
+        ("Prairie Stream", vec!["Forest"]),
+        ("Sea of Clouds", vec![]),
+        ("Spire Garden", vec![]),
+        ("Undergrowth Stadium", vec![]),
+        ("Thriving Bluff", vec![]),
+        ("Thriving Grove", vec![]),
+        ("Unclaimed Territory", vec![]),
+        ("Blood Crypt", vec![]),
+        ("Port Town", vec![]),
+        ("Foreboding Ruins", vec![]),
+        ("Forest", vec![]),
+    ] {
+        let (mut r, ids) = position(&board, &["Swamp", name]);
+        let root = r.state().clone();
+        play(&mut r, ids[0]);
+        next_main(&mut r);
+        play(&mut r, ids[1]);
+        match name {
+            "Thriving Bluff" | "Thriving Grove" | "Unclaimed Territory" => {
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::NamedChoice { player: P0, .. }
+                ));
+                r.act(legal_actions(r.state()).into_iter().next().unwrap())
+                    .unwrap();
+            }
+            "Blood Crypt" => {
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::ReplacementChoice { player: P0, .. }
+                ));
+                r.act(GameAction::ChooseReplacement { index: 1 }).unwrap();
+            }
+            _ => {}
+        }
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        let a = analyze(&root);
+        assert_eq!(
+            fact(&a, ids[0]).tapped_left_behind,
+            Some(u8::from(r.state().objects[&ids[1]].tapped)),
+            "{name}"
+        );
+        if name == "Foreboding Ruins" {
+            assert_eq!(fact(&a, ids[0]).tapped_left_behind, Some(1));
+            assert_eq!(fact(&a, ids[1]).tapped_left_behind, Some(0));
+        }
+    }
+    for (board, name) in [
+        (vec!["Island"], "Thran Portal"),
+        (vec!["Island"; 2], "Thran Portal"),
+        (vec![], "Tangled Florahedron"),
+        (vec![], "Branchloft Pathway"),
+        (vec!["Root Maze"], "Forest"),
+    ] {
+        let (r, ids) = position(&board, &["Swamp", name]);
+        assert_eq!(issued(r.state()).len(), 2, "{name}");
+        assert_eq!(
+            fact(&analyze(r.state()), ids[0]).tapped_left_behind,
+            None,
+            "{name}"
+        );
+    }
+    let (mut r, ids) = position(
+        &[],
+        &["Temple of Enlightenment", "Island", "Prairie Stream"],
+    );
+    let root = r.state().clone();
+    play(&mut r, ids[0]);
+    assert!(!r.state().stack.is_empty());
+    next_main(&mut r);
+    let mut count = 0;
+    for &id in &ids[1..] {
+        let mut fork = GameRunner::from_state(r.state().clone());
+        play(&mut fork, id);
+        count += u8::from(fork.state().objects[&id].tapped);
+    }
+    assert_eq!(count, 1);
+    assert_eq!(
+        fact(&analyze(&root), ids[0]).tapped_left_behind,
+        Some(count)
+    );
+}
+
+#[test]
+fn e6_new_casts() {
+    for target in [true, false] {
+        let mut s = GameScenario::new_n_player(4, 42);
+        s.at_phase(Phase::PreCombatMain);
+        let db = shared_card_db().unwrap();
+        for n in ["Swamp", "Mountain"] {
+            s.add_real_card(P0, n, Zone::Battlefield, db);
+        }
+        if target {
+            s.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
+        }
+        s.add_real_card(P0, "Mountain", Zone::Hand, db);
+        let ruins = s.add_real_card(P0, "Foreboding Ruins", Zone::Hand, db);
+        let spell = s.add_real_card(P0, "Bedevil", Zone::Hand, db);
+        let a = analyze(s.build().state());
+        assert_eq!(
+            fact(&a, ruins)
+                .enabled_now
+                .as_ref()
+                .unwrap()
+                .contains(&spell),
+            target
+        );
+    }
+    for (board, hand) in [
+        (
+            vec!["Forest", "Forest", "Forest", "Karplusan Forest"],
+            ["Terramorphic Expanse", "Forest", "Unnatural Growth"],
+        ),
+        (
+            vec!["Swamp", "Swamp", "Forest", "Forest", "Forest"],
+            ["Evolving Wilds", "Swamp", "Massacre Wurm"],
+        ),
+    ] {
+        let (mut r, ids) = position(&board, &hand);
+        r.state_mut().players[0].life = 1;
+        let a = analyze(r.state());
+        assert!(a.castable_at_root.is_empty());
+        assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![ids[2]]));
+        assert_eq!(fact(&a, ids[0]).enabled_now, Some(vec![]));
+    }
+    for board in [vec![], vec!["Lotus Cobra"], vec!["Icetill Explorer"]] {
+        let (r, ids) = position(&board, &["Forest"]);
+        assert_eq!(
+            fact(&analyze(r.state()), ids[0]).enabled_now.is_some(),
+            board.is_empty()
+        );
+    }
+    let (r, ids) = position(
+        &["Island", "Island"],
+        &["Forest", "Temple of Enlightenment", "Arcane Signet"],
+    );
+    let a = analyze(r.state());
+    assert_eq!(a.castable_at_root, [ids[2]]);
+    for id in &ids[..2] {
+        assert_eq!(fact(&a, *id).enabled_now, Some(vec![]));
+    }
+}
+
+#[test]
+fn e7_riders_resolve() {
+    for (name, board, payment) in [
+        ("Gateway Plaza", vec![], UnlessPayment::Unpayable),
+        ("Gateway Plaza", vec!["Forest"; 2], UnlessPayment::Payable),
+        ("Karoo", vec!["Plains"], UnlessPayment::NotModeled),
+        ("Dromar's Cavern", vec!["Island"], UnlessPayment::NotModeled),
+        ("Command Bridge", vec!["Forest"], UnlessPayment::NotModeled),
+    ] {
+        let (mut r, ids) = position(&board, &[name]);
+        let id = ids[0];
+        let root = r.state().clone();
+        play(&mut r, id);
+        assert_eq!(r.state().stack.back().unwrap().source_id, id);
+        r.advance_until_stack_empty();
+        let pay = payment == UnlessPayment::Payable;
+        assert!(
+            matches!(
+                r.state().waiting_for,
+                WaitingFor::UnlessPayment { player: P0, .. }
+            ),
+            "{name}: {:?}",
+            r.state().waiting_for
+        );
+        r.act(GameAction::PayUnlessCost { pay }).unwrap();
+        assert_eq!(
+            r.state().objects[&id].zone,
+            if pay {
+                Zone::Battlefield
+            } else {
+                Zone::Graveyard
+            }
+        );
+        assert!(
+            r.state().stack.is_empty()
+                && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+        );
+        assert_eq!(
+            fact(&analyze(&root), id).rider,
+            LandRider::SacrificeUnless { payment },
+            "{name}"
+        );
+    }
+    for (name, board) in [
+        ("Simic Growth Chamber", vec![]),
+        ("Simic Growth Chamber", vec!["Forest"]),
+        ("Arid Archway", vec!["Desert"]),
+    ] {
+        let (mut r, ids) = position(&board, &[name]);
+        let id = ids[0];
+        let root = r.state().clone();
+        play(&mut r, id);
+        assert_eq!(r.state().stack.back().unwrap().source_id, id);
+        r.advance_until_stack_empty();
+        let pool = if board.is_empty() {
+            assert_eq!(r.state().objects[&id].zone, Zone::Hand);
+            ReturnPool::OnlyTheEntrant
+        } else {
+            let other = root.battlefield[0];
+            assert!(
+                matches!(&r.state().waiting_for,WaitingFor::EffectZoneChoice{player:P0,cards,..} if cards.contains(&other)&&cards.contains(&id))
+            );
+            r.act(GameAction::SelectCards { cards: vec![other] })
+                .unwrap();
+            assert_eq!(r.state().objects[&other].zone, Zone::Hand);
+            assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
+            if name == "Arid Archway" {
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::SurveilChoice { player: P0, .. }
+                ));
+                r.act(GameAction::SelectCards { cards: vec![] }).unwrap();
+            }
+            ReturnPool::OtherLandsAvailable
+        };
+        assert!(
+            r.state().stack.is_empty()
+                && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+        );
+        assert_eq!(r.state().players[0].lands_played_this_turn, 1);
+        assert_eq!(
+            fact(&analyze(&root), id).rider,
+            LandRider::ReturnsLand { pool }
+        );
+    }
+}
+
+#[test]
+fn e8_command_and_library_sources() {
+    let db = shared_card_db().unwrap();
+    for include in [true, false] {
+        let mut s =
+            GameScenario::new_with_format(engine::types::format::FormatConfig::commander(), 4, 42);
+        s.at_phase(Phase::PreCombatMain);
+        for n in ["Island", "Mountain"] {
+            s.add_real_card(P0, n, Zone::Battlefield, db);
+        }
+        let forest = s.add_real_card(P0, "Forest", Zone::Hand, db);
+        let own =
+            include.then(|| s.add_real_card(P0, "Animar, Soul of Elements", Zone::Command, db));
+        let foreign = s.add_real_card(P1, "Llanowar Elves", Zone::Command, db);
+        let plain = s.add_real_card(P0, "Sol Ring", Zone::Command, db);
+        let mut r = s.build();
+        for id in own.into_iter().chain([foreign]) {
+            r.state_mut().objects.get_mut(&id).unwrap().is_commander = true;
+        }
+        assert!(r.state().command_zone.contains(&plain));
+        let a = analyze(r.state());
+        assert_eq!(a.work.cast_probes, 2);
+        assert_eq!(a.work.cast_checks, if include { 2 } else { 0 });
+        assert!(a.castable_at_root.is_empty());
+        assert_eq!(
+            fact(&a, forest).enabled_now,
+            Some(own.into_iter().collect())
+        );
+    }
+    for top in ["Island", "Ponder"] {
+        for spell in ["Sol Ring", "Llanowar Elves"] {
+            let mut s = GameScenario::new_n_player(4, 42);
+            s.at_phase(Phase::PreCombatMain);
+            for n in ["Future Sight", "Island"] {
+                s.add_real_card(P0, n, Zone::Battlefield, db);
+            }
+            let land = s.add_real_card(P0, "Forest", Zone::Hand, db);
+            let hand = s.add_real_card(P0, spell, Zone::Hand, db);
+            let library = s.add_real_card(P0, top, Zone::Library, db);
+            let r = s.build();
+            let lands = issued(r.state());
+            if top == "Island" {
+                assert_eq!(lands.len(), 2);
+                assert!(lands.iter().any(
+                    |c| matches!(c.action,GameAction::PlayLand{object_id,..} if object_id==library)
+                ));
+                assert!(
+                    analyze_land_plays(r.state(), P0, &lands, LIMITS, Deadline::none()).is_none()
+                );
+            } else {
+                assert!(candidate_actions(r.state()).iter().any(
+                    |c| matches!(c.action,GameAction::CastSpell{object_id,..} if object_id==library)
+                ));
+                let a = analyze(r.state());
+                let enabled = spell == "Llanowar Elves";
+                assert_eq!(
+                    a.castable_at_root,
+                    if enabled { vec![] } else { vec![hand] }
+                );
+                assert_eq!(
+                    fact(&a, land).enabled_now,
+                    Some(if enabled { vec![hand] } else { vec![] })
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn e9_limits_and_work() {
+    for (n, m) in [(0, 0), (1, 0), (4, 0), (5, 0), (1, 16), (1, 17)] {
+        let mut hand = vec!["Island"; n];
+        hand.extend(vec!["Cultivate"; m]);
+        let (r, _) = position(&[], &hand);
+        let lands = issued(r.state());
+        assert_eq!(lands.len(), n);
+        assert_eq!(
+            analyze_land_plays(r.state(), P0, &lands, LIMITS, Deadline::none()).is_some(),
+            (1..=4).contains(&n) && m <= 16
+        );
+        assert!(analyze_land_plays(r.state(), P0, &lands, LIMITS, Deadline::after(0)).is_none());
+    }
+    let (r, ids) = position(
+        &["Island"],
+        &[
+            "Blood Crypt",
+            "Foreboding Ruins",
+            "Gateway Plaza",
+            "Swamp",
+            "Ponder",
+        ],
+    );
+    let a = analyze(r.state());
+    assert_eq!(a.castable_at_root, [ids[4]]);
+    assert_eq!(
+        a.work,
+        LandAnalysisWork {
+            entry_simulations: 4,
+            continuation_submissions: 2,
+            cast_probes: 3,
+            cast_checks: 1,
+            rider_queries: 4,
+            decline_queries: 1,
+            outlook_queries: 12
+        }
+    );
+}
+
+#[test]
+fn x2_player_control() {
+    let (mut r, _) = position(&[], &["Island", "Forest"]);
+    assert!(
+        analyze_land_plays(r.state(), P0, &issued(r.state()), LIMITS, Deadline::none()).is_some()
+    );
+    let s = r.state_mut();
+    s.turn_decision_controller = Some(P1);
+    engine::game::public_state::sync_waiting_for(s, &s.waiting_for.clone());
+    assert_eq!(
+        engine::game::turn_control::authorized_submitter_for_player(s, P0),
+        P1
+    );
+    let lands = issued(s);
+    assert_eq!(lands.len(), 2);
+    for actor in [P0, P1] {
+        assert!(analyze_land_plays(s, actor, &lands, LIMITS, Deadline::none()).is_none());
+    }
+}
