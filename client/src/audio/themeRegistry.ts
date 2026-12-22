@@ -56,6 +56,15 @@ function resolveUrl(url: string, baseUrl?: string): string {
 }
 
 /**
+ * A theme's loudness for one sound: a number from 0 to 1, otherwise 1. Read
+ * here, not at validation, because a theme cached before the field existed was
+ * never checked for it.
+ */
+function sfxVolume(volume: unknown): number {
+  return typeof volume === "number" && volume >= 0 && volume <= 1 ? volume : 1;
+}
+
+/**
  * Resolve a manifest into a runtime-ready theme.
  *
  * - Prepends `baseUrl` to relative URLs
@@ -70,7 +79,7 @@ export function resolveTheme(manifest: AudioThemeManifest): ResolvedTheme {
   const sfxVolumes: Record<string, number> = {};
   for (const entry of manifest.sfx) {
     sfxMap[entry.eventType] = resolveUrl(entry.url, baseUrl);
-    if (entry.volume !== undefined) sfxVolumes[entry.eventType] = entry.volume;
+    sfxVolumes[entry.eventType] = sfxVolume(entry.volume);
   }
 
   // Resolve URLs in music tracks
@@ -198,9 +207,6 @@ export function validateThemeManifest(
       return new Error(
         "Each sfx entry must have 'eventType' and 'url' strings",
       );
-    }
-    if (e.volume !== undefined && !(typeof e.volume === "number" && Number.isFinite(e.volume) && e.volume >= 0)) {
-      return new Error("An sfx 'volume' must be a number of 0 or more");
     }
   }
 

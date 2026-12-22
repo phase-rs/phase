@@ -24,7 +24,7 @@ export interface ThemeSfx {
   /** GameEvent type string (e.g., "DamageDealt", "SpellCast"). */
   eventType: string;
   url: string;
-  /** Loudness of this sound relative to the file, 0 or more. Defaults to 1. */
+  /** Loudness of this sound relative to the file, 0 to 1. Defaults to 1. */
   volume?: number;
 }
 
@@ -55,7 +55,7 @@ export interface ResolvedTheme {
   manifest: AudioThemeManifest;
   /** eventType → resolved URL for SFX lookup. */
   sfxMap: Record<string, string>;
-  /** eventType → relative loudness, for the sounds that set one. */
+  /** eventType → loudness relative to the file, 0 to 1. */
   sfxVolumes: Record<string, number>;
   /** Final resolved track list per context (inheritance already applied). */
   musicByContext: Record<AudioContextName, ThemeTrack[]>;

@@ -518,7 +518,11 @@ describe("AudioManager", () => {
     audioManager.playDraws(count);
 
     expect(mockCreateGain).toHaveBeenCalledTimes(1);
-    expect(mockCreateGain.mock.results[0].value.gain.value).toBeCloseTo(level);
+    const gain = mockCreateGain.mock.results[0].value;
+    expect(gain.gain.value).toBeCloseTo(level);
+    const source = mockCreateBufferSource.mock.results.at(-1)!.value;
+    expect(source.connect).toHaveBeenCalledWith(gain);
+    expect(source.start).toHaveBeenCalledTimes(1);
   });
 
   it("leaves a sound with no volume of its own at the file's level", async () => {
