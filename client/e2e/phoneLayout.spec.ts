@@ -534,6 +534,25 @@ for (const { width, height } of PHONES) {
       await tall(/^Confirm Attackers/);
     });
 
+    test("the prompt for a blocker's attacker stays on screen in every language", async ({ page }) => {
+      await openScene(page, "blockers", 2);
+      await page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Grizzly Bears" }).first().tap();
+      const prompt = page.getByText("Select the attacker this blocker should defend against");
+      await expectOnScreen(page, prompt, "the English prompt");
+      const handle = (await prompt.elementHandle())!;
+      for (const language of ["de", "es", "fr", "it", "ja", "pl", "pt", "zh"]) {
+        const { actionButton } = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/game.json`, import.meta.url), "utf8")) as { actionButton: { selectAttackerForBlocker: string } };
+        const box = await handle.evaluate((element, text) => {
+          element.textContent = text;
+          const { left, top, right } = element.getBoundingClientRect();
+          return { left, top, right, width: window.innerWidth };
+        }, actionButton.selectAttackerForBlocker);
+        expect(box.left, `${language}: left edge`).toBeGreaterThanOrEqual(0);
+        expect(box.top, `${language}: top edge`).toBeGreaterThanOrEqual(0);
+        expect(box.right, `${language}: right edge`).toBeLessThanOrEqual(box.width);
+      }
+    });
+
     test("the menu page's header icons and social links are 44px to a finger", async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.route("**/card-data.json", (route) => route.fulfill({ json: {} }));

@@ -114,7 +114,7 @@ function buildState(seats: number) {
 const waiting = (state: Record<string, unknown>, type: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   ({ ...state, waiting_for: { type, data }, ...extra });
 
-export type PhoneScene = "board" | "yields" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "target" | "cost";
+export type PhoneScene = "board" | "yields" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "blockers" | "target" | "cost";
 
 /** Cryptic Command's mode picker. */
 function modeChoice(state: Record<string, unknown>) {
@@ -172,6 +172,17 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
       const attackers = (state.battlefield as number[]).filter((id) =>
         objects[id].controller === 0 && !objects[id].tapped && objects[id].card_types.core_types.includes("Creature"));
       return waiting(state, "DeclareAttackers", { player: 0, valid_attacker_ids: attackers, valid_attack_targets: [{ type: "Player", data: 1 }] }, { phase: "DeclareAttackers" });
+    }
+    case "blockers": {
+      // Seat 1's creatures attack, and seat 0's untapped creatures may block them.
+      const objects = state.objects as Record<number, ReturnType<typeof objectFor> & { tapped?: boolean }>;
+      const creatures = (state.battlefield as number[]).filter((id) => objects[id].card_types.core_types.includes("Creature"));
+      const blockers = creatures.filter((id) => objects[id].controller === 0 && !objects[id].tapped);
+      const attackers = creatures.filter((id) => objects[id].controller === 1);
+      return waiting(state, "DeclareBlockers", {
+        player: 0, valid_blocker_ids: blockers,
+        valid_block_targets: Object.fromEntries(blockers.map((id) => [id, attackers])),
+      }, { phase: "DeclareBlockers", active_player: 1 });
     }
     case "target": {
       const legal = [...Array.from({ length: seats }, (_, p) => ({ Player: p })), ...[100, 101, 102].map((id) => ({ Object: id }))];

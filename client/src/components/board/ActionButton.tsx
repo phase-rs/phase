@@ -684,7 +684,7 @@ export function ActionButton() {
       </div>
 
       {mode === "combat-blockers" && pendingBlocker !== null && (
-        <div className="absolute bottom-full right-0 mb-3 whitespace-nowrap rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg">
+        <div className="absolute bottom-full right-0 mb-3 w-max max-w-[calc(100vw-2rem)] rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg">
           {t("actionButton.selectAttackerForBlocker")}
         </div>
       )}
