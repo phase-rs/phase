@@ -25,7 +25,7 @@ describe("themeRegistry", () => {
     it("has correct structure", () => {
       expect(PLANESWALKER_THEME.id).toBe("planeswalker");
       expect(PLANESWALKER_THEME.name).toBe("Planeswalker");
-      expect(PLANESWALKER_THEME.sfx.length).toBe(15);
+      expect(PLANESWALKER_THEME.sfx.length).toBe(16);
       expect(PLANESWALKER_THEME.music.battlefield.length).toBe(8);
     });
 
