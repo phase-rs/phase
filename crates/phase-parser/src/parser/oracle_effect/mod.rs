@@ -43642,7 +43642,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         .map(|(tail, kind)| (tail, (kind, None)))
         .or_else(|| {
             value(
-                (CastAnaphor::Other, Some(ThisWayCause::Discarded)),
+                (CastAnaphor::ThatCard, Some(ThisWayCause::Discarded)),
                 |input| super::oracle_target::parse_word_bounded(input, "the discarded card"),
             )
             .parse(rest)
