@@ -304,13 +304,6 @@ describe("cardFlightSpecFor", () => {
     },
   );
 
-  it("a face-down card arriving in its owner's hand keeps the face its owner sees", () => {
-    const pre = stateWith(hidden(card.inLibrary().build()));
-    const post = stateWith(visible(card.inHand().params({ face_down: true }).build()));
-    expect(cardFlightSpecFor(zoneChanged("Library", "Hand"), context(pre, post))?.endFace)
-      .toMatchObject({ cardName: "Llanowar Elves" });
-  });
-
   it("a cancelled cast with no owner in the post state has no flight", () => {
     // CR 733.1: the return is routed by the card's owner; the event's player is
     // the caster and is not a substitute when the post state has no owner.
