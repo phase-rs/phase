@@ -39,7 +39,7 @@ function activatedPermanent({ data }: AbilityActivated, pre: GameState | null, p
 function boardFace(source: GameObject): AnimationImageSnapshot | null {
   if (!source.face_down) return visibleAnimationImageSnapshot(source);
   const tokenImageRef = faceDownMarkerRef(true, source.face_down_cause);
-  return tokenImageRef && { objectId: source.id, cardName: "", faceIndex: 0, isToken: true, tokenImageRef };
+  return tokenImageRef && { objectId: source.id, cardName: "", faceIndex: 0, isToken: true, tokenImageRef, faceDownMarker: true };
 }
 
 /** An activated permanent stays where it is and sends a copy of its picture to

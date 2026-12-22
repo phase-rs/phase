@@ -64,8 +64,9 @@ export function CastCardImage({ snapshot, sleeve, size = "normal" }: {
       snapshot={snapshot}
       size={size}
       alt={snapshot.cardName}
-      // A face-down permanent's marker has no name to show: without its picture the board paints the back.
-      fallback={snapshot.cardName ? <CardTileFallback cardName={snapshot.cardName} /> : <CardBackFallback sleeve={sleeve} style={fill} />}
+      fallback={snapshot.faceDownMarker
+        ? <CardBackFallback sleeve={sleeve} style={fill} />
+        : <CardTileFallback cardName={snapshot.cardName} />}
       style={fill}
     />
   );

@@ -17,6 +17,8 @@ export interface AnimationImageSnapshot {
   isToken: boolean;
   tokenFilters?: TokenSearchFilters;
   tokenImageRef?: TokenImageRef | null;
+  /** The public marker of a face-down permanent, which shows its back where the marker has no picture. */
+  faceDownMarker?: true;
   /** Captured visible carrier value; the viewer preference stays live in the facade. */
   ownerPrinting?: CardPrinting | null;
 }

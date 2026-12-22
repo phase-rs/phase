@@ -149,6 +149,7 @@ describe("activation copy", () => {
     present(activated(), state([manifested]), state([manifested], [entry()]));
     const marker = faceDownMarkerRef(true, "Manifest")?.face_name;
     expect(marker).toBeTruthy();
+    expect(copies[0].board.endFace?.faceDownMarker).toBe(true);
     expect(copies[0]).toMatchObject({ face: "", marker, board: { imageSize: "normal" } });
   });
 

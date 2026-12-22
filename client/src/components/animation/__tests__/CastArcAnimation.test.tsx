@@ -96,10 +96,15 @@ it.each(["art_crop", undefined] as const)("shows both faces in the picture its r
   expect(new Set(sizes)).toEqual(new Set([imageSize ?? "normal"]));
 });
 
-it.each([["", "Card back"], ["Shivan Dragon", "Shivan Dragon"]])("without a picture shows the back for a nameless marker, else the name (%s)", (cardName, shown) => {
+it.each([
+  ["the back for a face-down marker", { cardName: "", faceDownMarker: true }, "Card back"],
+  ["the name for a face-up card", { cardName: "Shivan Dragon" }, "Shivan Dragon"],
+  // A copy of a disguised spell is face up and has no name.
+  ["a face-up tile for a card with no name", { cardName: "" }, ""],
+] as const)("without a picture shows %s", (_, look, shown) => {
   const { advance } = frames();
   const from = { x: 40, y: 270, w: 90, h: 64, angleDeg: 0 };
-  const face = { objectId: 7, cardName, faceIndex: 0, isToken: true };
+  const face = { objectId: 7, faceIndex: 0, isToken: false, ...look };
   render(<CastArcAnimation snapshot={face} mode="activation-copy" onComplete={vi.fn()} board={{
     objectId: 7, snapshotSeq: 1, from, aim: () => ({ ...from, x: 250 }), accepts: () => true, stillThere: () => true, endFace: face,
   }} />);
