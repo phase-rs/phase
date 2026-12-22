@@ -249,6 +249,7 @@ mod captain_america_first_tap_msh_wave2;
 mod captain_america_throw;
 mod captain_marvel_apex_avenger;
 mod card_db_lazy_loader;
+mod card_identity_replay;
 mod carmen_cruel_skymarcher_counter_lookback_8160;
 mod carrot_cake_self_sacrifice_trigger;
 mod carry_forward_counter_conjunct;
