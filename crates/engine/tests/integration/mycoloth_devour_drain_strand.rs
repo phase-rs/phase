@@ -50,6 +50,11 @@
 //! no longer accepts (the removed `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4` shim in
 //! `docs/LEGACY-COMPAT.md`); that rename was applied in place after the digests
 //! above were recorded.
+//! Necron Overlord's activated tap X cost must also be rewritten
+//! (`"requirement":{"count":4294967295,"requirement":"count"}` →
+//! `"requirement":{"requirement":"announced_x"}`), which the decoder no longer
+//! accepts (the removed `LEGACY_TAP_COUNT_X_2026Q4` shim); that rewrite was
+//! applied in place to the turn-20 fixture after the digests above were recorded.
 //!
 //! # What these fixtures do and do not prove
 //!
