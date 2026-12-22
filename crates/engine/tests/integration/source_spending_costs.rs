@@ -906,7 +906,8 @@ fn urborg_panther_sacrifices_both_named_creatures_and_itself() {
                 cards: vec![shadows[0]],
             },
         );
-        // CR 601.2h: the first leg is paid before the second is asked for.
+        // Guided payment commits Feral Shadow before it offers the Breathstealer
+        // choice; CR 601.2h permits this order.
         assert_eq!(zone(&runner, shadows[0]), Zone::Graveyard);
         let (_, choices, count) = cost_choices(&runner);
         assert_eq!((choices, count), (sorted(breathstealers.clone()), 1));
