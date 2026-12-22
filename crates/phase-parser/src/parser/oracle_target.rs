@@ -8994,8 +8994,31 @@ fn parse_power_suffix(
     // consumes the leading "with " itself (optional prefix), so pass `trimmed`.
     // Recompute the consumed-byte offset against the original `text` from the
     // combinator's remainder (`text.len() - rest.len()`).
-    let (rest, prop) = nom_filter::parse_pt_comparison(trimmed).ok()?;
+    let (rest, mut prop) = nom_filter::parse_pt_comparison(trimmed).ok()?;
+    // CR 608.2c: once the controller has chosen a number in this ability, "the chosen number" is
+    // that number, not one stored on the source object (Expel the Interlopers).
+    if let Some(number) = &ctx.chosen_number_antecedent {
+        bind_chosen_number(&mut prop, number);
+    }
     Some((prop, text.len() - rest.len()))
+}
+
+/// Makes "the chosen number" in a power or toughness comparison read `number`.
+fn bind_chosen_number(prop: &mut FilterProp, number: &QuantityRef) {
+    match prop {
+        FilterProp::PtComparison { value, .. } => value.each_ref_mut(&mut |qty| {
+            if matches!(qty, QuantityRef::ChosenNumber) {
+                *qty = number.clone();
+            }
+        }),
+        // "power or toughness" compares each of the two.
+        FilterProp::AnyOf { props } => {
+            props
+                .iter_mut()
+                .for_each(|prop| bind_chosen_number(prop, number));
+        }
+        _ => {}
+    }
 }
 
 /// Canonical object-membership predicate for a superlative aggregate. Shared
