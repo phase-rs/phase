@@ -21,6 +21,11 @@ export const TURNING_ATTRIBUTE = "data-card-turning";
 /** Parts that stay live during a turn: their own cards, or passing effects. */
 const LIVE_PARTS = "[data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash]";
 const PILE_PART_CLASS = "card-turn-pile-part";
+export const TURN_RING_CLASS = "card-turn-ring";
+/** Set on a tile whose ring paints its shadow and outline; `index.css` stops
+ *  the tile's own box from painting them. */
+export const RING_ATTRIBUTE = "data-card-turn-ring";
+export const TURN_CANVAS_CLASS = "card-turn-canvas";
 
 export interface TurningObject {
   id: ObjectId;
@@ -127,6 +132,24 @@ function pinPaintedSource(copy: HTMLImageElement, original: HTMLImageElement): v
   copy.decoding = "sync";
 }
 
+/** The original's decoded pixels, painted at once: a new `img` is blank until
+ *  the browser has loaded it again. The canvas is never read back. */
+function paintedCopy(clone: HTMLImageElement, original: HTMLImageElement): HTMLCanvasElement | null {
+  const { complete, naturalWidth, naturalHeight } = original;
+  if (!complete || !(naturalWidth > 0) || !(naturalHeight > 0)) return null;
+  // A `srcset` picture reports its size in CSS pixels, not the file's.
+  const density = original.srcset ? window.devicePixelRatio || 1 : 1;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(naturalWidth * density);
+  canvas.height = Math.round(naturalHeight * density);
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.drawImage(original, 0, 0, canvas.width, canvas.height);
+  canvas.className = `${clone.className} ${TURN_CANVAS_CLASS}`;
+  canvas.style.cssText = clone.style.cssText;
+  return canvas;
+}
+
 /** An inert picture of what the tile paints now. It reads only the DOM, so it
  *  cannot hold anything that was not already on screen. */
 export function copyTileFace(tile: HTMLElement): HTMLElement {
@@ -135,8 +158,9 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
   copy.setAttribute("aria-hidden", "true");
   copy.setAttribute("inert", "");
   for (const child of tile.children) {
-    if (child.matches(LIVE_PARTS) || child.classList.contains(TURN_COPY_CLASS)) continue;
-    const clone = child.cloneNode(true) as Element;
+    if (child.matches(LIVE_PARTS) || child.classList.contains(TURN_COPY_CLASS)
+      || child.classList.contains(TURN_RING_CLASS)) continue;
+    let clone = child.cloneNode(true) as Element;
     const originals = [child, ...child.querySelectorAll("*")];
     for (const [index, element] of [clone, ...clone.querySelectorAll("*")].entries()) {
       if (element.matches("[data-pile-count], [data-pile-ring]")) element.classList.add(PILE_PART_CLASS);
@@ -145,11 +169,40 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
         if (name === "data-card-foil" || name === "data-foil-motion") continue;
         if (name === "id" || name.startsWith("data-")) element.removeAttribute(name);
       }
-      if (element instanceof HTMLImageElement) pinPaintedSource(element, originals[index] as HTMLImageElement);
+      if (!(element instanceof HTMLImageElement)) continue;
+      const original = originals[index] as HTMLImageElement;
+      const canvas = paintedCopy(element, original);
+      if (!canvas) pinPaintedSource(element, original);
+      else if (element === clone) clone = canvas;
+      else element.replaceWith(canvas);
     }
     copy.append(clone);
   }
   return copy;
+}
+
+/**
+ * Gives the ring what the tile's own box would paint now: its glow and outline
+ * come from animations on the tile, which only the tile's computed style knows.
+ */
+export function mirrorTilePaint(tile: HTMLElement, ring: HTMLElement): void {
+  tile.removeAttribute(RING_ATTRIBUTE);
+  const paint = window.getComputedStyle(tile);
+  for (const name of ["boxShadow", "outlineStyle", "outlineColor", "outlineWidth", "outlineOffset", "borderRadius"] as const) {
+    ring.style[name] = paint[name];
+  }
+  tile.setAttribute(RING_ATTRIBUTE, "");
+}
+
+/** A part of the tile that paints its glow and outline, so they turn with it. */
+export function ringTile(tile: HTMLElement): HTMLElement {
+  const ring = document.createElement("div");
+  ring.className = TURN_RING_CLASS;
+  ring.setAttribute("aria-hidden", "true");
+  ring.setAttribute("inert", "");
+  tile.append(ring);
+  mirrorTilePaint(tile, ring);
+  return ring;
 }
 
 /** A card that left its pile must not keep the pile's count and outline. */

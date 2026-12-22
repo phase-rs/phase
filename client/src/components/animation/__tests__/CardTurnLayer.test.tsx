@@ -157,6 +157,7 @@ async function startTurn() {
 
 function expectAtRest() {
   expect(copies()).toHaveLength(0);
+  expect(document.querySelectorAll(".card-turn-ring, [data-card-turn-ring]")).toHaveLength(0);
   expect(turning()).toHaveLength(0);
   for (const { animation } of played) expect(animation.cancel).toHaveBeenCalled();
 }
@@ -449,6 +450,46 @@ describe("CardTurnLayer", () => {
     await pass(50);
 
     expectAtRest();
+  });
+
+  it("turns the tile's own glow and outline with the card, in both halves", async () => {
+    await startTurn();
+    const ring = () => tile(1).querySelector<HTMLElement>(".card-turn-ring");
+    tile(1).style.boxShadow = "0 0 24px 10px gold";
+    await arrive(1);
+    await pass(100);
+
+    expect(ring()).not.toBeNull();
+    expect(tile(1)).toHaveAttribute("data-card-turn-ring");
+    expect(rotations("y 0deg").map(({ element }) => element)).toContain(ring());
+    expect(ring()!.style.boxShadow).toContain("gold");
+
+    // A glow that changes while the card turns is followed.
+    tile(1).style.boxShadow = "0 0 4px 1px red";
+    finish("y 0deg");
+    await pass(50);
+    expect(rotations("y -90deg").map(({ element }) => element)).toContain(ring());
+    expect(ring()!.style.boxShadow).toContain("red");
+
+    finish("y -90deg");
+    expectAtRest();
+  });
+
+  it("paints the old picture's own pixels into the copy, so it is never blank while loading", async () => {
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as never);
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    const picture = ownImage(1);
+    Object.defineProperty(picture, "complete", { configurable: true, value: true });
+    Object.defineProperty(picture, "naturalWidth", { configurable: true, value: 626 });
+    Object.defineProperty(picture, "naturalHeight", { configurable: true, value: 457 });
+    commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
+
+    expect(copies()[0].querySelector("img")).toBeNull();
+    const canvas = copies()[0].querySelector("canvas")!;
+    expect(canvas.width).toBe(626);
+    expect(canvas.className).toContain("object-cover");
+    expect(drawImage).toHaveBeenCalledWith(picture, 0, 0, 626, 457);
   });
 
   it("drops its copy when it unmounts", async () => {

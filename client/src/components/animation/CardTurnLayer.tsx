@@ -10,7 +10,10 @@ import {
   findTurnTile,
   giveDepth,
   liftTileParts,
+  mirrorTilePaint,
   occurrenceKey,
+  RING_ATTRIBUTE,
+  ringTile,
   TURN_PICTURE_WAIT_MS,
   tileMembers,
   tilePaintsFace,
@@ -40,6 +43,8 @@ interface Turn extends TurningObject {
   batch: ReadonlySet<string>;
   /** The tile this turn owns, once the update has repainted. */
   tile: HTMLElement | null;
+  /** Paints the tile's glow and outline while its parts move. */
+  ring?: HTMLElement;
   /** The picture wait is over and the tile's parts are moving. */
   moving: boolean;
   frame?: number;
@@ -114,6 +119,8 @@ export function CardTurnLayer() {
       turns.delete(turn.id);
       if (turn.frame !== undefined) cancelAnimationFrame(turn.frame);
       for (const animation of turn.animations) animation.cancel();
+      turn.ring?.remove();
+      if (turn.tile && owners.get(turn.tile) === turn) turn.tile.removeAttribute(RING_ATTRIBUTE);
       disown(turn);
     };
     const releaseAll = () => {
@@ -155,6 +162,8 @@ export function CardTurnLayer() {
     const close = (turn: Turn, tile: HTMLElement) => {
       const { closeMs, openMs } = turn.timing;
       turn.moving = true;
+      // Before the parts are animated, so the ring is one of them.
+      turn.ring = ringTile(tile);
       const closing = animateTileParts(tile, "rotate", ["y 0deg", "y 90deg"], {
         duration: closeMs, easing: CLOSE_EASING, fill: "forwards",
       });
@@ -176,6 +185,7 @@ export function CardTurnLayer() {
         if (!turn.moving && (tilePaintsFace(tile, turn.face) || performance.now() >= deadline)) {
           close(turn, tile);
         }
+        if (turns.get(turn.id) === turn && turn.ring) mirrorTilePaint(tile, turn.ring);
         if (turns.get(turn.id) === turn) turn.frame = requestAnimationFrame(frame);
       };
       turn.frame = requestAnimationFrame(frame);

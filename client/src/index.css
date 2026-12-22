@@ -730,8 +730,30 @@ html.game-viewport-lock #root {
 
 /* A tile turning over (animation/cardTurn.ts): the copy of its old side lies on
    top while what it covers is transparent, yet keeps focus and hits. */
-[data-card-turning] > :not(.card-turn-copy, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash]) {
+[data-card-turning] > :not(.card-turn-copy, .card-turn-ring, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash]) {
   opacity: 0 !important;
+}
+
+/* The turning tile's own glow and outline move to a part of it, which turns.
+   `!important` also beats the animations that paint them. */
+[data-card-turn-ring] {
+  box-shadow: none !important;
+  outline-color: transparent !important;
+}
+
+.card-turn-ring {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+/* A copied picture is a canvas; size it as the base styles size an `img`. */
+@layer base {
+  :where(.card-turn-canvas) {
+    max-width: 100%;
+    height: auto;
+  }
 }
 
 .card-turn-copy {
