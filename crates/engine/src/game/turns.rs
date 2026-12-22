@@ -2023,6 +2023,12 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
     // CR 513.1: an end step still ahead expires "until the next end step"
     // effects. From the end step on, those still present were created too late
     // for it (CR 513.2) and survive.
+    // CR 503.1 + CR 614.10a: an upkeep still ahead expires "until your next
+    // upkeep" effects, unless it is skipped.
+    if scratch.phase < Phase::Upkeep && !should_skip_step_now(&mut scratch, Phase::Upkeep) {
+        let active_player = scratch.active_player;
+        super::layers::prune_until_next_upkeep_effects(&mut scratch, active_player);
+    }
     if scratch.phase < Phase::End {
         let active_player = scratch.active_player;
         super::layers::prune_until_next_end_step_effects(&mut scratch, active_player);
@@ -2117,10 +2123,16 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
         scratch.active_combat_phase_control = None;
         turn_control::recompute_active_player_control(&mut scratch);
 
-        // CR 611.2a + CR 514.2: durations that end at this projected turn's
-        // start or cleanup end before the next turn is selected.
+        // CR 611.2a + CR 503.1 + CR 514.2: durations that end at this projected
+        // turn's start, upkeep or cleanup end before the next turn is selected.
         let active_player = scratch.active_player;
         super::layers::prune_until_next_turn_effects(&mut scratch, active_player);
+        // The upkeep skip is judged on the settled board, and uses up a
+        // one-shot skip on the scratch state as live play does (CR 614.10a).
+        super::layers::flush_layers(&mut scratch);
+        if !should_skip_step_now(&mut scratch, Phase::Upkeep) {
+            super::layers::prune_until_next_upkeep_effects(&mut scratch, active_player);
+        }
         super::layers::prune_until_next_end_step_effects(&mut scratch, active_player);
         super::layers::prune_end_of_turn_effects(&mut scratch);
         super::layers::flush_layers(&mut scratch);

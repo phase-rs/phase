@@ -340,3 +340,76 @@ fn turn_order_preview_restores_ugins_nexus_abilities_before_the_extra_turn() {
         (P1, 2)
     );
 }
+
+/// CR 503.1: Ugin's Nexus with no abilities until its controller's next upkeep
+/// skips nothing when the first extra turn begins, but has its skip back by the
+/// second.
+#[test]
+fn turn_order_preview_restores_ugins_nexus_abilities_at_the_next_upkeep() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Lib A", "Lib B", "Lib C"]);
+    scenario.with_library_top(P1, &["Opp A", "Opp B", "Opp C"]);
+    let nexus = scenario
+        .add_artifact_from_oracle(P0, "Ugin's Nexus", UGINS_NEXUS)
+        .id();
+    let time_stretch = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Time Stretch",
+            false,
+            "Target player takes two extra turns after this one.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    let cast_turn = runner.state().turn_number;
+    runner.cast(time_stretch).target_player(P0).resolve();
+    let recipients: Vec<_> = runner
+        .state()
+        .extra_turns
+        .iter()
+        .map(|turn| turn.player)
+        .collect();
+    assert_eq!(recipients, [P0, P0]);
+    runner.state_mut().add_transient_continuous_effect(
+        nexus,
+        P0,
+        Duration::UntilNextStepOf {
+            step: Phase::Upkeep,
+            player: PlayerScope::Controller,
+        },
+        TargetFilter::SpecificObject { id: nexus },
+        vec![ContinuousModification::RemoveAllAbilities],
+        None,
+    );
+    engine::game::layers::flush_layers(runner.state_mut());
+    let has_skip = |runner: &GameRunner| {
+        runner.state().objects[&nexus]
+            .replacement_definitions
+            .iter_all()
+            .any(|d| d.event == ReplacementEvent::BeginTurn)
+    };
+    // Reach-guard: the Nexus really has no begin-turn replacement right now.
+    assert!(!has_skip(&runner));
+
+    assert_eq!(projected_turn_order(runner.state(), 3), [P0, P0, P1]);
+
+    // The same board before this turn's upkeep: the Nexus is back before even
+    // the first extra turn.
+    let mut before_upkeep = runner.state().clone();
+    before_upkeep.phase = Phase::Untap;
+    assert_eq!(projected_turn_order(&before_upkeep, 3), [P0, P1, P2]);
+
+    pass_into_next_turn(&mut runner, cast_turn);
+    assert_eq!(runner.state().active_player, P0);
+    pass_into_next_turn(&mut runner, cast_turn + 1);
+    assert!(has_skip(&runner));
+    assert!(runner.state().extra_turns.is_empty());
+    assert_eq!(
+        (
+            runner.state().active_player,
+            runner.state().turn_number - cast_turn
+        ),
+        (P1, 3)
+    );
+}
