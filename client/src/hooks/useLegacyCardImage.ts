@@ -19,6 +19,7 @@ import {
   resolveOracleIdSync,
   resolvePrintingImageUrl,
 } from "../services/scryfall.ts";
+import { ownTokenArt } from "../services/ownTokenArt.ts";
 import type { ImageSize, PrintingEntry, TokenSearchFilters } from "../services/scryfall.ts";
 import type { CardImageAsset } from "../services/scryfall.ts";
 import { applyChain } from "../services/artSelection.ts";
@@ -815,6 +816,10 @@ async function acquireCachedImageSrc(
         keywords: filterKeywords
           ? decodeTokenFilterKeywords(filterKeywords)
           : undefined,
+      }).catch((error: unknown) => {
+        const own = ownTokenArt(cardName);
+        if (!own) throw error;
+        return own;
       });
       asset = remoteAsset(
         remoteSrc,

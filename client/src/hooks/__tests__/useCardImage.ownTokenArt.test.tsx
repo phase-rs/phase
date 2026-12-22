@@ -1,0 +1,63 @@
+import { renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/** The token lookup, with the Scryfall search answering as `search` does. */
+async function renderToken(name: string, search: () => Promise<string>) {
+  const fetchTokenImageUrl = vi.fn(search);
+  vi.doMock("../../services/scryfall.ts", () => ({
+    deriveImageUrl: (url: string) => url,
+    fetchCardImageAsset: vi.fn(),
+    fetchCardImageAssetByOracleId: vi.fn(),
+    fetchCardImageByOracleId: vi.fn(),
+    fetchCardImageUrl: vi.fn(),
+    fetchTokenImageAssetByRef: vi.fn().mockResolvedValue(null),
+    fetchTokenImageUrl,
+    findPrintingById: vi.fn(),
+    getCardPrintings: vi.fn().mockResolvedValue([]),
+    imageUrlSize: vi.fn().mockReturnValue(null),
+    isCardImageFlipLayoutSync: vi.fn().mockReturnValue(false),
+    isCardImageRotatedSync: vi.fn().mockReturnValue(false),
+    isLocaleArtReady: vi.fn().mockReturnValue(true),
+    loadLocaleArt: vi.fn().mockResolvedValue(new Map()),
+    loadScryfallData: vi.fn().mockResolvedValue(null),
+    resolveFaceIndexSync: vi.fn().mockReturnValue(null),
+    resolveOracleIdSync: vi.fn().mockReturnValue(null),
+    resolvePrintingImageUrl: vi.fn(),
+  }));
+  const { useCardImage } = await import("../useCardImage");
+  const hook = renderHook(() => useCardImage(name, { isToken: true }));
+  await waitFor(() => expect(fetchTokenImageUrl).toHaveBeenCalled());
+  await waitFor(() => expect(hook.result.current.isLoading).toBe(false));
+  return hook.result;
+}
+
+const noPrinting = () => Promise.reject(new Error("No token image found"));
+
+describe("a token with no official printing", () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.doUnmock("../../services/scryfall.ts");
+  });
+
+  it("shows our Banana", async () => {
+    const result = await renderToken("Banana", noPrinting);
+
+    await waitFor(() => expect(result.current.src).toBe("/token-art/banana.webp"));
+  });
+
+  it("stays a text tile when we have drawn nothing for it", async () => {
+    const result = await renderToken("Camarid", noPrinting);
+
+    expect(result.current.src).toBeNull();
+  });
+
+  // The day a Banana is printed, the search finds it first.
+  it("shows an official printing when the search finds one", async () => {
+    const result = await renderToken("Banana", () => Promise.resolve("https://cards.example/banana.jpg"));
+
+    await waitFor(() => expect(result.current.src).toBe("https://cards.example/banana.jpg"));
+  });
+});
