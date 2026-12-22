@@ -4145,8 +4145,7 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   async submitAction(action: GameAction, actor: PlayerId): Promise<SubmitResult> {
-    // Host's own UI submissions: `actor` is the host's local PlayerId (the
-    // caller — gameStore — derived it from `getPlayerId()`). The host is
+    // Host's own UI submissions: `actor` is the host's local PlayerId. The host is
     // the trust boundary for its own actions; the engine's guard still
     // verifies the actor against `authorized_submitter(state)`.
     this.assertHostAdmits(action);
