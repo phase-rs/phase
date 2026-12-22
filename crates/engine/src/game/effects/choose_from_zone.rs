@@ -3111,7 +3111,7 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
                     match comparator {
                         Comparator::LE | Comparator::LT => {
                             let min_sum = per_card_faces.iter().try_fold(0_i32, |total, faces| {
-                                let min_mv = faces.iter().copied().min()?;
+                                let min_mv = faces.iter().copied().reduce(Ord::min)?;
                                 let mv = i32::try_from(min_mv).ok()?;
                                 total.checked_add(mv)
                             });
@@ -3119,7 +3119,7 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
                         }
                         Comparator::GE | Comparator::GT => {
                             let max_sum = per_card_faces.iter().try_fold(0_i32, |total, faces| {
-                                let max_mv = faces.iter().copied().max()?;
+                                let max_mv = faces.iter().copied().reduce(Ord::max)?;
                                 let mv = i32::try_from(max_mv).ok()?;
                                 total.checked_add(mv)
                             });
