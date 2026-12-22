@@ -531,18 +531,166 @@ pub(super) fn required_resolution_cost_passes(
     }
 }
 
-pub(super) fn resolution_required_declaration_passes_before_targets(
+/// CR 118.9d + CR 601.2f: an indexed free cast still owes every
+/// applicable declaration. For an early mana check, require that the only
+/// remaining nonmana cost is the one the caller has accounted for.
+fn resolution_has_only_known_costs(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    required: Option<&AbilityCost>,
+) -> bool {
+    let object_id = pending.object_id;
+    let variant = pending.casting_variant;
+    let index = pending.casting_permission_index;
+    variant == CastingVariant::Normal
+        && matches!(
+            pending.cast_timing_permission,
+            None | Some(CastTimingRoute::Permission)
+        )
+        && index.is_some()
+        && pending.activation_ability_index.is_none()
+        && pending.base_cost.is_some()
+        && !cost_has_x(&state.objects[&object_id].mana_cost)
+        && !pending_announces_x(pending)
+        && state.objects[&object_id].modal.is_none()
+        && pending.deferred_required_additional_cost.is_none()
+        && pending.additional_cost_queue.is_empty()
+        && pending.additional_cost_payment_mode.is_none()
+        && pending.deferred_sacrificed_permanents.is_empty()
+        && pending.deferred_tapped_permanents.is_empty()
+        && pending.deferred_hand_discard_cost.is_none()
+        && pending.deferred_life_gain_cost.is_none()
+        && pending.unpaid_replicate_energy == 0
+        && effective_offering_additional_cost(state, player, object_id).is_none()
+        && build_effective_additional_cost_queue(state, player, object_id).is_empty()
+        && committed_required_cast_cost(state, player, object_id, &pending.ability, variant, index)
+            .as_ref()
+            == required
+        && cast_alternative_ability_cost(state, player, object_id, &pending.ability, variant, index)
+            .is_none()
+        && defiler_offer_alongside(
+            state,
+            player,
+            object_id,
+            &pending.accepted_cost_reductions,
+            [required],
+        )
+        .is_none()
+}
+
+/// CR 601.2f + CR 601.2h: once targets cannot change the cost, reject a
+/// missing declaration or check a locked mana-only total once. None leaves
+/// any outstanding declarations or elections to the normal continuation.
+pub(super) fn resolution_payment_before_targets(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> Option<bool> {
+    let additional = state.objects[&pending.object_id].additional_cost.as_ref();
+    if !required_resolution_cost_passes(additional, |cost| {
+        resolution_cost_has_dynamic_quantity(cost)
+            || required_declaration_offerable(state, player, pending, cost, None).unwrap_or(false)
+    }) {
+        return Some(false);
+    }
+    if additional.is_some()
+        || pending_carries_unpaid_committed_costs(pending)
+        || !resolution_has_only_known_costs(state, player, pending, None)
+    {
+        return None;
+    }
+
+    let mut trial = state.clone();
+    let super::casting::CostLockOutcome::Locked(cost) = lock_in_total_cost_for_pending(
+        &mut trial,
+        player,
+        pending,
+        &pending.accepted_cost_reductions,
+        pending.cost_reduction_election.as_ref(),
+    ) else {
+        return None;
+    };
+    // CR 118.13a: unsettled hybrid and Phyrexian choices still need the payment path.
+    if cost_has_x(&cost)
+        || mana_payment::classify_payment(&cost) != mana_payment::PaymentClassification::Unambiguous
+    {
+        return None;
+    }
+    let mut root = pending.clone();
+    root.cost = cost;
+    trial.waiting_for = WaitingFor::ManaPayment {
+        player,
+        convoke_mode: None,
+    };
+    with_payment_root(&mut trial, Some(&root), |state| {
+        Some(super::casting::can_feasibly_pay_mana_cost(
+            state,
+            player,
+            Some(root.object_id),
+            &root.cost,
+        ))
+    })
+}
+
+/// CR 107.3a + CR 601.2f + CR 701.68a: a parked Blight X defers target
+/// selection even on a spell with no targets. Reject an unfunded fixed
+/// increase before exploring the X range and its possible recipients.
+pub(super) fn resolution_mana_unpayable_before_x(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
 ) -> bool {
-    required_resolution_cost_passes(
-        state.objects[&pending.object_id].additional_cost.as_ref(),
-        |cost| {
-            resolution_cost_has_dynamic_quantity(cost)
-                || required_declaration_offerable(state, player, pending, cost, None)
-                    .unwrap_or(false)
+    let Some(
+        required @ AbilityCost::Blight {
+            count: crate::types::ability::BlightCount::AnnouncedX { .. },
         },
+    ) = next_pending_required_cost(pending)
+    else {
+        return false;
+    };
+    let object = &state.objects[&pending.object_id];
+    if pending.cost.is_without_paying_mana()
+        || !pending.accepted_cost_reductions.is_empty()
+        || !super::casting::effective_spell_keywords(state, player, pending.object_id).is_empty()
+        || pending.cost_reduction_election.is_some()
+        || pending_alternative_cost_is_offered(state, player, pending)
+        || !resolution_has_only_known_costs(state, player, pending, Some(required))
+        || !build_target_slots(state, &pending.ability).is_ok_and(|slots| slots.is_empty())
+    {
+        return false;
+    }
+    // CR 601.2f + CR 601.2g: only unconditional generic increases here.
+    // Leave variable modifiers, payment substitutions and sources whose
+    // output or availability could depend on a creature to the full trial.
+    let statics = super::functioning_abilities::game_functioning_statics(state).map(|(_, def)| def);
+    if super::casting::transient_modify_cost_present(state)
+        || object
+            .static_definitions
+            .iter_all()
+            .chain(statics)
+            .any(|def| match &def.mode {
+                StaticMode::ModifyCost {
+                    mode: CostModifyMode::Raise,
+                    amount: ManaCost::Cost { shards, .. },
+                    dynamic_count: None,
+                    ..
+                } if shards.is_empty() && def.condition.is_none() => false,
+                StaticMode::ModifyCost { .. } => true,
+                _ => false,
+            })
+        || state.battlefield.iter().any(|id| {
+            state.objects.get(id).is_some_and(|object| {
+                object.controller == player
+                    && object.abilities.iter().any(mana_abilities::is_mana_ability)
+            })
+        })
+    {
+        return false;
+    }
+    matches!(
+        required_declaration_offerable(state, player, pending, required, None),
+        Ok(false)
     )
 }
 

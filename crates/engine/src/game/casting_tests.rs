@@ -58391,6 +58391,94 @@ fn free_during_resolution_cast_auto_resolves_with_empty_pool() {
     );
 }
 
+// CR 601.2c + CR 601.2d + CR 601.2f: no choice of targets or division
+// changes Thalia's {1} increase for Pyrotechnics.
+#[test]
+fn etali_checks_pyrotechnics_tax_before_visiting_target_assignments() {
+    use crate::game::combat::AttackTarget;
+
+    let db = crate::test_support::shared_card_db();
+    // Fail on the small board first if the trial resumes enumerating assignments.
+    for bodies in [2, 20] {
+        for funded in [true, false] {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            let etali = s.add_real_card(P0, "Etali, Primal Storm", Zone::Battlefield, db);
+            s.add_real_card(P1, "Thalia, Guardian of Thraben", Zone::Battlefield, db);
+            for _ in 0..bodies {
+                s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db);
+            }
+            let island = funded.then(|| s.add_real_card(P0, "Island", Zone::Battlefield, db));
+            let land = s.add_real_card(P0, "Forest", Zone::Library, db);
+            let spell = s.add_real_card(P1, "Pyrotechnics", Zone::Library, db);
+            let mut r = s.build();
+            crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+            r.advance_to_combat();
+            r.declare_attackers(&[(etali, AttackTarget::Player(P1))])
+                .unwrap();
+            assert_eq!(r.state().stack.len(), 1);
+            assert_eq!(r.state().stack[0].source_id, etali);
+            assert!(matches!(
+                r.state().stack[0].kind,
+                StackEntryKind::TriggeredAbility { .. }
+            ));
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            r.act(GameAction::PassPriority).unwrap();
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            ));
+            reset_resolution_cast_projection_measurements();
+            r.act(GameAction::PassPriority).unwrap();
+            let measurements = resolution_cast_projection_measurements();
+            assert_eq!(r.state().objects[&land].zone, Zone::Exile);
+            assert_eq!(r.state().objects[&spell].zone, Zone::Exile);
+            assert!(measurements.trial_casts > 0);
+            if let Some(island) = island {
+                assert!(
+                    matches!(
+                        &r.state().waiting_for,
+                        WaitingFor::CastOffer {
+                            player: P0,
+                            kind: CastOfferKind::FreeCastWindow { candidates, remaining_casts: None, .. },
+                        } if candidates == &[spell]
+                    ),
+                    "expected only Pyrotechnics, got {:?}",
+                    r.state().waiting_for
+                );
+                assert!(!r.state().objects[&island].tapped);
+                r.act(GameAction::FreeCastWindowChoice { selection: None })
+                    .unwrap();
+                assert!(!r.state().objects[&island].tapped);
+            } else {
+                // CR 601.2h: the fixed cost is unpayable even before the
+                // first of the ordered target assignments is tried.
+                assert_eq!(
+                    (
+                        measurements.visited_target_assignments,
+                        measurements.trial_target_assignments
+                    ),
+                    (0, 0),
+                    "{bodies} extra creatures"
+                );
+            }
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            assert!(r.state().pending_cast.is_none());
+            assert!(r.state().stack.is_empty());
+            assert!(r.state().resolution_stack.is_empty());
+            assert!(r.state().players[0].mana_pool.is_empty());
+            assert_eq!(r.state().objects[&spell].zone, Zone::Exile);
+            assert!(r.state().objects[&spell].casting_permissions.is_empty());
+        }
+    }
+}
+
 fn resolution_test_two_spell_faces(
     state: &mut GameState,
     front: CoreType,

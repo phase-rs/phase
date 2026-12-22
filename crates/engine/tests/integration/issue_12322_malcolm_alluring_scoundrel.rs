@@ -411,6 +411,173 @@ fn resolve_taxed_feed(
     assert_finished(r, 18);
 }
 
+// CR 107.3a + CR 118.9d: X is in the additional cost. Choosing it
+// does not remove Thalia's fixed increase, even at X=0.
+#[test]
+fn soul_immolation_requires_thalias_tax_even_with_a_legal_blight_range() {
+    let db = shared_card_db().unwrap();
+    for (funded, large_range) in [(true, false), (false, false), (false, true)] {
+        let mut s = GameScenario::new();
+        let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+        let island = funded.then(|| s.add_real_card(P0, "Island", Zone::Battlefield, db));
+        let giant = large_range.then(|| {
+            let id = s.add_real_card(P0, "Hill Giant", Zone::Battlefield, db);
+            s.with_counter(id, CounterType::Plus1Plus1, 1_000);
+            id
+        });
+        let (mut r, malcolm, soul) = combat_discard(s, 3, "Soul Immolation", Some(FEED));
+        assert_eq!(r.state().objects[&soul].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&thalia].zone, Zone::Battlefield);
+        assert_eq!(
+            r.state().objects[&malcolm].toughness(Reader::Outside),
+            Some(1)
+        );
+        assert!(r.state().players[0].mana_pool.is_empty());
+        if let Some(giant) = giant {
+            assert_eq!(
+                r.state().objects[&giant].toughness(Reader::Outside),
+                Some(1_003)
+            );
+        }
+        let Some(island) = island else {
+            // CR 601.2h: neither range admits payment without a mana source.
+            assert_finished(&r, 20);
+            assert!(r.state().pending_cast.is_none());
+            continue;
+        };
+
+        assert!(!r.state().objects[&island].tapped);
+        answer_cast(&mut r, malcolm, true);
+        assert!(
+            matches!(
+                &r.state().waiting_for,
+                WaitingFor::ChooseXValue { player: P0, min: 0, max: 1, pending_cast, .. }
+                    if pending_cast.object_id == soul && pending_cast.cost == ManaCost::generic(1)
+            ),
+            "expected Soul's blight range, got {:?}",
+            r.state().waiting_for
+        );
+        r.act(GameAction::ChooseX { value: 1 }).unwrap();
+        // CR 701.68a: put one -1/-1 counter on the only controlled creature.
+        assert!(
+            matches!(
+                &r.state().waiting_for,
+                WaitingFor::BlightChoice { player: P0, counters: 1, creatures, pending_cast }
+                    if creatures == &[malcolm] && pending_cast.object_id == soul
+            ),
+            "expected blight 1, got {:?}",
+            r.state().waiting_for
+        );
+        let result = r
+            .act(GameAction::SelectCards {
+                cards: vec![malcolm],
+            })
+            .unwrap();
+        assert_eq!(
+            result
+                .events
+                .iter()
+                .filter(|e| matches!(e,
+                    GameEvent::CounterAdded {
+                        object_id, actor: P0, counter_type: CounterType::Minus1Minus1, count: 1, ..
+                    } if *object_id == malcolm
+                ))
+                .count(),
+            1
+        );
+        let state = r.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert!(state.objects[&island].tapped);
+        assert!(state.players[0].mana_pool.is_empty());
+        assert_eq!(state.stack.len(), 1);
+        let spell = &state.stack[0];
+        assert_eq!((spell.id, spell.controller), (soul, P0));
+        assert!(matches!(
+            &spell.kind,
+            StackEntryKind::Spell { actual_mana_spent: 1, ability: Some(ability), .. }
+                if ability.chosen_x == Some(1)
+        ));
+        assert_eq!(state.objects[&soul].cast_from_zone, Some(Zone::Graveyard));
+        // CR 704.5f: Malcolm has zero toughness before the spell resolves.
+        assert_eq!(state.objects[&malcolm].zone, Zone::Graveyard);
+        assert_eq!(state.objects[&thalia].zone, Zone::Battlefield);
+        assert_eq!(r.life(P1), 18);
+        r.resolve_top();
+        assert_eq!(r.state().objects[&soul].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&thalia].zone, Zone::Graveyard);
+        assert_eq!((r.life(P0), r.life(P1)), (20, 17));
+        assert!(r.state().pending_cast.is_none());
+        assert!(r.state().stack.is_empty());
+        assert!(r.state().resolution_stack.is_empty());
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+    }
+}
+
+// CR 107.3b + CR 608.2d: March has X in its mana cost. Malcolm can
+// offer it only if the required target exists at X=0.
+#[test]
+fn march_requires_a_zero_mana_value_target_for_malcolm() {
+    let db = shared_card_db().unwrap();
+    for with_target in [true, false] {
+        let mut s = GameScenario::new();
+        let giant = s.add_real_card(P1, "Hill Giant", Zone::Battlefield, db);
+        let thopter =
+            with_target.then(|| s.add_real_card(P1, "Ornithopter", Zone::Battlefield, db));
+        let (mut r, malcolm, march) =
+            combat_discard(s, 3, "March of Otherworldly Light", Some(FEED));
+        assert_eq!(r.state().objects[&march].zone, Zone::Graveyard);
+        assert!(r.state().players[0].mana_pool.is_empty());
+        if let Some(thopter) = thopter {
+            assert_eq!(r.state().objects[&thopter].zone, Zone::Battlefield);
+            answer_cast(&mut r, malcolm, true);
+            // CR 601.2c: the sole legal target is selected automatically
+            // before the optional exile prompt.
+            let WaitingFor::OptionalCostChoice {
+                player: P0,
+                pending_cast,
+                ..
+            } = &r.state().waiting_for
+            else {
+                panic!(
+                    "expected March's optional exile, got {:?}",
+                    r.state().waiting_for
+                );
+            };
+            assert_eq!(pending_cast.object_id, march);
+            assert_eq!(pending_cast.ability.targets, [TargetRef::Object(thopter)]);
+            r.act(GameAction::DecideOptionalCost { index: 1 }).unwrap();
+            let state = r.state();
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            assert_eq!(state.stack.len(), 1);
+            let spell = &state.stack[0];
+            assert_eq!((spell.id, spell.controller), (march, P0));
+            assert!(matches!(
+                &spell.kind,
+                StackEntryKind::Spell { actual_mana_spent: 0, ability: Some(ability), .. }
+                    if ability.chosen_x == Some(0) && ability.targets == [TargetRef::Object(thopter)]
+            ));
+            assert_eq!(state.objects[&march].cast_from_zone, Some(Zone::Graveyard));
+            assert_eq!(state.objects[&thopter].zone, Zone::Battlefield);
+            r.resolve_top();
+            assert_eq!(r.state().objects[&thopter].zone, Zone::Exile);
+        }
+        assert_finished(&r, 20);
+        assert!(r.state().pending_cast.is_none());
+        assert_eq!(r.state().objects[&march].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&malcolm].zone, Zone::Battlefield);
+        assert_eq!(r.state().objects[&giant].zone, Zone::Battlefield);
+    }
+}
+
 #[test]
 fn thalia_requires_the_mana_to_still_be_available_at_discard() {
     check_thalia_payment(false);

@@ -16102,7 +16102,7 @@ fn battlefield_cost_modifier_applies_on_view(
 /// so this small scan of `transient_continuous_effects` is the gate for the
 /// transient side — mirroring the split presence gate in
 /// `collect_static_activated_ability_cost_modifiers`.
-fn transient_modify_cost_present(state: &GameState) -> bool {
+pub(super) fn transient_modify_cost_present(state: &GameState) -> bool {
     state.transient_continuous_effects.iter().any(|tce| {
         tce.modifications.iter().any(|m| {
             matches!(
@@ -18626,9 +18626,21 @@ fn free_resolution_cast_passes(
             )
             .iter()
             .any(|modifier| modifier.is_raise));
-    // CR 107.3b: even without a payment, a capped cast may need an
-    // announcement trial to check its targets with X fixed at zero.
+    // CR 107.3b + CR 601.2c: a nonmodal spell that deferred target
+    // legality until X was known needs the real X=0 announcement even
+    // without a mana-value cap or any cost left to pay.
+    let check_x_targets = !check_payment
+        && policy.constraint.is_none()
+        && prepared.modal.is_none()
+        && casting_costs::cost_has_x(&state.objects[&object_id].mana_cost)
+        && prepared.ability_def.as_ref().is_some_and(|def| {
+            ability_target_legality_needs_chosen_x(
+                &build_resolved_from_def(def, object_id, player),
+                def.distribute.as_ref(),
+            )
+        });
     if !check_payment
+        && !check_x_targets
         && (policy.constraint.is_none() || !needs_capped_resolution_cast_trial(state, &prepared))
     {
         return true;
@@ -18674,7 +18686,33 @@ fn free_resolution_cast_passes(
     // the action boundary just as it does for an already-confirmed cast.
     let _take = super::engine_casting::ConfirmedTakeGuard::enter();
     continue_with_prepared(state, player, prepared, &mut Vec::new()).is_ok_and(|prompt| {
-        !check_payment || trial_resolution_required_cost(state, player, object_id, prompt)
+        if check_x_targets {
+            // CR 601.2b + CR 601.2c: a declaration before targets can
+            // still change the slots. An optional cost after automatic
+            // selection can simply be declined.
+            match &prompt {
+                WaitingFor::TargetSelection {
+                    pending_cast,
+                    target_slots,
+                    ..
+                } => {
+                    return has_legal_target_assignment_for_ability(
+                        state,
+                        &pending_cast.ability,
+                        target_slots,
+                        &pending_cast.target_constraints,
+                    );
+                }
+                WaitingFor::OptionalCostChoice { pending_cast, .. }
+                    if !pending_cast.deferred_target_selection =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        (!check_payment && !check_x_targets)
+            || trial_resolution_required_cost(state, player, object_id, prompt)
     })
 }
 
@@ -18976,6 +19014,25 @@ fn trial_resolution_target_assignments(
     )
 }
 
+// Keep each answer local to a single trial. A later prompt may consult
+// both the current wait and the pending cast published by its predecessor.
+fn trial_resolution_answer(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    prompt: &WaitingFor,
+    answer: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> Result<WaitingFor, EngineError>,
+) -> bool {
+    let mut trial = state.clone();
+    trial.waiting_for = prompt.clone();
+    answer(&mut trial, &mut Vec::new()).is_ok_and(|next| {
+        if matches!(next, WaitingFor::ManaPayment { .. }) {
+            trial.waiting_for = next.clone();
+        }
+        trial_resolution_required_cost(&trial, player, object_id, next)
+    })
+}
+
 /// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
 /// announcement, including choices still pending when the cast first pauses.
 fn trial_resolution_required_cost(
@@ -19009,37 +19066,107 @@ fn trial_resolution_required_cost(
             .into_iter()
             .filter(|indices| indices.iter().all(|idx| !unavailable_modes.contains(idx)))
             .any(|indices| {
-                let mut trial = state.clone();
-                trial.waiting_for = prompt.clone();
-                handle_select_modes(&mut trial, *chooser, indices, &mut Vec::new()).is_ok_and(
-                    |next| trial_resolution_required_cost(&trial, player, object_id, next),
-                )
+                trial_resolution_answer(state, player, object_id, &prompt, |trial, events| {
+                    handle_select_modes(trial, *chooser, indices, events)
+                })
             }),
-        WaitingFor::TargetSelection {
-            pending_cast,
-            target_slots,
+        // CR 601.2c: an opponent may announce a target, but the original
+        // caster still pays for the spell after every group is assigned.
+        WaitingFor::ChooseAnnouncingOpponent {
+            player: caster,
+            candidates,
+            resume_target_prefix,
             ..
-        } => {
-            // CR 601.2f + CR 601.2h: reject once if the obligation is already
-            // unaffordable, even under the best possible target reductions.
-            let unpayable =
-                if pending_mana_obligation_is_stable_before_targets(state, player, pending_cast) {
-                    !casting_costs::resolution_required_declaration_passes_before_targets(
-                        state,
-                        player,
-                        pending_cast,
+        } => candidates.iter().any(|&opponent| {
+            trial_resolution_answer(state, player, object_id, &prompt, |trial, events| {
+                super::engine::handle_choose_announcing_opponent(
+                    trial,
+                    *caster,
+                    candidates,
+                    pending,
+                    resume_target_prefix.clone(),
+                    opponent,
+                    events,
+                )
+            })
+        }),
+        // CR 702.174a + CR 702.174m: promising the gift can change the
+        // required targets. The prompt's purpose determines what is owed.
+        WaitingFor::ChooseGiftRecipient {
+            player: caster,
+            candidates,
+            purpose,
+            ..
+        } => candidates.iter().any(|&opponent| {
+            trial_resolution_answer(state, player, object_id, &prompt, |trial, events| {
+                casting_costs::handle_choose_gift_recipient(
+                    trial,
+                    *caster,
+                    pending.clone(),
+                    opponent,
+                    candidates,
+                    purpose,
+                    events,
+                )
+            })
+        }),
+        // CR 601.2b + CR 601.2f: try each offered total under the order
+        // and hybrid choices that produced it. Mana value alone can't
+        // decide whether the available sources pay the required colors.
+        WaitingFor::OrderCostReductions {
+            player: caster,
+            reductions,
+            outcomes,
+            ..
+        } if pending.activation_cost_snapshot.is_none() => outcomes.iter().any(|outcome| {
+            trial_resolution_answer(state, player, object_id, &prompt, |trial, events| {
+                casting_costs::handle_order_cost_reductions(
+                    trial,
+                    *caster,
+                    pending.clone(),
+                    reductions,
+                    &outcome.order,
+                    &outcome.hybrid_announcement,
+                    events,
+                )
+            })
+        }),
+        WaitingFor::TargetSelection { target_slots, .. } => {
+            // CR 601.2f: player-wide transient grants are outside the
+            // functioning statics checked by the ordinary stability gate.
+            if pending_mana_obligation_is_stable_before_targets(state, player, pending)
+                && (!transient_modify_cost_present(state)
+                    || collect_target_dependent_cost_modifiers(
+                        &SpellCostView::for_variant(
+                            state,
+                            player,
+                            object_id,
+                            Some(pending.casting_variant),
+                        ),
+                        SpellCostTargets::Any,
                     )
-                } else {
-                    // Even when targets can change the mana total, they
-                    // cannot supply a missing target-independent residual.
-                    !casting_costs::resolution_required_residual_passes_before_targets(
-                        state, player, object_id,
-                    ) || resolution_trial_mana_lower_bound_is_unpayable(state, player, pending_cast)
-                };
-            if unpayable {
+                    .is_empty())
+            {
+                if let Some(payable) =
+                    casting_costs::resolution_payment_before_targets(state, player, pending)
+                {
+                    return payable
+                        && has_legal_target_assignment_for_ability(
+                            state,
+                            &pending.ability,
+                            target_slots,
+                            &pending.target_constraints,
+                        );
+                }
+            } else if !casting_costs::resolution_required_residual_passes_before_targets(
+                state, player, object_id,
+            ) || resolution_trial_mana_lower_bound_is_unpayable(state, player, pending)
+            {
+                // Targets cannot supply a missing residual or beat the
+                // best possible target discount.
                 return false;
             }
-            trial_resolution_target_assignments(state, player, pending_cast, target_slots)
+            trial_resolution_target_assignments(state, player, pending, target_slots)
         }
         // CR 702.47a: declining splice leaves the spell's printed costs due.
         WaitingFor::SpliceOffer { pending_cast, .. } => {
@@ -19054,15 +19181,66 @@ fn trial_resolution_required_cost(
             )
             .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
         }
+        // CR 107.3a + CR 601.2h: an X in an additional cost may have a
+        // legal range even when no value can pay the remaining mana.
+        WaitingFor::ChooseXValue {
+            player: caster,
+            min,
+            max,
+            convoke_mode,
+            ..
+        } => {
+            let Some(root) = state
+                .pending_cast
+                .as_deref()
+                .filter(|root| root.object_id == object_id && root.ability.controller == player)
+            else {
+                return false;
+            };
+            if casting_costs::resolution_mana_unpayable_before_x(state, player, root) {
+                return false;
+            }
+            (*min..=*max).any(|value| {
+                trial_resolution_answer(state, player, object_id, &prompt, |trial, events| {
+                    super::engine::handle_choose_x(
+                        trial,
+                        *caster,
+                        *min,
+                        *max,
+                        *convoke_mode,
+                        value,
+                        events,
+                    )
+                })
+            })
+        }
+        // CR 701.68a + CR 601.2h: a legal recipient witnesses only the
+        // Blight leg. Continue through replacement and mana payment.
+        WaitingFor::BlightChoice {
+            player: caster,
+            counters,
+            creatures,
+            ..
+        } => creatures.iter().any(|&creature| {
+            trial_resolution_answer(state, player, object_id, &prompt, |trial, events| {
+                casting_costs::handle_blight_choice(
+                    trial,
+                    *caster,
+                    pending.clone(),
+                    *counters,
+                    creatures,
+                    &[creature],
+                    events,
+                )
+            })
+        }),
         // These prompts carry choices already admitted by the payment authority.
-        WaitingFor::ChooseXValue { min, max, .. } => min <= max,
         WaitingFor::PayCost {
             choices,
             count,
             min_count,
             ..
         } => choices.len() >= if *min_count == 0 { *count } else { *min_count },
-        WaitingFor::BlightChoice { creatures, .. } => !creatures.is_empty(),
         WaitingFor::CostTypeChoice { options, .. } => !options.is_empty(),
         // CR 601.2h + CR 118.11: a replacement can modify an action that
         // pays a cost. Resume the parked payment through the real reducer.
