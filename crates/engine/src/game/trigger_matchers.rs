@@ -4645,7 +4645,7 @@ pub(super) fn match_milled(
 /// zone the trigger's verb implies when neither field is set (leaves-the-
 /// battlefield defaults to Battlefield; the exiled/changes-zone family to any).
 /// Single authority for every zone-change matcher so the fold cannot drift.
-fn zone_change_origin(
+pub(crate) fn zone_change_origin(
     trigger: &TriggerDefinition,
     default_origin: Option<Zone>,
 ) -> OriginConstraint {

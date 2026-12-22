@@ -884,3 +884,214 @@ fn fwl_an_exile_of_a_permanent_leaves_the_battlefield() {
         None,
     ));
 }
+
+/// Every zone-change trigger reads its halves as the runtime matcher does. Each row's board is
+/// `cards` on P0's battlefield.
+fn on_battlefield(cards: &[&str]) -> Read {
+    read(&board(
+        &cards
+            .iter()
+            .map(|name| (*name, Zone::Battlefield))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+const FLICKERWISP: (&str, Slot) = ("Flickerwisp@Battlefield", trigger(0));
+const ALTAR: (&str, Slot) = ("Ashnod's Altar@Battlefield", ability(0));
+
+/// CR 109.2 + CR 113.6: Syr Vondam, Sunstar Exemplar's "Whenever another creature you control
+/// dies or is put into exile" and "When Syr Vondam dies or is put into exile while its power is 4
+/// or greater" name no origin; their exile halves watch a creature leave the battlefield, which
+/// Flickerwisp's "exile another target permanent" does.
+#[test]
+fn sv_an_originless_exile_trigger_watches_the_battlefield() {
+    let sv = on_battlefield(&["Syr Vondam, Sunstar Exemplar", "Flickerwisp"]);
+    assert!(sv.admitted("Syr Vondam, Sunstar Exemplar@Battlefield", trigger(0)));
+    for slot in [trigger(1), trigger(3)] {
+        assert!(sv.edge(
+            FLICKERWISP,
+            ("Syr Vondam, Sunstar Exemplar@Battlefield", slot),
+            Some(AxisKey::Ltb),
+        ));
+    }
+}
+
+/// CR 603.6c: The War Doctor's "whenever one or more other cards are put into exile from
+/// anywhere" triggers on a move from the battlefield too.
+#[test]
+fn wd_an_exile_from_anywhere_watches_the_battlefield() {
+    let wd = on_battlefield(&["The War Doctor", "Flickerwisp"]);
+    assert!(wd.edge(
+        FLICKERWISP,
+        ("The War Doctor@Battlefield", trigger(1)),
+        Some(AxisKey::Ltb),
+    ));
+}
+
+/// CR 109.2: Kaya, Spirits' Justice's "one or more creatures you control and/or creature cards in
+/// your graveyard are put into exile" chooses per branch: its creatures are on the battlefield.
+#[test]
+fn ky_an_or_description_chooses_in_each_branchs_zones() {
+    let ky = on_battlefield(&["Kaya, Spirits' Justice", "Flickerwisp"]);
+    assert!(ky.edge(
+        FLICKERWISP,
+        ("Kaya, Spirits' Justice@Battlefield", trigger(0)),
+        Some(AxisKey::Ltb),
+    ));
+}
+
+/// CR 109.2: Gremlin Infestation's "When enchanted artifact is put into a graveyard" watches a
+/// permanent die: Ashnod's Altar sacrifices an artifact creature.
+#[test]
+fn gi_an_enchanted_permanent_put_into_a_graveyard_dies() {
+    let gi = on_battlefield(&["Gremlin Infestation", "Ashnod's Altar"]);
+    assert!(gi.admitted(ALTAR.0, ALTAR.1));
+    assert!(gi.edge(
+        ALTAR,
+        ("Gremlin Infestation@Battlefield", trigger(1)),
+        Some(AxisKey::Death),
+    ));
+}
+
+/// Ketramose, the New Dawn's "put into exile from graveyards and/or the battlefield" admits the
+/// battlefield.
+#[test]
+fn ke_an_origin_list_naming_the_battlefield_watches_it() {
+    let ke = on_battlefield(&["Ketramose, the New Dawn", "Flickerwisp"]);
+    assert!(ke.edge(
+        FLICKERWISP,
+        ("Ketramose, the New Dawn@Battlefield", trigger(0)),
+        Some(AxisKey::Ltb),
+    ));
+}
+
+/// Oglor, Devoted Assistant's "put into your graveyard from your library or hand" does not admit
+/// the battlefield.
+#[test]
+fn og_an_origin_list_without_the_battlefield_watches_no_battlefield_move() {
+    let og = on_battlefield(&["Oglor, Devoted Assistant", "Ashnod's Altar"]);
+    assert!(og.admitted(ALTAR.0, ALTAR.1));
+    assert!(!og.edge(
+        ALTAR,
+        ("Oglor, Devoted Assistant@Battlefield", trigger(1)),
+        None
+    ));
+}
+
+/// Veteran Ghoulcaller's "Whenever a card in your graveyard is put into your hand" chooses in the
+/// graveyard, so Flickerwisp's exile of a permanent does not feed it.
+#[test]
+fn ctl_a_description_in_another_zone_watches_no_battlefield_move() {
+    let ctl = on_battlefield(&[
+        "Veteran Ghoulcaller",
+        "Flickerwisp",
+        "Syr Vondam, Sunstar Exemplar",
+    ]);
+    assert!(ctl.edge(
+        FLICKERWISP,
+        ("Syr Vondam, Sunstar Exemplar@Battlefield", trigger(1)),
+        Some(AxisKey::Ltb),
+    ));
+    assert!(!ctl.edge(
+        FLICKERWISP,
+        ("Veteran Ghoulcaller@Battlefield", trigger(0)),
+        None
+    ));
+}
+
+/// Flickerwisp's "exile another target permanent" never exiles Flickerwisp, so a lone Flickerwisp
+/// does not feed its own "When this creature enters".
+#[test]
+fn fws_a_lone_flickerwisp_has_no_self_edge() {
+    let fw = on_battlefield(&["Flickerwisp", "Syr Vondam, Sunstar Exemplar"]);
+    assert!(fw.edge(
+        FLICKERWISP,
+        ("Syr Vondam, Sunstar Exemplar@Battlefield", trigger(1)),
+        Some(AxisKey::Ltb),
+    ));
+    assert!(!fw.edge(FLICKERWISP, FLICKERWISP, None));
+}
+
+/// CR 603.2: an event matching any clause of a disjunctive trigger event matches that trigger
+/// event, so a clause trigger's dies clause is fed by Ashnod's Altar's sacrifice.
+fn dies_clause_fed_by_a_sacrifice(card: &str, slot: Slot) -> Read {
+    let r = on_battlefield(&[card, "Ashnod's Altar"]);
+    assert!(r.edge(
+        ALTAR,
+        (&format!("{card}@Battlefield"), slot),
+        Some(AxisKey::Death)
+    ));
+    r
+}
+
+/// Scrap Trawler: "Whenever this creature dies or another artifact you control is put into a
+/// graveyard from the battlefield".
+#[test]
+fn st_a_self_dies_clause_is_fed_by_a_sacrifice() {
+    let st = dies_clause_fed_by_a_sacrifice("Scrap Trawler", trigger(0));
+    assert!(st.admitted(ALTAR.0, ALTAR.1));
+}
+
+/// Syr Konrad, the Grim: "Whenever another creature dies, or a creature card is put into a
+/// graveyard from anywhere other than the battlefield, or a creature card leaves your graveyard".
+#[test]
+fn sk_another_creature_dies_clause_is_fed_by_a_sacrifice() {
+    let sk = dies_clause_fed_by_a_sacrifice("Syr Konrad, the Grim", trigger(0));
+    assert!(sk.edge(
+        ALTAR,
+        ("Syr Konrad, the Grim@Battlefield", ability(0)),
+        Some(AxisKey::Mana)
+    ));
+}
+
+/// Dreadhound: "Whenever a creature dies or a creature card is put into a graveyard from a
+/// library".
+#[test]
+fn dh_a_creature_dies_clause_is_fed_by_a_sacrifice() {
+    let dh = dies_clause_fed_by_a_sacrifice("Dreadhound", trigger(1));
+    assert!(dh.admitted(ALTAR.0, ALTAR.1));
+}
+
+/// Ultron the Annihilator: "Whenever another artifact is put into your graveyard from the
+/// battlefield or an artifact card is put into your graveyard from anywhere other than the
+/// battlefield": Ashnod's Altar sacrifices an artifact creature.
+#[test]
+fn ut_an_artifact_from_the_battlefield_clause_is_fed_by_a_sacrifice() {
+    let ut = dies_clause_fed_by_a_sacrifice("Ultron the Annihilator", trigger(1));
+    assert!(ut.admitted(ALTAR.0, ALTAR.1));
+}
+
+/// "Name Sticker" Goblin's "enters from anywhere other than a graveyard or exile" is fed by Elvish
+/// Piper putting it onto the battlefield from hand.
+#[test]
+fn nsg_an_enters_clause_is_fed_by_an_entry_from_hand() {
+    let nsg = on_battlefield(&["\"Name Sticker\" Goblin", "Elvish Piper"]);
+    assert!(nsg.admitted("Elvish Piper@Battlefield", ability(0)));
+    assert!(nsg.edge(
+        ("Elvish Piper@Battlefield", ability(0)),
+        ("\"Name Sticker\" Goblin@Battlefield", trigger(0)),
+        Some(AxisKey::Etb),
+    ));
+}
+
+/// The Lost and the Damned's "a land you control enters from anywhere other than your hand" is
+/// fed by Flickerwisp returning an exiled Forest.
+#[test]
+fn tld_a_land_enters_clause_is_fed_by_a_return_from_exile() {
+    let tld = on_battlefield(&["The Lost and the Damned", "Flickerwisp", "Forest"]);
+    assert!(tld.admitted(FLICKERWISP.0, FLICKERWISP.1));
+    assert!(tld.edge(
+        FLICKERWISP,
+        ("The Lost and the Damned@Battlefield", trigger(0)),
+        Some(AxisKey::Etb),
+    ));
+}
+
+/// Disa the Restless's "put into your graveyard from anywhere other than the battlefield" watches
+/// no battlefield move.
+#[test]
+fn di_a_clause_excluding_the_battlefield_watches_no_battlefield_move() {
+    let di = on_battlefield(&["Disa the Restless", "Ashnod's Altar"]);
+    assert!(di.admitted(ALTAR.0, ALTAR.1));
+    assert!(!di.edge(ALTAR, ("Disa the Restless@Battlefield", trigger(0)), None));
+}

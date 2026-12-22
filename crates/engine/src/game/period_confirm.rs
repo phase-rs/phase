@@ -1606,6 +1606,18 @@ struct FrameEnd {
     /// CR 401.2 + CR 732.2a: on a take's re-performed repetition, what it does about the cards
     /// hidden from its holder at its start.
     reveal: std::cell::RefCell<Option<Reveal>>,
+    /// The first item the run's last repetition had not made when it refused.
+    stop: std::cell::Cell<Option<usize>>,
+    answers: UnaskedAnswers,
+}
+
+/// CR 732.2a: what a run does with a recorded answer whose prompt never comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnaskedAnswers {
+    /// It stays pending: the run holds a repetition to its recorded game choices.
+    Pending,
+    /// It lapses: the run asks only whether the plays can be made.
+    Lapse,
 }
 
 /// CR 401.2 + CR 732.2a: what a take's re-performed repetition does about the cards hidden from
@@ -1805,7 +1817,14 @@ impl FrameEnd {
             reanswered: None,
             judging: Default::default(),
             reveal: Default::default(),
+            stop: Default::default(),
+            answers: UnaskedAnswers::Pending,
         }
+    }
+
+    /// The first item the run's last repetition had not made when it refused.
+    fn stopped_at(&self) -> Option<usize> {
+        self.stop.get()
     }
 
     /// CR 732.2a: what the run's statement states for the repetition at 0-based `index`.
@@ -3330,8 +3349,13 @@ fn replay_cycle_ordered(
 ) -> Result<Vec<String>, OfferRefusal> {
     let mut judge = Judge::of(replay, end);
     let started = seats(replay);
+    let mut done = vec![false; items.len()];
     let out = replay_cycle_judged(
-        replay, items, end, choices, frames, events, stop, declared, &mut judge,
+        replay, items, end, choices, frames, events, stop, declared, &mut judge, &mut done,
+    );
+    end.stop.set(
+        out.is_err()
+            .then(|| done.iter().position(|made| !made).unwrap_or(items.len())),
     );
     match (out, judge) {
         (Err(refusal), Some(judge)) if refusal != OfferRefusal::RepetitionDiverged => {
@@ -3359,8 +3383,9 @@ fn replay_cycle_judged(
     mut stop: Option<&mut PointStop<'_>>,
     declared: Declared<'_>,
     judge: &mut Option<Judge>,
+    done: &mut [bool],
 ) -> Result<Vec<String>, OfferRefusal> {
-    let mut done = vec![false; items.len()];
+    let lapse = end.answers == UnaskedAnswers::Lapse;
     let mut performed = Vec::new();
     let mut last_priority: Option<GameState> = None;
     let start = play_trace::WindowKey::of(replay);
@@ -3426,8 +3451,8 @@ fn replay_cycle_judged(
         // A trigger's targets are set once it is on the stack, so they are read at priority.
         match replay.waiting_for {
             WaitingFor::Priority { .. } => {
-                if let Some(candidates) = pending_answers(items, &done) {
-                    announced_declared(replay, end, &seen, items, &mut done, candidates, declared)?;
+                if let Some(candidates) = pending_answers(items, done) {
+                    announced_declared(replay, end, &seen, items, done, candidates, declared)?;
                 }
                 seen = replay.stack.iter().map(|entry| entry.id).collect();
             }
@@ -3435,7 +3460,7 @@ fn replay_cycle_judged(
             WaitingFor::TriggerTargetSelection { .. } => seen.extend(replay.pending_trigger_entry),
             _ => {}
         }
-        let pending = pending_answers(items, &done);
+        let pending = pending_answers(items, done);
         let next = pending.as_ref().map(|candidates| candidates.start);
         if let WaitingFor::Priority { player } = replay.waiting_for {
             if let Some(frames) = frames.as_deref_mut() {
@@ -3449,8 +3474,9 @@ fn replay_cycle_judged(
                         end.came_round(replay, record);
                     }
                 });
-                if cycle_complete(items, &done)
-                    || (end.departed(replay) && only_answers_unmade(items, &done))
+                // CR 732.2a: a lapsing run comes round once its plays are made.
+                if cycle_complete(items, done)
+                    || ((lapse || end.departed(replay)) && only_answers_unmade(items, done))
                 {
                     if let Some(judge) = judge.take() {
                         judge.finish(replay, end, None)?;
@@ -3462,6 +3488,17 @@ fn replay_cycle_judged(
             // CR 117.4: passing on an empty stack ends the step, so only a period inside one step
             // goes past it.
             let next = match &pending {
+                // CR 732.2a: a lapsing run's answers whose prompt has not come by the holder's
+                // priority at the frame's depth lapse, and the next play is due.
+                Some(range)
+                    if lapse
+                        && end.reach == PeriodReach::InStep
+                        && end.depth_at(replay) <= end.depth
+                        && range.end < items.len() =>
+                {
+                    done[range.clone()].fill(true);
+                    Some(range.end)
+                }
                 Some(range)
                     if end.reach == PeriodReach::InStep
                         && replay.stack.is_empty()
@@ -3525,7 +3562,7 @@ fn replay_cycle_judged(
                     replay,
                     end,
                     items,
-                    &mut done,
+                    done,
                     candidates.clone(),
                     declared,
                     events,
@@ -3545,7 +3582,7 @@ fn replay_cycle_judged(
                     done[at] = true;
                     continue;
                 }
-                answer(replay, end, items, &mut done, candidates, choices, events)?
+                answer(replay, end, items, done, candidates, choices, events)?
             }
         };
         if !answered {
@@ -3571,7 +3608,7 @@ fn replay_cycle_judged(
             }
             // CR 514.1 + CR 732.2a: a cleanup discard the record does not answer.
             if let Some(action) =
-                declared_cleanup_discard(replay, end, items, &mut done, choices, declared)?
+                declared_cleanup_discard(replay, end, items, done, choices, declared)?
             {
                 step(
                     replay,
@@ -3584,7 +3621,7 @@ fn replay_cycle_judged(
             }
             // CR 603.3b + CR 732.2a: an order the record made answers the triggers it names.
             if let Some((order, seat)) =
-                related_order(replay, end, items, &mut done).zip(replay.waiting_for.acting_player())
+                related_order(replay, end, items, done).zip(replay.waiting_for.acting_player())
             {
                 step(
                     replay,

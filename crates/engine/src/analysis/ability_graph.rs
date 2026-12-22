@@ -45,8 +45,9 @@ use crate::game::mana_payment::{shard_to_mana_type, ShardRequirement};
 use crate::game::triggers::trigger_definition_functions_in_zone;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, DamageKindFilter, Effect,
-    ManaProduction, PlayerFilter, QuantityExpr, ReplacementDefinition, StaticDefinition,
-    TapStateChange, TargetFilter, TriggerDefinition, TypeFilter, VoteSubject,
+    FilterProp, ManaProduction, OriginConstraint, PlayerFilter, QuantityExpr,
+    ReplacementDefinition, StaticDefinition, TapStateChange, TargetFilter, TriggerDefinition,
+    TypeFilter, VoteSubject,
 };
 use crate::types::card::CardFace;
 use crate::types::card_type::{CardType, CoreType};
@@ -426,6 +427,21 @@ impl NodeScope<'_> {
 fn choice_zones(filter: &TargetFilter, origin: Option<Zone>) -> Vec<Zone> {
     if let Some(zone) = origin {
         return vec![zone];
+    }
+    // CR 109.2: an `Or` chooses in each branch's zones; a branch in any zone makes it any zone.
+    if let TargetFilter::Or { filters } = filter {
+        let mut zones = Vec::new();
+        for branch in filters.iter().map(|f| choice_zones(f, None)) {
+            if branch.is_empty() {
+                return branch;
+            }
+            for zone in branch {
+                if !zones.contains(&zone) {
+                    zones.push(zone);
+                }
+            }
+        }
+        return zones;
     }
     let zones = filter.population_zones();
     if !zones.is_empty() {
@@ -1570,6 +1586,49 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
 // trigger_axis — TriggerMode → consumed event axis (the trigger-edge requirement)
 // ---------------------------------------------------------------------------
 
+/// CR 603.2: an event matching any clause of a disjunctive trigger event matches that trigger
+/// event. Each zone-change half's axis and description, read as the runtime matcher reads them:
+/// the clauses when present, else the scalar half with `zone_change_origin`.
+fn zone_change_halves(trig: &TriggerDefinition) -> Vec<(AxisKey, Option<&TargetFilter>)> {
+    // CR 603.6c: a half whose origin admits the battlefield ("from anywhere" too) watches a move
+    // from it when its description is absent or chooses there: a card type with no zone is a
+    // permanent (CR 109.2), and "this" functions on the battlefield (CR 113.6).
+    fn half(
+        origin: OriginConstraint,
+        destination: Option<Zone>,
+        filter: Option<&TargetFilter>,
+    ) -> Option<(AxisKey, Option<&TargetFilter>)> {
+        let watched = origin.matches_from(&Some(Zone::Battlefield))
+            && filter.is_none_or(|f| {
+                let zones = choice_zones(f, None);
+                zones.is_empty() || zones.contains(&Zone::Battlefield)
+            });
+        zone_change_trigger_axis(watched.then_some(Zone::Battlefield), destination)
+            .map(|axis| (axis, filter))
+    }
+    if trig.zone_change_clauses.is_empty() {
+        let origin = crate::game::trigger_matchers::zone_change_origin(trig, None);
+        half(origin, trig.destination, trig.valid_card.as_ref())
+            .into_iter()
+            .collect()
+    } else {
+        (trig.zone_change_clauses.iter())
+            .filter_map(|c| half(c.origin.clone(), c.destination, c.valid_card.as_ref()))
+            .collect()
+    }
+}
+
+/// The event axes and descriptions a trigger fires on: a zone-change trigger's halves, else its
+/// mode's axis.
+fn trigger_halves(trig: &TriggerDefinition) -> Vec<(AxisKey, Option<&TargetFilter>)> {
+    match trig.mode {
+        TriggerMode::ChangesZone | TriggerMode::ChangesZoneAll => zone_change_halves(trig),
+        _ => (trigger_axis(trig).into_iter())
+            .map(|axis| (axis, trig.valid_card.as_ref()))
+            .collect(),
+    }
+}
+
 /// MEDIUM-1 compile-time drift gate: an exhaustive **no-wildcard** match over all
 /// 170 [`TriggerMode`] variants. A trigger node *consumes* (requires) the event
 /// axis its mode fires on, so a producer of that axis edges into it. Takes the
@@ -1600,7 +1659,7 @@ fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
         // CR 603.6a / 700.4 / 603.6c: zone-change triggers consume the ETB / dies /
         // LTB event axis, disambiguated by the definition's destination/origin.
         TriggerMode::ChangesZone | TriggerMode::ChangesZoneAll => {
-            zone_change_trigger_axis(trig.origin, trig.destination)
+            zone_change_halves(trig).first().map(|(axis, _)| *axis)
         }
         // CR 603.6c: a leaves-the-battlefield trigger consumes the LTB event.
         TriggerMode::LeavesBattlefield => Some(AxisKey::Ltb),
@@ -1799,7 +1858,10 @@ fn trigger_requirements(trig: &TriggerDefinition) -> BTreeSet<AxisKey> {
         return BTreeSet::from([axis, AxisKey::MainPhase]);
     }
     if axis != AxisKey::Damage {
-        return BTreeSet::from([axis]);
+        return trigger_halves(trig)
+            .into_iter()
+            .map(|(axis, _)| axis)
+            .collect();
     }
     match trig.damage_kind {
         // CR 120.2a + CR 506.1: combat damage is dealt in the combat damage step of a combat phase.
@@ -2944,9 +3006,9 @@ fn place_node(
 ) -> Option<AbilityNode> {
     // CR 603.2: a zone-change trigger fires on an event its `valid_card` admits; "this" names the
     // object that has it.
-    if let Some(trigger) = trigger {
-        if let Some(axis) = trigger_axis(trigger).filter(|axis| EVENT_AXES.contains(axis)) {
-            let need = match &trigger.valid_card {
+    for (axis, filter) in trigger.map_or(Vec::new(), trigger_halves) {
+        if EVENT_AXES.contains(&axis) {
+            let need = match filter {
                 Some(TargetFilter::SelfRef) => Need::Own,
                 Some(filter) => Need::Matching(filter.clone()),
                 None => Need::Any,
@@ -3190,9 +3252,25 @@ fn meets(a: &AbilityNode, s: &EventSubject, need: &Need, b: &AbilityNode) -> boo
     match need {
         Need::Any => true,
         Need::Matching(filter) => admits(a, s, filter),
-        Need::Own => names(a, s, &b.own, b, None),
+        Need::Own => !another_than_own(a, s, b) && names(a, s, &b.own, b, None),
         Need::Source => names(a, s, &EventSubject::This, b, None),
     }
+}
+
+/// Whether `s`, chosen by `a`'s source as "another", is excluded from being the object "this"
+/// names on `b`, a node of the same source.
+fn another_than_own(a: &AbilityNode, s: &EventSubject, b: &AbilityNode) -> bool {
+    fn excludes_source(filter: &TargetFilter) -> bool {
+        match filter {
+            TargetFilter::Typed(typed) => typed.properties.contains(&FilterProp::Another),
+            TargetFilter::And { filters } => filters.iter().any(excludes_source),
+            TargetFilter::Or { filters } => filters.iter().all(excludes_source),
+            _ => false,
+        }
+    }
+    a.origin.source == b.origin.source
+        && b.own == EventSubject::This
+        && matches!(s, EventSubject::Chosen { filter, .. } if excludes_source(filter))
 }
 
 /// Whether `a`'s events on `axis` meet one of `b`'s needs on it.
