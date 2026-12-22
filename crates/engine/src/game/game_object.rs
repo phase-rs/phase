@@ -4981,13 +4981,15 @@ impl GameObject {
 
     /// CR 608.2d: "the current answer" — the most recently chosen
     /// colour. Newest (last match), the `.rev()` idiom `chosen_card_name`
-    /// already uses. Called by ONE of `game/filter.rs`'s two `IsChosenColor`
-    /// arms; the other inlines the same `.rev()` scan because its `source` is a
-    /// `SourceContext` carrying its own `chosen_attributes`, not a `GameObject`,
-    /// so it cannot reach this accessor. Also read by
-    /// `game/effects/prevent_damage.rs`'s prevention-shield read, both of
-    /// which want the current answer rather than the historical (CR 607.2d)
-    /// one `chosen_color` returns. Drift guard: if this object can hold more
+    /// already uses. Called by ONE of `game/filter.rs`'s two
+    /// `ChosenColorBy::Source` arms; the other inlines the same `.rev()` scan
+    /// because its `source` is a `SourceContext` carrying its own
+    /// `chosen_attributes`, not a `GameObject`, so it cannot reach this
+    /// accessor. Also read by `game/effects/prevent_damage.rs`'s
+    /// prevention-shield read. These want the current answer rather than the
+    /// historical (CR 607.2d) one `chosen_color` returns; `filter.rs`'s
+    /// `ChosenColorBy::SourceLinked` arm reads the oldest (linked) colour, as
+    /// `chosen_color` does. Drift guard: if this object can hold more
     /// than one `ChosenAttribute::Color` (Wash Out / Prismatic Strands
     /// recast, or a re-activated persisting chooser), `chosen_color` and
     /// `current_chosen_color` can disagree — that disagreement is the whole

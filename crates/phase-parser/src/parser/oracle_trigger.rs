@@ -17185,7 +17185,9 @@ fn conjoin_filter_property(filter: TargetFilter, prop: FilterProp) -> TargetFilt
 /// Paradise Plume). The whole modifier must be that phrase.
 fn parse_chosen_color_spell_modifier(modifier: &str) -> Option<FilterProp> {
     all_consuming(value(
-        FilterProp::CHOSEN_COLOR,
+        FilterProp::IsChosenColor {
+            chosen_by: crate::types::ability::ChosenColorBy::SourceLinked,
+        },
         tag::<_, _, OracleError<'_>>("of the chosen color"),
     ))
     .parse(modifier.trim())
@@ -24353,7 +24355,24 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         }
 
         // Fall back to the classic type-phrase parser for bare type filters.
-        let (filter, _rest) = parse_type_phrase_folding(payload);
+        let (filter, rest) = parse_type_phrase_folding(payload);
+        // CR 607.2d: "spell of the chosen color" restricts colour only, so the
+        // `Card` read from the head noun "spell" is not a type restriction.
+        let filter = match parse_chosen_color_spell_modifier(rest) {
+            Some(prop) => {
+                let filter = match filter {
+                    TargetFilter::Typed(mut typed) => {
+                        typed
+                            .type_filters
+                            .retain(|ty| !matches!(ty, TypeFilter::Card));
+                        TargetFilter::Typed(typed)
+                    }
+                    other => other,
+                };
+                conjoin_filter_property(filter, prop)
+            }
+            None => filter,
+        };
         let filter = if is_another {
             add_another_prop(filter)
         } else {
@@ -25741,12 +25760,6 @@ fn x_in_cost_modifier(modifier: &str, slot: CostSlot) -> Option<TargetFilter> {
 /// definition in a single place.
 pub(crate) fn parse_post_spell_modifier(modifier: &str) -> Option<TargetFilter> {
     use crate::types::ability::{FilterProp, TypedFilter};
-
-    if let Some(prop) = parse_chosen_color_spell_modifier(modifier) {
-        return Some(TargetFilter::Typed(
-            TypedFilter::default().properties(vec![prop]),
-        ));
-    }
 
     // CR 715.2a: The post-spell path recognizes only the Adventure qualifier.
     // Other relative clauses must fall through to the existing type-phrase

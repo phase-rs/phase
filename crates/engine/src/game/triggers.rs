@@ -4820,6 +4820,11 @@ fn collect_matching_triggers_inner(
             .map(|(i, (kind, def))| (printed_trigger_count + i, None, def, Some(*kind))),
     );
     for (trig_idx, definition_ref, trig_def, granted_keyword_kind) in all_triggers {
+        // CR 607.5a: a gained ability without its linked choice is undefined.
+        // Skipped before any batch or constraint bookkeeping.
+        if gained_without_linked_color(definition_ref.as_ref(), trig_def) {
+            continue;
+        }
         let source_context = source_context_for_definition(&source_context, trig_def);
         // Evaluation-only twin of `source_context` (same granter stamp).
         let match_context = source_context_for_definition(&match_source_context, trig_def);
@@ -28434,6 +28439,29 @@ fn record_trigger_fired(
         Some(&definition_ref),
         event,
     );
+}
+
+/// CR 607.5a + CR 607.2d: whether this occurrence was gained in layer 6 and
+/// reads the linked colour choice. The object's stored colour belongs to its own
+/// linked pair, never to a gained ability.
+fn gained_without_linked_color(
+    definition_ref: Option<&TriggerDefinitionRef>,
+    trig_def: &TriggerDefinition,
+) -> bool {
+    use crate::types::ability::{AbilityProvenance, ChosenColorBy};
+
+    definition_ref.and_then(|definition_ref| definition_ref.occurrence.provenance())
+        == Some(AbilityProvenance::Granted)
+        && trig_def.valid_card.as_ref().is_some_and(|filter| {
+            crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
+                matches!(
+                    prop,
+                    FilterProp::IsChosenColor {
+                        chosen_by: ChosenColorBy::SourceLinked
+                    }
+                )
+            })
+        })
 }
 
 /// CR 607.2a: Bind the reader to the occurrence of the characteristic

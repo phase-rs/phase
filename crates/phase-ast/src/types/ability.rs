@@ -8079,6 +8079,9 @@ pub enum ChosenColorBy {
     #[default]
     Source,
     ObjectController,
+    /// CR 607.2d: the source's LINKED choice, the colour its own "choose a
+    /// color" ability recorded, not a later answer another ability stored.
+    SourceLinked,
 }
 
 impl ChosenColorBy {

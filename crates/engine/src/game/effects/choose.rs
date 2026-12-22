@@ -1002,9 +1002,10 @@ fn apply_choice_attributes(
     //     `chosen_color()` for a linked anaphoric reader whose own chooser was
     //     suppressed.
     //   - `GameObject::current_chosen_color()` — "the current answer". Newest
-    //     (last match): `game/filter.rs`'s two `IsChosenColor` arms and
+    //     (last match): `game/filter.rs`'s two `ChosenColorBy::Source` arms and
     //     `game/effects/prevent_damage.rs`'s prevention-shield read all want the
-    //     most recent choice, not the historical one.
+    //     most recent choice, not the historical one. `filter.rs`'s
+    //     `ChosenColorBy::SourceLinked` arm reads the oldest (linked) colour.
     //
     // CR 400.7 covers why the list can hold more than one entry at all: a spell
     // recast after returning from the graveyard (Wash Out via Regrowth,

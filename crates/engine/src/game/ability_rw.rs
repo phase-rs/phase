@@ -4676,7 +4676,9 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor {
-            chosen_by: crate::types::ability::ChosenColorBy::Source,
+            chosen_by:
+                crate::types::ability::ChosenColorBy::Source
+                | crate::types::ability::ChosenColorBy::SourceLinked,
         }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
