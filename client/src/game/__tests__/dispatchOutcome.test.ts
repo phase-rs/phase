@@ -791,4 +791,31 @@ describe("a dialog prompt's answer while it animates", () => {
     expect(useGameStore.getState().waitingFor).toBe(choiceState.waiting_for);
     expect(useUiStore.getState().answeredPrompt).toBeNull();
   });
+
+  it("keeps the dialog up while this player is still being asked", async () => {
+    const again = { ...choiceState, waiting_for: { ...choiceState.waiting_for } };
+    seed({
+      submitAction: vi.fn().mockResolvedValue(lifeLoss),
+      getSnapshot: vi.fn(async () => ({ state: again, legalResult: legal, seq: nextSnapshotSeq() })),
+    });
+    useGameStore.setState({ gameState: choiceState, waitingFor: choiceState.waiting_for });
+    const play = hold();
+
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+    expect(useUiStore.getState().answeredPrompt).toBeNull();
+
+    play.resolve();
+    await pending;
+  });
+
+  it("leaves the dialog alone when the answer is refused", async () => {
+    seed({ submitAction: vi.fn().mockRejectedValue(new Error("not now")) });
+    useGameStore.setState({ gameState: choiceState, waitingFor: choiceState.waiting_for });
+
+    await dispatchAction(answer, 0).catch(() => undefined);
+
+    expect(useGameStore.getState().waitingFor).toBe(choiceState.waiting_for);
+    expect(useUiStore.getState().answeredPrompt).toBeNull();
+  });
 });

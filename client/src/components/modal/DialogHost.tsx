@@ -197,11 +197,13 @@ export function DialogHost({ children }: { children: ReactNode }) {
   const setAnsweredPrompt = useUiStore((s) => s.setAnsweredPrompt);
   const answered = answeredPrompt != null && !hasUiDialog && !clickThrough
     && (answeredPrompt === waitingFor || !(isDialogVisibleFor(waitingFor) && canActForWaitingState));
+  // A boolean, so prompts that follow in quick succession don't restart the wait.
+  const passed = answeredPrompt != null && answeredPrompt !== waitingFor;
   useEffect(() => {
-    if (answeredPrompt == null || answeredPrompt === waitingFor) return;
+    if (!passed) return;
     const timer = setTimeout(() => setAnsweredPrompt(null), ANSWERED_EXIT_MS);
     return () => clearTimeout(timer);
-  }, [answeredPrompt, waitingFor, setAnsweredPrompt]);
+  }, [passed, setAnsweredPrompt]);
   const anchored = dialogVisible;
   // Any mana-payment panel is bottom-anchored and can overlap the very lands /
   // creatures the player must tap to pay (manual mana, convoke, improvise). Unlike

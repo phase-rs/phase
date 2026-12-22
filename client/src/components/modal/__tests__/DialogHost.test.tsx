@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DialogHost, isClickThroughWaitingFor } from "../DialogHost.tsx";
 import { DialogShell } from "../DialogShell.tsx";
@@ -493,6 +493,21 @@ describe("DialogHost around an answered prompt", () => {
 
     act(() => setWaitingFor(priority));
     expect(shown().className).toContain("invisible");
+  });
+
+  it("forgets the answer after the exit, however fast the prompts change", () => {
+    vi.useFakeTimers();
+    try {
+      mount();
+      act(() => useUiStore.setState({ answeredPrompt: asked }));
+      for (let i = 0; i < 4; i++) {
+        act(() => setWaitingFor({ ...priority }));
+        act(() => { vi.advanceTimersByTime(150); });
+      }
+      expect(useUiStore.getState().answeredPrompt).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the next prompt, and a dialog the player opened", () => {
