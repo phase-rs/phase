@@ -29,7 +29,8 @@ describe("MobilePhaseChip", () => {
   it.each([
     ["the viewer's seat color when the viewer shares the active team's turn", { active: 1, side: [0, 1], color: 0 }],
     // LOTR: The Two Towers Horde: the two commanders take the side's turns alternately.
-    ["the active player's seat color on another side's turn", { active: 3, side: [2, 3], color: 3 }],
+    ["the active player's seat color on another side's shared turn", { active: 3, side: [2, 3], color: 3 }],
+    ["a lone opponent's seat color on their turn", { active: 3, side: [3], color: 3 }],
   ])("uses %s", (_name, { active, side, color }) => {
     const { gameMode, gameState } = useGameStore.getState();
     useGameStore.setState({
