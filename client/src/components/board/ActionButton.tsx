@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -118,6 +118,37 @@ function useSettledRows(rows: ReactNode, pending: boolean): { rows: ReactNode; h
     return () => window.clearTimeout(timer);
   }, [holding, left]);
   return { rows: holding ? settled.current : rows, holding };
+}
+
+/**
+ * The line over the action rail while a blocker waits for its attacker. It opens
+ * above the rail, or below it when the player has put the rail too near the top
+ * of the screen for the line to fit.
+ */
+function BlockPrompt({ text }: { text: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [below, setBelow] = useState(false);
+  // Moving or resizing the rail changes the room above it.
+  const flexLayout = usePreferencesStore((s) => s.flexLayout);
+  useLayoutEffect(() => {
+    const fit = () => {
+      const prompt = ref.current;
+      const rail = prompt?.offsetParent;
+      if (!prompt || !rail || !prompt.offsetHeight) return;
+      // Screen pixels: the rail may be drawn scaled. The 12 is the `mb-3` gap.
+      const { height } = prompt.getBoundingClientRect();
+      const gap = (12 * height) / prompt.offsetHeight;
+      setBelow(rail.getBoundingClientRect().top < height + gap);
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [flexLayout, text]);
+  return (
+    <div ref={ref} className={`pointer-events-none absolute right-0 w-max max-w-[calc(100vw-2rem)] rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg ${below ? "top-full mt-3" : "bottom-full mb-3"}`}>
+      {text}
+    </div>
+  );
 }
 
 export function ActionButton() {
@@ -684,9 +715,7 @@ export function ActionButton() {
       </div>
 
       {mode === "combat-blockers" && pendingBlocker !== null && (
-        <div className="pointer-events-none absolute bottom-full right-0 mb-3 w-max max-w-[calc(100vw-2rem)] rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg">
-          {t("actionButton.selectAttackerForBlocker")}
-        </div>
+        <BlockPrompt text={t("actionButton.selectAttackerForBlocker")} />
       )}
 
       {showTargetPicker && (

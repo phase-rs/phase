@@ -203,27 +203,28 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
 }
 
 /** Load a scene through the shipped Load Game State UI and wait for the board. */
-export async function openScene(page: Page, scene: PhoneScene, seats: number, layout: "auto" | "split" = "auto"): Promise<void> {
-  await openSave(page, JSON.stringify(sceneState(scene, seats)), layout);
+export async function openScene(page: Page, scene: PhoneScene, seats: number, layout: "auto" | "split" = "auto", preferences: object = {}): Promise<void> {
+  await openSave(page, JSON.stringify(sceneState(scene, seats)), layout, preferences);
 }
 
 /** Load a saved game through the same UI. */
-export async function openSave(page: Page, save: string, layout: "auto" | "split" = "auto"): Promise<void> {
+export async function openSave(page: Page, save: string, layout: "auto" | "split" = "auto", preferences: object = {}): Promise<void> {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
-  await page.addInitScript((multiplayerBoardLayout) => {
+  await page.addInitScript(([multiplayerBoardLayout, preferences]) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
         language: "en", multiplayerSplitLayoutNudgeDismissed: true, dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
         animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none", nativeEngineEnabled: false,
         priorityPassingMode: "FullControl", logPanelLastChoice: "closed", cardPreviewMode: "side", multiplayerBoardLayout,
+        ...preferences,
       },
     }));
-  }, layout);
+  }, [layout, preferences] as const);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(save);

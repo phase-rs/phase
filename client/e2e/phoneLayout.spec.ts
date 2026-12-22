@@ -556,6 +556,29 @@ for (const { width, height } of PHONES) {
       }
     });
 
+    test("a small action rail near the top of the screen keeps the whole block prompt on screen", async ({ page }) => {
+      await openScene(page, "blockers", 2, "auto", { flexLayout: {
+        activePreset: "custom", widgets: { actionRail: { dx: 0, dy: -2000 } }, opponentHudByTableSize: {}, scales: { actionRail: 0.6 }, cellAlign: {},
+      } });
+      await page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Grizzly Bears" }).first().tap();
+      const prompt = page.getByText("Select the attacker this blocker should defend against");
+      await prompt.waitFor();
+      const handle = (await prompt.elementHandle())!;
+      const { actionButton } = JSON.parse(readFileSync(new URL("../src/i18n/locales/es/game.json", import.meta.url), "utf8")) as { actionButton: { selectAttackerForBlocker: string } };
+      // The longest string, then a resize so the line is placed again for its new height.
+      await handle.evaluate((element, text) => {
+        element.textContent = text;
+        window.dispatchEvent(new Event("resize"));
+      }, actionButton.selectAttackerForBlocker);
+      // The text's own rectangle, so a box that lets its line run out of it does not pass.
+      await expect.poll(() => handle.evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const { left, top, right, bottom } = range.getBoundingClientRect();
+        return element.isConnected && left >= 0 && top >= 0 && right <= window.innerWidth && bottom <= window.innerHeight;
+      })).toBe(true);
+    });
+
     test("the menu page's header icons and social links are 44px to a finger", async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.route("**/card-data.json", (route) => route.fulfill({ json: {} }));
