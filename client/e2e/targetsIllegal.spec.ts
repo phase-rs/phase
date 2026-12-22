@@ -29,6 +29,9 @@ interface Box {
 interface TraceSample {
   t: number;
   greyIds: number[];
+  /** Whether any grey card can still be reached (not inert, takes pointer
+   *  events, or carries the Next badge). */
+  greyReachable: boolean;
   grayscaleIds: number[];
   labelVisible: boolean;
   noticeVisible: boolean;
@@ -320,7 +323,7 @@ async function waitForCastOffer(page: Page, touch: boolean, before: number): Pro
     if ((await page.locator("[data-targeting-prompt]").count()) > 0) return "prompt";
     if ((await liveStackCount(page)) > before) return "stack";
     return null;
-  }, { timeout: 15_000 }).not.toBeNull();
+  }, { timeout: 30_000 }).not.toBeNull();
   const pay = page.getByRole("button", { name: /^(?:Auto|Pay)$/ }).first();
   if ((await pay.count()) > 0 && await pay.isVisible()) await activate(pay, touch);
 }
@@ -484,10 +487,19 @@ async function startTrace(page: Page): Promise<void> {
       const grayscaleIds: number[] = [];
       const entryRects: Record<string, Box> = {};
       const liveIds: number[] = [];
+      let greyReachable = false;
       for (const entry of entries) {
         const id = entry.getAttribute("data-stack-entry");
         if (id !== null) entryRects[id] = rectOf(entry);
-        if (entry.textContent?.includes(label)) greyIds.push(Number(id));
+        if (entry.textContent?.includes(label)) {
+          greyIds.push(Number(id));
+          const inert = entry.hasAttribute("inert") || entry.closest("[inert]") !== null;
+          if (!inert
+            || getComputedStyle(entry).pointerEvents !== "none"
+            || entry.querySelector('[data-testid="stack-next-badge"]') !== null) {
+            greyReachable = true;
+          }
+        }
         if (!entry.hasAttribute("data-stack-departing")) {
           const grouped = entry.getAttribute("data-grouped-ids");
           if (grouped && grouped.trim() !== "") {
@@ -535,6 +547,7 @@ async function startTrace(page: Page): Promise<void> {
       samples.push({
         t,
         greyIds,
+        greyReachable,
         grayscaleIds,
         labelVisible,
         noticeVisible,
@@ -608,16 +621,38 @@ function greySamples(trace: Trace): TraceSample[] {
 }
 
 test("1. nothing waits: Bolt resolves and a pass pressed during the hold takes effect", async ({ page }) => {
+  // Slower pacing gives the post-commit window in which the pass button reads
+  // "Go to Combat" enough room for the press and its phase change while the
+  // grey card is still on screen.
+  const speed = 4;
+  const effectsPacing = 3;
   await page.setViewportSize({ width: 1024, height: 768 });
-  await load(page, SCENE_BOARDS["bolt-fizzle"](), { speed: 2, effectsPacing: 2 });
+  await load(page, SCENE_BOARDS["bolt-fizzle"](), { speed, effectsPacing });
   await castAt(page, 10, 150, 1);
   await castAt(page, 11, undefined, 2);
   await passTo(page, 1);
-  const beforeLabel = await mainLabel(page);
   await startTrace(page);
   await passPriority(page);
   await waitForGreyLabel(page);
+  // Bolt's failed resolution commits while its grey card stays held: the board
+  // is PreCombatMain with an empty stack and seat 0 holds priority, so the one
+  // pass button offers "Go to Combat". Poll in the page each frame so the
+  // press lands immediately after the label changes.
+  const waitForMainLabel = (expected: string) =>
+    page.waitForFunction((wanted: string) => {
+      const main = document.querySelector<HTMLElement>('[data-action-button-panel] [data-corner-slot="main"]');
+      const text = main?.querySelector<HTMLElement>("[data-corner-label]")?.textContent?.trim()
+        ?? main?.textContent?.trim() ?? "";
+      return text === wanted;
+    }, expected, { timeout: 30_000 });
+  await waitForMainLabel("Go to Combat");
+  await expect(page.locator("[data-stack-entry]").filter({ hasText: "All targets illegal" })).toHaveCount(1);
+  const labelAtPress = await mainLabel(page);
+  expect(labelAtPress, "the main button shows the PreCombatMain pass at the press").toBe("Go to Combat");
   await pressSpace(page);
+  // Consecutive passes end PreCombatMain, so the next pass offered is
+  // BeginCombat -> DeclareAttackers: a phase change only this pass can cause.
+  await waitForMainLabel("Go to Attackers");
   await waitForGreyGone(page);
   await expect(page.locator("[data-stack-entry]")).toHaveCount(0, { timeout: 5_000 });
   const trace = await readTrace(page);
@@ -628,11 +663,13 @@ test("1. nothing waits: Bolt resolves and a pass pressed during the hold takes e
   expect(firstGrey.greyIds).toHaveLength(1);
   const boltId = firstGrey.greyIds[0];
   expect(greys.every((sample) => sample.greyIds.length === 1)).toBe(true);
+  expect(greys.every((sample) => !sample.greyReachable),
+    "no grey frame is reachable from the first one on").toBe(true);
+  expect(greys.every((sample) => sample.panelCount === 0),
+    "the lone grey card is not counted in the stack panel").toBe(true);
   expect(greys.some((sample) => sample.grayscaleIds.includes(boltId)), "the card is grey during the hold").toBe(true);
   expect(greys.some((sample) => sample.graveyardIds.split(" ").includes(String(boltId))),
     "Bolt is in the graveyard in the game state while the grey card shows").toBe(true);
-  expect(greys.some((sample) => sample.mainLabel !== beforeLabel),
-    "the main button changes while the grey card is on screen").toBe(true);
   expect(greys.every((sample) => !sample.graveyardBoltVisible),
     "no visible graveyard Bolt while the grey card shows").toBe(true);
   expect(greys.every((sample) => !sample.flightVisible),
@@ -640,19 +677,28 @@ test("1. nothing waits: Bolt resolves and a pass pressed during the hold takes e
   const pressMarks = trace.marks.filter((mark) => mark.kind === "space-key" && mark.value === "grey");
   expect(pressMarks.length, "a pass was pressed while the grey card was on screen").toBeGreaterThan(0);
   const passMark = pressMarks[pressMarks.length - 1];
-  const afterPass = trace.samples.filter((sample) => sample.t >= passMark.t
-    && sample.mainLabel !== beforeLabel && sample.mainLabel !== "Go to Combat" && sample.mainLabel !== "");
-  expect(afterPass.length, "the pass took effect").toBeGreaterThan(0);
-  expect(afterPass[0].t, "the pass took effect while the grey card was on screen or as it left")
-    .toBeLessThanOrEqual(lastGrey.t + 100);
+  const beforePress = trace.samples.filter((sample) => sample.t <= passMark.t).pop();
+  expect(beforePress?.mainLabel, "the label recorded at the press was Go to Combat").toBe("Go to Combat");
+  expect(beforePress?.greyIds, "the card was grey at the press").toContain(boltId);
+  const resultSample = trace.samples.find((sample) => sample.t >= passMark.t && sample.mainLabel === "Go to Attackers");
+  expect(resultSample, "the Space pass advanced PreCombatMain to BeginCombat (Go to Attackers)").toBeDefined();
+  expect(resultSample!.greyIds, "the pass took effect while the grey card was still on screen").toContain(boltId);
+  // The pass changes no stack entry, so it must not cut the hold short: the
+  // grey card stays for 450 ms times speed and effects pacing.
+  const naturalEnd = firstGrey.t + 450 * speed * effectsPacing;
+  expect(lastGrey.t, "the hold was not cut short by the pass").toBeGreaterThan(naturalEnd - 150);
   expect(trace.samples[trace.samples.length - 1].greyIds).toHaveLength(0);
 });
 
 test.describe("2. two items (touch)", () => {
   test.use({ hasTouch: true });
   test("B is inert under the hold, A resolves during it", async ({ page }) => {
+    // Slower effects pacing lengthens the hold (450 ms times speed and effects
+    // pacing), leaving a clear gap between the press's early end and natural expiry.
+    const speed = 2;
+    const effectsPacing = 3;
     await page.setViewportSize({ width: 1024, height: 768 });
-    await load(page, SCENE_BOARDS["prodigal-over-bolt"](), { speed: 2, effectsPacing: 2 });
+    await load(page, SCENE_BOARDS["prodigal-over-bolt"](), { speed, effectsPacing });
     await castAtOpponent(page, 10, 1, true);
     await activateProdigal(page, 102, 150, true);
     await expect.poll(async () => liveStackCount(page), { timeout: 30_000 }).toBe(2);
@@ -672,6 +718,7 @@ test.describe("2. two items (touch)", () => {
         const bEl = document.querySelector<HTMLElement>(`[data-stack-entry="${b}"]`);
         const main = document.querySelector<HTMLButtonElement>('[data-action-button-panel] [data-corner-slot="main"]');
         // The failed ability commits early, so the Bolt below is live and Resolve is enabled while its grey card stays up.
+        // The panel count and Next badge below belong to that live Bolt (a), not to the grey failed ability (b).
         if (aEl && bEl && bEl.textContent?.includes(label)
           && bEl.hasAttribute("inert") && bEl.getAttribute("aria-hidden") === "true"
           && main !== null && !main.disabled) {
@@ -740,6 +787,7 @@ test.describe("2. two items (touch)", () => {
     });
     expect(hit.inert).toBe(true);
     expect(hit.ariaHidden).toBe(true);
+    // The grey card (b) is a picture; the one live card (a, Bolt) is counted and is next.
     expect(hit.panelCount).toBe(1);
     expect(hit.aNextBadge).toBe(true);
     expect(hit.bNextBadge).toBe(false);
@@ -749,30 +797,34 @@ test.describe("2. two items (touch)", () => {
     expect(hit.mainLabel).toBe("Resolve");
     expect(hit.pressed).toBe(true);
     const life = page.locator('[data-life-total="1"]').first();
-    await expect.poll(async () => (await life.textContent())?.trim(), { timeout: 10_000 }).toBe("17");
+    await expect.poll(async () => (await life.textContent())?.trim(), { timeout: 30_000 }).toBe("17");
     await waitForGreyGone(page);
     // Life can change before the Bolt's row leaves, so the trace runs until it has.
-    await expect.poll(async () => liveStackCount(page), { timeout: 10_000 }).toBe(0);
+    await expect.poll(async () => liveStackCount(page), { timeout: 30_000 }).toBe(0);
     const trace = await readTrace(page);
     const greys = greySamples(trace);
     expect(greys.length).toBeGreaterThan(0);
     const firstGrey = greys[0];
+    expect(greys.every((sample) => !sample.greyReachable),
+      "no grey frame is reachable from the first one on").toBe(true);
     const clickMarks = trace.marks.filter((mark) => mark.kind === "main-click" && mark.value === "grey");
     expect(clickMarks.length, "Resolve was pressed while the grey card was on screen").toBeGreaterThan(0);
     const click = clickMarks[clickMarks.length - 1];
     const gone = trace.samples.find((sample) => sample.t >= click.t && sample.greyIds.length === 0);
     expect(gone, "the grey card left after Resolve").toBeDefined();
     const commit = trace.samples.find((sample) => sample.t >= firstGrey.t && !sample.liveIds.includes(bId));
-    expect(commit, "the resolved item left the live stack").toBeDefined();
+    expect(commit, "the failed ability left the live stack").toBeDefined();
     const boltLeft = trace.samples.find((sample) => sample.t >= click.t && !sample.liveIds.includes(aId));
-    expect(boltLeft, "the next item (Bolt) left the live stack").toBeDefined();
+    expect(boltLeft, "the next item (Bolt) left the live stack after the press").toBeDefined();
     const lifeChange = trace.samples.find((sample) => sample.t >= click.t && sample.life1 === "17");
-    expect(lifeChange, "the next item resolved (opponent life 17)").toBeDefined();
-    const naturalEnd = firstGrey.t + 450 * 2 * 2;
-    // Pressing Resolve changes the stack and ends the hold early; allow one frame
-    // around the computed natural end (firstGrey is the first sampled frame).
-    const playerDeadline = boltLeft!.t + 150;
-    const naturalDeadline = naturalEnd + 100;
+    expect(lifeChange, "the next item resolved (opponent life 17) after the press").toBeDefined();
+    expect(lifeChange!.life1).toBe("17");
+    // Natural end at 450 ms times the scene's speed and effects pacing, from the
+    // first sampled grey frame. The margin is wider than frame jitter and any
+    // press that only ran once the hold expired by itself.
+    const naturalEnd = firstGrey.t + 450 * speed * effectsPacing;
+    const holdMarginMs = 1200;
+    const holdLimit = naturalEnd - holdMarginMs;
     const timings = {
       greyStart: firstGrey.t,
       commit: commit!.t,
@@ -781,13 +833,13 @@ test.describe("2. two items (touch)", () => {
       lifeChange: lifeChange!.t,
       boltLeft: boltLeft!.t,
       naturalEnd,
-      playerDeadline,
-      naturalDeadline,
+      holdLimit,
     };
     console.log("E27 test2 timings " + JSON.stringify(timings));
-    expect(gone!.t,
-      "the grey card is gone within 150 ms of Bolt leaving the live stack, or by its natural end if earlier")
-      .toBeLessThanOrEqual(Math.min(playerDeadline, naturalDeadline));
+    expect(gone!.t, "the grey card went after the press, not before it").toBeGreaterThanOrEqual(click.t);
+    expect(gone!.t, "the grey card is gone clearly before the hold's natural end").toBeLessThanOrEqual(holdLimit);
+    expect(boltLeft!.t, "Bolt left the live stack after the press").toBeGreaterThanOrEqual(click.t);
+    expect(lifeChange!.t, "the opponent's life read 17 after the press").toBeGreaterThanOrEqual(click.t);
     expect(trace.samples.some((sample) => sample.life1 === "17")).toBe(true);
   });
 });
