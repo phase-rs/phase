@@ -8669,7 +8669,8 @@ const LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESTORE_ERROR: &str = "RESTORE_INCOMPATI
 /// entrants have all been delivered, or remaining entrants that no such
 /// replacement reaches and whose pre-entry board the save already carries (a
 /// Devour cohort). Staged batches decide every member before delivery and are
-/// not affected.
+/// not refused; one from an older writer carries no pre-choice life totals, so
+/// its remaining conditions read current life, as that writer did.
 fn refuse_legacy_unstaged_battlefield_batches(state: &GameState) -> Result<(), String> {
     for frame in state.resolution_stack.frames.iter() {
         let ResolutionFrame::BatchDelivery(batch) = frame else {
