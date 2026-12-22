@@ -58487,6 +58487,8 @@ mod malcolm_blight_x {
         TappedElves,
         TappedElvesAndMystic,
         TappedElvesAndMysticUnderTotem,
+        TappedElvesAndRuby(PlayerId),
+        RubyAgainstTwoTaxes,
         SickElves,
         ElvesAgainstTwoTaxes,
         MarwynAgainstTwoTaxes,
@@ -58512,6 +58514,28 @@ mod malcolm_blight_x {
         // CR 602.5: Totem prohibits activating even the untapped Mystic.
         for life in [4, 1_000] {
             check_offer(life, Mana::TappedElvesAndMysticUnderTotem);
+        }
+    }
+
+    #[test]
+    fn opposing_ruby_does_not_discount_soul_or_require_trying_x() {
+        // CR 109.5: "you" on the Medallion refers to its controller.
+        for life in [4, 1_000] {
+            check_offer(life, Mana::TappedElvesAndRuby(P1));
+        }
+    }
+
+    #[test]
+    fn own_ruby_offsets_thalia_and_soul_resolves() {
+        for life in [4, 1_000] {
+            check_offer(life, Mana::TappedElvesAndRuby(P0));
+        }
+    }
+
+    #[test]
+    fn own_ruby_leaves_one_of_two_taxes_unpaid_without_trying_x() {
+        for life in [4, 1_000] {
+            check_offer(life, Mana::RubyAgainstTwoTaxes);
         }
     }
 
@@ -58548,10 +58572,19 @@ mod malcolm_blight_x {
         let feed = s.add_real_card(P0, "Feed the Swarm", Zone::Library, db);
         if matches!(
             mana,
-            Mana::ElvesAgainstTwoTaxes | Mana::MarwynAgainstTwoTaxes
+            Mana::ElvesAgainstTwoTaxes | Mana::MarwynAgainstTwoTaxes | Mana::RubyAgainstTwoTaxes
         ) {
             s.add_real_card(P1, "Thorn of Amethyst", Zone::Battlefield, db);
         }
+        let ruby = match mana {
+            Mana::TappedElvesAndRuby(controller) => Some(controller),
+            Mana::RubyAgainstTwoTaxes => Some(P0),
+            _ => None,
+        }
+        .map(|controller| {
+            let id = s.add_real_card(controller, "Ruby Medallion", Zone::Battlefield, db);
+            (id, controller)
+        });
         let name = if matches!(mana, Mana::MarwynAgainstTwoTaxes) {
             "Marwyn, the Nurturer"
         } else {
@@ -58562,7 +58595,7 @@ mod malcolm_blight_x {
             mana,
             Mana::TappedElvesAndMystic | Mana::TappedElvesAndMysticUnderTotem
         );
-        let tapped = with_mystic || matches!(mana, Mana::TappedElves);
+        let tapped = with_mystic || ruby.is_some() || matches!(mana, Mana::TappedElves);
         let sick = matches!(mana, Mana::SickElves);
         let elf = s.state.objects.get_mut(&source).unwrap();
         elf.tapped = tapped;
@@ -58652,6 +58685,10 @@ mod malcolm_blight_x {
         if let Some(id) = totem {
             assert_eq!(state.objects[&id].zone, Zone::Battlefield);
         }
+        if let Some((id, controller)) = ruby {
+            assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+            assert_eq!(state.objects[&id].controller, controller);
+        }
         if let Some(id) = mystic {
             let elf = &state.objects[&id];
             assert_eq!(elf.zone, Zone::Battlefield);
@@ -58660,8 +58697,13 @@ mod malcolm_blight_x {
                 state, elf
             ));
         }
-        let funded = mystic.filter(|_| totem.is_none());
-        if let Some(mystic) = funded {
+        // CR 601.2f: apply the caster's reduction after the increases.
+        let expected_spent = match mana {
+            Mana::TappedElvesAndMystic => Some(1),
+            Mana::TappedElvesAndRuby(P0) => Some(0),
+            _ => None,
+        };
+        if let Some(spent) = expected_spent {
             assert!(work.trial_x_values > 0);
             assert!(
                 matches!(state.waiting_for, WaitingFor::OptionalEffectChoice {
@@ -58674,7 +58716,7 @@ mod malcolm_blight_x {
                 .unwrap();
             assert!(matches!(&r.state().waiting_for, WaitingFor::ChooseXValue {
                 player: P0, min: 0, max, pending_cast, ..
-            } if *max == life as u32 && pending_cast.object_id == soul && pending_cast.cost == ManaCost::generic(1)));
+            } if *max == life as u32 && pending_cast.object_id == soul && pending_cast.cost == ManaCost::generic(spent)));
             r.act(GameAction::ChooseX { value: 1 }).unwrap();
             assert!(matches!(&r.state().waiting_for, WaitingFor::BlightChoice {
                 player: P0, counters: 1, creatures, pending_cast
@@ -58686,7 +58728,7 @@ mod malcolm_blight_x {
 
             let state = r.state();
             // CR 701.68a: only the chosen creature receives the counter.
-            for id in [malcolm, source, mystic, avatar] {
+            for id in [malcolm, source, avatar].into_iter().chain(mystic) {
                 assert_eq!(
                     state.objects[&id]
                         .counters(Reader::Outside)
@@ -58694,7 +58736,10 @@ mod malcolm_blight_x {
                     (id == avatar).then_some(&1)
                 );
             }
-            assert!(state.objects[&source].tapped && state.objects[&mystic].tapped);
+            assert!(state.objects[&source].tapped);
+            if let Some(id) = mystic {
+                assert!(state.objects[&id].tapped);
+            }
             assert!(state.players[0].mana_pool.is_empty());
             assert!(matches!(
                 state.waiting_for,
@@ -58706,8 +58751,8 @@ mod malcolm_blight_x {
             assert_eq!(state.objects[&soul].cast_from_zone, Some(Zone::Graveyard));
             // CR 107.3a + CR 107.3i: the announced additional cost sets the damage.
             assert!(matches!(&spell.kind, StackEntryKind::Spell {
-                actual_mana_spent: 1, ability: Some(ability), ..
-            } if ability.chosen_x == Some(1)));
+                actual_mana_spent, ability: Some(ability), ..
+            } if *actual_mana_spent == spent && ability.chosen_x == Some(1)));
             assert_eq!(state.objects[&thalia].zone, Zone::Battlefield);
             assert_eq!(r.life(P1), 18);
             r.resolve_top();
@@ -58719,7 +58764,7 @@ mod malcolm_blight_x {
 
         let state = r.state();
         assert_eq!(r.life(P0), life);
-        assert_eq!(r.life(P1), if funded.is_some() { 17 } else { 18 });
+        assert_eq!(r.life(P1), if expected_spent.is_some() { 17 } else { 18 });
         assert_eq!(state.objects[&soul].zone, Zone::Graveyard);
         assert!(matches!(
             state.waiting_for,

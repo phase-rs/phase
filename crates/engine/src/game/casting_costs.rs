@@ -649,7 +649,6 @@ pub(super) fn resolution_mana_unpayable_before_x(
     else {
         return false;
     };
-    let object = &state.objects[&pending.object_id];
     if pending.cost.is_without_paying_mana()
         || !pending.accepted_cost_reductions.is_empty()
         || !super::casting::effective_spell_keywords(state, player, pending.object_id).is_empty()
@@ -660,34 +659,31 @@ pub(super) fn resolution_mana_unpayable_before_x(
     {
         return false;
     }
-    // CR 601.2b + CR 601.2f: only fixed generic increases here. If the
-    // announced X changes which mana can be spent, try each declaration.
+    // CR 601.2b + CR 601.2f: resolution_has_only_known_costs excludes {X}
+    // in the base and declared mana additions. With no targets, only Blight
+    // varies. Let the declaration price this caster's actual modifiers below,
+    // unless spending restrictions or a reduction election still need replay.
     let (x_colors, _) = super::casting::spend_only_on_x_info(state, pending.object_id);
-    let statics = super::functioning_abilities::game_functioning_statics(state).map(|(_, def)| def);
-    if x_colors.is_some()
-        || super::casting::transient_modify_cost_present(state)
-        || object
-            .static_definitions
-            .iter_all()
-            .chain(statics)
-            .any(|def| match &def.mode {
-                StaticMode::ModifyCost {
-                    mode: CostModifyMode::Raise,
-                    amount: ManaCost::Cost { shards, .. },
-                    dynamic_count: None,
-                    ..
-                } if shards.is_empty() && def.condition.is_none() => false,
-                StaticMode::ModifyCost { .. } => true,
-                _ => false,
-            })
-    {
+    if x_colors.is_some() {
+        return false;
+    }
+    let mut trial = state.clone();
+    if matches!(
+        lock_in_total_cost_for_pending(
+            &mut trial,
+            player,
+            pending,
+            &pending.accepted_cost_reductions,
+            pending.cost_reduction_election.as_ref(),
+        ),
+        super::casting::CostLockOutcome::Election { .. }
+    ) {
         return false;
     }
 
     // CR 601.2g + CR 601.2h: mana abilities precede payment of Blight.
     // Probe the parked cast in its mana window so manual activations see
     // the same prompt as in the full trial, before any counters are placed.
-    let mut trial = state.clone();
     trial.set_waiting_for(WaitingFor::ManaPayment {
         player,
         convoke_mode: None,
