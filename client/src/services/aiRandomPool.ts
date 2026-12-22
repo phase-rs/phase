@@ -18,9 +18,15 @@ import {
 /**
  * Minimal shape for AI random-pool filtering: anything carrying the resolved
  * bracket tier (`AiDeckCandidate` in production, lighter fakes in tests).
+ *
+ * `declaredBracket` is the owner's or curator's explicit tag. It is present
+ * (possibly `null`) on production candidates and absent on lighter fakes,
+ * which then read as undeclared. Only the cEDH eligibility check reads it;
+ * every ordinary filter reads the resolved `bracket`.
  */
 export interface BracketTaggedCandidate {
   bracket: CommanderBracket | null;
+  declaredBracket?: CommanderBracket | null;
 }
 
 export interface AiRandomPoolOptions {
@@ -40,8 +46,11 @@ export interface AiRandomPoolOptions {
  *
  * - Non-Commander formats (or no format): brackets are Commander-family
  *   metadata only — no constraint, pool unchanged.
- * - cEDH mode: bracket 5 only. cEDH is a table property ("every deck must be
- *   bracket 5"), so it wins over the manual multi-bracket selection.
+ * - cEDH mode: declared bracket 5 only. cEDH is a table property ("every deck
+ *   must be bracket 5"), so it wins over the manual multi-bracket selection.
+ *   Eligibility reads the declared tag — the same value seats submit and the
+ *   launch gate checks — never the estimate, so an estimated-B5 deck cannot
+ *   enter a pool it could not launch from.
  * - Manual selection non-empty: only candidates tagged with a selected tier.
  *   Untagged candidates (`bracket === null`) are excluded.
  * - Otherwise (filter off): pool unchanged.
@@ -54,7 +63,9 @@ export function restrictAiPoolByBracket<T extends BracketTaggedCandidate>(
   options: AiRandomPoolOptions,
 ): T[] {
   if (!isCommanderFamilyFormat(options.selectedFormat ?? undefined)) return [...candidates];
-  if (options.cedhMode) return candidates.filter((candidate) => candidate.bracket === CEDH_BRACKET);
+  if (options.cedhMode) {
+    return candidates.filter((candidate) => candidate.declaredBracket === CEDH_BRACKET);
+  }
   if (options.bracketFilter.length === 0) return [...candidates];
   return candidates.filter(
     (candidate) => candidate.bracket !== null && options.bracketFilter.includes(candidate.bracket),
@@ -163,9 +174,11 @@ export type CedhSeatProblem = "PinnedDeckNotCedh" | "NoCedhDeckForRandom";
  * cEDH bracket gate refuses any non-bracket-5 deck at init, so callers must
  * refuse to start on a non-null result:
  *
- * - `PinnedDeckNotCedh`: a seat is pinned to a catalog deck that is not
- *   bracket 5. Pinned seats bypass the Random pool, so the deck would reach the
- *   gate unchanged and be refused.
+ * - `PinnedDeckNotCedh`: a seat is pinned to a catalog deck with no
+ *   declared bracket 5. Pinned seats bypass the Random pool, so the deck
+ *   would reach the gate unchanged and be refused. The declared tag is
+ *   checked, not the estimate: an estimated-B5 deck submits a null tier,
+ *   which the gate refuses.
  * - `NoCedhDeckForRandom`: the bracket-restricted pool is empty and some seat is
  *   Random or pinned to an id missing from `catalog`. Random would fall back to
  *   a non-bracket-5 deck.
@@ -176,7 +189,9 @@ export function cedhSeatProblem(options: CedhSeatProblemOptions): CedhSeatProble
   const { catalog, requestedDeckIds, bracketFilter, cedhMode, selectedFormat } = options;
   if (!cedhMode || !isCommanderFamilyFormat(selectedFormat ?? undefined)) return null;
   const pinnedNonCedh = requestedDeckIds.some((requestedDeckId) =>
-    catalog.some((candidate) => candidate.id === requestedDeckId && candidate.bracket !== CEDH_BRACKET),
+    catalog.some(
+      (candidate) => candidate.id === requestedDeckId && candidate.declaredBracket !== CEDH_BRACKET,
+    ),
   );
   if (pinnedNonCedh) return "PinnedDeckNotCedh";
   if (restrictAiPoolByBracket(catalog, { bracketFilter, cedhMode, selectedFormat }).length > 0) {

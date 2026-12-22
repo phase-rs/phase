@@ -32153,6 +32153,12 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         FilterProp::SharesQuality { reference, .. } => reference
             .as_deref()
             .map_or(RecipientRead::Unread, filter_recipient_read),
+        // CR 611.3a + CR 613.4c: "the same name as that creature" compares each
+        // candidate against the per-recipient object's name when no resolving
+        // ability is in scope (Mirror Box) — a characteristics read, like a
+        // ParentTarget-anchored shared quality, so battlefield entry rebinds
+        // existing recipients instead of probing source-only.
+        FilterProp::SameNameAsParentTarget => RecipientRead::Characteristics,
         // The Aura's own enchant filter lives in game state and receives the
         // recipient. Its unseen contents require a conservative grade.
         FilterProp::CanEnchant { .. } => RecipientRead::Characteristics,
@@ -32269,7 +32275,6 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::HasNoAbilities
         | FilterProp::Named { .. }
         | FilterProp::SameName
-        | FilterProp::SameNameAsParentTarget
         | FilterProp::SameNameAsExiledBySource
         | FilterProp::NameMatchesAnyPermanent { .. }
         | FilterProp::IsCommander
