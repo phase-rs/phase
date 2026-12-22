@@ -32038,7 +32038,7 @@ pub enum WaitingFor {
         /// CR 608.2k: the trigger event the Ward counter reads
         /// "that spell" / "that ability" from when the payment shortfalls and
         /// the Ward settles unpaid — snapshot at offer (the resolving trigger
-        /// has left the stack by agent time, and the ambient event is gone
+        /// has left the stack by answer time, and the ambient event is gone
         /// once the payer elects to pay).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trigger_event: Option<GameEvent>,
