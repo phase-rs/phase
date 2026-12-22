@@ -595,7 +595,7 @@ impl ShortenRun {
             return None;
         };
         let (start, record) = frontier.take.as_ref().filter(|_| frontier.place == n)?;
-        crate::analysis::repetition_delta::repetition_states_equal(start, take_start)
+        crate::analysis::repetition_delta::frames_equal(start, take_start)
             .then_some((&frontier.state, record.as_slice()))
     }
 }

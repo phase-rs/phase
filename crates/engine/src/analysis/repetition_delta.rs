@@ -512,6 +512,18 @@ pub fn repetition_states_equal(a: &GameState, b: &GameState) -> bool {
     compare(a, b, true).is_empty()
 }
 
+/// [`repetition_states_equal`] for two frames of a loop. The undo record of an open cast or
+/// activation also holds display data, which may not decide the answer, so at most one of the two
+/// frames has one: the two contents are never compared.
+pub(crate) fn frames_equal(a: &GameState, b: &GameState) -> bool {
+    debug_assert!(
+        (a.spell_cast_reversal.is_none() || b.spell_cast_reversal.is_none())
+            && (a.activation_reversal.is_none() || b.activation_reversal.is_none()),
+        "both compared frames have an open cast or activation"
+    );
+    repetition_states_equal(a, b)
+}
+
 /// The fields in which `a` and `b` differ, each once, in field order.
 pub fn repetition_state_diff(a: &GameState, b: &GameState) -> Vec<RepetitionField> {
     compare(a, b, false)
@@ -8737,7 +8749,7 @@ fn settles(frames: [&GameState; 3], second: &RepetitionSlice, strides: &Strides)
         Marks::of(s0).restore_advanced(&Strides::measure(s0, s1)?, &mut applied)?;
         apply_slice_settling(&mut applied, second, Settles::AtEnd, |_| {}).ok()?;
         Marks::of(s1).restore_advanced(strides, &mut applied)?;
-        repetition_states_equal(&applied, s2).then_some(())
+        frames_equal(&applied, s2).then_some(())
     };
     let recipients: BTreeSet<ObjectId> = [&first, second]
         .into_iter()
@@ -8917,7 +8929,7 @@ impl Measured {
         let observed = watches.as_deref().unwrap_or_default();
         let mut second = Sampler::start(observed, s1);
         let applied = self.reapplied(s1, |state| second.sample(state))?;
-        if !repetition_states_equal(&applied, s2) {
+        if !frames_equal(&applied, s2) {
             return None;
         }
         let first = match leaf_of(&self.plan) {
@@ -10842,7 +10854,7 @@ fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<Cert
     apply_slice_observing(&mut applied, &second, |state| sampler.sample(state)).ok()?;
     let strides = Strides::measure(s1, s2)?;
     Marks::of(s1).restore_advanced(&strides, &mut applied)?;
-    if !repetition_states_equal(&applied, s2) {
+    if !frames_equal(&applied, s2) {
         return None;
     }
     // CR 732.2a: a law no later repetition can be applied by counts nothing for an offer or a take.
@@ -12903,7 +12915,7 @@ fn certify_group(
     };
     #[cfg(not(feature = "test-support"))]
     let end = second.end.clone();
-    repetition_states_equal(&applied, &end).then_some((side, strides))
+    frames_equal(&applied, &end).then_some((side, strides))
 }
 
 /// A template member's own side of the grouped re-base: functions of the member alone.

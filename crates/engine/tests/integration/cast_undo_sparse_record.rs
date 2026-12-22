@@ -1023,12 +1023,33 @@ const ACTIVATION_REVERSAL: &str = "activation_reversal";
 /// Kopala, Warden of Waves, verbatim Oracle text (Scryfall).
 const KOPALA: &str = "Spells your opponents cast that target a Merfolk you control cost {2} more to cast.\nAbilities your opponents activate that target a Merfolk you control cost {2} more to activate.";
 
-/// Both undo descriptors, taken out of the serialized state, and the (added, removed) counter
-/// events stored anywhere in the rest of it. Only an event's `"type"` tag is counted.
+/// Both undo descriptors, taken out of the serialized state, and every counter event stored
+/// anywhere in the rest of it, whole and in one fixed order.
 struct UndoView {
     spell: Option<serde_json::Value>,
     activation: Option<serde_json::Value>,
-    stored: (usize, usize),
+    stored: Vec<serde_json::Value>,
+}
+
+fn collect_counter_events(value: &serde_json::Value, found: &mut Vec<serde_json::Value>) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_counter_events(item, found);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            let kind = fields.get("type").and_then(serde_json::Value::as_str);
+            if matches!(kind, Some("CounterAdded" | "CounterRemoved")) {
+                found.push(value.clone());
+            } else {
+                for field in fields.values() {
+                    collect_counter_events(field, found);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn undo_view(state: &GameState) -> UndoView {
@@ -1036,12 +1057,13 @@ fn undo_view(state: &GameState) -> UndoView {
     let fields = value.as_object_mut().expect("the state is an object");
     let spell = fields.remove(REVERSAL);
     let activation = fields.remove(ACTIVATION_REVERSAL);
-    let text = value.to_string();
-    let stored = |kind: &str| text.matches(&format!(r#""type":"{kind}""#)).count();
+    let mut stored = Vec::new();
+    collect_counter_events(&value, &mut stored);
+    stored.sort_by_key(ToString::to_string);
     UndoView {
         spell,
         activation,
-        stored: (stored("CounterAdded"), stored("CounterRemoved")),
+        stored,
     }
 }
 
@@ -1049,6 +1071,20 @@ impl UndoView {
     fn assert_no_descriptor(&self, step: &str) {
         assert!(self.spell.is_none(), "{step}: no open cast");
         assert!(self.activation.is_none(), "{step}: no open activation");
+    }
+
+    /// How many events of `kind` are stored. Each is about `id` and names the permanent `id` is.
+    fn stored_on(&self, runner: &GameRunner, kind: &str, id: ObjectId) -> usize {
+        let number = runner.state().objects[&id].incarnation;
+        let events: Vec<_> = self.stored.iter().filter(|e| e["type"] == kind).collect();
+        for event in &events {
+            assert_eq!(event["data"]["object_id"], id.0, "{event}");
+            assert_eq!(
+                event["data"]["battlefield_incarnation"], number,
+                "a stored {kind} names its permanent: {event}"
+            );
+        }
+        events.len()
     }
 }
 
@@ -1078,11 +1114,12 @@ fn counters(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
 }
 
 /// P0's All Will Be One, Cloudsculpt Armorer and Grizzly Bears against P1's Serra Angel, with
-/// Battlegrowth in hand, its mana, and cards to seek.
+/// Cloudshift and Battlegrowth in hand, their mana, and cards to seek.
 struct StoredEventBoard {
     scenario: GameScenario,
     bears: ObjectId,
     angel: ObjectId,
+    cloudshift: ObjectId,
     growth: ObjectId,
 }
 
@@ -1094,25 +1131,39 @@ fn stored_event_board() -> StoredEventBoard {
     scenario.add_real_card(P0, "Cloudsculpt Armorer", Zone::Battlefield, db);
     let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let angel = scenario.add_real_card(P1, "Serra Angel", Zone::Battlefield, db);
+    let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db);
     let growth = scenario.add_real_card(P0, "Battlegrowth", Zone::Hand, db);
     for _ in 0..4 {
         scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
     }
     scenario.with_mana_pool(
         P0,
-        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])],
+        [ManaType::White, ManaType::Green]
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .into(),
     );
     StoredEventBoard {
         scenario,
         bears,
         angel,
+        cloudshift,
         growth,
     }
 }
 
-/// Resolves Battlegrowth on the Bears and stops at P0's priority with All Will Be One's trigger on
-/// the stack, so the state already stores a `CounterAdded`.
-fn store_a_counter_event(runner: &mut GameRunner, growth: ObjectId, bears: ObjectId) {
+/// Blinks the Bears, so their number is no other permanent's, then resolves Battlegrowth on them
+/// and stops at P0's priority with All Will Be One's trigger on the stack, so the state already
+/// stores a `CounterAdded`. `other` is the permanent the test takes counters from. Returns the
+/// stored counter events and the priority P0 has.
+fn store_a_counter_event(
+    runner: &mut GameRunner,
+    (cloudshift, growth): (ObjectId, ObjectId),
+    bears: ObjectId,
+    other: ObjectId,
+) -> (Vec<serde_json::Value>, WaitingFor) {
+    runner.cast(cloudshift).target_object(bears).resolve();
+    let number = |id: ObjectId| runner.state().objects[&id].incarnation;
+    assert_ne!(number(bears), number(other), "a swapped number would show");
     runner.cast(growth).target_object(bears).commit();
     for _ in 0..10 {
         let action = match &runner.state().waiting_for {
@@ -1136,14 +1187,17 @@ fn store_a_counter_event(runner: &mut GameRunner, growth: ObjectId, bears: Objec
     assert_eq!(state.stack.len(), 1, "All Will Be One's trigger");
     let view = undo_view(state);
     view.assert_no_descriptor("before");
-    assert!(view.stored.0 > 0, "reach: a stored counter event");
-    assert_eq!(view.stored.1, 0);
+    let added = view.stored_on(runner, "CounterAdded", bears);
+    assert!(added > 0, "reach: a stored counter event");
+    assert_eq!(view.stored.len(), added, "no removal is stored yet");
+    (view.stored, state.waiting_for.clone())
 }
 
-/// CR 601.2h + CR 733.1: Bitter Triumph's 3 life opens the recorded inverse, and two Pentad Prism
-/// activations then remove counters inside its mana payment. While the cast is open the live state
-/// holds those removals beside the descriptor. The descriptor is gone at the next priority, and
-/// canceling instead puts the life, the counters and the spell back.
+/// CR 733.1: Bitter Triumph's 3 life opens the recorded inverse, and two Pentad Prism activations
+/// then remove counters inside its mana payment. Taking the life first is this engine's order, which
+/// the test relies on; CR 601.2g has mana abilities activated before costs are paid. While the cast
+/// is open the live state holds those removals beside the descriptor. The descriptor is gone at the
+/// next priority, and canceling instead puts the life, the counters and the spell back.
 #[test]
 fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
     let _reference = engine::game::CastUndoReferenceCheck::enable();
@@ -1153,6 +1207,7 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
         mut scenario,
         bears,
         angel,
+        cloudshift,
         growth,
     } = stored_event_board();
     let prism = scenario.add_real_card(P0, "Pentad Prism", Zone::Battlefield, db);
@@ -1165,8 +1220,7 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
         scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
     }
     let mut runner = scenario.build();
-    store_a_counter_event(&mut runner, growth, bears);
-    let before = undo_view(runner.state()).stored;
+    let (before, priority) = store_a_counter_event(&mut runner, (cloudshift, growth), bears, prism);
 
     cast_manually(&mut runner, triumph);
     runner
@@ -1188,7 +1242,7 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
         .iter()
         .position(is_mana_ability)
         .expect("Pentad Prism's mana ability");
-    let mut stored = before;
+    let mut removals = 0;
     for left in [1, 0] {
         assert!(matches!(
             runner.state().waiting_for,
@@ -1215,12 +1269,13 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
         assert_eq!(counters(&runner, prism, &charge), left);
         let open = undo_view(runner.state());
         assert_has_edits(open.spell.as_ref(), "the open cast");
+        assert!(open.stored_on(&runner, "CounterAdded", bears) > 0);
+        let stored = open.stored_on(&runner, "CounterRemoved", prism);
         assert!(
-            open.stored.1 > stored.1,
-            "the live state holds the new removal: {:?} after {stored:?}",
-            open.stored
+            stored > removals,
+            "the live state holds the new removal: {stored} after {removals}"
         );
-        stored = open.stored;
+        removals = stored;
     }
 
     let mut canceled = GameRunner::from_state(runner.state().clone());
@@ -1230,13 +1285,13 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
     assert_eq!(canceled.life(P0), 20);
     assert_eq!(counters(&canceled, prism, &charge), 2);
     assert_eq!(canceled.state().objects[&triumph].zone, Zone::Hand);
-    assert!(matches!(
-        canceled.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
+    assert_eq!(canceled.state().waiting_for, priority);
     let after_cancel = undo_view(canceled.state());
     after_cancel.assert_no_descriptor("after the cancel");
-    assert_eq!(after_cancel.stored, before, "the removals are undone");
+    assert_eq!(
+        after_cancel.stored, before,
+        "the removals are undone and the older event is unchanged"
+    );
 
     runner
         .act(GameAction::PassPriority)
@@ -1248,7 +1303,10 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
     assert_eq!(runner.state().objects[&triumph].zone, Zone::Stack);
     let finished = undo_view(runner.state());
     finished.assert_no_descriptor("the next priority");
-    assert!(finished.stored.1 > 0, "the removals are still stored");
+    assert!(
+        finished.stored_on(&runner, "CounterRemoved", prism) > 0,
+        "the removals are still stored"
+    );
 }
 
 /// CR 602.2b + CR 733.1: Kopala makes Triskelion's cost depend on its target, so the activation is
@@ -1262,6 +1320,7 @@ fn an_activation_that_removes_a_counter_ends_its_descriptor_with_that_action() {
         mut scenario,
         bears,
         angel,
+        cloudshift,
         growth,
     } = stored_event_board();
     let triskelion = scenario.add_real_card(P0, "Triskelion", Zone::Battlefield, db);
@@ -1270,8 +1329,9 @@ fn an_activation_that_removes_a_counter_ends_its_descriptor_with_that_action() {
         .add_creature_from_oracle(P1, "Kopala, Warden of Waves", 2, 2, KOPALA)
         .with_subtypes(vec!["Merfolk", "Wizard"]);
     let mut runner = scenario.build();
-    store_a_counter_event(&mut runner, growth, bears);
-    let before = undo_view(runner.state()).stored;
+    let (before, priority) =
+        store_a_counter_event(&mut runner, (cloudshift, growth), bears, triskelion);
+    let stack: Vec<_> = runner.state().stack.iter().map(|entry| entry.id).collect();
     let full = counters(&runner, triskelion, &CounterType::Plus1Plus1);
 
     let ability_index = runner.state().objects[&triskelion]
@@ -1295,6 +1355,7 @@ fn an_activation_that_removes_a_counter_ends_its_descriptor_with_that_action() {
     assert!(open.spell.is_none());
     assert_has_edits(open.activation.as_ref(), "the open activation");
     assert_eq!(open.stored, before, "the older counter event is stored");
+    assert!(open.stored_on(&runner, "CounterAdded", bears) > 0);
 
     let mut canceled = GameRunner::from_state(runner.state().clone());
     canceled
@@ -1304,9 +1365,20 @@ fn an_activation_that_removes_a_counter_ends_its_descriptor_with_that_action() {
         counters(&canceled, triskelion, &CounterType::Plus1Plus1),
         full
     );
-    let after_cancel = undo_view(canceled.state());
+    assert_eq!(
+        canceled.state().waiting_for,
+        priority,
+        "the target prompt is gone and P0 has priority again"
+    );
+    let state = canceled.state();
+    assert!(state.pending_cast.is_none());
+    assert!(state.stack.iter().map(|entry| entry.id).eq(stack));
+    let after_cancel = undo_view(state);
     after_cancel.assert_no_descriptor("after the cancel");
-    assert_eq!(after_cancel.stored, before);
+    assert_eq!(
+        after_cancel.stored, before,
+        "the older counter event is unchanged"
+    );
 
     let locked = runner
         .act(GameAction::ChooseTarget {
@@ -1320,7 +1392,10 @@ fn an_activation_that_removes_a_counter_ends_its_descriptor_with_that_action() {
     );
     let view = undo_view(runner.state());
     view.assert_no_descriptor("the action that locks the cost");
-    assert!(view.stored.1 > 0, "reach: the new removal is stored");
+    assert!(
+        view.stored_on(&runner, "CounterRemoved", triskelion) > 0,
+        "reach: the new removal is stored"
+    );
 
     runner.act(GameAction::PassPriority).expect("pass priority");
     undo_view(runner.state()).assert_no_descriptor("the next action");

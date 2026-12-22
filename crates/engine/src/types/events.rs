@@ -1955,6 +1955,10 @@ pub enum GameEvent {
         /// read as they were put on it, so a display can tell it from a later
         /// object under the same id. Absent for a recipient off the battlefield
         /// and on events saved before the field existed. No rule reads it.
+        ///
+        /// Trust it only on the event delivered for the change itself. A copy kept
+        /// as a trigger's context can come from a repetition of a loop that was
+        /// applied without being performed, and then names an earlier permanent.
         #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
         battlefield_incarnation: DisplayOnly<Option<u64>>,
     },
@@ -2056,7 +2060,8 @@ pub enum GameEvent {
         instruction_lead: Option<InstructionLead>,
         /// CR 400.7: the incarnation of the permanent that lost the counters,
         /// under the same terms as on [`GameEvent::CounterAdded`]. Also absent on
-        /// a trigger's combined removal whose members name different incarnations.
+        /// a trigger's combined removal unless every member has the same number:
+        /// one member without a number is enough to leave it out.
         #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
         battlefield_incarnation: DisplayOnly<Option<u64>>,
     },

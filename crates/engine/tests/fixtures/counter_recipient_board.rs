@@ -20,12 +20,15 @@ const OWNER: PlayerId = PlayerId(0);
 const FOE: PlayerId = PlayerId(1);
 
 /// Four seats and every event of one turn: Flamewar's intel counters on two cards exiled face
-/// down, Battlegrowth on a Bears that Cloudshift blinked, and Battlegrowth on a manifested card,
-/// with All Will Be One's trigger for that last counter still on the stack.
+/// down, Battlegrowth on a Bears that Cloudshift blinked, Fate Transfer moving that counter to
+/// another Bears, and Unexpected Fangs on a manifested card, with All Will Be One's trigger for
+/// both of its counters still on the stack.
 pub struct Board {
     pub state: GameState,
     pub events: Vec<GameEvent>,
     blinked: ObjectId,
+    /// The Bears that the blinked one's counter was moved to.
+    receiver: ObjectId,
     /// The manifested permanent and the name of its card.
     manifested: (ObjectId, String),
     /// The exiled cards and their names.
@@ -105,10 +108,13 @@ pub fn board(db: &CardDatabase) -> Board {
     scenario.at_phase(Phase::PreCombatMain);
     let one = scenario.add_real_card(OWNER, "All Will Be One", Zone::Battlefield, db);
     let bears = scenario.add_real_card(OWNER, "Grizzly Bears", Zone::Battlefield, db);
+    let receiver = scenario.add_real_card(OWNER, "Grizzly Bears", Zone::Battlefield, db);
     let flamewar = scenario.add_real_card(OWNER, "Flamewar, Brash Veteran", Zone::Hand, db);
     let cloudshift = scenario.add_real_card(OWNER, "Cloudshift", Zone::Hand, db);
     let summons = scenario.add_real_card(OWNER, "Soul Summons", Zone::Hand, db);
-    let growths = [(); 2].map(|()| scenario.add_real_card(OWNER, "Battlegrowth", Zone::Hand, db));
+    let growth = scenario.add_real_card(OWNER, "Battlegrowth", Zone::Hand, db);
+    let transfer = scenario.add_real_card(OWNER, "Fate Transfer", Zone::Hand, db);
+    let fangs = scenario.add_real_card(OWNER, "Unexpected Fangs", Zone::Hand, db);
     // Names found nowhere else on the board.
     let library: Vec<(ObjectId, String)> = [
         "Serra Angel",
@@ -150,7 +156,14 @@ pub fn board(db: &CardDatabase) -> Board {
     let cast = runner.cast(cloudshift).target_object(bears).resolve();
     events.extend_from_slice(cast.events());
     add_mana(&mut runner, &[ManaType::Green]);
-    let cast = runner.cast(growths[0]).target_object(bears).commit();
+    let cast = runner.cast(growth).target_object(bears).commit();
+    events.extend_from_slice(cast.events());
+    pass_until(&mut runner, &mut events, at_empty_priority);
+    add_mana(&mut runner, &[ManaType::Blue, ManaType::Blue]);
+    let cast = runner
+        .cast(transfer)
+        .target_objects(&[bears, receiver])
+        .commit();
     events.extend_from_slice(cast.events());
     pass_until(&mut runner, &mut events, at_empty_priority);
     add_mana(&mut runner, &[ManaType::White, ManaType::White]);
@@ -160,8 +173,8 @@ pub fn board(db: &CardDatabase) -> Board {
         .iter()
         .find(|(id, _)| runner.state().objects[id].zone == Zone::Battlefield);
     let manifested = on_top.cloned().expect("Soul Summons manifested a card");
-    add_mana(&mut runner, &[ManaType::Green]);
-    let cast = runner.cast(growths[1]).target_object(manifested.0).commit();
+    add_mana(&mut runner, &[ManaType::Black, ManaType::Black]);
+    let cast = runner.cast(fangs).target_object(manifested.0).commit();
     events.extend_from_slice(cast.events());
     pass_until(&mut runner, &mut events, |state| {
         matches!(state.waiting_for, WaitingFor::Priority { .. })
@@ -181,6 +194,7 @@ pub fn board(db: &CardDatabase) -> Board {
         state,
         events,
         blinked: bears,
+        receiver,
         manifested,
         intel,
         one,
@@ -216,21 +230,27 @@ impl Board {
                 .collect()
         };
         let object = |id: ObjectId| &state["objects"][id.0.to_string()];
-        let added = |id: ObjectId, stamp| vec![("CounterAdded".to_string(), id.0, 1, stamp)];
+        let one = |kind: &str, id: ObjectId, stamp| (kind.to_string(), id.0, 1, stamp);
 
-        for id in [self.blinked, self.manifested.0] {
+        for (id, kinds) in [
+            (self.blinked, &["CounterAdded", "CounterRemoved"][..]),
+            (self.receiver, &["CounterAdded"][..]),
+            (self.manifested.0, &["CounterAdded", "CounterAdded"][..]),
+        ] {
             assert!(object(id).is_object(), "{viewer:?} has {id:?}");
             let shown = object(id).get("incarnation").map_or(0, |incarnation| {
                 incarnation.as_u64().expect("an incarnation is a number")
             });
             let live = self.state.objects[&id].incarnation;
             assert_eq!(shown, live, "{viewer:?} sees the live number of {id:?}");
-            assert_eq!(on(id), added(id, Some(live)), "{viewer:?} on {id:?}");
+            let changes: Vec<_> = kinds.iter().map(|kind| one(kind, id, Some(live))).collect();
+            assert_eq!(on(id), changes, "{viewer:?} on {id:?}");
         }
 
         // CR 708.5: face-down cards in exile may not be looked at, by their owner either.
         for (id, name) in &self.intel {
-            assert_eq!(on(*id), added(*id, None), "{viewer:?} on {id:?}");
+            let intel = [one("CounterAdded", *id, None)];
+            assert_eq!(on(*id), intel, "{viewer:?} on {id:?}");
             assert!(object(*id).is_object(), "{viewer:?} has {id:?}");
             assert!(
                 !object(*id).to_string().contains(name.as_str()),
@@ -245,19 +265,24 @@ impl Board {
             .iter()
             .filter(|entry| entry["source_id"] == self.one.0)
             .collect();
-        assert_eq!(
-            entries.len(),
-            1,
-            "{viewer:?} sees one All Will Be One trigger"
-        );
-        let retained = counter_events(entries[0]);
+        let [entry] = entries[..] else {
+            panic!(
+                "{viewer:?} sees one All Will Be One trigger, got {}",
+                entries.len()
+            );
+        };
+        let placed = on(*manifested);
+        let retained = counter_events(entry);
         assert!(
             !retained.is_empty(),
             "{viewer:?}: the trigger holds its event"
         );
         for held in retained {
-            assert_eq!(vec![held], on(*manifested), "{viewer:?}: the held copy");
+            assert!(placed.contains(&held), "{viewer:?}: the held copy {held:?}");
         }
+        // The trigger covers both counters, so the state holds its whole batch by stack entry.
+        let batch = &state["stack_trigger_event_batches"][entry["id"].to_string()];
+        assert_eq!(counter_events(batch), placed, "{viewer:?}: the held batch");
         if may_look {
             assert_eq!(object(*manifested)["name"], name.as_str(), "{viewer:?}");
         } else {
@@ -266,7 +291,7 @@ impl Board {
                 .expect("an event list")
                 .iter()
                 .filter(|event| event["data"]["object_id"] == manifested.0);
-            for shown in about.chain([object(*manifested), entries[0]]) {
+            for shown in about.chain([object(*manifested), entry, batch]) {
                 assert!(
                     !shown.to_string().contains(name.as_str()),
                     "{viewer:?} learns {name}: {shown}"

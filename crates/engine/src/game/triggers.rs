@@ -74043,8 +74043,9 @@ mod counter_recipient_incarnation_tests {
             .map(|stamp| stamp.as_u64().expect("a present stamp is a number"))
     }
 
-    /// CR 603.2c: several removals from one permanent are one trigger event, which keeps the
-    /// number only if every removal names the same permanent.
+    /// CR 603.2c: simultaneous removals from one permanent are one event for a "whenever one or more
+    /// counters are removed" trigger. That event keeps the number only if every removal names the
+    /// same permanent.
     #[test]
     fn a_summed_removal_keeps_only_an_agreed_number() {
         let state = GameState::new_two_player(42);

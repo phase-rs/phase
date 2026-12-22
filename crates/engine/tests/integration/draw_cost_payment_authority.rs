@@ -2279,6 +2279,12 @@ fn a_held_counter_event_keeps_its_number_through_restore_and_is_published_once()
         let checkpoint = transaction.and_then(|transaction| transaction.recovered.as_ref());
         removals(&checkpoint.expect("the checkpoint is live").events)
     };
+    let checkpoint_hand = |state: &GameState| -> Vec<_> {
+        let transaction = state.payment_transaction.as_ref();
+        let checkpoint = transaction.and_then(|transaction| transaction.recovered.as_ref());
+        let players = &checkpoint.expect("the checkpoint is live").state.players;
+        players[P0.0 as usize].hand.iter().copied().collect()
+    };
     let expected = [(serde_json::json!(1), serde_json::json!(7))];
 
     assert!(held(&parked).is_empty());
@@ -2294,10 +2300,29 @@ fn a_held_counter_event_keeps_its_number_through_restore_and_is_published_once()
     assert_eq!(held(&state), expected, "after the restore");
 
     let mut order: Vec<_> = state.players[P0.0 as usize].hand.iter().copied().collect();
+    let hand_before = checkpoint_hand(&state);
+    assert!(hand_before.contains(&drawn) && !order.contains(&drawn));
+    let mut reordered = order.iter().rev();
+    let hand_after: Vec<_> = hand_before
+        .iter()
+        .map(|card| {
+            if order.contains(card) {
+                *reordered.next().expect("a card for each slot")
+            } else {
+                *card
+            }
+        })
+        .collect();
+    assert_ne!(hand_before, hand_after, "reach: the order changes");
     order.reverse();
     let early = apply(&mut state, P0, GameAction::ReorderHand { order })
         .expect("the hand can be reordered while the payment is parked");
     assert!(removals(&early.events).is_empty(), "not published early");
+    assert_eq!(
+        checkpoint_hand(&state),
+        hand_after,
+        "the held payment has the new hand order too"
+    );
     assert_eq!(held(&state), expected, "still held");
 
     let settled = apply(
