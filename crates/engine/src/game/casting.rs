@@ -18120,7 +18120,8 @@ fn resolution_alternative_cost_payable(
             },
         ),
         // A resolution cast always elects an `ExileWithAltCost`; one without a
-        // non-mana alternative pays mana (`resolution_cast_mana_is_payable`).
+        // non-mana alternative pays mana. `alternative_cast_mana_is_payable`
+        // judges a mana alternative; a printed cost is left to payment.
         Some(
             CastingPermission::ExileWithAltCost {
                 alt_ability_cost: None,
@@ -18623,6 +18624,20 @@ fn is_free_exile_cast_permission(permission: &CastingPermission) -> bool {
     )
 }
 
+/// CR 118.9: whether `permission` has the spell cast for a mana cost other than its own,
+/// such as a suspend cost (The Face of Boe).
+fn is_alternative_mana_cast_permission(permission: &CastingPermission) -> bool {
+    matches!(
+        permission,
+        CastingPermission::ExileWithAltCost {
+            cost,
+            cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
+            alt_ability_cost: None,
+            ..
+        } if !cost.is_without_paying_mana()
+    )
+}
+
 /// The caller provides a disposable, layer-flushed candidate projection.
 /// Reuse it for the front and clone it only if a second face needs probing.
 fn resolution_spell_face_legality_for_permission_from_flushed_state(
@@ -18655,6 +18670,10 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
             .casting_permissions
             .get(permission_index.0)
             .is_some_and(is_free_exile_cast_permission);
+    let pays_alternative_mana = original
+        .casting_permissions
+        .get(permission_index.0)
+        .is_some_and(is_alternative_mana_cast_permission);
     let mut legality = ResolutionSpellFaceLegality {
         front: false,
         back: false,
@@ -18766,7 +18785,8 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 CastingMode::Actual,
             )
             .is_ok_and(|prepared| {
-                resolution_cast_mana_is_payable(projected, player, &prepared)
+                (!pays_alternative_mana
+                    || alternative_cast_mana_is_payable(projected, player, &prepared))
                     && (!capped_free_cast
                         || !needs_capped_resolution_cast_trial(projected, &prepared)
                         || trial_capped_resolution_cast(projected, player, prepared))
@@ -26873,17 +26893,14 @@ fn prepared_mana_is_payable(
         })
 }
 
-/// CR 608.2d + CR 118.3: whether a spell cast while an effect resolves could have its
-/// mana paid, so a cast that can't be completed isn't offered. The same authority as an
-/// ordinary cast's offer ([`can_cast_prepared_now_with_probe`]).
-fn resolution_cast_mana_is_payable(
+/// CR 608.2d + CR 118.3 + CR 118.9: whether the alternative mana cost a resolving effect
+/// has `prepared` cast for could be paid, so a cast that can't be completed isn't offered.
+/// The ordinary castability check of the mana, at the lowest X the cost allows.
+fn alternative_cast_mana_is_payable(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
 ) -> bool {
-    if prepared.mana_cost.is_without_paying_mana() {
-        return true;
-    }
     // An optional cost still to be declared can lower the total (Bargain; exiling cards
     // to cost less), so the cast itself judges it.
     let undeclared_cost_may_reduce =
@@ -26898,7 +26915,6 @@ fn resolution_cast_mana_is_payable(
     let state = terms_state.as_ref().unwrap_or(state);
     prepared_mana_is_payable(state, player, prepared, None)
         || optional_kicker_declaration_is_payable(state, player, prepared, None)
-        || granted_alternative_cost(state, player, prepared).is_some()
 }
 
 fn can_cast_prepared_now_with_probe(
