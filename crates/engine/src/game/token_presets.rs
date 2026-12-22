@@ -4,7 +4,7 @@
 
 use crate::types::card::TokenImageRef;
 use crate::types::card_type::CoreType;
-use crate::types::game_state::GameState;
+use crate::types::game_state::{CopiedCardData, GameState};
 use crate::types::identifiers::ObjectId;
 use crate::types::proposed_event::TokenCharacteristics;
 
@@ -261,10 +261,12 @@ fn find_token_ref_with_mode(
         return None;
     }
 
+    // The preset also gives a token its mana cost, so an older recording keeps the older lookup.
     let live_copy = || {
-        source.is_some_and(|object| {
-            object.is_phased_in_permanent() && object.layer1_copy_effect.is_some()
-        })
+        state.copied_card_data == CopiedCardData::BroughtByAbility
+            && source.is_some_and(|object| {
+                object.is_phased_in_permanent() && object.layer1_copy_effect.is_some()
+            })
     };
     if !related_ids.is_empty() {
         let linked = (|| {

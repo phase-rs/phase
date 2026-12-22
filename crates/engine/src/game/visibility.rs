@@ -5239,16 +5239,13 @@ fn event_visible_to_viewer(
         // CR 400.2: a card that came from outside the game into a hidden zone. Not
         // even its owner may look at a library card (CR 401.2).
         GameEvent::ZoneChanged {
-            from: None,
-            to: Zone::Hand,
+            from: origin,
+            to: to @ (Zone::Hand | Zone::Library),
             record,
             ..
-        } => can_view_private_for_player(record.arrival.owner),
-        GameEvent::ZoneChanged {
-            from: None,
-            to: Zone::Library,
-            ..
-        } => false,
+        } if origin.is_none() => {
+            *to == Zone::Hand && can_view_private_for_player(record.arrival.owner)
+        }
         GameEvent::ObjectConjured { audience, .. } => {
             conjured_card_visible_to(*audience, can_view_private_for_player)
         }

@@ -761,9 +761,6 @@ fn should_exclude_event(event: &GameEvent) -> bool {
             ..
         } => true,
         GameEvent::HiddenSearchViewed { .. } => true,
-        // CR 400.2: the paired `ObjectConjured` narrates a conjure into a hidden
-        // zone without the object.
-        GameEvent::ZoneChanged { from: None, to, .. } => !to.is_public(),
         // CR 701.17a + CR 701.17c: the paired `ZoneChanged` already names the milled
         // card; this event exists for mill triggers, so narrating it would duplicate
         // that line.
@@ -773,6 +770,9 @@ fn should_exclude_event(event: &GameEvent) -> bool {
             to,
             ..
         } => from == to,
+        // CR 400.2: from outside the game. The paired `ObjectConjured` narrates a
+        // conjure into a hidden zone without the object.
+        GameEvent::ZoneChanged { to, .. } => !to.is_public(),
         // PlayerPerformedAction { Draw } is an internal ledger signal consumed by
         // "for each player who drew a card this way" counting and
         // the player-action trigger index), not a user-facing event. Unlike

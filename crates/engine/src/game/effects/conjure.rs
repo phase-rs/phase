@@ -9,8 +9,8 @@ use crate::types::ability::{
 };
 use crate::types::card::CardFace;
 use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent};
-use crate::types::game_state::GameState;
 use crate::types::game_state::RandomDraw;
+use crate::types::game_state::{CopiedCardData, GameState};
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
@@ -37,7 +37,8 @@ impl ConjuredIdentity {
         let from_database = || {
             let db = state.card_db.as_deref()?;
             let digital = state.format_config.format.admits_digital_only_cards();
-            db.get_face_by_name(name).filter(|_| digital)
+            let current = state.copied_card_data == CopiedCardData::BroughtByAbility;
+            db.get_face_by_name(name).filter(|_| digital && current)
         };
         Self::Named {
             name: name.to_owned(),

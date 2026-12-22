@@ -60,7 +60,7 @@ use crate::types::card_type::{
 use crate::types::counter::{has_positive_counters, CounterType};
 use crate::types::events::ActivatedAbilityKind;
 use crate::types::game_state::{
-    DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
+    CopiedCardData, DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
     TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ExtraTurnId, ObjectId, ObjectIncarnationRef};
@@ -14273,6 +14273,7 @@ fn apply_continuous_effect_filtered(
         None
     };
     let all_creature_types = state.all_creature_types.clone();
+    let copied_card_data = state.copied_card_data;
     // CR 201.5a: a granted body's by-name references bind to the granting object.
     let granter = state
         .objects
@@ -14344,6 +14345,12 @@ fn apply_continuous_effect_filtered(
                     modification_index: effect.mod_index,
                 };
                 apply_copiable_values(obj, values, copy_effect);
+                if copied_card_data == CopiedCardData::HeldByPermanent {
+                    obj.copied_solve_condition = obj
+                        .case_state
+                        .as_ref()
+                        .and_then(|case| case.solve_condition.clone());
+                }
                 // CR 613.1a + CR 607.5: the last applied copy effect supplies this
                 // pass's characteristic abilities; a later copy overwrites it
                 // (timestamp order).
@@ -15553,7 +15560,7 @@ fn compute_copiable_values_where(
         }
     }
     // CR 708.2: face-down characteristics override all Layer-1a ability data.
-    if obj.face_down {
+    if obj.face_down || state.copied_card_data == CopiedCardData::HeldByPermanent {
         values.solve_condition = None;
     }
     // CR 707.2: Copies must receive synthesized keyword companion triggers when

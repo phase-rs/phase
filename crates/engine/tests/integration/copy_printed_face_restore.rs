@@ -15,8 +15,8 @@ use engine::types::ability::{ContinuousModification, TargetFilter, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card::TokenImageRef;
 use engine::types::game_state::{
-    CastingVariant, PersistedGameState, PersistedRestoreFinalization, ReplacementChoiceKind,
-    WaitingFor,
+    CastingVariant, CopiedCardData, PersistedGameState, PersistedRestoreFinalization,
+    ReplacementChoiceKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -961,6 +961,49 @@ fn grave_titan_copy_uses_zombie_art_after_restore() {
     restored.advance_until_stack_empty();
     let art = token_art_for(&restored, "Zombie", "Grave Titan");
     assert_eq!(art.len(), 2);
+}
+
+/// The catalog entry of a token holds its mana cost too. A Hornet Queen that is a copy of Ginger
+/// makes a Gingerbrute that costs {1}. In v0.148.0 the Queen's own token links hid that entry, and
+/// the token cost nothing, so Pernicious Deed for 0 destroyed it.
+#[test]
+fn a_copied_ginger_makes_a_gingerbrute_with_its_mana_cost_except_in_older_recordings() {
+    for (rule, mana_value) in [
+        (CopiedCardData::BroughtByAbility, 1),
+        (CopiedCardData::HeldByPermanent, 0),
+    ] {
+        let mut scenario = scenario_at(Phase::PostCombatMain, 2);
+        let queen = scenario.add_real_card(P0, "Hornet Queen", Zone::Battlefield, db());
+        let ginger = scenario.add_real_card(P1, "Ginger, Queen of Sweets", Zone::Battlefield, db());
+        let aura = scenario.add_real_card(P0, "Metamorphic Alteration", Zone::Hand, db());
+        for player in [P0, P1] {
+            scenario.add_real_card(player, "Forest", Zone::Library, db());
+            scenario.add_real_card(player, "Forest", Zone::Library, db());
+        }
+        let mut runner = build(scenario);
+        runner.state_mut().copied_card_data = rule;
+        runner.state_mut().monarch = Some(P0);
+        runner
+            .cast(aura)
+            .target_object(queen)
+            .copy_target(ginger)
+            .resolve()
+            .assert_zone(&[aura], Zone::Battlefield);
+        // The monarch draws at the end step, so pass one priority at a time.
+        while runner.state().phase != Phase::Upkeep {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        runner.advance_until_stack_empty();
+        let brutes: Vec<_> = runner
+            .state()
+            .battlefield
+            .iter()
+            .map(|id| &runner.state().objects[id])
+            .filter(|object| object.is_token && object.controller == P0)
+            .map(|object| (object.name.as_str(), object.mana_cost.mana_value()))
+            .collect();
+        assert_eq!(brutes, [("Gingerbrute", mana_value)], "{rule:?}");
+    }
 }
 
 fn make_two_hydras(runner: &mut GameRunner, source: ObjectId) {

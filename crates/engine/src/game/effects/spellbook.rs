@@ -47,7 +47,7 @@ use crate::types::ability::{
     TriggerDefinitionOccurrenceRef,
 };
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::game_state::{CopiedCardData, GameState, WaitingFor};
 use crate::types::zones::Zone;
 
 /// Digital-only Alchemy (no CR entry): a draft shows three cards chosen at
@@ -628,12 +628,11 @@ pub fn resolve(
             state.objects.get(&ability.source_id)?.spellbook.clone(),
         ))
     };
-    let Some(spellbook) = book
-        .clone()
-        .or_else(|| recovered_book(state, ability))
-        .or_else(own_book)
-        .filter(|book| !book.is_empty())
-    else {
+    let list = match state.copied_card_data {
+        CopiedCardData::BroughtByAbility => book.clone().or_else(|| recovered_book(state, ability)),
+        CopiedCardData::HeldByPermanent => None,
+    };
+    let Some(spellbook) = list.or_else(own_book).filter(|book| !book.is_empty()) else {
         // A draft that delivers nothing publishes no created referent, so a
         // following "it" (the exile rider's `TargetFilter::LastCreated`) cannot
         // reach an object an earlier instruction created. The producer

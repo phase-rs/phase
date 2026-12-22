@@ -37801,6 +37801,18 @@ macro_rules! declare_game_state {
     };
 }
 
+/// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
+/// the ability holds neither.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CopiedCardData {
+    /// CR 707.2a: those of the card the ability comes from.
+    #[default]
+    BroughtByAbility,
+    /// Those of the permanent that has the ability, as games were played before replay format
+    /// version 13.
+    HeldByPermanent,
+}
+
 /// Also marks unseated projections, whose viewer_projection is None.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ViewerSerialization;
@@ -40160,6 +40172,11 @@ declare_game_state! {
     /// builds or restores a game.
     #[serde(skip)]
     pub card_db: Option<CardDbHandle>,
+
+    /// Whose spellbook and "To solve" condition a copied or granted ability uses. Fixed when the
+    /// game is set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub copied_card_data: CopiedCardData,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -51859,6 +51876,7 @@ impl GameState {
             card_face_registry: Arc::new(HashMap::new()),
             meld_pair_registry: Arc::new(HashMap::new()),
             card_db: None,
+            copied_card_data: CopiedCardData::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -56605,6 +56623,7 @@ impl GameState {
             card_face_registry: _,
             meld_pair_registry: _,
             card_db: _,
+            copied_card_data: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -58067,6 +58086,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_face_registry: _,
         meld_pair_registry: _,
         card_db: _,
+        copied_card_data: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
