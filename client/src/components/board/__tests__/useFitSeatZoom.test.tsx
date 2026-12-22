@@ -831,6 +831,28 @@ describe("useFitSeatZoom", () => {
           expect(order).toEqual([...clickOf(1), ...clickOf(0)]);
         });
 
+        it.each([0, 1])("keeps a finished click waiting when the same seat is pressed again and the other has none: seat %j", async (seat) => {
+          const { order, until, on, click, moving } = await twoSeatsWaiting();
+          click(seat);
+          await until(110);
+          on(seat, "pointerdown");
+          expect(order).toEqual([]);
+          for (const type of ["pointerup", "click"]) on(seat, type);
+          moving.delete(seat);
+          await until(600);
+          expect(order).toEqual([...clickOf(seat), ...clickOf(seat)]);
+        });
+
+        it.each([[[0, 1]], [[1, 0]]])("sends both seats' finished clicks in order when one of them is pressed again: seats %j", async ([older, newer]) => {
+          const { order, until, on, click } = await twoSeatsWaiting();
+          click(older);
+          await until(20);
+          click(newer);
+          await until(110);
+          on(older, "pointerdown");
+          expect(order).toEqual([...clickOf(older), ...clickOf(newer)]);
+        });
+
         it("comes to an end when every click makes another one", async () => {
           const { order, until, click, end, buttons, moving } = await twoSeatsWaiting();
           let isMaking = true;

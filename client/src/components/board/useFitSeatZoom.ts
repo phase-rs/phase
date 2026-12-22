@@ -553,8 +553,10 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         if (event === replaying || (event.target instanceof Node && held.contains(event.target))) return;
         const id = event.pointerId ?? 0;
         // A click that was finished before this press still counts; replayed after it, it could take the pointer from it.
-        // What another seat passes on is not a new press: its own clicks are waiting there in order.
-        if (!seatReplayOf(event)) finishedClicks()();
+        // What another seat passes on is not a new press: its own clicks are waiting there in order. And a second
+        // press on another picture waits there behind the first, so a picture with no click ready to go leaves both alone.
+        const onPicture = event.target instanceof Element && event.target.closest("[data-seat-hold]");
+        if (!seatReplayOf(event) && (!onPicture || waiting?.ready(Infinity).size)) finishedClicks()();
         if (cover !== held) return;
         const before = gestures.size;
         for (const gesture of gestures) if (gesture.id === id) end(gesture);
