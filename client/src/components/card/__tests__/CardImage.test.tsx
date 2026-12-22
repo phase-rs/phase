@@ -451,3 +451,47 @@ it("uses per-seat private images while respecting the opponent sleeve preference
     });
   }
 });
+
+describe("CardImage on a board tile", () => {
+  const loading = { src: null, isLoading: true, isRotated: false, isFlip: false };
+  const ready = (src: string) => ({ src, isLoading: false, isRotated: false, isFlip: false });
+  const face = (key: string) => ({ occurrence: "900:1", face: key });
+  const decode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "decode");
+
+  afterEach(() => {
+    if (decode) Object.defineProperty(HTMLImageElement.prototype, "decode", decode);
+    else Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
+  });
+
+  it("marks a decoded face, and keeps text up while a later one loads", async () => {
+    Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: () => Promise.resolve() });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    mockUseCardImage.mockReturnValue(ready("front.png"));
+    const { container, rerender } = render(<CardImage cardName="Front" tileFace={face("front")} />);
+    const marked = () => container.querySelector("[data-painted-face]")?.getAttribute("data-painted-face") ?? null;
+    expect(marked()).toBeNull();
+    await act(async () => { fireEvent.load(screen.getByRole("img", { name: "Front" })); });
+    expect(marked()).toBe("front");
+
+    mockUseCardImage.mockReturnValue(loading);
+    rerender(<CardImage cardName="Back" tileFace={face("back")} />);
+    expect(container.querySelector(".animate-pulse")).toBeNull();
+    expect(screen.getByTestId("card-art-fallback")).toBeInTheDocument();
+    expect(marked()).toBeNull();
+
+    mockUseCardImage.mockReturnValue(ready("back.png"));
+    rerender(<CardImage cardName="Back" tileFace={face("back")} />);
+    expect(container.querySelector('img[src="back.png"]')).toHaveStyle({ opacity: "0" });
+    expect(screen.getByTestId("card-art-fallback")).toBeInTheDocument();
+    await act(async () => { fireEvent.load(container.querySelector('img[src="back.png"]')!); });
+    expect(screen.queryByTestId("card-art-fallback")).toBeNull();
+    expect(marked()).toBe("back");
+  });
+
+  it("marks nothing away from a board tile", () => {
+    mockUseCardImage.mockReturnValue(ready("front.png"));
+    const { container } = render(<CardImage cardName="Front" />);
+
+    expect(container.querySelector("[data-painted-face]")).toBeNull();
+  });
+});

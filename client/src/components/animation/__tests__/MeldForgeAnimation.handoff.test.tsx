@@ -1,34 +1,49 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { tilePictureRequest } from "../../../animation/cardTurn.ts";
-import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
+import type { GameObject, GameState } from "../../../adapter/types.ts";
+import { faceKey, tilePictureRequest } from "../../../animation/cardTurn.ts";
+import { presentMelded } from "../../../animation/choreography/melded.ts";
+import type { ForgeCues, MeldForgeRequest } from "../../../animation/presenters/types.ts";
+import { cancelDrawTails, cancelPresentationTails } from "../../../animation/presentationTail.ts";
+import { audioManager } from "../../../audio/AudioManager.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { ArtCropCard } from "../../card/ArtCropCard.tsx";
 import { MeldForgeAnimation } from "../MeldForgeAnimation.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardBackImage: () => ({ src: "/back.png", isLoading: false }),
   useCardImage: (name: string) => ({ src: `/${name}.png`, isLoading: false, advanceFailedSource: () => {} }),
+}));
+
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useLocalizedCardName: (name: string | null) => name,
 }));
 
 const motionPreference = vi.hoisted(() => ({ reduced: false }));
 
 // Motion drives its own Web Animations; these cases record only the handoff's.
 vi.mock("framer-motion", async () => {
+  const actual = await vi.importActual<typeof import("framer-motion")>("framer-motion");
   const { createElement } = await vi.importActual<typeof import("react")>("react");
   const div = ({ initial: _initial, animate: _animate, transition: _transition, onAnimationComplete: _done, ...props }:
     Record<string, unknown>) => createElement("div", props);
-  return { motion: { div }, useReducedMotion: () => motionPreference.reduced };
+  const motion = new Proxy(actual.motion, {
+    get: (target, key) => (key === "div" ? div : Reflect.get(target, key)),
+  });
+  return { ...actual, motion, useReducedMotion: () => motionPreference.reduced };
 });
 
 const RESULT = "Brisela, Voice of Nightmares";
 const SURVIVOR = 50;
 const PARTNER = 51;
 const SEQ = 7;
-
-/** Whether pictures have arrived. */
-let pictureArrives = true;
+const LENGTH = 3200;
 
 interface Played {
   element: HTMLElement;
@@ -36,15 +51,21 @@ interface Played {
 }
 let played: Played[] = [];
 
-const originals = ["animate", "complete", "naturalWidth", "decode"].map((key) => {
+const originals = ["animate", "decode"].map((key) => {
   const target = key === "animate" ? HTMLElement.prototype : HTMLImageElement.prototype;
   return { target, key, descriptor: Object.getOwnPropertyDescriptor(target, key) };
 });
 
-const request = tilePictureRequest(
-  buildGameObject({ id: SURVIVOR, name: RESULT, zone: "Battlefield" }),
-  "art_crop",
-);
+function melded(extra: Partial<GameObject> = {}): GameObject {
+  return buildGameObject({
+    id: SURVIVOR, name: RESULT, zone: "Battlefield", incarnation: 2,
+    merge_kind: "Meld", merged_components: [SURVIVOR, PARTNER], display_visible_to_viewer: true, ...extra,
+  });
+}
+
+const stateWith = (object: GameObject): GameState =>
+  buildGameState({ objects: buildObjectMap(object), battlefield: [object.id] });
+
 const piece = { snapshot: null, offset: { x: 0, y: 0 }, tilt: 0, size: 1 };
 const veiled = () => [...useAnimationStore.getState().flightVeiledObjectIds].sort();
 const tile = () => document.querySelector<HTMLElement>(`[data-permanent-card="${SURVIVOR}"]`)!;
@@ -53,11 +74,16 @@ async function pass(ms: number) {
   await act(() => vi.advanceTimersByTimeAsync(ms));
 }
 
-function forge(onComplete = vi.fn(), signal?: AbortSignal) {
+/** The melded tile's picture loads and decodes. */
+async function arrive() {
+  await act(async () => { fireEvent.load(tile().querySelector("img")!); });
+}
+
+function forge(onComplete = vi.fn(), signal?: AbortSignal, cues: ForgeCues = { cancelled: false }) {
   const view = render(
     <>
-      <div data-permanent-card={SURVIVOR}>
-        <img src={`/${RESULT}.png`} alt="" />
+      <div data-permanent-card={SURVIVOR} data-object-incarnation={2}>
+        <ArtCropCard objectId={SURVIVOR} keepsFace />
       </div>
       <MeldForgeAnimation
         center={{ x: 200, y: 200 }}
@@ -65,21 +91,24 @@ function forge(onComplete = vi.fn(), signal?: AbortSignal) {
         source={piece}
         partner={piece}
         result={null}
-        durationMs={3200}
+        durationMs={LENGTH}
         survivorId={SURVIVOR}
         partnerId={PARTNER}
         snapshotSeq={SEQ}
         signal={signal}
-        tileRequest={request}
+        survivorIncarnation={2}
+        tileFace={faceKey(melded())}
+        tileRequest={tilePictureRequest(melded(), "art_crop")}
+        cues={cues}
         onComplete={onComplete}
       />
     </>,
   );
-  return { ...view, onComplete };
+  return { ...view, onComplete, cues };
 }
 
-function commit() {
-  act(() => { useGameStore.setState({ lastCommittedSeq: SEQ }); });
+function commit(object: GameObject = melded()) {
+  act(() => { useGameStore.setState({ gameState: stateWith(object), lastCommittedSeq: SEQ }); });
 }
 
 beforeEach(() => {
@@ -87,11 +116,11 @@ beforeEach(() => {
     toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
   });
   useGameStore.getState().reset();
-  useGameStore.setState({ lastCommittedSeq: 0 });
+  useGameStore.setState({ gameState: stateWith(melded()), lastCommittedSeq: 0 });
   useAnimationStore.getState().clearQueue();
   useAnimationStore.setState({ abandonedSnapshotSeq: 0 });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1, battlefieldCardDisplay: "art_crop" });
   played = [];
-  pictureArrives = true;
   motionPreference.reduced = false;
   Object.defineProperty(HTMLElement.prototype, "animate", {
     configurable: true,
@@ -101,8 +130,6 @@ beforeEach(() => {
       return animation;
     },
   });
-  Object.defineProperty(HTMLImageElement.prototype, "complete", { configurable: true, get: () => pictureArrives });
-  Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", { configurable: true, get: () => 100 });
   Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: () => Promise.resolve() });
 });
 
@@ -115,34 +142,41 @@ afterEach(() => {
     else Reflect.deleteProperty(target, key);
   }
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("MeldForgeAnimation handoff", () => {
-  it("keeps both cards hidden past its step, until the update commits", async () => {
+  it("keeps both cards hidden past its step, for 5 s more and no longer", async () => {
     const { onComplete } = forge();
 
-    await pass(10_000);
-
+    await pass(LENGTH + 4900);
     expect(veiled()).toEqual([SURVIVOR, PARTNER]);
     expect(screen.getByTestId("meld-forge-animation")).toBeInTheDocument();
     expect(onComplete).not.toHaveBeenCalled();
+
+    await pass(200);
+    expect(veiled()).toEqual([]);
+    expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
-  it("then fades as the tile moves to its place, once the tile shows its picture", async () => {
-    const { onComplete } = forge();
+  it("then fades as the tile moves to its place, once the tile has painted", async () => {
+    const { onComplete, cues } = forge();
 
     commit();
+    await pass(100);
+    expect(played).toHaveLength(0);
+    await arrive();
     await pass(100);
 
     expect(veiled()).toEqual([]);
     expect(played.map(({ element }) => element)).toEqual([screen.getByTestId("meld-forge-animation"), tile()]);
     act(() => { played[1].animation.onfinish?.(); });
     expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(cues.cancelled).toBe(false);
   });
 
   it("under reduced motion shows the tile with the commit, however slow its picture", () => {
     motionPreference.reduced = true;
-    pictureArrives = false;
     const { onComplete } = forge();
     expect(veiled()).toEqual([SURVIVOR, PARTNER]);
 
@@ -154,7 +188,6 @@ describe("MeldForgeAnimation handoff", () => {
   });
 
   it("waits at most 1.5 s for a slow picture", async () => {
-    pictureArrives = false;
     forge();
 
     commit();
@@ -168,17 +201,33 @@ describe("MeldForgeAnimation handoff", () => {
   });
 
   it.each([
+    ["left and came back", melded({ incarnation: 3 })],
+    ["left the battlefield", melded({ zone: "Graveyard" })],
+    ["is no meld", melded({ merge_kind: undefined })],
+  ])("does not land on a card that %s", async (_name, object) => {
+    const { onComplete } = forge();
+
+    commit(object);
+    await pass(100);
+
+    expect(veiled()).toEqual([]);
+    expect(played).toHaveLength(0);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     ["an undo", () => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 })],
     ["a new game", () => useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 })],
     ["an abandoned action", () => useAnimationStore.setState({ abandonedSnapshotSeq: SEQ })],
     ["a cancelled presentation", () => cancelPresentationTails()],
   ])("shows the board again after %s", (_name, interrupt) => {
-    const { onComplete } = forge();
+    const { onComplete, cues } = forge();
 
     act(() => { interrupt(); });
 
     expect(veiled()).toEqual([]);
     expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(cues.cancelled).toBe(true);
   });
 
   it("ends when its presentation is aborted, and releases its hold when unmounted", () => {
@@ -193,5 +242,59 @@ describe("MeldForgeAnimation handoff", () => {
     expect(veiled()).toEqual([SURVIVOR, PARTNER]);
     unmounted.unmount();
     expect(veiled()).toEqual([]);
+  });
+
+  /** The meld's choreography, with its forge and its timed blows. */
+  function present(after: GameObject = melded()) {
+    useAnimationStore.setState({ animationNewState: stateWith(after) });
+    let request!: MeldForgeRequest;
+    const particle = vi.fn();
+    const shake = vi.fn();
+    const ring = vi.spyOn(audioManager, "playSfx").mockImplementation(() => undefined);
+    const classic = {
+      objectRect: () => null,
+      center: () => ({ x: 0, y: 0 }),
+      spawnMeldForge: (next: MeldForgeRequest) => { request = next; },
+      scheduleStepTimeout: (callback: () => void, delay: number) => { setTimeout(callback, delay); },
+      particles: { forgeHeat: particle, forgeStrike: particle, summonBurst: particle },
+      screenShake: shake,
+    };
+    presentMelded(
+      {
+        event: { type: "Melded", data: { object_id: SURVIVOR, partner_id: PARTNER, controller: 0 } },
+        duration: LENGTH,
+      },
+      {
+        classic, owningStepMs: LENGTH, reduceMotion: false, vfxQuality: "full", snapshotSeq: SEQ,
+      } as unknown as Parameters<typeof presentMelded>[1],
+    );
+    return { request, particle, shake, ring };
+  }
+
+  it("fires no blow, spark or shake once cancelled", async () => {
+    const { request, particle, shake, ring } = present();
+    render(<MeldForgeAnimation {...request} onComplete={() => {}} />);
+
+    act(() => { cancelPresentationTails(); });
+    await pass(LENGTH);
+
+    expect(ring).not.toHaveBeenCalled();
+    expect(particle).not.toHaveBeenCalled();
+    expect(shake).not.toHaveBeenCalled();
+  });
+
+  it("keeps ringing when only the draws in flight are cut", async () => {
+    const { request, ring } = present();
+    render(<MeldForgeAnimation {...request} onComplete={() => {}} />);
+
+    act(() => { cancelDrawTails(); });
+    await pass(LENGTH);
+
+    expect(ring).toHaveBeenCalledTimes(3);
+  });
+
+  it("asks for no picture of a face-down result", () => {
+    expect(present().request.tileRequest).not.toBeNull();
+    expect(present(melded({ face_down: true })).request.tileRequest).toBeNull();
   });
 });

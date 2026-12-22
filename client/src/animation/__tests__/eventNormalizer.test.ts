@@ -295,6 +295,17 @@ describe("normalizeEvents", () => {
     expect(activations).toEqual([normal, legacy]);
   });
 
+  describe("turns", () => {
+    it.each(["Transformed", "TurnedFaceUp"] as const)("presents ten %s events in one step", (type) => {
+      const events = Array.from({ length: 10 }, (_, id): GameEvent => ({ type, data: { object_id: id } }));
+      const steps = normalizeEvents(events);
+
+      expect(steps).toHaveLength(1);
+      expect(steps[0].effects).toHaveLength(10);
+      expect(steps[0].duration).toBe(steps[0].effects[0].duration);
+    });
+  });
+
   describe("Melded", () => {
     const melded: GameEvent = {
       type: "Melded",
@@ -378,11 +389,22 @@ describe("normalizeEvents", () => {
         expect(normalizeEvents(answer, { preEventState: pair(true), postEventState: pair(true) })).toEqual([]);
       });
 
-      it("forges again when the meld is undone and made again", () => {
-        const options = { preEventState: pair(false), postEventState: pair(true) };
-        normalizeEvents(exiles, options);
+      it("forges once across both halves, and again when undone and remade", () => {
+        const shown = { preEventState: pair(false), postEventState: pair(true) };
+        const answered = { preEventState: pair(true), postEventState: pair(true) };
 
-        expect(forged(normalizeEvents(exiles, options))).toEqual([[melded]]);
+        expect(forged(normalizeEvents(exiles, shown))).toEqual([[melded]]);
+        expect(normalizeEvents(answer, answered)).toEqual([]);
+        // The undo takes the board back to the pair.
+        expect(forged(normalizeEvents(exiles, shown))).toEqual([[melded]]);
+        expect(normalizeEvents(answer, answered)).toEqual([]);
+      });
+
+      it("leaves the pair's moves visible when no meld is there afterwards", () => {
+        const steps = normalizeEvents(meldSequence, { preEventState: pair(false), postEventState: pair(false) });
+        const shown = steps.flatMap((step) => step.effects.map(({ event }) => event));
+
+        expect(shown).toEqual(meldSequence.slice(0, 3));
       });
 
       it("plays nothing on a reload at the question", () => {

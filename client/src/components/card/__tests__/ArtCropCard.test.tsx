@@ -654,7 +654,10 @@ describe("ArtCropCard on a board tile", () => {
   /** Each case is a new permanent: a tile remembers the faces it has shown. */
   let incarnation = 0;
 
+  const decode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "decode");
+
   beforeEach(() => {
+    Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: () => Promise.resolve() });
     incarnation += 1;
     const permanent = { ...transformedPermanent(), incarnation };
     useGameStore.setState({ gameState: { objects: { [permanent.id]: permanent } } as never });
@@ -663,6 +666,8 @@ describe("ArtCropCard on a board tile", () => {
 
   afterEach(() => {
     cleanup();
+    if (decode) Object.defineProperty(HTMLImageElement.prototype, "decode", decode);
+    else Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
     mockUseCardImage.mockReturnValue(loading);
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
   });
@@ -705,6 +710,36 @@ describe("ArtCropCard on a board tile", () => {
     expect(screen.getByTestId("card-art-fallback")).toBeInTheDocument();
     await arrive(view.container.querySelector('img[src="new.png"]')!);
     expect(screen.queryByTestId("card-art-fallback")).toBeNull();
+  });
+
+  it("does not call a picture painted again until it has decoded again", async () => {
+    mockUseCardImage.mockReturnValue(ready("old.png"));
+    const { container, rerender } = render(<ArtCropCard objectId={101} keepsFace />);
+    const painted = () => container.querySelector("[data-painted-face]");
+    const show = (src: string) => {
+      mockUseCardImage.mockReturnValue(ready(src));
+      rerender(<ArtCropCard objectId={101} keepsFace key="same" />);
+    };
+    show("old.png");
+    await arrive(container.querySelector('img[src="old.png"]')!);
+    expect(painted()).not.toBeNull();
+
+    show("new.png");
+    expect(painted()).toBeNull();
+    show("old.png");
+    expect(painted()).toBeNull();
+    await arrive(container.querySelector('img[src="old.png"]')!);
+    expect(painted()).not.toBeNull();
+  });
+
+  it("forgets the faces of the last game", async () => {
+    const { container, rerender } = await showThenReload();
+    act(() => {
+      useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 });
+    });
+    rerender(<ArtCropCard objectId={101} keepsFace key="next game" />);
+
+    expect(container.querySelector(".animate-pulse")).not.toBeNull();
   });
 
   it("keeps the plain loading box at speed zero", async () => {

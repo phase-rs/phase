@@ -8,26 +8,50 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { ArtCropCard } from "../../card/ArtCropCard.tsx";
+import { CardImage } from "../../card/CardImage.tsx";
+import { tileFaceOf } from "../../card/useTileFace.ts";
 import { CardTurnLayer } from "../CardTurnLayer.tsx";
 
-/** Card names whose art cannot be had: the tile shows text instead. */
-const artless = vi.hoisted(() => new Set<string>());
+const pictures = vi.hoisted(() => ({
+  /** Card names whose art cannot be had: the tile shows text instead. */
+  artless: new Set<string>(),
+  /** A picture the lookup still hands back whatever it is asked. */
+  stale: null as string | null,
+  failed: vi.fn(),
+}));
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
-  useCardImage: vi.fn((name: string) => ({
-    src: name === "" || artless.has(name) ? null : `/${name}.png`,
-    isLoading: false,
-    advanceFailedSource: () => {},
-  })),
+  useCardBackImage: () => ({ src: "/back.png", isLoading: false }),
+  useCardImage: vi.fn((name: string, options?: { size?: string }) => {
+    const found = name !== "" && !pictures.artless.has(name);
+    const file = pictures.stale ?? name;
+    return {
+      src: found ? `/${file}.png` : null,
+      rungs: found && options?.size === "small"
+        ? { small: `/${file}-small.png`, normal: `/${file}.png` }
+        : undefined,
+      isLoading: false,
+      advanceFailedSource: pictures.failed,
+    };
+  }),
+}));
+
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useLocalizedCardName: (name: string | null) => name,
 }));
 
 const FRONT = "Delver of Secrets";
 const BACK = "Insectile Aberration";
 
-/** Whether pictures have arrived; the probe and the tile share it. */
-let pictureArrives = true;
+/** What the next picture's decode does. */
+let decode: () => Promise<void> = () => Promise.resolve();
 let reducedMotion = false;
-let motionChanged: () => void = () => {};
+const motionListeners = new Set<(event: { matches: boolean }) => void>();
+const motionChanged = () => {
+  for (const listener of [...motionListeners]) listener({ matches: reducedMotion });
+};
 
 interface Played {
   element: HTMLElement;
@@ -36,7 +60,7 @@ interface Played {
 }
 let played: Played[] = [];
 
-const originals = ["animate", "complete", "naturalWidth", "decode"].map((key) => {
+const originals = ["animate", "decode"].map((key) => {
   const target = key === "animate" ? HTMLElement.prototype : HTMLImageElement.prototype;
   return { target, key, descriptor: Object.getOwnPropertyDescriptor(target, key) };
 });
@@ -49,9 +73,10 @@ function stateOf(...objects: GameObject[]): GameState {
   return buildGameState({ objects: buildObjectMap(...objects), battlefield: objects.map((o) => o.id) });
 }
 
-/** A board tile as the layer reads one: its box, its face and its picture. */
+/** A board tile: the box the layer reads around the real card component. */
 function Tile({ id, members }: { id: ObjectId; members?: ObjectId[] }) {
   const objects = useGameStore((s) => s.gameState?.objects);
+  const fullCard = usePreferencesStore((s) => s.battlefieldCardDisplay === "full_card");
   const object = objects?.[id];
   if (!object || object.zone !== "Battlefield") return null;
   const covered = members ?? [id];
@@ -63,8 +88,9 @@ function Tile({ id, members }: { id: ObjectId; members?: ObjectId[] }) {
       data-grouped-occurrences={members?.map((m) => `${m}:${objects?.[m]?.incarnation ?? 0}`).join(" ")}
     >
       <div className="z-10" id={`face-${id}`}>
-        <img src={`/${object.name}.png`} alt={object.name} />
-        <span data-name="">{object.face_down ? "Face-down" : object.name}</span>
+        {fullCard
+          ? <CardImage tileFace={tileFaceOf(object)} cardName={object.name} size="small" faceDown={object.face_down} />
+          : <ArtCropCard objectId={id} keepsFace />}
       </div>
     </div>
   );
@@ -75,7 +101,16 @@ const copies = () => document.querySelectorAll(".card-turn-copy");
 const turning = () => document.querySelectorAll("[data-card-turning]");
 const rotations = (from: string) =>
   played.filter(({ keyframes }) => keyframes[0].rotate === from);
-const requestedNames = () => vi.mocked(useCardImage).mock.calls.map(([name]) => name);
+const requestedNames = () => vi.mocked(useCardImage).mock.calls.map(([name]) => name).filter(Boolean);
+/** The tile's own picture, not the copy's. */
+const ownImage = (id: ObjectId) => [...tile(id).querySelectorAll("img")]
+  .find((image) => !image.closest(".card-turn-copy"))!;
+const probe = () => document.querySelector<HTMLImageElement>(".invisible.fixed img");
+
+/** The tile's picture arrives, then decodes or fails to. */
+async function arrive(id: ObjectId) {
+  await act(async () => { fireEvent.load(ownImage(id)); });
+}
 
 async function pass(ms: number) {
   await act(() => vi.advanceTimersByTimeAsync(ms));
@@ -95,21 +130,25 @@ function finish(from: string) {
   });
 }
 
-/** Renders tiles showing `before`, with the layer beside them. */
-function board(before: GameState, tiles: Array<{ id: ObjectId; members?: ObjectId[] }>) {
+/** Renders tiles showing `before`, painted, with the layer beside them. */
+async function board(before: GameState, tiles: Array<{ id: ObjectId; members?: ObjectId[] }>) {
   act(() => { useGameStore.setState({ gameState: before, events: [], eventsPresented: false }); });
-  return render(
+  const layout = (next: Array<{ id: ObjectId; members?: ObjectId[] }>) => (
     <>
-      {tiles.map((props) => <Tile key={props.id} {...props} />)}
+      {next.map((props) => <Tile key={props.id} {...props} />)}
       <CardTurnLayer />
-    </>,
+    </>
   );
+  const view = render(layout(tiles));
+  for (const { id } of tiles) {
+    if (tile(id).querySelector("img")) await arrive(id);
+  }
+  return { ...view, regroup: (next: typeof tiles) => act(() => { view.rerender(layout(next)); }) };
 }
 
 /** A Delver on the board, transforming: the copy lies on it, waiting. */
 async function startTurn() {
-  const view = board(stateOf(card(1, FRONT)), [{ id: 1 }]);
-  pictureArrives = false;
+  const view = await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
   commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
   await pass(50);
   expect(copies()).toHaveLength(1);
@@ -127,19 +166,28 @@ beforeEach(() => {
     toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
   });
   useGameStore.getState().reset();
-  useAnimationStore.setState({ activeStep: null, animationNewState: null });
+  useGameStore.setState({ lastCommittedSeq: 0, pendingUndoId: null });
+  useAnimationStore.getState().clearQueue();
+  useAnimationStore.setState({ abandonedSnapshotSeq: 0 });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, battlefieldCardDisplay: "art_crop" });
   vi.mocked(useCardImage).mockClear();
-  artless.clear();
+  pictures.artless.clear();
+  pictures.stale = null;
+  pictures.failed.mockClear();
   played = [];
-  pictureArrives = true;
+  decode = () => Promise.resolve();
   reducedMotion = false;
+  motionListeners.clear();
   vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
     media: query,
     get matches() { return reducedMotion; },
     onchange: null,
-    addEventListener: (_type: string, listener: () => void) => { motionChanged = listener; },
-    removeEventListener: () => {},
+    addEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => {
+      motionListeners.add(listener);
+    },
+    removeEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => {
+      motionListeners.delete(listener);
+    },
     addListener: () => {},
     removeListener: () => {},
     dispatchEvent: () => false,
@@ -152,9 +200,7 @@ beforeEach(() => {
       return animation;
     },
   });
-  Object.defineProperty(HTMLImageElement.prototype, "complete", { configurable: true, get: () => pictureArrives });
-  Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", { configurable: true, get: () => 100 });
-  Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: () => Promise.resolve() });
+  Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: () => decode() });
 });
 
 afterEach(() => {
@@ -169,6 +215,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const interruptions: Array<[string, () => void]> = [
+  ["an undo", () => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 })],
+  ["a pending undo", () => useGameStore.setState({ pendingUndoId: 1 })],
+  ["a new game", () => useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 })],
+  ["a hidden tab", () => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }],
+  ["speed zero", () => usePreferencesStore.setState({ animationSpeedMultiplier: 0 })],
+  ["reduced motion switched on", () => { reducedMotion = true; motionChanged(); }],
+  ["the card leaving", () => useGameStore.setState({
+    gameState: stateOf(card(1, BACK, { zone: "Graveyard" })),
+  })],
+  ["a new incarnation", () => useGameStore.setState({
+    gameState: stateOf(card(1, BACK, { incarnation: 2 })),
+  })],
+  ["a second turn", () => useGameStore.setState({
+    gameState: stateOf(card(1, FRONT)), events: [transformed(1)],
+  })],
+];
+
 describe("CardTurnLayer", () => {
   it("lays an inert copy of the old face over the tile while the new picture loads", async () => {
     await startTurn();
@@ -178,19 +245,55 @@ describe("CardTurnLayer", () => {
     expect(tile(1)).toHaveAttribute("data-card-turning");
     expect(copy).toHaveAttribute("aria-hidden", "true");
     expect(copy).toHaveAttribute("inert");
-    expect(copy.textContent).toBe(FRONT);
-    expect(copy.querySelectorAll("[id], [data-name]")).toHaveLength(0);
+    expect(copy.textContent).toContain(FRONT);
+    expect(copy.querySelectorAll("[id], [data-painted-face]")).toHaveLength(0);
+    expect(played).toHaveLength(0);
+  });
+
+  it.each(["art_crop", "full_card"] as const)("waits until the %s tile has decoded the new picture", async (display) => {
+    usePreferencesStore.setState({ battlefieldCardDisplay: display });
+    await startTurn();
+    await pass(500);
+    expect(played).toHaveLength(0);
+
+    let decoded!: () => void;
+    decode = () => new Promise<void>((resolve) => { decoded = resolve; });
+    await arrive(1);
+    await pass(100);
+    expect(played).toHaveLength(0);
+
+    await act(async () => { decoded(); });
+    await pass(50);
+    expect(rotations("y 0deg").length).toBeGreaterThan(0);
+  });
+
+  it.each(["art_crop", "full_card"] as const)("turns to text on the %s tile when the picture fails to decode", async (display) => {
+    usePreferencesStore.setState({ battlefieldCardDisplay: display });
+    await startTurn();
+
+    decode = () => Promise.reject(new Error("broken"));
+    await arrive(1);
+    await pass(50);
+
+    expect(rotations("y 0deg").length).toBeGreaterThan(0);
+    expect(ownImage(1).style.opacity).toBe("0");
+    expect(pictures.failed).toHaveBeenCalledWith(`/${BACK}.png`);
+  });
+
+  it("keeps waiting while the tile still paints the old picture", async () => {
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    pictures.stale = FRONT;
+    commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
+    await pass(500);
+
+    expect(copies()).toHaveLength(1);
     expect(played).toHaveLength(0);
   });
 
   it("holds the copy to the file the tile painted, not a new choice from its sizes", async () => {
-    board(stateOf(card(1, FRONT)), [{ id: 1 }]);
-    const painted = tile(1).querySelector("img")!;
-    painted.setAttribute("srcset", "small.png 146w, normal.png 488w");
-    painted.setAttribute("sizes", "auto, 200px");
-    painted.setAttribute("loading", "lazy");
-    Object.defineProperty(painted, "currentSrc", { configurable: true, value: "small.png" });
-    pictureArrives = false;
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    Object.defineProperty(ownImage(1), "currentSrc", { configurable: true, value: "small.png" });
     commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
 
     const copied = copies()[0].querySelector("img")!;
@@ -208,8 +311,8 @@ describe("CardTurnLayer", () => {
   });
 
   it("turns what is inside the tile, never the tile's own box, and ends with the new face", async () => {
-    board(stateOf(card(1, FRONT)), [{ id: 1 }]);
-    commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
+    await startTurn();
+    await arrive(1);
     await pass(100);
 
     const closing = rotations("y 0deg");
@@ -224,7 +327,7 @@ describe("CardTurnLayer", () => {
 
     finish("y -90deg");
     expectAtRest();
-    expect(tile(1).textContent).toBe(BACK);
+    expect(tile(1).textContent).toContain(BACK);
   });
 
   it("turns anyway once the picture has taken 1.5 s", async () => {
@@ -237,9 +340,8 @@ describe("CardTurnLayer", () => {
   });
 
   it("turns to the text fallback at once when the new art cannot be had", async () => {
-    board(stateOf(card(1, FRONT)), [{ id: 1 }]);
-    artless.add(BACK);
-    pictureArrives = false;
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    pictures.artless.add(BACK);
     commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
     await pass(100);
 
@@ -247,8 +349,7 @@ describe("CardTurnLayer", () => {
   });
 
   it("asks for nothing about a face-down card until the update that turns it up", async () => {
-    const hidden = card(1, "", { face_down: true });
-    board(stateOf(hidden), [{ id: 1 }]);
+    await board(stateOf(card(1, "", { face_down: true })), [{ id: 1 }]);
     const up = stateOf(card(1, "Willbender"));
     act(() => {
       useAnimationStore.setState({
@@ -262,64 +363,92 @@ describe("CardTurnLayer", () => {
     commit(up, [{ type: "TurnedFaceUp", data: { object_id: 1, incarnation: 1, zone: "Battlefield" } }]);
 
     expect(requestedNames()).toContain("Willbender");
-    expect(copies()[0].textContent).toBe("Face-down");
+    expect(copies()[0].textContent).not.toContain("Willbender");
   });
 
-  it("starts loading a transform's new face with its step, only for a card face up both ways", () => {
-    board(stateOf(card(1, FRONT), card(2, "", { face_down: true })), [{ id: 1 }, { id: 2 }]);
-    act(() => {
-      useAnimationStore.setState({
-        animationNewState: stateOf(card(1, BACK, { transformed: true }), card(2, "Secret Back", { transformed: true })),
-        activeStep: {
-          effects: [transformed(1), transformed(2)].map((event) => ({ event, duration: 200 })),
-          duration: 200,
-          snapshotSeq: 1,
-        },
-      });
+  const offer = (events: GameEvent[], after: GameState) => act(() => {
+    useAnimationStore.setState({
+      animationNewState: after,
+      activeStep: { effects: events.map((event) => ({ event, duration: 200 })), duration: 200, snapshotSeq: 1 },
     });
+  });
+
+  it("starts loading a transform's new face with its step, only for a card face up both ways", async () => {
+    await board(stateOf(card(1, FRONT), card(2, "", { face_down: true })), [{ id: 1 }, { id: 2 }]);
+    offer(
+      [transformed(1), transformed(2)],
+      stateOf(card(1, BACK, { transformed: true }), card(2, "Secret Back", { transformed: true })),
+    );
 
     expect(requestedNames()).toContain(BACK);
     expect(requestedNames()).not.toContain("Secret Back");
     expect(copies()).toHaveLength(0);
   });
 
+  it("loads nothing ahead for a card that will be a new object", async () => {
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    offer([transformed(1)], stateOf(card(1, BACK, { transformed: true, incarnation: 2 })));
+
+    expect(requestedNames()).not.toContain(BACK);
+  });
+
+  it("warms the responsive source the full-card tile picks, in its box", async () => {
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    Object.defineProperty(ownImage(1), "offsetWidth", { configurable: true, value: 90 });
+    Object.defineProperty(ownImage(1), "offsetHeight", { configurable: true, value: 126 });
+    offer([transformed(1)], stateOf(card(1, BACK, { transformed: true })));
+
+    expect(probe()!.getAttribute("srcset")).toContain(`/${BACK}-small.png`);
+    expect(probe()).toHaveAttribute("sizes", "auto, 200px");
+    expect(probe()!.style.width).toBe("90px");
+  });
+
   it.each([
-    ["an undo", () => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 })],
-    ["a new game", () => useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 })],
-    ["a hidden tab", () => {
-      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-      document.dispatchEvent(new Event("visibilitychange"));
-    }],
-    ["speed zero", () => usePreferencesStore.setState({ animationSpeedMultiplier: 0 })],
-    ["reduced motion switched on", () => { reducedMotion = true; motionChanged(); }],
-    ["the card leaving", () => useGameStore.setState({
-      gameState: stateOf(card(1, BACK, { zone: "Graveyard" })),
-    })],
-    ["a new incarnation", () => useGameStore.setState({
-      gameState: stateOf(card(1, BACK, { incarnation: 2 })),
-    })],
-    ["a second turn", () => useGameStore.setState({
-      gameState: stateOf(card(1, FRONT)), events: [transformed(1)],
-    })],
-  ])("shows the current card after %s, waiting or turning", async (_name, interrupt) => {
-    const waiting = await startTurn();
+    ["its update commits", () => useGameStore.setState({ lastCommittedSeq: 1 })],
+    ["its update is abandoned", () => useAnimationStore.setState({ abandonedSnapshotSeq: 1 })],
+    ["the queue drains without it", () => useAnimationStore.setState({ activeStep: null })],
+  ])("retires the preload once %s", async (_name, end) => {
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    offer([transformed(1)], stateOf(card(1, BACK, { transformed: true })));
+    expect(probe()).not.toBeNull();
+
+    act(() => { end(); });
+
+    expect(probe()).toBeNull();
+  });
+
+  it.each(interruptions)("shows the current card after %s while waiting", async (_name, interrupt) => {
+    await startTurn();
+
     act(() => { interrupt(); });
     await pass(50);
-    expectAtRest();
-    waiting.unmount();
 
-    useGameStore.getState().reset();
-    Reflect.deleteProperty(document, "visibilityState");
-    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
-    reducedMotion = false;
-    pictureArrives = true;
-    played = [];
-    board(stateOf(card(1, FRONT)), [{ id: 1 }]);
-    commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
+    expectAtRest();
+  });
+
+  it.each(interruptions)("shows the current card after %s while closing", async (_name, interrupt) => {
+    await startTurn();
+    await arrive(1);
     await pass(100);
     expect(rotations("y 0deg").length).toBeGreaterThan(0);
+
     act(() => { interrupt(); });
     await pass(50);
+
+    expectAtRest();
+  });
+
+  it.each(interruptions)("shows the current card after %s while opening", async (_name, interrupt) => {
+    await startTurn();
+    await arrive(1);
+    await pass(100);
+    finish("y 0deg");
+    expect(rotations("y -90deg").length).toBeGreaterThan(0);
+
+    act(() => { interrupt(); });
+    await pass(50);
+
     expectAtRest();
   });
 
@@ -335,7 +464,7 @@ describe("CardTurnLayer", () => {
   });
 
   it("turns nothing when the shown face is the same again", async () => {
-    board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
     commit(stateOf(card(1, FRONT)), [transformed(1), transformed(1)]);
     await pass(100);
 
@@ -347,7 +476,7 @@ describe("CardTurnLayer", () => {
     ["speed zero", () => usePreferencesStore.setState({ animationSpeedMultiplier: 0 })],
     ["reduced motion", () => { reducedMotion = true; }],
   ])("turns nothing at %s", async (_name, set) => {
-    board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    await board(stateOf(card(1, FRONT)), [{ id: 1 }]);
     set();
     commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
     await pass(100);
@@ -356,21 +485,21 @@ describe("CardTurnLayer", () => {
     expect(played).toHaveLength(0);
   });
 
+  const bothTransform = () => commit(
+    stateOf(card(1, BACK, { transformed: true }), card(2, BACK, { transformed: true })),
+    [transformed(1), transformed(2)],
+  );
+
   it("turns a pile once when all of it transforms", async () => {
-    const members = [1, 2];
-    board(stateOf(card(1, FRONT), card(2, FRONT)), [{ id: 1, members }]);
-    pictureArrives = false;
-    commit(
-      stateOf(card(1, BACK, { transformed: true }), card(2, BACK, { transformed: true })),
-      [transformed(1), transformed(2)],
-    );
+    await board(stateOf(card(1, FRONT), card(2, FRONT)), [{ id: 1, members: [1, 2] }]);
+    bothTransform();
     await pass(50);
 
     expect(copies()).toHaveLength(1);
   });
 
   it("never turns a pile that still holds an unchanged card", async () => {
-    board(stateOf(card(1, FRONT), card(2, FRONT)), [{ id: 1, members: [1, 2] }]);
+    await board(stateOf(card(1, FRONT), card(2, FRONT)), [{ id: 1, members: [1, 2] }]);
     commit(stateOf(card(1, FRONT), card(2, BACK, { transformed: true })), [transformed(2)]);
     await pass(100);
 
@@ -378,10 +507,41 @@ describe("CardTurnLayer", () => {
     expect(played).toHaveLength(0);
   });
 
+  it("keeps one turn when two turning cards end up under one tile", async () => {
+    const view = await board(stateOf(card(1, FRONT), card(2, FRONT)), [{ id: 1 }, { id: 2 }]);
+    bothTransform();
+    await pass(50);
+    expect(copies()).toHaveLength(2);
+
+    view.regroup([{ id: 1, members: [1, 2] }]);
+    await pass(50);
+
+    expect(copies()).toHaveLength(1);
+    expect(tile(1)).toHaveAttribute("data-card-turning");
+    await pass(1600);
+    finish("y 0deg");
+    finish("y -90deg");
+    expectAtRest();
+  });
+
+  it("ends a turn when its pile gains an unchanged card while closing", async () => {
+    const view = await board(
+      stateOf(card(1, FRONT), card(2, FRONT), card(3, FRONT)),
+      [{ id: 1, members: [1, 2] }],
+    );
+    bothTransform();
+    await pass(1600);
+    expect(rotations("y 0deg").length).toBeGreaterThan(0);
+
+    view.regroup([{ id: 1, members: [1, 2, 3] }]);
+    await pass(50);
+
+    expectAtRest();
+  });
+
   it("turns two cards at once, each waiting only for its own picture", async () => {
-    board(stateOf(card(1, FRONT), card(2, "Village Ironsmith")), [{ id: 1 }, { id: 2 }]);
-    artless.add("Ironfang");
-    pictureArrives = false;
+    await board(stateOf(card(1, FRONT), card(2, "Village Ironsmith")), [{ id: 1 }, { id: 2 }]);
+    pictures.artless.add("Ironfang");
     commit(
       stateOf(card(1, BACK, { transformed: true }), card(2, "Ironfang", { transformed: true })),
       [transformed(1), transformed(2)],
@@ -390,8 +550,7 @@ describe("CardTurnLayer", () => {
 
     expect(rotations("y 0deg").every(({ element }) => tile(2).contains(element))).toBe(true);
     expect(rotations("y 0deg").length).toBeGreaterThan(0);
-    pictureArrives = true;
-    fireEvent.load(document.querySelector(`img[src="/${BACK}.png"][alt=""]`)!);
+    await arrive(1);
     await pass(100);
     expect(rotations("y 0deg").some(({ element }) => tile(1).contains(element))).toBe(true);
   });
