@@ -143,7 +143,7 @@ describe("GameOverScreen — reviewing the board after the game", () => {
   });
 
   // Door to Nothingness took hero 1 out; later the archenemy, seat 0, conceded.
-  it("shows a win to a hero who is out and reads the archenemy's life, not a teammate's", async () => {
+  it("shows a win to a hero who is out and reads the archenemy's life", async () => {
     useMultiplayerStore.setState({ activePlayerId: 1, isSpectator: true });
     try {
       setGameStoreForTest({
@@ -168,6 +168,22 @@ describe("GameOverScreen — reviewing the board after the game", () => {
     } finally {
       useMultiplayerStore.setState({ isSpectator: false });
     }
+  });
+
+  it("reads the opponent's life, not the life of the teammate in the next seat", async () => {
+    useMultiplayerStore.setState({ activePlayerId: 0 });
+    setGameStoreForTest({
+      gameState: gameStateFactory
+        .withPlayers({ id: 0, life: 24 }, { id: 1, life: 24 }, { id: 2, life: 0 }, { id: 3, life: 0 })
+        .gameOver(0).build({
+          format_config: buildFormatConfig({ format: "TwoHeadedGiant" }),
+          derived: { game_winners: [0, 1], teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } },
+        }),
+    });
+
+    renderResult();
+
+    expect(await screen.findByText(/^You:/)).toHaveTextContent("Opponent: 0");
   });
 
   it("uses teammates for a winner-only delivery over an older non-terminal board", () => {
