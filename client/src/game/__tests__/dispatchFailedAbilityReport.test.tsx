@@ -462,3 +462,95 @@ describe("a failed ability's report does not delay the commit", () => {
     }
   });
 });
+
+describe("a failed spell above another spell", () => {
+  const FAILED = 140;
+  // Two Lightning Bolts: "Lightning Bolt deals 3 damage to any target."
+  const failedBolt = buildGameObject({
+    id: FAILED, card_id: 703, name: "Lightning Bolt", zone: "Stack",
+    owner: 0, controller: 0, display_visible_to_viewer: true,
+  });
+  const failedEntry = buildStackEntry({
+    id: FAILED, source_id: FAILED, controller: 0,
+    kind: { type: "Spell", data: { card_id: 703, ability: { targets: [] } } },
+  });
+  const exitEvent: GameEvent = { type: "ZoneChanged", data: { object_id: FAILED, from: "Stack", to: "Graveyard" } };
+  const failure: GameEvent = { type: "StackResolved", data: { object_id: FAILED, outcome: "AllTargetsIllegal" } };
+
+  /** Plays the exit and returns the ms from its start to the board's commit.
+   *  `onFrame` runs after every 10 ms of it. */
+  async function commitMs(events: GameEvent[], onFrame?: () => void): Promise<number> {
+    resetAll();
+    const pre = buildGameState({
+      objects: buildObjectMap(otherCard, failedBolt),
+      stack: [otherEntry, failedEntry],
+      derived: { stack_entry_details: { [String(OTHER_ENTRY)]: otherDetails, [String(FAILED)]: otherDetails } },
+    });
+    const post = buildGameState({
+      objects: buildObjectMap(otherCard, { ...failedBolt, zone: "Graveyard" as const }),
+      stack: [otherEntry],
+      derived: { stack_entry_details: { [String(OTHER_ENTRY)]: otherDetails } },
+    });
+    useGameStore.setState({ gameState: pre, waitingFor: null, lastCommittedSeq: 0 });
+    const view = render(
+      <>
+        <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+        <AnimationOverlay containerRef={containerRef} />
+      </>,
+    );
+    let run: Promise<void> | undefined;
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        await flushMicrotasks();
+      });
+      const seq = nextSnapshotSeq();
+      const startedAt = performance.now();
+      stackRow(FAILED)!.focus();
+      expect(document.activeElement).toBe(stackRow(FAILED));
+      await act(async () => {
+        run = processRemoteUpdate({ state: post, legalResult: buildLegalActionsResult(), seq }, events, []);
+        await flushMicrotasks();
+      });
+      onFrame?.();
+      while (useGameStore.getState().lastCommittedSeq !== seq && performance.now() - startedAt < 2000) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10);
+          await flushMicrotasks();
+        });
+        onFrame?.();
+      }
+      expect(useGameStore.getState().lastCommittedSeq).toBe(seq);
+      return performance.now() - startedAt;
+    } finally {
+      abandonPendingDispatches();
+      await act(async () => {
+        await flushMicrotasks(10);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      if (run) await Promise.allSettled([run]);
+      view.unmount();
+      resetAll();
+    }
+  }
+
+  it("rejects pointer and focus from its first grey frame, and commits on the same schedule", async () => {
+    const without = await commitMs([exitEvent]);
+    expect(without, "the exit and the pile's slide come before the commit").toBeGreaterThanOrEqual(400);
+
+    let greyFrames = 0;
+    const withFailure = await commitMs([exitEvent, failure], () => {
+      const card = stackRow(FAILED);
+      // The step that greys the card may start one tick after the update.
+      if (greyFrames === 0 && greyFilter(FAILED) === "") return;
+      expect(greyFilter(FAILED)).toBe("grayscale(1) brightness(0.72)");
+      expect(card).toHaveAttribute("inert");
+      expect(card!.style.pointerEvents).toBe("none");
+      expect(card!.contains(document.activeElement)).toBe(false);
+      expect(stackRow(OTHER_ENTRY)).not.toHaveAttribute("inert");
+      greyFrames += 1;
+    });
+    expect(withFailure).toBe(without);
+    expect(greyFrames, "the card was grey through the exit").toBeGreaterThan(without / 10 - 2);
+  });
+});
