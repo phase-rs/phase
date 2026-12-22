@@ -1099,6 +1099,36 @@ test.describe("another player's turn, 768px", () => {
   }
 });
 
+// Text does not scale evenly with its size, so a label shrunk to the size that should fit can still be a hair too wide and wrap out of its
+// 28px button. Which width shows that depends on the font, so the panel is taken through 60 of them.
+test("a label drawn smaller to fit stays on one line at every panel width", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), "pl", true);
+  const panel = page.locator("[data-action-button-panel]");
+  await expect(panel.getByRole("button", { name: game("pl").actionButton.passAll, exact: true })).toBeEnabled();
+  const { shrunk, wrapped } = await panel.evaluate(async (element) => {
+    const root = element as HTMLElement;
+    const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const wrapped: string[] = [];
+    let shrunk = 0;
+    const widest = root.clientWidth + 20;
+    for (let width = widest; width > widest - 60; width--) {
+      root.style.width = `${width}px`;
+      await frames();
+      for (const button of Array.from(root.querySelectorAll<HTMLElement>("button[data-corner-fit-px]:not([data-corner-fit-wrap])"))) {
+        shrunk++;
+        const range = document.createRange();
+        range.selectNodeContents(button.querySelector("[data-corner-label]")!);
+        const tops = Array.from(range.getClientRects()).filter((rect) => rect.width > 0).map((rect) => rect.top);
+        if (Math.max(...tops) - Math.min(...tops) > 5) wrapped.push(`${button.textContent} at ${width}px, ${button.style.fontSize}`);
+      }
+    }
+    return { shrunk, wrapped };
+  });
+  expect(shrunk, "some labels were drawn smaller on one line").toBeGreaterThan(5);
+  expect(wrapped).toEqual([]);
+});
+
 // On a narrow touch screen and a mouse desktop, in Spanish (the widest End turn), switching from the viewer's own turn
 // to another player's turn keeps the second corner button in the same box; its words change from End turn to Pass All
 // and stay inside it.
