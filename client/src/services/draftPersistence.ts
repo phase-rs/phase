@@ -1437,6 +1437,16 @@ export function loadActiveDraftPod(): ActiveDraftPodMeta | null {
 }
 
 /**
+ * The pod the saved-pod resume opens, for a surface that shows it: the stored
+ * locator resolved by the one rule with the saved-host loader, or `null` when
+ * no readable locator is stored. It reads only.
+ */
+export async function loadResolvedActiveDraftPod(): Promise<ActiveDraftPodMeta | null> {
+  const meta = loadActiveDraftPod();
+  return meta === null ? null : (await resolveActiveDraftPod(meta, loadDraftHostSession)).pod;
+}
+
+/**
  * Reads active-host metadata without mutating it. Resume owns deletion because
  * the record can change while IndexedDB is being read.
  */

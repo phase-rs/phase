@@ -1,9 +1,14 @@
 import "fake-indexeddb/auto";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { clear as idbClear } from "idb-keyval";
+import { createElement } from "react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
-import { getDraftStore } from "../../services/draftPersistence";
+import { DraftLandingPage } from "../../pages/DraftLandingPage";
+import { getDraftStore, loadResolvedActiveDraftPod } from "../../services/draftPersistence";
 import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 import { installRefusingWebLocks, uninstallWebLocks } from "../../test/helpers/webLocks";
 
@@ -137,6 +142,8 @@ vi.mock("../../adapter/p2p-draft-host", async (importOriginal) => {
 });
 
 vi.mock("../../adapter/p2p-draft-guest", () => ({ P2PDraftGuest: vi.fn() }));
+// The landing page's chrome reaches the account controls, which no row here reads.
+vi.mock("../../components/chrome/ScreenChrome", () => ({ ScreenChrome: () => null }));
 vi.mock("../../adapter/p2p-adapter", () => ({ P2PHostAdapter: vi.fn(), P2PGuestAdapter: vi.fn() }));
 
 /** Where a context stops: it never returns from the named step once its real write is done. */
@@ -280,6 +287,30 @@ async function freshReader() {
 }
 
 /**
+ * The draft landing page over this context's shared storage, and the routes
+ * its buttons opened.
+ */
+function renderLandingPage(): string[] {
+  const opened: string[] = [];
+  function Opened() {
+    const { pathname, search } = useLocation();
+    opened.push(`${pathname}${search}`);
+    return null;
+  }
+  render(createElement(
+    MemoryRouter,
+    { initialEntries: ["/draft"] },
+    createElement(
+      Routes,
+      null,
+      createElement(Route, { path: "/draft", element: createElement(DraftLandingPage) }),
+      createElement(Route, { path: "/draft-pod", element: createElement(Opened) }),
+    ),
+  ));
+  return opened;
+}
+
+/**
  * Pod A committed; pod B published over it with its landing settle refused, so
  * B opens while its locator still names A as its predecessor; then B saves
  * progress. Returns B's context and the locator text B published.
@@ -313,6 +344,7 @@ describe("a saved-pod reader after an interrupted host installation", () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.doUnmock("../../services/draftPersistence");
     uninstallWebLocks();
   });
@@ -351,6 +383,107 @@ describe("a saved-pod reader after an interrupted host installation", () => {
 
     expect(reader.outcome).toBe("resumed");
     expect(reader.state).toMatchObject({ hostPersistenceId: "pod-B", roomCode: "BBBBB" });
+  });
+
+  it("shows the last committed pod on the landing card, and opens it, when a newer installation stopped between its locator and its record", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    await saveProgress("AAAAA");
+    const b = await newContext("after-publication");
+    void hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    // Reach: B's locator is stored over A's and records A, and B's record never landed.
+    expect(storedLocator()).toMatchObject({ id: "pod-B", roomCode: "BBBBB", phase: "lobby" });
+    expect(storedLocator()?.predecessor?.pod).toMatchObject({ id: "pod-A", roomCode: "AAAAA", phase: "deckbuilding" });
+    expect(await recordType(a, "pod-B")).toBe("absent");
+    const user = userEvent.setup();
+
+    const opened = renderLandingPage();
+    const card = await screen.findByRole("button", { name: /Premier Pod/ });
+
+    expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+    expect(within(card).getByText("Deck Building")).toBeInTheDocument();
+    expect(within(card).getByText("8 seats")).toBeInTheDocument();
+    expect(within(card).queryByText("Room BBBBB")).toBeNull();
+    expect(within(card).queryByText("Lobby")).toBeNull();
+    await user.click(card);
+    expect(opened).toEqual(["/draft-pod?entry=host"]);
+    const reader = await freshReader();
+    expect(reader.outcome).toBe("resumed");
+    expect(reader.state).toEqual({ role: "host", hostPersistenceId: "pod-A", roomCode: "AAAAA" });
+  });
+
+  it("shows the newer pod on the landing card, and opens it, once its record lands", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    await saveProgress("AAAAA");
+    const release = openGate();
+    const b = await newContext("gate-after-publication");
+    const hosting = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    release();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    // Reach: B's record landed under its own locator.
+    expect(await recordType(a, "pod-B")).toBe("admitted");
+    expect(storedLocator()).toMatchObject({ id: "pod-B", roomCode: "BBBBB" });
+    const user = userEvent.setup();
+
+    const opened = renderLandingPage();
+    const card = await screen.findByRole("button", { name: /Premier Pod/ });
+
+    expect(within(card).getByText("Room BBBBB")).toBeInTheDocument();
+    expect(within(card).getByText("Lobby")).toBeInTheDocument();
+    expect(within(card).getByText("8 seats")).toBeInTheDocument();
+    expect(within(card).queryByText("Room AAAAA")).toBeNull();
+    await user.click(card);
+    expect(opened).toEqual(["/draft-pod?entry=host"]);
+    const reader = await freshReader();
+    expect(reader.outcome).toBe("resumed");
+    expect(reader.state).toMatchObject({ hostPersistenceId: "pod-B", roomCode: "BBBBB" });
+  });
+
+  it("shows the newer pod on the landing card, and opens it, once its record lands while its locator still names the older pod", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    await saveProgress("AAAAA");
+    const release = openGate();
+    const b = await newContext("gate-after-publication");
+    const hosting = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    // The landing settle is refused, so the predecessor stays stored.
+    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    release();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    uninstallWebLocks();
+    // Reach: B's record landed under a locator that still records A.
+    expect(await recordType(a, "pod-B")).toBe("admitted");
+    expect(storedLocator()).toMatchObject({ id: "pod-B", roomCode: "BBBBB", phase: "lobby" });
+    expect(storedLocator()?.predecessor?.pod).toMatchObject({ id: "pod-A", roomCode: "AAAAA", phase: "deckbuilding" });
+    const user = userEvent.setup();
+
+    const opened = renderLandingPage();
+    const card = await screen.findByRole("button", { name: /Premier Pod/ });
+
+    expect(within(card).getByText("Room BBBBB")).toBeInTheDocument();
+    expect(within(card).getByText("Lobby")).toBeInTheDocument();
+    expect(within(card).queryByText("Room AAAAA")).toBeNull();
+    expect(within(card).queryByText("Deck Building")).toBeNull();
+    await user.click(card);
+    expect(opened).toEqual(["/draft-pod?entry=host"]);
+    const reader = await freshReader();
+    expect(reader.outcome).toBe("resumed");
+    expect(reader.state).toMatchObject({ hostPersistenceId: "pod-B", roomCode: "BBBBB" });
+  });
+
+  it("reads no hosted pod when no locator is stored", async () => {
+    // Reach: nothing is stored, and the same read answers once a pod is hosted.
+    expect(storedLocator()).toBeNull();
+
+    await expect(loadResolvedActiveDraftPod()).resolves.toBeNull();
+
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    await expect(loadResolvedActiveDraftPod()).resolves.toMatchObject({ id: "pod-A", roomCode: "AAAAA" });
   });
 
   it("resumes the newer pod whose record landed while its locator still names a predecessor", async () => {

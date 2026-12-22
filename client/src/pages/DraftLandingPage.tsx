@@ -15,7 +15,7 @@ import {
 import {
   inspectActiveNativeDraft,
   loadActiveDraftGuest,
-  loadActiveDraftPod,
+  loadResolvedActiveDraftPod,
   type ActiveDraftGuestMeta,
   type ActiveDraftPodMeta,
   type ActiveDraftPodPhase,
@@ -108,10 +108,19 @@ export function DraftLandingPage() {
   const [activeNativePod, setActiveNativePod] = useState<ActiveNativeDraftPointer | null>(null);
 
   useEffect(() => {
+    // The hosted pod card shows the pod its Resume opens, which the saved-pod
+    // resume reads from the stored locator by the same rule. A reply that
+    // arrives after this mount ended is dropped.
+    let cancelled = false;
     setActiveDraft(loadActiveQuickDraft());
-    setActivePod(loadActiveDraftPod());
+    void loadResolvedActiveDraftPod().then((pod) => {
+      if (!cancelled) setActivePod(pod);
+    });
     setActiveGuestPod(loadActiveDraftGuest());
     setActiveNativePod(activeNativeDraftPointer());
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   return (

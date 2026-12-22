@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import userEvent from "@testing-library/user-event";
 import { clear as idbClear } from "idb-keyval";
 import { MemoryRouter } from "react-router";
@@ -18,7 +19,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   loadActiveQuickDraft: vi.fn<() => ActiveQuickDraftMeta | null>(() => null),
   clearActiveQuickDraft: vi.fn(),
-  loadActiveDraftPod: vi.fn((): ActiveDraftPodMeta | null => null),
+  loadResolvedActiveDraftPod: vi.fn(async (): Promise<ActiveDraftPodMeta | null> => null),
   loadActiveDraftGuest: vi.fn<() => ActiveDraftGuestMeta | null>(() => null),
   clearActiveDraftPod: vi.fn(),
   clearActiveDraftGuest: vi.fn(),
@@ -42,7 +43,7 @@ vi.mock("../../services/quickDraftPersistence", () => ({
   clearActiveQuickDraft: mocks.clearActiveQuickDraft,
 }));
 vi.mock("../../services/draftPersistence", () => ({
-  loadActiveDraftPod: mocks.loadActiveDraftPod,
+  loadResolvedActiveDraftPod: mocks.loadResolvedActiveDraftPod,
   loadActiveDraftGuest: mocks.loadActiveDraftGuest,
   clearActiveDraftPod: mocks.clearActiveDraftPod,
   clearActiveDraftGuest: mocks.clearActiveDraftGuest,
@@ -123,7 +124,7 @@ describe("DraftLandingPage Commander Draft entry", () => {
   beforeEach(() => {
     mocks.navigate.mockClear();
     mocks.loadActiveQuickDraft.mockReturnValue(null);
-    mocks.loadActiveDraftPod.mockReturnValue(null);
+    mocks.loadResolvedActiveDraftPod.mockResolvedValue(null);
     mocks.loadActiveDraftGuest.mockReturnValue(null);
     mocks.clearActiveQuickDraft.mockClear();
     mocks.clearActiveDraftPod.mockClear();
@@ -224,11 +225,11 @@ describe("DraftLandingPage Commander Draft entry", () => {
 
   it("keeps a persisted hosted pod resumable while offline", async () => {
     const user = userEvent.setup();
-    mocks.loadActiveDraftPod.mockReturnValue(podMeta());
+    mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta());
     setConnectivity({ forcedOffline: true });
     renderPage();
 
-    const resume = screen.getByRole("button", { name: /Commander Pod/ });
+    const resume = await screen.findByRole("button", { name: /Commander Pod/ });
     expect(resume).toBeEnabled();
     await user.click(resume);
 
@@ -250,36 +251,36 @@ describe("DraftLandingPage Commander Draft entry", () => {
     expect(mocks.clearActiveDraftGuest).not.toHaveBeenCalled();
   });
 
-  it("labels a resumed Commander pod in prose, not as a raw enum", () => {
-    mocks.loadActiveDraftPod.mockReturnValue(podMeta({ kind: "CommanderDraft" }));
+  it("labels a resumed Commander pod in prose, not as a raw enum", async () => {
+    mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta({ kind: "CommanderDraft" }));
     renderPage();
 
     // REVERT-FAILING: `t("landing.podLabel", { kind: meta.kind })` renders
     // "CommanderDraft Pod" — the raw wire enum — for this exact fixture.
-    expect(screen.getByText("Commander Pod")).toBeInTheDocument();
+    expect(await screen.findByText("Commander Pod")).toBeInTheDocument();
     // Paired negative — non-vacuous because the positive above proves the card
     // rendered and this exact string is what BASE produces.
     expect(screen.queryByText("CommanderDraft Pod")).toBeNull();
   });
 
-  it("still labels the pre-existing kinds from the same map", () => {
-    mocks.loadActiveDraftPod.mockReturnValue(podMeta({ kind: "Premier" }));
+  it("still labels the pre-existing kinds from the same map", async () => {
+    mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta({ kind: "Premier" }));
     renderPage();
 
     // Sibling guard: the label map did not become Commander-specific.
-    expect(screen.getByText("Premier Pod")).toBeInTheDocument();
+    expect(await screen.findByText("Premier Pod")).toBeInTheDocument();
   });
 
   describe("the hosted pod card's pick count", () => {
     // Every assertion reads the hosted pod's resume card itself, not the page
     // around it.
-    const hostedPodCard = () => within(screen.getByRole("button", { name: /Commander Pod/ }));
+    const hostedPodCard = async () => within(await screen.findByRole("button", { name: /Commander Pod/ }));
 
-    it.each(["drafting", "review"] as const)("shows a %s pod's pick count under the drafting label", (phase) => {
-      mocks.loadActiveDraftPod.mockReturnValue(podMeta({ phase, pickCount: 3 }));
+    it.each(["drafting", "review"] as const)("shows a %s pod's pick count under the drafting label", async (phase) => {
+      mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta({ phase, pickCount: 3 }));
       renderPage();
 
-      const podCard = hostedPodCard();
+      const podCard = await hostedPodCard();
       // Reach guard: the card rendered, under the drafting label.
       expect(podCard.getByText("Drafting")).toBeInTheDocument();
       // REVERT-FAILING for `review`: the label read as drafting while the count
@@ -293,26 +294,51 @@ describe("DraftLandingPage Commander Draft entry", () => {
       ["pairing", "Pairing"],
       ["matchInProgress", "Match In Progress"],
       ["complete", "Complete"],
-    ] as const)("shows no pick count for a %s pod", (phase, label) => {
-      mocks.loadActiveDraftPod.mockReturnValue(podMeta({ phase, pickCount: 3 }));
+    ] as const)("shows no pick count for a %s pod", async (phase, label) => {
+      mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta({ phase, pickCount: 3 }));
       renderPage();
 
-      const podCard = hostedPodCard();
+      const podCard = await hostedPodCard();
       // Reach guard: the card rendered, under this phase's own label.
       expect(podCard.getByText(label)).toBeInTheDocument();
       // A nonzero count is saved, so its absence is the presentation's answer.
       expect(podCard.queryByText("3 cards picked")).toBeNull();
     });
 
-    it("shows no pick count for a Review pod with no picks yet", () => {
-      mocks.loadActiveDraftPod.mockReturnValue(podMeta({ phase: "review", pickCount: 0 }));
+    it("shows no pick count for a Review pod with no picks yet", async () => {
+      mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta({ phase: "review", pickCount: 0 }));
       renderPage();
 
-      const podCard = hostedPodCard();
+      const podCard = await hostedPodCard();
       // Reach guard: the card rendered, under the drafting label.
       expect(podCard.getByText("Drafting")).toBeInTheDocument();
       expect(podCard.queryByText(/cards? picked/)).toBeNull();
     });
+  });
+
+  it("shows the hosted pod read by the mounted page when an earlier mount's read answers last", async () => {
+    // Under StrictMode the page mounts, unmounts and mounts again, so two reads
+    // are in flight; the first mount's read answers after the second's.
+    const replies: Array<(pod: ActiveDraftPodMeta | null) => void> = [];
+    const pending = () => new Promise<ActiveDraftPodMeta | null>((resolve) => { replies.push(resolve); });
+    mocks.loadResolvedActiveDraftPod.mockImplementationOnce(pending).mockImplementationOnce(pending);
+    render(
+      <StrictMode>
+        <MemoryRouter>
+          <DraftLandingPage />
+        </MemoryRouter>
+      </StrictMode>,
+    );
+    // Reach guard: both mounts started their read.
+    expect(replies).toHaveLength(2);
+
+    await act(async () => replies[1](podMeta({ roomCode: "NEWER" })));
+    const card = await screen.findByRole("button", { name: /Commander Pod/ });
+    expect(within(card).getByText("Room NEWER")).toBeInTheDocument();
+    await act(async () => replies[0](podMeta({ roomCode: "OLDER" })));
+
+    expect(within(card).getByText("Room NEWER")).toBeInTheDocument();
+    expect(screen.queryByText("Room OLDER")).toBeNull();
   });
 });
 
