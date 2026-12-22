@@ -6178,6 +6178,9 @@ fn redact_pending_cast_payment(
     redact_ability_payment(&mut pending.ability, hidden_ids);
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
+    // Dropped early in the projection too, but a prompt rebuilt from the full state since
+    // then has it again. It holds a copy of the announced ability.
+    pending.activation_trigger_collection = None;
     if hidden_identity_ids.contains(&pending.object_id) {
         pending.card_id = CardId(0);
         pending.alternative_cost_keyword = None;

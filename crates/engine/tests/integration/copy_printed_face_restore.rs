@@ -1444,8 +1444,8 @@ fn an_enters_trigger_of_a_copy_keeps_the_token_art_of_the_copied_card() {
     };
     let runner = token_trigger(WEAVE);
     check(&mut wrong, "token copy", &runner, goblin, &[(0, ART)]);
-    // Only in play. No save loads while a token copy with a trigger is face down, whether or not an
-    // ability waits. That is a separate bug, older than this test.
+    // Only in play. While this token is face down, a save of the game does not load, whether or not
+    // an ability waits. That is a separate bug, older than this test.
     let face_down = made(&mut token_trigger(CYBER), goblin.0, goblin.1);
     if face_down != [(0, ART)] {
         wrong.push(format!("face-down token copy: {face_down:?}"));
@@ -1763,4 +1763,58 @@ fn a_prompt_does_not_name_the_card_that_its_face_down_source_copied() {
         assert!(!prompt(&view));
         assert!(!names_copied_card(&view));
     }
+}
+
+/// CR 602.2b: Hornet Queen is a copy of Deepwood Drummer, "{G}, {T}, Discard a card: Target
+/// creature gets +2/+2 until end of turn". The discard prompt opens after the target is chosen.
+#[test]
+fn a_discard_prompt_does_not_name_the_card_that_its_source_copied() {
+    let drummer = "Deepwood Drummer";
+    let hand = [ALTERATION, "Forest", "Island"];
+    let mut runner = token_board(Phase::PostCombatMain, &[QUEEN], &hand, &[drummer, BEARS]);
+    let queen = alter(&mut runner, QUEEN, drummer);
+    let bears = card(&runner, P1, BEARS);
+    fund_any(&mut runner, P0, &[ManaType::Green]);
+    let mut next = GameAction::ActivateAbility {
+        source_id: queen,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    loop {
+        runner.act(next).unwrap();
+        next = match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(bears)],
+            },
+            WaitingFor::PayCost { .. } => break,
+            other => panic!("not a step of the activation: {other:?}"),
+        };
+    }
+    let json = |state: &GameState| serde_json::to_string(&state.waiting_for).unwrap();
+    let collector = "activation_trigger_collection";
+    assert!(json(runner.state()).contains(collector));
+    assert!(names_copied_card(&runner.state().waiting_for));
+    for view in [
+        filter_state_for_viewer(runner.state(), P0),
+        filter_state_for_viewer(runner.state(), P1),
+        filter_state_for_unseated_viewer(runner.state()),
+    ] {
+        assert!(matches!(
+            view.waiting_for,
+            WaitingFor::PayCost { player: P0, .. }
+        ));
+        assert!(!json(&view).contains(collector));
+        assert!(!names_copied_card(&view));
+    }
+
+    // The cost is still paid from the full state.
+    let discarded = card(&runner, P0, "Island");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![discarded],
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&discarded].zone, Zone::Graveyard);
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&bears].power, Some(4));
 }
