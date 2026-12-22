@@ -6,12 +6,14 @@
 //! Each test saves and reloads the game at every prompt, because the owed work
 //! lives on the resolution stack.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CoinFlipRun, Effect, EffectKind, QuantityExpr, TargetFilter,
 };
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{GameRng, RandomDraw, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -67,6 +69,7 @@ enum Prompt {
     Keep(usize),
     Optional,
     Replacement,
+    CreatureType,
 }
 
 struct Drive {
@@ -76,7 +79,7 @@ struct Drive {
 }
 
 /// Resolve the stack, reloading at each prompt: keep the first coin of each flip,
-/// accept optional instructions, decline replacements.
+/// accept optional instructions, decline replacements, choose the creature type Sheep.
 fn drive(runner: &mut GameRunner) -> Drive {
     let mut drive = Drive {
         pauses: Vec::new(),
@@ -104,6 +107,15 @@ fn drive(runner: &mut GameRunner) -> Drive {
                 Some(Prompt::Replacement),
                 GameAction::ChooseReplacement { index: 1 },
             ),
+            WaitingFor::NamedChoice { options, .. } => {
+                assert!(options.iter().any(|option| option == "Sheep"));
+                (
+                    Some(Prompt::CreatureType),
+                    GameAction::ChooseOption {
+                        choice: "Sheep".to_string(),
+                    },
+                )
+            }
             other => panic!("unexpected prompt: {other:?}"),
         };
         if let Some(prompt) = prompt {
@@ -204,6 +216,60 @@ fn a_replacement_prompt_in_the_first_branch_keeps_the_other_flips() {
         assert_eq!(tokens(&runner, "Rabid Sheep"), 3, "thumb={thumb}");
         assert_eq!(finished_runs(&drive, flock), 1, "thumb={thumb}");
     }
+}
+
+/// Flock of Rabid Sheep, X = 3, three won flips, after Mystic Reflection on Metallic Mimic
+/// ("As this creature enters, choose a creature type. ... Each other creature you control
+/// of the chosen type enters with an additional +1/+1 counter on it."). The first Sheep
+/// enters as a Mimic and asks for its type before it enters (CR 614.12a). The run goes on
+/// only once it has entered, so both later Sheep get its counter (CR 608.2c).
+#[test]
+fn a_token_that_asks_as_it_enters_is_on_the_battlefield_before_the_next_branch() {
+    let db = shared_card_db().expect("printed integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    let mimic = scenario.add_real_card(P0, "Metallic Mimic", Zone::Battlefield, db);
+    let mystic = scenario.add_real_card(P0, "Mystic Reflection", Zone::Hand, db);
+    let flock = scenario.add_real_card(P0, "Flock of Rabid Sheep", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    runner.cast(mystic).target_object(mimic).resolve();
+    drop(runner.cast(flock).x(3).commit());
+    pin(&mut runner, &[W, W, W]);
+
+    let drive = drive(&mut runner);
+
+    let prompts: Vec<_> = drive.pauses.iter().map(|pause| &pause.prompt).collect();
+    assert_eq!(prompts, [&Prompt::CreatureType]);
+    assert_eq!(drive.flips, [W, W, W]);
+    let state = runner.state();
+    let made: Vec<_> = state
+        .battlefield
+        .iter()
+        .map(|id| &state.objects[id])
+        .filter(|object| object.is_token)
+        .map(|object| {
+            let counters = object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1);
+            (object.name.as_str(), counters.copied().unwrap_or(0))
+        })
+        .collect();
+    assert_eq!(
+        made,
+        [
+            ("Metallic Mimic", 0),
+            ("Rabid Sheep", 1),
+            ("Rabid Sheep", 1)
+        ]
+    );
+    assert_eq!(finished_runs(&drive, flock), 1);
 }
 
 /// "You may gain `amount` life."

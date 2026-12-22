@@ -956,10 +956,16 @@ pub fn resume_after_keep(
 /// CR 608.2c: whether the stack top is a coin-flip run whose branch paused above it and has
 /// finished, so a priority-time drain may continue it. A run still at a keep prompt stays
 /// parked for `GameAction::SelectCoinFlips`, the only thing that knows the kept coins.
+///
+/// CR 614.12a: nor may it go on while the branch's token has made its "as this enters"
+/// choice but is still owed its entry.
+/// `engine_replacement::resume_pending_liminal_token_entry` makes that entry later in the
+/// same boundary pass and then resumes the exposed frames.
 pub(crate) fn active_coin_flip_is_resumable(state: &GameState) -> bool {
-    state
-        .active_coin_flip_frame()
-        .is_some_and(|pending| pending.kind.follows_a_branch())
+    state.pending_liminal_entry_resume.is_none()
+        && state
+            .active_coin_flip_frame()
+            .is_some_and(|pending| pending.kind.follows_a_branch())
 }
 
 /// CR 608.2c: continue a coin-flip run once the branch that paused above it has finished:
