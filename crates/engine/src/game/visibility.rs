@@ -4632,6 +4632,19 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         &hidden_identity_ids,
         &face_down_observed_ids,
     );
+    // CR 603.3b: a prompt that waits until the triggers are ordered goes to every viewer too.
+    if let Some(parked) = filtered
+        .pending_trigger_order
+        .as_mut()
+        .and_then(|order| order.resume_after_ordering.as_deref_mut())
+    {
+        redact_waiting_for_payment(
+            parked,
+            &hidden_zone_change_ids,
+            &hidden_identity_ids,
+            &face_down_observed_ids,
+        );
+    }
     redact_mana_recipient_prompt_authority(&mut filtered);
     redact_paused_ability_payment(&mut filtered, &hidden_zone_change_ids, &hidden_identity_ids);
 
@@ -6331,6 +6344,10 @@ fn redact_waiting_for_payment(
         redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
     }
     match waiting_for {
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::ResolutionCandidates { pending_effect },
+            ..
+        } => redact_ability_payment(pending_effect, hidden_ids),
         WaitingFor::UnlessPayment { pending_effect, .. }
         | WaitingFor::UnlessPaymentChooseCost { pending_effect, .. }
         | WaitingFor::WardDiscardChoice { pending_effect, .. }
@@ -9705,7 +9722,8 @@ mod tests {
     }
 
     /// CR 708.5: the card that an ability keeps for its tokens is for the engine alone, also in a
-    /// choice prompt and in a prevention shield's follow-up.
+    /// choice prompt, in a prompt that waits behind trigger ordering, and in a prevention shield's
+    /// follow-up.
     #[test]
     fn no_view_names_a_kept_card_in_a_choice_prompt_or_a_rider() {
         use crate::types::ability::{Effect, ResolvedAbility, SpellContext};
@@ -9716,7 +9734,19 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let mut rider = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
         rider.set_copied_face_recursive(Some(face.clone()));
-        state.replacement_continuations.push_back(rider);
+        state.replacement_continuations.push_back(rider.clone());
+        state.pending_trigger_order = Some(crate::types::game_state::PendingTriggerOrder {
+            groups: Vec::new(),
+            resume_after_ordering: Some(Box::new(WaitingFor::DistributeAmong {
+                player: PlayerId(0),
+                total: 1,
+                targets: Vec::new(),
+                unit: crate::types::game_state::DistributionUnit::Damage,
+                scope: DistributionScope::ResolutionCandidates {
+                    pending_effect: Box::new(rider),
+                },
+            })),
+        });
         state.waiting_for = WaitingFor::ChooseOneOfBranch {
             player: PlayerId(0),
             controller: PlayerId(0),
@@ -9737,13 +9767,15 @@ mod tests {
             let json = serde_json::to_string(state).unwrap();
             json.matches("copied_face").count()
         };
-        assert_eq!(faces(&state), 2);
+        assert_eq!(faces(&state), 3);
         for view in [
             filter_state_for_viewer(&state, PlayerId(0)),
             filter_state_for_viewer(&state, PlayerId(1)),
             filter_state_for_unseated_viewer(&state),
         ] {
             assert_eq!(view.replacement_continuations.len(), 1);
+            let order = view.pending_trigger_order.as_ref().unwrap();
+            assert!(order.resume_after_ordering.is_some());
             assert!(matches!(
                 view.waiting_for,
                 WaitingFor::ChooseOneOfBranch { .. }

@@ -2,6 +2,7 @@ use std::sync::{Arc, LazyLock};
 
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::game_object::{DisplayIdentity, GameObject};
 use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
@@ -1765,6 +1766,61 @@ fn a_prompt_does_not_name_the_card_that_its_face_down_source_copied() {
         assert!(!prompt(&view));
         assert!(!names_copied_card(&view));
     }
+}
+
+/// CR 608.2d: Hornet Queen is a copy of Master of the Wild Hunt. Its ability resolves, and P1
+/// divides Colossal Dreadmaw's damage among the two Wolves.
+#[test]
+fn a_damage_division_prompt_does_not_name_the_card_that_its_source_copied() {
+    let master = "Master of the Wild Hunt";
+    let field = [QUEEN, "Watchwolf", "Lone Wolf"];
+    let foes = [master, "Colossal Dreadmaw"];
+    let mut runner = token_board(Phase::PostCombatMain, &field, &[ALTERATION], &foes);
+    let queen = alter(&mut runner, QUEEN, master);
+    let dreadmaw = card(&runner, P1, "Colossal Dreadmaw");
+    let wolves = [
+        card(&runner, P0, "Watchwolf"),
+        card(&runner, P0, "Lone Wolf"),
+    ];
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: queen,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(dreadmaw)],
+        })
+        .unwrap();
+    runner.pass_both_players();
+    assert!(names_copied_card(&runner.state().waiting_for));
+    // What a client gets never has it, whatever the filter leaves.
+    let sent = ClientGameStateRef::wrap_filtered(runner.state(), runner.state(), Some(P1));
+    assert!(!names_copied_card(&sent));
+    for view in [
+        filter_state_for_viewer(runner.state(), P0),
+        filter_state_for_viewer(runner.state(), P1),
+        filter_state_for_unseated_viewer(runner.state()),
+    ] {
+        assert!(matches!(
+            view.waiting_for,
+            WaitingFor::DistributeAmong { player: P1, .. }
+        ));
+        assert!(!names_copied_card(&view));
+    }
+
+    let [watchwolf, lone_wolf] = wolves;
+    let distribution = vec![
+        (TargetRef::Object(watchwolf), 5),
+        (TargetRef::Object(lone_wolf), 1),
+    ];
+    runner
+        .act(GameAction::DistributeAmong { distribution })
+        .unwrap();
+    assert_eq!(runner.state().objects[&watchwolf].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&lone_wolf].zone, Zone::Battlefield);
 }
 
 /// CR 602.2b: Hornet Queen is a copy of Deepwood Drummer, "{G}, {T}, Discard a card: Target
