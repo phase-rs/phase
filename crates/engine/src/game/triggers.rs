@@ -22,6 +22,7 @@ use crate::types::ability::{
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
 use crate::types::card_type::CoreType;
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::{
     GameEvent, ManaAbilityTriggerState, ManaTapState, TriggeredAbilityOrigin,
 };
@@ -2933,6 +2934,18 @@ impl FiringGroup {
                 _ => None,
             })
             .sum();
+        // One event can name one permanent: keep the incarnation all members name.
+        let mut incarnations = group.events.iter().map(|event| match event {
+            GameEvent::CounterRemoved {
+                battlefield_incarnation,
+                ..
+            } => *battlefield_incarnation.get(),
+            _ => None,
+        });
+        let agreed = incarnations
+            .next()
+            .flatten()
+            .filter(|first| incarnations.all(|other| other == Some(*first)));
         if let Some(GameEvent::CounterRemoved {
             object_id,
             counter_type,
@@ -2945,6 +2958,7 @@ impl FiringGroup {
                 counter_type,
                 count: total,
                 instruction_lead,
+                battlefield_incarnation: DisplayOnly::new(agreed),
             }];
         }
         group
@@ -6201,11 +6215,13 @@ impl DepartureWindowObserver {
                     counter_type,
                     count,
                     instruction_lead: Some(lead),
+                    battlefield_incarnation,
                 } => GameEvent::CounterRemoved {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    battlefield_incarnation: *battlefield_incarnation,
                 },
                 GameEvent::CounterAdded {
                     object_id,
@@ -6213,12 +6229,14 @@ impl DepartureWindowObserver {
                     count,
                     actor,
                     instruction_lead: Some(lead),
+                    battlefield_incarnation,
                 } => GameEvent::CounterAdded {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     actor: *actor,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    battlefield_incarnation: *battlefield_incarnation,
                 },
                 other => (*other).clone(),
             })
@@ -29039,6 +29057,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                battlefield_incarnation: Default::default(),
             },
             GameEvent::ZoneChanged {
                 object_id: saga,
@@ -29114,6 +29133,7 @@ pub mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 
@@ -47740,6 +47760,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                battlefield_incarnation: Default::default(),
             },
             GameEvent::CounterAdded {
                 object_id: countered,
@@ -47747,6 +47768,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                battlefield_incarnation: Default::default(),
             },
         ];
 

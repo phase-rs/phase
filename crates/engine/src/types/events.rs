@@ -1951,6 +1951,12 @@ pub enum GameEvent {
         /// repeat; such placements are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 400.7: the incarnation of the permanent that received the counters,
+        /// read as they were put on it, so a display can tell it from a later
+        /// object under the same id. Absent for a recipient off the battlefield
+        /// and on events saved before the field existed. No rule reads it.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        battlefield_incarnation: DisplayOnly<Option<u64>>,
     },
     /// CR 714.2 + CR 608.2p: A Saga's chapter ability finished resolving.
     ///
@@ -2048,6 +2054,11 @@ pub enum GameEvent {
         /// are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 400.7: the incarnation of the permanent that lost the counters,
+        /// under the same terms as on [`GameEvent::CounterAdded`]. Also absent on
+        /// a trigger's combined removal whose members name different incarnations.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        battlefield_incarnation: DisplayOnly<Option<u64>>,
     },
     TokenCreated {
         object_id: ObjectId,
@@ -3260,6 +3271,7 @@ mod tests {
             count: 1,
             actor: PlayerId(1),
             instruction_lead: Some(InstructionLead(0)),
+            battlefield_incarnation: Default::default(),
         };
         let mut json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["data"]["instruction_lead"], 0);
