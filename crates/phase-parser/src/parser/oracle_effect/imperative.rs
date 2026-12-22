@@ -6276,6 +6276,62 @@ fn try_parse_choose_object_and_player(
     })
 }
 
+/// CR 115.10a: is a bare "choose …" clause the controller's own, single,
+/// non-random pick? Peeled actor scopes and random selections are not.
+fn clause_choice_is_the_controllers(ctx: &ParseContext) -> bool {
+    ctx.clause_opponent_may_scope.is_none()
+        && ctx.target_selection_mode == TargetSelectionMode::Chosen
+        && ctx.clause_player_scope.is_none()
+        && ctx.clause_subject_chooser.is_none()
+}
+
+/// CR 115.10a + CR 608.2d: "choose a <type phrase> on the battlefield" with no
+/// controller restriction (Kallist Rhoka: "you may choose a creature or
+/// planeswalker on the battlefield"). The object is not a target, so it is
+/// chosen while the effect is applied.
+///
+/// A chain that also announces a target stays an honest gap. Its later clause
+/// pairs the announced object with this one ("Target creature becomes a copy of
+/// that creature" — Cytoshape, Polymorphous Rush), and `CopyRecipient` cannot
+/// express an announced recipient of a source chosen on resolution
+/// (`subject::copy_recipient_for_application`), so reading the choice alone would
+/// report those cards as supported while copying onto the wrong object.
+fn try_parse_choose_object_on_battlefield(
+    rest: &str,
+    rest_lower: &str,
+    ctx: &mut ParseContext,
+) -> Option<ChooseImperativeAst> {
+    if !clause_choice_is_the_controllers(ctx)
+        || ctx
+            .effect_chain_full_lower
+            .as_deref()
+            .is_none_or(|chain| nom_primitives::scan_contains(chain, "target "))
+    {
+        return None;
+    }
+    let (offset, _, _) =
+        nom_primitives::scan_last_at_word_boundaries_with_offset(rest_lower, |input| {
+            all_consuming(terminated(tag("on the battlefield"), opt(tag(".")))).parse(input)
+        })?;
+    let object_text = TextPair::new(rest, rest_lower)
+        .split_at(offset)
+        .0
+        .trim_end();
+    let mut choice_ctx = ctx.clone();
+    let (target, min, max) = parse_battlefield_object_choice_core(
+        object_text.original,
+        object_text.lower,
+        &mut choice_ctx,
+        None,
+    )?;
+    if min != 1 || max != Some(1) || super::filter_reads_earlier_object(&target) {
+        return None;
+    }
+    choice_ctx.declared_target_choice_timing = Some(TargetChoiceTiming::Resolution);
+    *ctx = choice_ctx;
+    Some(ChooseImperativeAst::TargetOnly { target })
+}
+
 /// CR 607.2d + CR 608.2c: Gate B's head-shape provenance — does this head
 /// clause fragment have the standalone battlefield-object choice shape?
 ///
@@ -6465,6 +6521,10 @@ pub(super) fn parse_choose_ast(
             return Some(ast);
         }
 
+        if let Some(ast) = try_parse_choose_object_on_battlefield(rest, rest_lower, ctx) {
+            return Some(ast);
+        }
+
         if super::is_choose_as_targeting(rest_lower) {
             // CR 115.1 + CR 115.9b/c: a choose-target instruction can qualify
             // the stack object by both kind and the objects/players it targets.
@@ -6548,12 +6608,9 @@ pub(super) fn parse_choose_ast(
             // A peeled opponent-may scope is not a controller choice and declares
             // nothing here, so the accepting-player timing fallback keeps the
             // timing it had before this producer existed.
-            if ctx.clause_opponent_may_scope.is_none()
+            if clause_choice_is_the_controllers(ctx)
                 && remainder.trim().is_empty()
                 && nom_primitives::parse_article(rest_lower.trim_start()).is_ok()
-                && ctx.target_selection_mode == TargetSelectionMode::Chosen
-                && ctx.clause_player_scope.is_none()
-                && ctx.clause_subject_chooser.is_none()
                 && !nom_primitives::scan_contains(rest_lower, "target ")
                 && is_you_controlled_target(&target)
                 && !target.is_context_ref()
@@ -18225,6 +18282,37 @@ pub(super) fn parse_imperative_family_ast(
             Some(ImperativeFamilyAst::GainKeyword(Effect::Suspect {
                 target,
                 scope: EffectScope::Single,
+            }))
+        }
+        // "Soospect <target>" (The Miniaturizer) is no Comprehensive Rules keyword
+        // action; the card defines it in reminder text: "It gains first strike and
+        // can't block. This is different than suspecting." So it is an ordinary
+        // continuous effect, not the CR 701.60 designation. No duration is
+        // stated, so it lasts until the end of the game (CR 611.2a), which for one
+        // object means until it changes zones (CR 400.7).
+        "soospect" | "soospects" => {
+            let rest = lower[first_word.len()..].trim();
+            let (target, remainder) =
+                ctx.with_player_antecedents(|scoped| parse_target_with_ctx(rest, scoped));
+            if matches!(target, TargetFilter::Any) || !terminal_punctuation_only(remainder) {
+                return None;
+            }
+            Some(ImperativeFamilyAst::GainKeyword(Effect::GenericEffect {
+                static_abilities: vec![StaticDefinition::continuous()
+                    .affected(TargetFilter::ParentTarget)
+                    .modifications(vec![
+                        ContinuousModification::AddKeyword {
+                            keyword: crate::types::keywords::Keyword::FirstStrike,
+                        },
+                        // CR 509.1b: "can't block" is a blocking restriction.
+                        ContinuousModification::AddStaticMode {
+                            mode: StaticMode::CantBlock,
+                        },
+                    ])
+                    .description("gains first strike and can't block".to_string())],
+                duration: Some(Duration::Permanent),
+                target: Some(target),
+                end_cost: None,
             }))
         }
         // CR 701.35a: "detain target creature an opponent controls"

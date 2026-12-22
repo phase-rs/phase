@@ -24213,14 +24213,28 @@ pub enum CopyRecipient {
     /// Niko's "Shards you control") and untargeted single-object anaphors such
     /// as `AttachedTo` (Assimilation Aegis' enchanted/equipped host).
     Untargeted(TargetFilter),
+    /// CR 707.2 + CR 707.2b: the ability's own source and the copied object
+    /// each become a copy of the other (Kallist Rhoka: "Kallist Rhoka becomes a
+    /// copy of that creature or planeswalker, and that creature or planeswalker
+    /// becomes a copy of Kallist Rhoka"). Both sets of copiable values are read
+    /// before either copy effect applies.
+    ///
+    /// The card has no ruling, and this is the documented reading. Applied one
+    /// after the other, the second copy would read values the first had already
+    /// replaced (CR 707.3) and turn the chosen permanent into a copy of itself,
+    /// so the second half of the sentence would never do anything. CR 608.2c
+    /// says to read the whole text rather than "just apply effects step by
+    /// step", and the sentence describes a swap.
+    Exchange,
 }
 
 impl CopyRecipient {
     /// The recipient's selection filter, when it has one. `Source` carries no
-    /// filter — it names the ability source directly.
+    /// filter — it names the ability source directly — and neither does
+    /// `Exchange`, whose second recipient is the copied object itself.
     pub fn filter(&self) -> Option<&TargetFilter> {
         match self {
-            CopyRecipient::Source => None,
+            CopyRecipient::Source | CopyRecipient::Exchange => None,
             CopyRecipient::Target(filter) | CopyRecipient::Untargeted(filter) => Some(filter),
         }
     }
@@ -24239,7 +24253,7 @@ impl CopyRecipient {
     pub fn announced_filter(&self) -> Option<&TargetFilter> {
         match self {
             CopyRecipient::Target(filter) => Some(filter),
-            CopyRecipient::Source | CopyRecipient::Untargeted(_) => None,
+            CopyRecipient::Source | CopyRecipient::Untargeted(_) | CopyRecipient::Exchange => None,
         }
     }
 

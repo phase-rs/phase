@@ -1,5 +1,7 @@
 use crate::database::synthesis::install_changeling_cda_for_keywords;
-use crate::game::effects::token_copy::{copies_own_source, copy_source, CopySourceReferent};
+use crate::game::effects::token_copy::{
+    copies_own_source, copy_source, CopySource, CopySourceReferent,
+};
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::DisplayIdentity;
 use crate::game::game_object::ObjectIncarnationRefExt;
@@ -166,6 +168,17 @@ pub fn resolve(
             .ok_or(EffectError::ObjectNotFound(target_id))?
     };
 
+    if matches!(recipient, CopyRecipient::Exchange) {
+        return resolve_copy_exchange(
+            state,
+            ability,
+            source,
+            duration,
+            additional_modifications,
+            events,
+        );
+    }
+
     // Display identity follows the copy: carry the source's image routing so the
     // copying object renders the copied source's art. Not a CR 707.2 copiable
     // value (kept off `CopiableValues`); rides on the modification so it reverts
@@ -188,6 +201,59 @@ pub fn resolve(
     };
 
     apply_copy_values_to_recipients(state, ability, &recipient, copy, events)
+}
+
+/// CR 707.2 + CR 707.2b: the ability's source and `chosen` become copies of each
+/// other (Kallist Rhoka; see [`CopyRecipient::Exchange`] for the reading). Both
+/// copiable-value sets are read before either copy is installed, so the second
+/// copy never reads what the first one wrote (CR 707.3).
+///
+/// CR 609.3: each half happens if it can. The source may have left the zone the
+/// ability captured it in (Kallist countered with its cast trigger on the
+/// stack); it then becomes nothing, and the chosen permanent still copies its
+/// last-known copiable values (CR 608.2h). The text says "becomes a copy", not
+/// "exchange", so CR 701.12a's all-or-nothing rule doesn't apply.
+fn resolve_copy_exchange(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    chosen: CopySource,
+    duration: Duration,
+    additional_modifications: Vec<ContinuousModification>,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let own = copy_source(state, ability, CopySourceReferent::OwnSource);
+    let chosen_id = chosen.incarnation.object_id;
+    let source_is_current = ability.source_is_current(state);
+
+    let mut install = |recipient: ObjectId, copied: CopySource| {
+        let duration_subject = state
+            .objects
+            .get(&recipient)
+            .map(ObjectIncarnationRef::from_object)
+            .ok_or(EffectError::ObjectNotFound(recipient))?;
+        apply_precomputed_copy_values(
+            state,
+            recipient,
+            PrecomputedCopyValues {
+                source_id: ability.source_id,
+                controller: ability.controller,
+                duration_subject,
+                duration: duration.clone(),
+                values: copied.values,
+                display: copied.display,
+                additional_modifications: additional_modifications.clone(),
+                effect_kind: EffectKind::from(&ability.effect),
+            },
+            events,
+        )
+    };
+    if source_is_current {
+        install(ability.source_id, chosen)?;
+    }
+    if let Some(own) = own {
+        install(chosen_id, own)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -355,12 +421,16 @@ fn install_copy_values(
         modifications.extend(legacy_layered_modifications.into_iter().cloned());
     }
 
-    let recipient = ObjectIncarnationRef::from_object(
-        state
-            .objects
-            .get(&recipient_id)
-            .ok_or(EffectError::ObjectNotFound(recipient_id))?,
-    );
+    let recipient_object = state
+        .objects
+        .get(&recipient_id)
+        .ok_or(EffectError::ObjectNotFound(recipient_id))?;
+    // CR 400.7: the copy ends with the permanent it was installed on. CR 400.7a: a
+    // copy of a permanent SPELL also applies to the permanent that spell becomes,
+    // so it names the object only by id; `zones::prune_object_bound_effects_on_exit`
+    // ends it on every other exit from the stack.
+    let affected_recipient = (recipient_object.zone != crate::types::zones::Zone::Stack)
+        .then(|| ObjectIncarnationRef::from_object(recipient_object));
     state.add_transient_continuous_effect_with_bindings(
         source_id,
         controller,
@@ -369,7 +439,7 @@ fn install_copy_values(
         modifications,
         None,
         TransientContinuousEffectBindings {
-            affected_recipient: Some(recipient),
+            affected_recipient,
             duration_subject: Some(duration_subject),
             granting_object: None,
             fixed_affected_set: None,
@@ -1253,7 +1323,11 @@ fn apply_copy_values_to_recipients(
     let recipient_ids: Vec<ObjectId> = match recipient {
         // CR 707.2: the ability's own source becomes the copy. Every incumbent
         // self-copy card (Mirage Mirror, Thespian's Stage, Lazav, …).
-        crate::types::ability::CopyRecipient::Source => {
+        //
+        // `Exchange` never reaches here: `resolve` hands it to
+        // `resolve_copy_exchange`, which reads both donors first.
+        crate::types::ability::CopyRecipient::Source
+        | crate::types::ability::CopyRecipient::Exchange => {
             return install_copy_values(state, ability.source_id, copy, &this_ability, events)
         }
         // CR 115.1: an announced recipient — the FIRST declared object target
