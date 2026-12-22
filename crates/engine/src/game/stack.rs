@@ -13338,6 +13338,7 @@ mod tests {
 
             state.pending_token_battlefield_entry = Some(Box::new(PendingTokenBattlefieldEntry {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 object_id: ObjectId(94),
                 name: "checkpoint token".to_string(),
                 source_id: ObjectId(95),
@@ -14554,6 +14555,7 @@ mod tests {
             let base = TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: crate::types::proposed_event::TokenCharacteristics {
                     display_name: "Insect".to_string(),
                     power: Some(1),

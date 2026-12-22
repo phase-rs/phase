@@ -132,46 +132,7 @@ impl NativeTable {
             context,
         )
         .await;
-        let (key, tokens) = {
-            let names = DeckData {
-                main_deck: vec!["Network Test Land".to_string(); 60],
-                ..Default::default()
-            };
-            let deck = crate::resolve_deck(&app.db, &app.combos, &names).unwrap();
-            let mut manager = app.sessions.lock().await;
-            let (code, token) = manager
-                .create_game_n_players_with_code(
-                    deck.clone(),
-                    Some(DeckChoice::DeckList(Box::new(names.clone()))),
-                    "host".to_string(),
-                    None,
-                    seats,
-                    Default::default(),
-                    Some(format),
-                    None,
-                )
-                .unwrap();
-            let session = manager.session_exclusive(&code).unwrap();
-            let mut tokens = Vec::with_capacity(usize::from(seats));
-            tokens.push(token);
-            for seat in 1..seats {
-                let (token, _) = session
-                    .join_with_reservation(
-                        deck.clone(),
-                        Some(DeckChoice::DeckList(Box::new(names.clone()))),
-                        format!("guest-{seat}"),
-                        None,
-                    )
-                    .unwrap();
-                tokens.push(token);
-            }
-            session.set_card_names(app.db.card_names());
-            session.start_game(&app.db).unwrap();
-            crate::socket_test_hooks::elect_contest_winner_to_play(session);
-            let key = crate::bind_full_session_key(&app.game_db, &code).unwrap();
-            crate::initialize_full_runtime(&app.game_db, session, key.clone()).unwrap();
-            (key, tokens)
-        };
+        let (key, tokens) = Self::start_game(&app, None, seats, format).await;
         Self {
             url,
             server,
@@ -180,6 +141,54 @@ impl NativeTable {
             key,
             tokens,
         }
+    }
+
+    /// Starts a full table in `app`, under the free game code `code` if given:
+    /// its key and its seats' tokens.
+    async fn start_game(
+        app: &crate::AppState,
+        code: Option<String>,
+        seats: u8,
+        format: FormatConfig,
+    ) -> (FullSessionKey, Vec<String>) {
+        let names = DeckData {
+            main_deck: vec!["Network Test Land".to_string(); 60],
+            ..Default::default()
+        };
+        let deck = crate::resolve_deck(&app.db, &app.combos, &names).unwrap();
+        let mut manager = app.sessions.lock().await;
+        let (code, token) = manager
+            .create_game_n_players_with_code(
+                deck.clone(),
+                Some(DeckChoice::DeckList(Box::new(names.clone()))),
+                "host".to_string(),
+                None,
+                seats,
+                Default::default(),
+                Some(format),
+                code,
+            )
+            .unwrap();
+        let session = manager.session_exclusive(&code).unwrap();
+        let mut tokens = Vec::with_capacity(usize::from(seats));
+        tokens.push(token);
+        for seat in 1..seats {
+            let (token, _) = session
+                .join_with_reservation(
+                    deck.clone(),
+                    Some(DeckChoice::DeckList(Box::new(names.clone()))),
+                    format!("guest-{seat}"),
+                    None,
+                )
+                .unwrap();
+            tokens.push(token);
+        }
+        session.set_card_names(app.db.card_names());
+        session.start_game(&app.db).unwrap();
+        crate::socket_test_hooks::elect_contest_winner_to_play(session);
+        let key = crate::bind_full_session_key(&app.game_db, &code).unwrap();
+        crate::initialize_full_runtime(&app.game_db, session, key.clone()).unwrap();
+        (key, tokens)
     }
 
     async fn connect(&self, player: PlayerId) -> ClientSocket {
@@ -6922,6 +6931,138 @@ mod oversized_publication {
             .await;
             table.server.abort();
             outcome.expect("the over-bound export closed or stalled its socket");
+        });
+    }
+
+    /// `socket`'s answer to an authoritative-state export.
+    async fn export(socket: &mut ClientSocket) -> serde_json::Value {
+        send_test_message(socket, &ClientMessage::ExportAuthoritativeState, false).await;
+        loop {
+            let frame = receive_command_frame(socket).await;
+            if frame["type"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with("AuthoritativeStateExport"))
+            {
+                return frame;
+            }
+        }
+    }
+
+    /// The game state a successful export `answer` carries.
+    fn exported_state(answer: &serde_json::Value) -> GameState {
+        assert_eq!(answer["type"], "AuthoritativeStateExport", "{answer}");
+        serde_json::from_str::<engine::types::game_state::TrustedGameStateEnvelope>(
+            answer["data"]["state"].as_str().unwrap(),
+        )
+        .unwrap()
+        .into_game_state()
+    }
+
+    /// Waits for `table`'s ended game to leave the registry.
+    async fn until_retired(table: &NativeTable) {
+        while crate::lock_session(&table.app.sessions, &table.key.game_code)
+            .await
+            .is_ok()
+        {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Issue #9079: a native game leaves the registry the moment it ends, and
+    /// its host reports how it ended by exporting it from the finished board.
+    #[test]
+    fn ended_game_stays_exportable_to_its_local_host() {
+        use server_core::session::HostingMode;
+
+        async fn end_and_export(hosting: HostingMode) -> [serde_json::Value; 2] {
+            let table = NativeTable::duel().await;
+            session_read(&table, move |session| session.set_hosting(hosting)).await;
+            let mut host = table.connect_uncapped(P0).await;
+            let mut guest = table.connect_uncapped(P1).await;
+            send_test_message(&mut guest, &ClientMessage::Concede, false).await;
+            until_type(&mut host, "TerminalResult").await;
+            until_retired(&table).await;
+            let answers = [export(&mut host).await, export(&mut guest).await];
+            table.server.abort();
+            answers
+        }
+
+        run_async_test(|| async {
+            let run = async {
+                let [host, guest] = end_and_export(HostingMode::SingleUser).await;
+                assert_eq!(
+                    exported_state(&host).waiting_for,
+                    WaitingFor::GameOver { winner: Some(P0) }
+                );
+                // The other seat is refused the host's unredacted state.
+                assert_eq!(
+                    guest["data"]["message"],
+                    crate::FULL_SOCKET_AUTHORITY_REJECTION
+                );
+
+                // A shared server keeps no ended game for export.
+                for answer in end_and_export(HostingMode::Shared).await {
+                    assert_eq!(
+                        answer["data"]["message"],
+                        crate::FULL_SOCKET_AUTHORITY_REJECTION
+                    );
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(120), run)
+                .await
+                .expect("the ended game's export was never answered");
+        });
+    }
+
+    /// A later local game that reuses an ended game's code is exported to its own
+    /// host only; the ended game's host still gets the game it hosted.
+    #[test]
+    fn a_reused_code_exports_each_host_its_own_game() {
+        use server_core::session::HostingMode;
+
+        run_async_test(|| async {
+            let run = async {
+                let mut table = NativeTable::duel().await;
+                session_read(&table, |session| {
+                    session.set_hosting(HostingMode::SingleUser)
+                })
+                .await;
+                let mut old_host = table.connect_uncapped(P0).await;
+                let mut old_guest = table.connect_uncapped(P1).await;
+                send_test_message(&mut old_guest, &ClientMessage::Concede, false).await;
+                until_type(&mut old_host, "TerminalResult").await;
+                until_retired(&table).await;
+
+                let code = table.key.game_code.clone();
+                (table.key, table.tokens) = NativeTable::start_game(
+                    &table.app,
+                    Some(code.clone()),
+                    2,
+                    FormatConfig::standard(),
+                )
+                .await;
+                assert_eq!(table.key.game_code, code);
+                session_read(&table, |session| {
+                    session.set_hosting(HostingMode::SingleUser)
+                })
+                .await;
+                let mut new_host = table.connect_uncapped(P0).await;
+
+                assert_eq!(
+                    exported_state(&export(&mut old_host).await).waiting_for,
+                    WaitingFor::GameOver { winner: Some(P0) }
+                );
+                let live = session_read(&table, |session| session.state.waiting_for.clone()).await;
+                assert!(!matches!(live, WaitingFor::GameOver { .. }));
+                assert_eq!(
+                    exported_state(&export(&mut new_host).await).waiting_for,
+                    live
+                );
+                table.server.abort();
+            };
+            tokio::time::timeout(Duration::from_secs(120), run)
+                .await
+                .expect("an export was never answered");
         });
     }
 

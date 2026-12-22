@@ -114,8 +114,8 @@ use server_core::resolve_deck;
 use server_core::seat_mutation_wire_guard::guard_seat_mutation;
 use server_core::session::ActionResult;
 use server_core::session::{
-    AiRunOutcome, AiTransition, CreateGameError, DecisionSnapshot, FullRuntime, GameSession,
-    HandledAction, HostingMode, PreviewRefusal, SessionActionError, SessionManager,
+    AiRunOutcome, AiTransition, CreateGameError, DecisionSnapshot, EndedGame, FullRuntime,
+    GameSession, HandledAction, HostingMode, PreviewRefusal, SessionActionError, SessionManager,
 };
 use server_core::spectator_wire_guard::{
     guard_draft_spectator_capacity, guard_game_spectator_capacity, guard_spectate_draft,
@@ -2530,6 +2530,9 @@ enum FullSocketAuthority {
     FreshSocket,
     /// Requires the identity's seat to still own its sender-map entry.
     CurrentSeat,
+    /// [`Self::CurrentSeat`], or the host of the ended local game this instance
+    /// retains, whose sender-map entry left with its session.
+    CurrentSeatOrEndedHost,
     /// A fresh socket may reconnect; an attached socket may only renew its
     /// exact current seat.
     Reconnect,
@@ -2596,7 +2599,6 @@ fn full_socket_authority(message: &ClientMessage) -> FullSocketAuthority {
         | ClientMessage::ContestClick { .. }
         | ClientMessage::PreviewInteraction { .. }
         | ClientMessage::PreviewManaPayment { .. }
-        | ClientMessage::ExportAuthoritativeState
         | ClientMessage::SayPhraseExpiry { .. }
         | ClientMessage::AbandonGame
         | ClientMessage::SeatMutate { .. }
@@ -2606,6 +2608,8 @@ fn full_socket_authority(message: &ClientMessage) -> FullSocketAuthority {
         | ClientMessage::RespondTakeback { .. }
         | ClientMessage::CancelTakeback
         | ClientMessage::Emote { .. } => FullSocketAuthority::CurrentSeat,
+
+        ClientMessage::ExportAuthoritativeState => FullSocketAuthority::CurrentSeatOrEndedHost,
 
         ClientMessage::Reconnect { .. } => FullSocketAuthority::Reconnect,
     }
@@ -3053,6 +3057,12 @@ async fn full_socket_authority_rejection(
             } else {
                 None
             }
+        }
+        FullSocketAuthority::CurrentSeatOrEndedHost => {
+            let (_, _, player_token) = identity.full_seat()?;
+            (!full_socket_is_current_preflight(state, connections, identity, tx).await
+                && state.lock().await.ended_game_state(player_token).is_none())
+            .then_some(FULL_SOCKET_AUTHORITY_REJECTION)
         }
         FullSocketAuthority::Reconnect => {
             let (attached_game_code, attached_player, _) = identity.full_seat()?;
@@ -8935,6 +8945,24 @@ async fn present_retained_terminal(
     })
 }
 
+/// Keeps an ended local game's final state for its host's export, while
+/// `session` is still the resident one. Normal game completion and contest
+/// settlement call this before their own removal of the session. An abandon
+/// that removes the finished session first keeps no state.
+async fn retain_ended_game(state: &SharedState, session: &OwnedMutexGuard<GameSession>) {
+    let Some(ended) = EndedGame::of(session) else {
+        return;
+    };
+    let mut registry = state.lock().await;
+    if session_is_current(
+        &registry,
+        &session.game_code,
+        OwnedMutexGuard::mutex(session),
+    ) {
+        registry.retain_ended_game(ended);
+    }
+}
+
 /// The retirement a route runs once its game's Full lifetime `key` has
 /// ended, with no game-session guard held: the pairing bound to `key`
 /// settles through the one settlement while `expected` is still the
@@ -8965,6 +8993,7 @@ async fn retire_ended_full_game(
     if session_is_current(&*state.lock().await, game_code, expected) {
         report_draft_game_over(&draft.scheduler, &draft.matches, key).await;
     }
+    retain_ended_game(state, &Arc::clone(expected).lock_owned().await).await;
     match handoff {
         TournamentHandoff::Report { .. } => {
             hand_tournament(tournament_hosting, lobby, key, handoff).await;
@@ -21403,6 +21432,7 @@ async fn run_contest_driver(
                 pending_terminal = Some(artifact);
                 match committed {
                     Ok(deliveries) => {
+                        retain_ended_game(&state, &session).await;
                         let expected = Arc::clone(OwnedMutexGuard::mutex(&session));
                         drop(session);
                         if session_is_current(&*state.lock().await, &game_code, &expected) {
@@ -21463,6 +21493,7 @@ async fn run_contest_driver(
                             // an unresolved pairing had no stored terminal.
                             let deliveries =
                                 stored_terminal_deliveries(&game_db, &terminal_key, &session);
+                            retain_ended_game(&state, &session).await;
                             retire_abandoned_game_routes(
                                 &state,
                                 &connections,
@@ -21678,6 +21709,19 @@ fn session_action_error_message(error: SessionActionError) -> ServerMessage {
         SessionActionError::Rejected(rejection) => ServerMessage::ActionRejected { rejection },
         SessionActionError::RequestRejected(reason) => ServerMessage::RequestRejected { reason },
         SessionActionError::Operational(error) => ServerMessage::error(error),
+    }
+}
+
+/// The export frame for `state`: its trusted envelope, or the reason it could
+/// not be serialized.
+fn authoritative_state_export(state: &GameState) -> ServerMessage {
+    let mut snapshot = state.clone();
+    snapshot.capture_rng_word_pos();
+    match serde_json::to_string(&TrustedGameStateEnvelope::capture(snapshot)) {
+        Ok(state) => ServerMessage::AuthoritativeStateExport { state },
+        Err(error) => ServerMessage::AuthoritativeStateExportFailed {
+            message: format!("Failed to serialize authoritative game state: {error}"),
+        },
     }
 }
 
@@ -24565,28 +24609,28 @@ async fn handle_client_message(
             let response = match (identity.game_code.as_deref(), identity.player_id) {
                 (Some(game_code), Some(PlayerId(0))) => {
                     // An absent game keeps this arm's own message, so
-                    // `lock_session`'s refusal is discarded.
-                    match lock_session(state, game_code).await.ok() {
+                    // `lock_session`'s refusal is discarded. A resident game
+                    // this socket is no longer the current host of, such as a
+                    // later one that reused the code, is not exported to it.
+                    let mut resident = lock_session(state, game_code).await.ok();
+                    if let Some(session) = &resident {
+                        if !full_socket_is_current_while_state_locked(
+                            session,
+                            connections,
+                            identity,
+                            tx,
+                        )
+                        .await
+                        {
+                            resident = None;
+                        }
+                    }
+                    match resident {
                         Some(session) if session.hosting() == HostingMode::SingleUser => {
                             context
                                 .game_executor
                                 .with_session(session, |session| {
-                                    let mut snapshot = session.state.clone();
-                                    snapshot.capture_rng_word_pos();
-                                    match serde_json::to_string(&TrustedGameStateEnvelope::capture(
-                                        snapshot,
-                                    )) {
-                                        Ok(state) => {
-                                            ServerMessage::AuthoritativeStateExport { state }
-                                        }
-                                        Err(error) => {
-                                            ServerMessage::AuthoritativeStateExportFailed {
-                                                message: format!(
-                                        "Failed to serialize authoritative game state: {error}"
-                                    ),
-                                            }
-                                        }
-                                    }
+                                    authoritative_state_export(&session.state)
                                 })
                                 .await
                                 .1
@@ -24596,9 +24640,25 @@ async fn handle_client_message(
                                 "Authoritative state export is available only from a local host"
                                     .to_string(),
                         },
-                        None => ServerMessage::AuthoritativeStateExportFailed {
-                            message: "Game session is no longer available".to_string(),
-                        },
+                        // A finished local game has left the registry, but its
+                        // host still exports how it ended.
+                        None => {
+                            let ended = state
+                                .lock()
+                                .await
+                                .ended_game_state(identity.player_token.as_deref().unwrap_or(""));
+                            match ended {
+                                Some(ended) => {
+                                    context
+                                        .game_executor
+                                        .run(move || authoritative_state_export(&ended))
+                                        .await
+                                }
+                                None => ServerMessage::AuthoritativeStateExportFailed {
+                                    message: "Game session is no longer available".to_string(),
+                                },
+                            }
+                        }
                     }
                 }
                 (Some(_), Some(_)) => ServerMessage::AuthoritativeStateExportFailed {
@@ -52515,6 +52575,55 @@ mod game_submission_tests {
             result.is_ok(),
             "the terminal commit was never retried to completion"
         );
+    }
+
+    /// Issue #9079: a local game a contest ends leaves its final state to its host's
+    /// export, whether the driver's own terminal commit landed or its lifetime had
+    /// already been retired.
+    #[tokio::test]
+    async fn a_local_game_ended_by_a_contest_stays_exportable_to_its_host() {
+        for retired_elsewhere in [false, true] {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                let mut host = connect_and_hello(url).await;
+                let (code, _token, key) =
+                    create_started_ai_game(&mut host, None, DeckData::default(), None).await;
+                lock_session(&app.sessions, &code)
+                    .await
+                    .expect("session")
+                    .set_hosting(HostingMode::SingleUser);
+                if retired_elsewhere {
+                    app.game_db.retire_full_key_for_test(&key).expect("fault");
+                }
+
+                start_game_ending_contest(&app, &code).await;
+                while app.sessions.lock().await.contains_game(&code) {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+
+                send_test_message(&mut host, &ClientMessage::ExportAuthoritativeState, false).await;
+                let state = loop {
+                    match recv_server_message(&mut host).await {
+                        ServerMessage::AuthoritativeStateExport { state } => break state,
+                        ServerMessage::AuthoritativeStateExportFailed { message } => {
+                            panic!("retired_elsewhere={retired_elsewhere}: {message}")
+                        }
+                        _ => {}
+                    }
+                };
+                let envelope: TrustedGameStateEnvelope =
+                    serde_json::from_str(&state).expect("trusted envelope");
+                assert_eq!(
+                    envelope.into_game_state().waiting_for,
+                    engine::types::game_state::WaitingFor::GameOver {
+                        winner: Some(PlayerId(0))
+                    }
+                );
+            })
+            .await;
+            server.abort();
+            result.expect("the ended game was never retired and exported");
+        }
     }
 
     /// A commit failure that leaves the Full key no longer active (retired out from

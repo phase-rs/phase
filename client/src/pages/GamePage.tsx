@@ -50,13 +50,19 @@ import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
 import { useRailDragBounds } from "../hooks/useRailDragBounds.ts";
+import { requestBarRefit } from "../components/hud/barRefit";
+import { usePlayerHudBounds } from "../hooks/usePlayerHudBounds.ts";
 import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
-import { useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
+import { HAND_BAND_FLOOR, useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
+import { useHandBandFloor } from "../hooks/useHandBandFloor.ts";
+import { useUndoClearOfFan } from "../hooks/useUndoClearOfFan.ts";
+import { useBandCentring } from "../hooks/useBandCentring.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
+import { useIsSlimBar } from "../hooks/useIsSlimBar.ts";
 import { useMediaQuery } from "../hooks/useMediaQuery.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
 import { useDockRoom, useReachesRow } from "../hooks/useDockRoom.ts";
@@ -73,6 +79,9 @@ import { audioManager } from "../audio/AudioManager.ts";
 import { useAudioContext } from "../audio/useAudioContext.ts";
 import { AnimationOverlay } from "../components/animation/AnimationOverlay.tsx";
 import { TriggerTagLayer } from "../components/animation/TriggerTagLayer.tsx";
+import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
+import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
+import { clearTargetsIllegalCues } from "../animation/targetsIllegalCues.ts";
 import { RevealOverlay } from "../components/animation/RevealOverlay.tsx";
 import { TurnBanner } from "../components/animation/TurnBanner.tsx";
 import { DiceRollOverlay } from "../components/animation/DiceRollOverlay.tsx";
@@ -1176,17 +1185,19 @@ function GamePageContent({
   const lobbyProgress = useGameStore((s) => s.lobbyProgress);
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
+  // The docked slim bar draws on anything wider than a phone (tablets held
+  // upright included). Phones, either way up, keep the stacked HUD in the board.
+  const slimBar = useIsSlimBar();
   const isCompactHeight = useIsCompactHeight();
-  // The query the rail strip's CSS reads (`max-lg:landscape`), so the copy that shows is the one with the
-  // tick at any default font size (`lg` is 64rem, which is 1024px only at a 16px default).
+  // The query the rail strip's CSS reads (`max-lg:landscape`), so the copy that shows is the one with the tick.
   const railStripShown = useMediaQuery("(width < 64rem) and (orientation: landscape)");
-  // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
-  // compact-height desktops, the stacked HUD stays in the board.
-  const slimBar = !isMobile && !isCompactHeight;
   const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   useGameViewportLock();
-  const focusedGridTemplateRows = useResolvedGridRows();
-  const splitGridTemplateRows = useResolvedSplitGridRows();
+  const focusedGridTemplateRows = useResolvedGridRows(HAND_BAND_FLOOR, slimBar);
+  const splitGridTemplateRows = useResolvedSplitGridRows(HAND_BAND_FLOOR, slimBar);
+  useHandBandFloor(slimBar);
+  useBandCentring(slimBar);
+  useUndoClearOfFan(slimBar);
   const gameState = useGameStore((s) => s.gameState);
   const isBestOfThree = gameState?.match_config?.match_type === "Bo3";
   const draftMatchPairing = useMultiplayerDraftStore((s) => s.matchPairing);
@@ -1776,6 +1787,9 @@ function GamePageContent({
   // has no action buttons), so mobile geometry is unchanged.
   const reservesRail = !isMobile && !isSpectatorMode;
   const railDragBounds = useRailDragBounds(reservesRail);
+  const playerHudBounds = usePlayerHudBounds(slimBar);
+  // The docked log and the piles' scale change the room beside the bar: it refits in this commit, before paint.
+  useLayoutEffect(() => { requestBarRefit(); }, [logPanelOpen, playerPilesScale]);
   useLayoutEffect(() => {
     const page = containerRef.current;
     if (!page || !reservesRail) return;
@@ -1835,6 +1849,12 @@ function GamePageContent({
       const railScaleNow = box.width / rail.offsetWidth;
       const barCap = Number.isFinite(roomForRail) && railScaleNow > 0 ? roomForRail / (railScaleNow * baseOffsetWidth) : Infinity;
       const cap = Math.min(fanCap, barCap);
+      // A hand card that is lifted, grown or spread by the pointer moves the fan's right edge for the moment it is held:
+      // the panel keeps the size it had, and looks again when the pointer leaves (the card observers fire as it settles).
+      const handHeld = document.querySelector(`[data-flex-zone='playerHandRow'] :is([data-hand-card], [data-card-hover]):hover`) !== null;
+      if (handHeld) return;
+      // The reserve beside the bar is written: the bar refits now, before this frame is painted.
+      requestBarRefit();
       if (Number.isFinite(cap)) page.style.setProperty("--corner-grow-cap", String(Math.max(1, Math.floor(cap * 100) / 100)));
       else page.style.removeProperty("--corner-grow-cap");
       // Cards size and slide to their places after a change, and each card's own
@@ -1857,7 +1877,13 @@ function GamePageContent({
       window.clearTimeout(settle);
       if (page.style.getPropertyValue("--corner-grow-cap") !== before) settle = window.setTimeout(publishSettled, 500);
     };
-    const observer = new ResizeObserver(publish);
+    // The look writes the properties that size the rail and the fan it watches; taking it on the next frame keeps a write
+    // from resizing what is observed within the same delivery (a ResizeObserver loop error).
+    let look = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(look);
+      look = requestAnimationFrame(publish);
+    });
     publish();
     observer.observe(rail);
     if (slot) observer.observe(slot);
@@ -1868,6 +1894,10 @@ function GamePageContent({
       observer.observe(handRow);
       handObserver.observe(handRow, { childList: true, subtree: true });
     }
+    // The look skipped while a card was held: take it once the pointer has left the fan and the cards have settled.
+    let afterHold = 0;
+    const lookAfterHold = () => { window.clearTimeout(afterHold); afterHold = window.setTimeout(publish, 450); };
+    handRow?.addEventListener("pointerleave", lookAfterHold);
     // Flex Layout scales and moves the rail with a transform, which resizes
     // nothing; it arrives as a style write.
     const styleObserver = new MutationObserver(publish);
@@ -1900,7 +1930,10 @@ function GamePageContent({
       handObserver.disconnect();
       surfaceObserver.disconnect();
       window.cancelAnimationFrame(frame);
+      cancelAnimationFrame(look);
       window.clearTimeout(settle);
+      window.clearTimeout(afterHold);
+      handRow?.removeEventListener("pointerleave", lookAfterHold);
       page.style.removeProperty("--corner-grow-cap");
       page.style.removeProperty("--corner-column-width");
       page.style.removeProperty("--corner-hand-reserve");
@@ -1910,6 +1943,11 @@ function GamePageContent({
   }, [reservesRail, slimBar, perspectivePlayerId]);
 
   const isReconnecting = reconnectState.status !== "idle";
+  const connectionLost = isReconnecting || opponentDisconnected || pauseReason !== null;
+  useEffect(() => {
+    if (connectionLost) clearTargetsIllegalCues();
+  }, [connectionLost]);
+  useEffect(() => () => clearTargetsIllegalCues(), []);
   const connectionLostLink = connectionLostExitLink(connectionLostExit);
   const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
   const gamePageStyle = {
@@ -2211,9 +2249,9 @@ function GamePageContent({
                     )}
                     </div>
                     {opponentDockPlayerId != null && (
-                      // The margin keeps the pile row's count badges clear of the dock's "Commander" ribbon.
+                      // The margin keeps the pile row's count badges clear of the badge on the dock card's top edge (the tax).
                       // The action rail's first-run hint keeps clear of the dock as of an opponent's cards.
-                      // While it scrolls, the padding keeps the ribbon above the card and the badge beside it
+                      // While it scrolls, the padding keeps the top-edge badge above the card and the damage badge beside it
                       // inside the scroll box, which ends at the board column's edge so its scrollbar shows.
                       <div
                         ref={setOpponentDockHost}
@@ -2285,12 +2323,13 @@ function GamePageContent({
           <div
             // The row lifts both the hand and HUD above the board. Don't give
             // the band its own layer: card z-indices must interleave with the HUD.
-            className={slimBar ? "absolute inset-x-0" : undefined}
+            data-slim-hand-band={slimBar || undefined}
+            className={slimBar ? "absolute inset-x-0 flex flex-col justify-end" : undefined}
             style={slimBar
               ? {
-                  // A quarter of a card more than the bar's own height, so
-                  // most of each resting card shows above it.
-                  bottom: "calc(var(--player-bar-clearance, 0px) + var(--hand-card-h, 0px) * 0.25)",
+                  // The band's bottom edge is the plate's top. The hand sets its own resting
+                  // peek (`--hand-card-peek`) above it; the rest of each card runs on behind.
+                  bottom: "var(--hand-plate-rise, var(--player-bar-clearance, 0px))",
                   height: "var(--game-player-row-height)",
                 }
               : undefined}
@@ -2364,15 +2403,16 @@ function GamePageContent({
                 // This container's content width excludes only the piles and
                 // action rail; the side buttons reserve nothing in it.
                 paddingLeft: "var(--hand-piles-reserve, 0px)",
-                // 8px of clear board between a full-width bar and the action
-                // panel, whose left edge the reserve ends on.
-                paddingRight: "calc(var(--corner-hand-reserve, 0px) + 8px)",
+                // The same reserve the hand row pads by (its 16px already keeps the
+                // bar clear of the action panel), so the two centres coincide.
+                paddingRight: "var(--corner-hand-reserve, 0px)",
                 zIndex: GAME_Z.slimBar,
               }}
             >
               <DraggableWidget
                 target={{ kind: "widget", key: "playerHud" }}
                 flexZone="playerHud"
+                offsetBounds={playerHudBounds}
                 // Only the bar and its buttons take the pointer: the boxes
                 // around them would take it from a card showing past the
                 // bar's rounded corners.
@@ -2440,8 +2480,8 @@ function GamePageContent({
           >
             <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1 touch-phone:gap-3">
               <div data-tap-through className="flex items-center gap-1.5">
-                <MobilePhaseChip compact />
-                {isMobile && <PriorityModeChip />}
+                {!slimBar && <MobilePhaseChip compact />}
+                {isMobile && !slimBar && <PriorityModeChip />}
               </div>
               <HandBadge className="w-full" />
               <DayNightBadge />
@@ -2456,10 +2496,11 @@ function GamePageContent({
         <div
           data-mobile-action-right
           data-corner-controls=""
+          data-slim-corner={slimBar ? "" : undefined}
           data-tap-through
           // Beside the slim bar the column's width is fixed, since the bar is
           // placed from it: a wider one-time tip overhangs to the left instead.
-          className={`game-scaled-chrome flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end ${slimBar ? "w-[21.5rem] [&>[data-rail-nudge]]:w-max" : ""} tight-rail:w-[12.5rem] tight-rail:gap-0.5 tight-rail:[&>*]:max-w-full`}
+          className={`game-scaled-chrome flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end ${slimBar ? "w-(--corner-panel-width) [&>[data-rail-nudge]]:w-max" : "tight-rail:w-[12.5rem]"} tight-rail:gap-0.5 tight-rail:[&>*]:max-w-full`}
         >
           {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
           {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
@@ -2488,7 +2529,7 @@ function GamePageContent({
                 data-tap-through
                 // Beside the slim bar the column is one width whatever the button
                 // says: the bar is placed from it.
-                className={`flex min-w-[15rem] ${slimBar ? "w-[21.5rem]" : "w-fit"} flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 tight-rail:w-full tight-rail:min-w-0`}
+                className={`flex ${slimBar ? "w-full" : "min-w-[15rem] w-fit"} flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 tight-rail:w-full tight-rail:min-w-0`}
               >
                 {!slimBar && !isMobile && (
                   <div className="flex justify-end">
@@ -2737,6 +2778,8 @@ function GamePageContent({
           <AnimationOverlay containerRef={containerRef} />
           {/* Committed triggered-ability tags on their battlefield sources */}
           <TriggerTagLayer />
+          <TargetsIllegalNoticeLayer />
+          <TargetsIllegalAnnouncer />
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
           <TurnBanner />
@@ -5629,6 +5672,9 @@ function MeldChoiceModal() {
     );
   }
 
+  // CR 508.4 + CR 508.7: attack-entry target choices keep the dialog.
+  // `EntryBlockingAttackerChoice` (CR 509.4) is intentionally absent here —
+  // the player picks the attacker on the board via TargetingOverlay.
   if (
     waitingFor?.type === "MeldAttackTargetChoice" ||
     waitingFor?.type === "EntryAttackTargetChoice"
