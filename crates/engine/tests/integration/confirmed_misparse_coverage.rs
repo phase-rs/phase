@@ -13,6 +13,7 @@ use engine::game::deck_validation::{
     evaluate_deck_compatibility, DeckCompatibilityRequest, DeckCoverage, UnsupportedCard,
 };
 use engine::game::gap_analysis::{analyze_gaps, GapClass};
+use engine::types::ability::TargetFilter;
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
@@ -672,6 +673,11 @@ fn chromatic_orrery_stale_census_row_is_retired() {
         face.metadata.confirmed_misparse, None,
         "the committed fixture is refreshed"
     );
+    // CR 109.5: "you" is the controller, so the fixture frees nobody else's mana.
+    let [spend] = face.static_abilities.as_slice() else {
+        panic!("expected one static, got {:?}", face.static_abilities);
+    };
+    assert_eq!(spend.affected, Some(TargetFilter::Controller));
     let current = report(&db);
     assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
     assert!(current[KEY].gap_details.is_empty());

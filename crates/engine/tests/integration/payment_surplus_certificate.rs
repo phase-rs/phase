@@ -1292,13 +1292,13 @@ fn an_opponents_chromatic_orrery_offers_no_off_color_cast() {
 /// Lightning Bolt in hand beside one untapped land, plus `extra`.
 fn bolt_board(
     payer: PlayerId,
-    land: (&str, &str),
+    add_land: fn(&mut GameScenario, PlayerId) -> ObjectId,
     extra: impl FnOnce(&mut GameScenario),
 ) -> (GameRunner, ObjectId, ObjectId) {
     let mut sc = GameScenario::new_n_player(3, 42);
     sc.at_phase(Phase::PreCombatMain);
     extra(&mut sc);
-    let land = sc.add_land_from_oracle(payer, land.0, land.1).id();
+    let land = add_land(&mut sc, payer);
     let bolt = sc
         .add_spell_to_hand_from_oracle(payer, "Lightning Bolt", true, LIGHTNING_BOLT)
         .with_mana_cost(cost(vec![ManaCostShard::Red], 0))
@@ -1330,10 +1330,10 @@ fn bolt_target(payer: PlayerId) -> PlayerId {
 
 fn assert_bolt_paid_and_resolves(
     payer: PlayerId,
-    land: (&str, &str),
+    add_land: fn(&mut GameScenario, PlayerId) -> ObjectId,
     extra: impl FnOnce(&mut GameScenario),
 ) {
-    let (mut runner, land, bolt) = bolt_board(payer, land, extra);
+    let (mut runner, land, bolt) = bolt_board(payer, add_land, extra);
     assert!(
         offers_cast(runner.state(), bolt),
         "{payer:?} is offered Bolt"
@@ -1354,14 +1354,16 @@ fn assert_bolt_paid_and_resolves(
     assert_settled(&runner);
 }
 
-const WASTES_LAND: (&str, &str) = ("Wastes", WASTES);
+fn add_wastes_for(sc: &mut GameScenario, player: PlayerId) -> ObjectId {
+    sc.add_land_from_oracle(player, "Wastes", WASTES).id()
+}
 
 /// CR 609.4b: "Players may spend mana as though it were mana of any color"
 /// reaches every seat, whoever controls the Lattice.
 #[test]
 fn mycosynth_lattice_lets_every_player_pay_red_with_colorless() {
     for payer in [P0, P1, P2] {
-        assert_bolt_paid_and_resolves(payer, WASTES_LAND, |sc| {
+        assert_bolt_paid_and_resolves(payer, add_wastes_for, |sc| {
             sc.add_artifact_from_oracle(P1, "Mycosynth Lattice", MYCOSYNTH_LATTICE);
         });
     }
@@ -1425,15 +1427,19 @@ fn face_up_mycosynthwave_lets_another_player_pay_red_with_colorless() {
 /// An Orrery that is not the payer's does not suppress the Lattice.
 #[test]
 fn mycosynth_lattice_applies_beside_an_opponents_orrery() {
-    assert_bolt_paid_and_resolves(P0, WASTES_LAND, |sc| {
+    assert_bolt_paid_and_resolves(P0, add_wastes_for, |sc| {
         sc.add_artifact_from_oracle(P1, "Mycosynth Lattice", MYCOSYNTH_LATTICE);
         add_orrery_for(sc, P2);
     });
 }
 
 fn assert_colorless_cannot_pay_bolt(payer: PlayerId, orrery: Option<PlayerId>) {
-    assert_bolt_paid_and_resolves(payer, ("Mountain", "{T}: Add {R}."), |_| {});
-    let (mut runner, land, bolt) = bolt_board(payer, WASTES_LAND, |sc| {
+    assert_bolt_paid_and_resolves(
+        payer,
+        |sc, player| sc.add_basic_land(player, ManaColor::Red),
+        |_| {},
+    );
+    let (mut runner, land, bolt) = bolt_board(payer, add_wastes_for, |sc| {
         if let Some(player) = orrery {
             add_orrery_for(sc, player);
         }
