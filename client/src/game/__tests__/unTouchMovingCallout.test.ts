@@ -95,6 +95,20 @@ describe("Un-card touches and the stack's moving bubble", () => {
     expect(dispatched).toEqual([touchAction]);
   });
 
+  it("a finger that slides a few pixels off the bubble's edge onto the card's bare face touches it", () => {
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 200, 100));
+    // The bubble stays where it is and ends 4 px to the right of the press.
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: (x: number) => (x <= 4 && bubble.style.pointerEvents === "auto" ? bubble : card),
+    });
+    swallowPress(send("pointerdown", 9, "touch"));
+    send("pointermove", 9, "touch", 3);
+    expect(dispatched).toEqual([]);
+    send("pointermove", 9, "touch", 8);
+    expect(dispatched).toEqual([touchAction]);
+  });
+
   it("a finger that slides from the bubble onto the card's bare face touches it", () => {
     vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 200, 100));
     swallowPress(send("pointerdown", 9, "touch"));

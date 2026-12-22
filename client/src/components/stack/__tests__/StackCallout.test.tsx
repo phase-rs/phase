@@ -831,6 +831,60 @@ describe("StackCallout pointer", () => {
     expect(menus).toEqual([keyboardMenu]);
   });
 
+  it("lets the keyboard's context menu through at the very place of a held finger", () => {
+    setUp();
+    renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    pointInsideBubble(screen.getByTestId("stack-callout"));
+    const menus: Event[] = [];
+    button.addEventListener("contextmenu", (event) => { menus.push(event); });
+
+    dispatchPress(button, 1, "touch");
+    button.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true }));
+    const menuHere = () => new MouseEvent("contextmenu", { bubbles: true, cancelable: true, ...PLACE[1] });
+    const keyboardMenu = menuHere();
+    button.dispatchEvent(keyboardMenu);
+    button.dispatchEvent(menuHere());
+    expect(menus, "the finger's own menu, which follows, is still swallowed").toEqual([keyboardMenu]);
+  });
+
+  it("lets another pointer's right-click through at the very place of a held finger", () => {
+    setUp();
+    renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    pointInsideBubble(screen.getByTestId("stack-callout"));
+    const menus: Event[] = [];
+    button.addEventListener("contextmenu", (event) => { menus.push(event); });
+    dispatchPress(button, 7, "touch");
+
+    // The bubble has slid clear, and the mouse right-clicks where the finger still is.
+    hitElement = button;
+    const here = { bubbles: true, cancelable: true, ...PLACE[7], button: 2 };
+    button.dispatchEvent(new PointerEvent("pointerdown", { ...here, pointerId: 1, pointerType: "mouse" }));
+    const mouseMenu = new MouseEvent("contextmenu", here);
+    button.dispatchEvent(mouseMenu);
+    button.dispatchEvent(new MouseEvent("contextmenu", { ...here, button: 0 }));
+    expect(menus, "the finger's own menu, which follows, is still swallowed").toEqual([mouseMenu]);
+  });
+
+  it("lets a finger tap where the mouse right-clicked the bubble before", () => {
+    setUp();
+    const { events } = renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    pointInsideBubble(screen.getByTestId("stack-callout"));
+    const here = { bubbles: true, cancelable: true, ...PLACE[1] };
+    button.dispatchEvent(new PointerEvent("pointerdown", { ...here, pointerId: 1, pointerType: "mouse", button: 2 }));
+    button.dispatchEvent(new PointerEvent("pointerup", { ...here, pointerId: 1, pointerType: "mouse", button: 2 }));
+    button.dispatchEvent(new MouseEvent("contextmenu", { ...here, button: 2 }));
+    expect(events).toEqual(["native:pointerup"]);
+
+    hitElement = button;
+    button.dispatchEvent(new PointerEvent("pointerdown", { ...here, pointerId: 7, pointerType: "touch" }));
+    button.dispatchEvent(new PointerEvent("pointerup", { ...here, pointerId: 7, pointerType: "touch" }));
+    button.dispatchEvent(new MouseEvent("click", { ...here, detail: 1 }));
+    expect(events).toContain("react:click");
+  });
+
   it.each(CLICK_FORMS)("keeps a swallowed press's context menu from the button, but not the keyboard's (%s)", (_browser, form) => {
     setUp();
     const { events } = renderScene();

@@ -41,6 +41,8 @@ interface SwallowedPress {
   /** Where it was pressed, then where it was let go: its click and context menu come there. */
   clientX: number;
   clientY: number;
+  /** Only the main button's press ends in a click. */
+  button: number;
   down: boolean;
   /** Its click has come, or it was called off: no context menu follows. */
   finished: boolean;
@@ -52,6 +54,8 @@ interface SwallowedPress {
  * rest or unmounted, so each is kept here until they have come and something presses again.
  */
 const swallowed = new Map<number, SwallowedPress>();
+/** Who has just asked for a context menu that is not a swallowed press's: a key, or another pointer's right button. */
+let nextMenu: "key" | "pointer" | null = null;
 let listening: AbortController | null = null;
 
 /** How far a finger may stray, in px, and still be where it pressed or let go. */
@@ -69,9 +73,10 @@ function pressOf(event: MouseEvent): SwallowedPress | undefined {
   for (const [id, press] of swallowed) {
     if (pointerId !== null && pointerId !== id) continue;
     // Browsers that send these as plain mouse events do not name the pointer, and a keyboard's
-    // context menu may carry the mouse's id: the place tells whose they are.
+    // context menu may carry the mouse's id: the key and the place tell whose they are.
     if (event.type === "contextmenu") {
-      if (isInPlace(press, event) && !press.finished) return press;
+      const isAnothers = nextMenu === "key" || (nextMenu === "pointer" && pointerId === null);
+      if (!isAnothers && isInPlace(press, event) && !press.finished) return press;
       continue;
     }
     if (pointerId !== null) return press;
@@ -86,10 +91,11 @@ function listen() {
   listening = new AbortController();
   const options = { capture: true, signal: listening.signal };
   window.addEventListener("pointerdown", (event) => {
+    nextMenu = event.button === 2 ? "pointer" : null;
     // A pointer's next press begins a new interaction. Another pointer's leaves this one's
     // alone unless nothing more of it is to come.
     for (const [id, press] of swallowed) {
-      if (id === event.pointerId || (press.finished && !press.down)) swallowed.delete(id);
+      if (id === event.pointerId || (!press.down && (press.finished || press.button !== 0))) swallowed.delete(id);
     }
     if (swallowed.size > 0) return;
     listening?.abort();
@@ -108,8 +114,12 @@ function listen() {
   };
   window.addEventListener("pointerup", letGo, options);
   window.addEventListener("pointercancel", letGo, options);
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) nextMenu = "key";
+  }, options);
   const stop = (event: MouseEvent) => {
     const press = pressOf(event);
+    if (event.type === "contextmenu") nextMenu = null;
     if (!press) return;
     event.preventDefault();
     event.stopPropagation();
@@ -129,18 +139,28 @@ function listen() {
 export function swallowPress(event: PointerEvent): void {
   event.preventDefault();
   event.stopPropagation();
-  swallowed.set(event.pointerId, { clientX: event.clientX, clientY: event.clientY, down: true, finished: false });
+  const { pointerId, clientX, clientY, button } = event;
+  swallowed.set(pointerId, { clientX, clientY, button, down: true, finished: false });
+  nextMenu = null;
   listen();
+}
+
+/** Whether a bubble, moving or at rest, is the topmost thing painted at this point. */
+function isOnCallout(clientX: number, clientY: number): boolean {
+  return isOnMovingCallout(clientX, clientY)
+    || document.elementFromPoint(clientX, clientY)?.closest("[data-stack-callout]") != null;
 }
 
 /**
  * Whether this contact is with a moving bubble rather than with the card beneath it: a finger
  * on it, or any press on it. A finger that pressed it and has stayed there is still one when
- * the bubble moves off from under it; once it slides away, it touches what it slides onto. A
- * mouse that only hovers is not one: its hover passes through.
+ * the bubble moves off from under it. While the bubble is still where the finger pressed, it is
+ * the finger that slid off, and it touches what it slides onto. A mouse that only hovers is not
+ * one: its hover passes through.
  */
 export function isMovingCalloutContact(event: PointerEvent): boolean {
   if (event.pointerType === "mouse" && event.type !== "pointerdown") return false;
+  if (isOnMovingCallout(event.clientX, event.clientY)) return true;
   const press = swallowed.get(event.pointerId);
-  return (press?.down === true && isInPlace(press, event)) || isOnMovingCallout(event.clientX, event.clientY);
+  return press?.down === true && isInPlace(press, event) && !isOnCallout(press.clientX, press.clientY);
 }
