@@ -76,7 +76,7 @@ created card definitions.
   refused. Frozen
   `.json.gz` saves carry the old shape; committed integration-card fixtures
   were regenerated to `entrant_filter`.
-- **Added in:** 0.148.0.
+- **Added in:** 0.149.0.
 - **Removal trigger:** the compile-time check fails after 0.162.x. Remove the
   legacy `core_types` arm (or the whole `TriggerCauseWire` mirror and
   `#[serde(try_from)]`) and the tripwire, and rewrite the committed dumps in
