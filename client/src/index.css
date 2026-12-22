@@ -735,8 +735,9 @@ html.game-viewport-lock #root {
 }
 
 /* A tile whose picture is still loading behind a meld's finished card
-   (MeldForgeAnimation): not seen, yet it keeps focus and hits. */
-[data-tile-unpainted] {
+   (MeldForgeAnimation): only its legal-choice outline is seen, yet it keeps
+   focus and hits. */
+[data-tile-unpainted] > :not([data-card-affordance-highlight]) {
   opacity: 0 !important;
 }
 

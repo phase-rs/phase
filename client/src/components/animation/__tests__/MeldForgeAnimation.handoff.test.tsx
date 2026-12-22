@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -219,6 +222,36 @@ describe("MeldForgeAnimation handoff", () => {
     await pass(50);
     expect(tile()).not.toHaveAttribute(UNPAINTED_ATTRIBUTE);
     expect(played).toHaveLength(2);
+  });
+
+  it("lets go when the melded card changes during the fade", async () => {
+    const { onComplete } = forge();
+    commit();
+    await pass(50);
+    await arrive();
+    await pass(50);
+    expect(played).toHaveLength(2);
+    expect(onComplete).not.toHaveBeenCalled();
+
+    act(() => { useGameStore.setState({ gameState: stateWith(melded({ name: "Grizzly Bears" })) }); });
+    await pass(50);
+
+    expect(played.every(({ animation }) => animation.cancel.mock.calls.length > 0)).toBe(true);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves only the legal-choice outline of a tile whose picture is loading", () => {
+    const css = readFileSync(join(__dirname, "../../../index.css"), "utf8");
+    const selector = /^(\[data-tile-unpainted\][^{]*)\{\s*opacity: 0 !important;/m.exec(css)![1].trim();
+    render(
+      <div data-tile-unpainted="">
+        <div data-testid="face" />
+        <div data-testid="outline" data-card-affordance-highlight="true" />
+      </div>,
+    );
+
+    expect(screen.getByTestId("face").matches(selector)).toBe(true);
+    expect(screen.getByTestId("outline").matches(selector)).toBe(false);
   });
 
   it("shows the tile when cut while its picture loads", async () => {

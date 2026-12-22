@@ -344,6 +344,12 @@ export function MeldForgeAnimation({
       );
       handoff = [fade, move];
       move.onfinish = end;
+      // A card that changes or leaves now must not show under the old face.
+      const guard = () => {
+        if (melded()) frame = requestAnimationFrame(guard);
+        else end();
+      };
+      frame = requestAnimationFrame(guard);
     };
 
     /** The melded permanent this update brought, while it still shows that face. */
