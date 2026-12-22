@@ -8,7 +8,10 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 
+use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
+use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
     install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
@@ -19,9 +22,10 @@ use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_fo
 use engine::types::ability::{
     TriggerCondition, TriggerDefinitionOccurrenceRef, TriggerEntry, TriggerPrintedOrigin,
 };
-use engine::types::actions::AlternativeCastDecision;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::game_state::{
-    CastingVariant, GameState, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+    CastPaymentMode, CastingVariant, GameState, PersistedGameState, PersistedRestoreFinalization,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -29,7 +33,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 
 fn db() -> &'static Arc<CardDatabase> {
     static DB: LazyLock<Arc<CardDatabase>> = LazyLock::new(|| {
@@ -139,6 +143,24 @@ impl Board {
         self.pass_until("priority", |state| {
             state.waiting_for == WaitingFor::Priority { player }
         });
+    }
+
+    /// Plays on without attacking until `done`.
+    fn play_until(&mut self, what: &str, done: impl Fn(&GameState) -> bool) {
+        for _ in 0..80 {
+            if done(self.state()) {
+                return;
+            }
+            if matches!(
+                self.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            ) {
+                self.runner.declare_attackers(&[]).expect("no attack");
+            } else {
+                self.runner.pass_holding_team().expect("priority passes");
+            }
+        }
+        panic!("never reached: {what}");
     }
 
     /// Resolves everything and checks that a player then has priority.
@@ -718,4 +740,375 @@ fn blitzed_printed_card_still_carries_no_origins() {
         .collect();
     assert_eq!(live.len(), 2);
     board.reloaded();
+}
+
+// Saves written before the fix.
+
+const ORIGINS: &str = "base_trigger_printed_origins";
+const BASE: &str = "base_trigger_definitions";
+
+fn saved_object(saved: &mut Value, id: ObjectId) -> &mut Map<String, Value> {
+    saved["state"]["objects"][id.0.to_string()]
+        .as_object_mut()
+        .expect("the object is in the save")
+}
+
+/// The save as an earlier build wrote it: the origins of the real face are still
+/// beside the empty base list of the face-down permanent.
+fn stuck_save(board: &Board, id: ObjectId) -> Value {
+    board.assert_triggers_consistent();
+    let mut saved = save(board.state());
+    let object = saved_object(&mut saved, id);
+    assert!(!object.contains_key(BASE), "it has no base trigger");
+    assert!(!object.contains_key(ORIGINS));
+    let origins = object["back_face"]["trigger_printed_origins"].clone();
+    assert!(origins.as_array().is_some_and(|list| !list.is_empty()));
+    object.insert(ORIGINS.to_string(), origins);
+    saved
+}
+
+/// Loads the stuck save and checks that it holds the very object that a save of
+/// today's game holds.
+fn load_stuck(board: &Board, id: ObjectId) -> Board {
+    let state = load(stuck_save(board, id)).expect("the stuck save loads");
+    assert_eq!(state.objects[&id], board.reloaded().state().objects[&id]);
+    Board {
+        runner: GameRunner::from_state(state),
+    }
+}
+
+/// Checks that both games hold the same object, as far as its face and its
+/// triggers go, and that both still agree after one more save and load.
+fn assert_same_card(played: &Board, loaded: &Board, id: ObjectId) {
+    let [a, b] = [played, loaded].map(|board| &board.state().objects[&id]);
+    assert_eq!(a.name, b.name);
+    assert_eq!(a.zone, b.zone);
+    assert_eq!(a.face_down, b.face_down);
+    assert_eq!(a.base_trigger_definitions, b.base_trigger_definitions);
+    assert_eq!(
+        a.base_trigger_printed_origins,
+        b.base_trigger_printed_origins
+    );
+    assert_eq!(a.trigger_definitions, b.trigger_definitions);
+    assert_eq!(played.battlefield(), loaded.battlefield());
+    assert_eq!(
+        played.reloaded().battlefield(),
+        loaded.reloaded().battlefield()
+    );
+}
+
+/// Refused because of the two lists, not for another reason.
+fn assert_refused(saved: Value) {
+    let error = load(saved).expect_err("the save is refused");
+    assert!(
+        error.contains("copiable trigger origins do not align with the active base set"),
+        "{error}"
+    );
+}
+
+/// CR 708.8: a stuck Goblin Instigator token loads, and Break Open turns it up
+/// as it does in a game that was never saved. It enters only once, so its
+/// trigger makes no second Goblin.
+#[test]
+fn stuck_token_copy_loads_and_turns_face_up() {
+    let FaceDownCopy {
+        mut board,
+        token,
+        break_open,
+        ..
+    } = face_down_copy("Goblin Instigator");
+
+    let mut loaded = load_stuck(&board, token);
+    for game in [&mut board, &mut loaded] {
+        game.cast_at(P1, break_open, BREAK_OPEN, token);
+        assert!(!game.state().objects[&token].face_down);
+        game.assert_size(token, 1, 1);
+        assert_eq!(
+            printed_origins(game.state(), token),
+            [Some(("Goblin Instigator".to_string(), 0))]
+        );
+        assert_eq!(game.count("Goblin"), 1);
+        assert_eq!(game.battlefield(), game.reloaded().battlefield());
+    }
+    assert_same_card(&board, &loaded, token);
+}
+
+/// A granted trigger is live on a face-down permanent, so a live trigger must
+/// not stop the load. Bear Umbra: "Enchanted creature gets +2/+2 and has
+/// 'Whenever this creature attacks, untap all lands you control.'"
+#[test]
+fn stuck_token_copy_with_a_granted_trigger_loads_and_attacks() {
+    let mut s = scenario(2);
+    let donor = s.add_real_card(P1, "Goblin Instigator", Zone::Battlefield, db());
+    let forest = s.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let mythos = s.add_real_card(P0, "Mythos of Illuna", Zone::Hand, db());
+    let umbra = s.add_real_card(P0, "Bear Umbra", Zone::Hand, db());
+    let cyber = s.add_real_card(P1, "Cyber Conversion", Zone::Hand, db());
+    let mut board = Board::new(s, 2);
+    board.cast_at(P0, mythos, MYTHOS, donor);
+    let token = board.token_named("Goblin Instigator");
+    board.cast_at(P0, umbra, &[(ManaType::Green, 4)], token);
+    board.cast_at(P1, cyber, CYBER, token);
+    assert_eq!(list_lengths(board.state(), token), (0, 0));
+    assert_eq!(board.state().objects[&token].trigger_definitions.len(), 1);
+
+    let mut loaded = load_stuck(&board, token);
+    for game in [&mut board, &mut loaded] {
+        let turn = game.state().turn_number;
+        game.play_until("P0's next main phase", |state| {
+            state.turn_number > turn
+                && state.active_player == P0
+                && state.phase == Phase::PreCombatMain
+        });
+        game.runner
+            .act(GameAction::ActivateAbility {
+                source_id: forest,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("tap the Forest for mana");
+        assert!(game.state().objects[&forest].tapped);
+        game.play_until("P0's attack", |state| {
+            matches!(&state.waiting_for, WaitingFor::DeclareAttackers { valid_attacker_ids, .. }
+                if valid_attacker_ids.contains(&token))
+        });
+        game.runner
+            .declare_attackers(&[(token, AttackTarget::Player(P1))])
+            .expect("the face-down token attacks");
+        game.runner.advance_until_stack_empty();
+        assert!(!game.state().objects[&forest].tapped, "the lands untap");
+    }
+}
+
+/// A Room manifested by Soul Summons, with Murder in the opponent's hand and
+/// Cloudshift in its controller's.
+fn manifested_room() -> (Board, ObjectId, ObjectId, ObjectId) {
+    let mut s = scenario(2);
+    let room = s.add_real_card(P0, "Bottomless Pool", Zone::Library, db());
+    let summons = s.add_real_card(P0, "Soul Summons", Zone::Hand, db());
+    let murder = s.add_real_card(P1, "Murder", Zone::Hand, db());
+    let cloudshift = s.add_real_card(P0, "Cloudshift", Zone::Hand, db());
+    let mut board = Board::new(s, 2);
+    board.fund(P0, &[(ManaType::White, 2)]);
+    board.runner.cast(summons).resolve();
+    board.settle();
+    assert!(board.state().objects[&room].face_down);
+    (board, room, murder, cloudshift)
+}
+
+/// CR 708.9: a stuck manifested Room loads, and Murder puts the same card into
+/// the graveyard as in a game that was never saved.
+#[test]
+fn stuck_manifested_room_loads_and_dies() {
+    let (mut board, room, murder, _) = manifested_room();
+    let mut loaded = load_stuck(&board, room);
+    for game in [&mut board, &mut loaded] {
+        game.cast_at(P1, murder, MURDER, room);
+        let card = &game.state().objects[&room];
+        assert_eq!(card.zone, Zone::Graveyard);
+        assert_eq!(card.name, "Bottomless Pool");
+        assert!(!card.base_trigger_definitions.is_empty());
+    }
+    assert_same_card(&board, &loaded, room);
+}
+
+/// The same with Cloudshift ("Exile target creature you control, then return
+/// that card to the battlefield under your control."): the Room comes back face
+/// up.
+///
+/// A Room that was manifested no longer stores its other half, so any later load
+/// drops that half's trigger. That happens without the repair too: the game that
+/// was never stuck and the repaired one have to agree, not to be complete.
+#[test]
+fn stuck_manifested_room_loads_and_blinks() {
+    let (mut board, room, _, cloudshift) = manifested_room();
+    let mut loaded = load_stuck(&board, room);
+    for game in [&mut board, &mut loaded] {
+        game.cast_at(P0, cloudshift, &[(ManaType::White, 1)], room);
+        let card = &game.state().objects[&room];
+        assert_eq!(card.zone, Zone::Battlefield);
+        assert!(!card.face_down);
+        assert!(!card.base_trigger_definitions.is_empty());
+    }
+    assert_same_card(&board, &loaded, room);
+}
+
+/// The shape an earlier build saved for an offspring token: one trigger, two
+/// origins. The same bytes can come from a healthy token with one origin too
+/// many, so nothing proves which origin to drop.
+#[test]
+fn offspring_token_with_a_leftover_origin_stays_refused() {
+    let Offspring { board, token, .. } = offspring();
+    board.reloaded();
+    let mut saved = save(board.state());
+    let origins = &mut saved_object(&mut saved, token)[ORIGINS];
+    add_offspring_origin(origins);
+    assert_refused(saved);
+}
+
+/// Adds the origin of the card's second trigger, "When this permanent enters, if
+/// its offspring cost was paid, ...", to a list that has only the first.
+fn add_offspring_origin(origins: &mut Value) {
+    let origins = origins.as_array_mut().expect("a list of origins");
+    assert_eq!(origins.len(), 1);
+    let mut second = origins[0].clone();
+    second["printed_occurrence"] = json!(1);
+    origins.push(second);
+}
+
+/// The shape an earlier build saved for a token copy of Goblin Bushwhacker: no
+/// trigger, one origin, and no stored face to compare it with.
+#[test]
+fn token_copy_of_a_kicker_creature_with_a_leftover_origin_stays_refused() {
+    let mut s = scenario(2);
+    let donor = s.add_real_card(P1, "Goblin Bushwhacker", Zone::Battlefield, db());
+    let mythos = s.add_real_card(P0, "Mythos of Illuna", Zone::Hand, db());
+    let mut board = Board::new(s, 2);
+    board.cast_at(P0, mythos, MYTHOS, donor);
+    let token = board.token_named("Goblin Bushwhacker");
+    board.reloaded();
+    let leftover = TriggerPrintedOrigin {
+        printed_ref: board.state().objects[&donor]
+            .base_printed_ref
+            .clone()
+            .expect("a printed card"),
+        printed_occurrence: 0,
+    };
+    let mut saved = save(board.state());
+    saved_object(&mut saved, token).insert(ORIGINS.to_string(), json!([leftover]));
+    assert_refused(saved);
+}
+
+/// CR 702.143a: a foretold Grizzly Bears (Dream Devourer: "Each nonland card in
+/// your hand without foretell has foretell.") is face down in exile, but nothing
+/// cleared its characteristics. An origin on it is other damage. Both the zone
+/// and the missing stored face keep the repair away.
+#[test]
+fn foretold_card_with_a_stray_origin_stays_refused() {
+    let mut s = scenario(2);
+    s.add_real_card(P0, "Dream Devourer", Zone::Battlefield, db());
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Hand, db());
+    let mut board = Board::new(s, 2);
+    board.fund(P0, &[(ManaType::Black, 2)]);
+    let foretell = legal_actions(board.state())
+        .into_iter()
+        .find(|action| matches!(action, GameAction::Foretell { object_id, .. } if *object_id == bears))
+        .expect("Grizzly Bears can be foretold");
+    board.runner.act(foretell).expect("foretell the card");
+    board.settle();
+    let card = &board.state().objects[&bears];
+    assert_eq!(card.zone, Zone::Exile);
+    assert!(card.face_down);
+    assert!(card.back_face.is_none());
+    board.reloaded();
+    let mut saved = save(board.state());
+    saved_object(&mut saved, bears).insert(ORIGINS.to_string(), json!([null]));
+    assert_refused(saved);
+}
+
+/// An offspring token that an earlier build turned face down: the stored face
+/// has one trigger and two origins as well. Loaded, it could neither be turned
+/// face up nor leave the battlefield.
+#[test]
+fn face_down_offspring_token_with_a_damaged_stored_face_stays_refused() {
+    let Offspring {
+        mut board,
+        token,
+        cyber,
+        ..
+    } = offspring();
+    board.cast_at(P1, cyber, CYBER, token);
+    load_stuck(&board, token);
+    let mut saved = save(board.state());
+    let object = saved_object(&mut saved, token);
+    add_offspring_origin(&mut object["back_face"]["trigger_printed_origins"]);
+    let damaged = object["back_face"]["trigger_printed_origins"].clone();
+    object.insert(ORIGINS.to_string(), damaged);
+    assert_refused(saved);
+}
+
+/// CR 702.140a: Gemrazer mutated over or under a face-down Goblin Instigator
+/// token.
+fn face_down_pile(side: MergeSide) -> (Board, ObjectId) {
+    let mut s = scenario(2);
+    let donor = s.add_real_card(P1, "Goblin Instigator", Zone::Battlefield, db());
+    let mythos = s.add_real_card(P0, "Mythos of Illuna", Zone::Hand, db());
+    let gemrazer = s.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let cyber = s.add_real_card(P1, "Cyber Conversion", Zone::Hand, db());
+    let mut board = Board::new(s, 2);
+    board.cast_at(P0, mythos, MYTHOS, donor);
+    let token = board.token_named("Goblin Instigator");
+    board.cast_at(P1, cyber, CYBER, token);
+    board.priority_to(P0);
+    board.fund(P0, &[(ManaType::Green, 3)]);
+    board
+        .runner
+        .cast(gemrazer)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(token)
+        .resolve();
+    board
+        .runner
+        .act(GameAction::ChooseMutateMergeSide { side })
+        .expect("choose the side");
+    board.settle();
+    // A save right after the choice is refused for another reason: the spell is
+    // still recorded as resolving until a player passes priority.
+    board.runner.pass_holding_team().expect("priority passes");
+    assert_eq!(board.state().objects[&token].merged_components.len(), 2);
+    (board, token)
+}
+
+/// A merged permanent's saved copy values can hold a wrong origin too, so a pile
+/// is not repaired. With Gemrazer on top, the pile is face up and only the token
+/// under it is face down.
+#[test]
+fn pile_over_a_face_down_token_with_leftover_origins_stays_refused() {
+    let (board, token) = face_down_pile(MergeSide::Top);
+    let pile = &board.state().objects[&token];
+    assert!(!pile.face_down);
+    assert_eq!(pile.component_face_down, Some(true));
+    board.reloaded();
+    assert_refused(stuck_save(&board, token));
+}
+
+/// The same with Gemrazer under the token: the pile itself is face down.
+#[test]
+fn pile_under_a_face_down_token_with_leftover_origins_stays_refused() {
+    let (board, token) = face_down_pile(MergeSide::Bottom);
+    assert!(board.state().objects[&token].face_down);
+    board.reloaded();
+    assert_refused(stuck_save(&board, token));
+}
+
+/// The stuck manifested Room loads, and stops loading as soon as the leftover
+/// origins can't be matched with its real face.
+#[test]
+fn manifested_room_whose_origins_do_not_match_its_stored_face_stays_refused() {
+    let (board, room, ..) = manifested_room();
+    load_stuck(&board, room);
+    let stuck = stuck_save(&board, room);
+
+    // The stored face names the same origins in another order.
+    let mut other_origins = stuck.clone();
+    saved_object(&mut other_origins, room)["back_face"]["trigger_printed_origins"]
+        .as_array_mut()
+        .expect("a list of origins")
+        .reverse();
+    assert_ne!(other_origins, stuck);
+    assert_refused(other_origins);
+
+    // There is no stored face.
+    let mut no_face = stuck.clone();
+    saved_object(&mut no_face, room).insert("back_face".to_string(), Value::Null);
+    assert_refused(no_face);
+
+    // One trigger is left on the face-down permanent.
+    let mut one_trigger = stuck;
+    let object = saved_object(&mut one_trigger, room);
+    let first = object["back_face"]["trigger_definitions"][0].clone();
+    assert!(first.is_object());
+    object.insert(BASE.to_string(), json!([first]));
+    assert_refused(one_trigger);
 }

@@ -2967,11 +2967,40 @@ impl GameObject {
         Ok(())
     }
 
+    /// CR 708.2a: older saves hold face-down permanents whose triggers were
+    /// cleared but whose printed origins were not. Clears those origins.
+    ///
+    /// Only for the shape that turning one permanent face down left behind: no
+    /// base trigger, and exactly the origins that its real face, stored in
+    /// `back_face`, also has. With no base trigger there is nothing left for an
+    /// origin to name, and turning the permanent face up reads the stored face.
+    ///
+    /// Everything else stays for [`Self::validate_trigger_definitions`] to
+    /// refuse. A stored face with lists of different lengths can't be turned
+    /// face up, and a merged permanent also has copy values that can hold a
+    /// wrong origin.
+    fn clear_leftover_face_down_trigger_origins(&mut self) {
+        let Some(real_face) = &self.back_face else {
+            return;
+        };
+        if self.zone == Zone::Battlefield
+            && self.face_down
+            && self.merged_components.is_empty()
+            && self.component_face_down.is_none()
+            && self.base_trigger_definitions.is_empty()
+            && real_face.trigger_definitions.len() == real_face.trigger_printed_origins.len()
+            && self.base_trigger_printed_origins == real_face.trigger_printed_origins
+        {
+            self.base_trigger_printed_origins.clear();
+        }
+    }
+
     /// Promotes a legacy payload-only live list only when its persisted base
     /// slots prove the exact ordered printed mapping. Copied and granted
     /// runtime payloads are rejected rather than guessed from equal definition
     /// bytes.
     pub fn migrate_legacy_trigger_definitions(&mut self) -> Result<(), &'static str> {
+        self.clear_leftover_face_down_trigger_origins();
         let mut entries = self.trigger_definitions.iter_all().cloned().collect();
         materialize_legacy_printed_trigger_entries(
             &mut entries,
@@ -6564,6 +6593,73 @@ mod tests {
         assert_eq!(object.trigger_base_set_instance, base_set);
         assert_eq!(object.next_trigger_base_set_instance, next);
         assert_eq!(object.validate_trigger_definitions(), Ok(()));
+    }
+
+    /// The leftover origins of a permanent that was turned face down are
+    /// cleared at load, and only then: the object is built by hand so that each
+    /// condition can fail alone, which no single real board shows.
+    #[test]
+    fn leftover_face_down_origins_are_cleared_only_when_every_condition_holds() {
+        let stuck = || {
+            let mut object = trigger_test_object();
+            object.face_down = true;
+            let origins = vec![Some(card_origin(0)), Some(card_origin(1))];
+            object.base_trigger_printed_origins = origins.clone();
+            object.back_face = Some(BackFaceData {
+                trigger_definitions: vec![
+                    TriggerDefinition::new(TriggerMode::Phase),
+                    TriggerDefinition::new(TriggerMode::Attacks),
+                ]
+                .into(),
+                trigger_printed_origins: origins,
+                ..Default::default()
+            });
+            object
+        };
+
+        let mut cleared = stuck();
+        assert_eq!(cleared.migrate_legacy_trigger_definitions(), Ok(()));
+        assert!(cleared.base_trigger_printed_origins.is_empty());
+        assert_eq!(cleared.back_face, stuck().back_face);
+        assert_eq!(
+            cleared.trigger_base_set_instance,
+            TriggerBaseSetInstanceRef::INITIAL
+        );
+
+        /// Breaks one condition of the repair.
+        type Breaker = fn(&mut GameObject);
+        let breakers: [(&str, Breaker); 8] = [
+            ("not on the battlefield", |object| object.zone = Zone::Exile),
+            ("face up", |object| object.face_down = false),
+            ("merged", |object| {
+                object.merged_components = vec![ObjectId(2)];
+            }),
+            ("its own component is face down in a pile", |object| {
+                object.component_face_down = Some(true);
+            }),
+            ("has a base trigger", |object| {
+                object.base_trigger_definitions =
+                    Arc::new(vec![TriggerDefinition::new(TriggerMode::Phase)]);
+            }),
+            ("no stored face", |object| object.back_face = None),
+            ("stored face with uneven lists", |object| {
+                let face = object.back_face.as_mut().unwrap();
+                face.trigger_definitions = vec![TriggerDefinition::new(TriggerMode::Phase)].into();
+            }),
+            ("stored face with other origins", |object| {
+                let face = object.back_face.as_mut().unwrap();
+                face.trigger_printed_origins.reverse();
+            }),
+        ];
+        for (what, break_condition) in breakers {
+            let mut object = stuck();
+            break_condition(&mut object);
+            assert_eq!(
+                object.migrate_legacy_trigger_definitions(),
+                Err("copiable trigger origins do not align with the active base set"),
+                "{what}"
+            );
+        }
     }
 
     #[test]
