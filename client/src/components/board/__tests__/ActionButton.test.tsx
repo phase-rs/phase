@@ -882,6 +882,28 @@ describe("ActionButton", () => {
       expect(dispatchAction).not.toHaveBeenCalled();
     });
 
+    it("takes out a chosen creature the engine no longer lists, and keeps the others with their targets", () => {
+      chooseAndCancel();
+      open();
+      setPrompt(prompt({ valid_attacker_ids: [100, 102] }));
+      expect(useUiStore.getState().selectedAttackers).toEqual([100]);
+      expect(isOpen()).toBe(true);
+      click("Declare 1 Attacker");
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareAttackers", data: { attacks: [[100, player(1)]] } });
+    });
+
+    it("takes it out while the window is closed too, and closes when no chosen creature is left", () => {
+      chooseAndCancel();
+      setPrompt(prompt({ valid_attacker_ids: [100, 102] }));
+      expect(screen.getByRole("button", { name: "Confirm Attackers (1)" })).toBeInTheDocument();
+      open();
+      expect(isOpen()).toBe(true);
+      setPrompt(prompt({ valid_attacker_ids: [102] }));
+      expect(useUiStore.getState().selectedAttackers).toEqual([]);
+      expect(isOpen()).toBe(false);
+      expect(dispatchAction).not.toHaveBeenCalled();
+    });
+
     it("stays open with every target when another creature becomes able to attack", () => {
       chooseAndCancel();
       open();

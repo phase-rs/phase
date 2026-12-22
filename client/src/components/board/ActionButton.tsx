@@ -222,6 +222,18 @@ export function ActionButton() {
   const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
   const attackTurn = mode === "combat-attackers" ? gameState?.turn_number : null;
   useLayoutEffect(() => setShowTargetPicker(false), [attackTurn, gameSessionGeneration]);
+  // A chosen creature the engine no longer lists as a possible attacker leaves the selection: one that
+  // left with a conceding owner (CR 800.4a) could otherwise be neither aimed nor deselected. The others
+  // keep their targets.
+  const listedAttackers = mode === "combat-attackers" && waitingFor?.type === "DeclareAttackers" ? waitingFor.data.valid_attacker_ids : null;
+  useLayoutEffect(() => {
+    if (!listedAttackers) return;
+    const { selectedAttackers: selected, selectAllAttackers } = useUiStore.getState();
+    const listed = selected.filter((id) => listedAttackers.includes(id));
+    if (listed.length === selected.length) return;
+    selectAllAttackers(listed);
+    if (listed.length === 0) setShowTargetPicker(false);
+  }, [listedAttackers]);
   const isMultiTarget = hasMultipleAttackTargets(gameState);
   const validAttackTargets = getValidAttackTargets(gameState);
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);

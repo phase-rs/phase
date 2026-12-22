@@ -34,7 +34,19 @@ const arbiterStatic = {
   affected_zone: null, effect_zone: null, active_zones: [], characteristic_defining: false,
   description: "No more than one creature can attack each combat.",
 };
+/** "You control enchanted creature." */
+const controlMagicStatic = {
+  mode: "Continuous",
+  affected: { type: "Typed", type_filters: ["Creature"], controller: null, properties: [{ type: "EnchantedBy" }] },
+  modifications: [{ type: "ChangeController" }], condition: null, affected_zone: null, effect_zone: null, active_zones: [],
+  characteristic_defining: false, description: "You control enchanted creature.",
+};
+const enchantCreature = { Enchant: { type: "Typed", type_filters: ["Creature"], controller: null, properties: [] } };
 const database = {
+  "control magic": {
+    ...card("Control Magic", "Enchantment", 2, ["Blue", "Blue"]),
+    card_type: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] }, keywords: [enchantCreature], static_abilities: [controlMagicStatic],
+  },
   "silent arbiter": { ...card("Silent Arbiter", "Creature", 4, [], [1, 5]), static_abilities: [arbiterStatic] },
   "serra angel": card("Serra Angel", "Creature", 3, ["White", "White"], [4, 4]),
   "grizzly bears": card("Grizzly Bears", "Creature", 1, ["Green"], [2, 2]),
@@ -231,10 +243,10 @@ test("an attack the engine refuses keeps the chosen targets", async ({ page }) =
   await expect(declare).toBeEnabled();
 });
 
-test("an open window outlives a life change, and drops only the target of an opponent who concedes", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+/** Makes the next sandbox action (`concede`) a concession by that seat, and records the attack that is sent. */
+async function carryConcessions(page: Page) {
   // No local control concedes for another seat. The sandbox's Set Life button carries that seat's own concession to the
-  // engine instead: the action, the four-player game it lands in and everything it sends back are real.
+  // engine instead: the action, the game it lands in and everything it sends back are real.
   await page.addInitScript(() => {
     const view = window as unknown as { __concede?: number; __attacks?: unknown };
     const send = Worker.prototype.postMessage as (...args: unknown[]) => void;
@@ -250,6 +262,23 @@ test("an open window outlives a life change, and drops only the target of an opp
       send.apply(this, args);
     } as typeof Worker.prototype.postMessage;
   });
+}
+/** Seat `seat` concedes. The sandbox panel is open on Set Life, and its Set Life button carries the concession. */
+async function concede(page: Page, seat: number) {
+  await page.evaluate((seat) => { (window as unknown as { __concede?: number }).__concede = seat; }, seat);
+  await page.getByRole("button", { name: "Set Life", exact: true }).click();
+}
+async function openSetLife(page: Page) {
+  await page.keyboard.press("Backquote");
+  await page.getByRole("button", { name: "actions", exact: true }).click();
+  await page.getByRole("button", { name: /^Set Life \+?$/ }).click();
+  await page.getByRole("spinbutton").fill("39");
+}
+const sentAttacks = (page: Page) => page.evaluate(() => (window as unknown as { __attacks?: [number, unknown][] }).__attacks);
+
+test("an open window outlives a life change, and drops only the target of an opponent who concedes", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await carryConcessions(page);
   const dialog = await openPicker(page, 4, 0, "docked", "closed");
   await dialog.getByRole("button", { name: "Distribute", exact: true }).click();
   await dialog.getByRole("button", { name: "Even Split All", exact: true }).click();
@@ -258,18 +287,13 @@ test("an open window outlives a life change, and drops only the target of an opp
   const totals = dialog.getByRole("list", { name: "Attack totals" }).getByRole("listitem");
   await expect(totals).toHaveCount(3);
 
-  await page.keyboard.press("Backquote");
-  await page.getByRole("button", { name: "actions", exact: true }).click();
-  await page.getByRole("button", { name: /^Set Life \+?$/ }).click();
-  await page.getByRole("spinbutton").fill("39");
-  const apply = page.getByRole("button", { name: "Set Life", exact: true });
-  await apply.click();
+  await openSetLife(page);
+  await page.getByRole("button", { name: "Set Life", exact: true }).click();
   await expect(page.getByText("SetLife applied", { exact: true })).toBeVisible();
   await expect(page.getByText("39", { exact: true }).first()).toBeVisible();
   await expect(declare).toBeEnabled();
 
-  await page.evaluate(() => { (window as unknown as { __concede?: number }).__concede = 2; });
-  await apply.click();
+  await concede(page, 2);
   await expect(dialog.getByRole("button", { name: "Assign 1 more", exact: true })).toBeDisabled();
   await expect(totals).toHaveCount(2);
   await page.keyboard.press("Backquote");
@@ -282,10 +306,36 @@ test("an open window outlives a life change, and drops only the target of an opp
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Confirm Attackers/ })).toHaveCount(0);
   // The two attackers aimed at the opponents still in the game went where they were sent before the concession.
-  const attacks = await page.evaluate(() => (window as unknown as { __attacks?: [number, unknown][] }).__attacks);
+  const attacks = await sentAttacks(page);
   expect(attacks).toHaveLength(3);
   expect(attacks).toContainEqual([100, { type: "Player", data: 1 }]);
   expect(attacks).toContainEqual([102, { type: "Player", data: 3 }]);
+});
+
+test("a borrowed creature leaves the attack with its owner, and the others go where they were sent", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await carryConcessions(page);
+  // Seat 0 controls seat 4's Grizzly Bears through Control Magic. They leave the game with their owner (CR 800.4a).
+  const state = attackState(5, 0);
+  const bears = boardObject("grizzly bears", 102, 4, { controller: 0, attachments: [200] });
+  const aura = boardObject("control magic", 200, 0, {
+    attached_to: { type: "Object", data: 102 }, keywords: [enchantCreature], base_keywords: [enchantCreature], static_definitions: [controlMagicStatic], base_static_definitions: [controlMagicStatic],
+  });
+  Object.assign(state.objects, { 102: bears, 200: aura });
+  state.battlefield.push(aura.id);
+  const dialog = await openPicker(page, 5, 0, "docked", "closed", state);
+  await dialog.getByRole("button", { name: "Distribute", exact: true }).click();
+  await dialog.getByRole("button", { name: "Even Split All", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Declare 3 Attackers", exact: true })).toBeEnabled();
+  await openSetLife(page);
+  await concede(page, 4);
+  const declare = dialog.getByRole("button", { name: "Declare 2 Attackers", exact: true });
+  await expect(declare).toBeEnabled();
+  await page.keyboard.press("Backquote");
+  await declare.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Confirm Attackers/ })).toHaveCount(0);
+  expect(await sentAttacks(page)).toEqual([[100, { type: "Player", data: 1 }], [101, { type: "Player", data: 2 }]]);
 });
 
 test("Cancel keeps the chosen targets, except those of an attacker taken out on the board", async ({ page }) => {
