@@ -2608,8 +2608,9 @@ test.describe("with a mouse", () => {
 
   test("the wheel scrolls the moving bubble's long text", async ({ page }) => {
     // A short window: the text's cap is 40% of its height.
-    await page.setViewportSize({ width: 1024, height: 260 });
+    await page.setViewportSize({ width: 1024, height: 720 });
     await loadBoard(page, { dock: "right", scale: 1, logPanelLastChoice: "closed", custom: { state: longTriggerState(), count: 1 } });
+    await page.setViewportSize({ width: 1024, height: 260 });
     const text = shownCallout(page).getByTestId("stack-callout-description");
     await expect(text).toBeVisible();
     await expect.poll(() => text.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(8);
@@ -2675,14 +2676,14 @@ test.describe("with a mouse", () => {
         creatures: [[pressVileId, 0, vileBileExport], [pressCrasherId, 0, crasherExport]],
         unCardActions: true,
       }));
-      const stop = mouse ? await keepBubbleMoving(page) : null;
+      const stop = await keepBubbleMoving(page);
+      // The mouse that loaded the game is still over the page, unless it leaves the window.
+      await page.mouse.move(2, 2);
+      if (!mouse) await page.mouse.move(-10, -10);
+      await expect.poll(() => bubblePointerEvents(page)).toBe(mouse ? "none" : "auto");
       const point = await pressBubblePoint(page, pressVileId);
-      if (mouse) {
-        await page.mouse.move(2, 2);
-        await expect.poll(() => bubblePointerEvents(page)).toBe("none");
-      }
       await page.touchscreen.tap(point.x, point.y);
-      await stop?.();
+      await stop();
       await expect.poll(() => page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress)).not.toBeNull();
       const premise = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress);
       // Only a mouse makes the bubble let the pointer through; without one it takes the tap itself.

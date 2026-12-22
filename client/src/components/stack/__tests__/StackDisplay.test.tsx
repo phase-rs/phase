@@ -934,6 +934,8 @@ describe("StackDisplay real grouped surfaces", () => {
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
     expect(renderedIds()).toEqual([10, 11]);
 
+    // A mouse is over the page: only then does a moving bubble let the pointer through.
+    act(() => { window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "mouse" })); });
     // Claim the covered entry through its bolt: its bubble, not the top entry's, shows.
     fireEvent.click(within(row(10)).getByTestId("stack-callout-toggle"));
     expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");

@@ -108,8 +108,12 @@ export function StackCallout({
   // Whether its entrance has played: until then it is still growing, whatever its place does.
   const enteredRef = useRef(false);
   const [takesPointer, setTakesPointer] = useState(false);
+  // Starts the follow loop again, which also settles whether the bubble takes the pointer.
+  const wakeRef = useRef(() => {});
   // The pointers inside it: a finger that lifts does not take the mouse out.
   const pointersInsideRef = useRef(new Set<number>());
+  // The pointers that pressed inside it and are still down, wherever they have gone.
+  const pressesInsideRef = useRef(new Set<number>());
   const mouseHovers = useSyncExternalStore(subscribeMouseHovering, isMouseHovering);
   // The board the bubble is drawn in. The bubble renders inside its card, whose ref attaches
   // after this component's layout effects, so the follow loop finds the board once the card is in.
@@ -136,13 +140,27 @@ export function StackCallout({
 
   // A bubble sliding over a still mouse takes the hover from the card beneath and gives it
   // back: while its place or its entrance moves it takes no pointer, unless the pointer is
-  // already inside it (taking it away there would close the bubble under someone using it);
+  // already inside it or was pressed there and is still down (taking it away would close the
+  // bubble under someone using it, or lose the release on its button);
   // once it has entered and its place has held for a few frames, it takes the pointer again.
   // Leaving never takes one. Only a mouse has a hover to keep: with none over the page, as on
   // a phone, the bubble takes its own taps and scrolling from the first.
   const syncTakesPointer = () => {
     const atRest = enteredRef.current && pointerHeldFramesRef.current >= POINTER_REST_FRAMES;
-    setTakesPointer(isPresent && (pointersInsideRef.current.size > 0 || atRest || !mouseHovers));
+    setTakesPointer(isPresent && (pointersInsideRef.current.size > 0 || pressesInsideRef.current.size > 0 || atRest || !mouseHovers));
+  };
+  const pressInside = ({ pointerId }: ReactPointerEvent) => {
+    pressesInsideRef.current.add(pointerId);
+    const listening = new AbortController();
+    const letGo = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      pressesInsideRef.current.delete(pointerId);
+      listening.abort();
+      wakeRef.current();
+    };
+    for (const type of ["pointerup", "pointercancel"] as const) {
+      window.addEventListener(type, letGo, { capture: true, signal: listening.signal });
+    }
   };
   const pointerEnter = (event: ReactPointerEvent) => {
     pointersInsideRef.current.add(event.pointerId);
@@ -200,6 +218,7 @@ export function StackCallout({
       if (frame === 0) frame = requestAnimationFrame(onFrame);
     };
     const onFrame = () => place(true);
+    wakeRef.current = wake;
     const place = (countsAsFrame: boolean) => {
       frame = 0;
       const card = anchorRef.current;
@@ -291,6 +310,8 @@ export function StackCallout({
     window.addEventListener("pointermove", wake, { passive: true });
     return () => {
       cancelAnimationFrame(frame);
+      // A press let go after the bubble is gone must not start the loop again.
+      wakeRef.current = () => {};
       window.removeEventListener("resize", wake);
       window.removeEventListener("scroll", wake, true);
       window.removeEventListener("pointermove", wake);
@@ -313,6 +334,8 @@ export function StackCallout({
       // The bubble is a React child of its card: keep its pointer and click events from
       // reaching the card's own handlers (inspect, choose as a target, long-press).
       onPointerDown={(event) => event.stopPropagation()}
+      // Before its own buttons, which keep their presses to themselves.
+      onPointerDownCapture={pressInside}
       onClick={(event) => event.stopPropagation()}
       onKeyDown={onKeyDown}
       onFocus={onFocus}

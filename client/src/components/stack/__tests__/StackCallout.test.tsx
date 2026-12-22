@@ -65,7 +65,7 @@ function Harness({ side, cardHeight, open = true, id = "callout", onMouseLeave, 
         >
           {/* Oracle text from api.scryfall.com/cards/named?exact=Primeval%20Titan. */}
           <p>Whenever this creature enters or attacks, you may search your library for up to two land cards, put them onto the battlefield tapped, then shuffle.</p>
-          {onControl && <button type="button" onClick={onControl}>All targets</button>}
+          {onControl && <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={onControl}>All targets</button>}
         </StackCallout>}
         </AnimatePresence>
       </div>
@@ -558,6 +558,46 @@ describe("StackCallout pointer", () => {
     fireEvent.pointerMove(document.body, mouse);
     moveCard();
     expect(bubble).toHaveClass("pointer-events-none");
+  });
+
+  it("keeps a button's press through a trip outside while the card moves, until it is let go", async () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} onControl={vi.fn()} />);
+    const bubble = await rested();
+    const mouse = { pointerId: 1, pointerType: "mouse" };
+    const moveCard = () => {
+      cardRect = new DOMRect(1216, cardRect.top - 8, 168, 232);
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+        vi.advanceTimersByTime(16);
+      });
+    };
+    fireEvent.pointerEnter(bubble, mouse);
+    fireEvent.pointerDown(screen.getByRole("button", { name: "All targets" }), mouse);
+    fireEvent.pointerLeave(bubble, { ...mouse, relatedTarget: document.body });
+    fireEvent.pointerMove(document.body, mouse);
+    for (let frame = 0; frame < 3; frame += 1) {
+      moveCard();
+      expect(bubble).not.toHaveClass("pointer-events-none");
+    }
+    fireEvent.pointerUp(document.body, mouse);
+    moveCard();
+    expect(bubble).toHaveClass("pointer-events-none");
+  });
+
+  it("does not start following again when a press is let go after it has gone", async () => {
+    setUp();
+    const { unmount } = render(<Harness side="left" cardHeight={232} onControl={vi.fn()} />);
+    await rested();
+    const mouse = { pointerId: 1, pointerType: "mouse" };
+    fireEvent.pointerDown(screen.getByRole("button", { name: "All targets" }), mouse);
+    unmount();
+    act(() => { vi.advanceTimersByTime(16 * 60); });
+    const frames = vi.fn(window.requestAnimationFrame);
+    vi.stubGlobal("requestAnimationFrame", frames);
+    fireEvent.pointerUp(document.body, mouse);
+    act(() => { vi.advanceTimersByTime(16 * 5); });
+    expect(frames).not.toHaveBeenCalled();
   });
 
   it("keeps taking the pointer while the pointer moves elsewhere and its card stands still", async () => {
