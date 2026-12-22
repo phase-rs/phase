@@ -1,6 +1,8 @@
 //! "For each opponent who controls/has <comparison> X than you", driven from the
-//! printed text of the four cards that print it: Voice of Many, Birth of the
+//! printed text of four cards that print it: Voice of Many, Birth of the
 //! Imperium (chapter III), Consuming Tide (its draw) and Great Unclean One.
+//! The fifth, Wojek Investigator, is covered in
+//! `teysa_wojek_investigate_per_opponent`.
 //!
 //! Every game has four players with one opponent tied with the controller, so a
 //! comparison that is not strict, or not counted per opponent, changes the
@@ -84,7 +86,7 @@ fn voice_of_many_draws_for_each_opponent_with_fewer_creatures() {
     ));
 }
 
-/// CR 800.4a: "Opponents who have left the game aren't counted." P3 (0 creatures)
+/// CR 800.4 + Voice of Many ruling: "Opponents who have left the game aren't counted." P3 (0 creatures)
 /// concedes with the trigger on the stack, which leaves only P1 with fewer.
 #[test]
 fn voice_of_many_ignores_an_opponent_who_left_the_game() {

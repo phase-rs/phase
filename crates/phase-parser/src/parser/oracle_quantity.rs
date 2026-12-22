@@ -4677,8 +4677,10 @@ mod tests {
     ///
     /// Printed in this position: fewer creatures (Voice of Many, Birth of the
     /// Imperium), "more cards in their hand" (Consuming Tide), "less life" (Great
-    /// Unclean One). The other clauses are unprinted here; the nearest printed
-    /// cards are:
+    /// Unclean One). Two refused clauses are printed here too: "who controls a
+    /// creature" (Peacekeeper Avatar) and "who controls one or more of those
+    /// permanents" (Sudden Salvation). The other clauses are unprinted here; the
+    /// nearest printed cards are:
     /// - more lands, plural opponents: Priest of the Blessed Graf, "the number of
     ///   opponents who control more lands than you".
     /// - more lands, any player: Cartographer's Hawk, "a player who controls more
