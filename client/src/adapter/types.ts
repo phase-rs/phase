@@ -5094,7 +5094,55 @@ export interface TurnView {
 /** Why the viewer's own Resolve All run waits on the viewer's pass. */
 export type StackRunPause = "FullControl";
 
+/** Who left at the same moment. */
+export interface GameDeparture {
+  /** `turn_number` when it happened; `null` before the first turn. */
+  turn: number | null;
+  players: DepartedPlayer[];
+}
+
+export interface DepartedPlayer {
+  player: PlayerId;
+  /** Every reason that applied; never empty. */
+  reasons: LossReason[];
+  /** Left only because a teammate they share life with lost; `reasons` are the teammate's. */
+  with_teammate: boolean;
+  /** Absent while a teammate is still in: their side can still win. */
+  place?: number;
+}
+
+/** One life total's place; tied standings share a place. */
+export interface GameStanding {
+  players: PlayerId[];
+  place: number;
+  won: boolean;
+}
+
+export interface FinishedGame {
+  game_number: number;
+  /** The whole winning side; empty is a draw. */
+  winners: PlayerId[];
+  /** `turn_number` when the game ended; `null` before the first turn. */
+  turn: number | null;
+  departures: GameDeparture[];
+  /** In display order. */
+  standings: GameStanding[];
+  /** Someone is out whose departure was not recorded (a save from an older version). */
+  partial?: true;
+}
+
+/** The same for every viewer. */
+export interface GameRecord {
+  /** The game on the board: who has left it so far, in order. */
+  departures: GameDeparture[];
+  /** Finished games of this match, oldest first. A match forfeit adds none, so with
+   *  `match_forfeit_result` set the last entry is not the match's result. */
+  finished: FinishedGame[];
+}
+
 export interface DerivedViews {
+  /** Absent until a player has left or a game of the match has ended. */
+  game_record?: GameRecord;
   choice_presentation?: ChoicePresentation;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */

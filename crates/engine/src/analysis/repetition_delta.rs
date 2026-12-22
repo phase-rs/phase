@@ -720,6 +720,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         match_phase,
         match_score,
         match_forfeit_result,
+        // History no rule reads (likewise omitted from `PartialEq for GameState`).
+        game_record: _,
         game_number,
         current_starting_player,
         next_game_chooser,

@@ -1923,6 +1923,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         None => crate::game::payment_transaction::project_without_viewer(state),
     };
     filtered.play_trace = None;
+    // Viewers receive the record as `DerivedViews::game_record`.
+    filtered.game_record = None;
     filtered.settled_discards_this_way = None;
     filtered.spell_cast_reversal = None;
     filtered.activation_reversal = None;

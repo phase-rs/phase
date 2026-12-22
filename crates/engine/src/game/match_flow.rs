@@ -623,6 +623,7 @@ fn restart_between_games_with_starting_player(
     next_state.set_match_config(state.match_config);
     next_state.match_phase = MatchPhase::InGame;
     next_state.match_score = state.match_score;
+    next_state.game_record = super::game_record::carried_to_next_game(state);
     next_state.game_number = state.game_number;
     next_state.current_starting_player = starting_player;
     // If the game is drawn, this chooser gets to choose again. Archenemy fixes
@@ -1410,6 +1411,71 @@ mod tests {
         for (player, sleeve) in state.players.iter().zip(sleeves) {
             assert_eq!(*player.sleeve.get(), sleeve);
         }
+    }
+
+    /// Each finished game of a match keeps its result through sideboarding and the next
+    /// game. Neither a concession in the sideboarding window nor a match forfeit adds one.
+    #[test]
+    fn a_match_keeps_the_record_of_its_finished_games() {
+        let seat = |main: &str, side: &str| PlayerDeckPayload {
+            main_deck: vec![entry(main, 7)],
+            sideboard: vec![entry(side, 1)],
+            ..Default::default()
+        };
+        let mut state = GameState::new_two_player(11);
+        state.match_config.match_type = MatchType::Bo3;
+        let payload = DeckPayload {
+            player: seat("P0", "P0SB"),
+            opponent: seat("P1", "P1SB"),
+            ..Default::default()
+        };
+        load_deck_into_state(&mut state, &payload);
+        let _ = start_game_winner_plays_first(&mut state);
+
+        let concede = |state: &mut GameState, player_id| {
+            apply(state, player_id, GameAction::Concede { player_id }).expect("concede");
+        };
+        let results = |state: &GameState| -> Vec<(u8, Vec<PlayerId>)> {
+            let record = state.game_record.as_ref().expect("a game has ended");
+            record
+                .finished
+                .iter()
+                .map(|game| (game.game_number, game.winners.clone()))
+                .collect()
+        };
+        let first = (1, vec![PlayerId(0)]);
+
+        concede(&mut state, PlayerId(1));
+        assert_eq!(state.match_phase, MatchPhase::BetweenGames);
+        assert_eq!(results(&state), [first.clone()]);
+
+        let mut left_while_sideboarding = state.clone();
+        let _ = crate::game::elimination::concede(
+            &mut left_while_sideboarding,
+            PlayerId(0),
+            &mut Vec::new(),
+        );
+        assert!(left_while_sideboarding.players[0].is_eliminated);
+        assert_eq!(left_while_sideboarding.game_record, state.game_record);
+
+        restart_between_games_with_starting_player(
+            &mut state,
+            PlayerId(1),
+            PlayerId(1),
+            &mut vec![],
+        )
+        .expect("game two starts");
+        assert_eq!(results(&state), [first.clone()]);
+        let record = state.game_record.as_ref().expect("carried over");
+        assert!(record.departures.is_empty(), "nobody has left game two");
+
+        let mut forfeited = state.clone();
+        apply_trusted_match_forfeit(&mut forfeited, PlayerId(0), MatchForfeitCause::MatchConcede)
+            .expect("forfeit game two");
+        assert_eq!(results(&forfeited), [first.clone()]);
+
+        concede(&mut state, PlayerId(0));
+        assert_eq!(results(&state), [first, (2, vec![PlayerId(1)])]);
     }
 
     #[test]

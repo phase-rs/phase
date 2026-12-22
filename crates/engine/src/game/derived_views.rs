@@ -2295,6 +2295,12 @@ pub struct DerivedViews {
     /// draw, and between games of a match. Viewer-independent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_winners: Vec<PlayerId>,
+
+    /// CR 104.1 + CR 104.3: who has left the game on the board, and the result of every
+    /// finished game of the match. Absent until a player has left or a game has ended.
+    /// Unlike `game_winners` it stays available between games. Viewer-independent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_record: Option<std::sync::Arc<crate::types::game_record::GameRecord>>,
 }
 
 /// CR 701.20a + CR 701.20e: The face assignment and unindexed display of the chooser's piles.
@@ -3504,6 +3510,7 @@ fn derive_views_with_authority(
         },
         teammates: teammate_seats(state),
         game_winners: crate::game::elimination::game_winners(authority),
+        game_record: authority.game_record.clone(),
         ..DerivedViews::default()
     };
 

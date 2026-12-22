@@ -2424,12 +2424,12 @@ mod tests {
             let decoded: ReplayLog =
                 serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
             let mut player = ReplayPlayer::load(decoded, Some(&db), &combos).unwrap();
-            assert_eq!(
-                player
-                    .seek(player.len())
-                    .expect("the finished game replays"),
-                &live
-            );
+            let replayed = player
+                .seek(player.len())
+                .expect("the finished game replays");
+            assert_eq!(replayed, &live);
+            assert!(live.game_record.is_some());
+            assert_eq!(replayed.game_record, live.game_record);
         }
     }
 
