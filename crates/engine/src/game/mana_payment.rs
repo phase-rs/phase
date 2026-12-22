@@ -797,6 +797,36 @@ pub(crate) fn cost_has_life_payable_shard(
     })
 }
 
+/// CR 107.4f + CR 119.4: the least mana that pays `cost` when up to `life_payments` of its
+/// symbols are paid with 2 life each: printed Phyrexian symbols, and those a payment
+/// permission (K'rrik, Son of Yawgmoth) promotes under `life_colors`. The symbols worth
+/// the most mana ({2/B}) are taken first.
+pub(crate) fn least_mana_with_life(
+    cost: &ManaCost,
+    life_colors: crate::types::mana::LifePaymentColors,
+    life_payments: u32,
+) -> u32 {
+    let ManaCost::Cost { shards, .. } = cost else {
+        return cost.mana_value();
+    };
+    let mut life_payable: Vec<u32> = shards
+        .iter()
+        .filter(|shard| {
+            is_phyrexian_requirement(&effective_shard_requirement(
+                shard_to_mana_type(**shard),
+                life_colors,
+            ))
+        })
+        .map(ManaCostShard::mana_value_contribution)
+        .collect();
+    life_payable.sort_unstable_by(|a, b| b.cmp(a));
+    let by_life: u32 = life_payable
+        .iter()
+        .take(usize::try_from(life_payments).unwrap_or(usize::MAX))
+        .sum();
+    cost.mana_value().saturating_sub(by_life)
+}
+
 /// CR 107.4f + CR 118.13a + CR 601.2b: the canonical identities — index and raw
 /// symbol — of the printed Phyrexian symbols in `cost`, in printed order. These
 /// are exactly the symbols whose payment is announced as an ability is proposed.
@@ -9561,6 +9591,34 @@ mod tests {
                 life_colors: crate::types::mana::LifePaymentColors::EMPTY
             }
         ));
+    }
+
+    /// CR 107.4f + CR 119.4: printed Phyrexian symbols and those a permission covers may be
+    /// paid with life, within the number of 2-life payments, dearest first.
+    #[test]
+    fn least_mana_with_life_counts_only_symbols_life_can_pay() {
+        use crate::types::mana::LifePaymentColors;
+        use ManaCostShard as S;
+        let mut black = LifePaymentColors::EMPTY;
+        black.insert(ManaColor::Black);
+        let none = LifePaymentColors::EMPTY;
+        for (shards, generic, colors, payments, least) in [
+            (vec![S::X, S::Black, S::Black], 1, none, 9, 3),
+            (vec![S::X, S::Black, S::Black], 1, black, 9, 1),
+            (vec![S::X, S::Black, S::Black], 1, black, 1, 2),
+            (vec![S::X, S::Black, S::Black], 1, black, 0, 3),
+            (vec![S::X, S::Red, S::BlackRed], 0, black, 9, 1),
+            (vec![S::X, S::PhyrexianGreen], 0, none, 9, 0),
+            (vec![S::Black, S::TwoBlack], 0, black, 1, 1),
+        ] {
+            let cost = ManaCost::Cost { shards, generic };
+            assert_eq!(
+                least_mana_with_life(&cost, colors, payments),
+                least,
+                "{cost:?} with {payments} payments"
+            );
+        }
+        assert_eq!(least_mana_with_life(&ManaCost::NoCost, black, 9), 0);
     }
 
     /// CR 107.4f + CR 118.3: Multi-Phyrexian cost requires enough life-or-mana

@@ -24275,7 +24275,40 @@ pub(super) fn max_x_value_excluding(
     object_id: Option<ObjectId>,
     excluded_sources: &HashSet<ObjectId>,
 ) -> u32 {
-    let ManaCost::Cost { shards, generic } = cost else {
+    let counted = counted_max_x_value(state, player, cost, object_id, excluded_sources);
+    let Some(pending) = state.pending_cast.as_deref().filter(|pending| {
+        object_id == Some(pending.object_id)
+            && cost_has_x(&pending.cost)
+            && super::casting::announced_x_floor(state, pending) > 0
+    }) else {
+        return counted;
+    };
+    // CR 118.3 + CR 601.2b: an X the payer can pay is one the player may choose. The count
+    // leaves out mana that other objects add to a source (Mana Flare, Nyxbloom Ancient).
+    // Where X can't be 0, a ceiling below the floor refuses the whole announcement, so
+    // there the payer raises it.
+    largest_x_satisfying(counted, |x| {
+        x <= counted
+            || super::casting::announced_x_mana_is_payable(
+                state,
+                player,
+                pending,
+                x,
+                excluded_sources,
+            )
+    })
+}
+
+/// The arithmetic bound of [`max_x_value_excluding`]: the mana the player's sources are
+/// each good for, less the part of `cost` other than {X} that has to be paid with mana.
+fn counted_max_x_value(
+    state: &GameState,
+    player: PlayerId,
+    cost: &ManaCost,
+    object_id: Option<ObjectId>,
+    excluded_sources: &HashSet<ObjectId>,
+) -> u32 {
+    let ManaCost::Cost { shards, .. } = cost else {
         return 0;
     };
     let x_count = shards
@@ -24285,13 +24318,6 @@ pub(super) fn max_x_value_excluding(
     if x_count == 0 {
         return 0;
     }
-
-    let fixed_portion: u32 = shards
-        .iter()
-        .filter(|s| !matches!(s, ManaCostShard::X))
-        .map(|s| s.mana_value_contribution())
-        .sum::<u32>()
-        + *generic;
 
     // CR 107.3d + CR 116.2f: the X of "suspend X" is chosen for a special action, so
     // nothing that applies to the card as a spell (tap payments, delve, mana that
@@ -24314,6 +24340,16 @@ pub(super) fn max_x_value_excluding(
         .as_ref()
         .map(|context| context.as_payment_context())
         .or_else(|| spell_meta.as_ref().map(PaymentContext::Spell));
+    // CR 107.4f + CR 119.4: a symbol the player may pay with 2 life (a Phyrexian symbol,
+    // or {B} under K'rrik, Son of Yawgmoth) takes no mana away from X.
+    let life_colors = super::static_abilities::player_life_payment_colors(state, player);
+    let life_payments = if mana_payment::cost_has_life_payable_shard(cost, life_colors) {
+        super::casting::x_cap_life_payments(state, player, object_id, payment_ctx.as_ref())
+    } else {
+        0
+    };
+    let least_mana =
+        |total: &ManaCost| mana_payment::least_mana_with_life(total, life_colors, life_payments);
     let pool = state
         .players
         .iter()
@@ -24424,7 +24460,9 @@ pub(super) fn max_x_value_excluding(
         .unwrap_or(0);
     let available =
         pool + permanent_capacity + hand_capacity + delve_capacity + exile_reduction_capacity;
-    let formula_max = available.saturating_sub(fixed_portion) / x_count;
+    // The symbolic {X} itself has no mana value here (CR 202.3e), so `least_mana(cost)`
+    // is the fixed part.
+    let formula_max = available.saturating_sub(least_mana(cost)) / x_count;
 
     // An object-less X cost (the `max_x_value` public path used by the
     // resolution-time probe in `effects/pay.rs`) is never a cast-time spell, so
@@ -24465,7 +24503,7 @@ pub(super) fn max_x_value_excluding(
     if super::casting::deferred_activation_mana_for_x(pending, 0).is_some() {
         return largest_x_satisfying(formula_max, |x| {
             super::casting::deferred_activation_x_cap_mana(state, player, pending, x)
-                .is_some_and(|total| total.mana_value() <= available)
+                .is_some_and(|total| least_mana(&total) <= available)
         });
     }
     let Some(base_cost) = pending.base_cost.as_ref() else {
@@ -24498,8 +24536,8 @@ pub(super) fn max_x_value_excluding(
     // `formula_max`, calculated from the complete pending cost, stays the finite
     // bound and the bounded search is used instead of an unbounded probe.
     let predicate = |x| {
-        super::casting::recompute_pending_mana_total(state, player, pending, Some(x)).mana_value()
-            <= available
+        let total = super::casting::recompute_pending_mana_total(state, player, pending, Some(x));
+        least_mana(&total) <= available
     };
     let x_in_mana = cost_has_x(base_cost) || pending.declared_mana_additions.iter().any(cost_has_x);
     if x_in_mana {

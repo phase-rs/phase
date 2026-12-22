@@ -18120,8 +18120,7 @@ fn resolution_alternative_cost_payable(
             },
         ),
         // A resolution cast always elects an `ExileWithAltCost`; one without a
-        // non-mana alternative pays mana. `alternative_cast_mana_is_payable`
-        // judges a mana alternative; a printed cost is left to payment.
+        // non-mana alternative pays mana, which `ResolutionManaCheck` covers.
         Some(
             CastingPermission::ExileWithAltCost {
                 alt_ability_cost: None,
@@ -18583,6 +18582,7 @@ fn resolution_spell_face_legality_from_baseline(
         object_id,
         &request.face_policy,
         permission.index,
+        ResolutionManaCheck::for_offer(&request.cost),
     )
 }
 
@@ -18609,6 +18609,7 @@ fn resolution_spell_face_legality_for_permission(
         object_id,
         policy,
         permission_index,
+        ResolutionManaCheck::LeftToPayment,
     )
 }
 
@@ -18624,18 +18625,25 @@ fn is_free_exile_cast_permission(permission: &CastingPermission) -> bool {
     )
 }
 
-/// CR 118.9: whether `permission` has the spell cast for a mana cost other than its own,
-/// such as a suspend cost (The Face of Boe).
-fn is_alternative_mana_cast_permission(permission: &CastingPermission) -> bool {
-    matches!(
-        permission,
-        CastingPermission::ExileWithAltCost {
-            cost,
-            cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
-            alt_ability_cost: None,
-            ..
-        } if !cost.is_without_paying_mana()
-    )
+/// CR 608.2d + CR 118.3: whether a face's legality also asks if its mana can be paid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolutionManaCheck {
+    /// Offering a spell to cast for an alternative cost, or without paying its mana cost:
+    /// the total must be payable.
+    Total,
+    /// The cast itself, which pays or fails, and a spell offered for its printed cost,
+    /// which is announced and then paid for.
+    LeftToPayment,
+}
+
+impl ResolutionManaCheck {
+    fn for_offer(cost: &crate::types::ability::ResolutionCastCost) -> Self {
+        use crate::types::ability::ResolutionCastCost;
+        match cost {
+            ResolutionCastCost::Free | ResolutionCastCost::Alternative { .. } => Self::Total,
+            ResolutionCastCost::FullCost { .. } => Self::LeftToPayment,
+        }
+    }
 }
 
 /// The caller provides a disposable, layer-flushed candidate projection.
@@ -18646,6 +18654,7 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
     object_id: ObjectId,
     policy: &crate::types::ability::ResolutionCastFacePolicy,
     permission_index: CastingPermissionIndex,
+    mana_check: ResolutionManaCheck,
 ) -> ResolutionSpellFaceLegality {
     let Some(original) = state.objects.get(&object_id) else {
         return ResolutionSpellFaceLegality {
@@ -18670,10 +18679,6 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
             .casting_permissions
             .get(permission_index.0)
             .is_some_and(is_free_exile_cast_permission);
-    let pays_alternative_mana = original
-        .casting_permissions
-        .get(permission_index.0)
-        .is_some_and(is_alternative_mana_cast_permission);
     let mut legality = ResolutionSpellFaceLegality {
         front: false,
         back: false,
@@ -18785,11 +18790,14 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 CastingMode::Actual,
             )
             .is_ok_and(|prepared| {
-                (!pays_alternative_mana
-                    || alternative_cast_mana_is_payable(projected, player, &prepared))
-                    && (!capped_free_cast
-                        || !needs_capped_resolution_cast_trial(projected, &prepared)
-                        || trial_capped_resolution_cast(projected, player, prepared))
+                // The trial spends `projected`, so the mana is judged first. A trial of a
+                // spell with no required cost stops at its target prompt, before payment.
+                let mana_payable = mana_check == ResolutionManaCheck::LeftToPayment
+                    || alternative_cast_mana_is_payable(projected, player, &prepared);
+                let trial_succeeds = !capped_free_cast
+                    || !needs_capped_resolution_cast_trial(projected, &prepared)
+                    || trial_capped_resolution_cast(projected, player, prepared);
+                mana_payable && trial_succeeds
             });
         if back_face {
             legality.back = allowed;
@@ -26893,14 +26901,19 @@ fn prepared_mana_is_payable(
         })
 }
 
-/// CR 608.2d + CR 118.3 + CR 118.9: whether the alternative mana cost a resolving effect
-/// has `prepared` cast for could be paid, so a cast that can't be completed isn't offered.
-/// The ordinary castability check of the mana, at the lowest X the cost allows.
+/// CR 608.2d + CR 118.3 + CR 118.9d: whether the mana could be paid for `prepared`, cast
+/// for an alternative cost by a resolving effect, so a cast that can't be completed isn't
+/// offered. Judged on the total: Sphere of Resistance makes even a {0} alternative (Lotus
+/// Bloom's suspend cost) cost {1}. The ordinary castability check of the mana, at the
+/// lowest X the cost allows.
 fn alternative_cast_mana_is_payable(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
 ) -> bool {
+    if prepared.mana_cost.is_without_paying_mana() {
+        return true;
+    }
     // An optional cost still to be declared can lower the total (Bargain; exiling cards
     // to cost less), so the cast itself judges it.
     let undeclared_cost_may_reduce =
@@ -34812,6 +34825,64 @@ pub(super) fn can_pay_suspend_mana(
     )
 }
 
+/// CR 118.3 + CR 601.2f: whether the automatic payer can pay the mana of `pending`, a spell
+/// or activation still announcing X, with X chosen as `x`. A probe that stops at a
+/// replacement choice (CR 616.1) says nothing about the amount, so it doesn't count.
+/// CR 119.4: only a manual payment can spend life that a mana ability gains while it's paid.
+pub(super) fn announced_x_mana_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    x: u32,
+    excluded_sources: &HashSet<ObjectId>,
+) -> bool {
+    let object_id = pending.object_id;
+    let activated = pending.activation_ability_index.is_some();
+    let mana = if activated {
+        deferred_activation_mana_for_x(pending, x).unwrap_or_else(|| {
+            let mut mana = pending.cost.clone();
+            mana.concretize_x(x);
+            mana
+        })
+    } else {
+        recompute_pending_mana_total(state, player, pending, Some(x))
+    };
+    // The object being announced can't also be spent on the mana (a suspended card stays in
+    // hand until the rest of its cost exiles it).
+    let held = [(object_id, ReservedUse::Present)];
+    CardHoldScratch::new(state.clone()).probe_holding(&held, |state| {
+        let mut board = state.clone();
+        super::layers::flush_layers(&mut board);
+        let activation = activated.then(|| pending_activation_payment_context(&board, pending));
+        let spell = (!activated)
+            .then(|| build_spell_meta(&board, player, object_id))
+            .flatten();
+        let context = activation
+            .as_ref()
+            .map(ActivationPaymentContext::as_payment_context)
+            .or_else(|| spell.as_ref().map(PaymentContext::Spell));
+        let payable = can_pay_mana_cost_after_auto_tap_with_context_and_cache(
+            &mut board,
+            player,
+            Some(object_id),
+            &mana,
+            context.as_ref(),
+            excluded_sources,
+            AutoTapProbeOptions {
+                source_cache: None,
+                explicit_tap_payment_mode: None,
+                paused: PausedManaPayment::Resumable,
+                phyrexian_life_budget: if payment_mode_pays_mana_manually(pending.payment_mode) {
+                    ProbeLifeBudget::AfterAutoTap
+                } else {
+                    ProbeLifeBudget::BeforeAutoTap
+                },
+            },
+        );
+        payable && !mana_ability_cost_payment_is_paused(&board)
+    })
+}
+
 /// CR 107.3a + CR 107.3d + CR 118.3: an `{X}` whose `floor` is above 0 ("X can't be 0.")
 /// is affordable only if the cost at that floor is, so `cost` is judged with X set
 /// to it. `None` when the cost has no `{X}` mana leg or its X may be 0.
@@ -34897,6 +34968,22 @@ pub(crate) fn can_pay_ability_cost_now(
             ))
 }
 
+/// CR 605.3b + CR 119.3: whether a mana ability of a permanent `player` controls gains
+/// them life (Pristine Talisman), so activating it for a payment can raise the life that
+/// payment may spend.
+fn controls_life_gaining_mana_ability(state: &GameState, player: PlayerId) -> bool {
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|obj| obj.controller == player)
+        .flat_map(|obj| obj.abilities.iter())
+        .any(|def| {
+            super::mana_abilities::is_mana_ability(def)
+                && super::mana_sources::mana_ability_gains_controller_life(def)
+        })
+}
+
 /// CR 107.4f + CR 119.4 + CR 601.2h: whether an automatic payment of `cost`'s
 /// mana can pay its Phyrexian life on the life the player has now. The
 /// automatic payer asks for those symbols' payment and validates every symbol
@@ -34920,17 +35007,7 @@ fn automatic_activation_phyrexian_life_payable_now(
     if !mana_payment::cost_has_life_payable_shard(&mana, life_colors) {
         return true;
     }
-    let gains_life_for_mana = state
-        .battlefield
-        .iter()
-        .filter_map(|id| state.objects.get(id))
-        .filter(|obj| obj.controller == player)
-        .flat_map(|obj| obj.abilities.iter())
-        .any(|def| {
-            super::mana_abilities::is_mana_ability(def)
-                && super::mana_sources::mana_ability_gains_controller_life(def)
-        });
-    if !gains_life_for_mana {
+    if !controls_life_gaining_mana_ability(state, player) {
         return true;
     }
     let excluded_sources = ability_mana_payment_excluded_sources(cost, source_id);
@@ -38904,6 +38981,37 @@ pub(super) fn activation_x_cap_life_announcement(
         .into_iter()
         .take(usize::try_from(payable).unwrap_or(usize::MAX))
         .collect()
+}
+
+/// CR 107.4f + CR 119.4: how many symbols of the cost with {X} that `object_id` announces
+/// may be paid with 2 life each, for the X cap, an upper bound: as many as the current
+/// life pays. A manual payment pays its life after the CR 601.2g opportunity, so when a
+/// mana ability can gain the player life there, every one. Symbols already counted by
+/// [`activation_x_cap_life_announcement`] are not counted again.
+pub(super) fn x_cap_life_payments(
+    state: &GameState,
+    player: PlayerId,
+    object_id: Option<ObjectId>,
+    ctx: Option<&PaymentContext<'_>>,
+) -> u32 {
+    if super::life_costs::life_for_mana_is_prohibited(state, player, ctx) {
+        return 0;
+    }
+    let current = super::life_costs::max_phyrexian_life_payments_for_payment(state, player, ctx);
+    let Some(pending) = state
+        .pending_cast
+        .as_deref()
+        .filter(|pending| object_id == Some(pending.object_id))
+    else {
+        return current;
+    };
+    if payment_mode_pays_mana_manually(pending.payment_mode)
+        && controls_life_gaining_mana_ability(state, player)
+    {
+        return u32::MAX;
+    }
+    let announced = activation_x_cap_life_announcement(state, player, pending, &pending.cost).len();
+    current.saturating_sub(u32::try_from(announced).unwrap_or(u32::MAX))
 }
 
 /// CR 601.2b + CR 601.2f + CR 118.13a: the mana the X cap judges for candidate

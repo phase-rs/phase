@@ -111,13 +111,14 @@ pub fn max_phyrexian_life_payments(state: &GameState, player: PlayerId) -> u32 {
     max_phyrexian_life_payments_for_payment(state, player, None)
 }
 
-/// CR 116.2f + CR 119.8: Suspend is outside a cast-or-activation
+/// CR 116.2f + CR 119.8: whether `player` can't pay life for mana symbols of the
+/// payment `ctx`, whatever their life total. Suspend is outside a cast-or-activation
 /// prohibition, but still subject to the general prohibition on losing life.
-pub(super) fn max_phyrexian_life_payments_for_payment(
+pub(super) fn life_for_mana_is_prohibited(
     state: &GameState,
     player: PlayerId,
     ctx: Option<&PaymentContext<'_>>,
-) -> u32 {
+) -> bool {
     let suspend = matches!(
         ctx,
         Some(PaymentContext::SpecialAction {
@@ -125,9 +126,17 @@ pub(super) fn max_phyrexian_life_payments_for_payment(
             ..
         })
     );
-    if player_has_cant_lose_life(state, player)
+    player_has_cant_lose_life(state, player)
         || (!suspend && player_cant_pay_life_as_cost(state, player))
-    {
+}
+
+/// [`max_phyrexian_life_payments`] for the exact kind of mana payment.
+pub(super) fn max_phyrexian_life_payments_for_payment(
+    state: &GameState,
+    player: PlayerId,
+    ctx: Option<&PaymentContext<'_>>,
+) -> u32 {
+    if life_for_mana_is_prohibited(state, player, ctx) {
         return 0;
     }
     // CR 119.4a: in a team format the payable budget is bounded by the team total.

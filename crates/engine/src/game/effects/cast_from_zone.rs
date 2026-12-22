@@ -694,8 +694,8 @@ fn private_zone_pick_stash(
 /// resolution-time pick so a card the caster could not cast is never offered.
 /// A required additional cost with no payable non-mana part cannot be paid, so
 /// the cast is impossible and the card is not offered; nor is one cast for an
-/// alternative mana cost that can't be paid at the lowest X it allows
-/// (`spell_face_legality`). A printed mana cost is left to payment.
+/// alternative cost, or for free, whose total mana can't be paid at the lowest X it
+/// allows (`spell_face_legality`). A printed mana cost is left to payment.
 fn resolution_cast_is_possible(
     projection: &crate::game::casting::ResolutionCastProjection,
     ability: &ResolvedAbility,
