@@ -143,6 +143,51 @@ fn an_activated_ability_may_pay_its_colored_symbols_with_life() {
     }
 }
 
+/// CR 119.4 + CR 601.2g: with a manual payment, only a Pristine Talisman that can still be
+/// tapped ("{T}: Add {C}. You gain 1 life.") adds its life, for a printed Phyrexian symbol and
+/// for one under K'rrik, on a spell and on an ability.
+#[test]
+fn a_tapped_life_gaining_mana_source_adds_no_life() {
+    let db = crate::support::shared_card_db().expect("card fixture database");
+    // Tapped: {X} gets the mana left after the symbols that life can't pay.
+    // Untapped: one more mana, and life for one more symbol.
+    for (name, permanents, life, tapped_max, untapped_max) in [
+        ("Corrosive Gale", vec!["Forest"], 1, 2, 4),
+        ("Hex Parasite", vec!["Swamp"], 1, 2, 4),
+        ("Drana, Kalastria Bloodchief", vec!["Swamp", KRRIK], 3, 2, 4),
+    ] {
+        for (tapped, highest) in [(true, tapped_max), (false, untapped_max)] {
+            let context = format!("{name}, tapped: {tapped}");
+            let mut talisman = None;
+            let (mut r, object) = board(&permanents, life, |s| {
+                talisman = Some(s.add_real_card(P0, "Pristine Talisman", Zone::Battlefield, db));
+                s.add_creature(P1, "Target Wall", 0, 9);
+                match name {
+                    "Corrosive Gale" => s
+                        .add_spell_to_hand_from_oracle(P0, name, false, CORROSIVE_GALE)
+                        .with_mana_cost(parse_mtgjson_mana_cost("{X}{G/P}"))
+                        .id(),
+                    "Hex Parasite" => s.add_real_card(P0, name, Zone::Battlefield, db),
+                    _ => s.add_creature_from_oracle(P0, name, 4, 4, DRANA).id(),
+                }
+            });
+            let talisman = talisman.expect("the Talisman");
+            r.state_mut().objects.get_mut(&talisman).unwrap().tapped = tapped;
+            if name == "Corrosive Gale" {
+                cast(&mut r, object, CastPaymentMode::Manual);
+            } else {
+                r.act(GameAction::ActivateAbility {
+                    source_id: object,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Manual,
+                })
+                .expect("the ability is announced");
+            }
+            assert_eq!(highest_x(&r), highest, "{context}");
+        }
+    }
+}
+
 /// Bane of the Living's Morph {X}{B}{B}: with K'rrik, X counts every Wastes.
 #[test]
 fn a_turn_face_up_cost_may_pay_its_colored_symbols_with_life() {

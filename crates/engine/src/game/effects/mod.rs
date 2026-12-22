@@ -24137,6 +24137,11 @@ fn optional_instruction_is_infeasible(
                         cast_from_zone::ExiledBySourceBinding::LookedAtLibrary(_) => Vec::new(),
                     };
                 }
+                // CR 702.62a: "you may play it" / "cast this card" names the ability's own
+                // source (Suspend's last counter), bound as `resolve` binds it.
+                if bound_objects.is_empty() {
+                    bound_objects.extend(cast_from_zone::self_ref_card(state, ability, target));
+                }
                 if bound_objects.is_empty() {
                     let mut simulated = state.clone();
                     return cast_from_zone::resolve(&mut simulated, ability, &mut Vec::new())
@@ -24152,6 +24157,7 @@ fn optional_instruction_is_infeasible(
                     return false;
                 }
 
+                let single_card = cast_from_zone::single_resolution_card(&bound_objects);
                 return !bound_objects.into_iter().any(|id| {
                     let Some(object) = state.objects.get(&id) else {
                         return false;
@@ -24214,6 +24220,14 @@ fn optional_instruction_is_infeasible(
                     if !crate::game::casting::cast_permission_constraint_allows_cast(
                         state, object, constraint, None,
                     ) {
+                        return false;
+                    }
+                    // CR 608.2d + CR 118.9d: a free cast made now still pays cost
+                    // increases, so it is judged by its total cost. The dry run below
+                    // stops at a target prompt, before any payment.
+                    if single_card == Some(id)
+                        && cast_from_zone::single_free_cast_is_impossible(state, ability, id)
+                    {
                         return false;
                     }
 

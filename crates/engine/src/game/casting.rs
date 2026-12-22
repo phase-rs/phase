@@ -34968,22 +34968,6 @@ pub(crate) fn can_pay_ability_cost_now(
             ))
 }
 
-/// CR 605.3b + CR 119.3: whether a mana ability of a permanent `player` controls gains
-/// them life (Pristine Talisman), so activating it for a payment can raise the life that
-/// payment may spend.
-fn controls_life_gaining_mana_ability(state: &GameState, player: PlayerId) -> bool {
-    state
-        .battlefield
-        .iter()
-        .filter_map(|id| state.objects.get(id))
-        .filter(|obj| obj.controller == player)
-        .flat_map(|obj| obj.abilities.iter())
-        .any(|def| {
-            super::mana_abilities::is_mana_ability(def)
-                && super::mana_sources::mana_ability_gains_controller_life(def)
-        })
-}
-
 /// CR 107.4f + CR 119.4 + CR 601.2h: whether an automatic payment of `cost`'s
 /// mana can pay its Phyrexian life on the life the player has now. The
 /// automatic payer asks for those symbols' payment and validates every symbol
@@ -35007,7 +34991,17 @@ fn automatic_activation_phyrexian_life_payable_now(
     if !mana_payment::cost_has_life_payable_shard(&mana, life_colors) {
         return true;
     }
-    if !controls_life_gaining_mana_ability(state, player) {
+    let gains_life_for_mana = state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|obj| obj.controller == player)
+        .flat_map(|obj| obj.abilities.iter())
+        .any(|def| {
+            super::mana_abilities::is_mana_ability(def)
+                && super::mana_sources::mana_ability_gains_controller_life(def)
+        });
+    if !gains_life_for_mana {
         return true;
     }
     let excluded_sources = ability_mana_payment_excluded_sources(cost, source_id);
@@ -35144,7 +35138,10 @@ pub(crate) fn payable_with_mana_ability_window_life(
         return false;
     }
     witness
-        .get_or_init(|| mana_ability_window_life_witness(state, player, source_id).map(Box::new))
+        .get_or_init(|| {
+            mana_ability_window_life_witness(state, player, source_id, WindowLife::Offer)
+                .map(Box::new)
+        })
         .as_deref()
         .is_some_and(|witness| routes.iter().any(|route| payable(witness, route)))
 }
@@ -35262,16 +35259,29 @@ fn activation_cost_pays_life(
     pays_life
 }
 
+/// CR 601.2g + CR 119.3: what [`mana_ability_window_life_witness`] is built to answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowLife {
+    /// Whether an activation can be offered: a board its payment could really start from.
+    /// Only abilities that cost no more than tapping or untapping their source, and that
+    /// resolve without a choice, so no resource or color the payment needs is used up.
+    Offer,
+    /// The most life the player can have, for the X cap, an upper bound: also abilities
+    /// with other costs (a Banana token's "{T}, Sacrifice this token") and those that ask
+    /// for a color (Avid Reclaimer).
+    Most,
+}
+
 /// CR 601.2g + CR 119.3: the mana abilities [`mana_ability_window_life_witness`]
 /// activates: each mana ability of a permanent `player` controls, other than
-/// `source_id`, that gains its controller life and costs no more than tapping
-/// or untapping its source. The activation's own source is the only object an
-/// activation cost can need untapped (`ability_mana_payment_excluded_sources`),
-/// so it is always left alone.
+/// `source_id`, that gains its controller life and whose cost `purpose` admits.
+/// The activation's own source is the only object an activation cost can need
+/// untapped (`ability_mana_payment_excluded_sources`), so it is always left alone.
 fn mana_ability_window_life_sources(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
+    purpose: WindowLife,
 ) -> impl Iterator<Item = (ObjectId, usize)> + '_ {
     state
         .battlefield
@@ -35279,13 +35289,20 @@ fn mana_ability_window_life_sources(
         .filter(move |id| **id != source_id)
         .filter_map(move |id| state.objects.get(id))
         .filter(move |obj| obj.controller == player)
-        .flat_map(|obj| {
+        .flat_map(move |obj| {
             obj.abilities
                 .iter()
                 .enumerate()
-                .filter(|(_, def)| {
+                .filter(move |(_, def)| {
                     super::mana_sources::mana_ability_gains_controller_life(def)
-                        && super::mana_sources::cost_conclusively_payable_by_cheap_gate(&def.cost)
+                        && match purpose {
+                            WindowLife::Offer => {
+                                super::mana_sources::cost_conclusively_payable_by_cheap_gate(
+                                    &def.cost,
+                                )
+                            }
+                            WindowLife::Most => true,
+                        }
                         && super::mana_abilities::is_mana_ability(def)
                 })
                 .map(move |(index, _)| (obj.id, index))
@@ -35293,21 +35310,22 @@ fn mana_ability_window_life_sources(
 }
 
 /// CR 601.2g + CR 605.3b + CR 119.3: a witness board for
-/// [`payable_with_mana_ability_window_life`]: a clone on which `player` has
-/// activated, through the real mana-ability authority, every mana ability
-/// [`mana_ability_window_life_sources`] names. Each resolves at once
-/// (CR 605.3b), adding its mana to the pool — still available to the payment,
+/// [`payable_with_mana_ability_window_life`] and [`x_cap_life_budget`]: a clone on
+/// which `player` has activated, through the real mana-ability authority, every mana
+/// ability [`mana_ability_window_life_sources`] names that they can activate now. Each
+/// resolves at once (CR 605.3b), adding its mana to the pool — still available to the payment,
 /// so activating it first never takes mana away — and its life to the total.
-/// An ability that would stop for a choice (a mana color) is skipped. `None`
+/// An ability that would stop for a choice `purpose` doesn't answer is skipped. `None`
 /// when no activated ability gained any life, i.e. when the witness could not
 /// change any life-based verdict. Every clone it makes is counted.
 fn mana_ability_window_life_witness(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
+    purpose: WindowLife,
 ) -> Option<GameState> {
     let candidates: Vec<(ObjectId, usize)> =
-        mana_ability_window_life_sources(state, player, source_id).collect();
+        mana_ability_window_life_sources(state, player, source_id, purpose).collect();
     if candidates.is_empty() {
         return None;
     }
@@ -35335,7 +35353,7 @@ fn mana_ability_window_life_witness(
         }
         crate::game::perf_counters::record_state_clone_for_legality();
         let mut next = witness.clone();
-        let resolved = super::mana_abilities::activate_mana_ability(
+        let activated = super::mana_abilities::activate_mana_ability(
             &mut next,
             mana_source,
             player,
@@ -35345,8 +35363,36 @@ fn mana_ability_window_life_witness(
             ManaAbilityResume::Priority,
             None,
         );
-        // CR 605.3b: only an activation that resolved at once (no choice left
-        // open) is part of the witness.
+        let resolved = match (purpose, activated) {
+            // CR 605.3b: the cost is already paid here, and the life gained doesn't
+            // depend on the color.
+            (
+                WindowLife::Most,
+                Ok(WaitingFor::ChooseManaColor {
+                    choice,
+                    context: ManaChoiceContext::ManaAbility(pending),
+                    ..
+                }),
+            ) => first_mana_choice(&choice).map_or_else(
+                || {
+                    Err(EngineError::InvalidAction(
+                        "a mana color choice has no option".to_string(),
+                    ))
+                },
+                |chosen| {
+                    super::mana_abilities::handle_choose_mana_color(
+                        &mut next,
+                        &pending,
+                        &choice,
+                        chosen,
+                        &mut Vec::new(),
+                    )
+                },
+            ),
+            (_, activated) => activated,
+        };
+        // CR 605.3b: only an activation that has resolved (no choice left open) is
+        // part of the witness.
         if matches!(resolved, Ok(WaitingFor::Priority { .. })) {
             gained_life |= life(&next) > life(&witness);
             next.waiting_for = witness.waiting_for.clone();
@@ -35354,6 +35400,21 @@ fn mana_ability_window_life_witness(
         }
     }
     gained_life.then_some(witness)
+}
+
+/// The first legal answer to a mana color prompt; `None` when it has no option.
+fn first_mana_choice(prompt: &ManaChoicePrompt) -> Option<ManaChoice> {
+    match prompt {
+        ManaChoicePrompt::SingleColor { options } => {
+            options.first().copied().map(ManaChoice::SingleColor)
+        }
+        ManaChoicePrompt::Combination { options } => {
+            options.first().cloned().map(ManaChoice::Combination)
+        }
+        ManaChoicePrompt::AnyCombination { count, options } => options
+            .first()
+            .map(|color| ManaChoice::Combination(vec![*color; *count])),
+    }
 }
 
 /// CR 602.2: True when `obj` has an activated ability that `player` may begin to
@@ -35715,7 +35776,7 @@ fn manual_activation_life_retry_possible(
 ) -> bool {
     // Cheapest first: with no mana ability that gains the player life, the
     // window cannot change any life the activation pays.
-    if mana_ability_window_life_sources(state, player, source_id)
+    if mana_ability_window_life_sources(state, player, source_id, WindowLife::Offer)
         .next()
         .is_none()
     {
@@ -38959,10 +39020,8 @@ pub(super) fn deferred_activation_mana_for_x(pending: &PendingCast, x: u32) -> O
 /// the X cap of `pending` takes as announced with 2 life. X is announced before
 /// them — a manual payment announces them next, an automatic one while paying —
 /// so the cap, an upper bound and never a price, admits every symbol the player
-/// may still pay with life: all of them for a manual payment, whose life is
-/// judged after the CR 601.2g opportunity; for an automatic one, as many as the
-/// player's current life can pay. None for a spell, or once an announcement is
-/// bound (it is the selected total then).
+/// may still pay with life: as many as [`x_cap_life_budget`] pays. None for a
+/// spell, or once an announcement is bound (it is the selected total then).
 pub(super) fn activation_x_cap_life_announcement(
     state: &GameState,
     player: PlayerId,
@@ -38973,45 +39032,59 @@ pub(super) fn activation_x_cap_life_announcement(
         return Vec::new();
     }
     let all_life = mana_payment::all_life_announcement(cost);
-    if activation_pays_mana_manually(pending) {
+    if all_life.is_empty() {
         return all_life;
     }
-    let payable = super::life_costs::max_phyrexian_life_payments(state, player);
+    let context = pending_activation_payment_context(state, pending);
+    let payable = x_cap_life_budget(state, player, pending, Some(&context.as_payment_context()));
     all_life
         .into_iter()
         .take(usize::try_from(payable).unwrap_or(usize::MAX))
         .collect()
 }
 
+/// CR 107.4f + CR 119.4: how many symbols, at 2 life each, the player could pay with life
+/// for `pending` while it announces X. The one life total every part of the X cap reads:
+/// the current one for an automatic payment, which gains no life first; for a manual one,
+/// the most the player can have after the CR 601.2g opportunity, by activating now the
+/// mana abilities that gain them life (Pristine Talisman).
+fn x_cap_life_budget(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    ctx: Option<&PaymentContext<'_>>,
+) -> u32 {
+    let window = payment_mode_pays_mana_manually(pending.payment_mode)
+        .then(|| {
+            mana_ability_window_life_witness(state, player, pending.object_id, WindowLife::Most)
+        })
+        .flatten();
+    super::life_costs::max_phyrexian_life_payments_for_payment(
+        window.as_ref().unwrap_or(state),
+        player,
+        ctx,
+    )
+}
+
 /// CR 107.4f + CR 119.4: how many symbols of the cost with {X} that `object_id` announces
-/// may be paid with 2 life each, for the X cap, an upper bound: as many as the current
-/// life pays. A manual payment pays its life after the CR 601.2g opportunity, so when a
-/// mana ability can gain the player life there, every one. Symbols already counted by
-/// [`activation_x_cap_life_announcement`] are not counted again.
+/// may be paid with 2 life each, for the X cap: as many as [`x_cap_life_budget`] pays,
+/// less those [`activation_x_cap_life_announcement`] already counted.
 pub(super) fn x_cap_life_payments(
     state: &GameState,
     player: PlayerId,
     object_id: Option<ObjectId>,
     ctx: Option<&PaymentContext<'_>>,
 ) -> u32 {
-    if super::life_costs::life_for_mana_is_prohibited(state, player, ctx) {
-        return 0;
-    }
-    let current = super::life_costs::max_phyrexian_life_payments_for_payment(state, player, ctx);
     let Some(pending) = state
         .pending_cast
         .as_deref()
         .filter(|pending| object_id == Some(pending.object_id))
     else {
-        return current;
+        return super::life_costs::max_phyrexian_life_payments_for_payment(state, player, ctx);
     };
-    if payment_mode_pays_mana_manually(pending.payment_mode)
-        && controls_life_gaining_mana_ability(state, player)
-    {
-        return u32::MAX;
-    }
     let announced = activation_x_cap_life_announcement(state, player, pending, &pending.cost).len();
-    current.saturating_sub(u32::try_from(announced).unwrap_or(u32::MAX))
+    x_cap_life_budget(state, player, pending, ctx)
+        .saturating_sub(u32::try_from(announced).unwrap_or(u32::MAX))
 }
 
 /// CR 601.2b + CR 601.2f + CR 118.13a: the mana the X cap judges for candidate

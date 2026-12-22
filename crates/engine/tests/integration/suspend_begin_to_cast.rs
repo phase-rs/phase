@@ -1179,6 +1179,101 @@ fn x13_life_paid_for_colored_mana_raises_the_highest_x() {
     }
 }
 
+/// CR 119.4 + CR 601.2g + CR 107.3d: the highest X of a manual payment counts only life the
+/// player can have when they pay: what they have, plus what their mana abilities can gain
+/// now. Roiling Horror costs {X}{B}{B}{B}, and K'rrik lets 2 life pay each {B}.
+#[test]
+fn x19_only_life_that_can_be_gained_now_raises_the_highest_x() {
+    let db = crate::support::shared_card_db().expect("card fixture database");
+    let talisman = "Pristine Talisman";
+    let horror_board = |life: i32, others: &[&str], tapped: &[&str], banana: bool| {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        s.with_life(P0, life);
+        for name in ["K'rrik, Son of Yawgmoth", "Swamp", "Swamp", "Swamp"]
+            .iter()
+            .chain(others)
+        {
+            s.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let tapped: Vec<_> = tapped
+            .iter()
+            .map(|name| s.add_real_card(P0, name, Zone::Battlefield, db))
+            .collect();
+        if banana {
+            // The token Kibo, Uktabi Prince creates.
+            s.add_artifact_from_oracle(
+                P0,
+                "Banana",
+                "{T}, Sacrifice this token: Add {R} or {G}. You gain 2 life.",
+            );
+        }
+        let card = s.add_real_card(P0, "Roiling Horror", Zone::Hand, db);
+        let mut r = s.build();
+        for id in tapped {
+            r.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+        }
+        (r, card)
+    };
+    for (life, others, tapped, banana, highest) in [
+        // Two {B} are paid with life, so a Swamp pays the third.
+        (5, vec![], vec![], false, 2),
+        (5, vec![], vec![talisman], false, 2),
+        // Untapped, the Talisman adds {C} and makes it 6 life: three {B}.
+        (5, vec![talisman], vec![], false, 4),
+        (5, vec![talisman], vec![talisman], false, 4),
+        // 3 life and one Talisman pay two {B}, not three.
+        (3, vec![talisman], vec![], false, 3),
+        // The amount gained is what the board makes it.
+        (5, vec![talisman, "Leyline of Punishment"], vec![], false, 3),
+        (4, vec![talisman], vec![], false, 3),
+        (4, vec![talisman, "Boon Reflection"], vec![], false, 4),
+        // A color choice and a sacrifice don't hide the 2 life.
+        (4, vec![], vec![], true, 4),
+    ] {
+        let context = format!("{others:?}, tapped {tapped:?}, Banana {banana}, {life} life");
+        let (mut r, card) = horror_board(life, &others, &tapped, banana);
+        r.act(manual_suspend(&r, card)).expect("suspend X begins");
+        assert_eq!(x_range(&r), (1, highest), "{context}");
+        assert!(
+            r.act(GameAction::ChooseX { value: highest + 1 }).is_err(),
+            "{context}"
+        );
+    }
+
+    // The highest X is then paid: with the Talisman already tapped, and with two untapped.
+    for (others, tapped, x, by_life) in [
+        (vec![], vec![talisman], 2, 2),
+        (vec![talisman, talisman], vec![], 5, 3),
+    ] {
+        let (mut r, card) = horror_board(5, &others, &tapped, false);
+        r.act(manual_suspend(&r, card)).expect("suspend X begins");
+        assert_eq!(x_range(&r), (1, x));
+        r.act(GameAction::ChooseX { value: x }).expect("choose X");
+        let sources: Vec<_> = r
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| {
+                let object = &r.state().objects[id];
+                !object.tapped && ["Swamp", talisman].contains(&object.name.as_str())
+            })
+            .collect();
+        for source in sources {
+            tap_land(&mut r, source);
+        }
+        r.act(GameAction::PassPriority).expect("pay the cost");
+        let mut choices = vec![engine::types::game_state::ShardChoice::PayLife; by_life];
+        choices.resize(3, engine::types::game_state::ShardChoice::PayMana);
+        r.act(GameAction::SubmitPhyrexianChoices { choices })
+            .expect("the mana and life pay the highest X");
+        check_suspend_delivery(&r, card, x);
+        assert_eq!(r.state().players[0].life, 1);
+        assert_eq!(payment_pool(&r).total(), 0);
+    }
+}
+
 /// CR 118.3 + CR 107.3d: every X the payment can pay may be chosen, including with mana
 /// other objects add when a land is tapped. {X}{3}{R} at X = 1 needs five mana.
 #[test]
@@ -1395,56 +1490,207 @@ fn x15_the_face_of_boe_judges_the_total_cost() {
     }
 }
 
-/// CR 118.9d + CR 702.62a: the same total decides a cast "without paying its mana cost".
-/// Under Sphere of Resistance, Lotus Bloom's last time counter lets it be cast for {1}.
-/// Without that mana it can't be, and it stays in exile.
+/// Starts `P0`'s next turn and passes until `card` leaves exile, a target is asked for, or
+/// the draw step. Whether a cast was offered; every offer is accepted.
+fn upkeep_offers_cast(r: &mut GameRunner, card: ObjectId) -> bool {
+    {
+        let state = r.state_mut();
+        for (_, object) in state.objects.iter_mut() {
+            object.tapped &= object.controller != P0;
+        }
+        state.turn_number += 2;
+        state.phase = Phase::Untap;
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
+    let mut offered = false;
+    for _ in 0..40 {
+        if r.state().phase == Phase::Draw || r.state().objects[&card].zone != Zone::Exile {
+            break;
+        }
+        let action = match &r.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { player: P0, .. } => {
+                offered = true;
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::TargetSelection { player: P0, .. } => break,
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        r.act(action).expect("the upkeep advances");
+    }
+    offered
+}
+
+/// Leaves one time counter on the suspended `card`.
+fn leave_one_time_counter(r: &mut GameRunner, card: ObjectId) {
+    r.state_mut()
+        .objects
+        .get_mut(&card)
+        .expect("the suspended card")
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Time, 1);
+}
+
+fn destroy(r: &mut GameRunner, permanents: &[ObjectId]) {
+    for &id in permanents {
+        engine::game::zones::move_to_zone(r.state_mut(), id, Zone::Graveyard, &mut Vec::new());
+    }
+}
+
+/// CR 118.9d + CR 608.2d + CR 702.62a: the same total decides the cast suspend's last time
+/// counter allows "without paying its mana cost". Under Sphere of Resistance it costs {1}.
+/// Without that mana the cast isn't offered and the card stays in exile, with a target
+/// (Ancestral Vision) or without one (Lotus Bloom).
 #[test]
-fn x16_a_free_cast_is_offered_only_when_its_tax_can_be_paid() {
-    for (forests, payable) in [(0, false), (1, true)] {
-        let (mut r, _, _, bloom) = detritivore_board(0, |s| {
-            for _ in 0..forests {
-                s.add_basic_land(P0, ManaColor::Green);
+fn x16_a_suspended_card_is_offered_only_when_its_tax_can_be_paid() {
+    for (name, mana_to_suspend, has_target) in
+        [("Lotus Bloom", 0, false), ("Ancestral Vision", 1, true)]
+    {
+        for lands_left in [0, 1] {
+            let context = format!("{name} with {lands_left} lands");
+            let (mut r, _, _, (card, islands)) = detritivore_board(0, |s| {
+                let islands: Vec<_> = (0..2)
+                    .map(|_| s.add_basic_land(P0, ManaColor::Blue))
+                    .collect();
+                s.add_artifact_from_oracle(P1, "Sphere of Resistance", SPHERE_OF_RESISTANCE);
+                let card = if has_target {
+                    s.add_spell_to_hand_from_oracle(P0, name, false, ANCESTRAL_VISION)
+                } else {
+                    s.add_artifact_to_hand_from_oracle(P0, name, LOTUS_BLOOM)
+                }
+                .with_mana_cost(ManaCost::NoCost)
+                .id();
+                (card, islands)
+            });
+            r.act(suspend_action(&r, card)).expect("suspend the card");
+            assert_eq!(tapped_lands(&r), mana_to_suspend, "{context}");
+            leave_one_time_counter(&mut r, card);
+            destroy(&mut r, &islands[lands_left..]);
+
+            let payable = lands_left == 1;
+            assert_eq!(upkeep_offers_cast(&mut r, card), payable, "{context}");
+            assert_eq!(time_counters(&r, card), 0, "{context}");
+            if payable && has_target {
+                r.act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P0)),
+                })
+                .expect("target a player");
+            }
+            let object = &r.state().objects[&card];
+            assert_eq!(
+                object.zone,
+                if payable { Zone::Stack } else { Zone::Exile },
+                "{context}"
+            );
+            assert!(object.casting_permissions.is_empty() || payable);
+            let tapped = r.state().battlefield.iter();
+            let tapped = tapped.filter(|id| r.state().objects[id].tapped).count();
+            assert_eq!(tapped, lands_left, "{context}");
+        }
+    }
+}
+
+/// CR 118.9d + CR 608.2d: the other single-card free casts are judged the same way, also
+/// when the spell needs a target. Under Sphere of Resistance: rebound (Distortion Strike), a
+/// card in your own graveyard (Torrential Gearhulk) and one in an opponent's (Memory
+/// Plunder), each with and without the last {1}.
+#[test]
+fn x20_other_free_casts_are_offered_only_when_their_tax_can_be_paid() {
+    let db = crate::support::shared_card_db().expect("card fixture database");
+    let cast = |r: &mut GameRunner, spell: ObjectId| {
+        let card_id = r.state().objects[&spell].card_id;
+        r.act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast the spell");
+    };
+    let target = |r: &mut GameRunner, target: TargetRef| {
+        if !matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            r.act(GameAction::ChooseTarget {
+                target: Some(target),
+            })
+            .expect("choose the target");
+        }
+    };
+
+    for payable in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        for player in [P0, P1] {
+            s.with_library_top(player, &["Wastes"; 8]);
+        }
+        let islands = [0; 2].map(|_| s.add_basic_land(P0, ManaColor::Blue));
+        s.add_artifact_from_oracle(P1, "Sphere of Resistance", SPHERE_OF_RESISTANCE);
+        let bears = s.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        s.add_creature(P0, "Runeclaw Bear", 2, 2);
+        let strike = s.add_real_card(P0, "Distortion Strike", Zone::Hand, db);
+        let mut r = s.build();
+        cast(&mut r, strike);
+        target(&mut r, TargetRef::Object(bears));
+        r.resolve_top();
+        assert_eq!(r.state().objects[&strike].zone, Zone::Exile);
+        destroy(&mut r, &islands[usize::from(payable)..]);
+        assert_eq!(upkeep_offers_cast(&mut r, strike), payable, "rebound");
+        if payable {
+            target(&mut r, TargetRef::Object(bears));
+        }
+        assert_eq!(
+            r.state().objects[&strike].zone,
+            if payable { Zone::Stack } else { Zone::Exile }
+        );
+    }
+
+    for (name, mana, graveyard) in [("Torrential Gearhulk", 7, P0), ("Memory Plunder", 5, P1)] {
+        for payable in [false, true] {
+            let context = format!("{name}, payable: {payable}");
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            for _ in 0..mana + usize::from(payable) {
+                s.add_basic_land(P0, ManaColor::Blue);
             }
             s.add_artifact_from_oracle(P1, "Sphere of Resistance", SPHERE_OF_RESISTANCE);
-            s.add_artifact_to_hand_from_oracle(P0, "Lotus Bloom", LOTUS_BLOOM)
-                .with_mana_cost(ManaCost::NoCost)
-                .id()
-        });
-        r.act(suspend_action(&r, bloom)).expect("suspend for {0}");
-        check_suspend_delivery(&r, bloom, 3);
-        {
-            let state = r.state_mut();
-            state
-                .objects
-                .get_mut(&bloom)
-                .expect("the suspended card")
-                .counters_mut(Reader::Outside)
-                .insert(CounterType::Time, 1);
-            state.turn_number += 2;
-            state.phase = Phase::Untap;
-            state.active_player = P0;
-            state.priority_player = P0;
-            state.waiting_for = WaitingFor::Priority { player: P0 };
-        }
-        for _ in 0..40 {
-            if r.state().phase == Phase::Draw || r.state().objects[&bloom].zone != Zone::Exile {
-                break;
+            let bolt = s.add_real_card(graveyard, "Lightning Bolt", Zone::Graveyard, db);
+            let spell = s.add_real_card(P0, name, Zone::Hand, db);
+            let mut r = s.build();
+            cast(&mut r, spell);
+            let mut offered = false;
+            for _ in 0..20 {
+                let action = match &r.state().waiting_for {
+                    WaitingFor::Priority { .. } if r.state().stack.is_empty() => break,
+                    _ if r.state().objects[&bolt].zone == Zone::Stack => break,
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    WaitingFor::OptionalEffectChoice { player: P0, .. } => {
+                        offered = true;
+                        GameAction::DecideOptionalEffect { accept: true }
+                    }
+                    _ => GameAction::ChooseTarget {
+                        target: Some(if offered {
+                            TargetRef::Player(P1)
+                        } else {
+                            TargetRef::Object(bolt)
+                        }),
+                    },
+                };
+                r.act(action).expect("the resolution advances");
             }
-            let action = match &r.state().waiting_for {
-                WaitingFor::Priority { .. } => GameAction::PassPriority,
-                WaitingFor::OptionalEffectChoice { player: P0, .. } => {
-                    assert!(payable, "no cast to accept without mana");
-                    GameAction::DecideOptionalEffect { accept: true }
-                }
-                other => panic!("unexpected prompt {other:?}"),
-            };
-            r.act(action).expect("the upkeep advances");
+            assert_eq!(offered, payable, "{context}");
+            let zone = r.state().objects[&bolt].zone;
+            assert_eq!(
+                zone,
+                if payable {
+                    Zone::Stack
+                } else {
+                    Zone::Graveyard
+                },
+                "{context}"
+            );
+            assert_eq!(tapped_lands(&r), mana + usize::from(payable), "{context}");
         }
-        assert_eq!(time_counters(&r, bloom), 0);
-        let zone = r.state().objects[&bloom].zone;
-        assert_eq!(zone, if payable { Zone::Stack } else { Zone::Exile });
-        assert_eq!(tapped_lands(&r), forests);
-        assert!(r.state().objects[&bloom].casting_permissions.is_empty() || payable);
     }
 }
 
