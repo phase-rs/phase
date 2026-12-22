@@ -97,7 +97,9 @@ function useFocusKeptInDialog() {
     lastFocused.current = { element: event.target, confirm: confirms().indexOf(event.target as HTMLElement) };
   };
   useEffect(() => {
-    const forget = () => {
+    const forget = (event: Event) => {
+      // A press on the focused control moves focus nowhere (dragged off, say, and not clicked).
+      if (document.activeElement !== document.body && document.activeElement?.contains(event.target as Node)) return;
       lastFocused.current = null;
       switchedOff.current = null;
     };

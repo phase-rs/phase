@@ -422,6 +422,18 @@ describe("focus when the screen height changes under a prompt", () => {
     expect(document.body).toHaveFocus();
   });
 
+  it("still follows a Confirm that was pressed and not clicked", () => {
+    turn(LANDSCAPE_PHONE);
+    showPrompt(tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 2, up_to: true }).build());
+    const confirm = screen.getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+    fireEvent.pointerDown(confirm);
+
+    turn(PORTRAIT_PHONE);
+
+    expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
+
   it("leaves focus alone when nothing focused was replaced", () => {
     turn(LANDSCAPE_PHONE);
     showPrompt(tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 1 }).build());
