@@ -44,7 +44,7 @@ pub(crate) fn lan_error(error: impl std::fmt::Display) -> NativeEngineError {
     }
 }
 
-// The lifecycle mutex in native_engine owns this guard. Drop withdraws the
+// The engine-state mutex in native_engine owns this guard. Drop withdraws the
 // advertisement before terminating the child, including every failed start.
 pub(crate) struct RunningLan {
     pub key: NativeEngineKey,
