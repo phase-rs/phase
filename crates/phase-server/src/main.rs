@@ -60703,6 +60703,15 @@ mod eliminated_seat_grace_tests {
                 &mut Vec::new(),
             );
             assert!(session.state.players[seat].is_eliminated);
+            // A played action re-binds the waiting decision afterwards; this
+            // direct call skips it, so a seat that held the decision would
+            // leave it unbound.
+            let interaction = session.state.interaction_session_id.clone();
+            engine::game::interaction::bind_interaction_authority(
+                &mut session.state,
+                interaction.expect("a started game is bound"),
+            )
+            .expect("rebinds");
         }
 
         async fn close(&mut self, seat: usize) {
