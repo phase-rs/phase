@@ -2,14 +2,21 @@ import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction } from "../../../adapter/types.ts";
+import type { GameAction, GameState } from "../../../adapter/types.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 
 const dispatched: GameAction[] = [];
+/** What the engine does with a touch, in the tests that have a game. */
+let onTouch: ((target: { object_id: number; incarnation: number }) => void) | null = null;
+/** Holds the engine's answer to a touch back. */
+let delayTouch: (() => Promise<void>) | null = null;
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../game/dispatch.ts")>(),
   dispatchActionWithOutcome: (action: GameAction) => {
     dispatched.push(action);
-    return Promise.resolve({ status: "applied" });
+    if (action.type === "UnAction" && action.data.action.type === "TouchObject") onTouch?.(action.data.action.data.target);
+    return (delayTouch?.() ?? Promise.resolve()).then(() => ({ status: "applied" }));
   },
 }));
 
@@ -26,13 +33,15 @@ const touchOf = (objectId: number): GameAction => ({
 function Seat() {
   const ref = useRef<HTMLDivElement>(null);
   useFitSeatZoom(ref, true, "1,2,3");
-  const touchable = (id: number) => ({ "data-permanent-card": id, [UN_TOUCH_ATTRIBUTE]: id });
+  const touchable = (id: number) => ({ "data-permanent-card": id, "data-object-incarnation": 0, [UN_TOUCH_ATTRIBUTE]: id });
   return (<>
     <div data-play-surface="0" data-rect="0,0,200,200">
       <div ref={ref} data-testid="content">
         <div data-battlefield-row="creatures" data-rect="0,0,200,100">
           <div {...touchable(1)} data-rect="0,0,50,50"><button type="button"><span>Vile Bile</span></button></div>
-          <div {...touchable(2)} data-rect="60,0,50,50"><button type="button"><span>Vile Bile</span></button></div>
+          <div {...touchable(2)} data-rect="60,0,50,50">
+            <button type="button"><span>Vile Bile</span><span data-keyword-badge="" data-rect="110,0,5,10" /></button>
+          </div>
         </div>
         <div data-battlefield-row="lands" data-rect="0,100,200,100">
           <div data-permanent-card="3" data-rect="180,100,50,50" />
@@ -85,6 +94,8 @@ describe("Un-card touches through a seat's still picture", () => {
         const { left, right } = button.parentElement!.getBoundingClientRect();
         return x >= left && x < right;
       });
+      // The second card's badge overhangs its right edge.
+      if (!at && x >= 110 && x < 115) return buttons[1].lastElementChild!;
       return at?.firstElementChild ?? buttons[0].parentElement!.parentElement!;
     };
     // The picture is what a hit test finds, unless it is out of the way.
@@ -290,7 +301,7 @@ describe("Un-card touches through a seat's still picture", () => {
   // What a pointer does while the picture is up, step by step, and the touches in all. Vile Bile 1 is
   // touched first. In the seat, 0-50 is Vile Bile 1, 60-110 is Vile Bile 2 and the rest is blank;
   // outside it, 300-350 is Vile Bile 4 and 400 is bare board. The replay comes 50 ms after a press.
-  type Step = "slide" | "widen" | "still" | "uncover" | "replay" | "down" | "up" | "out" | number;
+  type Step = "slide" | "still" | "uncover" | "replay" | "down" | "up" | "out" | number;
   const SEQUENCES: [string, Step[], number[]][] = [
     ["stays still", ["still", "uncover", "still", 11], [1]],
     ["moves within the card", [20, "uncover", 21], [1]],
@@ -340,9 +351,6 @@ describe("Un-card touches through a seat's still picture", () => {
       } else if (step === "slide") {
         // Behind the picture, the live card moves on.
         live[0].parentElement!.setAttribute("data-rect", "120,0,50,50");
-      } else if (step === "widen") {
-        // Behind the picture, the second live card comes to lie under blank picture.
-        live[1].parentElement!.setAttribute("data-rect", "50,0,60,50");
       } else if (step === "replay") await pass(400);
       else if (step === "down" || step === "up" || step === "out") {
         send(`pointer${step}`, x);
@@ -414,8 +422,130 @@ describe("Un-card touches through a seat's still picture", () => {
     expect((await play(steps, "touch")).slice(1)).toEqual(touches.map(touchOf));
   });
 
-  it("keeps the card a replayed press reached where the picture showed none", async () => {
-    expect(await play(["widen", 55, "down", "replay", 70, "up", "uncover", 71], "mouse")).toEqual([1, 2].map(touchOf));
+  it.each([
+    ["onto its face", [105], 104],
+    ["along the badge", [113], 114],
+    ["along the badge and onto its face", [113, 105], 104],
+  ] as const)("keeps the card a replayed press reached through a badge that overhangs the pictured card, moving %s", async (_name, path, after) => {
+    const { hold, live, mouse } = await setup();
+    live[1].parentElement!.setAttribute("data-rect", "60,0,60,50");
+    mouse("pointerover", 112);
+    mouse("pointermove", 112);
+    mouse("pointerdown", 112);
+    await pass(60);
+    expect(hold()).not.toBeNull();
+    expect(dispatched, "the replay itself").toEqual([touchOf(1), touchOf(2)]);
+    for (const x of path) mouse("pointermove", x);
+    const end = path.at(-1)!;
+    mouse("pointerup", end);
+    mouse("click", end);
+    await pass(400);
+    expect(hold()).toBeNull();
+    mouse("pointermove", after);
+    expect(dispatched).toEqual([touchOf(1), touchOf(2)]);
+  });
+
+  describe("with a game whose decision a touch changes", () => {
+    const install = (window: number, revision: number, target?: { object_id: number; incarnation: number }) => {
+      const base = gameStateFactory.withPlayers(0, 1).priority(0).build();
+      const gameState: GameState = { ...base, derived: {
+        ...base.derived, waiting_for_identity: "decision", priority_window_identity: window, state_revision: revision,
+        ...(target ? { own_touch: { target, from_revision: revision - 1 } } : {}),
+      } };
+      useGameStore.setState({
+        gameState, waitingFor: gameState.waiting_for, viewerInteraction: null, gameSessionGeneration: 1, pendingUndoId: null, rewindCount: 0,
+      });
+    };
+    let revision = 10;
+
+    beforeEach(() => {
+      revision = 10;
+      install(0, revision);
+    });
+
+    afterEach(() => {
+      onTouch = null;
+      delayTouch = null;
+      useGameStore.getState().reset();
+    });
+
+    /** Presses the second card on the picture until after the replay, and then clicks the first one there. */
+    async function pressThenClick() {
+      const { hold, live, mouse } = await setup();
+      const clicks = live.map((button) => {
+        const clicked = vi.fn();
+        button.addEventListener("click", clicked);
+        return clicked;
+      });
+      onTouch = (target) => install(revision - 9, revision += 1, target);
+      mouse("pointerover", 70);
+      mouse("pointermove", 70);
+      mouse("pointerdown", 70);
+      await pass(60);
+      expect(dispatched).toEqual([touchOf(1), touchOf(2)]);
+      expect(hold(), "the button is still held").not.toBeNull();
+      return { clicks, mouse, hold };
+    }
+
+    it("finishes the press whose touch opened a new decision, and takes the next one on the picture", async () => {
+      const { clicks, mouse, hold } = await pressThenClick();
+      mouse("pointerup", 70);
+      mouse("click", 70);
+      expect(clicks[1], "the press that touched").toHaveBeenCalledOnce();
+      expect(hold()).toBeNull();
+      expect(dispatched).toHaveLength(2);
+    });
+
+    it("takes a click on another card of the picture after the touch", async () => {
+      const { clicks, mouse, hold } = await pressThenClick();
+      const picture = hold()!.querySelectorAll("button")[0];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        // Each event is a task of its own, as in a browser: the touch is applied before the lift.
+        await pass(0);
+        picture.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, cancelable: true, pointerId: 9, pointerType: "touch", button: 0, clientX: 10, clientY: 10, detail: type === "click" ? 1 : 0,
+        }));
+      }
+      expect(clicks[0]).toHaveBeenCalledOnce();
+      mouse("pointerup", 70);
+    });
+
+    it("goes on taking presses after two touches sent on one board", async () => {
+      const { hold, live, mouse } = await setup();
+      const clicked = vi.fn();
+      live[0].addEventListener("click", clicked);
+      const applied: (() => void)[] = [];
+      delayTouch = () => new Promise((resolve) => applied.push(resolve));
+      const press = (type: string, x: number, pointerId: number) => {
+        hold()!.querySelectorAll("button")[x < 50 ? 0 : 1].dispatchEvent(new PointerEvent(type, {
+          bubbles: true, cancelable: true, pointerId, pointerType: "touch", button: 0, clientX: x, clientY: 10, detail: type === "click" ? 1 : 0,
+        }));
+      };
+      // Two fingers press the two cards; the engine answers one after the other.
+      press("pointerdown", 10, 8);
+      press("pointerdown", 70, 9);
+      await pass(60);
+      expect(dispatched).toEqual([touchOf(1), touchOf(1), touchOf(2)]);
+      for (const [index, id] of [1, 2].entries()) {
+        install(index + 1, revision += 1, { object_id: id, incarnation: 0 });
+        applied[index]();
+        await pass(0);
+      }
+      delayTouch = null;
+      mouse("pointerdown", 10);
+      await pass(0);
+      mouse("pointerup", 10);
+      mouse("click", 10);
+      expect(clicked).toHaveBeenCalledOnce();
+    });
+
+    it("still drops the press when something else changed the decision", async () => {
+      const { clicks, mouse } = await pressThenClick();
+      install(5, 20);
+      mouse("pointerup", 70);
+      mouse("click", 70);
+      expect(clicks[1]).not.toHaveBeenCalled();
+    });
   });
 
   it("counts one touch when the mouse goes from its press on the picture straight onto the live card", async () => {

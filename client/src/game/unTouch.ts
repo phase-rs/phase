@@ -1,6 +1,6 @@
 import type { GameAction, ObjectIncarnationRef } from "../adapter/types.ts";
 import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
-import { carryOwnTouch, isPressCancel, onConsumedEnd, picturedData, seatReplayOf } from "../components/board/seatActivation.ts";
+import { carryOwnTouch, carryPictures, isPressCancel, onConsumedEnd, picturedData, seatReplayOf, touchOrigin } from "../components/board/seatActivation.ts";
 import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
 /**
@@ -44,6 +44,8 @@ interface PictureContact {
   counted: boolean;
   /** Whether the pointer has since lifted, left the window or moved off that card. */
   left: boolean;
+  /** The live card a replayed press reached, which can lie where the picture shows none. */
+  reached: HTMLElement | null;
 }
 
 /** The contact each pointer is in on a seat's still picture, if it has pressed there. */
@@ -128,8 +130,12 @@ function sendTouch(pointerId: number, target: ObjectIncarnationRef): void {
     type: "UnAction",
     data: { action: { type: "TouchObject", data: { target } } },
   };
+  const origin = touchOrigin();
   void dispatchActionWithOutcome(action).then((outcome) => {
-    if (outcome.status === "applied") carryOwnTouch(pointerId, target);
+    if (outcome.status === "applied") {
+      carryOwnTouch(pointerId, target);
+      carryPictures(target, origin);
+    }
     if (outcome.status === "refused") reportActionError(outcome.error, action);
   });
 }
@@ -272,6 +278,8 @@ function pointerOverHit(
   if (element && isOnPicture(element)) {
     const shown = touchableShown(element, clientX, clientY);
     if (shown === undefined) return;
+    const reached = pictureContacts.get(pointerId)?.reached;
+    if (shown === null && reached && cardFaceContainsPoint(reached, clientX, clientY)) return;
     if (!isSameObject(overByPointer.get(pointerId), shown)) overByPointer.set(pointerId, null);
     if (!isSameObject(pictureContacts.get(pointerId)?.shown, shown)) leavePictureContact(pointerId);
     return;
@@ -374,7 +382,7 @@ function onPointerDown(event: PointerEvent): void {
   let contact = pictureContacts.get(pointerId);
   if (!contact) {
     const shown = touchableShown(element, event.clientX, event.clientY) ?? null;
-    contact = { shown, counted: shown !== null && isSameObject(overByPointer.get(pointerId), shown), left: false };
+    contact = { shown, counted: shown !== null && isSameObject(overByPointer.get(pointerId), shown), left: false, reached: null };
     pictureContacts.set(pointerId, contact);
   }
   contactOfPress.set(event, contact);
@@ -393,6 +401,7 @@ function onReplayedPress(event: PointerEvent, original: Event): void {
   contact.counted = true;
   if (!contact.left) {
     contact.shown = target;
+    contact.reached = (event.target as Element).closest<HTMLElement>(`[${PERMANENT_CARD_ATTRIBUTE}]`);
     overByPointer.set(event.pointerId, target);
   }
   sendTouch(event.pointerId, target);

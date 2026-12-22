@@ -2,7 +2,7 @@ import { type RefObject, useLayoutEffect, useRef } from "react";
 
 import {
   COPIED_SURFACES, isPressCancel, markPictured, markSeatReplay, onConsumedEnd, PRESS_TARGET, pressIdentity, pressPath,
-  type PressIdentity, seatAuthority, type SeatActivationTracker, sendPressCancel, trackSeatActivations, uniqueRelease,
+  type PressIdentity, seatAuthority, type SeatActivationTracker, sendPressCancel, trackSeatActivations, uniqueRelease, trackPictureAuthority,
 } from "./seatActivation.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 
@@ -245,12 +245,14 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       restore(cover.dataset.zoom ?? "");
       abandon();
     };
+    let untrackAuthority = () => {};
     const release = () => {
       window.removeEventListener("keydown", onKey, true);
       liveEvents?.abort();
       liveEvents = undefined;
       // The picture owns the queue, not the lifetime of a native capture.
       if (cover) activations.cancelStale();
+      untrackAuthority();
       gestures.clear();
       current.clear();
       queue.length = 0;
@@ -266,6 +268,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       if (cover || !seat) return;
       const copy = content.cloneNode(true) as HTMLElement;
       const stillCurrent = seatAuthority(content, seat);
+      untrackAuthority = trackPictureAuthority(stillCurrent);
       // The copy is a picture, not a second board: no lookup of a card may find it.
       for (const node of copy.querySelectorAll(COPIED_SURFACES)) node.setAttribute("data-board-surface", "");
       for (const node of [copy, ...copy.querySelectorAll("*")]) {
