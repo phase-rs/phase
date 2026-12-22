@@ -1180,7 +1180,10 @@ fn reload_at_prompt(board: &GameState, prompt: &WaitingFor) -> GameState {
 }
 
 /// CR 702.61a + CR 602.2b: `activate` opens `prompt_kind` for P1's `source`.
-/// Saved there and loaded, the prompt still publishes and accepts Grizzly Bears.
+/// Saved there and loaded, the prompt still publishes and accepts its creatures:
+/// crew and saddle tap any number of them (CR 702.122a, CR 702.171a), so both can
+/// pay even though either is enough; station taps one (CR 702.184a); equip taps
+/// none.
 /// With a split-second spell on the stack it publishes cancel and nothing else,
 /// and that choice returns priority with nothing paid.
 fn check_restored_prompt_on_typed_surface(
@@ -1195,7 +1198,7 @@ fn check_restored_prompt_on_typed_surface(
     let source = scenario.add_real_card(P1, source, Zone::Battlefield, db);
     let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     // Equip opens a prompt only when there is more than one creature to choose.
-    scenario.add_real_card(P1, "Fathom Seer", Zone::Battlefield, db);
+    let seer = scenario.add_real_card(P1, "Fathom Seer", Zone::Battlefield, db);
     let mut runner = build_on_p1_turn(scenario);
     let main_phase = runner.state().clone();
     p0_answers_with_split_second_bolt(&mut runner, bolt);
@@ -1206,27 +1209,55 @@ fn check_restored_prompt_on_typed_surface(
     assert_eq!(opener.waiting_for_kind(), prompt_kind);
     let prompt = opener.state().waiting_for.clone();
 
-    // Legal: Grizzly Bears is published and accepted.
+    // Legal: the creatures are published and accepted.
     let mut legal = reload_at_prompt(&main_phase, &prompt);
     assert_eq!(legal.waiting_for, prompt);
     let (opportunity, _) = typed_opportunity(&legal);
-    let names_bears = |choice: &&InteractionChoice| {
-        choice.surfaces.iter().any(|surface| {
-            matches!(surface, InteractionPresentationSurface::Object { reference, .. }
-                if *reference == bears.0.to_string())
-        })
+    let choice_for = |choices: &[InteractionChoice], creature: ObjectId| {
+        choices
+            .iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(surface, InteractionPresentationSurface::Object { reference, .. }
+                        if *reference == creature.0.to_string())
+                })
+            })
+            .unwrap_or_else(|| panic!("{prompt_kind}: {creature:?} is not in {choices:?}"))
+            .id
+            .clone()
     };
-    let response = match &opportunity.response {
-        InteractionOpportunityResponse::Schema {
-            spec: InteractionResponseSpec::Select { .. },
-            candidates,
-        } => InteractionResponse::Select {
-            choice_ids: vec![candidates.iter().find(names_bears).unwrap().id.clone()],
-        },
-        InteractionOpportunityResponse::ExactChoices { choices } => InteractionResponse::Choose {
-            choice_id: choices.iter().find(names_bears).unwrap().id.clone(),
-        },
-        other => panic!("{prompt_kind}: unexpected response {other:?}"),
+    let (response, tapped) = match (prompt_kind, &opportunity.response) {
+        (
+            "CrewVehicle" | "SaddleMount",
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::Select { .. },
+                candidates,
+            },
+        ) => (
+            InteractionResponse::Select {
+                choice_ids: vec![choice_for(candidates, bears), choice_for(candidates, seer)],
+            },
+            vec![bears, seer],
+        ),
+        (
+            "StationTarget",
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::Select { .. },
+                candidates,
+            },
+        ) => (
+            InteractionResponse::Select {
+                choice_ids: vec![choice_for(candidates, bears)],
+            },
+            vec![bears],
+        ),
+        ("EquipTarget", InteractionOpportunityResponse::ExactChoices { choices }) => (
+            InteractionResponse::Choose {
+                choice_id: choice_for(choices, bears),
+            },
+            vec![],
+        ),
+        (_, other) => panic!("{prompt_kind}: unexpected response {other:?}"),
     };
     submit_interaction(
         &mut legal,
@@ -1236,17 +1267,19 @@ fn check_restored_prompt_on_typed_surface(
             response,
         },
     )
-    .expect("a legal restored prompt accepts its creature");
+    .expect("a legal restored prompt accepts its creatures");
     assert_eq!(legal.stack.len(), 1);
     assert!(matches!(
         legal.stack.last().unwrap().kind,
         StackEntryKind::KeywordAction { .. }
     ));
-    assert_eq!(
-        legal.objects[&bears].tapped,
-        prompt_kind != "EquipTarget",
-        "{prompt_kind}"
-    );
+    for creature in [bears, seer] {
+        assert_eq!(
+            legal.objects[&creature].tapped,
+            tapped.contains(&creature),
+            "{prompt_kind}: {creature:?}"
+        );
+    }
     assert_p1_priority(&legal);
 
     // Under split second: only cancel is published.
