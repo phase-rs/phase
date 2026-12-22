@@ -361,6 +361,49 @@ describe("PlayerHand slim hold patch", () => {
 });
 
 describe("handHoldPatchGeometry", () => {
+  it.each([
+    { name: "a strip under its neighbour", from: 100, to: 163, at: 120 },
+    { name: "the pointer on its first pixel", from: 100, to: 163, at: 100 },
+    { name: "the pointer on its last pixel", from: 100, to: 163, at: 163 },
+    { name: "a card shown whole", from: 100, to: 100 + CARD_WIDTH - 1, at: 130 },
+  ])("finds the painted edges to the pixel, in few hit tests: $name", ({ from, to, at }) => {
+    appendBar();
+    const layer = document.createElement("div");
+    layer.getBoundingClientRect = () => rect(100, 300, LAYER_WIDTH, 400);
+    const card = document.createElement("div");
+    card.getBoundingClientRect = () => rect(100, 580, CARD_WIDTH, 190);
+    Object.defineProperty(card, "offsetWidth", { value: CARD_WIDTH });
+    const hit = vi.spyOn(document, "elementFromPoint").mockImplementation((x) => x >= from && x <= to ? card : null);
+    try {
+      const patch = handHoldPatchGeometry(layer, { x: at, y: 600 }, card)!;
+      const xs = String(patch.clipPath).slice("polygon(".length, -1).split(", ").map((pair) => 100 + Number(patch.left) + Number.parseFloat(pair));
+      // The last two corners of the seam, below the few pixels kept for the pointer.
+      expect(xs[5]).toBe(from);
+      expect(xs[4]).toBe(to + 1);
+      // Each one makes the browser lay the page out, inside the first frame of the lift.
+      expect(hit.mock.calls.length).toBeLessThan(100);
+    } finally {
+      hit.mockRestore();
+    }
+  });
+
+  it("stops at something that covers the middle of the card's row", () => {
+    appendBar();
+    const layer = document.createElement("div");
+    layer.getBoundingClientRect = () => rect(100, 300, LAYER_WIDTH, 400);
+    const card = document.createElement("div");
+    card.getBoundingClientRect = () => rect(100, 580, CARD_WIDTH, 190);
+    Object.defineProperty(card, "offsetWidth", { value: CARD_WIDTH });
+    const hit = vi.spyOn(document, "elementFromPoint").mockImplementation((x) =>
+      x >= 100 && x < 100 + CARD_WIDTH && !(x >= 143 && x < 150) ? card : null);
+    try {
+      const patch = handHoldPatchGeometry(layer, { x: 120, y: 600 }, card)!;
+      expect(100 + Number(patch.left) + Number(patch.width)).toBe(143);
+    } finally {
+      hit.mockRestore();
+    }
+  });
+
   it("keeps the hover point inside the patch when the projected seam crosses the tilted tip", () => {
     appendBar();
     const layer = document.createElement("div");
