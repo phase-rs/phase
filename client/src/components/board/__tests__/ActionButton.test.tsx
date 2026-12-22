@@ -918,8 +918,41 @@ describe("ActionButton", () => {
       expect(kept.get(101) ?? null).toBeNull();
     });
 
+    it("stays open with every target when a teammate takes over the same declaration", () => {
+      chooseAndCancel();
+      // The team's attack, declared by a teammate's seat; this player may submit it too.
+      const team = (seat: number, owners: number[]) => {
+        const wf = prompt({ player: seat });
+        act(() => useGameStore.setState(({ gameState }) => ({
+          waitingFor: wf,
+          gameState: {
+            ...gameState!, waiting_for: wf, active_player: seat,
+            derived: {
+              ...gameState!.derived, unique_authorized_submitter: null,
+              declare_attackers_decision_bindings: owners.map((owner) => ({ semantic_owner: owner, authorized_actor: owner })),
+            },
+          } as never,
+        })));
+      };
+      team(3, [3, 4, 0]);
+      act(() => useUiStore.getState().selectAllAttackers([100, 101]));
+      open();
+      click("Distribute");
+      click("Even Split All");
+      team(4, [4, 0]);
+      expect(isOpen()).toBe(true);
+      expect(enabled("Declare 2 Attackers")).toBe(true);
+    });
+
+    it("closes when the next declaration is another turn's", () => {
+      chooseAndCancel();
+      open();
+      act(() => useGameStore.setState(({ gameState }) => ({ gameState: { ...gameState!, turn_number: gameState!.turn_number + 1 } })));
+      expect(isOpen()).toBe(false);
+    });
+
     it.each([
-      { change: "another seat declares", wf: prompt({ player: 1 }), over: {} },
+      { change: "a seat this player can't act for declares", wf: prompt({ player: 1 }), over: {} },
       { change: "another game starts", wf: prompt(), over: { gameSessionGeneration: 99 } },
     ])("closes when $change", ({ wf, over }) => {
       chooseAndCancel();

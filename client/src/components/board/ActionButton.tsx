@@ -215,12 +215,13 @@ export function ActionButton() {
   // activation left the button unfocused.
   const confirmAttackersRef = useRef<HTMLButtonElement>(null);
   // The window closes with the attack buttons: when the attack is over, is no longer this player's
-  // to declare, or belongs to another seat or game. Anything else that changes meanwhile (a new
+  // to declare, or belongs to another turn or game. Anything else that changes meanwhile (a new
   // token, an untapped creature, a departed opponent) leaves it open; the window itself drops a
-  // target that is gone.
+  // target that is gone. The seat the prompt names is no sign of another attack: when it leaves,
+  // a teammate takes over the same declaration (CR 805.10b).
   const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
-  const attackSeat = mode === "combat-attackers" && waitingFor?.type === "DeclareAttackers" ? waitingFor.data.player : null;
-  useLayoutEffect(() => setShowTargetPicker(false), [attackSeat, gameSessionGeneration]);
+  const attackTurn = mode === "combat-attackers" ? gameState?.turn_number : null;
+  useLayoutEffect(() => setShowTargetPicker(false), [attackTurn, gameSessionGeneration]);
   const isMultiTarget = hasMultipleAttackTargets(gameState);
   const validAttackTargets = getValidAttackTargets(gameState);
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
