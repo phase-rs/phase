@@ -275,6 +275,7 @@ test("declaring attackers outlines eligible cards and draws chosen attack arrows
 // Red proof: useArrowFocusTarget.ts answering at once, or for a card without arrows.
 test("the mouse crossing nine cards fades no attack arrow; resting on an attacker steps the other one back", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.clock.install();
   await load(page, 4, "attack", false, "art_crop", true);
   await point(page, card(page, 100));
   await point(page, card(page, 101));
@@ -297,44 +298,24 @@ test("the mouse crossing nine cards fades no attack arrow; resting on an attacke
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   }));
   expect(stops).toHaveLength(9);
+  // The page's clock stands still between the steps, so a slow machine can't turn a
+  // passing mouse into a resting one.
   await page.mouse.move(5, 540);
-  await page.evaluate(() => {
-    const seen = { lowest: 1, cards: new Set<string>(), stop: false, lastMove: 0, longestPause: 0 };
-    (window as unknown as { __crossing: typeof seen }).__crossing = seen;
-    document.addEventListener("pointerover", (event) => {
-      const id = (event.target as Element).closest("[data-object-id]")?.getAttribute("data-object-id");
-      if (id) seen.cards.add(id);
-      if (seen.lastMove) seen.longestPause = Math.max(seen.longestPause, event.timeStamp - seen.lastMove);
-      seen.lastMove = event.timeStamp;
-    }, true);
-    const read = () => {
-      for (const element of Array.from(document.querySelectorAll("[data-arrow-key]"))) {
-        seen.lowest = Math.min(seen.lowest, Number(getComputedStyle(element).opacity));
-      }
-      if (!seen.stop) requestAnimationFrame(read);
-    };
-    read();
-  });
-  // A slow machine can hold the mouse on a card long enough to be a real rest; cross again then.
-  for (let attempt = 0; attempt < 8; attempt++) {
-    await page.evaluate(() => {
-      const seen = (window as unknown as { __crossing: { lowest: number; cards: Set<string>; lastMove: number; longestPause: number } }).__crossing;
-      Object.assign(seen, { lowest: 1, lastMove: 0, longestPause: 0 });
-      seen.cards.clear();
-    });
-    for (const stop of stops) await page.mouse.move(stop.x, stop.y);
-    await page.mouse.move(5, 540);
-    await page.waitForTimeout(600);
-    if (await page.evaluate(() => (window as unknown as { __crossing: { longestPause: number } }).__crossing.longestPause) < 150) break;
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+  const crossed: number[][] = [];
+  for (const [index, stop] of stops.entries()) {
+    await page.mouse.move(stop.x, stop.y);
+    const over = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-object-id]")?.getAttribute("data-object-id"), stop);
+    expect(Number(over), "the mouse is on the card").toBe(row[index]);
+    await page.clock.runFor(50);
+    // The browser's own fade doesn't follow that clock.
+    await page.waitForTimeout(200);
+    crossed.push([await strength(100), await strength(101)]);
   }
-  const crossing = await page.evaluate(() => {
-    const seen = (window as unknown as { __crossing: { lowest: number; cards: Set<string>; stop: boolean; longestPause: number } }).__crossing;
-    seen.stop = true;
-    return { lowest: seen.lowest, cards: Array.from(seen.cards, Number), longestPause: seen.longestPause };
-  });
-  expect(crossing.cards).toEqual(expect.arrayContaining(row));
-  expect(crossing.longestPause, "the mouse never stood still").toBeLessThan(150);
-  expect(crossing.lowest).toBe(1);
+  await page.mouse.move(5, 540);
+  await page.clock.runFor(600);
+  await page.clock.resume();
+  expect(crossed).toEqual(row.map(() => [1, 1]));
   expect(await arrow(100).evaluate((element) => getComputedStyle(element).transitionDuration)).toBe("0.15s");
 
   // A card without arrows says nothing about the others, however long the mouse stays.
