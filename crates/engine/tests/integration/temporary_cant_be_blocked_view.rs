@@ -344,24 +344,38 @@ fn intrinsic_cant_be_blocked_has_no_temporary_source_name() {
 }
 
 #[test]
-fn legacy_save_without_recorded_public_source_does_not_invent_a_name() {
-    let mut scenario = passage_scenario(None);
-    activate_passage(&mut scenario.runner, scenario.passage, scenario.target);
-    scenario.runner.resolve_top();
-    assert_named_grant(&scenario);
+fn legacy_save_names_only_a_source_still_in_plain_sight() {
+    // The Passage stays in play, returns to its owner's hand, or phases out.
+    for (response, named) in [
+        (None, true),
+        (Some("Boomerang"), false),
+        (Some("Reality Ripple"), false),
+    ] {
+        let mut scenario = passage_scenario(response);
+        activate_passage(&mut scenario.runner, scenario.passage, scenario.target);
+        scenario.runner.resolve_top();
+        if let Some(spell) = scenario.response {
+            resolve_opponent_response(&mut scenario.runner, spell, scenario.passage);
+        }
+        assert_named_grant(&scenario);
 
-    // Simulate the older save writer's missing display field, not a grant
-    // that bypasses the production resolver.
-    let mut legacy = save(&scenario.runner);
-    let grant = legacy["state"]["transient_continuous_effects"][0]
-        .as_object_mut()
-        .expect("saved grant");
-    assert_eq!(grant.remove("public_source_name"), Some(json!(PASSAGE)));
-    let restored = restore(&legacy).expect("restore the older save");
-    assert_wire_status(
-        &restored,
-        scenario.target,
-        scenario.non_target,
-        Some(&json!([{ "kind": "cant_be_blocked" }])),
-    );
+        // Simulate the older save writer's missing display field, not a grant
+        // that bypasses the production resolver.
+        let mut legacy = save(&scenario.runner);
+        let grant = legacy["state"]["transient_continuous_effects"][0]
+            .as_object_mut()
+            .expect("saved grant");
+        assert_eq!(grant.remove("public_source_name"), Some(json!(PASSAGE)));
+        let restored = restore(&legacy).expect("restore the older save");
+        let mut row = json!({ "kind": "cant_be_blocked" });
+        if named {
+            row["source_name"] = json!(PASSAGE);
+        }
+        assert_wire_status(
+            &restored,
+            scenario.target,
+            scenario.non_target,
+            Some(&json!([row])),
+        );
+    }
 }

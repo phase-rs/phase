@@ -171,18 +171,19 @@ fn cause_after_face_down_cast(keyword: engine::types::keywords::Keyword) -> Opti
 /// record left on it would tell the opponent which hidden card was announced.
 #[test]
 fn a_cancelled_face_down_cast_leaves_no_record_on_the_hand_card() {
+    use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::actions::GameAction;
-    use engine::types::game_state::CastPaymentMode;
-    use engine::types::keywords::Keyword;
+    use engine::types::game_state::{CastPaymentMode, CastingVariant};
     use engine::types::mana::{ManaType, ManaUnit};
 
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let card = scenario
-        .add_creature_to_hand(P0, "Face-Down Cast Probe", 4, 4)
-        .with_mana_cost(ManaCost::NoCost)
-        .with_keyword(Keyword::morph(ManaCost::generic(5)))
-        .id();
+    let card = scenario.add_real_card(
+        P0,
+        "Hooded Hydra",
+        Zone::Hand,
+        crate::support::shared_card_db().expect("committed card fixtures"),
+    );
     scenario.with_mana_pool(
         P0,
         (0..3)
@@ -198,7 +199,17 @@ fn a_cancelled_face_down_cast_leaves_no_record_on_the_hand_card() {
             targets: vec![],
             payment_mode: CastPaymentMode::Manual,
         })
-        .expect("announce the face-down cast");
+        .expect("announce the cast");
+    // CR 702.37c: of the ways to cast it, choose face down for {3}.
+    if let WaitingFor::CastingVariantChoice { options, .. } = &runner.state().waiting_for {
+        let index = options
+            .iter()
+            .position(|option| option.variant == CastingVariant::FaceDown)
+            .expect("Hooded Hydra's morph offers the face-down cast");
+        runner
+            .act(GameAction::ChooseCastingVariant { index })
+            .expect("choose the face-down cast");
+    }
     assert!(
         matches!(
             runner.state().waiting_for,

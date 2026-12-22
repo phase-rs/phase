@@ -44376,7 +44376,8 @@ pub struct TransientContinuousEffect {
     #[serde(default)]
     pub source_name: String,
     /// Face-up public name at installation, if the source's identity was proven.
-    /// Display only; old saves cannot reconstruct that evidence from `source_name`.
+    /// Display only. An older save lacks it, and `source_name` is no such evidence: the view
+    /// then names only a source that is still in plain sight.
     #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
     pub public_source_name: DisplayOnly<Option<String>>,
     /// CR 109.5 + CR 701.21a: the installer-resolved actor this effect's

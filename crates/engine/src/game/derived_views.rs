@@ -3474,13 +3474,28 @@ fn transient_effect_by_id<'a>(
 /// The viewer filter has already cleared any recorded name whose storage id
 /// would identify a face-down source.
 fn public_transient_grant_source_name<'a>(
+    state: &'a GameState,
     recipient: &GameObject,
     effect: &'a TransientContinuousEffect,
 ) -> Option<&'a str> {
     if recipient.is_phased_out() || effect.source_id == recipient.id {
         return None;
     }
-    effect.public_source_name.get().as_deref()
+    effect.public_source_name.get().as_deref().or_else(|| {
+        // A game saved before the name was recorded: read it from a source everyone
+        // can see, if that permanent has been there since before the effect began
+        // (CR 613.7). A pile with a face-down component may owe the effect to that card.
+        state
+            .objects
+            .get(&effect.source_id)
+            .filter(|source| {
+                source.is_phased_in_permanent()
+                    && !source.face_down
+                    && source.component_face_down != Some(true)
+                    && source.timestamp <= effect.timestamp
+            })
+            .map(|source| source.name.as_str())
+    })
 }
 
 /// Read names only from a viewer projection. Static origins identify the exact
@@ -3506,7 +3521,7 @@ fn public_grant_source_name<'a>(
         }
         KeywordGrantSource::Transient(id) => {
             let effect = transient_effect_by_id(state, transient_by_id, id)?;
-            public_transient_grant_source_name(recipient, effect)
+            public_transient_grant_source_name(state, recipient, effect)
         }
         KeywordGrantSource::Unnamed | KeywordGrantSource::Unknown => None,
     }
@@ -3702,7 +3717,7 @@ fn permanent_status_rows(
     if cant_be_blocked || temporary.is_some() {
         rows.push(CantBeBlocked {
             source_name: temporary
-                .and_then(|effect| public_transient_grant_source_name(object, effect))
+                .and_then(|effect| public_transient_grant_source_name(state, object, effect))
                 .map(str::to_owned),
         });
     }
@@ -3733,7 +3748,7 @@ mod keyword_origin_tests {
             ObjectId(1),
             CardId(1),
             PlayerId(0),
-            "Keyword witness".to_owned(),
+            "Grizzly Bears".to_owned(),
             Zone::Battlefield,
         );
         object.keywords = keywords;

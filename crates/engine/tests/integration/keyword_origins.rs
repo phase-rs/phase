@@ -561,21 +561,13 @@ fn phased_out_keywords_are_unknown_after_load_until_phase_in() {
 }
 
 #[test]
-fn identical_tokens_share_one_ordered_keyword_list() {
+fn identical_creatures_share_one_ordered_keyword_list() {
     let mut scenario = scenario(&[]);
-    let tokens: Vec<_> = (0..200)
-        .map(|_| {
-            scenario
-                .add_creature(P0, "Bird", 1, 1)
-                .with_keyword(Keyword::Flying)
-                .id()
-        })
+    let hawks: Vec<_> = (0..200)
+        .map(|_| card(&mut scenario, "Suntail Hawk", Zone::Battlefield))
         .collect();
     let angel = card(&mut scenario, "Serra Angel", Zone::Battlefield);
-    let mut runner = build(scenario);
-    for token in &tokens {
-        runner.state_mut().objects.get_mut(token).unwrap().is_token = true;
-    }
+    let runner = build(scenario);
     let filtered = projected(runner.state(), Some(P0));
     let views = derive_views(&filtered, Some(P0));
     let again = derive_views(&filtered, Some(P0));
@@ -583,9 +575,9 @@ fn identical_tokens_share_one_ordered_keyword_list() {
     assert_eq!(views, again);
     assert_eq!(views.keyword_lists.len(), 2);
     assert!(views.preview_only_keywords.is_empty());
-    assert_eq!(views.keyword_markers.len(), tokens.len() + 1);
-    for token in tokens {
-        let index = views.keyword_markers.get(&token);
+    assert_eq!(views.keyword_markers.len(), hawks.len() + 1);
+    for hawk in hawks {
+        let index = views.keyword_markers.get(&hawk);
         assert_eq!(index, Some(&0));
         assert_eq!(
             list(&views, index),
@@ -889,6 +881,31 @@ fn mothers_latched_public_name_survives_either_bounce_timing_but_not_face_down()
                 .all(|effect| effect.public_source_name.is_none()));
         }
     }
+}
+
+#[test]
+fn legacy_save_names_a_keyword_source_still_in_plain_sight() {
+    let mut scenario = scenario(&[]);
+    let bears = card(&mut scenario, "Grizzly Bears", Zone::Battlefield);
+    let mother = card(&mut scenario, "Mother of Runes", Zone::Battlefield);
+    let mut runner = build(scenario);
+    activate_mother(&mut runner, mother, bears);
+    finish_mother(&mut runner);
+    let mut save = serde_json::to_value(runner.state()).unwrap();
+    for effect in save["transient_continuous_effects"].as_array_mut().unwrap() {
+        assert!(effect
+            .as_object_mut()
+            .unwrap()
+            .remove("public_source_name")
+            .is_some());
+    }
+    let old: GameState = serde_json::from_value(save).unwrap();
+    assert_rows(
+        &old,
+        bears,
+        &[granted(protection(ManaColor::Red), Some("Mother of Runes"))],
+        &[],
+    );
 }
 
 #[test]
