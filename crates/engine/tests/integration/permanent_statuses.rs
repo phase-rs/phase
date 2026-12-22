@@ -384,28 +384,15 @@ fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
         assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
         assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
 
-        // CR 730.2f: Break Open turns up every component, so the marks are public now.
+        // Break Open turns the pile up, but the card under it is not brought back, so it
+        // publishes nothing of that card.
         fund(&mut runner, P1, &[Red, Colorless]);
         runner.act(GameAction::PassPriority).unwrap();
         runner.cast(open).target_object(host).commit();
         pass_round(&mut runner);
         assert_eq!(runner.state().objects[&open].zone, Zone::Graveyard);
-        let pile = &runner.state().objects[&host];
-        assert_eq!(
-            (
-                pile.face_down,
-                pile.component_face_down,
-                pile.face_down_marks_public
-            ),
-            (false, None, None)
-        );
-        let blocked = CantBeBlocked { source_name: None };
-        let rows = if name == CLASS {
-            [blocked, ClassLevel { level: 1 }]
-        } else {
-            [Case, blocked]
-        };
-        assert_rows(runner.state(), host, &rows);
+        assert!(!runner.state().objects[&host].face_down);
+        assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
     }
 }
 
