@@ -132,6 +132,17 @@ describe("Un-card touches and the stack's moving bubble", () => {
     expect(dispatched).toEqual([touchAction]);
   });
 
+  it("a window that moves a bare card under a mouse resting on the bubble touches nothing", () => {
+    covers = (x) => x <= 10;
+    send("pointermove", 1, "mouse", 9);
+    send("pointermove", 1, "mouse");
+    // The mouse stays at its screen point; the page under it is another one now.
+    card.dispatchEvent(new PointerEvent("pointerover", {
+      bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", clientX: 40, screenX: 200, screenY: 300,
+    }));
+    expect(dispatched).toEqual([]);
+  });
+
   it("a bubble that slides over a still mouse and off again leaves its one touch", () => {
     bubbleLeaves();
     send("pointermove", 1, "mouse");
