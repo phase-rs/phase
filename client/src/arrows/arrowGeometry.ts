@@ -157,6 +157,15 @@ export function cardTipPoint(to: Box, { slot, count }: Place, sideways: boolean,
     : { x: to.x + across, y: to.y + lean * to.height * LANDING_SHARE };
 }
 
+/** The edge of a plate that an arrow from here ends at. */
+export function plateEdge(plate: LiveRect, from: Point): "left" | "right" | "top" | "bottom" {
+  const right = plate.left + plate.width;
+  if (from.y >= plate.top && from.y <= plate.top + plate.height && (from.x < plate.left || from.x > right)) {
+    return from.x < plate.left ? "left" : "right";
+  }
+  return from.y < plate.top + plate.height / 2 ? "top" : "bottom";
+}
+
 /** Just outside a seat's plate, level with its life total. */
 export function plateTipPoint(
   plate: LiveRect,
@@ -166,11 +175,10 @@ export function plateTipPoint(
   scale: number,
 ): Point {
   const gap = PLATE_GAP * scale;
-  const right = plate.left + plate.width;
-  const bottom = plate.top + plate.height;
-  if (from.y >= plate.top && from.y <= bottom && (from.x < plate.left || from.x > right)) {
+  const edge = plateEdge(plate, from);
+  if (edge === "left" || edge === "right") {
     return {
-      x: from.x < plate.left ? plate.left - gap : right + gap,
+      x: edge === "left" ? plate.left - gap : plate.left + plate.width + gap,
       y: plate.top + plate.height / 2 + spread(slot, count, PLATE_TIP_SPACING * scale, plate.height),
     };
   }
@@ -182,7 +190,7 @@ export function plateTipPoint(
   const middle = plate.left + half + along * (plate.width - 2 * half);
   return {
     x: middle + slot * step,
-    y: from.y < plate.top + plate.height / 2 ? plate.top - gap : bottom + gap,
+    y: edge === "top" ? plate.top - gap : plate.top + plate.height + gap,
   };
 }
 
@@ -240,8 +248,9 @@ function cross(one: readonly Point[], other: readonly Point[]): boolean {
     for (let j = 1; j < other.length; j++) {
       const c = other[j - 1];
       const d = other[j];
-      if (Math.max(a.x, b.x) < Math.min(c.x, d.x) || Math.max(c.x, d.x) < Math.min(a.x, b.x)) continue;
-      if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) return true;
+      if (Math.max(a.x, b.x) < Math.min(c.x, d.x) || Math.max(c.x, d.x) < Math.min(a.x, b.x)
+        || Math.max(a.y, b.y) < Math.min(c.y, d.y) || Math.max(c.y, d.y) < Math.min(a.y, b.y)) continue;
+      if (side(a, b, c) * side(a, b, d) <= 0 && side(c, d, a) * side(c, d, b) <= 0) return true;
     }
   }
   return false;

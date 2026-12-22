@@ -148,10 +148,18 @@ describe("ArrowLayer", () => {
     return { giant, angel, seat1, seat2, jace };
   }
 
-  it("paints below dialogs and asks for no frames while there is no arrow", () => {
+  it("sits on a level below every dialog", () => {
     twoAttackers();
-    const overlay = document.querySelector("[data-arrow-overlay]");
-    expect(overlay).toHaveClass(GAME_Z_LAYER.combatArrow);
+    const levels = Array.from(document.querySelector("[data-arrow-overlay]")!.classList)
+      .flatMap((name) => /^z-\[?(\d+)\]?$/.exec(name)?.[1] ?? []).map(Number);
+    expect(levels).toHaveLength(1);
+    for (const dialog of ["dialogHost", "modal", "floatingOverlay", "nestedDialog"] as const) {
+      expect(levels[0], dialog).toBeLessThan(Number(/\d+/.exec(GAME_Z_LAYER[dialog])![0]));
+    }
+  });
+
+  it("asks for no frames while there is no arrow", () => {
+    twoAttackers();
     moved();
     expect(frames.size).toBe(0);
   });
@@ -231,6 +239,44 @@ describe("ArrowLayer", () => {
     show(game({ [HILL_GIANT]: ON_JACE }));
     settle();
     expect(bend("100->o50")).toBeCloseTo(alone, 2);
+  });
+
+  it("doesn't go on pointing at the old target while the new one's seat is held", () => {
+    const { jace } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    const seat = document.createElement("div");
+    seat.setAttribute("data-seat-held", "");
+    document.body.append(seat);
+    seat.append(jace);
+    show(game({ [HILL_GIANT]: ON_JACE }));
+    settle();
+    // It ends where Jace last showed, or on his controller's plate.
+    expect(tip("100->o50").x).toBeGreaterThan(500);
+    seat.removeAttribute("data-seat-held");
+    moved();
+    settle();
+    expect(inside(tip("100->o50"), boxes.get(jace)!)).toBe(true);
+  });
+
+  it("glides to another edge of the plate as its card passes the plate's corner", () => {
+    const { giant } = twoAttackers();
+    boxes.set(giant, new DOMRect(900, 0, 160, 80));
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    let before = tip("100->p1");
+    const plate = boxes.get(document.querySelector<HTMLElement>('[data-player-hud="1"]')!)!;
+    expect(before.x).toBeGreaterThan(plate.right);
+    boxes.set(giant, new DOMRect(900, 60, 160, 80));
+    for (let count = 0; count < 25; count++) {
+      moved();
+      frame();
+      const now = tip("100->p1");
+      expect(Math.hypot(now.x - before.x, now.y - before.y), `frame ${count}`).toBeLessThan(plate.width / 3);
+      before = now;
+    }
+    expect(before.y).toBeGreaterThan(plate.bottom);
+    expect(before.x).toBeLessThan(plate.right);
   });
 
   it("turns the same arrow to the attack's new target", () => {

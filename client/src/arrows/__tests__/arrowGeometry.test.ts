@@ -83,13 +83,15 @@ describe("chooseBow", () => {
     expect(chooseBow(from, tip, [], [], [])).toBeCloseTo(80 / 600);
   });
 
-  it("bends two arrows from one place to two targets apart", () => {
-    const [left, right] = [{ x: 50, y: 300 }, { x: 350, y: 300 }];
+  it("bends two arrows from one place to two targets apart when they would cross", () => {
+    const [start, left, right] = [{ x: 215, y: 700 }, { x: 150, y: 100 }, { x: 260, y: 100 }];
     const first = curveOf(from, left, chooseBow(from, left, [], [], []));
-    const second = curveOf({ x: 200, y: 720 }, right, chooseBow({ x: 200, y: 720 }, right, [], [], [first]));
     const at = (curve: typeof first, y: number) => Array.from({ length: 200 }, (_, i) => pointOn(curve, i / 199))
       .reduce((best, point) => (Math.abs(point.y - y) < Math.abs(best.y - y) ? point : best)).x;
-    for (const y of [600, 500, 400, 320]) expect(at(second, y), `at ${y}`).toBeGreaterThan(at(first, y));
+    const unaware = curveOf(start, right, chooseBow(start, right, [], [], []));
+    expect(at(unaware, 400), "on its own the second one crosses the first").toBeLessThan(at(first, 400));
+    const second = curveOf(start, right, chooseBow(start, right, [], [], [first]));
+    for (const y of [650, 550, 450, 400, 300, 200, 130]) expect(at(second, y), `at ${y}`).toBeGreaterThan(at(first, y));
   });
 
   it("bends the other way rather than off the screen", () => {

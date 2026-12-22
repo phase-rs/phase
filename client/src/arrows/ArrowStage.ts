@@ -15,6 +15,7 @@ import {
   drawnPart,
   leanToward,
   outlinePath,
+  plateEdge,
   plateTipPoint,
   stubPoint,
   tailPoint,
@@ -99,8 +100,10 @@ interface Arrow {
   out: number;
   /** The game gave it another target, and the tip has yet to glide there. */
   turned: boolean;
-  /** The tip has yet to glide to another place on the same card. */
+  /** The tip has yet to glide to another place on the same card or plate. */
   shifted: boolean;
+  /** The edge of its plate that the tip is at. */
+  edge: ReturnType<typeof plateEdge> | null;
   bow: number;
   /** It comes from beside its target rather than from above or below. */
   fromBeside: boolean;
@@ -216,6 +219,7 @@ export class ArrowStage {
       out: 0,
       turned: false,
       shifted: false,
+      edge: null,
       bow: 0,
       fromBeside: false,
       sideways: false,
@@ -315,6 +319,8 @@ export class ArrowStage {
     let changed = false;
     const matches = new Map<string, NodeListOf<Element>>();
     for (const arrow of this.arrows.values()) {
+      // What it found belongs to the target it no longer has.
+      if (arrow.turned) arrow.to.found = null;
       for (const [end, selectors, seat] of [
         [arrow.from, arrow.relation.from, undefined],
         [arrow.to, arrow.relation.to, arrow.relation.seat],
@@ -473,6 +479,9 @@ export class ArrowStage {
     // The start is always on its card. The tip glides only to another target or between a
     // card and the plate standing for it; a card built anew takes its arrow along at once.
     from.point = start;
+    const edge = to.found.plate ? plateEdge(target, start) : null;
+    if (edge && arrow.edge && edge !== arrow.edge) arrow.shifted = true;
+    arrow.edge = edge;
     const middle = boxOf(target);
     const landing = { x: (end.x - middle.x) / (middle.width || 1), y: (end.y - middle.y) / (middle.height || 1) };
     if (!to.missing && (arrow.turned || to.onPlate !== to.found.plate)) {
