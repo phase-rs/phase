@@ -694,14 +694,14 @@ mod tests {
     /// the lowest difficulty gets facts only.
     #[test]
     fn star_teaches_the_enemies_only_objective_and_politics() {
-        let brief = brief(FormatConfig::star(), AiDifficulty::Medium);
-        assert!(brief.contains(STAR), "{brief}");
-        assert!(brief.contains("win by defeating your enemies"), "{brief}");
+        let medium = brief(FormatConfig::star(), AiDifficulty::Medium);
+        assert!(medium.contains(STAR), "{medium}");
+        assert!(medium.contains("win by defeating your enemies"), "{medium}");
         assert!(
-            brief.contains("avoid becoming the biggest threat"),
-            "{brief}"
+            medium.contains("avoid becoming the biggest threat"),
+            "{medium}"
         );
-        assert!(!brief.contains(GENERIC_STRATEGY), "{brief}");
+        assert!(!medium.contains(GENERIC_STRATEGY), "{medium}");
 
         let very_easy = brief(FormatConfig::star(), AiDifficulty::VeryEasy);
         assert!(very_easy.contains("Star"), "{very_easy}");
