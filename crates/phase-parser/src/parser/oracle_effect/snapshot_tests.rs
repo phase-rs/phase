@@ -1795,12 +1795,10 @@ fn search_result_guard_does_not_cross_a_mode_boundary() {
     assert!(chain_effects(&modes[0])
         .iter()
         .any(|effect| matches!(effect, Effect::SearchLibrary { .. })));
-    assert!(
-        chain_effects(&modes[1])
-            .iter()
-            .any(|effect| matches!(effect, Effect::ChangeZone { .. })),
-        "positive reach of the existing unrelated-State body policy"
-    );
+    assert!(matches!(
+        chain_effects(&modes[1]).as_slice(),
+        [Effect::Unimplemented { name, .. }] if name == "reveal_outcome_unbound"
+    ));
     assert!(!chain_effects(&modes[1]).iter().any(|effect| matches!(effect, Effect::Unimplemented { name, .. } if name == "search_result_condition")));
 
     let text = format!("Choose one —\n• {REFUSED_ART_SEARCH}\n• If you control a creature, you gain 1 life. Otherwise, draw a card.");
@@ -4794,4 +4792,247 @@ fn every_player_declaring_clause_carries_a_distinct_tag() {
     declared_player_groups(&parsed, &mut reads, &mut tags);
     assert!(reads.is_empty());
     assert_eq!(tags.len(), 2, "{tags:?}");
+}
+
+const DRIFTER_TEXT: &str = "Flying\nYou may look at the top card of your library any time.\nAt the beginning of each combat, you may reveal the top card of your library. If you reveal a creature card this way, this creature becomes a copy of that card until end of turn, except it has flying.";
+
+const WATCH_TEXT: &str = "{T}: Add {C}.\n{2}, {T}: Scry 1, then you may reveal the top card of your library. If a basic land card is revealed this way, put it onto the battlefield tapped. Activate only if an opponent controls at least two more lands than you.";
+
+const PLANE_TEXT: &str = "When you planeswalk to The Maelstrom and at the beginning of your upkeep, you may reveal the top card of your library. If a permanent card is revealed this way, you may put it onto the battlefield. If you revealed a card but didn't put it onto the battlefield, put it on the bottom of your library.\nWhenever chaos ensues, return target permanent card from your graveyard to the battlefield.";
+
+const FISH_TEXT: &str = "(Gain the next level as a sorcery to add its ability.)\nAt the beginning of your upkeep, look at the top card of your library. You may reveal it if it's a land card. Create a 1/1 blue Fish creature token if you revealed it this way. Then draw a card.\n{G}{U}: Level 2\nIf you would create a Fish token, create a 3/3 blue Shark creature token instead.\n{2}{G}{U}: Level 3\nIf you would create a Shark token, create an 8/8 blue Octopus creature token instead.";
+
+#[test]
+fn passive_reveal_binding_watchtower_uses_the_adjacent_object() {
+    let parsed = parse_card(WATCH_TEXT, "Isolated Watchtower", &[], &["Land"]);
+    let scry = &parsed.abilities[1];
+    let reveal = scry.sub_ability.as_deref().expect("reveal after scry");
+    assert!(matches!(
+        reveal.effect.as_ref(),
+        Effect::RevealTop {
+            count: 1,
+            player: TargetFilter::Controller
+        }
+    ));
+    let put = reveal.sub_ability.as_deref().expect("move after reveal");
+    assert!(matches!(
+        put.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
+    assert_eq!(
+        put.condition,
+        Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Land],
+                controller: None,
+                properties: vec![FilterProp::HasSupertype {
+                    value: Supertype::Basic
+                }],
+            }),
+            subject: ObjectScope::Target,
+            subject_slot: None,
+            use_lki: false,
+        })
+    );
+}
+
+fn assert_reveal_ledger_transform(
+    name: &str,
+    text: &str,
+    keywords: &[&str],
+    card_types: Vec<CoreType>,
+    additional_filter: Option<FilterProp>,
+) {
+    let parsed = parse_card(text, name, keywords, &["Creature"]);
+    let look = parsed
+        .triggers
+        .iter()
+        .filter_map(|t| t.execute.as_deref())
+        .find(|root| matches!(root.effect.as_ref(), Effect::Dig { .. }))
+        .expect("upkeep look");
+    let reveal = look.sub_ability.as_deref().expect("reveal after look");
+    assert!(reveal.optional && matches!(reveal.effect.as_ref(), Effect::Reveal { .. }));
+    let transform = reveal
+        .sub_ability
+        .as_deref()
+        .expect("transform after reveal");
+    assert!(matches!(
+        transform.effect.as_ref(),
+        Effect::Transform { .. }
+    ));
+    assert_eq!(
+        transform.condition,
+        Some(AbilityCondition::RevealedHasCardType {
+            card_types,
+            additional_filter,
+            subtype_filter: None,
+        }),
+        "{name}"
+    );
+}
+
+#[test]
+fn passive_reveal_binding_runo_uses_the_ledger_with_mana_value() {
+    assert_reveal_ledger_transform(
+        "Runo Stromkirk",
+        "Flying\nWhen Runo enters, put up to one target creature card from your graveyard on top of your library.\nAt the beginning of your upkeep, look at the top card of your library. You may reveal that card. If a creature card with mana value 6 or greater is revealed this way, transform Runo.",
+        &["Flying"],
+        vec![CoreType::Creature],
+        Some(FilterProp::Cmc { comparator: Comparator::GE, value: QuantityExpr::Fixed { value: 6 } }),
+    );
+}
+
+#[test]
+fn passive_reveal_binding_delver_uses_the_ledger_with_both_types() {
+    assert_reveal_ledger_transform(
+        "Delver of Secrets",
+        "At the beginning of your upkeep, look at the top card of your library. You may reveal that card. If an instant or sorcery card is revealed this way, transform this creature.",
+        &[],
+        vec![CoreType::Instant, CoreType::Sorcery],
+        None,
+    );
+}
+
+#[test]
+fn single_top_reveal_guards_bind_the_immediate_result() {
+    let cases = [
+        (
+            "Vesuvan Drifter",
+            "Creature",
+            DRIFTER_TEXT,
+            TypeFilter::Creature,
+        ),
+        ("Isolated Watchtower", "Land", WATCH_TEXT, TypeFilter::Land),
+        ("The Maelstrom", "Plane", PLANE_TEXT, TypeFilter::Permanent),
+    ];
+    for (name, kind, text, expected) in cases {
+        let keywords: &[&str] = if kind == "Creature" { &["Flying"] } else { &[] };
+        let parsed = parse_card(text, name, keywords, &[kind]);
+        let mut found = 0;
+        for root in parsed
+            .abilities
+            .iter()
+            .chain(parsed.triggers.iter().filter_map(|t| t.execute.as_deref()))
+        {
+            assert!(
+                !crate::parser::oracle::has_unimplemented(root),
+                "{name}: {root:?}"
+            );
+            for node in std::iter::successors(Some(root), |a| a.sub_ability.as_deref()) {
+                if !matches!(node.effect.as_ref(), Effect::RevealTop { count: 1, .. }) {
+                    continue;
+                }
+                found += 1;
+                assert!(node.optional);
+                let consumer = node.sub_ability.as_deref().unwrap();
+                let Some(AbilityCondition::TargetMatchesFilter {
+                    filter: TargetFilter::Typed(filter),
+                    subject: ObjectScope::Target,
+                    use_lki: false,
+                    subject_slot: None,
+                }) = &consumer.condition
+                else {
+                    panic!("{name}: {consumer:?}");
+                };
+                assert!(filter.type_filters.contains(&expected), "{filter:?}");
+                if expected == TypeFilter::Land {
+                    assert!(filter.properties.contains(&FilterProp::HasSupertype {
+                        value: Supertype::Basic
+                    }));
+                }
+                assert_eq!(consumer.optional, kind == "Plane", "{name}");
+                match consumer.effect.as_ref() {
+                    Effect::BecomeCopy { .. } => assert_eq!(expected, TypeFilter::Creature),
+                    Effect::ChangeZone {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    } => assert_ne!(expected, TypeFilter::Creature),
+                    other => panic!("{name}: {other:?}"),
+                }
+            }
+        }
+        assert_eq!(found, if kind == "Plane" { 2 } else { 1 }, "{name}");
+    }
+}
+
+#[test]
+fn single_top_reveal_distinguishes_look_offer_and_performance() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        FISH_TEXT,
+        "Fisher's Talent",
+        &[],
+        &["Enchantment".into()],
+        &["Class".into()],
+    );
+    let look = parsed.triggers[0].execute.as_deref().unwrap();
+    assert!(!crate::parser::oracle::has_unimplemented(look), "{look:?}");
+    assert!(effect_is_bare_private_peek(&look.effect));
+    let reveal = look.sub_ability.as_deref().unwrap();
+    assert!(
+        reveal.optional && matches!(reveal.effect.as_ref(), Effect::RevealTop { count: 1, .. })
+    );
+    assert!(
+        matches!(&reveal.condition, Some(AbilityCondition::RevealedHasCardType { card_types, .. }) if card_types == &[CoreType::Land]),
+        "{:?}",
+        reveal.condition
+    );
+    let token = reveal.sub_ability.as_deref().unwrap();
+    assert!(matches!(token.effect.as_ref(), Effect::Token { .. }));
+    assert!(
+        token
+            .condition
+            .as_ref()
+            .is_some_and(AbilityCondition::is_optional_effect_performed),
+        "{token:?}"
+    );
+    let draw = token.sub_ability.as_deref().unwrap();
+    assert!(matches!(draw.effect.as_ref(), Effect::Draw { .. }) && draw.condition.is_none());
+}
+
+// Synthetic: no printed card has these broken chains. They remove or separate
+// the reveal in Vesuvan Drifter, Isolated Watchtower and Fisher's Talent to
+// check that the guard is refused, never resolved unconditionally.
+#[test]
+fn single_top_reveal_refuses_unbound_guards() {
+    for text in [
+        "Draw a card. If you reveal a creature card this way, gain 1 life.",
+        "Look at the top card of your library. If a basic land card is revealed this way, put it onto the battlefield tapped.",
+        "Look at the top card of your library. Gain 1 life if you revealed it this way.",
+        "Reveal the top card of your library. Draw a card. If you reveal a creature card this way, gain 1 life.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(chain_effects(&def).iter().any(|e| matches!(e, Effect::Unimplemented { name, .. } if name == "reveal_outcome_unbound")), "{text}: {def:?}");
+    }
+}
+
+// The positive case is Isolated Watchtower's printed clause. The refusals are
+// synthetic: no printed card has these malformed descriptions or trailing
+// words. They alter Vesuvan Drifter's and Isolated Watchtower's guards to check
+// full consumption. "was revealed" is Stomping Slabs' tense (a seven-card reveal).
+#[test]
+fn single_top_reveal_consumes_the_whole_description_and_guard() {
+    let (gate, body) = conditions::single_reveal_guard(
+        "If a basic land card is revealed this way, put it onto the battlefield tapped.",
+        conditions::single_reveal_object_condition,
+    )
+    .unwrap();
+    assert_eq!(body, "put it onto the battlefield tapped.");
+    assert!(matches!(gate, AbilityCondition::TargetMatchesFilter {
+        filter: TargetFilter::Typed(TypedFilter { type_filters, properties, .. }), ..
+    } if type_filters == [TypeFilter::Land] && properties == [FilterProp::HasSupertype { value: Supertype::Basic }]));
+    for text in [
+        "If you reveal a creature card this way twice, draw a card.",
+        "If you reveal a creature card painted yesterday this way, draw a card.",
+        "If a basic land card was revealed this way twice, draw a card.",
+        "If a basic land card painted yesterday is revealed this way, draw a card.",
+    ] {
+        assert!(
+            conditions::single_reveal_guard(text, conditions::single_reveal_object_condition)
+                .is_none(),
+            "{text}"
+        );
+    }
 }
