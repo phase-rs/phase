@@ -5346,6 +5346,53 @@ pub(crate) fn matches_target_filter_on_departure(
     )
 }
 
+/// CR 603.6c + CR 603.10: evaluate a non-look-back zone-change half's subject filter against the
+/// moved object as it appears immediately after the event in its destination zone. The live
+/// object supplies the post-move appearance (types, keywords, P/T, colors, owner, controller);
+/// the record's identity and provenance fields (trigger source context for `SelfRef`, cast/play
+/// origin, departure status) are preserved. Falls back to the record when the object is no longer
+/// present in the destination zone.
+pub(crate) fn matches_target_filter_on_zone_change_after_event(
+    state: &GameState,
+    record: &ZoneChangeRecord,
+    licensed: Option<Zone>,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    let after_event_snapshot = state
+        .objects
+        .get(&record.object_id)
+        .filter(|live| {
+            live.zone == record.to_zone
+                && record
+                    .entered_incarnation
+                    .is_none_or(|incarnation| live.incarnation == incarnation)
+        })
+        .map(|live| {
+            live.snapshot_for_zone_change(record.object_id, record.from_zone, record.to_zone)
+        });
+    let Some(mut post_move) = after_event_snapshot else {
+        return matches_target_filter_on_zone_change_record_licensed(
+            state, record, licensed, filter, ctx,
+        );
+    };
+    // The live snapshot supplies the after-event appearance; the move record keeps
+    // the identity and provenance of the object whose zone change this is.
+    post_move.trigger_source_context = record.trigger_source_context.clone();
+    post_move.trigger_definitions = record.trigger_definitions.clone();
+    post_move.cast_from_zone = record.cast_from_zone;
+    post_move.played_from_zone = record.played_from_zone;
+    post_move.departure = record.departure;
+    post_move.departed_face_down = record.departed_face_down;
+    post_move.entered_incarnation = record.entered_incarnation;
+    post_move.turn_zone_change_index = record.turn_zone_change_index;
+    post_move.recorded_turn_number = record.recorded_turn_number;
+    post_move.library_pile_seat = record.library_pile_seat;
+    // `InZone`/`InAnyZone` read the object's current zone on the after-event read.
+    post_move.from_zone = Some(record.to_zone);
+    matches_target_filter_on_zone_change_record_licensed(state, &post_move, licensed, filter, ctx)
+}
+
 /// CR 603.10 + CR 603.6a + CR 611.3c: evaluate an enters observer's subject filter against the
 /// entrant as it existed immediately after its entry event. A settled observation
 /// (`GameState::battlefield_entry_observation`) is authoritative: it is laid over the exact live
@@ -12344,13 +12391,28 @@ fn distinct_door_names([left, right]: [String; 2]) -> Vec<String> {
 
 /// CR 201.2a: one common name suffices, regardless of which object has
 /// additional names. A nameless object cannot match even itself.
+///
+/// CR 613.4c: with no resolving ability in scope, the parent-target referent
+/// falls back to the per-recipient object being modified ("that creature" in
+/// Mirror Box's same-name anthem), mirroring `FilterProp::Another`'s
+/// `recipient_id` branch. A missing recipient keeps the historical fail-closed
+/// `false`.
 fn shares_parent_target_name(
     state: &GameState,
     ability: Option<&ResolvedAbility>,
+    recipient_id: Option<ObjectId>,
     candidate: &[String],
 ) -> bool {
     ability
         .and_then(|ability| parent_target_names(state, ability))
+        .or_else(|| {
+            recipient_id.and_then(|id| {
+                state
+                    .objects
+                    .get(&id)
+                    .map(|obj| live_object_names(obj).into_owned())
+            })
+        })
         .is_some_and(|target| {
             candidate
                 .iter()
@@ -13485,9 +13547,14 @@ fn matches_filter_prop(
         // At runtime, this checks against the source object's name (the event context card).
         FilterProp::SameName => obj.name == source.lki.name,
         // CR 201.2a + CR 708.2a: a face-down creature with no name shares none.
-        FilterProp::SameNameAsParentTarget => {
-            shares_parent_target_name(state, source.ability, &live_object_names(obj))
-        }
+        // CR 613.4c: with no resolving ability, the referent is the
+        // per-recipient object (Mirror Box's "that creature").
+        FilterProp::SameNameAsParentTarget => shares_parent_target_name(
+            state,
+            source.ability,
+            source.recipient_id,
+            &live_object_names(obj),
+        ),
         FilterProp::SameNameAsExiledBySource => {
             crate::game::exile_links::live_links_for_source(state, source.id).any(|link| {
                 state
@@ -14590,8 +14657,15 @@ fn zone_change_record_matches_property(
         // first object target (parent target). Mirrors the live-object evaluator,
         // including its CR 201.2a reading: a nameless record (a face-down
         // permanent that departed, CR 708.2a) shares no name with anything.
+        // CR 613.4c: with no resolving ability, the referent is the
+        // per-recipient object, as in the live evaluator.
         FilterProp::SameNameAsParentTarget => {
-            shares_parent_target_name(state, source.ability, &captured_names(&record.name))
+            shares_parent_target_name(
+                state,
+                source.ability,
+                source.recipient_id,
+                &captured_names(&record.name),
+            )
         }
         // CR 608.2c + CR 400.7j + CR 608.2h: a departed member judged
         // against the resolving ability's selected target reads the same
@@ -17837,6 +17911,7 @@ mod tests {
         if let ProposedEvent::ZoneChange { enter_as_copy, .. } = &mut event {
             *enter_as_copy = Some(Box::new(crate::types::proposed_event::CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: Default::default(),
                 extra_keywords: vec![],
@@ -31523,6 +31598,7 @@ mod tests {
         {
             *enter_as_copy = Some(Box::new(CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: crate::game::game_object::DisplayIdentity {
                     display_source: crate::game::game_object::DisplaySource::Token,

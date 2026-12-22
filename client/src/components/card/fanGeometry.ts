@@ -4,7 +4,8 @@
 // density appropriate to its surface: compact for constrained overlays/mobile,
 // wide for the desktop player hand where adjacent hover targets matter.
 
-export type FanGeometryProfile = "compact" | "wide";
+/** "slim" is the wide profile with MTG Arena's tilt, for the peeking hand. */
+export type FanGeometryProfile = "compact" | "wide" | "slim";
 
 // Signed overlap FRACTION of one card width by which each card slides over the
 // previous one (negative == leftward). Tightens continuously as the row grows so
@@ -13,7 +14,7 @@ export type FanGeometryProfile = "compact" | "wide";
 // budget (`spreadFactor`), so a caller sizing cards to fit a viewport can never
 // drift out of sync with the margin the cards actually render with.
 function overlapFraction(rowSize: number, profile: FanGeometryProfile): number {
-  if (profile === "wide") {
+  if (profile !== "compact") {
     if (rowSize <= 3) return -0.1;
     if (rowSize <= 5) return -0.15;
     if (rowSize <= 7) return -0.25;
@@ -64,7 +65,7 @@ export function getArcCoefficient(
   rowSize: number,
   profile: FanGeometryProfile = "compact",
 ): number {
-  if (profile === "wide") {
+  if (profile !== "compact") {
     if (rowSize <= 7) return 3.5;
     // Flatter desktop arc: keep the outermost drop around 32px.
     const maxDist = (rowSize - 1) / 2;
@@ -89,6 +90,18 @@ export interface FanGeometry {
   arc: (k: number) => number;
 }
 
+/** Axis-aligned bounds of a card rotated and scaled about its centre. Inputs
+ * are layout lengths (CSS px), never the device's backing-store dimensions. */
+export function rotatedCardSize(width: number, height: number, degrees: number, scale = 1) {
+  const radians = degrees * Math.PI / 180;
+  const cos = Math.abs(Math.cos(radians));
+  const sin = Math.abs(Math.sin(radians));
+  return {
+    width: (width * cos + height * sin) * scale,
+    height: (height * cos + width * sin) * scale,
+  };
+}
+
 // Geometry for a whole displayed row as one fan. Overlap, per-card tilt and arc
 // are all sized by the TOTAL number of displayed cards, so a 3-card row tucks
 // into the same tight, angle-clamped arc a 16-card row would, instead of
@@ -103,8 +116,9 @@ export function fanGeometry(
   // Size the SHAPE (tilt + arc) from at least two cards so a lone card still
   // fans (a raw delta of 0 would render flat).
   const shape = Math.max(2, totalCards);
-  const delta = profile === "wide"
-    ? Math.min(4, 24 / (shape - 1))
+  // The slim fan stops widening at 30 degrees; further cards only overlap more.
+  const delta = profile === "slim" ? Math.min(4.5, 30 / (shape - 1))
+    : profile === "wide" ? Math.min(4, 24 / (shape - 1))
     : Math.min(6, 36 / (shape - 1));
   const arcCoeff = getArcCoefficient(shape, profile);
   // Downward parabola (edges drop, center rides highest), clamped at the row's

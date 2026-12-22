@@ -36,6 +36,7 @@ import { presentBoardFlight } from "./spellCast.ts";
 import { presentTokenCreated } from "./tokenCreated.ts";
 import { presentTurnStarted } from "./turnStarted.ts";
 import { presentZoneChanged, quietRemovalPlacement } from "./zoneChanged.ts";
+import { presentTargetsIllegal } from "./targetsIllegal.ts";
 
 const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   GroupedDamageFlurry: presentGroupedDamageFlurry,
@@ -159,6 +160,7 @@ function drawPresentation(effect: StepEffect, context: ChoreographyContext): Dra
  *  motion is off or no visible surface can anchor it. */
 export function presentEffect(effect: StepEffect, context: ChoreographyContext): boolean {
   const { event } = effect;
+  if (event.type === "StackResolved") return presentTargetsIllegal(effect, context);
   const landings = stepLandings(context.stepEffects);
   // Combat blows swing the card from its painted pose (damageDealt.ts); they still report through this step's landings.
   if (event.type === "DamageDealt" && event.data.is_combat) {

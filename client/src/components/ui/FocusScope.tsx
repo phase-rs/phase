@@ -88,6 +88,21 @@ interface FocusScopeManager {
     options?: FocusOptions,
   ) => void;
   flushRestoration: () => void;
+  containsNode: (node: Node) => boolean;
+}
+
+const registeredManagers = new Set<FocusScopeManager>();
+
+// Lets the global shortcut hook ask whether a DOM node belongs to an active
+// scope or one of its portaled branches (e.g. a MenuSelect popup appended to
+// document.body, outside any enclosing [role=dialog] markup).
+// eslint-disable-next-line react-refresh/only-export-components
+export function isInFocusScope(node: Node | null): boolean {
+  if (!node) return false;
+  for (const manager of registeredManagers) {
+    if (manager.containsNode(node)) return true;
+  }
+  return false;
 }
 
 function activeElement(): FocusTarget | null {
@@ -190,6 +205,7 @@ function createFocusScopeManager(): FocusScopeManager {
       ? scopeLayer(layer.parentScopeId)
       : null;
     layers = layers.filter((candidate) => candidate.id !== layer.id);
+    if (layers.length === 0) registeredManagers.delete(manager);
 
     const candidates =
       layer.kind === "scope"
@@ -268,6 +284,7 @@ function createFocusScopeManager(): FocusScopeManager {
 
   const registerLayer = (layer: FocusLayer) => {
     layers.push(layer);
+    registeredManagers.add(manager);
     watchFocusedDescendant(layer);
     return () => unregister(layer);
   };
@@ -507,13 +524,18 @@ function createFocusScopeManager(): FocusScopeManager {
     focusCandidates(null);
   };
 
-  return {
+  const manager: FocusScopeManager = {
     registerScope,
     registerPortalBranch,
     handleKeyDown,
     focusInitial,
     flushRestoration,
+    containsNode: (node) =>
+      activeLayers().some(
+        (layer) => layer.owner.contains(node) || layer.container.contains(node),
+      ),
   };
+  return manager;
 }
 
 interface FocusScopeContextValue {
