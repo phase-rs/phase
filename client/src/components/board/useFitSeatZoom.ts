@@ -19,6 +19,23 @@ const MIN_SEAT_ZOOM = 0.35;
 const ROW_OVERLAP_PX = 0.25;
 /** The most a seat gives up to keep a tilted card's corner off another row's card. */
 const TILT_SHRINK_FLOOR = 0.85;
+/** The least room a row that is folded to one front card may be left with. */
+const FOLDED_ROW_PX = 24;
+
+/**
+ * The room of the folded row a card stands for, if it does. That card takes its size from the room, but only when the row renders
+ * again: while a zoom is being tried it still has the size of the last one, and says nothing about this zoom. The room does,
+ * whatever was tried before. A row that scrolls instead of folding holds its cards at their own size.
+ */
+function foldedRoom(card: Element): DOMRect | undefined {
+  return card.closest('[data-pile-layout]:not([data-pile-layout="scroll"])')?.parentElement?.getBoundingClientRect();
+}
+
+/** Whether every folded row has room for its front card. */
+function foldedRowsHaveRoom(content: HTMLElement): boolean {
+  return Array.from(content.querySelectorAll("[data-pile-layout] [data-permanent-card]"), foldedRoom)
+    .every((room) => room === undefined || room.height >= FOLDED_ROW_PX);
+}
 
 /** Whether every card's place in the layout is inside its row and the seat, and no place in one row lies over one of another. A
  *  tilt, an attacker's slide and a card still travelling are left out (index.css, data-seat-fit-probe): they move or grow with
@@ -41,6 +58,12 @@ function placesFit(content: HTMLElement, countTiltedCorners: boolean): boolean {
   for (const card of content.querySelectorAll<HTMLElement>("[data-permanent-card]")) {
     const rect = card.getBoundingClientRect();
     if (rect.width === 0 || card.parentElement?.closest("[data-permanent-card]")) continue;
+    const room = foldedRoom(card);
+    if (room) {
+      // Its card and the control beside it will share the room: nothing of another row may lie there.
+      placed.push({ rect: room, row: card.closest("[data-battlefield-row]") });
+      continue;
+    }
     let scroller: Element | null = null;
     for (let node = card.parentElement; node && node !== content && !scroller; node = node.parentElement) {
       const css = getComputedStyle(node);
@@ -124,22 +147,32 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       if (zoom) content.style.setProperty("--seat-zoom", zoom);
       else content.style.removeProperty("--seat-zoom");
     };
+    const fits = (countTiltedCorners = false) => {
+      if (!seatFits(content, countTiltedCorners)) return false;
+      if (foldedRowsHaveRoom(content)) return true;
+      // Where even the smallest zoom leaves a folded row too little room, the seat fits without it.
+      const { zoom } = content.style;
+      setZoom(String(MIN_SEAT_ZOOM));
+      const isAttainable = foldedRowsHaveRoom(content);
+      setZoom(zoom);
+      return !isAttainable;
+    };
     // The largest zoom at which the seat fits, no larger than `from` ("" is full size).
     const fit = (from = "") => {
       setZoom(from);
-      if (seatFits(content, true)) return;
+      if (fits(true)) return;
       const top = Number(from || 1);
       // A tilted corner on another row's card is worth a little size, never much: beyond the floor, fit the places alone.
       setZoom(String(Math.min(top, TILT_SHRINK_FLOOR)));
-      const corners = seatFits(content, true);
+      const corners = fits(true);
       setZoom(from);
-      if (!corners && seatFits(content)) return;
+      if (!corners && fits()) return;
       let low = corners ? Math.min(top, TILT_SHRINK_FLOOR) : MIN_SEAT_ZOOM;
       let high = top;
       for (let step = 0; step < 7; step++) {
         const mid = (low + high) / 2;
         setZoom(String(mid));
-        if (seatFits(content, corners)) low = mid;
+        if (fits(corners)) low = mid;
         else high = mid;
       }
       setZoom(String(low));
@@ -492,7 +525,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     // fits steps down from where it is, a few times at most, so it cannot swing back.
     const confirm = (looks = 3) => {
       timer = window.setTimeout(() => {
-        if (looks === 0 || seatFits(content)) return;
+        if (looks === 0 || fits()) return;
         fit(content.style.zoom);
         confirm(looks - 1);
       }, SETTLE_MS);
@@ -522,7 +555,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         hold();
         setZoom("");
         afterRowsResolve(() => {
-          if (seatFits(content, true)) {
+          if (fits(true)) {
             done();
             return;
           }
@@ -531,7 +564,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         });
         return;
       }
-      if (seatFits(content)) {
+      if (fits()) {
         confirm();
         return;
       }
