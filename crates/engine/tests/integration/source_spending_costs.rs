@@ -1,14 +1,15 @@
 //! Activation costs that spend the ability's own source.
 //!
 //! The first group (Sandstone Deadfall, Zombie Assassin, Urborg Panther) pins the
-//! parser fix: a bare "this <type>" leg after "and" names the source (CR 201.5),
+//! parser fix: a bare "this <type>" leg after "and" names the source (CR 700.7),
 //! so the engine pays it with that object and never offers a choice. Before the
 //! fix the leg was an unrestricted filter: Deadfall and Zombie Assassin were
 //! refused at announcement, and Urborg Panther asked for a third sacrifice.
 //!
-//! The rest are whole-card witnesses for stale `cost_wrong` rows. Their costs
-//! already parsed correctly, so they do not fail when the parser fix is reverted;
-//! they are release evidence, not parser gains.
+//! The remaining tests cover stale `cost_wrong` candidates; Quest for Ancient
+//! Secrets tests its trigger only and retains its marker. Their costs already
+//! parsed correctly, so they do not fail when the parser fix is reverted; they
+//! are release evidence, not parser gains.
 //!
 //! Every card with rules text is a printed card with verbatim MTGJSON text.
 //! Permanents and cards with no text ("Synthetic ...") are fillers only.
@@ -18,7 +19,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{Effect, TargetRef};
+use engine::types::ability::{ChosenAttribute, Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::{parse_counter_type, CounterType};
@@ -67,6 +68,13 @@ const HOURGLASS_OF_THE_LOST: &str = "{T}: Add {W}. Put a time counter on this ar
 const OMINOUS_SEAS: &str = "Whenever you draw a card, put a foreshadow counter on this enchantment.\nRemove eight foreshadow counters from this enchantment: Create an 8/8 blue Kraken creature token.\nCycling {2} ({2}, Discard this card: Draw a card.)";
 const UGIN_THE_SPIRIT_DRAGON: &str = "[+2]: Ugin deals 3 damage to any target.\n[−X]: Exile each permanent with mana value X or less that's one or more colors.\n[−10]: You gain 7 life, draw seven cards, then put up to seven permanent cards from your hand onto the battlefield.";
 const TEZZERET_THE_SEEKER: &str = "[+1]: Untap up to two target artifacts.\n[−X]: Search your library for an artifact card with mana value X or less, put it onto the battlefield, then shuffle.\n[−5]: Artifacts you control become artifact creatures with base power and toughness 5/5 until end of turn.";
+
+const REANIMATE: &str = "Put target creature card from a graveyard onto the battlefield under your control. You lose life equal to that card's mana value.";
+const LIFE_AND_LIMB: &str = "All Forests and all Saprolings are 1/1 green Saproling creatures and Forest lands in addition to their other types. (They're affected by summoning sickness.)";
+const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
+const SOL_RING: &str = "{T}: Add {C}{C}.";
+const SEAT_OF_THE_SYNOD: &str = "{T}: Add {U}.";
+const KITESAIL: &str = "Equipped creature gets +1/+0 and has flying.\nEquip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -374,7 +382,7 @@ fn ornithopter_in_hand(s: &mut GameScenario, player: PlayerId) -> ObjectId {
         .id()
 }
 
-fn cast(r: &mut GameRunner, card: ObjectId) {
+fn cast(r: &mut GameRunner, card: ObjectId) -> Vec<GameEvent> {
     let card_id = r.state().objects[&card].card_id;
     act(
         r,
@@ -384,16 +392,77 @@ fn cast(r: &mut GameRunner, card: ObjectId) {
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         },
-    );
+    )
 }
 
 /// Cast a printed spell at `target` and resolve what follows.
-fn cast_at(r: &mut GameRunner, card: ObjectId, target: TargetRef) {
-    cast(r, card);
+fn cast_at(r: &mut GameRunner, card: ObjectId, target: TargetRef) -> Vec<GameEvent> {
+    let mut events = cast(r, card);
     if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
-        choose(r, Some(target));
+        events.extend(choose(r, Some(target)));
     }
-    settle(r);
+    events.extend(settle(r));
+    events
+}
+
+fn destroyed(events: &[GameEvent], id: ObjectId) -> bool {
+    events.iter().any(
+        |event| matches!(event, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == id),
+    )
+}
+
+/// The cards `player` drew, in order.
+fn drawn_by(events: &[GameEvent], player: PlayerId) -> Vec<ObjectId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CardDrawn {
+                player_id,
+                object_id,
+                ..
+            } if *player_id == player => Some(*object_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every damage event `source` dealt, as (recipient, amount).
+fn damage_from(events: &[GameEvent], source: ObjectId) -> Vec<(TargetRef, u32)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                ..
+            } if *source_id == source => Some((target.clone(), *amount)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn added_mana(events: &[GameEvent], source: ObjectId, wanted: ManaType) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::ManaAdded {
+                    source_id,
+                    mana_type,
+                    ..
+                } if *source_id == source && *mana_type == wanted
+            )
+        })
+        .count()
+}
+
+fn has_core_type(r: &GameRunner, id: ObjectId, wanted: CoreType) -> bool {
+    r.state().objects[&id]
+        .card_types
+        .core_types
+        .contains(&wanted)
 }
 
 /// Hand the turn to the other player at the current main phase.
@@ -475,9 +544,12 @@ fn assert_paid(
 
 /// CR 601.2h + CR 701.21a: two lands are chosen, the Deadfall itself is the
 /// third permanent sacrificed, and no other artifact can stand in for it.
+/// CR 508.1k + CR 701.8b: any attacking creature is destroyed, whoever controls
+/// it.
 #[test]
 fn sandstone_deadfall_sacrifices_two_chosen_lands_and_itself() {
-    let stage = |lands: usize| {
+    let stage = |lands: usize, attacking: PlayerId| {
+        let defending = if attacking == P0 { P1 } else { P0 };
         let mut s = table();
         let deadfall = s
             .add_artifact_from_oracle(P0, "Sandstone Deadfall", SANDSTONE_DEADFALL)
@@ -488,16 +560,28 @@ fn sandstone_deadfall_sacrifices_two_chosen_lands_and_itself() {
             .collect();
         let decoy = blank_artifact(&mut s, P0);
         let opposing_land = s.add_basic_land(P1, ManaColor::Green);
-        let first = s.add_vanilla(P0, 2, 2);
-        let second = s.add_vanilla(P0, 3, 3);
-        let idle = s.add_vanilla(P1, 2, 2);
+        let first = s.add_vanilla(attacking, 2, 2);
+        let second = s.add_vanilla(attacking, 3, 3);
+        let idle = s.add_vanilla(attacking, 2, 2);
+        let bystander = s.add_vanilla(defending, 2, 2);
         let mut r = s.build();
+        if attacking == P1 {
+            give_turn(&mut r, P1);
+        }
         r.advance_to_combat();
         r.declare_attackers(&[
-            (first, AttackTarget::Player(P1)),
-            (second, AttackTarget::Player(P1)),
+            (first, AttackTarget::Player(defending)),
+            (second, AttackTarget::Player(defending)),
         ])
         .expect("attack declaration");
+        if attacking == P1 {
+            act(&mut r, GameAction::PassPriority);
+        }
+        assert!(
+            matches!(r.state().waiting_for, WaitingFor::Priority { player: P0 }),
+            "{:?}",
+            r.state().waiting_for
+        );
         (
             r,
             deadfall,
@@ -506,46 +590,52 @@ fn sandstone_deadfall_sacrifices_two_chosen_lands_and_itself() {
             opposing_land,
             first,
             second,
-            idle,
+            [idle, bystander],
         )
     };
 
     // One land cannot pay "two lands", whatever else is around.
-    let (mut r, deadfall, ..) = stage(1);
+    let (mut r, deadfall, ..) = stage(1, P1);
     assert_refused(&mut r, deadfall, 0);
 
-    let (mut r, deadfall, lands, decoy, opposing_land, first, second, idle) = stage(3);
-    let mut events = act(&mut r, activate_action(deadfall, 0));
-    let slots = target_slots(&r);
-    assert!(slots[0].contains(&TargetRef::Object(first)));
-    assert!(slots[0].contains(&TargetRef::Object(second)));
-    assert!(!slots[0].contains(&TargetRef::Object(idle)));
-    events.extend(choose(&mut r, object(first)));
+    for attacking in [P0, P1] {
+        let (mut r, deadfall, lands, decoy, opposing_land, first, second, not_attacking) =
+            stage(3, attacking);
+        let mut events = act(&mut r, activate_action(deadfall, 0));
+        let slots = target_slots(&r);
+        assert!(slots[0].contains(&TargetRef::Object(first)));
+        assert!(slots[0].contains(&TargetRef::Object(second)));
+        for creature in not_attacking {
+            assert!(!slots[0].contains(&TargetRef::Object(creature)));
+        }
+        events.extend(choose(&mut r, object(first)));
 
-    assert_eq!(
-        cost_choices(&r),
-        (PayCostKind::Sacrifice, sorted(lands.clone()), 2)
-    );
-    events.extend(act(
-        &mut r,
-        GameAction::SelectCards {
-            cards: vec![lands[0], lands[1]],
-        },
-    ));
+        assert_eq!(
+            cost_choices(&r),
+            (PayCostKind::Sacrifice, sorted(lands.clone()), 2)
+        );
+        events.extend(act(
+            &mut r,
+            GameAction::SelectCards {
+                cards: vec![lands[0], lands[1]],
+            },
+        ));
 
-    assert_quiet_with_ability_on_stack(&r);
-    assert!(tapped_by(&events, deadfall));
-    for paid in [deadfall, lands[0], lands[1]] {
-        assert_eq!(zone(&r, paid), Zone::Graveyard);
+        assert_quiet_with_ability_on_stack(&r);
+        assert!(tapped_by(&events, deadfall));
+        for paid in [deadfall, lands[0], lands[1]] {
+            assert_eq!(zone(&r, paid), Zone::Graveyard);
+        }
+        for kept in [lands[2], decoy, opposing_land] {
+            assert_eq!(zone(&r, kept), Zone::Battlefield);
+        }
+
+        let resolution = settle(&mut r);
+        assert!(destroyed(&resolution, first), "{resolution:?}");
+        assert_eq!(zone(&r, first), Zone::Graveyard);
+        assert_eq!(zone(&r, second), Zone::Battlefield);
+        assert_quiet(&r);
     }
-    for kept in [lands[2], decoy, opposing_land] {
-        assert_eq!(zone(&r, kept), Zone::Battlefield);
-    }
-
-    settle(&mut r);
-    assert_eq!(zone(&r, first), Zone::Graveyard);
-    assert_eq!(zone(&r, second), Zone::Battlefield);
-    assert_quiet(&r);
 }
 
 fn assert_quiet_with_ability_on_stack(r: &GameRunner) {
@@ -563,6 +653,7 @@ struct ZombieBoard {
     graveyard: Vec<ObjectId>,
     opposing_card: ObjectId,
     decoy: ObjectId,
+    relic: ObjectId,
     boa: ObjectId,
     black: ObjectId,
     murder: ObjectId,
@@ -576,11 +667,19 @@ fn zombie_board(cards: usize) -> ZombieBoard {
         .with_subtypes(vec!["Zombie", "Assassin"])
         .with_mana_cost(parse_mtgjson_mana_cost("{4}{B}"))
         .id();
+    // The second card is not a creature card: any two cards pay the cost.
     let graveyard: Vec<ObjectId> = (0..cards)
-        .map(|_| s.add_creature_to_graveyard(P0, "Synthetic Card", 1, 1).id())
+        .map(|index| {
+            if index == 1 {
+                s.add_artifact_to_graveyard(P0, "Synthetic Relic").id()
+            } else {
+                s.add_creature_to_graveyard(P0, "Synthetic Card", 1, 1).id()
+            }
+        })
         .collect();
     let opposing_card = s.add_creature_to_graveyard(P1, "Synthetic Card", 1, 1).id();
     let decoy = s.add_vanilla(P0, 2, 2);
+    let relic = blank_artifact(&mut s, P1);
     let boa = s
         .add_creature(P1, "River Boa", 2, 1)
         .from_oracle_text_with_keywords(&["Islandwalk"], RIVER_BOA)
@@ -605,6 +704,7 @@ fn zombie_board(cards: usize) -> ZombieBoard {
         graveyard,
         opposing_card,
         decoy,
+        relic,
         boa,
         black,
         murder,
@@ -617,21 +717,43 @@ fn zombie_board(cards: usize) -> ZombieBoard {
 fn zombie_assassin_exiles_two_chosen_cards_and_itself() {
     // Control: the shield does save the Boa from an ordinary destroy.
     let mut control = zombie_board(2);
-    cast_at(
+    let events = cast_at(
         &mut control.runner,
         control.murder,
         TargetRef::Object(control.boa),
     );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::Regenerated { object_id } if *object_id == control.boa
+        )),
+        "{events:?}"
+    );
+    assert!(!destroyed(&events, control.boa));
     assert_eq!(zone(&control.runner, control.boa), Zone::Battlefield);
 
     // One card cannot pay "two cards".
     let mut short = zombie_board(1);
     assert_refused(&mut short.runner, short.zombie, 0);
 
-    // Exactly two cards is enough.
+    // Exactly two cards is enough, one of them not a creature card.
     let mut exact = zombie_board(2);
-    let result = exact.runner.act(activate_action(exact.zombie, 0));
-    assert!(result.is_ok(), "{result:?}");
+    act(&mut exact.runner, activate_action(exact.zombie, 0));
+    choose(&mut exact.runner, object(exact.boa));
+    if matches!(exact.runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+        act(
+            &mut exact.runner,
+            GameAction::SelectCards {
+                cards: exact.graveyard.clone(),
+            },
+        );
+    }
+    assert_quiet_with_ability_on_stack(&exact.runner);
+    for paid in [exact.zombie, exact.graveyard[0], exact.graveyard[1]] {
+        assert_eq!(zone(&exact.runner, paid), Zone::Exile);
+    }
+    let events = settle(&mut exact.runner);
+    assert!(destroyed(&events, exact.boa), "{events:?}");
 
     let ZombieBoard {
         mut runner,
@@ -639,6 +761,7 @@ fn zombie_assassin_exiles_two_chosen_cards_and_itself() {
         graveyard,
         opposing_card,
         decoy,
+        relic,
         boa,
         black,
         ..
@@ -648,6 +771,7 @@ fn zombie_assassin_exiles_two_chosen_cards_and_itself() {
     assert!(slots[0].contains(&TargetRef::Object(boa)));
     assert!(slots[0].contains(&TargetRef::Object(decoy)));
     assert!(!slots[0].contains(&TargetRef::Object(black)));
+    assert!(!slots[0].contains(&TargetRef::Object(relic)));
     events.extend(choose(&mut runner, object(boa)));
 
     let (_, choices, count) = cost_choices(&runner);
@@ -655,7 +779,7 @@ fn zombie_assassin_exiles_two_chosen_cards_and_itself() {
     events.extend(act(
         &mut runner,
         GameAction::SelectCards {
-            cards: vec![graveyard[0], graveyard[2]],
+            cards: vec![graveyard[1], graveyard[2]],
         },
     ));
 
@@ -670,16 +794,17 @@ fn zombie_assassin_exiles_two_chosen_cards_and_itself() {
             ..
         } if *object_id == zombie
     )));
-    for paid in [zombie, graveyard[0], graveyard[2]] {
+    for paid in [zombie, graveyard[1], graveyard[2]] {
         assert_eq!(zone(&runner, paid), Zone::Exile);
     }
-    for kept in [graveyard[1], opposing_card] {
+    for kept in [graveyard[0], opposing_card] {
         assert_eq!(zone(&runner, kept), Zone::Graveyard);
     }
     assert_eq!(zone(&runner, decoy), Zone::Battlefield);
 
     // CR 701.19c: "It can't be regenerated."
-    settle(&mut runner);
+    let resolution = settle(&mut runner);
+    assert!(destroyed(&resolution, boa), "{resolution:?}");
     assert_eq!(zone(&runner, boa), Zone::Graveyard);
     assert_quiet(&runner);
 }
@@ -694,14 +819,14 @@ struct PantherBoard {
     search: usize,
 }
 
-fn panther_board(breathstealers: usize) -> PantherBoard {
+fn panther_board(shadows: usize, breathstealers: usize) -> PantherBoard {
     let mut s = table();
     let panther = s
         .add_creature_from_oracle(P0, "Urborg Panther", 2, 2, URBORG_PANTHER)
         .with_subtypes(vec!["Nightstalker", "Cat"])
         .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}"))
         .id();
-    let shadows = (0..2)
+    let shadows = (0..shadows)
         .map(|_| {
             s.add_creature_from_oracle(P0, "Feral Shadow", 2, 1, "")
                 .from_oracle_text_with_keywords(&["Flying"], FERAL_SHADOW)
@@ -752,8 +877,10 @@ fn panther_board(breathstealers: usize) -> PantherBoard {
 /// only, not the card's first ability.
 #[test]
 fn urborg_panther_sacrifices_both_named_creatures_and_itself() {
-    let mut short = panther_board(0);
-    assert_refused(&mut short.runner, short.panther, short.search);
+    for (shadows, breathstealers) in [(2, 0), (0, 2)] {
+        let mut short = panther_board(shadows, breathstealers);
+        assert_refused(&mut short.runner, short.panther, short.search);
+    }
 
     for find in [true, false] {
         let PantherBoard {
@@ -764,7 +891,7 @@ fn urborg_panther_sacrifices_both_named_creatures_and_itself() {
             unrelated,
             spirit,
             search,
-        } = panther_board(2);
+        } = panther_board(2, 2);
         act(&mut runner, activate_action(panther, search));
         let (kind, choices, count) = cost_choices(&runner);
         assert_eq!(
@@ -777,6 +904,8 @@ fn urborg_panther_sacrifices_both_named_creatures_and_itself() {
                 cards: vec![shadows[0]],
             },
         );
+        // CR 601.2h: the first leg is paid before the second is asked for.
+        assert_eq!(zone(&runner, shadows[0]), Zone::Graveyard);
         let (_, choices, count) = cost_choices(&runner);
         assert_eq!((choices, count), (sorted(breathstealers.clone()), 1));
         let wrong = runner.act(GameAction::SelectCards {
@@ -894,6 +1023,59 @@ fn assert_landfall(name: &str, cost: &str, text: &str) {
     assert_eq!(zone(&r, opposing), Zone::Battlefield);
     assert_eq!(counters(&r, source, &quest), 0);
     assert_quiet(&r);
+
+    let extra = || {
+        let mut s = table();
+        let source = s
+            .add_enchantment_from_oracle(P0, name, text)
+            .with_mana_cost(parse_mtgjson_mana_cost(cost))
+            .id();
+        let reanimate = spell(&mut s, P0, "Reanimate", "{B}", false, REANIMATE);
+        let arbor = s
+            .add_creature_to_graveyard(P1, "Dryad Arbor", 1, 1)
+            .as_land()
+            .as_creature()
+            .with_subtypes(vec!["Forest", "Dryad"])
+            .with_color(vec![ManaColor::Green])
+            .id();
+        let saproling = s
+            .add_creature(P0, "Synthetic Saproling", 1, 1)
+            .with_subtypes(vec!["Saproling"])
+            .id();
+        let limb = s
+            .add_enchantment_to_hand_from_oracle(P0, "Life and Limb", LIFE_AND_LIMB)
+            .with_mana_cost(parse_mtgjson_mana_cost("{3}{G}"))
+            .id();
+        let land = s
+            .add_land_to_hand(P0, "Plains")
+            .as_basic()
+            .with_subtypes(vec!["Plains"])
+            .id();
+        fund(&mut s, P0);
+        (s.build(), source, reanimate, arbor, saproling, limb, land)
+    };
+
+    // A nonbasic land another player owns, entering under your control.
+    let (mut r, source, reanimate, arbor, ..) = extra();
+    cast_at(&mut r, reanimate, TargetRef::Object(arbor));
+    assert_eq!(zone(&r, arbor), Zone::Battlefield);
+    assert_eq!(r.state().objects[&arbor].owner, P1);
+    assert_eq!(r.state().objects[&arbor].controller, P0);
+    assert!(has_core_type(&r, arbor, CoreType::Land));
+    answer_may(&mut r, true);
+    assert_eq!(counters(&r, source, &quest), 1);
+
+    // A permanent already on the battlefield that becomes a land did not enter.
+    let (mut r, source, _, _, saproling, limb, land) = extra();
+    assert!(!has_core_type(&r, saproling, CoreType::Land));
+    cast(&mut r, limb);
+    settle(&mut r);
+    assert!(has_core_type(&r, saproling, CoreType::Land));
+    assert_eq!(counters(&r, source, &quest), 0);
+    assert_quiet(&r);
+    play_land(&mut r, land);
+    answer_may(&mut r, true);
+    assert_eq!(counters(&r, source, &quest), 1);
 }
 
 #[test]
@@ -924,7 +1106,8 @@ fn sunspring_expedition_spends_three_counters_and_itself_for_eight_life() {
     let index = ability(&r, source, |e| matches!(e, Effect::GainLife { .. }));
     assert_refused(&mut r, source, index);
 
-    let (mut r, source, other, land) = stage(2);
+    // Five counters after the land: the cost takes three, not all of them.
+    let (mut r, source, other, land) = stage(4);
     play_land(&mut r, land);
     answer_may(&mut r, true);
     let (mine, theirs) = (r.life(P0), r.life(P1));
@@ -956,27 +1139,48 @@ fn soul_stair_expedition_returns_up_to_two_of_your_creature_cards() {
         let cards: Vec<ObjectId> = (0..3)
             .map(|_| s.add_creature_to_graveyard(P0, "Synthetic Card", 1, 1).id())
             .collect();
-        s.add_artifact_to_graveyard(P0, "Synthetic Relic");
-        s.add_creature_to_graveyard(P1, "Synthetic Card", 1, 1);
-        (s.build(), source, other, cards)
+        let relic = s.add_artifact_to_graveyard(P0, "Synthetic Relic").id();
+        let theirs = s.add_creature_to_graveyard(P1, "Synthetic Card", 1, 1).id();
+        (s.build(), source, other, cards, [relic, theirs])
     };
     let (mut r, source, ..) = stage(2);
     let index = ability(&r, source, |e| matches!(e, Effect::ChangeZone { .. }));
     assert_refused(&mut r, source, index);
 
     for wanted in [0_usize, 1, 2] {
-        let (mut r, source, other, cards) = stage(3);
+        let (mut r, source, other, cards, ineligible) = stage(5);
         let mut events = act(&mut r, activate_action(source, index));
         let slots = target_slots(&r);
         assert_eq!(slots.len(), 2, "no third target may be announced");
         let expected: Vec<TargetRef> = cards.iter().map(|&id| TargetRef::Object(id)).collect();
-        assert_eq!(slots[0].len(), expected.len());
-        assert!(expected.iter().all(|card| slots[0].contains(card)));
-        for &card in cards.iter().take(wanted) {
-            events.extend(choose(&mut r, object(card)));
+        for slot in &slots {
+            assert_eq!(slot.len(), expected.len());
+            assert!(expected.iter().all(|card| slot.contains(card)));
         }
-        while matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
-            events.extend(choose(&mut r, None));
+        let three = r.act(GameAction::SelectTargets {
+            targets: expected.clone(),
+        });
+        assert!(three.is_err(), "{three:?}");
+        for card in ineligible {
+            let wrong = r.act(GameAction::SelectTargets {
+                targets: vec![expected[0].clone(), TargetRef::Object(card)],
+            });
+            assert!(wrong.is_err(), "{wrong:?}");
+        }
+        if wanted == 2 {
+            events.extend(act(
+                &mut r,
+                GameAction::SelectTargets {
+                    targets: expected[..2].to_vec(),
+                },
+            ));
+        } else {
+            for &card in cards.iter().take(wanted) {
+                events.extend(choose(&mut r, object(card)));
+            }
+            while matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+                events.extend(choose(&mut r, None));
+            }
         }
         assert_paid(&r, &events, source, other, "quest", 3);
         settle(&mut r);
@@ -1023,12 +1227,13 @@ fn ior_ruin_expedition_spends_three_counters_and_itself_to_draw_two() {
     let index = ability(&r, source, |e| matches!(e, Effect::Draw { .. }));
     assert_refused(&mut r, source, index);
 
-    let (mut r, source, other, cards, land) = stage(2);
+    let (mut r, source, other, cards, land) = stage(4);
     play_land(&mut r, land);
     answer_may(&mut r, true);
     let events = act(&mut r, activate_action(source, index));
     assert_paid(&r, &events, source, other, "quest", 3);
-    settle(&mut r);
+    let resolution = settle(&mut r);
+    assert_eq!(drawn_by(&resolution, P0), vec![cards[0], cards[1]]);
     assert_eq!(zone(&r, cards[0]), Zone::Hand);
     assert_eq!(zone(&r, cards[1]), Zone::Hand);
     assert_eq!(zone(&r, cards[2]), Zone::Library);
@@ -1094,11 +1299,17 @@ fn quest_for_ancient_secrets_counts_only_cards_put_into_your_graveyard() {
     assert_eq!(counters(&r, quest_source, &quest), 2);
 }
 
-/// Run one attack to the postcombat main phase, accepting every quest prompt,
-/// and report how many there were.
-fn fight(r: &mut GameRunner, attacker: ObjectId, blockers: &[(ObjectId, ObjectId)]) -> usize {
+/// Run one attack to the postcombat main phase, answering every quest prompt
+/// with `accept`, and report how many there were.
+fn fight(
+    r: &mut GameRunner,
+    attacker: ObjectId,
+    defender: PlayerId,
+    blockers: &[(ObjectId, ObjectId)],
+    accept: bool,
+) -> usize {
     r.advance_to_combat();
-    r.declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+    r.declare_attackers(&[(attacker, AttackTarget::Player(defender))])
         .expect("attack declaration");
     let mut prompts = 0;
     for _ in 0..60 {
@@ -1114,7 +1325,7 @@ fn fight(r: &mut GameRunner, attacker: ObjectId, blockers: &[(ObjectId, ObjectId
             }
             WaitingFor::OptionalEffectChoice { player: P0, .. } => {
                 prompts += 1;
-                act(r, GameAction::DecideOptionalEffect { accept: true });
+                act(r, GameAction::DecideOptionalEffect { accept });
             }
             other => panic!("unexpected prompt in combat: {other:?}"),
         }
@@ -1122,7 +1333,8 @@ fn fight(r: &mut GameRunner, attacker: ObjectId, blockers: &[(ObjectId, ObjectId
     panic!("combat did not finish: {:?}", r.state().waiting_for);
 }
 
-/// CR 510.2: only combat damage dealt by your creature to a creature counts.
+/// CR 510.2: only combat damage dealt by your creature to a creature counts,
+/// whether it attacks or blocks.
 #[test]
 fn quest_for_the_gemblades_counts_your_combat_damage_to_creatures() {
     let stage = |attacker_power: i32| {
@@ -1140,27 +1352,53 @@ fn quest_for_the_gemblades_counts_your_combat_damage_to_creatures() {
             .with_subtypes(vec!["Human", "Wizard", "Sorcerer"])
             .with_mana_cost(parse_mtgjson_mana_cost("{2}{U}"))
             .id();
-        (s.build(), source, attacker, blocker, sorcerer)
+        // A powerless opposing attacker for your creature to block.
+        let raider = s.add_vanilla(P1, 0, 5);
+        let guard = s.add_vanilla(P0, 1, 5);
+        (
+            s.build(),
+            source,
+            attacker,
+            blocker,
+            sorcerer,
+            raider,
+            guard,
+        )
     };
     let quest = parse_counter_type("quest");
 
-    let (mut r, source, attacker, blocker, _) = stage(1);
-    assert_eq!(fight(&mut r, attacker, &[(blocker, attacker)]), 1);
+    for accept in [true, false] {
+        let (mut r, source, attacker, blocker, ..) = stage(1);
+        assert_eq!(
+            fight(&mut r, attacker, P1, &[(blocker, attacker)], accept),
+            1
+        );
+        assert_eq!(counters(&r, source, &quest), u32::from(accept));
+    }
+
+    // Your blocker deals the damage.
+    let (mut r, source, _, _, _, raider, guard) = stage(1);
+    give_turn(&mut r, P1);
+    assert_eq!(fight(&mut r, raider, P0, &[(guard, raider)], true), 1);
     assert_eq!(counters(&r, source, &quest), 1);
 
     // Only the other player's creature deals damage.
-    let (mut r, source, attacker, blocker, _) = stage(0);
-    assert_eq!(fight(&mut r, attacker, &[(blocker, attacker)]), 0);
+    let (mut r, source, attacker, blocker, ..) = stage(0);
+    assert_eq!(fight(&mut r, attacker, P1, &[(blocker, attacker)], true), 0);
     assert_eq!(counters(&r, source, &quest), 0);
 
     // Combat damage to a player.
     let (mut r, source, attacker, ..) = stage(1);
-    assert_eq!(fight(&mut r, attacker, &[]), 0);
+    assert_eq!(fight(&mut r, attacker, P1, &[], true), 0);
     assert_eq!(counters(&r, source, &quest), 0);
 
     // Noncombat damage to a creature.
-    let (mut r, source, _, blocker, sorcerer) = stage(1);
-    use_on(&mut r, sorcerer, TargetRef::Object(blocker));
+    let (mut r, source, _, blocker, sorcerer, ..) = stage(1);
+    let events = use_on(&mut r, sorcerer, TargetRef::Object(blocker));
+    assert_eq!(
+        damage_from(&events, sorcerer),
+        vec![(TargetRef::Object(blocker), 1)]
+    );
     assert_eq!(counters(&r, source, &quest), 0);
     assert_quiet(&r);
 }
@@ -1185,12 +1423,16 @@ fn quest_for_the_gemblades_spends_one_counter_and_itself_for_four_counters() {
     let index = ability(&r, source, |e| matches!(e, Effect::PutCounter { .. }));
     assert_refused(&mut r, source, index);
 
-    let (mut r, source, other, mine, theirs) = stage(1);
+    let (mut r, source, other, mine, theirs) = stage(3);
     let mut events = act(&mut r, activate_action(source, index));
-    assert!(target_slots(&r)[0].contains(&TargetRef::Object(theirs)));
+    let slots = target_slots(&r);
+    assert!(slots[0].contains(&TargetRef::Object(theirs)));
+    assert!(!slots[0].contains(&TargetRef::Object(other)));
     events.extend(choose(&mut r, object(mine)));
     assert_paid(&r, &events, source, other, "quest", 1);
     settle(&mut r);
+    assert_eq!(counters(&r, mine, &CounterType::Plus1Plus1), 4);
+    assert_eq!(counters(&r, theirs, &CounterType::Plus1Plus1), 0);
     assert_eq!(pt(&r, mine), (Some(6), Some(6)));
     assert_eq!(pt(&r, theirs), (Some(2), Some(2)));
     assert_quiet(&r);
@@ -1207,6 +1449,21 @@ fn quest_for_the_gravelord_counts_any_creature_dying() {
     let destroy_mine = spell(&mut s, P0, "Murder", "{1}{B}{B}", true, MURDER);
     let destroy_theirs = spell(&mut s, P0, "Murder", "{1}{B}{B}", true, MURDER);
     let destroy_declined = spell(&mut s, P0, "Murder", "{1}{B}{B}", true, MURDER);
+    let destroy_token = spell(&mut s, P0, "Murder", "{1}{B}{B}", true, MURDER);
+    let alarm = spell(
+        &mut s,
+        P0,
+        "Raise the Alarm",
+        "{1}{W}",
+        true,
+        RAISE_THE_ALARM,
+    );
+    let shredder = printed_artifact(&mut s, P0, "Codex Shredder", "{1}", CODEX_SHREDDER);
+    let milled = s
+        .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+        .id();
     let break_artifact = spell(&mut s, P0, "Shatter", "{1}{R}", true, SHATTER);
     let banish = spell(
         &mut s,
@@ -1239,6 +1496,26 @@ fn quest_for_the_gravelord_counts_any_creature_dying() {
     cast_at(&mut r, destroy_theirs, TargetRef::Object(theirs));
     answer_may(&mut r, true);
     assert_eq!(counters(&r, source, &quest), 2);
+
+    // A creature card put into a graveyard from the library did not die.
+    use_on(&mut r, shredder, TargetRef::Player(P0));
+    assert_eq!(zone(&r, milled), Zone::Graveyard);
+    assert_quiet(&r);
+    assert_eq!(counters(&r, source, &quest), 2);
+
+    // A creature token dies too.
+    cast(&mut r, alarm);
+    settle(&mut r);
+    let soldiers = tokens_named(&r, "Soldier");
+    assert_eq!(soldiers.len(), 2);
+    cast_at(&mut r, destroy_token, TargetRef::Object(soldiers[0]));
+    assert_eq!(tokens_named(&r, "Soldier"), {
+        let mut left = soldiers.clone();
+        left.remove(0);
+        left
+    });
+    answer_may(&mut r, true);
+    assert_eq!(counters(&r, source, &quest), 3);
 }
 
 #[test]
@@ -1259,19 +1536,32 @@ fn quest_for_the_gravelord_spends_three_counters_and_itself_for_a_zombie_giant()
     let index = ability(&r, source, |e| matches!(e, Effect::Token { .. }));
     assert_refused(&mut r, source, index);
 
-    let (mut r, source, other) = stage(3);
-    let events = act(&mut r, activate_action(source, index));
+    let (mut r, source, other) = stage(5);
+    let mut events = act(&mut r, activate_action(source, index));
     assert_paid(&r, &events, source, other, "quest", 3);
-    settle(&mut r);
+    events.extend(settle(&mut r));
+    let created = events
+        .iter()
+        .filter(|event| matches!(event, GameEvent::TokenCreated { .. }))
+        .count();
+    assert_eq!(created, 1);
+    assert_eq!(
+        r.state()
+            .objects
+            .values()
+            .filter(|obj| obj.is_token && obj.zone == Zone::Battlefield)
+            .count(),
+        1
+    );
     let tokens = tokens_named(&r, "Zombie Giant");
     assert_eq!(tokens.len(), 1);
     let token = &r.state().objects[&tokens[0]];
     assert_eq!(token.controller, P0);
     assert_eq!(token.color, vec![ManaColor::Black]);
-    assert!(token.card_types.core_types.contains(&CoreType::Creature));
-    for subtype in ["Zombie", "Giant"] {
-        assert!(token.card_types.subtypes.iter().any(|s| s == subtype));
-    }
+    assert_eq!(token.card_types.core_types, vec![CoreType::Creature]);
+    let mut subtypes = token.card_types.subtypes.clone();
+    subtypes.sort();
+    assert_eq!(subtypes, vec!["Giant", "Zombie"]);
     assert_eq!(pt(&r, tokens[0]), (Some(5), Some(5)));
     assert_quiet(&r);
 }
@@ -1323,10 +1613,39 @@ fn quest_for_the_holy_relic_counts_your_creature_spells() {
     assert_eq!(zone(&r, theirs), Zone::Battlefield);
     assert_eq!(counters(&r, source, &quest), 0);
     assert_quiet(&r);
+
+    // A creature spell that is not an artifact counts; an artifact spell that
+    // is not a creature does not.
+    let mut s = table();
+    let source = s
+        .add_enchantment_from_oracle(P0, "Quest for the Holy Relic", QUEST_FOR_THE_HOLY_RELIC)
+        .with_mana_cost(parse_mtgjson_mana_cost("{W}"))
+        .id();
+    let bears = s
+        .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+        .id();
+    let ring = s
+        .add_artifact_to_hand_from_oracle(P0, "Sol Ring", SOL_RING)
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}"))
+        .id();
+    fund(&mut s, P0);
+    let mut r = s.build();
+    cast(&mut r, ring);
+    settle(&mut r);
+    assert_eq!(zone(&r, ring), Zone::Battlefield);
+    assert_eq!(counters(&r, source, &quest), 0);
+    assert_quiet(&r);
+    cast(&mut r, bears);
+    settle(&mut r);
+    answer_may(&mut r, true);
+    assert_eq!(counters(&r, source, &quest), 1);
 }
 
 /// CR 701.3a: the found Equipment is attached to a creature chosen on
 /// resolution. Nothing is targeted, so a creature with shroud may be chosen.
+/// CR 608.2c + CR 701.24a: the library is shuffled after the attachment.
 #[test]
 fn quest_for_the_holy_relic_fetches_and_attaches_an_equipment() {
     let stage = |held: u32, creatures: bool| {
@@ -1342,12 +1661,19 @@ fn quest_for_the_holy_relic_fetches_and_attaches_an_equipment() {
         s.add_card_to_library_top(P0, "Synthetic Filler");
         s.add_creature_to_library_top(P0, "Synthetic Trinket", 0, 0)
             .as_artifact();
-        let equipment = s
+        let splitter = s
             .add_creature_to_library_top(P0, "Bonesplitter", 0, 0)
             .from_oracle_text_with_keywords(&["Equip"], BONESPLITTER)
             .as_artifact()
             .with_subtypes(vec!["Equipment"])
             .with_mana_cost(parse_mtgjson_mana_cost("{1}"))
+            .id();
+        let kite = s
+            .add_creature_to_library_top(P0, "Kitesail", 0, 0)
+            .from_oracle_text_with_keywords(&["Equip"], KITESAIL)
+            .as_artifact()
+            .with_subtypes(vec!["Equipment"])
+            .with_mana_cost(parse_mtgjson_mana_cost("{2}"))
             .id();
         let mine = if creatures {
             let plain = s.add_vanilla(P0, 2, 2);
@@ -1362,24 +1688,27 @@ fn quest_for_the_holy_relic_fetches_and_attaches_an_equipment() {
             vec![]
         };
         s.add_vanilla(P1, 2, 2);
-        (s.build(), source, other, equipment, mine)
+        (s.build(), source, other, [splitter, kite], mine)
     };
     let (mut r, source, ..) = stage(4, true);
     let index = ability(&r, source, |e| matches!(e, Effect::SearchLibrary { .. }));
     assert_refused(&mut r, source, index);
 
-    let (mut r, source, other, equipment, mine) = stage(5, true);
+    let (mut r, source, other, equipment, mine) = stage(7, true);
     let mut events = act(&mut r, activate_action(source, index));
     assert_paid(&r, &events, source, other, "quest", 5);
     events.extend(settle(&mut r));
-    assert_eq!(search_choices(&r), vec![equipment]);
-    events.extend(act(
-        &mut r,
-        GameAction::SelectCards {
-            cards: vec![equipment],
-        },
-    ));
+    assert_eq!(search_choices(&r), sorted(equipment.to_vec()));
+    // Not the card an automatic first pick would take.
+    let (found, left) = match &r.state().waiting_for {
+        WaitingFor::SearchChoice { cards, .. } => (cards[1], cards[0]),
+        other => panic!("expected a search, got {other:?}"),
+    };
+    events.extend(act(&mut r, GameAction::SelectCards { cards: vec![found] }));
     assert_eq!(zone_choices(&r).0, sorted(mine.clone()));
+    assert_eq!(zone(&r, found), Zone::Battlefield);
+    assert_eq!(r.state().objects[&found].attached_to, None);
+    assert_eq!(shuffles(&events, P0), 0);
     events.extend(act(
         &mut r,
         GameAction::SelectCards {
@@ -1387,12 +1716,35 @@ fn quest_for_the_holy_relic_fetches_and_attaches_an_equipment() {
         },
     ));
     events.extend(settle(&mut r));
-    assert_eq!(zone(&r, equipment), Zone::Battlefield);
+    assert_eq!(zone(&r, found), Zone::Battlefield);
+    assert_eq!(zone(&r, left), Zone::Library);
     assert_eq!(
-        r.state().objects[&equipment].attached_to,
+        r.state().objects[&found].attached_to,
         Some(AttachTarget::Object(mine[1]))
     );
     assert_eq!(shuffles(&events, P0), 1);
+    let attached = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                GameEvent::Attached { attachment_id, .. } if *attachment_id == found
+            )
+        })
+        .expect("the Equipment was attached");
+    let shuffled = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )
+        })
+        .expect("the library was shuffled");
+    assert!(attached < shuffled, "{events:?}");
     assert_quiet(&r);
 
     // With no creature the Equipment still arrives, and failing to find still
@@ -1401,7 +1753,7 @@ fn quest_for_the_holy_relic_fetches_and_attaches_an_equipment() {
         let (mut r, source, _, equipment, _) = stage(5, false);
         let mut events = act(&mut r, activate_action(source, index));
         events.extend(settle(&mut r));
-        let cards = if find { vec![equipment] } else { vec![] };
+        let cards = if find { vec![equipment[0]] } else { vec![] };
         events.extend(act(&mut r, GameAction::SelectCards { cards }));
         events.extend(settle(&mut r));
         let expected = if find {
@@ -1409,8 +1761,8 @@ fn quest_for_the_holy_relic_fetches_and_attaches_an_equipment() {
         } else {
             Zone::Library
         };
-        assert_eq!(zone(&r, equipment), expected);
-        assert_eq!(r.state().objects[&equipment].attached_to, None);
+        assert_eq!(zone(&r, equipment[0]), expected);
+        assert_eq!(r.state().objects[&equipment[0]].attached_to, None);
         assert_eq!(shuffles(&events, P0), 1);
         assert_quiet(&r);
     }
@@ -1491,7 +1843,7 @@ fn goblin_bomb_spends_five_counters_and_itself_for_twenty_damage() {
     assert_refused(&mut r, source, index);
 
     for at_walker in [false, true] {
-        let (mut r, source, other, walker, creature) = stage(5);
+        let (mut r, source, other, walker, creature) = stage(6);
         let mut events = act(&mut r, activate_action(source, index));
         let slots = target_slots(&r);
         assert!(slots[0].contains(&TargetRef::Player(P0)));
@@ -1501,9 +1853,10 @@ fn goblin_bomb_spends_five_counters_and_itself_for_twenty_damage() {
         } else {
             TargetRef::Player(P1)
         };
-        events.extend(choose(&mut r, Some(target)));
+        events.extend(choose(&mut r, Some(target.clone())));
         assert_paid(&r, &events, source, other, "fuse", 5);
-        settle(&mut r);
+        events.extend(settle(&mut r));
+        assert_eq!(damage_from(&events, source), vec![(target, 20)]);
         if at_walker {
             assert_eq!(counters(&r, walker, &CounterType::Loyalty), 5);
             assert_eq!(r.life(P1), 30);
@@ -1539,16 +1892,28 @@ fn hellion_crucible_makes_mana_pressure_and_a_hasty_hellion() {
     let tap_for_mana = ability(&r, land, |e| matches!(e, Effect::Mana { .. }));
     let add_pressure = ability(&r, land, |e| matches!(e, Effect::PutCounter { .. }));
     let make_token = ability(&r, land, |e| matches!(e, Effect::Token { .. }));
-    act(&mut r, activate_action(land, tap_for_mana));
+    let events = act(&mut r, activate_action(land, tap_for_mana));
     assert_quiet(&r);
     assert!(r.state().objects[&land].tapped);
+    assert_eq!(added_mana(&events, land, ManaType::Colorless), 1);
     assert_eq!(r.state().players[0].mana_pool.total(), 1);
+    assert_eq!(
+        r.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        1
+    );
     assert_eq!(counters(&r, land, &pressure), 0);
+
+    let (mut r, land, _) = stage(1, &[ManaType::Colorless, ManaType::Colorless]);
+    assert_refused(&mut r, land, add_pressure);
 
     let (mut r, land, _) = stage(1, red);
     assert_refused(&mut r, land, make_token);
+    assert_eq!(r.state().players[0].mana_pool.total(), 2);
     act(&mut r, activate_action(land, add_pressure));
     assert!(r.state().objects[&land].tapped);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
     settle(&mut r);
     assert_eq!(counters(&r, land, &pressure), 2);
     assert_quiet(&r);
@@ -1557,14 +1922,18 @@ fn hellion_crucible_makes_mana_pressure_and_a_hasty_hellion() {
     assert_refused(&mut r, land, make_token);
 
     let (mut r, land, other) = stage(2, red);
+    assert_eq!(r.state().players[0].mana_pool.total(), 2);
     let mut events = act(&mut r, activate_action(land, make_token));
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
     assert!(tapped_by(&events, land));
     assert_paid(&r, &events, land, other, "pressure", 2);
     events.extend(settle(&mut r));
     let tokens = tokens_named(&r, "Hellion");
     assert_eq!(tokens.len(), 1);
     let token = &r.state().objects[&tokens[0]];
+    assert_eq!(token.controller, P0);
     assert_eq!(token.color, vec![ManaColor::Red]);
+    assert_eq!(token.card_types.subtypes, vec!["Hellion"]);
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert_eq!(pt(&r, tokens[0]), (Some(4), Some(4)));
     assert_quiet(&r);
@@ -1585,6 +1954,7 @@ struct HourglassBoard {
     two: [ObjectId; 2],
     three: ObjectId,
     others: [ObjectId; 3],
+    thopter: ObjectId,
 }
 
 fn hourglass_board(phase: Phase) -> HourglassBoard {
@@ -1628,7 +1998,10 @@ fn hourglass_board(phase: Phase) -> HourglassBoard {
         .add_creature_to_graveyard(P1, "Synthetic Two", 2, 2)
         .with_mana_cost(parse_mtgjson_mana_cost("{2}"))
         .id();
+    // A free creature spell to put something on the stack.
+    let thopter = ornithopter_in_hand(&mut s, P0);
     HourglassBoard {
+        thopter,
         runner: s.build(),
         hourglass,
         zero,
@@ -1653,14 +2026,40 @@ fn hourglass_of_the_lost_gains_time_and_returns_mana_value_x() {
     let recall = ability(&runner, hourglass, |e| {
         matches!(e, Effect::ChangeZoneAll { .. })
     });
-    act(&mut runner, activate_action(hourglass, tap_for_mana));
+    let events = act(&mut runner, activate_action(hourglass, tap_for_mana));
     assert_quiet(&runner);
+    assert!(tapped_by(&events, hourglass));
+    assert_eq!(added_mana(&events, hourglass, ManaType::White), 1);
     assert_eq!(counters(&runner, hourglass, &time), 4);
     assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::White),
+        1
+    );
 
     // "Activate only as a sorcery."
     let mut upkeep = hourglass_board(Phase::Upkeep);
     assert_refused(&mut upkeep.runner, upkeep.hourglass, recall);
+
+    let mut opposing_main = hourglass_board(Phase::PreCombatMain);
+    give_turn(&mut opposing_main.runner, P1);
+    act(&mut opposing_main.runner, GameAction::PassPriority);
+    assert!(matches!(
+        opposing_main.runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_refused(&mut opposing_main.runner, opposing_main.hourglass, recall);
+
+    let mut busy = hourglass_board(Phase::PreCombatMain);
+    cast(&mut busy.runner, busy.thopter);
+    assert_quiet_with_ability_on_stack(&busy.runner);
+    let early = busy.runner.act(activate_action(busy.hourglass, recall));
+    assert!(early.is_err(), "{early:?}");
+    assert_eq!(zone(&busy.runner, busy.hourglass), Zone::Battlefield);
+    assert_eq!(counters(&busy.runner, busy.hourglass, &time), 3);
+    assert!(!busy.runner.state().objects[&busy.hourglass].tapped);
 
     for x in [2_u32, 0] {
         let board = hourglass_board(Phase::PreCombatMain);
@@ -1729,19 +2128,40 @@ fn ominous_seas_counts_each_card_you_draw() {
     let regrow = spell(&mut s, P0, "Raise Dead", "{B}", false, RAISE_DEAD);
     fund(&mut s, P0);
     let buried = s.add_creature_to_graveyard(P0, "Synthetic Card", 1, 1).id();
+    // A second copy stays in hand through every draw.
+    let spare = s
+        .add_enchantment_to_hand_from_oracle(P0, "Ominous Seas", OMINOUS_SEAS)
+        .from_oracle_text_with_keywords(&["Cycling"], OMINOUS_SEAS)
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{U}"))
+        .id();
     let mut r = s.build();
 
     // The other player draws.
     act(&mut r, GameAction::PassPriority);
-    use_it(&mut r, them);
+    let theirs = use_it(&mut r, them);
+    assert_eq!(drawn_by(&theirs, P1).len(), 1);
     cast_at(&mut r, regrow, TargetRef::Object(buried));
     assert_eq!(zone(&r, buried), Zone::Hand);
     assert_eq!(counters(&r, seas, &foreshadow), 0);
-    use_it(&mut r, one);
+    let mut events = use_it(&mut r, one);
+    assert_eq!(drawn_by(&events, P0).len(), 1);
     assert_eq!(counters(&r, seas, &foreshadow), 1);
-    cast(&mut r, two);
-    settle(&mut r);
+    events.extend(cast(&mut r, two));
+    events.extend(settle(&mut r));
+    assert_eq!(drawn_by(&events, P0).len(), 3);
     assert_eq!(counters(&r, seas, &foreshadow), 3);
+    let triggered = |source: ObjectId| {
+        events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::AbilityTriggered { source_id, .. } if *source_id == source
+            )
+        })
+    };
+    assert!(triggered(seas), "{events:?}");
+    assert!(!triggered(spare), "{events:?}");
+    assert_eq!(zone(&r, spare), Zone::Hand);
+    assert_eq!(counters(&r, spare, &foreshadow), 0);
     assert_quiet(&r);
 }
 
@@ -1781,8 +2201,10 @@ fn ominous_seas_spends_eight_counters_for_a_kraken_and_cycles() {
     let tokens = tokens_named(&r, "Kraken");
     assert_eq!(tokens.len(), 1);
     let token = &r.state().objects[&tokens[0]];
+    assert_eq!(token.controller, P0);
     assert_eq!(token.color, vec![ManaColor::Blue]);
-    assert!(token.card_types.core_types.contains(&CoreType::Creature));
+    assert_eq!(token.card_types.core_types, vec![CoreType::Creature]);
+    assert_eq!(token.card_types.subtypes, vec!["Kraken"]);
     assert_eq!(pt(&r, tokens[0]), (Some(8), Some(8)));
     assert_quiet(&r);
 
@@ -1794,10 +2216,18 @@ fn ominous_seas_spends_eight_counters_for_a_kraken_and_cycles() {
     );
     let battlefield = r.act(activate_action(seas, cycle));
     assert!(battlefield.is_err(), "{battlefield:?}");
-    act(&mut r, activate_action(in_hand, cycle));
+    let mut events = act(&mut r, activate_action(in_hand, cycle));
     assert_eq!(zone(&r, in_hand), Zone::Graveyard);
     assert_eq!(r.state().players[0].mana_pool.total(), 0);
-    settle(&mut r);
+    events.extend(settle(&mut r));
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::Discarded { object_id, .. } if *object_id == in_hand
+        )),
+        "{events:?}"
+    );
+    assert_eq!(drawn_by(&events, P0), vec![top]);
     assert_eq!(zone(&r, top), Zone::Hand);
     assert_eq!(counters(&r, seas, &foreshadow), 1);
     assert_quiet(&r);
@@ -1820,18 +2250,46 @@ fn ugin(s: &mut GameScenario, loyalty: u32) -> ObjectId {
     .id()
 }
 
+/// Turn a filler into a Siege battle, as `rules/battle.rs` does.
+fn make_into_siege(r: &mut GameRunner, id: ObjectId, protector: PlayerId, defense: u32) {
+    let obj = r.state_mut().objects.get_mut(&id).expect("permanent");
+    obj.card_types.core_types.clear();
+    obj.card_types.core_types.push(CoreType::Battle);
+    obj.card_types.subtypes = vec!["Siege".to_string()];
+    obj.base_card_types = obj.card_types.clone();
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
+    obj.set_defense(Some(defense));
+    obj.base_defense = Some(defense);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, defense);
+    obj.chosen_attributes
+        .push(ChosenAttribute::Player(protector));
+}
+
 /// CR 606.3 + CR 606.4: +2 deals 3 damage to any target, once per turn.
 #[test]
 fn ugin_the_spirit_dragon_plus_two_deals_three_damage() {
     let mut s = table();
     let walker = ugin(&mut s, 7);
     let creature = s.add_vanilla(P1, 2, 5);
+    let jace = s
+        .add_planeswalker_from_oracle(P1, "Synthetic Walker", "Jace", 3, "")
+        .id();
+    let siege = s.add_creature(P1, "Synthetic Siege", 0, 0).id();
+    let relic = blank_artifact(&mut s, P1);
     let mut r = s.build();
+    make_into_siege(&mut r, siege, P0, 4);
     let bolt = ability(&r, walker, |e| matches!(e, Effect::DealDamage { .. }));
     let life = r.life(P1);
     act(&mut r, activate_action(walker, bolt));
     let slots = target_slots(&r);
     assert!(slots[0].contains(&TargetRef::Object(creature)));
+    assert!(slots[0].contains(&TargetRef::Object(jace)));
+    assert!(slots[0].contains(&TargetRef::Object(siege)));
+    assert!(!slots[0].contains(&TargetRef::Object(relic)));
     assert!(slots[0].contains(&TargetRef::Player(P0)));
     choose(&mut r, Some(TargetRef::Player(P1)));
     let events = settle(&mut r);
@@ -1871,6 +2329,10 @@ fn ugin_the_spirit_dragon_minus_x_exiles_colored_permanents() {
             .add_creature(P1, "Synthetic Speck", 1, 1)
             .with_color(vec![ManaColor::Red])
             .id();
+        let charter = s
+            .add_enchantment_from_oracle(P1, "Synthetic Charter", "")
+            .with_mana_cost(parse_mtgjson_mana_cost("{W}{U}"))
+            .id();
         let mut r = s.build();
         let exile = ability(&r, walker, |e| matches!(e, Effect::ChangeZoneAll { .. }));
         act(&mut r, activate_action(walker, exile));
@@ -1878,11 +2340,11 @@ fn ugin_the_spirit_dragon_minus_x_exiles_colored_permanents() {
         act(&mut r, GameAction::ChooseX { value: x });
         settle(&mut r);
         let gone: Vec<ObjectId> = if x == 3 {
-            vec![mine, theirs, speck]
+            vec![mine, theirs, speck, charter]
         } else {
             vec![speck]
         };
-        for permanent in [mine, theirs, big, colorless, speck] {
+        for permanent in [mine, theirs, big, colorless, speck, charter] {
             let expected = if gone.contains(&permanent) {
                 Zone::Exile
             } else {
@@ -1895,16 +2357,22 @@ fn ugin_the_spirit_dragon_minus_x_exiles_colored_permanents() {
     }
 }
 
-/// -10: gain 7, draw seven, then put up to seven permanent cards from your hand
-/// onto the battlefield.
+/// CR 606.4 + CR 121.1: -10 removes ten loyalty, gains 7, draws seven, then
+/// puts up to seven permanent cards from your hand onto the battlefield.
 #[test]
 fn ugin_the_spirit_dragon_minus_ten_draws_and_deploys_up_to_seven() {
-    for take in [0_usize, 2] {
+    for take in [0_usize, 2, 7] {
         let mut s = table();
         let walker = ugin(&mut s, 12);
         let held = ornithopter_in_hand(&mut s, P0);
+        let ring = s
+            .add_artifact_to_hand_from_oracle(P0, "Sol Ring", SOL_RING)
+            .with_mana_cost(parse_mtgjson_mana_cost("{1}"))
+            .id();
         let instant = spell(&mut s, P0, "Angel's Mercy", "{2}{W}{W}", true, ANGELS_MERCY);
-        s.add_card_to_library_top(P0, "Synthetic Filler");
+        let eighth = s
+            .add_creature_to_library_top(P0, "Synthetic Eighth", 2, 2)
+            .id();
         let drawn: Vec<ObjectId> = (0..7)
             .map(|_| {
                 s.add_creature_to_library_top(P0, "Synthetic Bear", 2, 2)
@@ -1914,18 +2382,25 @@ fn ugin_the_spirit_dragon_minus_ten_draws_and_deploys_up_to_seven() {
         let mut r = s.build();
         let ultimate = ability(&r, walker, |e| matches!(e, Effect::GainLife { .. }));
         let life = r.life(P0);
-        act(&mut r, activate_action(walker, ultimate));
-        settle(&mut r);
+        let mut events = act(&mut r, activate_action(walker, ultimate));
+        assert_eq!(counters(&r, walker, &CounterType::Loyalty), 2);
+        events.extend(settle(&mut r));
         assert_eq!(r.life(P0), life + 7);
+        assert_eq!(sorted(drawn_by(&events, P0)), sorted(drawn.clone()));
         for &card in &drawn {
             assert_eq!(zone(&r, card), Zone::Hand);
         }
+        assert_eq!(zone(&r, eighth), Zone::Library);
         let (choices, count) = zone_choices(&r);
         assert_eq!(count, 7);
-        let mut permanents = drawn.clone();
-        permanents.push(held);
-        assert_eq!(choices, sorted(permanents));
-        let cards: Vec<ObjectId> = [held, drawn[0]].into_iter().take(take).collect();
+        let mut permanents = vec![held, ring];
+        permanents.extend(drawn.iter().copied());
+        assert_eq!(choices, sorted(permanents.clone()));
+        let eight = r.act(GameAction::SelectCards {
+            cards: permanents[..8].to_vec(),
+        });
+        assert!(eight.is_err(), "{eight:?}");
+        let cards = permanents[..take].to_vec();
         act(
             &mut r,
             GameAction::SelectCards {
@@ -1933,15 +2408,16 @@ fn ugin_the_spirit_dragon_minus_ten_draws_and_deploys_up_to_seven() {
             },
         );
         settle(&mut r);
-        for card in [held, drawn[0]] {
+        for &card in &permanents {
             let expected = if cards.contains(&card) {
                 Zone::Battlefield
             } else {
                 Zone::Hand
             };
-            assert_eq!(zone(&r, card), expected);
+            assert_eq!(zone(&r, card), expected, "take = {take}, card {card:?}");
         }
         assert_eq!(zone(&r, instant), Zone::Hand);
+        assert_eq!(zone(&r, eighth), Zone::Library);
         assert_quiet(&r);
     }
 }
@@ -2015,6 +2491,11 @@ fn tezzeret_the_seeker_minus_x_searches_for_a_small_enough_artifact() {
             .as_artifact()
             .with_mana_cost(parse_mtgjson_mana_cost("{2}"))
             .id();
+        let cheaper = s
+            .add_creature_to_library_top(P0, "Synthetic Cheap", 0, 0)
+            .as_artifact()
+            .with_mana_cost(parse_mtgjson_mana_cost("{1}"))
+            .id();
         s.add_creature_to_library_top(P0, "Synthetic Large", 0, 0)
             .as_artifact()
             .with_mana_cost(parse_mtgjson_mana_cost("{3}"));
@@ -2026,7 +2507,11 @@ fn tezzeret_the_seeker_minus_x_searches_for_a_small_enough_artifact() {
         assert!(r.act(GameAction::ChooseX { value: 5 }).is_err());
         let mut events = act(&mut r, GameAction::ChooseX { value: 2 });
         events.extend(settle(&mut r));
-        assert_eq!(search_choices(&r), vec![fits]);
+        assert_eq!(search_choices(&r), sorted(vec![fits, cheaper]));
+        let both = r.act(GameAction::SelectCards {
+            cards: vec![fits, cheaper],
+        });
+        assert!(both.is_err(), "{both:?}");
         let cards = if find { vec![fits] } else { vec![] };
         events.extend(act(&mut r, GameAction::SelectCards { cards }));
         events.extend(settle(&mut r));
@@ -2036,6 +2521,7 @@ fn tezzeret_the_seeker_minus_x_searches_for_a_small_enough_artifact() {
             Zone::Library
         };
         assert_eq!(zone(&r, fits), expected);
+        assert_eq!(zone(&r, cheaper), Zone::Library);
         assert_eq!(shuffles(&events, P0), 1);
         assert_eq!(counters(&r, walker, &CounterType::Loyalty), 2);
         assert_quiet(&r);
@@ -2058,28 +2544,35 @@ fn tezzeret_the_seeker_minus_five_animates_your_artifacts_for_the_turn() {
         .id();
     let theirs = blank_artifact(&mut s, P1);
     let bear = s.add_vanilla(P0, 2, 2);
+    let seat = s
+        .add_land_from_oracle(P0, "Seat of the Synod", SEAT_OF_THE_SYNOD)
+        .as_artifact_land()
+        .id();
     let mut r = s.build();
     let animate = ability(&r, walker, |e| matches!(e, Effect::GenericEffect { .. }));
     act(&mut r, activate_action(walker, animate));
     settle(&mut r);
-    let is_creature = |r: &GameRunner, id: ObjectId| {
-        r.state().objects[&id]
-            .card_types
-            .core_types
-            .contains(&CoreType::Creature)
-    };
+    let is_creature = |r: &GameRunner, id: ObjectId| has_core_type(r, id, CoreType::Creature);
     assert!(is_creature(&r, relic));
-    assert!(r.state().objects[&relic]
-        .card_types
-        .core_types
-        .contains(&CoreType::Artifact));
+    assert!(has_core_type(&r, relic, CoreType::Artifact));
+    for kept in [CoreType::Land, CoreType::Artifact, CoreType::Creature] {
+        assert!(has_core_type(&r, seat, kept), "{kept:?}");
+    }
+    assert_eq!(pt(&r, seat), (Some(5), Some(5)));
     assert_eq!(pt(&r, relic), (Some(5), Some(5)));
     assert_eq!(pt(&r, golem), (Some(6), Some(6)));
     assert!(!is_creature(&r, theirs));
     assert_eq!(pt(&r, bear), (Some(2), Some(2)));
     assert_eq!(counters(&r, walker, &CounterType::Loyalty), 1);
 
+    drive_until(&mut r, |r| r.state().phase == Phase::End);
+    assert_eq!(r.state().active_player, P0);
+    assert!(is_creature(&r, seat));
+    assert_eq!(pt(&r, seat), (Some(5), Some(5)));
+
     drive_until(&mut r, |r| r.state().active_player == P1);
     assert!(!is_creature(&r, relic));
+    assert!(!is_creature(&r, seat));
+    assert!(has_core_type(&r, seat, CoreType::Land));
     assert_eq!(pt(&r, golem), (Some(2), Some(2)));
 }

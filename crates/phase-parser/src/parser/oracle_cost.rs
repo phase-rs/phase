@@ -551,10 +551,12 @@ fn fixup_bare_noun_continuations(costs: &mut [AbilityCost], channel: CostChannel
                     }
                     continue;
                 }
-                // CR 201.5 + CR 201.5a: "sacrifice two lands and this artifact"
-                // names the source (or the granting object) in the omitted-verb
-                // leg. It is that object, never a choice among permanents, and it
-                // does not inherit the zone the previous leg printed.
+                // CR 700.7 + CR 201.5 + CR 201.5a: a demonstrative or by-name
+                // reference identifies one object; a granted ability's by-name
+                // reference can identify its granter. So the omitted-verb leg of
+                // "sacrifice two lands and this artifact" is that object, never a
+                // choice among permanents, and it does not inherit the zone the
+                // previous leg printed.
                 if let Ok((_, filter)) = parse_continuation_self_reference(
                     lower.trim().trim_end_matches('.').trim(),
                     channel,
@@ -660,8 +662,9 @@ fn fixup_bare_noun_continuations(costs: &mut [AbilityCost], channel: CostChannel
     }
 }
 
-/// CR 201.5 + CR 201.5a: a whole omitted-verb cost leg that is exactly a
-/// reference to the ability's source or its granting object. The "this <type>"
+/// CR 700.7 + CR 201.5 + CR 201.5a: a whole omitted-verb cost leg that is exactly
+/// a demonstrative or by-name reference to the ability's source, or a granted
+/// ability's by-name reference to its granter. The "this <type>"
 /// spelling is admitted only behind its `this ` head, so the effect-side pronoun
 /// arms of [`parse_self_reference`] never apply to a cost; bare "it" is decided
 /// by `channel` alone.
@@ -4773,10 +4776,11 @@ mod tests {
     }
 
     fn composite_legs(cost: AbilityCost) -> Vec<AbilityCost> {
-        match cost {
-            AbilityCost::Composite { costs } => costs,
-            other => panic!("expected a composite cost, got {other:?}"),
-        }
+        let rendered = format!("{cost:?}");
+        let AbilityCost::Composite { costs } = cost else {
+            panic!("expected a composite cost, got {rendered}");
+        };
+        costs
     }
 
     fn sacrifice_source() -> AbilityCost {
@@ -4791,8 +4795,8 @@ mod tests {
         }
     }
 
-    /// CR 201.5 + CR 602.1a: the three printed costs that name the source in an
-    /// omitted-verb leg. Every earlier leg keeps its count, filter and zone.
+    /// CR 700.7 + CR 201.5 + CR 602.1a: the three printed costs that name the
+    /// source in an omitted-verb leg. Every earlier leg keeps its count, filter and zone.
     #[test]
     fn source_spending_costs_bind_the_omitted_verb_source_leg() {
         for noun in ["this artifact", "~"] {
@@ -4859,6 +4863,36 @@ mod tests {
                 1
             ))
         );
+
+        // Grammar control: no printed omitted-verb leg names a granter. The
+        // printed explicit-verb siblings are Deconstruction Hammer ("Sacrifice
+        // Deconstruction Hammer") and The Dominion Bracelet ("Exile The Dominion
+        // Bracelet"), CR 201.5a.
+        let exiled = composite_legs(parse_activation_cost(&format!(
+            "{{T}}, Exile two cards from your graveyard and {GRANTING_SELF_PLACEHOLDER}"
+        )));
+        assert_eq!(
+            exiled.last(),
+            Some(&AbilityCost::Exile {
+                count: 1,
+                zone: None,
+                filter: Some(TargetFilter::GrantingObject { bound: None }),
+            })
+        );
+
+        // The recognizer takes a whole leg only: each token it accepts is
+        // refused once a qualifier follows it.
+        for token in ["~", GRANTING_SELF_PLACEHOLDER, "this artifact"] {
+            assert!(
+                parse_continuation_self_reference(token, CostChannel::SourceCost).is_ok(),
+                "{token}"
+            );
+            let qualified = format!("{token} you control");
+            assert!(
+                parse_continuation_self_reference(&qualified, CostChannel::SourceCost).is_err(),
+                "{qualified}"
+            );
+        }
 
         let on_source = composite_legs(parse_oracle_cost("Sacrifice a creature and it"));
         assert_eq!(on_source[1], sacrifice_source());
