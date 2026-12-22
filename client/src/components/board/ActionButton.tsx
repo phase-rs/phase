@@ -218,17 +218,19 @@ export function ActionButton() {
   const validAttackTargets = getValidAttackTargets(gameState);
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
 
-  // Reset skip-confirm when mode changes, or when the declaration decision it was armed
+  // Reset skip-confirm when mode changes, when the declaration decision it was armed
   // on is replaced (a restored or re-minted blocker prompt keeps the mode but is a new
-  // decision, so the first tap must not carry over to it).
+  // decision, so the first tap must not carry over to it), or when the player stages a
+  // creature (the button is then Confirm, and must not come back armed if that is undone).
   const blockOfferKey = offer?.key ?? null;
+  const hasStagedCreature = selectedAttackers.length > 0 || blockerPairs.length > 0;
   useEffect(() => {
     setSkipArmed(null);
     if (skipTimerRef.current) {
       clearTimeout(skipTimerRef.current);
       skipTimerRef.current = null;
     }
-  }, [mode, blockOfferKey]);
+  }, [mode, blockOfferKey, hasStagedCreature]);
 
   // Set combat mode and register click handlers
   useEffect(() => {

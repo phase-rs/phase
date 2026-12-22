@@ -174,13 +174,15 @@ describe("ActionButton", () => {
   describe.each([
     {
       name: "Attack with None", prompt: attackerPrompt, phase: "DeclareAttackers" as const, active: 0,
+      staged: { selectedAttackers: [100] },
       declaration: { type: "DeclareAttackers", data: { attacks: [] } },
     },
     {
       name: "Block with None", prompt: blockerPrompt, phase: "DeclareBlockers" as const, active: 1,
+      staged: { blockerAssignments: new Map([[100, new Set([200])]]) },
       declaration: { type: "DeclareBlockers", data: { assignments: [] } },
     },
-  ])("$name", ({ name, prompt, phase, active, declaration }) => {
+  ])("$name", ({ name, prompt, phase, active, staged, declaration }) => {
     const confirmation = `Tap Again: ${name}`;
 
     beforeEach(() => {
@@ -218,6 +220,16 @@ describe("ActionButton", () => {
       const user = userEvent.setup();
       await user.dblClick(screen.getByRole("button", { name }));
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(declaration);
+    });
+
+    it("forgets the first tap once a creature is picked, even if it is put back", async () => {
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name }));
+      expect(screen.getByRole("button", { name: confirmation })).toBeInTheDocument();
+      act(() => useUiStore.setState(staged));
+      act(() => useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() }));
+      await user.click(screen.getByRole("button", { name }));
+      expect(dispatchAction).not.toHaveBeenCalled();
     });
 
     it("declares none on a slow second tap, and only arms again once the confirmation has timed out", () => {

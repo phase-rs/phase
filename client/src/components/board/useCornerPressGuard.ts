@@ -40,9 +40,9 @@ const coveredByFading = (event: PointerEvent, button: HTMLElement | null) => {
  *   picture of an old button that is still fading out (the offer that slid into its place shows its own words already);
  * - it is the fast second click of a double click, and the first one landed on another action (End turn turns into
  *   Stop passing in the same place: the second click would act on words the player had not read).
- * A confirmation names the action it confirms in `data-corner-confirms`. A pointer press on it right after that action's
- * own click repeats the same choice, so a double click on Attack with None declares no attackers: neither the crossfade nor
- * the double-click rule drops it.
+ * A confirmation names the action it confirms in `data-corner-confirms`. When that action was
+ * the panel's last accepted pointer click, a press on its confirmation repeats the same choice, so a double click on Attack
+ * with None declares no attackers: neither the crossfade nor the double-click rule drops it.
  * Any other press acts at once: during the rest of the movement, and whenever no crossfade runs (the panel's first
  * buttons, a change of screen size, no animations). Actions are told apart by `data-corner-press`.
  */
