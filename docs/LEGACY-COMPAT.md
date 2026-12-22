@@ -30,19 +30,6 @@ maximum expression. A checkpoint containing a numeric Blight count resumes
 with that fixed amount. Fresh Oracle parsing supplies bounded X to newly
 created card definitions.
 
-### `LEGACY_TAP_COUNT_X_2026Q4`
-
-- **Covers:** numeric and tagged tap counts of `u32::MAX` in activated
-  ability definitions and resolution `PayCost` effects. The owning field
-  determines whether the checkpoint or card definition reads an announced X
-  or a resolution selection. Existing numeric fixed counts still decode as
-  fixed counts through the `count` alias.
-- **Added in:** 0.135.0.
-- **Removal trigger:** the compile-time check fails after 0.149.x.
-- **Source:** `crates/phase-ast/src/types/ability.rs:22096`
-  (`_LEGACY_TAP_COUNT_X_2026Q4`). The checkpoint decoder checks the phase
-  and continuation before accepting a parked variable tap selection.
-
 ### `LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4`
 
 - **Covers:** the activated-ability cost of Daniels, Temporal Agent ("{2},
@@ -87,6 +74,29 @@ created card definitions.
   `crates/engine/src/game/game_object.rs` (`damage_assignment_basis_serde`).
 
 ## Removed shims
+
+### `LEGACY_TAP_COUNT_X_2026Q4` — REMOVED after v0.149.0
+
+- **Covers:** numeric and tagged tap counts of `u32::MAX` in activated
+  ability definitions and resolution `PayCost` effects, read as an announced
+  X or a resolution selection according to the owning field.
+- **Added in:** 0.136.0 (first released in v0.137.0).
+- **Removed after:** 0.149.0. `normalize_legacy_tap_count`,
+  `is_legacy_tap_count_x`, their calls in `AbilityDefinition` and
+  `deserialize_pay_cost_compat`, the checkpoint check for a legacy count on a
+  saved activation, and the tripwire were deleted. A tap count of `u32::MAX`
+  now fails to decode wherever it appears. Committed fixtures were rewritten
+  in place, in either key order: a count of `4294967295` became
+  `"requirement":{"requirement":"announced_x"}` on activated costs
+  (`sprout_witherbloom_realistic_lands_4p`, `witherbloom_sprout_lumaret_simple_4p`,
+  `combo_infinite_pile_4p_offer`, `mycoloth_devour_wedge_turn20`) and
+  `"requirement":{"requirement":"resolution_x"}` on Myr Battlesphere's
+  resolution cost (`sprout_swarm_upkeep_turn20_4p`,
+  `vanquish_the_horde_manapayment_4p`).
+- **Kept:** the checkpoint check that a saved variable tap prompt sits beside
+  a payment authority that binds its count, and that every saved tap prompt
+  names its selection mode. Both refuse a shape rather than accept one, so no
+  deadline applies.
 
 ### `LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4` — REMOVED after v0.149.0
 

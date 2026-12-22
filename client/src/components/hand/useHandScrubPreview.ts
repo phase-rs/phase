@@ -51,6 +51,7 @@ export function useHandScrubPreview(
   containerRef: RefObject<HTMLElement | null>,
   enabled: boolean,
   options: {
+    onPreviewRelease?: (objectId: number) => void;
     isPlayable?: (objectId: number) => boolean;
     canReleaseToCast?: (objectId: number) => boolean;
     /** Returns the submission's settlement when one is sent: the held pose and
@@ -58,10 +59,11 @@ export function useHandScrubPreview(
     onReleaseToCast?: (objectId: number) => Promise<DispatchOutcome | null | void> | void;
   } = {},
 ) {
-  const { isPlayable, canReleaseToCast, onReleaseToCast } = options;
+  const { isPlayable, canReleaseToCast, onReleaseToCast, onPreviewRelease } = options;
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
-  const dismissPreview = useUiStore((s) => s.dismissPreview);
+  const scrubMark = useRef(0);
   const setMobileHandGesture = useUiStore((s) => s.setMobileHandGesture);
+  const beginTouchHold = useUiStore((s) => s.beginTouchHold);
   const shouldReduceMotion = useReducedMotion();
   const reducedMotionRef = useRef(shouldReduceMotion);
   reducedMotionRef.current = shouldReduceMotion;
@@ -175,13 +177,18 @@ export function useHandScrubPreview(
       };
       cardGrabOffsetXRef.current = x - centerX;
       cardGrabOffsetYRef.current = y - (rect.bottom - height / 2);
+      // Publish the hold before the inspection, so the preview's first render
+      // already knows it is the centred touch hold; the flag also survives
+      // scrubbing onto the next card.
+      beginTouchHold(objectId);
       // A refusal on another surface holds previews back: the held card is still acquired (a
       // release plays it), and its preview is a request that is shown once the refusal ends.
       const refusalActive = useUiStore.getState().cardReturnPreviewOwners.size > 0;
       inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", refusalActive ? hoverOwner(objectId) : undefined, pointerType);
+      scrubMark.current = useUiStore.getState().previewRequestMark();
       return objectId;
     },
-    [clearActiveCard, containerRef, inspectObjectSticky],
+    [beginTouchHold, clearActiveCard, containerRef, inspectObjectSticky],
   );
 
   const updateGesture = useCallback(
@@ -211,6 +218,19 @@ export function useHandScrubPreview(
     [canReleaseToCast, containerRef, isPlayable, setMobileHandGesture],
   );
 
+  const retireScrubPreview = useCallback(() => {
+    const state = useUiStore.getState();
+    // A mouse can replace the inspection without taking touch ownership.
+    // A pen takes both. endTouchHold only releases the scrubbed card and
+    // preserves a newer deliberate inspection, including the mouse's.
+    if (state.deliberateInspection && state.deliberateInspection.mark > scrubMark.current) {
+      if (state.mobileHandGesture) state.endTouchHold(state.mobileHandGesture.objectId);
+      state.setMobileHandGesture(null);
+    } else {
+      state.dismissPreview();
+    }
+  }, []);
+
   const finishScrub = useCallback((
     mode: "release" | "cancel" | "interrupt",
     releasedAbovePlayLine = false,
@@ -233,7 +253,8 @@ export function useHandScrubPreview(
     }
     clearActiveCard();
     if (wasScrubbing) {
-      dismissPreview();
+      retireScrubPreview();
+      if (mode === "release" && heldGesture?.phase === "preview") onPreviewRelease?.(heldGesture.objectId);
       if (mode !== "interrupt") {
         suppressClickRef.current = true;
         clearTimeout(suppressResetRef.current ?? undefined);
@@ -247,7 +268,7 @@ export function useHandScrubPreview(
       }
     }
     // Requests made after this point (a tap, click or long press) outlast a refusal.
-    const releaseMark = useUiStore.getState().previewRequestMark();
+    const releaseMark = scrubMark.current;
     const returnHeldCard = (refused: boolean) => {
       if (mode === "interrupt" || heldGesture?.phase !== "drag" || !enabledRef.current) return;
       const returningGesture: MobileHandGesture = {
@@ -310,8 +331,8 @@ export function useHandScrubPreview(
     };
     void pending.then(settle, (error: unknown) => settle({ status: "refused", error }));
   }, [
-    clearActiveCard, clearClickSuppression, clearHoldTimer, containerRef, dismissPreview,
-    endGlide, onReleaseToCast, releaseHold, setMobileHandGesture,
+    clearActiveCard, clearClickSuppression, clearHoldTimer, containerRef, retireScrubPreview,
+    endGlide, onReleaseToCast, onPreviewRelease, releaseHold, setMobileHandGesture,
   ]);
 
   // An outside dismissal can remove the visual without going through this
@@ -343,14 +364,14 @@ export function useHandScrubPreview(
       clearClickSuppression();
       releaseAllHolds();
       endGlide();
-      if (scrubbingRef.current) dismissPreview();
+      if (scrubbingRef.current) retireScrubPreview();
       else setMobileHandGesture(null);
       pointerIdRef.current = null;
       holdOwnerRef.current = null;
       scrubbingRef.current = false;
     };
   }, [
-    clearActiveCard, clearClickSuppression, clearHoldTimer, dismissPreview, endGlide,
+    clearActiveCard, clearClickSuppression, clearHoldTimer, retireScrubPreview, endGlide,
     releaseAllHolds, setMobileHandGesture,
   ]);
 
@@ -362,6 +383,10 @@ export function useHandScrubPreview(
     const onWindowPointerDown = (event: PointerEvent) => {
       if (pointerIdRef.current === null) return;
       if (event.pointerId === pointerIdRef.current) return;
+      // A wing or companion card has its own drag: a mouse or pen working one is
+      // not a second finger, and leaves the held card shown.
+      if (event.pointerType !== "touch" && event.target instanceof Element
+        && event.target.closest("[data-zone-fan-card], [data-companion-fan-card], [data-companion-hold-patch]")) return;
       finishScrub("cancel");
     };
     // Capture is best-effort. An up/cancel routed outside the hand must
@@ -421,6 +446,22 @@ export function useHandScrubPreview(
       }
     };
   }, [cancelScrub, invalidateScrub]);
+
+  // The card under the hold can leave the DOM while the finger is still down
+  // (a cast, a hide-filter, a breakpoint change). Its owner is gone, so end the
+  // hold here rather than leaving the centred view and the store flag up until
+  // the lift.
+  useEffect(() => {
+    if (!enabled) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const observer = new MutationObserver(() => {
+      const card = activeCardRef.current;
+      if (card != null && !card.isConnected) finishScrub("cancel");
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [containerRef, enabled, finishScrub]);
 
   useEffect(() => {
     const container = containerRef.current;
