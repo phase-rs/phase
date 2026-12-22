@@ -110,8 +110,15 @@ fn board(
 
 fn cast_time_warp(runner: &mut GameRunner, time_warp: ObjectId, taker: PlayerId) {
     runner.cast(time_warp).target_player(taker).resolve();
-    // Reach-guard: the extra turn was really granted to `taker`.
-    assert_eq!(runner.state().extra_turns.len(), 1);
+    // Reach-guard: the extra turn was really granted to `taker`, after their
+    // own turn.
+    let queued: Vec<_> = runner
+        .state()
+        .extra_turns
+        .iter()
+        .map(|turn| (turn.player, turn.anchor))
+        .collect();
+    assert_eq!(queued, [(taker, taker)]);
 }
 
 /// Returns who is active in the next turn that begins, and how far the turn
@@ -277,7 +284,13 @@ fn turn_order_preview_ends_borrowed_control_after_the_takers_next_turn() {
     engine::game::layers::flush_layers(runner.state_mut());
     assert_eq!(runner.state().objects[&stranglehold].controller, P1);
     runner.cast(time_stretch).target_player(P1).resolve();
-    assert_eq!(runner.state().extra_turns.len(), 2);
+    let recipients: Vec<_> = runner
+        .state()
+        .extra_turns
+        .iter()
+        .map(|turn| turn.player)
+        .collect();
+    assert_eq!(recipients, [P1, P1]);
 
     assert_eq!(projected_turn_order(runner.state(), 3), [P1, P1, P2]);
 
