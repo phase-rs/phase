@@ -26,7 +26,7 @@ import { openScene } from "./phoneLayoutState";
 // that reaches it toggles auto-pass.
 //
 // `turnPhase` reads the visible slim bar's turn owner and current phase tile;
-// its text changes when a key passes priority or advances the step.
+// the reading changes when a key passes priority or advances the step.
 //
 // The applied engine actions are also recorded from the worker's typed
 // actions (see `observeEngine`): after each key the expected action must
@@ -42,10 +42,11 @@ test.use({ viewport: { width: 1366, height: 768 } });
 async function turnPhase(page: Page): Promise<string> {
   const bar = page.locator("[data-player-bar-layout]");
   const turn = bar.getByTestId("bar-turn-owner").filter({ visible: true });
-  const phase = bar.locator('[data-phase-current="true"]').filter({ visible: true });
+  // The slim bar marks the current step `data-phase-now`; strips that name it on the tile use `data-phase-current`.
+  const phase = bar.locator('[data-phase-current="true"], [data-phase-now="true"]').filter({ visible: true });
   await expect(turn).toHaveCount(1);
   await expect(phase).toHaveCount(1);
-  return `${(await turn.innerText()).trim()} · ${(await phase.innerText()).trim()}`;
+  return `${(await turn.innerText()).trim()} · ${await phase.getAttribute("data-phase")}`;
 }
 
 /** Press Tab from the document's current focus until `target` is the focused element, at most 60 times. */
