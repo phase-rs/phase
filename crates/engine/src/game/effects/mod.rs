@@ -12199,7 +12199,14 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
             ),
             ParentTargetHandling::NotAudited,
         ),
-        Effect::GainLife { amount: _, player } => (
+        // CR 608.2c + CR 121.1: a later draw survives a declined gate
+        // when its player and count are independent of the skipped action.
+        // The quantity walk below rejects dependent counts such as "that many".
+        Effect::Draw {
+            count: _,
+            target: player,
+        }
+        | Effect::GainLife { amount: _, player } => (
             Some(vec![player]),
             if player.is_context_ref() {
                 ParentTargetHandling::NamesNoObject
@@ -12265,7 +12272,6 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
         | Effect::ResumeDamageBatch { .. }
         | Effect::EachDealsDamageEqualToPower { .. }
         | Effect::EachSourceDealsDamage { .. }
-        | Effect::Draw { .. }
         | Effect::PairWith { .. }
         | Effect::Destroy { .. }
         | Effect::Regenerate { .. }
@@ -49330,6 +49336,16 @@ mod tests {
                 r#""recipient":{"type":"TriggeringPlayer"}"#
             )
         ));
+        // Draw.
+        assert!(survives(DOUBLE_TARGET, DRAW));
+        assert!(!survives(
+            DOUBLE_TARGET,
+            r#"{"type":"Draw","count":{"type":"Fixed","value":1},"target":{"type":"ParentTargetController"}}"#
+        ));
+        assert!(!survives(
+            DOUBLE_TARGET,
+            r#"{"type":"Draw","count":{"type":"Ref","qty":{"type":"Variable","name":"X"}},"target":{"type":"Controller"}}"#
+        ));
         // GainLife.
         assert!(survives(
             DRAW,
@@ -49382,7 +49398,6 @@ mod tests {
         // Unaudited shapes are refused even when every filter they show is a
         // declared target (the deny-list mutation admits these).
         for unaudited in [
-            DRAW,
             r#"{"type":"DiscardCard","count":1,"target":{"type":"ParentTarget"}}"#,
             r#"{"type":"GrantCastingPermission","permission":{"type":"PlayFromExile","duration":"UntilEndOfTurn","granted_to":0},"target":{"type":"TrackedSet","id":0}}"#,
             r#"{"type":"Pump","power":{"type":"Fixed","value":1},"toughness":{"type":"Fixed","value":0},"target":{"type":"ParentTarget"}}"#,
