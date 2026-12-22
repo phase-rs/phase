@@ -32,7 +32,8 @@ import { TargetsIllegalAnnouncer } from "../TargetsIllegalAnnouncer.tsx";
 
 const BOLT = 80;
 const KAVU = 81;
-const BOLT_OBJECT = 7;
+// A spell is its own stack entry: the engine gives both the same id.
+const BOLT_OBJECT = BOLT;
 const KAVU_OBJECT = 8;
 const containerRef: RefObject<HTMLDivElement | null> = { current: null };
 
@@ -173,6 +174,7 @@ describe("TargetsIllegalAnnouncer across remote updates", () => {
           }),
         }),
         gameMode: "online",
+        waitingFor: null,
       });
 
       await act(async () => {
@@ -193,6 +195,7 @@ describe("TargetsIllegalAnnouncer across remote updates", () => {
     { cause: "an undo", overtake: () => useGameStore.setState({ pendingUndoId: 1 }), spoken: [] },
     { cause: "a skip", overtake: () => director.skip("all"), spoken: ["Lightning Bolt: all targets illegal"] },
   ])("during the failed card's exit, $cause leaves $spoken.length line(s) at the commit", async ({ overtake, spoken }) => {
+    usePreferencesStore.setState({ vfxQuality: "full" });
     await receive(state([boltEntry]));
     render(
       <>

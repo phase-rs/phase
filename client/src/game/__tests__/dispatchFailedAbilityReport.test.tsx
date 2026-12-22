@@ -29,9 +29,7 @@ const browser = vi.hoisted(() => {
   return { animate, htmlAnimate, matchMedia };
 });
 
-import type {
-  GameAction, GameEvent, GameState, StackEntryDisplay, StackTargetDisplay, TargetRef,
-} from "../../adapter/types.ts";
+import type { GameAction, GameEvent, GameState, StackEntryDisplay } from "../../adapter/types.ts";
 import { HIDDEN_CARD_NAME, nextSnapshotSeq } from "../../adapter/types.ts";
 import { cancelPresentationTails } from "../../animation/presentationTail.ts";
 import {
@@ -53,6 +51,7 @@ import { buildGameObject, buildObjectMap } from "../../test/factories/gameObject
 import { buildGameState, buildLegalActionsResult, buildStackEntry } from "../../test/factories/gameStateFactory.ts";
 import { resetStackThroughput } from "../../utils/stackThroughput.ts";
 import { abandonPendingDispatches, dispatchAction, processRemoteUpdate } from "../dispatch.ts";
+import recorded from "../../test/fixtures/fizzled-bolt-above-bolt-wire.json";
 
 vi.mock("framer-motion", async (importOriginal) => {
   const actual = await importOriginal<typeof import("framer-motion")>();
@@ -466,49 +465,26 @@ describe("a failed ability's report does not delay the commit", () => {
 });
 
 describe("a failed spell above another spell", () => {
-  // The engine's own events and boards for two Lightning Bolts ("Lightning Bolt
-  // deals 3 damage to any target."): one at the opponent, one above it at
-  // Grizzly Bears that Unsummon has just returned to their owner's hand.
-  const LIVE = 139;
-  const FAILED = 140;
-  const BEARS = 150;
-  const bolt = (id: number) => buildGameObject({
-    id, card_id: id, name: "Lightning Bolt", zone: "Stack",
-    owner: 0, controller: 0, display_visible_to_viewer: true,
-  });
-  const boltEntry = (id: number, target: TargetRef) => buildStackEntry({
-    id, source_id: id, controller: 0,
-    kind: { type: "Spell", data: { card_id: id, ability: { targets: [target] } } },
-  });
-  const returnedBears = buildGameObject({
-    id: BEARS, card_id: 0, name: HIDDEN_CARD_NAME, zone: "Hand", owner: 1, controller: 1,
-    face_down: true, display_visible_to_viewer: false,
-  });
-  const liveTarget: TargetRef = { Player: 1 };
-  const failedTarget: TargetRef = { Object: BEARS };
-  const boltDetails = (target: StackTargetDisplay): StackEntryDisplay => ({
-    source_name: "Lightning Bolt", kind_label: "Spell", controller: 0,
-    ability_description: "Lightning Bolt deals 3 damage to any target.", targets: [target],
-  });
-  const liveDetails = boltDetails({ target: liveTarget, label: "Player 2" });
-  const failedDetails = boltDetails({ target: failedTarget, label: HIDDEN_CARD_NAME, current: false });
-  const exitEvent: GameEvent = { type: "ZoneChanged", data: { object_id: FAILED, from: "Stack", to: "Graveyard" } };
-  const failure: GameEvent = { type: "StackResolved", data: { object_id: FAILED, outcome: "AllTargetsIllegal" } };
+  // Recorded from the engine: two Lightning Bolts ("Lightning Bolt deals 3
+  // damage to any target."), one aimed at a player and above it one aimed at
+  // Grizzly Bears, which Unsummon has just returned to their owner's hand.
+  // `events` are the pass's that resolves the upper Bolt, between the boards.
+  const LIVE = 10;
+  const FAILED = 11;
+  const events = recorded.events as unknown as GameEvent[];
+  const failure = events.filter((event) => event.type === "StackResolved");
+  const withoutFailure = events.filter((event) => event.type !== "StackResolved");
+  const board = ({ players, ...rest }: typeof recorded.before | typeof recorded.after) => {
+    const base = buildGameState(rest as unknown as Partial<GameState>);
+    return { ...base, players: base.players.map((player, index) => ({ ...player, ...players[index] })) } as GameState;
+  };
 
   /** Plays the exit and returns the ms from its start to the board's commit.
    *  `onFrame` runs after every 10 ms of it. */
   async function commitMs(events: GameEvent[], onFrame?: () => void): Promise<number> {
     resetAll();
-    const pre = buildGameState({
-      objects: buildObjectMap(bolt(LIVE), bolt(FAILED), returnedBears),
-      stack: [boltEntry(LIVE, liveTarget), boltEntry(FAILED, failedTarget)],
-      derived: { stack_entry_details: { [String(LIVE)]: liveDetails, [String(FAILED)]: failedDetails } },
-    });
-    const post = buildGameState({
-      objects: buildObjectMap(bolt(LIVE), { ...bolt(FAILED), zone: "Graveyard" as const }, returnedBears),
-      stack: [boltEntry(LIVE, liveTarget)],
-      derived: { stack_entry_details: { [String(LIVE)]: liveDetails } },
-    });
+    const pre = board(recorded.before);
+    const post = board(recorded.after);
     useGameStore.setState({ gameState: pre, waitingFor: null, lastCommittedSeq: 0 });
     const view = render(
       <>
@@ -553,12 +529,20 @@ describe("a failed spell above another spell", () => {
     }
   }
 
+  it("uses the outcome the engine gives a Bolt whose one target is gone", () => {
+    expect(failure).toEqual([{ type: "StackResolved", data: { object_id: FAILED, outcome: "AllTargetsIllegal" } }]);
+    expect(recorded.before.stack.map((entry) => [entry.id, entry.kind.data.ability.targets]))
+      .toEqual([[LIVE, [{ Player: 1 }]], [FAILED, [{ Object: 150 }]]]);
+    expect(recorded.before.derived.stack_entry_details["11"].targets)
+      .toEqual([{ target: { Object: 150 }, label: HIDDEN_CARD_NAME, current: false }]);
+  });
+
   it("rejects pointer and focus from its first grey frame, and commits on the same schedule", async () => {
-    const without = await commitMs([exitEvent]);
+    const without = await commitMs(withoutFailure);
     expect(without, "the exit and the pile's slide come before the commit").toBeGreaterThanOrEqual(400);
 
     let greyFrames = 0;
-    const withFailure = await commitMs([exitEvent, failure], () => {
+    const withFailure = await commitMs(events, () => {
       const card = stackRow(FAILED);
       // The step that greys the card may start one tick after the update.
       if (greyFrames === 0 && greyFilter(FAILED) === "") return;

@@ -30,7 +30,8 @@ vi.mock("../../../hooks/useEngineCardData.ts", () => ({
 vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: vi.fn() }));
 
 const BOLT = 70;
-const BOLT_OBJECT = 7;
+// A spell is its own stack entry: the engine gives both the same id.
+const BOLT_OBJECT = BOLT;
 const KAVU = 80;
 const KAVU_OBJECT = 8;
 

@@ -28,7 +28,8 @@ vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: vi.fn() }));
 
 const BOLT = 80;
 const FLAMETONGUE = 81;
-const BOLT_OBJECT = 7;
+// A spell is its own stack entry: the engine gives both the same id.
+const BOLT_OBJECT = BOLT;
 const FLAMETONGUE_OBJECT = 8;
 const BEARS_OBJECT = 9;
 
