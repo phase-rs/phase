@@ -5,14 +5,19 @@
 //! CR 109.5: "you" in these abilities is their controller, not the opponent the
 //! instruction is currently being performed for.
 
+use engine::game::casting::can_cast_object_now;
+use engine::game::combat::AttackTarget;
+use engine::game::game_object::RoomDoor;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -607,4 +612,495 @@ fn unholy_annex_resumed_after_dredge_costs_only_its_controller_once() {
     // Reach guard: the draw was replaced.
     assert_eq!(zone(&r, imp), Zone::Hand);
     assert_eq!(lives(&r), [18, 20, 20]);
+}
+
+/// Advance to the caster's end step, attacking with nothing on the way.
+fn to_end_step(r: &mut GameRunner) {
+    r.advance_to_end_step();
+    if r.state().phase != Phase::End {
+        settle(r);
+        r.advance_to_end_step();
+    }
+    assert_eq!(r.state().phase, Phase::End);
+}
+
+fn activate(r: &mut GameRunner, source: ObjectId, ability_index: usize) {
+    r.act(GameAction::ActivateAbility {
+        source_id: source,
+        ability_index,
+        payment_mode: Default::default(),
+    })
+    .expect("activate the ability");
+}
+
+/// Golbez with `artifacts` artifacts, returning Craw Wurm (power 6) rather than
+/// Grizzly Bears (power 2).
+fn golbez(artifacts: usize) {
+    let mut s = table();
+    for _ in 0..artifacts {
+        card(&mut s, P0, "Darksteel Relic", Zone::Battlefield);
+    }
+    card(&mut s, P0, "Golbez, Crystal Collector", Zone::Battlefield);
+    let wurm = card(&mut s, P0, "Craw Wurm", Zone::Graveyard);
+    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Graveyard);
+    let mut r = s.build();
+    to_end_step(&mut r);
+    // Two creature cards are legal, so the return has to ask.
+    match &r.state().waiting_for {
+        WaitingFor::TriggerTargetSelection { selection, .. } => {
+            for id in [wurm, bears] {
+                assert!(selection
+                    .current_legal_targets
+                    .contains(&TargetRef::Object(id)));
+            }
+        }
+        other => panic!("expected a target choice, got {other:?}"),
+    }
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(wurm)),
+    })
+    .expect("target the Wurm");
+    settle(&mut r);
+    assert_eq!(zone(&r, wurm), Zone::Hand);
+    assert_eq!(zone(&r, bears), Zone::Graveyard);
+    let expected = if artifacts >= 8 {
+        [20, 14, 14]
+    } else {
+        [20, 20, 20]
+    };
+    assert_eq!(lives(&r), expected);
+}
+
+#[test]
+fn golbez_with_eight_artifacts_drains_the_returned_cards_power() {
+    golbez(8);
+}
+
+#[test]
+fn golbez_with_seven_artifacts_returns_the_card_without_life_loss() {
+    golbez(7);
+}
+
+/// Betor (toughness 7) plus five Colossal Dreadmaws (6 each) and `last`.
+fn betor(last: &str) -> (GameRunner, ObjectId) {
+    let mut s = table();
+    s.with_life(P1, 17);
+    s.with_life(P2, 7);
+    card(&mut s, P0, "Betor, Kin to All", Zone::Battlefield);
+    let tapped = card(&mut s, P0, "Colossal Dreadmaw", Zone::Battlefield);
+    for _ in 0..4 {
+        card(&mut s, P0, "Colossal Dreadmaw", Zone::Battlefield);
+    }
+    card(&mut s, P0, last, Zone::Battlefield);
+    // An opponent's toughness must not count toward "creatures you control".
+    card(&mut s, P1, "Craw Wurm", Zone::Battlefield);
+    let mut r = s.build();
+    r.state_mut().objects.get_mut(&tapped).unwrap().tapped = true;
+    to_end_step(&mut r);
+    settle(&mut r);
+    (r, tapped)
+}
+
+#[test]
+fn betor_at_total_toughness_forty_halves_each_opponents_life_rounded_up() {
+    // 7 + 30 + 3 = 40.
+    let (r, tapped) = betor("Hill Giant");
+    assert_eq!(hands(&r), [1, 0, 0]);
+    assert!(!r.state().objects[&tapped].tapped);
+    assert_eq!(lives(&r), [20, 8, 3]);
+}
+
+#[test]
+fn betor_at_total_toughness_thirty_nine_draws_and_untaps_only() {
+    // 7 + 30 + 2 = 39.
+    let (r, tapped) = betor("Grizzly Bears");
+    assert_eq!(hands(&r), [1, 0, 0]);
+    assert!(!r.state().objects[&tapped].tapped);
+    assert_eq!(lives(&r), [20, 17, 7]);
+}
+
+fn hour_counters(r: &GameRunner, id: ObjectId) -> u32 {
+    r.state().objects[&id]
+        .counters(Reader::Outside)
+        .get(&CounterType::Generic("hour".into()))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Cast The Bus Runner and set its token's hour counters to `hours`.
+fn bus_runner(hours: u32) -> (GameRunner, ObjectId, ObjectId) {
+    let mut s = table();
+    let bus = card(&mut s, P0, "The Bus Runner", Zone::Hand);
+    let mut r = s.build();
+    cast(&mut r, bus);
+    let token = r
+        .state()
+        .objects
+        .values()
+        .find(|o| o.zone == Zone::Battlefield && o.is_token && o.name == "Desert Vehicle")
+        .expect("the Desert Vehicle token")
+        .id;
+    assert_eq!(hour_counters(&r, token), 8);
+    r.state_mut()
+        .objects
+        .get_mut(&token)
+        .unwrap()
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Generic("hour".into()), hours);
+    (r, bus, token)
+}
+
+#[test]
+fn bus_runner_token_with_hours_left_changes_no_life() {
+    let (mut r, _, token) = bus_runner(2);
+    activate(&mut r, token, 0);
+    settle(&mut r);
+    assert!(r.state().objects[&token].tapped);
+    assert_eq!(hour_counters(&r, token), 1);
+    assert_eq!(lives(&r), [20, 20, 20]);
+}
+
+#[test]
+fn bus_runner_removing_the_last_hour_drains_each_opponent_once() {
+    let (mut r, _, token) = bus_runner(1);
+    activate(&mut r, token, 0);
+    settle(&mut r);
+    assert_eq!(lives(&r), [21, 19, 19]);
+    assert_eq!(hour_counters(&r, token), 8);
+}
+
+/// The Bus Runner is a Gamer, so tapping it to crew also removes an hour.
+#[test]
+fn bus_runner_tapping_a_gamer_removes_the_last_hour() {
+    let (mut r, bus, token) = bus_runner(1);
+    for creature_ids in [vec![], vec![bus]] {
+        r.act(GameAction::CrewVehicle {
+            vehicle_id: token,
+            creature_ids,
+        })
+        .expect("crew the Vehicle");
+    }
+    settle(&mut r);
+    assert!(r.state().objects[&bus].tapped);
+    assert_eq!(lives(&r), [21, 19, 19]);
+    assert_eq!(hour_counters(&r, token), 8);
+}
+
+fn trespasser(exiled: &str, expected: [i32; 3]) {
+    let mut s = table();
+    let target = card(&mut s, P1, exiled, Zone::Graveyard);
+    let trespasser = card(&mut s, P0, "Graveyard Trespasser", Zone::Hand);
+    let mut r = s.build();
+    r.cast(trespasser).target_object(target).resolve();
+    settle(&mut r);
+    assert_eq!(zone(&r, target), Zone::Exile);
+    assert_eq!(lives(&r), expected);
+}
+
+#[test]
+fn graveyard_trespasser_exiling_a_creature_card_drains_each_opponent_once() {
+    trespasser("Grizzly Bears", [21, 19, 19]);
+}
+
+#[test]
+fn graveyard_trespasser_exiling_a_noncreature_card_changes_no_life() {
+    trespasser("Shock", [20, 20, 20]);
+}
+
+fn soul_shackled_zombie(exiled: [&str; 2], expected: [i32; 3]) {
+    let mut s = table();
+    let targets = exiled.map(|name| card(&mut s, P1, name, Zone::Graveyard));
+    let zombie = card(&mut s, P0, "Soul-Shackled Zombie", Zone::Hand);
+    let mut r = s.build();
+    r.cast(zombie).target_objects(&targets).resolve();
+    settle(&mut r);
+    for target in targets {
+        assert_eq!(zone(&r, target), Zone::Exile);
+    }
+    assert_eq!(lives(&r), expected);
+}
+
+#[test]
+fn soul_shackled_zombie_exiling_one_creature_card_drains_each_opponent() {
+    soul_shackled_zombie(["Grizzly Bears", "Shock"], [22, 18, 18]);
+}
+
+#[test]
+fn soul_shackled_zombie_exiling_two_creature_cards_drains_only_once() {
+    soul_shackled_zombie(["Grizzly Bears", "Craw Wurm"], [22, 18, 18]);
+}
+
+#[test]
+fn soul_shackled_zombie_exiling_no_creature_card_changes_no_life() {
+    soul_shackled_zombie(["Shock", "Island"], [20, 20, 20]);
+}
+
+/// Liliana's +1 with `third` as the third card of a three-card library.
+fn liliana_mill(mut s: GameScenario, third: &str) -> GameRunner {
+    let liliana = card(&mut s, P0, "Liliana, Untouched by Death", Zone::Battlefield);
+    card(&mut s, P0, third, Zone::Library);
+    let mut r = s.build();
+    let before = graveyard_size(&r);
+    activate(&mut r, liliana, 0);
+    settle(&mut r);
+    assert_eq!(graveyard_size(&r), before + 3);
+    assert_eq!(
+        r.state().objects[&liliana].loyalty(Reader::Outside),
+        Some(5)
+    );
+    r
+}
+
+#[test]
+fn liliana_milling_a_zombie_drains_each_opponent() {
+    let s = table();
+    let r = liliana_mill(s, "Walking Corpse");
+    assert_eq!(lives(&r), [22, 18, 18]);
+}
+
+/// Zombies already on the battlefield or in the graveyard were not milled.
+#[test]
+fn liliana_milling_no_zombie_changes_no_life() {
+    let mut s = table();
+    card(&mut s, P0, "Walking Corpse", Zone::Battlefield);
+    card(&mut s, P0, "Walking Corpse", Zone::Graveyard);
+    let r = liliana_mill(s, "Grizzly Bears");
+    assert_eq!(lives(&r), [20, 20, 20]);
+}
+
+/// Furnace of Rath doubles damage and leaves life loss alone (CR 120.3a).
+#[test]
+fn crackling_doom_deals_damage_rather_than_life_loss() {
+    let mut s = table();
+    card(&mut s, P0, "Furnace of Rath", Zone::Battlefield);
+    let doom = card(&mut s, P0, "Crackling Doom", Zone::Hand);
+    let mut r = s.build();
+    cast(&mut r, doom);
+    assert_eq!(lives(&r), [20, 16, 16]);
+}
+
+/// Ritual Chamber's Demon is the black creature token.
+#[test]
+fn flare_of_malice_cannot_be_paid_for_with_a_black_token() {
+    let mut s = bare_table();
+    let mana = [ManaType::Black, ManaType::Black]
+        .into_iter()
+        .chain([ManaType::Colorless; 3])
+        .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+        .collect();
+    s.with_mana_pool(P0, mana);
+    let room = card(&mut s, P0, "Unholy Annex", Zone::Hand);
+    let flare = card(&mut s, P0, "Flare of Malice", Zone::Hand);
+    let mut r = s.build();
+    r.cast(room).modal_back_face(true).resolve();
+    settle(&mut r);
+    let demons = demons(&r);
+    assert_eq!(demons.len(), 1);
+    assert!(r.state().objects[&demons[0]]
+        .color
+        .contains(&ManaColor::Black));
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert!(!can_cast_object_now(r.state(), P0, flare));
+}
+
+/// Reach guard for the token case: beside a nontoken black creature, only that
+/// creature is offered.
+#[test]
+fn flare_of_malice_offers_only_the_nontoken_black_creature() {
+    let mut s = bare_table();
+    let mana = [ManaType::Black, ManaType::Black]
+        .into_iter()
+        .chain([ManaType::Colorless; 3])
+        .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+        .collect();
+    s.with_mana_pool(P0, mana);
+    let room = card(&mut s, P0, "Unholy Annex", Zone::Hand);
+    let nighthawk = card(&mut s, P0, "Vampire Nighthawk", Zone::Battlefield);
+    let flare = card(&mut s, P0, "Flare of Malice", Zone::Hand);
+    let mut r = s.build();
+    r.cast(room).modal_back_face(true).resolve();
+    settle(&mut r);
+    assert_eq!(demons(&r).len(), 1);
+    assert!(can_cast_object_now(r.state(), P0, flare));
+    let card_id = r.state().objects[&flare].card_id;
+    r.act(GameAction::CastSpell {
+        object_id: flare,
+        card_id,
+        targets: vec![],
+        payment_mode: Default::default(),
+    })
+    .expect("cast for the alternative cost");
+    if matches!(r.state().waiting_for, WaitingFor::OptionalCostChoice { .. }) {
+        r.act(GameAction::DecideOptionalCost { index: 0 })
+            .expect("pay by sacrificing");
+    }
+    match &r.state().waiting_for {
+        WaitingFor::PayCost { choices, .. } => assert_eq!(choices, &[nighthawk]),
+        other => panic!("expected the sacrifice choice, got {other:?}"),
+    }
+}
+
+/// CR 702.9b, CR 702.15b: flying and lifelink in a real attack.
+#[test]
+fn eradicator_valkyrie_flies_and_has_lifelink() {
+    let mut s = table();
+    let valkyrie = card(&mut s, P0, "Eradicator Valkyrie", Zone::Battlefield);
+    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+    let thopter = card(&mut s, P1, "Ornithopter", Zone::Battlefield);
+    let mut r = s.build();
+    r.advance_to_combat();
+    r.declare_attackers(&[(valkyrie, AttackTarget::Player(P1))])
+        .expect("attack P1");
+    for _ in 0..10 {
+        if matches!(r.state().waiting_for, WaitingFor::DeclareBlockers { .. }) {
+            break;
+        }
+        r.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert!(r.declare_blockers(&[(bears, valkyrie)]).is_err());
+    r.declare_blockers(&[(thopter, valkyrie)])
+        .expect("a flyer can block");
+    r.combat_damage();
+    assert_eq!(zone(&r, thopter), Zone::Graveyard);
+    assert_eq!(lives(&r), [24, 20, 20]);
+}
+
+/// CR 702.11d: an opponent's planeswalker cannot target it; their instant can.
+#[test]
+fn eradicator_valkyrie_has_hexproof_from_planeswalkers() {
+    let mut s = table();
+    let liliana = card(&mut s, P0, "Liliana, Untouched by Death", Zone::Battlefield);
+    let shock = card(&mut s, P0, "Shock", Zone::Hand);
+    let valkyrie = card(&mut s, P1, "Eradicator Valkyrie", Zone::Battlefield);
+    let others = [
+        card(&mut s, P1, "Craw Wurm", Zone::Battlefield),
+        card(&mut s, P2, "Hill Giant", Zone::Battlefield),
+    ];
+    let mut r = s.build();
+    r.cast(shock).target_object(valkyrie).resolve();
+    settle(&mut r);
+    assert_eq!(
+        r.state().objects[&valkyrie].damage_marked(Reader::Outside),
+        2
+    );
+    activate(&mut r, liliana, 1);
+    match &r.state().waiting_for {
+        WaitingFor::TargetSelection { selection, .. } => {
+            let legal = &selection.current_legal_targets;
+            for id in others {
+                assert!(legal.contains(&TargetRef::Object(id)));
+            }
+            assert!(!legal.contains(&TargetRef::Object(valkyrie)));
+        }
+        other => panic!("expected a target choice, got {other:?}"),
+    }
+}
+
+/// CR 702.142a: a second activation in the same turn is refused.
+#[test]
+fn eradicator_valkyrie_boasts_only_once_each_turn() {
+    let mut s = table();
+    let fodder = [
+        card(&mut s, P0, "Colossal Dreadmaw", Zone::Battlefield),
+        card(&mut s, P0, "Colossal Dreadmaw", Zone::Battlefield),
+    ];
+    let valkyrie = card(&mut s, P0, "Eradicator Valkyrie", Zone::Battlefield);
+    let mut r = s.build();
+    r.state_mut().creatures_attacked_this_turn.insert(valkyrie);
+    activate(&mut r, valkyrie, 0);
+    settle(&mut r);
+    let left: Vec<ObjectId> = fodder
+        .into_iter()
+        .filter(|id| zone(&r, *id) == Zone::Battlefield)
+        .collect();
+    assert_eq!(left.len(), 1);
+    assert!(r.state().players[0].mana_pool.total() >= 2);
+    assert!(r
+        .act(GameAction::ActivateAbility {
+            source_id: valkyrie,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .is_err());
+    assert_eq!(zone(&r, left[0]), Zone::Battlefield);
+}
+
+/// CR 714.4: the Saga is sacrificed once chapter III has left the stack.
+#[test]
+fn origin_of_black_widow_is_sacrificed_after_chapter_three() {
+    let mut s = table();
+    card(&mut s, P1, "Llanowar Elves", Zone::Graveyard);
+    let saga = card(&mut s, P0, "Origin of Black Widow", Zone::Hand);
+    let mut r = s.build();
+    cast(&mut r, saga);
+    to_my_next_main(&mut r);
+    assert_eq!(zone(&r, saga), Zone::Battlefield);
+    to_my_next_main(&mut r);
+    // Reach guard: chapter III resolved.
+    assert_eq!(lives(&r), [20, 19, 20]);
+    assert_eq!(zone(&r, saga), Zone::Graveyard);
+}
+
+fn demons(r: &GameRunner) -> Vec<ObjectId> {
+    r.state()
+        .objects
+        .values()
+        .filter(|o| o.zone == Zone::Battlefield && o.is_token && o.name == "Demon")
+        .map(|o| o.id)
+        .collect()
+}
+
+fn assert_one_flying_demon(r: &GameRunner) {
+    let demons = demons(r);
+    assert_eq!(demons.len(), 1);
+    let demon = &r.state().objects[&demons[0]];
+    assert_eq!(demon.controller, P0);
+    assert_eq!(
+        (
+            demon.power(Reader::Outside),
+            demon.toughness(Reader::Outside),
+        ),
+        (Some(6), Some(6))
+    );
+    assert!(demon.color.contains(&ManaColor::Black));
+    assert!(demon.has_keyword(&Keyword::Flying));
+}
+
+/// The Annex door stays locked, so its end step ability does nothing.
+#[test]
+fn ritual_chamber_cast_creates_one_demon_and_leaves_the_annex_locked() {
+    let mut s = table();
+    let room = card(&mut s, P0, "Unholy Annex", Zone::Hand);
+    let mut r = s.build();
+    r.cast(room).modal_back_face(true).resolve();
+    settle(&mut r);
+    assert_one_flying_demon(&r);
+    to_end_step(&mut r);
+    settle(&mut r);
+    assert_eq!(hands(&r), [0, 0, 0]);
+    assert_eq!(lives(&r), [20, 20, 20]);
+}
+
+/// CR 709.5e: paying the locked door's cost unlocks it.
+#[test]
+fn unlocking_ritual_chamber_creates_the_demon_that_the_annex_reads() {
+    let mut s = table();
+    let room = card(&mut s, P0, "Unholy Annex", Zone::Hand);
+    let mut r = s.build();
+    r.cast(room).modal_back_face(false).resolve();
+    settle(&mut r);
+    assert!(demons(&r).is_empty());
+    let pool = r.state().players[0].mana_pool.total();
+    r.act(GameAction::UnlockRoomDoor {
+        object_id: room,
+        door: RoomDoor::Right,
+    })
+    .expect("unlock Ritual Chamber");
+    assert_eq!(r.state().players[0].mana_pool.total(), pool - 5);
+    settle(&mut r);
+    assert_one_flying_demon(&r);
+    to_end_step(&mut r);
+    settle(&mut r);
+    assert_eq!(hands(&r), [1, 0, 0]);
+    assert_eq!(lives(&r), [22, 18, 18]);
 }
