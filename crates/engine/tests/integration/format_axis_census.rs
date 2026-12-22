@@ -253,6 +253,7 @@ fn format_axis_methods_carry_no_wildcard_arm() {
     assert_axis_method_has_no_wildcard_arm("pub fn opening_hand_equivalence(");
     assert_axis_method_has_no_wildcard_arm("pub fn best_of_three_ceiling(");
     assert_axis_method_has_no_wildcard_arm("pub fn deck_supply(");
+    assert_axis_method_has_no_wildcard_arm("pub fn win_rule(");
 }
 
 /// What is pinned is the
@@ -362,6 +363,7 @@ fn no_format_axis_key_reaches_the_client_mirror() {
             "opening_hand_equivalence",
             "best_of_three_ceiling",
             "deck_supply",
+            "win_rule",
         ] {
             assert!(
                 !src.contains(key),

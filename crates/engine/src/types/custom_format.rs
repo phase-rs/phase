@@ -262,7 +262,8 @@ impl CommanderEligibilityRule {
             // format-level eligibility rule.
             | GameFormat::Horde
             | GameFormat::Freeform
-            | GameFormat::Dandan => Ok(None),
+            | GameFormat::Dandan
+            | GameFormat::Star => Ok(None),
             GameFormat::Custom(id) => Err(FormatConfigError(format!(
                 "from_source_format: source must be a built-in GameFormat, never Custom({})",
                 id.0

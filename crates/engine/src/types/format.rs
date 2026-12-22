@@ -217,6 +217,17 @@ pub enum GameFormat {
     /// CR 100.4 sideboarding between games). Each departure is a typed axis method
     /// on this enum.
     Dandan,
+    /// Star (also Pentagram or Five-Point): a casual constructed format for
+    /// five or six players, each on their own side with individual turns. It
+    /// is not in the Comprehensive Rules — no CR number below names it — and
+    /// reuses CR mechanisms the engine already models: attacking multiple
+    /// players (CR 802), 20 starting life (CR 103.4), ten poison counters
+    /// (CR 704.5c), and 60-card four-of construction (CR 100.2a). It departs
+    /// from CR 104.2a: a player wins as soon as all of their enemies (the
+    /// seats not directly beside them in the original ring) have left the
+    /// game, not when every opponent has. Decks are mono-colour, enforced
+    /// by the Star deck validator.
+    Star,
     /// An engine-validated custom format. Resolves via
     /// `FormatConfig.custom_rules` (see `types::custom_format`) — a bare
     /// `GameFormat::Custom(id)` alone cannot fully answer several of this
@@ -280,6 +291,7 @@ impl std::str::FromStr for GameFormat {
             "Freeform" => Ok(GameFormat::Freeform),
             "FreeformCommander" => Ok(GameFormat::FreeformCommander),
             "Dandan" => Ok(GameFormat::Dandan),
+            "Star" => Ok(GameFormat::Star),
             other => Err(GameFormatParseError(format!(
                 "unknown GameFormat: {other:?}"
             ))),
@@ -321,6 +333,7 @@ impl std::fmt::Display for GameFormat {
             GameFormat::Freeform => write!(f, "Freeform"),
             GameFormat::FreeformCommander => write!(f, "FreeformCommander"),
             GameFormat::Dandan => write!(f, "Dandan"),
+            GameFormat::Star => write!(f, "Star"),
         }
     }
 }
@@ -581,6 +594,17 @@ pub enum FormatTopology {
         archenemy: PlayerId,
         turn_structure: TurnStructure,
     },
+}
+
+/// Whose departure from the game wins it for a player still in the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WinRule {
+    /// CR 104.2a: a player wins when every opponent has left the game.
+    Standard,
+    /// Star's narrowing of CR 104.2a: a player wins as soon as all of their
+    /// enemies — the seats not directly beside them in the game's original
+    /// ring — have left the game, no matter who removed them or how.
+    StarEnemies,
 }
 
 /// Which concrete self-piloting Horde deck a `GameFormat::Horde` game uses.
@@ -2585,6 +2609,10 @@ impl GameFormat {
             // hordes, unrestricted otherwise), never against a legality
             // table — the old `legality_format() == None` answer, preserved.
             GameFormat::Horde => CardPool::NoEngineAuthority,
+            // Star states no card-pool rule at all (a casual format with no
+            // legality table), so the engine holds no answer — the same
+            // silence the multiplayer variants above name.
+            GameFormat::Star => CardPool::NoEngineAuthority,
             // A custom format's legality is entirely governed by its own
             // `LegalityRules` (legal_sets/legal_cards/banned/restricted), never by the
             // built-in `LegalityFormat` table.
@@ -2684,6 +2712,7 @@ impl GameFormat {
             // format-level pairing is consulted.
             | GameFormat::Horde
             | GameFormat::Dandan
+            | GameFormat::Star
             | GameFormat::Freeform
             | GameFormat::Custom(_) => CommanderPairing::NoCommander,
         }
@@ -2762,7 +2791,8 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::Archenemy
             | GameFormat::Planechase
-            | GameFormat::Limited => SideboardPolicy::Unlimited,
+            | GameFormat::Limited
+            | GameFormat::Star => SideboardPolicy::Unlimited,
             // Phase 1a: disclosed, temporary, bare-GameFormat-context
             // fallback — not this custom format's real declared policy
             // (that lives on the resolved FormatConfig/CustomFormatRules,
@@ -2807,7 +2837,8 @@ impl GameFormat {
             | GameFormat::Timeless
             | GameFormat::Pauper
             | GameFormat::Planechase
-            | GameFormat::Archenemy => DeckCopyLimit::UpTo(4),
+            | GameFormat::Archenemy
+            | GameFormat::Star => DeckCopyLimit::UpTo(4),
             GameFormat::Commander
             // CR 903.5b: 2HG Commander decks are Commander singleton decks.
             | GameFormat::TwoHeadedGiantCommander
@@ -2918,6 +2949,7 @@ impl GameFormat {
             | GameFormat::PlanechaseCommander
             | GameFormat::Momir
             | GameFormat::Dandan
+            | GameFormat::Star
             | GameFormat::CommanderDraft
             | GameFormat::Freeform
             | GameFormat::Horde
@@ -2974,6 +3006,7 @@ impl GameFormat {
             | GameFormat::Planechase
             | GameFormat::Momir
             | GameFormat::Dandan
+            | GameFormat::Star
             | GameFormat::Freeform
             // Default (constructed) survivor decks count the main deck only;
             // Commander-format hordes validate survivors against a Commander
@@ -3034,6 +3067,10 @@ impl GameFormat {
             // CR 103.5c's free first mulligan is multiplayer and Brawl only;
             // Dandân's free mulligan is the `free_reveal_mulligan()` axis.
             | GameFormat::Dandan
+            // Star never seats a duel (5–6 players), so this duel-only
+            // override is unreachable — the free first mulligan arrives via
+            // CR 103.5c's 3+-seat rule, as for Two-Headed Giant Commander.
+            | GameFormat::Star
             | GameFormat::CommanderDraft
             // Plain Freeform is an unrestricted constructed format, not a
             // Commander-style or Brawl variant, so it gets neither
@@ -3144,6 +3181,7 @@ impl GameFormat {
             | GameFormat::Planechase
             | GameFormat::Momir
             | GameFormat::Dandan
+            | GameFormat::Star
             // Default (constructed) hordes run no commanders; Commander-format
             // hordes set `uses_commander: true` on the resolved config instead.
             | GameFormat::Horde
@@ -3225,6 +3263,7 @@ impl GameFormat {
             GameFormat::Archenemy
             | GameFormat::Momir
             | GameFormat::Dandan
+            | GameFormat::Star
             | GameFormat::Standard
             | GameFormat::Limited
             | GameFormat::Pioneer
@@ -3303,7 +3342,8 @@ impl GameFormat {
             // seat's library is engine-injected (like Archenemy's scheme deck).
             | GameFormat::Horde
             | GameFormat::Planechase
-            | GameFormat::PlanechaseCommander => DeckSupply::PlayerBuilt,
+            | GameFormat::PlanechaseCommander
+            | GameFormat::Star => DeckSupply::PlayerBuilt,
             // No custom-format use case for an engine-supplied deck exists
             // today — a real one would need its own design, analogous to
             // Momir's Madness.
@@ -3374,7 +3414,8 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::CommanderDraft
             | GameFormat::Freeform
-            | GameFormat::FreeformCommander => false,
+            | GameFormat::FreeformCommander
+            | GameFormat::Star => false,
             // Exhaustive rather than `matches!`, matching `deck_supply`'s
             // style: a future built-in that grants its own deck_loading.rs
             // auxiliary component must force a deliberate `true`/`false` choice
@@ -3418,6 +3459,7 @@ impl GameFormat {
             | GameFormat::Freeform
             | GameFormat::FreeformCommander
             | GameFormat::Horde
+            | GameFormat::Star
             | GameFormat::Custom(_) => SharedZones::NONE,
         }
     }
@@ -3456,6 +3498,7 @@ impl GameFormat {
             | GameFormat::Freeform
             | GameFormat::FreeformCommander
             | GameFormat::Horde
+            | GameFormat::Star
             | GameFormat::Custom(_) => DealOrder::PlayerByPlayer,
         }
     }
@@ -3497,6 +3540,7 @@ impl GameFormat {
             | GameFormat::Freeform
             | GameFormat::FreeformCommander
             | GameFormat::Horde
+            | GameFormat::Star
             | GameFormat::Custom(_) => FreeRevealMulligan::Unavailable,
         }
     }
@@ -3535,6 +3579,7 @@ impl GameFormat {
             | GameFormat::Freeform
             | GameFormat::FreeformCommander
             | GameFormat::Horde
+            | GameFormat::Star
             | GameFormat::Custom(_) => EntryOwnership::OwnerKept,
         }
     }
@@ -3573,6 +3618,7 @@ impl GameFormat {
             | GameFormat::Freeform
             | GameFormat::FreeformCommander
             | GameFormat::Horde
+            | GameFormat::Star
             | GameFormat::Custom(_) => OpeningHandEquivalence::Distinguishable,
         }
     }
@@ -3585,6 +3631,9 @@ impl GameFormat {
             GameFormat::Dandan => MatchType::Bo1,
             // Single games with no sideboard and no multi-game match shape.
             GameFormat::Horde => MatchType::Bo1,
+            // Star is best of one: a single multiplayer game, no sideboarding
+            // between games.
+            GameFormat::Star => MatchType::Bo1,
             GameFormat::Standard
             | GameFormat::Limited
             | GameFormat::Commander
@@ -3614,6 +3663,45 @@ impl GameFormat {
             | GameFormat::Freeform
             | GameFormat::FreeformCommander
             | GameFormat::Custom(_) => MatchType::Bo3,
+        }
+    }
+
+    /// Whose departure from the game wins it for a player still in the game:
+    /// [`WinRule::Standard`] (CR 104.2a) for every format except Star.
+    pub fn win_rule(self) -> WinRule {
+        match self {
+            GameFormat::Star => WinRule::StarEnemies,
+            GameFormat::Standard
+            | GameFormat::Limited
+            | GameFormat::Commander
+            | GameFormat::Pioneer
+            | GameFormat::Modern
+            | GameFormat::Premodern
+            | GameFormat::Legacy
+            | GameFormat::Vintage
+            | GameFormat::Historic
+            | GameFormat::Timeless
+            | GameFormat::Pauper
+            | GameFormat::PauperCommander
+            | GameFormat::DuelCommander
+            | GameFormat::TinyLeaders
+            | GameFormat::Oathbreaker
+            | GameFormat::Brawl
+            | GameFormat::HistoricBrawl
+            | GameFormat::FreeForAll
+            | GameFormat::TwoHeadedGiant
+            | GameFormat::TwoHeadedGiantCommander
+            | GameFormat::ArchenemyCommander
+            | GameFormat::PlanechaseCommander
+            | GameFormat::Archenemy
+            | GameFormat::Planechase
+            | GameFormat::Momir
+            | GameFormat::CommanderDraft
+            | GameFormat::Freeform
+            | GameFormat::FreeformCommander
+            | GameFormat::Horde
+            | GameFormat::Dandan
+            | GameFormat::Custom(_) => WinRule::Standard,
         }
     }
 
@@ -3657,6 +3745,7 @@ impl GameFormat {
             GameFormat::Freeform => Cow::Borrowed("Freeform"),
             GameFormat::FreeformCommander => Cow::Borrowed("Freeform Commander"),
             GameFormat::Dandan => Cow::Borrowed("Dand\u{e2}n"),
+            GameFormat::Star => Cow::Borrowed("Star"),
             GameFormat::Custom(id) => custom_format_registry()
                 .into_iter()
                 .find(|def| def.rules.id == id)
@@ -3972,6 +4061,16 @@ impl GameFormat {
                 legality_key: GameFormat::Dandan.legality_key(),
                 companion_slot: FormatConfig::dandan().companion_slot(),
                 default_config: FormatConfig::dandan(),
+            },
+            FormatMetadata {
+                format: GameFormat::Star,
+                label: "Star",
+                short_label: "STR",
+                description: "5–6 players, mono-colour decks on the colour wheel",
+                group: FormatGroup::Multiplayer,
+                legality_key: GameFormat::Star.legality_key(),
+                companion_slot: FormatConfig::star().companion_slot(),
+                default_config: FormatConfig::star(),
             },
         ]
     }
@@ -5090,6 +5189,33 @@ impl FormatConfig {
         }
     }
 
+    /// Star: 5–6 players on individual seats, 20 life, mono-colour 60-card
+    /// minimum decks (four-of), no commander, best of one.
+    pub fn star() -> Self {
+        FormatConfig {
+            format: GameFormat::Star,
+            starting_life: 20,
+            min_players: 5,
+            max_players: 6,
+            deck_size: DeckSizeRule::Minimum(60),
+            singleton: false,
+            command_zone: false,
+            commander_damage_threshold: None,
+            poison_counter_threshold: GameFormat::Star.default_poison_counter_threshold(),
+            range_of_influence: None,
+            team_based: false,
+            archenemy_player: None,
+            uses_commander: false,
+            sideboard_policy: GameFormat::Star.sideboard_policy(),
+            default_deck_copy_limit: GameFormat::Star.default_deck_copy_limit(),
+            supplies_fixed_deck: false,
+            allow_debug_actions: false,
+            horde_ruleset: None,
+            custom_rules: None,
+            deck_size_origin: Default::default(),
+        }
+    }
+
     /// Limited: 40-card minimum, 20 starting life, 2-player, no singleton,
     /// no command zone. Used by all Draft variants.
     pub fn limited() -> Self {
@@ -5571,6 +5697,7 @@ impl FormatConfig {
             GameFormat::Freeform => Self::freeform(),
             GameFormat::FreeformCommander => Self::freeform_commander(),
             GameFormat::Dandan => Self::dandan(),
+            GameFormat::Star => Self::star(),
             GameFormat::Custom(id) => {
                 return Err(FormatConfigError(format!(
                     "for_format cannot resolve ad-hoc Custom format {} structural rules — read custom_rules from the resolved FormatConfig/CustomFormatRules instead",
@@ -7118,6 +7245,7 @@ mod tests {
             "evaluate_oathbreaker" => vec![GameFormat::Oathbreaker],
             "evaluate_archenemy" => vec![GameFormat::Archenemy],
             "evaluate_planechase" => vec![GameFormat::Planechase],
+            "evaluate_star" => vec![GameFormat::Star],
             "evaluate_constructed" => vec![
                 GameFormat::Standard,
                 GameFormat::Modern,
@@ -7286,7 +7414,16 @@ mod tests {
         }
 
         let mut found = client_format_names(&region, "| ");
-        let mut expected: Vec<String> = GameFormat::iter().map(|f| f.to_string()).collect();
+        // STAR-P4: remove when the client mirror lands. Star registers
+        // engine-side in P1; the client union gains it in P4.
+        assert!(
+            GameFormat::iter().any(|format| format == GameFormat::Star),
+            "reach guard: Star must be registered in GameFormat::iter()"
+        );
+        let mut expected: Vec<String> = GameFormat::iter()
+            .filter(|format| *format != GameFormat::Star)
+            .map(|f| f.to_string())
+            .collect();
         found.sort();
         expected.sort();
         assert_eq!(
@@ -7330,8 +7467,17 @@ mod tests {
                 entries.push(name.clone());
             }
         }
+        // STAR-P4: remove when the client mirror lands. Star registers
+        // engine-side in P1; the client registry gains it in P4.
+        assert!(
+            GameFormat::registry()
+                .iter()
+                .any(|meta| meta.format == GameFormat::Star),
+            "reach guard: Star must be registered in GameFormat::registry()"
+        );
         let expected: Vec<String> = GameFormat::registry()
             .iter()
+            .filter(|meta| meta.format != GameFormat::Star)
             .map(|meta| meta.format.to_string())
             .collect();
         assert_eq!(
@@ -7429,8 +7575,17 @@ mod tests {
             })
             .collect();
 
+        // STAR-P4: remove when the client mirror lands. Star registers
+        // engine-side in P1; the client registry gains it in P4.
+        assert!(
+            GameFormat::registry()
+                .iter()
+                .any(|meta| meta.format == GameFormat::Star),
+            "reach guard: Star must be registered in GameFormat::registry()"
+        );
         let expected: Vec<Option<String>> = GameFormat::registry()
             .iter()
+            .filter(|meta| meta.format != GameFormat::Star)
             .map(|meta| meta.legality_key.map(str::to_owned))
             .collect();
 
@@ -7998,6 +8153,7 @@ mod tests {
             GameFormat::Limited,
             GameFormat::Freeform,
             GameFormat::Dandan,
+            GameFormat::Star,
             // Format-level axis only (per-config Commander survivors are the
             // `FormatConfig`-level override's business).
             GameFormat::Horde,
@@ -8129,7 +8285,10 @@ mod tests {
         );
 
         let registry = GameFormat::registry();
-        let entry = registry.last().unwrap();
+        let entry = registry
+            .iter()
+            .find(|meta| meta.format == GameFormat::Dandan)
+            .expect("Dandan must be in the registry");
         assert_eq!(entry.format, GameFormat::Dandan);
         assert_eq!(entry.label, "Dand\u{e2}n");
         assert_eq!(entry.short_label, "DAN");
@@ -8219,11 +8378,16 @@ mod tests {
         let (deviating, stock_count) =
             splits(&all, GameFormat::best_of_three_ceiling, MatchType::Bo3);
         // Horde joins Dandan off the Bo3 stock: a fixed challenge deck with a
-        // Forbidden sideboard has nothing to sideboard between games.
-        assert_eq!(deviating, vec![GameFormat::Horde, GameFormat::Dandan]);
+        // Forbidden sideboard has nothing to sideboard between games. Star is
+        // best of one by its own rule.
+        assert_eq!(
+            deviating,
+            vec![GameFormat::Horde, GameFormat::Dandan, GameFormat::Star]
+        );
         assert!(stock_count > 0);
         assert_eq!(GameFormat::Dandan.best_of_three_ceiling(), MatchType::Bo1);
         assert_eq!(GameFormat::Horde.best_of_three_ceiling(), MatchType::Bo1);
+        assert_eq!(GameFormat::Star.best_of_three_ceiling(), MatchType::Bo1);
     }
 
     /// The Horde deck picker renders `ChallengeDeck::registry()` directly, so a

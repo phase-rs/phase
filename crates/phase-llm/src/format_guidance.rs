@@ -180,6 +180,14 @@ const HORDE: &str = "Horde: a survivor team sharing one life total faces a self-
      turns to build a board, and push damage — every point mills the Horde toward an empty \
      library. Do not waste removal on individual Horde tokens; answer the wave as a whole.";
 
+// Star (Pentagram): a casual five- or six-player format where every seat
+// plays for itself but wins by defeating its enemies, the seats not
+// directly beside it — not by being the last player standing.
+const STAR: &str = "Star: five or six players each play for themselves, but you win by \
+     defeating your enemies, the seats not directly beside you, not by being the last player \
+     standing. Spend attacks and removal on your enemies ahead of your neighbours, and avoid \
+     becoming the biggest threat while your enemies fight each other.";
+
 // CR 901.1: Planechase adds plane and phenomenon cards to a normal game.
 const PLANECHASE: &str = "Planechase: plane cards and the planar die add chaos to a normal game. \
      Do not over-rely on a fixed board state, and account for the current plane's effect when \
@@ -223,6 +231,7 @@ fn format_strategy(format: GameFormat) -> Option<&'static [&'static str]> {
         GameFormat::PlanechaseCommander => &[PLANECHASE, COMMANDER],
         GameFormat::Momir => &[MOMIR],
         GameFormat::Horde => &[HORDE],
+        GameFormat::Star => &[STAR],
         // No format-specific approach to teach; configured facts still apply.
         GameFormat::Freeform
         | GameFormat::FreeformCommander
@@ -679,5 +688,28 @@ mod tests {
                 assert!(!brief.contains(UNTRUSTED_DATA_END), "{brief}");
             }
         }
+    }
+
+    /// Star teaches its enemies-only objective plus multiplayer politics, and
+    /// the lowest difficulty gets facts only.
+    #[test]
+    fn star_teaches_the_enemies_only_objective_and_politics() {
+        let brief = brief(FormatConfig::star(), AiDifficulty::Medium);
+        assert!(brief.contains(STAR), "{brief}");
+        assert!(brief.contains("win by defeating your enemies"), "{brief}");
+        assert!(
+            brief.contains("avoid becoming the biggest threat"),
+            "{brief}"
+        );
+        assert!(!brief.contains(GENERIC_STRATEGY), "{brief}");
+
+        let very_easy = brief(FormatConfig::star(), AiDifficulty::VeryEasy);
+        assert!(very_easy.contains("Star"), "{very_easy}");
+        assert!(!very_easy.contains(STAR), "{very_easy}");
+        assert!(!very_easy.contains(UNIVERSAL_PRINCIPLES), "{very_easy}");
+
+        // Reach guard: the neighbouring casual brief is unchanged.
+        let free_for_all = brief(FormatConfig::free_for_all(), AiDifficulty::Medium);
+        assert!(free_for_all.contains(FREE_FOR_ALL), "{free_for_all}");
     }
 }

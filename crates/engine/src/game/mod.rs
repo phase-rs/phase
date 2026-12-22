@@ -216,6 +216,7 @@ pub mod splice;
 #[cfg(test)]
 mod splice_tests;
 pub mod stack;
+pub mod star;
 pub mod static_abilities;
 pub mod static_source_index;
 pub mod stickers;

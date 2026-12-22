@@ -6222,7 +6222,7 @@ pub fn context_free_prop_matches_face(face: &CardFace, prop: &FilterProp) -> Opt
 
 /// CR 105.2 + CR 202.2: the colors of a bare face — an explicit color-defining
 /// override when present (CR 604.3), otherwise the printed mana cost.
-fn face_colors(face: &CardFace) -> Vec<ManaColor> {
+pub(crate) fn face_colors(face: &CardFace) -> Vec<ManaColor> {
     if let Some(colors) = &face.color_override {
         return colors.clone();
     }

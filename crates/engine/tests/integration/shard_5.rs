@@ -289,6 +289,7 @@ mod stack_session_batch_authority;
 mod stack_target_display_current;
 mod staged_attack_concession_auto_pass;
 mod staged_replacement_scheduler;
+mod star_format;
 mod stargaze_dynamic_keep;
 mod starting_intensity_keyword;
 mod starting_life_publication;

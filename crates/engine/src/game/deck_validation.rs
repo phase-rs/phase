@@ -1547,6 +1547,93 @@ fn evaluate_planechase(
     }
 }
 
+// Called from BOTH `evaluate_selected_format`'s Star arm (the full path)
+// and `quick_star_check` (the summary path's Star arm) — both already hold
+// `format_rules` and pass it straight through.
+fn evaluate_star(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+    unknown_cards: &BTreeSet<String>,
+    format_rules: &FormatConfig,
+) -> CompatibilityCheck {
+    let pairing = format_rules.format.commander_pairing();
+    let mut reasons = Vec::new();
+
+    if !unknown_cards.is_empty() {
+        reasons.push(summarize_cards("Unknown cards", unknown_cards, 6));
+    }
+    if !(5..=6).contains(&request.player_count) {
+        reasons.push(format!(
+            "Star requires 5 to 6 players (found {})",
+            request.player_count
+        ));
+    }
+    if !pairing.admits_count(request.commander.len()) {
+        reasons.push("Star decks do not use a commander slot".to_string());
+    }
+    // CR 100.5: `DeckSizeRule::accepts` is the sole authority — Star's
+    // registry value is `Minimum(60)`.
+    let total_cards = deck_size_subject_count(format_rules.format.deck_size_subject(), db, request);
+    if !format_rules.deck_size.accepts(total_cards) {
+        let format_label = format_rules.format.label();
+        reasons.push(format!(
+            "{format_label} deck must have {} cards (found {total_cards})",
+            format_rules.deck_size.requirement_phrase()
+        ));
+    }
+
+    let limit = format_rules.default_deck_copy_limit;
+    let counts = combined_copy_counts(db, request, CommandZoneNetting::CountVerbatim);
+    let over_limit = copy_limit_violations(db, &counts, limit);
+    if !over_limit.is_empty() {
+        reasons.push(summarize_cards(&copy_limit_label(limit), &over_limit, 6));
+    }
+
+    // Star's mono-colour rule: the main deck and the sideboard together may
+    // show at most one colour. Unknown names are skipped — they are reported
+    // separately above, and an unresolvable spelling is not evidence of a
+    // second colour.
+    let mut resolved: Vec<(&str, Vec<&CardFace>)> = Vec::new();
+    for name in construction_deck_cards(request) {
+        if unknown_cards.contains(name) {
+            continue;
+        }
+        // Face resolution is loader-shape logic shared with Tiny Leaders:
+        // whole-card rules first (every face on oracle-loader DBs), else the
+        // single face plus its split-card other half via the shared oracle id
+        // (export-loaded DBs, the validation path).
+        resolved.push((name, tiny_leaders_cost_faces(db, name)));
+    }
+    let faces: Vec<&CardFace> = resolved
+        .iter()
+        .flat_map(|(_, faces)| faces.iter().copied())
+        .collect();
+    let deck_color = crate::game::star::star_deck_color(&faces);
+    let mut offenders = BTreeSet::new();
+    for (name, faces) in &resolved {
+        let outside = faces
+            .iter()
+            .copied()
+            .flat_map(crate::game::star::star_face_colors)
+            .any(|color| Some(color) != deck_color);
+        if outside {
+            offenders.insert(display_name(db, name));
+        }
+    }
+    if !offenders.is_empty() {
+        reasons.push(summarize_cards(
+            "Star decks may include cards of only one color",
+            &offenders,
+            6,
+        ));
+    }
+
+    CompatibilityCheck {
+        compatible: reasons.is_empty(),
+        reasons,
+    }
+}
+
 // Called from BOTH `evaluate_selected_format`'s Archenemy arm (the full
 // path) and `quick_archenemy_check` (the summary path's Archenemy arm) —
 // both already hold `format_rules` and pass it straight through.
@@ -2766,19 +2853,27 @@ pub fn is_tiny_leader_eligible(face: &CardFace) -> bool {
         || (is_legendary && (is_creature || is_vehicle || is_spacecraft_with_pt || is_planeswalker))
 }
 
+/// CR 305.6: the colour of mana a basic land subtype taps for, if `subtype`
+/// names one. The single authority — both the printed-subtype scan below and
+/// Star's self-grant arm read it.
+pub(crate) fn basic_land_subtype_color(subtype: &str) -> Option<ManaColor> {
+    match subtype {
+        "Plains" => Some(ManaColor::White),
+        "Island" => Some(ManaColor::Blue),
+        "Swamp" => Some(ManaColor::Black),
+        "Mountain" => Some(ManaColor::Red),
+        "Forest" => Some(ManaColor::Green),
+        _ => None,
+    }
+}
+
 pub(crate) fn basic_land_type_colors(face: &CardFace) -> Vec<ManaColor> {
     let mut colors = Vec::new();
     for subtype in &face.card_type.subtypes {
-        let color = match subtype.as_str() {
-            "Plains" => ManaColor::White,
-            "Island" => ManaColor::Blue,
-            "Swamp" => ManaColor::Black,
-            "Mountain" => ManaColor::Red,
-            "Forest" => ManaColor::Green,
-            _ => continue,
-        };
-        if !colors.contains(&color) {
-            colors.push(color);
+        if let Some(color) = basic_land_subtype_color(subtype) {
+            if !colors.contains(&color) {
+                colors.push(color);
+            }
         }
     }
     colors
@@ -3217,6 +3312,19 @@ fn quick_planechase_check(
     }
 }
 
+fn quick_star_check(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+    format_rules: &FormatConfig,
+) -> QuickCheckResult {
+    let unknown_cards = collect_unknown_cards(db, request);
+    let check = evaluate_star(db, request, &unknown_cards, format_rules);
+    QuickCheckResult {
+        reason: check.reasons.into_iter().next(),
+        unknown_cards,
+    }
+}
+
 fn quick_archenemy_check(
     db: &CardDatabase,
     request: &DeckCompatibilityRequest,
@@ -3454,6 +3562,7 @@ fn evaluate_selected_format_summary(
         GameFormat::Oathbreaker => quick_oathbreaker_check(db, request, &format_rules),
         GameFormat::Momir => quick_momir_check(db, request),
         GameFormat::Planechase => quick_planechase_check(db, request, &format_rules),
+        GameFormat::Star => quick_star_check(db, request, &format_rules),
         GameFormat::Archenemy => quick_archenemy_check(db, request, &format_rules),
         // CR 903.5 + CR 904.13d: Commander player deck plus 10-singleton
         // scheme deck — see the matching arm in the full dispatch.
@@ -4063,6 +4172,13 @@ fn evaluate_selected_format(
         }
         GameFormat::Planechase => {
             let check = evaluate_planechase(db, request, unknown_cards, &format_rules);
+            if !check.compatible {
+                reasons.extend(check.reasons);
+            }
+            check.compatible
+        }
+        GameFormat::Star => {
+            let check = evaluate_star(db, request, unknown_cards, &format_rules);
             if !check.compatible {
                 reasons.extend(check.reasons);
             }
@@ -5494,7 +5610,8 @@ pub fn is_card_commander_eligible_for_format(face: &CardFace, format: GameFormat
         | GameFormat::TwoHeadedGiant
         | GameFormat::Limited
         | GameFormat::Freeform
-        | GameFormat::Dandan => false,
+        | GameFormat::Dandan
+        | GameFormat::Star => false,
         // Phase 1d wired a real custom-format deck-legality evaluator
         // (`evaluate_custom_format`), but it is scoped to non-command-zone
         // (constructed-shaped) custom formats — a command-zone custom
