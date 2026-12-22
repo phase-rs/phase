@@ -76,6 +76,33 @@ describe("a copied spell lifts off the original", () => {
     expect(animate).toHaveBeenCalledTimes(1);
   });
 
+  it("does not fly again when the speed changes", async () => {
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    const view = render(<><Entry id={12} /><Entry id={20} /></>);
+    await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
+
+    view.rerender(<><Entry id={12} /><Entry id={20} speed={0.5} /></>);
+
+    expect(animate).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fly late, when the card is first drawn long after the announcement", () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    now.mockReturnValue(10_000);
+    const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
+
+    expect(flies(container, 20)).toBe("false");
+    now.mockRestore();
+  });
+
+  it("flies out of a group that holds the original", async () => {
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    render(<><div data-stack-entry={11} data-grouped-ids="11 12" /><Entry id={20} /></>);
+
+    await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
+  });
+
   it("plays nothing at animation speed 0", () => {
     useGameStore.setState({ announcedEvents: [copied(20)] });
     const { container } = render(<><Entry id={12} /><Entry id={20} speed={0} /></>);

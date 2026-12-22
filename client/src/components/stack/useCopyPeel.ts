@@ -6,12 +6,23 @@ import { useGameStore } from "../../stores/gameStore.ts";
 /** How long a copy takes to lift off the spell it copies, at normal speed. */
 export const COPY_PEEL_MS = 480;
 /** The longest a copy waits for the pile to settle before flying anyway. */
-const MAX_WAIT_FRAMES = 60;
+const MAX_WAIT_MS = 1500;
+/** An announcement older than this is history: a panel opened again, or a tab come back to. */
+const FRESH_MS = 1500;
 
 type SpellCopied = Extract<GameEvent, { type: "SpellCopied" }>;
 
 /** The announcements already flown, so a card drawn again does not fly again. */
 const flown = new WeakSet<GameEvent>();
+/** When each announcement was published, to a visible page. */
+const published = new WeakMap<GameEvent, number>();
+
+useGameStore.subscribe((state, previous) => {
+  if (state.announcedEvents === previous.announcedEvents || document.hidden) return;
+  for (const event of state.announcedEvents ?? []) {
+    if (event.type === "SpellCopied" && !published.has(event)) published.set(event, performance.now());
+  }
+});
 
 /**
  * The announcement that this entry is a new copy. Of several copies of one spell
@@ -20,7 +31,7 @@ const flown = new WeakSet<GameEvent>();
 function newCopy(entryId: ObjectId): SpellCopied | null {
   const events = useGameStore.getState().announcedEvents ?? [];
   const own = events.find((event): event is SpellCopied => event.type === "SpellCopied" && event.data.object_id === entryId);
-  if (!own || flown.has(own)) return null;
+  if (!own || flown.has(own) || !(performance.now() - (published.get(own) ?? -Infinity) < FRESH_MS)) return null;
   const first = events.find((event) => event.type === "SpellCopied" && event.data.original_id === own.data.original_id);
   return first === own ? own : null;
 }
@@ -31,18 +42,25 @@ function newCopy(entryId: ObjectId): SpellCopied | null {
  * entry flies in that way, so that it takes no other arrival motion.
  */
 export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null>, speed: number): boolean {
-  const [copy] = useState(() => (speed > 0 ? newCopy(entryId) : null));
+  // Decided once, at the entry's first drawing: a later change of speed neither starts nor repeats a flight.
+  const [flight] = useState(() => {
+    const copy = speed > 0 ? newCopy(entryId) : null;
+    return copy ? { copy, speed } : null;
+  });
   useLayoutEffect(() => {
     const card = ref.current;
-    if (!copy || !card?.animate) return;
+    if (!flight || !card?.animate) return;
+    const { copy, speed: pace } = flight;
     const doc = card.ownerDocument;
-    const original = doc.querySelector<HTMLElement>(`[data-stack-entry="${copy.data.original_id}"]`);
+    // A grouped spell carries its members' ids on the one card drawn for them.
+    const id = copy.data.original_id;
+    const original = doc.querySelector<HTMLElement>(`[data-stack-entry="${id}"], [data-grouped-ids~="${id}"]`);
     if (!original) return;
     flown.add(copy);
     // Unseen until the resolving spell has left and the pile has come to rest.
     card.style.visibility = "hidden";
     let frame = 0;
-    let frames = 0;
+    const deadline = performance.now() + MAX_WAIT_MS;
     let still = 0;
     let last = "";
     let undo = () => {};
@@ -51,12 +69,11 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
       const now = [box.x, box.y, box.width].map(Math.round).join();
       still = now === last && !doc.querySelector("[data-stack-departing]") ? still + 1 : 0;
       last = now;
-      frames += 1;
-      if (still < 3 && frames < MAX_WAIT_FRAMES) {
+      if (still < 3 && performance.now() < deadline) {
         frame = requestAnimationFrame(settle);
         return;
       }
-      undo = fly(card, original, speed);
+      undo = fly(card, original, pace);
     };
     frame = requestAnimationFrame(settle);
     return () => {
@@ -64,8 +81,8 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
       card.style.visibility = "";
       undo();
     };
-  }, [copy, ref, speed]);
-  return copy !== null;
+  }, [flight, ref]);
+  return flight !== null;
 }
 
 /** Out of the original, swinging left, into its own place. Returns how to end it early. */
@@ -81,7 +98,9 @@ function fly(card: HTMLElement, original: HTMLElement, speed: number): () => voi
   const opened: [HTMLElement, string][] = [];
   for (let node = card.parentElement; node && node !== card.ownerDocument.body; node = node.parentElement) {
     const style = getComputedStyle(node);
-    if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+    // A pile that is scrolling keeps its scroll: opening it would jump the pile and lock it.
+    const scrolls = node.scrollHeight > node.clientHeight + 1 && (style.overflowY === "auto" || style.overflowY === "scroll");
+    if (!scrolls && (style.overflowX !== "visible" || style.overflowY !== "visible")) {
       opened.push([node, node.style.overflow]);
       node.style.overflow = "visible";
     }

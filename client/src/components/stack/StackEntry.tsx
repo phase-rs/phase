@@ -1077,7 +1077,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       {isSpellCopy && (
         <span
           data-testid="stack-copy-badge"
-          className="pointer-events-none absolute bottom-1 left-1/2 z-20 -translate-x-1/2 rounded-full bg-indigo-600/95 px-2 py-0.5 font-bold leading-none text-white shadow-md"
+          // A card with others on it shows only its top strip, so the tag moves up there.
+          className={`pointer-events-none absolute z-20 rounded-full bg-indigo-600/95 px-2 py-0.5 font-bold leading-none text-white shadow-md ${isTop ? "bottom-1 left-1/2 -translate-x-1/2" : "right-1 top-6"}`}
           style={{ fontSize: stackChipFontPx(cardSize.height) }}
         >
           {t("cardChoice.legend.identityCopy")}
