@@ -3933,6 +3933,7 @@ pub(super) fn handle_resolution_choice(
                 player,
                 results,
                 keep_count,
+                call,
             },
             GameAction::SelectCoinFlips { keep_indices },
         ) => {
@@ -3971,8 +3972,9 @@ pub(super) fn handle_resolution_choice(
             let trigger_snapshot = pending.trigger_context.as_ref().map(|context| {
                 crate::game::triggers::push_resolving_trigger_context(state, context)
             });
-            let next =
-                crate::game::effects::flip_coin::resume_after_keep(state, pending, kept, events);
+            let next = crate::game::effects::flip_coin::resume_after_keep(
+                state, pending, call, kept, events,
+            );
             // CR 608.2c: resume the parent only after the coin run completes.
             let result = next.map(|next| match next {
                 Some(wf) => wf,

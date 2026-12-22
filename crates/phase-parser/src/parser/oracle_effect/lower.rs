@@ -6722,16 +6722,11 @@ pub(super) fn consolidate_die_and_coin_defs(defs: &mut Vec<AbilityDefinition>, _
         // the `flipper` (which player flips); the following branch-only flips are
         // stubs with the default `Controller` flipper, so preserve the bare flip's
         // flipper rather than the stubs'.
-        let bare_single_flipper = match &*defs[i].effect {
-            Effect::FlipCoins {
-                flips,
-                win_effect: None,
-                lose_effect: None,
-                flipper,
-            } if flips.is_single_flip() => Some(flipper.clone()),
-            _ => None,
-        };
-        if let Some(flipper) = bare_single_flipper {
+        let bare_single_flip = matches!(&*defs[i].effect,
+            Effect::FlipCoins { flips, win_effect: None, lose_effect: None, .. }
+                if flips.is_single_flip()
+        );
+        if bare_single_flip {
             let mut win = None;
             let mut lose = None;
             let mut j = i + 1;
@@ -6765,12 +6760,15 @@ pub(super) fn consolidate_die_and_coin_defs(defs: &mut Vec<AbilityDefinition>, _
                     }
                     _ => None,
                 };
-                *defs[i].effect = Effect::FlipCoins {
-                    flips: CoinFlipRun::single(),
-                    win_effect: win,
-                    lose_effect: lose,
-                    flipper,
-                };
+                if let Effect::FlipCoins {
+                    win_effect,
+                    lose_effect,
+                    ..
+                } = &mut *defs[i].effect
+                {
+                    *win_effect = win;
+                    *lose_effect = lose;
+                }
                 defs.drain(i + 1..j);
                 if let Some(head) = head {
                     let mut flip = std::mem::replace(&mut defs[i], head);

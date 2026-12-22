@@ -4383,7 +4383,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                     d.push(("mode".into(), "until lose".into()));
                     push_flipper(&mut d);
                 }
-                CoinFlipRun::Exactly { count } => {
+                CoinFlipRun::Exactly { count, call } => {
+                    if !call.is_called() {
+                        d.push(("call".into(), "face only".into()));
+                    }
                     if !flips.is_single_flip() {
                         d.push(("count".into(), format!("{count:?}")));
                     }

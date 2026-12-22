@@ -52,7 +52,12 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// that removes an open explore prompt's chooser while the game continues; or
 /// an explore whose counter waits on a replacement order choice (CR 616.1) (see
 /// `EXPLORE_COMPLETION_FORMAT_VERSION`).
-pub const REPLAY_FORMAT_VERSION: u32 = 12;
+/// Version 15 distinguishes face-only coin flips from called wins and losses
+/// (CR 705.2). An earlier recording is rejected when it settles a face-only flip.
+pub const REPLAY_FORMAT_VERSION: u32 = 15;
+
+/// First format version recorded with face-only coin-flip semantics.
+pub const FACE_ONLY_COIN_FORMAT_VERSION: u32 = 15;
 
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;

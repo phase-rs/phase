@@ -39,9 +39,9 @@ use crate::game::play_trace::{
     PromptClass, TraceEntry,
 };
 use crate::types::ability::LifeGainBasis;
-use crate::types::ability::{ObjectSelectionCardinality, TargetRef};
+use crate::types::ability::{CoinFlipCall, ObjectSelectionCardinality, TargetRef};
 use crate::types::actions::GameAction;
-use crate::types::events::{GameEvent, LossReason};
+use crate::types::events::{CoinFlipReading, GameEvent, LossReason};
 use crate::types::game_state::{
     CostResume, GameState, ManaChoiceContext, MayTriggerAutoChoiceRecord, PayCostKind,
     PriorityPassingMode, PriorityYield, ReplacementAutoChoiceRecord, StackEntry, StackEntryKind,
@@ -2430,9 +2430,9 @@ fn keyed_triggers<'a>(after: &'a GameState, events: &[GameEvent]) -> KeyedTrigge
     keyed
 }
 
-/// CR 706.1a + CR 705.2: the events the coin flips and numbered die rolls in `events` could have
-/// emitted: each die at every face from 1 to its sides, unmodified, and each flip both won and
-/// lost; a planar roll has no numerical face (CR 706.7).
+/// CR 706.1a + CR 705.2 + CR 705.3: Possible events for the draws: each numbered die face,
+/// either result of a called flip, or either face of an uncalled flip. An uncalled flip with
+/// an indicated result only has that outcome. A planar roll has no numerical face (CR 706.7).
 fn possible_outcomes(events: &[GameEvent]) -> Vec<GameEvent> {
     events
         .iter()
@@ -2451,12 +2451,30 @@ fn possible_outcomes(events: &[GameEvent]) -> Vec<GameEvent> {
                 })
                 .collect(),
             GameEvent::DieRolled { result: None, .. } => vec![event.clone()],
-            GameEvent::CoinFlipped { player_id, .. } => [true, false]
-                .map(|won| GameEvent::CoinFlipped {
-                    player_id: *player_id,
-                    won,
-                })
-                .to_vec(),
+            GameEvent::CoinFlipped {
+                reading:
+                    Some(CoinFlipReading::FaceOnly {
+                        result: Some(_), ..
+                    }),
+                ..
+            } => vec![event.clone()],
+            GameEvent::CoinFlipped {
+                player_id, reading, ..
+            } => {
+                let call = match reading {
+                    Some(CoinFlipReading::Called { .. }) => Some(CoinFlipCall::Called),
+                    Some(CoinFlipReading::FaceOnly { .. }) => Some(CoinFlipCall::FaceOnly),
+                    None => None,
+                };
+                [true, false]
+                    .into_iter()
+                    .map(|won| GameEvent::CoinFlipped {
+                        player_id: *player_id,
+                        won,
+                        reading: call.map(|call| CoinFlipReading::from_outcome(call, won, None)),
+                    })
+                    .collect()
+            }
             _ => Vec::new(),
         })
         .collect()
@@ -10366,6 +10384,26 @@ mod tests {
         assert_eq!(noted(&[planar], true), (true, true));
         assert_eq!(noted(&[die(Some(3)), die(Some(9))], false), (true, false));
         assert!(an_outcome_may_stop(&[opened], false, |_| OptionProof::Ends));
+    }
+
+    #[test]
+    fn face_only_coin_alternatives_preserve_neither_and_do_not_reverse_a_fixed_win() {
+        use crate::types::ability::{CoinFace, CoinFlipResult};
+
+        let coin = |won, face, result| GameEvent::CoinFlipped {
+            player_id: PlayerId(0),
+            won,
+            reading: Some(CoinFlipReading::FaceOnly { face, result }),
+        };
+        // CR 705.2 + CR 705.3: Either ordinary face is possible without a result;
+        // an indicated heads-and-won is not reversible to an apparent loss.
+        let heads = coin(true, CoinFace::Heads, None);
+        let tails = coin(false, CoinFace::Tails, None);
+        let fixed = coin(true, CoinFace::Heads, Some(CoinFlipResult::Won));
+        assert_eq!(
+            possible_outcomes(&[tails.clone(), fixed.clone()]),
+            [heads, tails, fixed]
+        );
     }
 
     /// CR 104.4b: a second drawing step before the period's frame comes round keeps the count.
