@@ -236,6 +236,7 @@ export interface ActiveMeldForge {
   survivorIncarnation: number | null;
   tileFace: string | null;
   tileRequest: TilePictureRequest | null;
+  tileSize: Size;
   cues: ForgeCues;
 }
 
@@ -278,8 +279,9 @@ export interface MeldForgeRequest {
   survivorIncarnation: number | null;
   /** The face its tile will say it painted; see `faceKey`. */
   tileFace: string | null;
-  /** What that tile will load, to warm the cache. */
+  /** What that tile will load, to warm the cache, and the box it loads into. */
   tileRequest: TilePictureRequest | null;
+  tileSize: Size;
   cues: ForgeCues;
 }
 

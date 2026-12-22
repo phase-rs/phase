@@ -390,14 +390,31 @@ describe("normalizeEvents", () => {
       });
 
       it("forges once across both halves, and again when undone and remade", () => {
-        const shown = { preEventState: pair(false), postEventState: pair(true) };
-        const answered = { preEventState: pair(true), postEventState: pair(true) };
+        const before = buildGameState({
+          objects: buildObjectMap(
+            buildGameObject({ id: 10, zone: "Battlefield", incarnation: 1 }),
+            buildGameObject({ id: 11, zone: "Battlefield", incarnation: 1 }),
+          ),
+        });
+        const meldedState = (tapped: boolean) => buildGameState({
+          objects: buildObjectMap(
+            buildGameObject({
+              id: 10, zone: "Battlefield", incarnation: 2, tapped, merge_kind: "Meld", merged_components: [10, 11],
+            }),
+            buildGameObject({ id: 11, zone: "Exile", incarnation: 2 }),
+          ),
+        });
+        const shown = meldedState(false);
+        const answered = meldedState(true);
+        const half = (events: GameEvent[], pre: typeof before, post: typeof before) =>
+          forged(normalizeEvents(events, { preEventState: pre, postEventState: post }));
 
-        expect(forged(normalizeEvents(exiles, shown))).toEqual([[melded]]);
-        expect(normalizeEvents(answer, answered)).toEqual([]);
-        // The undo takes the board back to the pair.
-        expect(forged(normalizeEvents(exiles, shown))).toEqual([[melded]]);
-        expect(normalizeEvents(answer, answered)).toEqual([]);
+        expect(half(exiles, before, shown)).toEqual([[melded]]);
+        expect(half(answer, shown, answered)).toEqual([]);
+        // The undo takes the board back to the pair, with no events.
+        expect(half([], answered, before)).toEqual([]);
+        expect(half(exiles, before, shown)).toEqual([[melded]]);
+        expect(half(answer, shown, answered)).toEqual([]);
       });
 
       it("leaves the pair's moves visible when no meld is there afterwards", () => {

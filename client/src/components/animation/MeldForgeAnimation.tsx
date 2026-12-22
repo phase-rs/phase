@@ -46,8 +46,9 @@ interface MeldForgeAnimationProps {
   /** The melded permanent after the update, and the face its tile will paint. */
   survivorIncarnation: number | null;
   tileFace: string | null;
-  /** What that tile will load, to warm the cache. */
+  /** What that tile will load, to warm the cache, and the box it loads into. */
   tileRequest: TilePictureRequest | null;
+  tileSize: { width: number; height: number };
   cues: ForgeCues;
   onComplete: () => void;
 }
@@ -190,6 +191,7 @@ export function MeldForgeAnimation({
   survivorIncarnation,
   tileFace,
   tileRequest,
+  tileSize,
   cues,
   onComplete,
 }: MeldForgeAnimationProps) {
@@ -324,7 +326,7 @@ export function MeldForgeAnimation({
   // With an update to wait for, the forge ends at its handoff instead.
   const onAnimationComplete = snapshotSeq > 0 ? undefined : onComplete;
   const probe = tileRequest && (
-    <TilePictureProbe request={tileRequest} width={cardSize.width} height={cardSize.height} />
+    <TilePictureProbe request={tileRequest} width={tileSize.width} height={tileSize.height} />
   );
 
   if (reduceMotion) {

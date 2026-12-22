@@ -455,7 +455,7 @@ it("uses per-seat private images while respecting the opponent sleeve preference
 describe("CardImage on a board tile", () => {
   const loading = { src: null, isLoading: true, isRotated: false, isFlip: false };
   const ready = (src: string) => ({ src, isLoading: false, isRotated: false, isFlip: false });
-  const face = (key: string) => ({ occurrence: "900:1", face: key });
+  const face = (key: string) => ({ occurrence: "900:1", face: key, session: 1 });
   const decode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "decode");
 
   afterEach(() => {
@@ -486,6 +486,19 @@ describe("CardImage on a board tile", () => {
     await act(async () => { fireEvent.load(container.querySelector('img[src="back.png"]')!); });
     expect(screen.queryByTestId("card-art-fallback")).toBeNull();
     expect(marked()).toBe("back");
+  });
+
+  it("never hides a new picture of the same face", async () => {
+    Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: () => Promise.resolve() });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    const tileFace = { occurrence: "901:1", face: "same", session: 1 };
+    mockUseCardImage.mockReturnValue(ready("a.png"));
+    const { container, rerender } = render(<CardImage cardName="Front" tileFace={tileFace} />);
+    await act(async () => { fireEvent.load(container.querySelector('img[src="a.png"]')!); });
+    mockUseCardImage.mockReturnValue(ready("b.png"));
+    rerender(<CardImage cardName="Front" tileFace={tileFace} />);
+
+    expect(container.querySelector<HTMLElement>('img[src="b.png"]')!.style.opacity).toBe("");
   });
 
   it("marks nothing away from a board tile", () => {

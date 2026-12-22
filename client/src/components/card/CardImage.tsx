@@ -164,7 +164,7 @@ export function CardImage({
         />
       ) : (
         <>
-        {tileFace.hidePicture && (
+        {tileFace.showText && (
           <CardArtFallback
             name={renderedAlt}
             className={`${baseClasses} absolute left-0 top-0`}
@@ -182,7 +182,8 @@ export function CardImage({
           draggable={false}
           onLoad={tileFace.onLoad}
           onError={() => advanceFailedSource?.(src)}
-          className={`${baseClasses} shadow-lg object-cover`}
+          // Positioned, so the picture paints over the text under it.
+          className={`${baseClasses} shadow-lg object-cover${tileFace.showText ? " relative" : ""}`}
           style={{
             ...(borderStyle ?? { border: "1px solid #4b5563" }),
             ...(tileFace.hidePicture ? { opacity: 0 } : undefined),

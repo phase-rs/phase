@@ -218,7 +218,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
                 <CardBackFallback sleeve={sleeve} className="absolute inset-0 h-full w-full" />
               ) : src ? (
                 <>
-                  {tileFace.hidePicture && (
+                  {tileFace.showText && (
                     <CardArtFallback name={cardName} variant="artCrop" className="absolute inset-0 w-full h-full" />
                   )}
                   <CardFoilImage

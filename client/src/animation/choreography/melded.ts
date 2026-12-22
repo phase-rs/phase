@@ -5,6 +5,7 @@ import { useAnimationStore } from "../../stores/animationStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { faceKey, tilePictureRequest } from "../cardTurn.ts";
 import { tileAngle, tileZoom } from "../tilePose.ts";
+import { MELDED_CARD_SCALE } from "../../components/board/boardSizing.ts";
 import { MELD_FORGE_PHASES } from "../types.ts";
 import type { Choreography } from "../presenters/types.ts";
 import { visiblePostEventSnapshot, visiblePreEventSnapshot } from "./snapshots.ts";
@@ -38,7 +39,7 @@ export const presentMelded: Choreography = (effect, context) => {
       ?? document.querySelector<HTMLElement>(`[data-permanent-card][data-grouped-ids~="${objectId}"]`);
     if (!tile?.offsetWidth) return null;
     const zoom = tileZoom(tile);
-    return { tilt: tileAngle(tile), width: tile.offsetWidth * zoom, height: tile.offsetHeight * zoom };
+    return { tilt: tileAngle(tile), width: tile.offsetWidth * zoom, height: tile.offsetHeight * zoom, zoom };
   };
   const poses = { [object_id]: pose(object_id), [partner_id]: pose(partner_id) };
   const posed = poses[object_id] ?? poses[partner_id];
@@ -81,6 +82,11 @@ export const presentMelded: Choreography = (effect, context) => {
       ? tilePictureRequest(melded, usePreferencesStore.getState().battlefieldCardDisplay)
       : null,
     cues,
+    // The melded tile's own layout box: a card's, before the board's zoom.
+    tileSize: {
+      width: (cardSize.width / (posed?.zoom ?? 1)) * MELDED_CARD_SCALE,
+      height: (cardSize.height / (posed?.zoom ?? 1)) * MELDED_CARD_SCALE,
+    },
     center,
     cardSize,
     source: piece(object_id, sourceRect, -1),

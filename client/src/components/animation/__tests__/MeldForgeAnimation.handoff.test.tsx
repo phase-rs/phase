@@ -99,6 +99,7 @@ function forge(onComplete = vi.fn(), signal?: AbortSignal, cues: ForgeCues = { c
         survivorIncarnation={2}
         tileFace={faceKey(melded())}
         tileRequest={tilePictureRequest(melded(), "art_crop")}
+        tileSize={{ width: 112, height: 157 }}
         cues={cues}
         onComplete={onComplete}
       />

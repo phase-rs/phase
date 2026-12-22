@@ -781,6 +781,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           survivorIncarnation={forge.survivorIncarnation}
           tileFace={forge.tileFace}
           tileRequest={forge.tileRequest}
+          tileSize={forge.tileSize}
           cues={forge.cues}
           onComplete={() => handleMeldForgeComplete(forge.id)}
         />

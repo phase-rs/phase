@@ -732,6 +732,16 @@ describe("ArtCropCard on a board tile", () => {
     expect(painted()).not.toBeNull();
   });
 
+  it("never hides a new picture of the same face", async () => {
+    mockUseCardImage.mockReturnValue(ready("a.png"));
+    const { container, rerender } = render(<ArtCropCard objectId={101} keepsFace />);
+    await arrive(container.querySelector('img[src="a.png"]')!);
+    mockUseCardImage.mockReturnValue(ready("b.png"));
+    rerender(<ArtCropCard objectId={101} keepsFace key="swapped" />);
+
+    expect(container.querySelector<HTMLElement>('img[src="b.png"]')!.style.opacity).toBe("");
+  });
+
   it("forgets the faces of the last game", async () => {
     const { container, rerender } = await showThenReload();
     act(() => {
