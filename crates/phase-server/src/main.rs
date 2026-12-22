@@ -8440,7 +8440,8 @@ fn may_announce_return(session: &GameSession, player: PlayerId) -> bool {
         })
 }
 
-/// Stops waiting for every absent seat that is out of its running game.
+/// Stops waiting for every absent seat that is out of its running game, and
+/// tells the table it is waiting again for one a takeback has put back in.
 ///
 /// An out seat keeps its record, its grace started over on every tick, and
 /// marked settled once the table has no wait left to raise for it. A contended
@@ -8452,10 +8453,13 @@ async fn stand_down_out_seats(state: &SharedState, connections: &SharedConnectio
         let Some(handle) = mgr.session(&game_code) else {
             continue;
         };
-        let Ok(session) = handle.try_lock() else {
+        let Ok(mut session) = handle.try_lock() else {
             continue;
         };
         if !session.is_out_of_running_game(seat) {
+            if session.is_revived_absent_seat(seat) {
+                announce_revived_seats(&mut mgr, connections, &game_code, &mut session).await;
+            }
             continue;
         }
         mgr.reconnect
@@ -8478,6 +8482,39 @@ async fn stand_down_out_seats(state: &SharedState, connections: &SharedConnectio
                 let _ = sender.send(message.clone());
             }
         }
+    }
+}
+
+/// Tells the table, after a takeback, whom it is waiting for and until when.
+///
+/// Every absent seat still in is named with its record's own deadline, the
+/// soonest last: a client that holds one notice is left with the deadline the
+/// game would end on.
+async fn announce_revived_seats(
+    mgr: &mut SessionManager,
+    connections: &SharedConnections,
+    game_code: &str,
+    session: &mut GameSession,
+) {
+    for seat in session.take_revived_seats() {
+        mgr.reconnect.reopen(game_code, seat);
+    }
+    let mut absent: Vec<_> = session
+        .human_seats()
+        .into_iter()
+        .filter(|seat| !session.connected[usize::from(seat.0)])
+        .filter_map(|seat| Some((mgr.reconnect.absence(game_code, seat)?, seat)))
+        .collect();
+    absent.sort_by_key(|(absence, _)| std::cmp::Reverse(absence.lapses_at));
+    let peers = connections
+        .lock()
+        .await
+        .get(game_code)
+        .map(|players| players.values().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    for (absence, seat) in absent {
+        let grace = absence.lapses_at - absence.left_at;
+        notify_full_seat_disconnect(session, seat, grace, absence.left_at, &peers);
     }
 }
 
@@ -60763,6 +60800,92 @@ mod eliminated_seat_grace_tests {
             self.app.sessions.lock().await.contains_game(&self.code)
         }
 
+        /// Keeps the present position for seat 0 to take back.
+        async fn takeback_point(&self) {
+            lock_session(&self.app.sessions, &self.code)
+                .await
+                .expect("session")
+                .push_takeback_snapshot(PlayerId(0));
+        }
+
+        /// Seat 0 asks to take the last play back and `voters` agree, which
+        /// puts the seats of `revived` back in the game.
+        async fn take_back(&mut self, voters: &[usize], revived: &[usize]) {
+            self.send(0, ClientMessage::RequestTakeback(None)).await;
+            self.until(|session| session.pending_takeback_message().is_some())
+                .await;
+            for &seat in voters {
+                self.send(seat, ClientMessage::RespondTakeback { approve: true })
+                    .await;
+            }
+            self.until(|session| {
+                revived
+                    .iter()
+                    .all(|&seat| !session.state.players[seat].is_eliminated)
+            })
+            .await;
+        }
+
+        /// Brings `seat`'s deadline `seconds` closer.
+        async fn age(&self, seat: usize, seconds: u64) {
+            let mut registry = self.app.sessions.lock().await;
+            let player = PlayerId(seat as u8);
+            let absence = registry
+                .reconnect
+                .absence(&self.code, player)
+                .expect("a timed seat");
+            registry.reconnect.restart_grace(
+                &self.code,
+                player,
+                absence.left_at - Duration::from_secs(seconds),
+            );
+        }
+
+        /// The waiting notices `seat` is sent, as (absent seat, seconds).
+        async fn waits(&mut self, seat: usize) -> Vec<(usize, u32)> {
+            self.drain(seat)
+                .await
+                .into_iter()
+                .filter_map(|message| match message {
+                    ServerMessage::OpponentDisconnected {
+                        player: Some(player),
+                        grace_seconds,
+                        ..
+                    } => Some((usize::from(player.0), grace_seconds)),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// Restarts the server from the persisted game.
+        async fn restart(&self) {
+            let (persisted, runtime) = {
+                let mut session = lock_session(&self.app.sessions, &self.code)
+                    .await
+                    .expect("session");
+                (session.to_persisted(), session.full_runtime.take())
+            };
+            let mut restored = GameSession::from_persisted(
+                persisted,
+                &Arc::new(CardDatabase::default()),
+                &ComboTable::default(),
+            )
+            .expect("restores");
+            assert!(
+                restored.takeback.history().is_empty(),
+                "a play from before the restart cannot be taken back"
+            );
+            restored.full_runtime = runtime;
+            {
+                let mut mgr = self.app.sessions.lock().await;
+                *mgr = SessionManager::new();
+                mgr.restore_session(restored).expect("registers");
+                let mut lobby = self.app.lobby.lock().await;
+                publish_restored_full_session(&mut mgr, lobby.lobby_mut(), &self.code);
+            }
+            self.app.connections.lock().await.clear();
+        }
+
         async fn has_timer(&self, seat: usize) -> bool {
             self.app
                 .sessions
@@ -60886,27 +61009,7 @@ mod eliminated_seat_grace_tests {
     async fn after_a_restart_an_out_seat_ends_nothing() {
         let t = table(4, 0, None).await;
         t.lose(1).await;
-        let (persisted, runtime) = {
-            let mut session = lock_session(&t.app.sessions, &t.code)
-                .await
-                .expect("session");
-            (session.to_persisted(), session.full_runtime.take())
-        };
-        let mut restored = GameSession::from_persisted(
-            persisted,
-            &Arc::new(CardDatabase::default()),
-            &ComboTable::default(),
-        )
-        .expect("restores");
-        restored.full_runtime = runtime;
-        {
-            let mut mgr = t.app.sessions.lock().await;
-            *mgr = SessionManager::new();
-            mgr.restore_session(restored).expect("registers");
-            let mut lobby = t.app.lobby.lock().await;
-            publish_restored_full_session(&mut mgr, lobby.lobby_mut(), &t.code);
-        }
-        t.app.connections.lock().await.clear();
+        t.restart().await;
         assert!(t.has_timer(2).await, "reach guard: the restore times seats");
         t.lapse(1).await;
         t.sweep().await;
@@ -61102,6 +61205,137 @@ mod eliminated_seat_grace_tests {
 
     /// The sweep reads who has lapsed again when it decides, so a record that
     /// went between its observation and its decision ends nothing.
+    /// A takeback can put an absent seat back in. The others are then told
+    /// once that they are waiting, with the time the server will act on,
+    /// whether it left before or after the knockout and whether or not the
+    /// sweep had already stood it down.
+    #[tokio::test]
+    async fn a_takeback_that_revives_an_absent_seat_shows_its_countdown() {
+        for (left_first, swept) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("left first: {left_first}, swept: {swept}");
+            let mut t = table(4, 0, None).await;
+            t.takeback_point().await;
+            if left_first {
+                t.close(3).await;
+            }
+            t.lose(3).await;
+            if !left_first {
+                t.close(3).await;
+            }
+            if swept {
+                t.sweep().await;
+            }
+            t.take_back(&[1, 2], &[3]).await;
+            for seat in [0, 1, 2] {
+                t.drain(seat).await;
+            }
+            t.age(3, 70).await;
+            t.sweep().await;
+            for seat in [0, 1, 2] {
+                let waits = t.waits(seat).await;
+                assert!(
+                    matches!(waits[..], [(3, 48..=50)]),
+                    "{case}, seat {seat}: {waits:?}"
+                );
+            }
+            t.sweep().await;
+            assert!(t.waits(0).await.is_empty(), "{case}: told once");
+            // Fifty seconds were announced: still running with some left, and
+            // over once they are gone.
+            t.age(3, 40).await;
+            t.sweep().await;
+            assert!(t.running().await, "{case}");
+            t.age(3, 20).await;
+            t.sweep().await;
+            assert!(!t.running().await, "{case}");
+            t.server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_revived_seat_knocked_out_again_is_stood_down_again() {
+        let mut t = table(4, 0, None).await;
+        t.takeback_point().await;
+        t.lose(3).await;
+        t.close(3).await;
+        t.sweep().await;
+        t.take_back(&[1, 2], &[3]).await;
+        t.sweep().await;
+        assert!(names_an_absence(&t.drain(0).await), "reach guard");
+        t.lose(3).await;
+        t.sweep().await;
+        assert!(says_it_is_back(&t.drain(0).await));
+        t.sweep().await;
+        assert!(!says_it_is_back(&t.drain(0).await), "told once");
+        t.lapse(3).await;
+        t.sweep().await;
+        assert!(t.running().await, "three players are still in");
+        t.server.abort();
+    }
+
+    /// The soonest deadline is named last, so a client holding one notice
+    /// shows the one the game would end on.
+    #[tokio::test]
+    async fn a_takeback_that_revives_several_absent_seats_names_each() {
+        let mut t = table(4, 0, None).await;
+        t.takeback_point().await;
+        for seat in [2, 3] {
+            t.lose(seat).await;
+            t.close(seat).await;
+        }
+        t.take_back(&[1], &[2, 3]).await;
+        t.drain(0).await;
+        t.age(2, 30).await;
+        t.age(3, 70).await;
+        t.sweep().await;
+        let waits = t.waits(0).await;
+        assert!(
+            matches!(waits[..], [(2, 88..=90), (3, 48..=50)]),
+            "{waits:?}"
+        );
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_revived_seat_that_returns_is_no_longer_awaited() {
+        for told in [false, true] {
+            let mut t = table(4, 0, None).await;
+            t.takeback_point().await;
+            t.lose(3).await;
+            t.close(3).await;
+            t.sweep().await;
+            t.take_back(&[1, 2], &[3]).await;
+            if told {
+                t.sweep().await;
+                assert!(names_an_absence(&t.drain(0).await), "reach guard");
+            }
+            t.drain(0).await;
+            assert!(t.returns(3).await);
+            assert!(says_it_is_back(&t.drain(0).await), "told: {told}");
+            t.sweep().await;
+            assert!(!names_an_absence(&t.drain(0).await), "told: {told}");
+            assert!(!t.has_timer(3).await && t.running().await);
+            t.server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_a_revived_seat_is_timed_like_any_other() {
+        let mut t = table(4, 0, None).await;
+        t.takeback_point().await;
+        t.lose(3).await;
+        t.close(3).await;
+        t.sweep().await;
+        t.take_back(&[1, 2], &[3]).await;
+        t.restart().await;
+        t.sweep().await;
+        assert!(t.running().await && !t.lapsed(3).await);
+        t.lapse(3).await;
+        t.sweep().await;
+        assert!(!t.running().await);
+        t.server.abort();
+    }
+
     #[tokio::test]
     async fn a_return_after_the_sweep_looked_ends_nothing() {
         let mut t = table(4, 0, None).await;
