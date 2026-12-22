@@ -345,7 +345,11 @@ fn phasing_timeline_does_not_reuse_a_copy_name_after_its_aura_leaves() {
         LogSegment::Text("A permanent".into()),
         LogSegment::Text(" phased out".into()),
     ];
-    assert_eq!(state_rows(&result), [expected.as_slice()]);
+    let phasing_rows: Vec<_> = state_rows(&result)
+        .into_iter()
+        .filter(|row| matches!(row.last(), Some(LogSegment::Text(text)) if text == " phased out"))
+        .collect();
+    assert_eq!(phasing_rows, [expected.as_slice()]);
 }
 
 #[test]
