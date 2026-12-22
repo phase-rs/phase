@@ -437,8 +437,8 @@ fn is_player_leave_move(events: &[GameEvent], index: usize, batch: &BatchIndex) 
 /// that fits the failure (`stack_failure_subject`), so a later move of the card (Stomp, then
 /// Bonecrusher Giant) must not rename it.
 ///
-/// CR 608.2d: a card name is chosen as the action's first step, except in a repeated loop, so its
-/// row already has the source's name from then.
+/// A row about a named card already has its source's name from before the action
+/// (`public_card_seg`), so a later move must not rename it either.
 fn name_at_event_time(
     segments: &mut [LogSegment],
     event: &GameEvent,
