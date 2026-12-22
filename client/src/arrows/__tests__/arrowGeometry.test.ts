@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  boxOf, cardLabels, cardTipPoint, chooseBow, contains, curveOf, drawnPart, plateTipPoint, pointOn, reachToward,
+  boxOf, cardLabels, cardTipPoint, chooseBow, contains, curveOf, drawnPart, leanToward, plateTipPoint, pointOn, reachToward,
   tailPoint, type Box, type Label,
 } from "../arrowGeometry.ts";
 
@@ -15,14 +15,21 @@ describe("ends on cards", () => {
       const place = { slot: index - (count - 1) / 2, count };
       expect(contains(card(400, 700, turn), tailPoint(card(400, 700, turn), place, 1.15))).toBe(true);
       for (const [from, sideways] of [[{ x: 400, y: 900 }, false], [{ x: 900, y: 700 }, true]] as const) {
-        expect(contains(card(400, 700, turn), cardTipPoint(card(400, 700, turn), from, place, sideways, 1.15))).toBe(true);
+        expect(contains(card(400, 700, turn), cardTipPoint(card(400, 700, turn), place, sideways, leanToward(card(400, 700, turn), [from], sideways), 1.15))).toBe(true);
       }
     }
   });
 
   it("lands on the side it comes from", () => {
-    expect(cardTipPoint(card(400, 200), { x: 400, y: 800 }, ALONE, false, 1).y).toBeGreaterThan(200);
-    expect(cardTipPoint(card(400, 200), { x: 0, y: 200 }, ALONE, true, 1).x).toBeLessThan(400);
+    const target = card(400, 200);
+    expect(cardTipPoint(target, ALONE, false, leanToward(target, [{ x: 400, y: 800 }], false), 1).y).toBeGreaterThan(200);
+    expect(cardTipPoint(target, ALONE, true, leanToward(target, [{ x: 0, y: 200 }], true), 1).x).toBeLessThan(400);
+  });
+
+  it("moves the row little by little as a card passes from one side to the other", () => {
+    const at = (y: number) => leanToward(card(400, 200), [{ x: 850, y }, { x: 420, y: 500 }], false);
+    expect(Math.abs(at(201) - at(199))).toBeLessThan(0.02);
+    expect(leanToward(card(400, 200), [{ x: 0, y: 200 }, { x: 800, y: 200 }], true)).toBe(0);
   });
 
   it("reaches the edge of a turned card", () => {

@@ -13,6 +13,7 @@ import {
   chooseBow,
   curveOf,
   drawnPart,
+  leanToward,
   outlinePath,
   plateTipPoint,
   stubPoint,
@@ -22,7 +23,7 @@ import {
   type Place,
   type Point,
 } from "./arrowGeometry.ts";
-import { ArrowDrawing, arrowScale } from "./arrowLook.ts";
+import { ArrowDrawing, arrowSize } from "./arrowLook.ts";
 import type { ArrowRelation } from "./arrowRelations.ts";
 import type { PlayerId } from "../adapter/types.ts";
 
@@ -38,6 +39,8 @@ const LOST_MS = 250;
  *  regular damage can follow each other closely. */
 const STRIKE_HOLD_MS = 600;
 const STILL_FRAMES = 3;
+/** An arrow counts as coming from another side once it lies this much more that way. */
+const SIDE_MARGIN = 1.25;
 /** A frame that took longer than this counts as this long. */
 const LONGEST_FRAME_MS = 50;
 
@@ -47,7 +50,6 @@ export interface StageInput {
   readonly focus: ArrowFocusTarget | null;
   /** 0 shows every change at once. */
   readonly motionScale: number;
-  readonly minimal: boolean;
   /** Changes with another game and with an undo: arrows there already don't come out again. */
   readonly session: string;
   /** Combat damage is on screen right now. */
@@ -99,6 +101,8 @@ interface Arrow {
   fromBeside: boolean;
   /** Its tip stands in a column, as those do that all come from beside. */
   sideways: boolean;
+  /** Which side of its target its row stands on, -1 to 1. */
+  lean: number;
   head: Place;
   tail: Place;
   strength: number;
@@ -123,6 +127,8 @@ export class ArrowStage {
   private stillFrames = 0;
   private lastFrame = 0;
   private drawnAt = 0;
+  /** How large lines, heads and spacing are; null until the first arrow is drawn. */
+  private size: number | null = null;
   private struckUntil = 0;
   private struckRun: number | null = null;
   private struck = false;
@@ -206,6 +212,7 @@ export class ArrowStage {
       bow: 0,
       fromBeside: false,
       sideways: false,
+      lean: 0,
       head: { slot: 0, count: 1 },
       tail: { slot: 0, count: 1 },
       strength: 0,
@@ -254,14 +261,11 @@ export class ArrowStage {
    *  Draws again then, so no arrow is painted where its card no longer is. */
   private catchUp(): void {
     if (!this.input || this.arrows.size === 0) return;
-    const seen: Seen = new Map();
-    const moved = [...this.arrows.values()].some(({ leaving, from, to }) => !leaving && [from, to].some(({ found, missing }) => {
-      const rect = found && !missing ? rectOf(found.element, seen) : null;
-      return found && rect && Math.abs(rect.left - found.rect.left) + Math.abs(rect.top - found.rect.top)
-        + Math.abs(rect.width - found.rect.width) + Math.abs(rect.height - found.rect.height) > 0.5;
-    }));
-    if (!moved) return;
-    if (this.showsSomething(this.input)) this.draw(this.input, this.drawnAt, 0);
+    if (this.showsSomething(this.input)) {
+      const seen: Seen = new Map();
+      if (!this.findEnds(seen, this.drawnAt)) return;
+      this.draw(this.input, seen, this.drawnAt, 0);
+    }
     this.wake();
   }
 
@@ -288,33 +292,43 @@ export class ArrowStage {
       return;
     }
 
-    const busy = this.draw(input, now, elapsed);
+    this.drawnAt = now;
+    // All reading first, then all writing, so the page is laid out once.
+    const seen: Seen = new Map();
+    this.findEnds(seen, now);
+    const busy = this.draw(input, seen, now, elapsed);
     this.watchSizes();
     this.sizes?.unobserve(document.documentElement);
     this.sizes?.observe(document.documentElement);
     this.rest(busy || this.struck || input.run !== null);
   };
 
-  /** Finds every end and draws every arrow. True while one has further to go. */
-  private draw(input: StageInput, now: number, elapsed: number): boolean {
-    this.drawnAt = now;
-    // All reading first, then all writing, so the page is laid out once.
-    const seen: Seen = new Map();
+  /** Finds both ends of every arrow. True when one is on another surface or has moved. */
+  private findEnds(seen: Seen, now: number): boolean {
+    let changed = false;
     const matches = new Map<string, NodeListOf<Element>>();
     for (const arrow of this.arrows.values()) {
       for (const [end, selectors, seat] of [
         [arrow.from, arrow.relation.from, undefined],
         [arrow.to, arrow.relation.to, arrow.relation.seat],
       ] as const) {
+        const { found, missing } = end;
         if (arrow.leaving) follow(end, seen);
         else look(end, selectors, seat, matches, seen);
+        if (end.missing !== missing || movedFrom(found, end.found)) changed = true;
       }
       arrow.lostAt = arrow.from.missing || arrow.to.missing ? arrow.lostAt ?? now : null;
     }
-    const labels = this.arrows.size > 0 ? readLabels(seen) : [];
-    this.shareEnds(input.motionScale === 0 ? 1 : 1 - Math.exp(-elapsed / CLOSE_UP_MS));
+    return changed;
+  }
 
-    let busy = false;
+  /** Draws every arrow. True while one has further to go. */
+  private draw(input: StageInput, seen: Seen, now: number, elapsed: number): boolean {
+    const labels = this.arrows.size > 0 ? readLabels(seen) : [];
+    const share = input.motionScale === 0 ? 1 : 1 - Math.exp(-elapsed / CLOSE_UP_MS);
+    const closingUp = this.shareEnds(share);
+
+    let busy = this.fitSize(share) || closingUp;
     for (const [key, arrow] of this.arrows) {
       if (this.drawArrow(arrow, labels, input, now, elapsed)) busy = true;
       if (arrow.leaving && arrow.strength === 0) {
@@ -330,6 +344,7 @@ export class ArrowStage {
   private rest(busy: boolean): void {
     if (this.arrows.size === 0) {
       this.lastFrame = 0;
+      this.size = null;
       this.sleep();
       return;
     }
@@ -349,9 +364,25 @@ export class ArrowStage {
     }
   }
 
+  /** Sizes all arrows alike: by the cards they come from, and by how many there are. */
+  private fitSize(share: number): boolean {
+    const arrows = [...this.arrows.values()].filter(({ leaving, from, to }) => !leaving && from.found && to.found);
+    if (arrows.length === 0) return false;
+    const widths = arrows.flatMap(({ from, to }) => [from.found!, to.found!].filter(({ plate }) => !plate).slice(0, 1))
+      .map(({ rect }) => boxOf(rect).width).sort((a, b) => a - b);
+    const goal = arrowSize(widths[Math.floor(widths.length / 2)] ?? 0, arrows.length);
+    if (this.size === null || Math.abs(goal - this.size) < 0.005) {
+      this.size = goal;
+      return false;
+    }
+    this.size += (goal - this.size) * share;
+    return true;
+  }
+
   /** Tips on one card or plate stand side by side, in the order their arrows come from;
-   *  so do the tails that leave one pile. */
-  private shareEnds(share: number): void {
+   *  so do the tails that leave one pile. True while they still close up. */
+  private shareEnds(share: number): boolean {
+    let closingUp = false;
     const heads = new Map<Element, Arrow[]>();
     const tails = new Map<Element, Arrow[]>();
     const group = (groups: Map<Element, Arrow[]>, element: Element, arrow: Arrow) => {
@@ -374,6 +405,7 @@ export class ArrowStage {
         const goal = { slot: index - (members.length - 1) / 2, count: members.length };
         const { slot, count } = arrow[end];
         const there = Math.abs(goal.slot - slot) + Math.abs(goal.count - count) < 0.02;
+        if (arrow.born !== null && !there) closingUp = true;
         // Place and number close up together, so the row never outgrows its card on the way.
         arrow[end] = arrow.born === null || there
           ? goal
@@ -381,38 +413,49 @@ export class ArrowStage {
       });
     };
     for (const members of heads.values()) {
-      for (const arrow of members) {
-        if (arrow.born !== null) continue;
-        const from = boxOf(arrow.from.found!.rect);
-        const to = boxOf(arrow.to.found!.rect);
-        arrow.fromBeside = Math.abs(from.x - to.x) > Math.abs(from.y - to.y);
-      }
+      const to = boxOf(members[0].to.found!.rect);
+      const sources = members.map((arrow) => boxOf(arrow.from.found!.rect));
+      members.forEach((arrow, index) => {
+        const beside = Math.abs(sources[index].x - to.x);
+        const above = Math.abs(sources[index].y - to.y);
+        // Near the diagonal it keeps its side, so a small move doesn't turn the row.
+        const margin = arrow.born === null || arrow.turned ? 1 : SIDE_MARGIN;
+        if (beside > above * margin) arrow.fromBeside = true;
+        else if (above > beside * margin) arrow.fromBeside = false;
+      });
       // One row for all of them, or neighbours from different sides would cross at the tip.
       const sideways = members.every(({ fromBeside }) => fromBeside);
+      const lean = leanToward(to, sources, sideways);
       for (const arrow of members) {
         if (arrow.sideways !== sideways && arrow.born !== null) arrow.turned = true;
+        const there = arrow.born === null || arrow.turned || Math.abs(lean - arrow.lean) < 0.02;
+        if (!there) closingUp = true;
+        arrow.lean = there ? lean : arrow.lean + (lean - arrow.lean) * share;
         arrow.sideways = sideways;
       }
       order(members, "from", "head");
     }
     for (const members of tails.values()) order(members, "to", "tail");
+    return closingUp;
   }
 
   /** Draws one arrow for this frame. True while it has further to go. */
   private drawArrow(arrow: Arrow, labels: readonly Label[], input: StageInput, now: number, elapsed: number): boolean {
     const { relation, from, to } = arrow;
     if (!from.found || !to.found) {
-      if (arrow.leaving) arrow.strength = 0;
+      // What is still drawn is from before an undo, or never came.
+      arrow.strength = 0;
+      arrow.drawing.group.setAttribute("opacity", "0");
       return false;
     }
-    const scale = arrowScale();
+    const scale = this.size ?? 1;
     const target = to.found.rect;
     const stub = from.found.element === to.found.element;
     const card: Box | null = stub ? null : boxOf(from.found.rect);
     const start = card ? tailPoint(card, arrow.tail, scale) : stubPoint(target);
     const end = to.found.plate
       ? plateTipPoint(target, to.found.aim, start, arrow.head, scale)
-      : cardTipPoint(boxOf(target), start, arrow.head, arrow.sideways, scale);
+      : cardTipPoint(boxOf(target), arrow.head, arrow.sideways, arrow.lean, scale);
     if (arrow.born === null) {
       arrow.bow = stub ? 0 : chooseBow(start, end, labels, (relation.objectIds ?? []).map(String));
       arrow.born = now;
@@ -427,10 +470,9 @@ export class ArrowStage {
     const whole = curveOf(start, to.point!, arrow.bow);
     arrow.out = arrow.comesOut && input.motionScale > 0 ? Math.min(1, arrow.out + elapsed / (DRAW_MS * input.motionScale)) : 1;
     arrow.drawing.draw(whole, arrow.out < 1 ? drawnPart(whole, ease(arrow.out)) : whole, card, {
-      scale,
+      size: scale,
       blocked: relation.blocked,
       concerning: relation.concerning,
-      minimal: input.minimal,
     });
 
     const goal = this.strengthOf(arrow, input, now);
@@ -440,8 +482,7 @@ export class ArrowStage {
     arrow.strength = Math.abs(change) <= step ? goal : arrow.strength + Math.sign(change) * step;
     arrow.drawing.group.setAttribute("opacity", String(arrow.strength));
     return toMoves || arrow.out < 1 || arrow.strength !== goal
-      || (arrow.lostAt !== null && now - arrow.lostAt <= LOST_MS)
-      || !Number.isInteger(arrow.head.count + arrow.head.slot * 2) || !Number.isInteger(arrow.tail.count + arrow.tail.slot * 2);
+      || (arrow.lostAt !== null && now - arrow.lostAt <= LOST_MS);
   }
 
   private strengthOf(arrow: Arrow, { focus, damageDone }: StageInput, now: number): number {
@@ -480,6 +521,13 @@ function rectOf(element: Element, seen: Seen): LiveRect | null {
     seen.set(element, rect);
   }
   return rect;
+}
+
+function movedFrom(before: FoundEnd | null, now: FoundEnd | null): boolean {
+  if (!before || !now) return before !== now;
+  return before.element !== now.element || Math.abs(before.aim - now.aim)
+    + Math.abs(before.rect.left - now.rect.left) + Math.abs(before.rect.top - now.rect.top)
+    + Math.abs(before.rect.width - now.rect.width) + Math.abs(before.rect.height - now.rect.height) > 0.1;
 }
 
 /** Finds the first surface that shows, in the order the selectors name them. */

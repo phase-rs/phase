@@ -7,7 +7,6 @@ import { useArrowMotionScale } from "../hooks/useArrowMotionScale.ts";
 import { usePerspectivePlayerId } from "../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../stores/animationStore.ts";
 import { useGameStore } from "../stores/gameStore.ts";
-import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../stores/uiStore.ts";
 import { attackRelations, blockRelations } from "./arrowRelations.ts";
 import { ArrowStage } from "./ArrowStage.ts";
@@ -21,7 +20,6 @@ export function ArrowLayer() {
   // Follows the seat the board is drawn for, which differs from this player's own while
   // they control another player's turn.
   const viewer = usePerspectivePlayerId();
-  const minimal = usePreferencesStore((s) => s.vfxQuality) === "minimal";
   const motionScale = useArrowMotionScale();
   const striking = useAnimationStore((s) => s.activeStep?.effects.some(
     ({ event }) => event.type === "GroupedDamageFlurry" || (event.type === "DamageDealt" && event.data.is_combat),
@@ -45,7 +43,7 @@ export function ArrowLayer() {
 
   useLayoutEffect(() => {
     stageRef.current ??= new ArrowStage(planeRef.current!, [edgeRef.current!, labelRef.current!]);
-    stageRef.current.update({ relations, focus, motionScale, minimal, session, striking, run, cancellation, damageDone });
+    stageRef.current.update({ relations, focus, motionScale, session, striking, run, cancellation, damageDone });
   });
   useEffect(() => () => {
     stageRef.current?.dispose();

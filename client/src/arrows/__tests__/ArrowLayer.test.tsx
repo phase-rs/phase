@@ -20,8 +20,9 @@ describe("ArrowLayer", () => {
   let boxes: Map<Element, DOMRect>;
   let frames: Map<number, FrameRequestCallback>;
   let clock: number;
-  /** What the page's size observers would be told before it is painted. */
-  let reports: (() => void)[];
+  /** The page's size observers, and what each has yet to be told: an element is reported
+   *  before the next paint after it is newly observed. */
+  let observers: { report: () => void; due: Set<Element> }[];
 
   beforeEach(() => {
     boxes = new Map();
@@ -32,19 +33,20 @@ describe("ArrowLayer", () => {
       frames.set(++id, callback);
       return id;
     });
-    reports = [];
+    observers = [];
     vi.stubGlobal("ResizeObserver", class {
-      constructor(callback: () => void) { reports.push(callback); }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
+      private readonly due = new Set<Element>();
+      constructor(report: () => void) { observers.push({ report, due: this.due }); }
+      observe(element: Element) { this.due.add(element); }
+      unobserve(element: Element) { this.due.delete(element); }
+      disconnect() { this.due.clear(); }
     });
     vi.spyOn(window, "cancelAnimationFrame").mockImplementation((frame) => { frames.delete(frame); });
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       return boxes.get(this) ?? new DOMRect();
     });
     useGameStore.setState((state) => ({ gameMode: "local", gameSessionGeneration: state.gameSessionGeneration + 1 }));
-    usePreferencesStore.setState({ animationSpeedMultiplier: 1, vfxQuality: "full" });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
     useUiStore.setState({ blockerAssignments: new Map() });
   });
 
@@ -69,12 +71,21 @@ describe("ArrowLayer", () => {
     return element;
   }
 
-  /** One frame of the browser, 16 ms after the last. */
-  function frame() {
+  /** One frame of the browser, 16 ms after the last. `later` is what the board does in it
+   *  after the arrows were drawn. */
+  function frame(later?: () => void) {
     clock += 16;
     const due = [...frames.values()];
     frames.clear();
-    act(() => { for (const callback of due) callback(clock); });
+    act(() => {
+      for (const callback of due) callback(clock);
+      later?.();
+      for (const { report, due: told } of observers) {
+        if (told.size === 0) continue;
+        told.clear();
+        report();
+      }
+    });
   }
 
   function settle() {
@@ -170,7 +181,7 @@ describe("ArrowLayer", () => {
     frame();
     frame();
     expect(tip("100->p1").y, "the head has just left").toBeGreaterThan(300);
-    const faint = arrow("100->p1")!.querySelectorAll("path")[2];
+    const faint = arrow("100->p1")!.querySelectorAll("path")[1];
     expect(faint.getAttribute("visibility")).toBe("inherit");
     settle();
     expect(faint.getAttribute("visibility")).toBe("hidden");
@@ -280,11 +291,93 @@ describe("ArrowLayer", () => {
     const bears = place("objectId", 20, 250, 200);
     show(game({}, { blocks: [[20, HILL_GIANT]] }));
     settle();
-    frames.clear();
-    boxes.set(bears, new DOMRect(700, 90, 80, 60));
-    act(() => { for (const report of reports) report(); });
-    expect(inside(start("20:100"), boxes.get(bears)!)).toBe(true);
+    moved();
+    for (const x of [700, 640]) {
+      frame(() => { boxes.set(bears, new DOMRect(x, 90, 80, 60)); });
+      expect(inside(start("20:100"), boxes.get(bears)!), `at ${x}`).toBe(true);
+    }
     settle();
+  });
+
+  it("is on the new card in the very frame that takes the place of the old one", () => {
+    twoAttackers();
+    const bears = place("objectId", 20, 250, 200);
+    show(game({}, { blocks: [[20, HILL_GIANT]] }));
+    settle();
+    moved();
+    let again = bears;
+    frame(() => {
+      bears.remove();
+      again = place("objectId", 20, 700, 90);
+    });
+    expect(inside(start("20:100"), boxes.get(again)!)).toBe(true);
+  });
+
+  it("stays on its card while it fades, also when the board moves the card after the draw", () => {
+    twoAttackers();
+    const bears = place("objectId", 20, 250, 200);
+    show(game({}, { blocks: [[20, HILL_GIANT]] }));
+    settle();
+    show(game({}));
+    frame();
+    frame(() => { boxes.set(bears, new DOMRect(700, 90, 80, 60)); });
+    expect(strength("20:100")).toBeGreaterThan(0);
+    expect(strength("20:100")).toBeLessThan(1);
+    expect(inside(start("20:100"), boxes.get(bears)!)).toBe(true);
+  });
+
+  it("follows a life total that moves inside its plate in the same frame", () => {
+    const { seat1 } = twoAttackers();
+    const life = document.createElement("span");
+    life.dataset.lifeTotal = "1";
+    seat1.append(life);
+    boxes.set(life, new DOMRect(110, 25, 20, 20));
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    const before = tip("100->p1").x;
+    moved();
+    frame(() => { boxes.set(life, new DOMRect(200, 25, 20, 20)); });
+    expect(tip("100->p1").x - before).toBeCloseTo(90, 0);
+  });
+
+  it("doesn't jump across the card when a blocker beside it passes its middle", () => {
+    twoAttackers();
+    place("objectId", 30, 300, 200);
+    const beside = place("objectId", 20, 840, 199);
+    place("objectId", 21, 420, 560);
+    show(game({}, { blocks: [[20, 30], [21, 30]] }));
+    settle();
+    const before = tip("20:30").y;
+    boxes.set(beside, new DOMRect(840, 201, 160, 120));
+    moved();
+    settle();
+    expect(Math.abs(tip("20:30").y - before)).toBeLessThan(1);
+    expect(tip("21:30").y).toBe(tip("20:30").y);
+  });
+
+  it("stands two blocks from opposite sides in one column", () => {
+    twoAttackers();
+    place("objectId", 30, 500, 200);
+    place("objectId", 20, 60, 210);
+    place("objectId", 21, 900, 190);
+    show(game({}, { blocks: [[20, 30], [21, 30]] }));
+    settle();
+    expect(tip("20:30").x).toBe(tip("21:30").x);
+    expect(Math.abs(tip("20:30").y - tip("21:30").y)).toBeGreaterThanOrEqual(12);
+  });
+
+  it("ends in the middle once its neighbour has left, however fast the animations are", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0.2 });
+    twoAttackers();
+    const attacker = place("objectId", 30, 500, 100);
+    place("objectId", 20, 300, 400);
+    place("objectId", 21, 700, 400);
+    show(game({}, { blocks: [[20, 30], [21, 30]] }));
+    settle();
+    show(game({}, { blocks: [[20, 30]] }));
+    settle();
+    const { left, width } = boxes.get(attacker)!;
+    expect(Math.abs(tip("20:30").x - (left + width / 2))).toBeLessThan(0.5);
   });
 
   it("leaves once, without a trace", () => {
@@ -485,6 +578,23 @@ describe("ArrowLayer", () => {
     expect(tip("101->p2").y).toBeLessThan(80);
   });
 
+  it("shows nothing from before an undo while its card is off the page", () => {
+    const { giant } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    act(() => {
+      giant.remove();
+      useGameStore.setState((state) => ({ rewindCount: state.rewindCount + 1, gameState: game({ [HILL_GIANT]: ON_SEAT_1 }) }));
+    });
+    frame();
+    expect(strength("100->p1")).toBe(0);
+    const again = place("objectId", HILL_GIANT, 640, 420);
+    moved();
+    frame();
+    expect(strength("100->p1")).toBe(1);
+    expect(inside(start("100->p1"), boxes.get(again)!)).toBe(true);
+  });
+
   it("shows every change at once at animation speed 0", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
     twoAttackers();
@@ -497,16 +607,13 @@ describe("ArrowLayer", () => {
     expect(arrow("100->p1")).toBeNull();
   });
 
-  it("dashes a blocked attack and drops the glow at minimal effects", () => {
+  it("dashes a blocked attack", () => {
     twoAttackers();
     const state = game({ [HILL_GIANT]: ON_SEAT_1 });
     state.combat!.attackers[0].blocked = true;
-    usePreferencesStore.setState({ vfxQuality: "minimal" });
     show(state);
     settle();
-    const [, glow] = arrow("100->p1")!.querySelectorAll("path");
     expect(arrow("100->p1")!.querySelector("[data-arrow-line]")).toHaveAttribute("stroke-dasharray");
-    expect(glow).toHaveAttribute("visibility", "hidden");
   });
 
   it("steps the other arrows back while the mouse rests on an attacker", () => {

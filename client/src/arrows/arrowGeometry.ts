@@ -131,12 +131,19 @@ export function tailPoint(from: Box, { slot, count }: Place, scale: number): Poi
   return { x: from.x + spread(slot, count, TAIL_SPACING * scale, from.width), y: from.y };
 }
 
-/** Inside the card it points at, on the side it comes from. */
-export function cardTipPoint(to: Box, from: Point, { slot, count }: Place, sideways: boolean, scale: number): Point {
+/** Which side of `to` the arrows from these sources land on, -1 to 1: one answer for all of
+ *  them, so their tips form one row. It passes through 0 where they come from both sides. */
+export function leanToward(to: Box, sources: readonly Point[], sideways: boolean): number {
+  const leans = sources.map((from) => (sideways ? (from.x - to.x) / to.width : (from.y - to.y) / to.height));
+  return leans.reduce((sum, lean) => sum + Math.max(-1, Math.min(1, lean)), 0) / leans.length;
+}
+
+/** Inside the card it points at, on the side the arrows on it come from. */
+export function cardTipPoint(to: Box, { slot, count }: Place, sideways: boolean, lean: number, scale: number): Point {
   const across = spread(slot, count, CARD_TIP_SPACING * scale, sideways ? to.height : to.width);
   return sideways
-    ? { x: to.x + Math.sign(from.x - to.x) * to.width * LANDING_SHARE, y: to.y + across }
-    : { x: to.x + across, y: to.y + Math.sign(from.y - to.y) * to.height * LANDING_SHARE };
+    ? { x: to.x + lean * to.width * LANDING_SHARE, y: to.y + across }
+    : { x: to.x + across, y: to.y + lean * to.height * LANDING_SHARE };
 }
 
 /** Just outside a seat's plate, level with its life total. */

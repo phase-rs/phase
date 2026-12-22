@@ -322,6 +322,9 @@ interface ArrowLife {
   arrived: boolean;
   /** Weakest it has been since it first stood at full strength. */
   weakest: number | null;
+  /** Strength in the last frame, and the most it ever fell from one frame to the next. */
+  last: number;
+  fell: number;
 }
 /** Follows every arrow after every frame, from before it exists. */
 async function followArrows(page: Page) {
@@ -358,8 +361,9 @@ async function followArrows(page: Page) {
         const source = cardOf(from);
         const target = to.startsWith("p") ? visible(`[data-player-hud="${to.slice(1)}"]`) : cardOf(to.replace("o", ""));
         if (!line?.getAttribute("d") || !head || !source || !target) continue;
+        if ([line, arrow.querySelector("[data-arrow-head]")!].some((part) => getComputedStyle(part).visibility !== "visible")) continue;
         present.add(key);
-        const life = lives[key] ??= { frames: 0, missing: 0, drawnAs: 0, startOff: 0, tipOff: 0, arrived: false, weakest: null };
+        const life = lives[key] ??= { frames: 0, missing: 0, drawnAs: 0, startOff: 0, tipOff: 0, arrived: false, weakest: null, last: 0, fell: 0 };
         const drawnAs = elements.get(key) ?? new Set();
         elements.set(key, drawnAs.add(arrow));
         life.drawnAs = drawnAs.size;
@@ -370,6 +374,8 @@ async function followArrows(page: Page) {
         life.arrived ||= tipOff <= reach;
         if (life.arrived) life.tipOff = Math.max(life.tipOff, tipOff);
         const strength = Number(getComputedStyle(arrow).opacity);
+        life.fell = Math.max(life.fell, life.last - strength);
+        life.last = strength;
         if (life.weakest !== null || strength === 1) life.weakest = Math.min(life.weakest ?? 1, strength);
       }
       for (const [key, life] of Object.entries(lives)) if (!present.has(key)) life.missing += 1;
@@ -391,7 +397,7 @@ async function expectSteadyArrows(page: Page, count: number) {
     // A pixel for the browser's rounding.
     expect.soft(life.startOff, `${key} starts on its own card: ${report}`).toBeLessThanOrEqual(1);
     expect.soft(life.tipOff, `${key} stays on its target: ${report}`).toBeLessThanOrEqual(PLATE_REACH);
-    expect.soft([life.missing, life.drawnAs, life.weakest], `${key} is born once and never blinks: ${report}`).toEqual([0, 1, 1]);
+    expect.soft([life.missing, life.drawnAs, life.weakest, life.fell], `${key} is born once and never blinks: ${report}`).toEqual([0, 1, 1, 0]);
   }
 }
 
@@ -410,6 +416,20 @@ test("every attack arrow starts on its own card, reaches its target and never bl
   await expect(page.locator(arrowTone.attack)).toHaveCount(8);
   await settle(page);
   await expectSteadyArrows(page, 8);
+
+  // Embers, glows and the hand's bouncing hint go on, and the arrows sleep through them.
+  const looks = await page.evaluate(async () => {
+    const real = document.querySelectorAll.bind(document);
+    let count = 0;
+    document.querySelectorAll = ((selector: string) => {
+      if (selector.startsWith("[data-pile-count]")) count += 1;
+      return real(selector);
+    }) as typeof document.querySelectorAll;
+    // A real wait: it shows that nothing happens.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    return count;
+  });
+  expect(looks, "times the arrows were measured on a board at rest").toBeLessThan(10);
 });
 
 // Red proof: ArrowStage.update making a new arrow for a relation it already draws.

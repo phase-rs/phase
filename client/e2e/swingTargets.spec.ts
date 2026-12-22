@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
-/** Room between an arrow's tip and the plate it points at, at scale 1: PLATE_GAP in arrowGeometry.ts. */
+/** Room between an arrow's tip and the plate it points at, at size 1: PLATE_GAP in arrowGeometry.ts. */
 const PLATE_GAP = 4;
 
 // An attack that connects swings the attacking card at the player it attacked. The board is restored through the shipped Load Game
@@ -283,7 +283,7 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
   const pairs = moved ? [[1, 0]] : [[0, seats - 1], [1, 0]];
   for (const [attacking, defending] of pairs) {
     test(`${width}x${height} ${seats} seats ${layout}, log ${log}${moved ? ", life total moved" : ""}: seat ${attacking}'s swing lands on seat ${defending}'s life and its arrow stops at the HUD`, async ({ page }) => {
-      const plateGap = PLATE_GAP * Math.max(0.75, width / 1920 + 0.15);
+      const plateGap = PLATE_GAP * Math.max(1, width / 1920);
       await page.setViewportSize({ width, height });
       await load(page, layout, log, board(seats, 8, attacking, defending));
       if (layout === "focused" && seats > 2 && attacking > 0) {
