@@ -10767,8 +10767,20 @@ fn parse_prevent_effect_with_context(
         || nom_primitives::scan_contains(rest, "to its controller")
     {
         TargetFilter::Controller
-    } else if let Some(filter) = TextPair::new(text, &lower)
-        .strip_after("dealt to ")
+    } else if let Some(filter) = recipient
+        .map(|r| {
+            // CR 115.10a (issue #2437): reuse the window-tolerant recipient
+            // marker (`dealt [this turn] to`, shared with the declared path
+            // above) instead of re-stripping on the bare "dealt to ", which
+            // misses the duration window and drops descriptor recipients
+            // ("...dealt this turn to Dogs you control" on Pack Leader and
+            // "...dealt this turn to creatures you control" on Divine Light and
+            // Sivvi's Ruse fell through to the `Any` broadcast).
+            // Strictly extends the old strip: every bare "dealt to " match is
+            // also a marker match at the same position.
+            let (_, tp) = TextPair::new(text, &lower).split_at(lower.len() - r.len());
+            tp
+        })
         .and_then(|tp| {
             resolve_prevent_recipient_with_context(
                 tp,
@@ -34931,6 +34943,46 @@ mod tests {
             panic!("expected PreventDamage");
         };
         assert_eq!(target, TargetFilter::Any);
+    }
+
+    /// CR 115.10a + CR 615.1 (issue #2437): a descriptor recipient behind the
+    /// "this turn" duration window ("...dealt this turn to Dogs you control" —
+    /// Pack Leader; Divine Light and Sivvi's Ruse share the shape) must lower
+    /// to its typed filter, not the `Any` broadcast fallback. The recipient
+    /// marker authority already tolerates the window; the descriptor branch
+    /// must use it rather than re-stripping on the bare "dealt to ".
+    #[test]
+    fn windowed_descriptor_prevent_recipient_keeps_typed_filter() {
+        let effect = parse_prevent_effect(
+            "Prevent all combat damage that would be dealt this turn to Dogs you control.",
+            false,
+        );
+        let Effect::PreventDamage {
+            target,
+            recipient_scope,
+            scope,
+            prevention_duration,
+            ..
+        } = effect
+        else {
+            panic!("expected PreventDamage");
+        };
+        let TargetFilter::Typed(tf) = target else {
+            panic!("windowed descriptor recipient must stay typed, got {target:?}");
+        };
+        assert!(
+            tf.type_filters
+                .iter()
+                .any(|t| matches!(t, TypeFilter::Subtype(s) if s.eq_ignore_ascii_case("Dog"))),
+            "recipient must carry the Dog subtype: {tf:?}"
+        );
+        assert_eq!(tf.controller, Some(ControllerRef::You));
+        assert_eq!(recipient_scope, EffectScope::All);
+        assert!(
+            matches!(scope, PreventionScope::CombatDamage),
+            "combat-only scope: {scope:?}"
+        );
+        assert_eq!(prevention_duration, Some(Duration::UntilEndOfTurn));
     }
 
     /// CR 608.2c + CR 615.11 (issue #6682): `resolve_prevent_recipient` tries a

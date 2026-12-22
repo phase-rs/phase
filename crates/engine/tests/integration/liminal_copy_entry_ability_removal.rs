@@ -54,6 +54,8 @@ fn entry_event_replay_preserves_v14_saved_counter_plan() {
         });
         let plan: CopyEntryPendingCounters = serde_json::from_value(legacy.clone()).unwrap();
         assert_eq!(plan.replay_entry_events, policy);
+        // A pre-v27 save carries no delivery-collected counters.
+        assert_eq!(plan.delivered_counters, None);
         assert_eq!(serde_json::to_value(plan).unwrap(), legacy);
     }
 }
