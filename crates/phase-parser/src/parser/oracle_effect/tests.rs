@@ -77333,6 +77333,183 @@ const SORCERERS_STRONGBOX: &str =
     "{2}, {T}: Flip a coin. If you win the flip, sacrifice this artifact and draw three cards.";
 const INVERT_POLARITY: &str = "Choose target spell, then flip a coin. If you win the flip, gain control of that spell and you may choose new targets for it. If you lose the flip, counter that spell.";
 const DURKWOOD_TRACKER: &str = "{1}{G}, {T}: If this creature is on the battlefield, it deals damage equal to its power to target attacking creature. That creature deals damage equal to its power to this creature.";
+// Verbatim Oracle text (Scryfall).
+const ORCISH_CAPTAIN: &str = "{1}: Flip a coin. If you win the flip, target Orc creature gets +2/+0 until end of turn. If you lose the flip, it gets -0/-2 until end of turn.";
+
+/// SHAPE. CR 602.2b + CR 601.2c + CR 608.2c: both outcomes refer to the
+/// same Orc announced before the flip.
+#[test]
+fn coin_outcome_orcish_captain_moves_the_shared_declaration_above_the_flip() {
+    let parsed = parse_printed(
+        "Orcish Captain",
+        &["Creature"],
+        &["Orc", "Warrior"],
+        ORCISH_CAPTAIN,
+    );
+    let [root] = parsed.abilities.as_slice() else {
+        panic!("expected one activated ability");
+    };
+    assert_tree_has_no_unimplemented(root, "Orcish Captain");
+    let Effect::TargetOnly { target } = root.effect.as_ref() else {
+        panic!("expected a shared Orc declaration, got {root:#?}");
+    };
+    let (expected, remainder) = parse_target("target Orc creature");
+    assert!(remainder.is_empty());
+    assert_eq!(target, &expected);
+    let group = root
+        .declares_chosen_group
+        .expect("the head publishes the group");
+    assert_eq!(root.kind, AbilityKind::Activated);
+    assert_eq!(
+        root.cost,
+        Some(AbilityCost::Mana {
+            cost: ManaCost::generic(1)
+        })
+    );
+    assert_eq!(root.target_choice_timing, TargetChoiceTiming::Stack);
+    assert_eq!(root.target_selection_mode, TargetSelectionMode::Chosen);
+    assert_eq!(root.target_chooser, None);
+    assert_eq!(root.multi_target, None);
+    assert!(!root.optional_targeting);
+    assert!(root.target_constraints.is_empty());
+
+    let flip = root
+        .sub_ability
+        .as_deref()
+        .expect("the declaration runs before the flip");
+    assert_eq!(flip.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(flip.cost, None);
+    assert_eq!(flip.declares_chosen_group, None);
+    let Effect::FlipCoins {
+        win_effect: Some(win),
+        lose_effect: Some(lose),
+        ..
+    } = flip.effect.as_ref()
+    else {
+        panic!("expected both outcomes, got {flip:#?}");
+    };
+    for branch in [win, lose] {
+        assert!(matches!(
+            branch.effect.as_ref(),
+            Effect::Pump {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        assert_eq!(branch.reads_chosen_group, Some(group));
+        assert_eq!(
+            branch.declares_chosen_group, None,
+            "only the TargetOnly head publishes the group"
+        );
+    }
+}
+
+// Synthetic test prefix used with varied loss clauses (nearest card: Orcish Captain).
+const SYNTHETIC_COIN_ORC_WIN: &str =
+    "Flip a coin. If you win the flip, target Orc creature gets +2/+0 until end of turn.";
+
+fn unlifted_orc_coin_outcomes(
+    flip: &AbilityDefinition,
+) -> (&AbilityDefinition, &AbilityDefinition) {
+    let Effect::FlipCoins {
+        win_effect: Some(win),
+        lose_effect: Some(lose),
+        ..
+    } = flip.effect.as_ref()
+    else {
+        panic!("expected an unlifted flip with both outcomes, got {flip:#?}");
+    };
+    assert!(matches!(
+        win.effect.as_ref(),
+        Effect::Pump {
+            target: TargetFilter::Typed(_),
+            ..
+        }
+    ));
+    assert_eq!(win.declares_chosen_group, None);
+    assert_eq!(win.reads_chosen_group, None);
+    assert_eq!(lose.declares_chosen_group, None);
+    assert_eq!(lose.reads_chosen_group, None);
+    (win, lose)
+}
+
+fn assert_refused_coin_loss(lose: &AbilityDefinition, fragment: &str) {
+    assert_eq!(
+        unimplemented_name(lose),
+        Some("coin_outcome_target_binding")
+    );
+    assert_eq!(lose.effect.unimplemented_description(), Some(fragment));
+    assert!(lose.sub_ability.is_none());
+    assert!(lose.else_ability.is_none());
+}
+
+/// SHAPE, synthetic grammar: Orcish Captain is the nearest printed card. It
+/// starts with the flip; no printed shared-target outcome has a lead-in draw.
+#[test]
+fn coin_outcome_shared_target_is_refused_when_the_flip_is_not_first() {
+    let root = parse_effect_chain(
+        &format!(
+            "Draw a card. {SYNTHETIC_COIN_ORC_WIN} If you lose the flip, it gets -0/-2 until end of turn."
+        ),
+        AbilityKind::Activated,
+    );
+    assert!(matches!(root.effect.as_ref(), Effect::Draw { .. }));
+    let (_, lose) =
+        unlifted_orc_coin_outcomes(root.sub_ability.as_deref().expect("flip after draw"));
+    assert_refused_coin_loss(lose, "it gets -0/-2 until end of turn");
+}
+
+/// SHAPE, synthetic grammar: Orcish Captain is the nearest printed card. It
+/// says "it", not "the creature"; no printed shared-target outcome uses that noun.
+#[test]
+fn coin_outcome_definite_noun_does_not_lift_the_win_target() {
+    let root = parse_effect_chain(
+        &format!(
+            "{SYNTHETIC_COIN_ORC_WIN} If you lose the flip, the creature gets -0/-2 until end of turn."
+        ),
+        AbilityKind::Activated,
+    );
+    let (_, lose) = unlifted_orc_coin_outcomes(&root);
+    // The noun is not the bare "it", so the loss keeps its own unbound operand
+    // and reads nothing from the win outcome.
+    assert!(
+        matches!(
+            lose.effect.as_ref(),
+            Effect::Pump {
+                target: TargetFilter::Any,
+                ..
+            }
+        ),
+        "{lose:#?}"
+    );
+}
+
+/// SHAPE, synthetic grammar: Orcish Captain is the nearest printed card. It
+/// says "it", not "that creature". A typed anaphor inherits a target without the
+/// subject parser binding "it", so the loss is refused.
+#[test]
+fn coin_outcome_typed_anaphor_loss_is_refused() {
+    let fragment = "that creature gets -0/-2 until end of turn";
+    let root = parse_effect_chain(
+        &format!("{SYNTHETIC_COIN_ORC_WIN} If you lose the flip, {fragment}."),
+        AbilityKind::Activated,
+    );
+    let (_, lose) = unlifted_orc_coin_outcomes(&root);
+    assert_refused_coin_loss(lose, fragment);
+}
+
+/// SHAPE, synthetic grammar: Orcish Captain is the nearest printed card. Its
+/// loss is only a pump; no printed shared-target loss adds a second instruction.
+#[test]
+fn coin_outcome_shared_target_is_refused_for_a_compound_loss() {
+    let fragment = "it gets -0/-2 until end of turn and draw a card";
+    let root = parse_effect_chain(
+        &format!("{SYNTHETIC_COIN_ORC_WIN} If you lose the flip, {fragment}."),
+        AbilityKind::Activated,
+    );
+    let (_, lose) = unlifted_orc_coin_outcomes(&root);
+    assert_refused_coin_loss(lose, fragment);
+}
 
 /// Every `Effect::FlipCoins` node reachable from `def`, outcome bodies and
 /// delayed payloads included.
@@ -121050,6 +121227,51 @@ fn which_of_you_burns_brightest_full_oracle_parses_pay_x_compound_damage() {
         Some(ControllerRef::ParentTargetController),
         "sweep binds the inherited target's controller"
     );
+}
+
+/// SHAPE: CR 120.2b + CR 608.2c: the spell deals both printed amounts,
+/// with the sweep restricted by the single announced target.
+#[test]
+fn chandras_fury_binds_the_sweep_to_the_player_or_planeswalker_target() {
+    const TEXT: &str = "Chandra's Fury deals 4 damage to target player or planeswalker and 1 damage to each creature that player or that planeswalker's controller controls.";
+    let parsed = parse_oracle_text(TEXT, "Chandra's Fury", &[], &["Instant".to_string()], &[]);
+    let [spell] = parsed.abilities.as_slice() else {
+        panic!("expected one spell, got {:?}", parsed.abilities);
+    };
+    assert_eq!(spell.kind, AbilityKind::Spell);
+    assert!(guard_chain_gaps(spell).is_empty());
+    // CR 115.1a + CR 601.2c: either alternative fills the same target slot.
+    assert_eq!(
+        spell.effect.as_ref(),
+        &Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: 4 },
+            target: TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Player,
+                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+                ],
+            },
+            damage_source: None,
+            excess: None,
+        }
+    );
+    assert!(effect_has_stack_target_declaration(&spell.effect));
+    // CR 115.10a + CR 608.2h: the creatures are determined at resolution
+    // from that player or the planeswalker's current controller.
+    let sweep = spell.sub_ability.as_ref().expect("creature damage");
+    assert_eq!(
+        sweep.effect.as_ref(),
+        &Effect::DamageAll {
+            amount: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::ParentTargetController),
+            ),
+            player_filter: None,
+            damage_source: None,
+        }
+    );
+    assert!(!effect_has_stack_target_declaration(&sweep.effect));
+    assert!(sweep.sub_ability.is_none());
 }
 
 /// CR 701.20a + CR 608.2c + CR 608.2d: Dance, Pathetic Marionette,

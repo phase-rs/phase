@@ -10741,6 +10741,7 @@ fn is_anaphoric_entry_counters_clause(sentence: &str) -> bool {
         sentence,
         &mut ParseContext::default(),
         super::conditions::GatedInstructionPosition::AfterInstruction,
+        &[],
     ) {
         (Some((cond, _)), body) => represented(&cond, &body),
         (None, _) => false,
