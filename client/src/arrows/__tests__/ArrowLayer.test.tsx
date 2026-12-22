@@ -319,6 +319,7 @@ describe("ArrowLayer", () => {
     jace.remove();
     const giantAgain = place("objectId", HILL_GIANT, 700, 520);
     const jaceAgain = place("objectId", JACE, 150, 120);
+    moved();
     frame();
     expect(arrow("100->o50")).toBe(element);
     expect(inside(start("100->o50"), boxes.get(giantAgain)!)).toBe(true);
@@ -352,11 +353,13 @@ describe("ArrowLayer", () => {
     giant.replaceWith(seat);
     seat.append(giant);
     boxes.set(giant, new DOMRect(400, 700, 320, 240));
+    moved();
     frame();
     expect(start("100->o50")).toEqual(seen);
     giant.remove();
     const again = place("objectId", HILL_GIANT, 430, 700);
     seat.append(again);
+    moved();
     frame();
     expect(start("100->o50"), "the row was built anew").toEqual(seen);
     seat.removeAttribute("data-seat-held");

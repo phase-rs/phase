@@ -378,7 +378,8 @@ export class ArrowStage {
     // The start is always on its card. The tip glides only to another target or between a
     // card and the plate standing for it; a card built anew takes its arrow along at once.
     from.point = start;
-    const toMoves = glide(to, end, arrow.turned || to.onPlate !== to.found.plate, now, input.motionScale);
+    const changes = !to.missing && (arrow.turned || to.onPlate !== to.found.plate);
+    const toMoves = glide(to, end, changes, now, input.motionScale);
     if (!to.missing) arrow.turned = false;
     const whole = curveOf(start, to.point!, arrow.bow);
     arrow.out = arrow.comesOut && input.motionScale > 0 ? Math.min(1, arrow.out + elapsed / (DRAW_MS * input.motionScale)) : 1;
