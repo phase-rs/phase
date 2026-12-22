@@ -40,6 +40,7 @@ describe("Un-card touches and the stack's moving bubble", () => {
     covers = () => true;
     document.body.append(card, bubble);
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: at });
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: (x: number) => (at(x) === bubble ? [bubble, card] : [card]) });
     release = retainTouchTracking();
     bubbleArrives();
   });
@@ -49,6 +50,7 @@ describe("Un-card touches and the stack's moving bubble", () => {
     card.remove();
     bubble.remove();
     delete (document as { elementFromPoint?: unknown }).elementFromPoint;
+    delete (document as { elementsFromPoint?: unknown }).elementsFromPoint;
   });
 
   function send(type: string, pointerId: number, pointerType: "mouse" | "touch", clientX = 0) {
@@ -85,6 +87,39 @@ describe("Un-card touches and the stack's moving bubble", () => {
     expect(dispatched).toEqual([touchAction]);
     for (const x of [1, 2, 1, 2]) send("pointermove", 1, "mouse", x);
     expect(dispatched).toEqual([touchAction, touchAction, touchAction]);
+  });
+
+  it.each([[2, "leaves the card's face by 2 px", 2], [1, "stays on the card's face", -2]] as const)(
+    "counts %i for a finger just inside the card's edge that %s while the bubble covers it, and comes back once it has gone", (touches, _name, to) => {
+      // The face ends at 1.
+      vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-199, -50, 200, 100));
+      bubbleLeaves();
+      send("pointerover", 7, "touch");
+      bubbleArrives();
+      send("pointermove", 7, "touch");
+      send("pointermove", 7, "touch", to);
+      bubbleLeaves();
+      send("pointermove", 7, "touch");
+      expect(dispatched).toHaveLength(touches);
+    },
+  );
+
+  it.each([[0, "shifts 1 px", 11], [1, "slides onto the bare card", 30]] as const)(
+    "counts %i for a finger that landed on the bubble, slid along it and rests, when the bubble leaves and it %s", (touches, _name, to) => {
+      send("pointerover", 9, "touch");
+      send("pointerdown", 9, "touch");
+      for (const x of [4, 8, 10]) send("pointermove", 9, "touch", x);
+      bubbleLeaves();
+      send("pointermove", 9, "touch", to);
+      expect(dispatched).toHaveLength(touches);
+    },
+  );
+
+  it("a finger that slides from the bubble straight onto the bare card touches it once", () => {
+    covers = (x) => x <= 10;
+    send("pointerover", 9, "touch");
+    for (const x of [5, 10, 14, 20]) send("pointermove", 9, "touch", x);
+    expect(dispatched).toEqual([touchAction]);
   });
 
   it("a finger that landed on the bubble beside the card touches it by crossing onto its face", () => {

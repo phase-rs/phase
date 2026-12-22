@@ -43,7 +43,7 @@ function isSameObject(a: ObjectIncarnationRef | null, b: ObjectIncarnationRef | 
 /** How far a resting finger can wander, in px: it is never quite still. A mouse that moves has moved. */
 const FINGER_REST_PX = 3;
 
-/** Where each pointer last came to, whether the stack's bubble was there, and whether it is a finger that landed on it. */
+/** Where each pointer last came to, whether the stack's bubble was there, and whether it is a finger that landed on it and has not left it. */
 interface PointerRest { x: number; y: number; onCallout: boolean; landedOnCallout: boolean }
 const restByPointer = new Map<number, PointerRest>();
 
@@ -51,24 +51,27 @@ function isCalloutAt(x: number, y: number): boolean {
   return document.elementFromPoint?.(x, y)?.closest("[data-stack-callout]") != null;
 }
 
+/** The touchable card at a point, whether or not the stack's bubble covers it there. */
+function touchableUnderCallout(x: number, y: number): ObjectIncarnationRef | null {
+  return touchableAt(document.elementsFromPoint?.(x, y).find((element) => !element.closest("[data-stack-callout]")), x, y);
+}
+
 /**
  * Whether the stack's bubble came over a resting pointer, or left a resting finger that had
  * landed on it, rather than the pointer moving. That changes nothing: a pointer that rests on its
  * card while the bubble slides over it and off again has touched it once, and a finger put down
- * on the bubble has not touched the card the bubble leaves bare.
+ * on the bubble has not touched the card the bubble leaves bare. A finger that has crossed the
+ * edge of a card's face, however little it moved, has not rested.
  */
 function calloutMovedAt({ pointerId, pointerType, clientX: x, clientY: y }: PointerEvent): boolean {
   const onCallout = isCalloutAt(x, y);
   const rest = restByPointer.get(pointerId);
   const isResting = rest !== undefined && Math.hypot(x - rest.x, y - rest.y) <= (pointerType === "touch" ? FINGER_REST_PX : 0);
-  if (rest && isResting && rest.onCallout !== onCallout && isCalloutAt(rest.x, rest.y) === onCallout) {
-    if (onCallout) return true;
-    // Bare at both points: a finger that has since crossed the card's edge has moved onto it.
-    const bareAt = (atX: number, atY: number) => touchableAt(document.elementFromPoint(atX, atY), atX, atY);
-    if (rest.landedOnCallout && isSameObject(bareAt(rest.x, rest.y), bareAt(x, y))) return true;
-  }
+  if (rest && isResting && rest.onCallout !== onCallout && (onCallout || rest.landedOnCallout)
+    && isCalloutAt(rest.x, rest.y) === onCallout
+    && isSameObject(touchableUnderCallout(rest.x, rest.y), touchableUnderCallout(x, y))) return true;
   if (!isResting || rest?.onCallout !== onCallout) {
-    restByPointer.set(pointerId, { x, y, onCallout, landedOnCallout: onCallout && !rest && pointerType === "touch" });
+    restByPointer.set(pointerId, { x, y, onCallout, landedOnCallout: onCallout && pointerType === "touch" && (rest?.landedOnCallout ?? true) });
   }
   return false;
 }

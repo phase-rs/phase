@@ -364,8 +364,9 @@ describe("StackCallout at rest and moving", () => {
     setUp();
     render(<Harness side="left" cardHeight={232} />);
     const bubble = screen.getByTestId("stack-callout");
-    const mouse = (type: string, movementX: number) => act(() => {
-      bubble.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse", movementX }));
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => bubble });
+    const mouse = (type: string, movementX: number, target: Element = bubble) => act(() => {
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse", movementX }));
     });
     mouse("pointerover", 0);
     mouse("pointermove", 0);
@@ -374,6 +375,10 @@ describe("StackCallout at rest and moving", () => {
     expect(bubble).toHaveAttribute("data-stack-callout-mouse-moved");
     mouse("pointerout", 0);
     expect(bubble).not.toHaveAttribute("data-stack-callout-mouse-moved");
+    // A card that holds the mouse during a press gets its moves.
+    mouse("pointermove", 2, document.body);
+    expect(bubble).toHaveAttribute("data-stack-callout-mouse-moved");
+    Reflect.deleteProperty(document, "elementFromPoint");
   });
 
   it("says it moves while its card moves from the first placement, and stops saying so on resting", async () => {

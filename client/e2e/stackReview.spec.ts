@@ -3057,6 +3057,23 @@ test.describe("with a mouse", () => {
     await expect(shownCallout(page)).toHaveAttribute("data-stack-callout-moving", "");
   });
 
+  test("a press on a card dragged onto the moving bubble closes the preview at the release", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
+    await submitPressState(page, pressBoardState(true));
+    await waitForStill(shownCallout(page));
+    const box = await rectangle(page.locator(`[data-permanent-card="${pressCrasherId}"]`));
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+    await keepBubbleMoving(page);
+    const point = await pressBubblePoint(page, pressLandId, 16);
+    await page.mouse.down();
+    await page.mouse.move(point.x, point.y, { steps: 6 });
+    await page.mouse.up();
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    await expect(shownCallout(page)).toHaveAttribute("data-stack-callout-moving", "");
+  });
+
   test("a mouse resting on a card keeps its preview while the bubble keeps moving over it", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });

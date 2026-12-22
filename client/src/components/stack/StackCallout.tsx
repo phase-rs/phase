@@ -226,16 +226,24 @@ export function StackCallout({
       }
       if (stableFrames < SETTLED_FRAMES) frame = requestAnimationFrame(onFrame);
     };
+    // Whether the mouse on it has itself moved there. A card that holds the mouse during a press
+    // gets its moves, so they are read on the window. Sliding over a still mouse is no movement.
+    const onPointerMove = (event: PointerEvent) => {
+      wake();
+      if (event.pointerType === "touch" || !(event.movementX || event.movementY)) return;
+      const isOnBubble = calloutRef.current?.contains(document.elementFromPoint?.(event.clientX, event.clientY) ?? null) ?? false;
+      calloutRef.current?.toggleAttribute(MOUSE_MOVED_ON_CALLOUT_ATTRIBUTE, isOnBubble);
+    };
     // Place it before the first paint, so it never shows unplaced, then follow by frames.
     place(false);
     window.addEventListener("resize", wake);
     window.addEventListener("scroll", wake, true);
-    window.addEventListener("pointermove", wake, { passive: true });
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", wake);
       window.removeEventListener("scroll", wake, true);
-      window.removeEventListener("pointermove", wake);
+      window.removeEventListener("pointermove", onPointerMove);
     };
   });
 
@@ -259,11 +267,9 @@ export function StackCallout({
       onKeyDown={onKeyDown}
       onFocus={onFocus}
       onMouseLeave={onMouseLeave}
-      // A bubble that slides over a still mouse gets events too, but with no movement in them.
-      onPointerMove={(event) => {
-        if (event.movementX || event.movementY) event.currentTarget.setAttribute(MOUSE_MOVED_ON_CALLOUT_ATTRIBUTE, "");
+      onPointerLeave={(event) => {
+        if (event.pointerType !== "touch") event.currentTarget.removeAttribute(MOUSE_MOVED_ON_CALLOUT_ATTRIBUTE);
       }}
-      onPointerLeave={(event) => event.currentTarget.removeAttribute(MOUSE_MOVED_ON_CALLOUT_ATTRIBUTE)}
       className={`fixed z-[36] rounded-[10px] border border-violet-300/55 bg-slate-900/[0.97] shadow-[0_6px_18px_rgba(0,0,0,0.6)] ${isPresent ? "" : "pointer-events-none"}`}
       // Appears and disappears like the board's other hover bubbles (AvatarHoverPreview).
       variants={stackCalloutVariants(Boolean(shouldReduceMotion))}
