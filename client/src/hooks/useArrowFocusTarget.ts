@@ -81,6 +81,7 @@ let keyboardTarget: ArrowFocusTarget | null = null;
 /** What has been rested on for long enough. */
 let rested: ArrowFocusTarget | null = null;
 let restTimer: number | null = null;
+let restFrame: number | null = null;
 /** Where the pointer was when the running rest began. */
 let restingAt = { x: 0, y: 0 };
 /** After a touch the browser can report a mouse over whatever the layout slid
@@ -93,7 +94,9 @@ function emit(): void {
 
 function cancelRest(): void {
   if (restTimer !== null) window.clearTimeout(restTimer);
+  if (restFrame !== null) window.cancelAnimationFrame(restFrame);
   restTimer = null;
+  restFrame = null;
 }
 
 /** Leaving counts the same as arriving, so moving from one card to the next
@@ -107,8 +110,13 @@ function startRest(): void {
   cancelRest();
   restTimer = window.setTimeout(() => {
     restTimer = null;
-    rested = pointerTarget ?? keyboardTarget;
-    emit();
+    // A busy page delivers pointer moves late, but always before the next
+    // frame, so a rest counts only once that frame has come.
+    restFrame = window.requestAnimationFrame(() => {
+      restFrame = null;
+      rested = pointerTarget ?? keyboardTarget;
+      emit();
+    });
   }, ARROW_FOCUS_REST_MS);
 }
 
@@ -134,7 +142,7 @@ function onPointerMove(event: PointerEvent): void {
     onPointerOver(event);
   }
   // Crossing a wide card slowly takes longer than a rest, so moving starts it over.
-  if (restTimer === null) return;
+  if (restTimer === null && restFrame === null) return;
   if (Math.hypot(event.clientX - restingAt.x, event.clientY - restingAt.y) < REST_SLOP_PX) return;
   restingAt = { x: event.clientX, y: event.clientY };
   startRest();

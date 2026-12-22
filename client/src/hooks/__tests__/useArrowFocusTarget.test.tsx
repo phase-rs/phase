@@ -31,7 +31,9 @@ function wait(ms: number) {
   });
 }
 
-const rest = () => wait(ARROW_FOCUS_REST_MS);
+/** The frame that must follow a rest before it counts. */
+const FRAME_MS = 16;
+const rest = () => wait(ARROW_FOCUS_REST_MS + FRAME_MS);
 
 function mountCard(id: string): HTMLDivElement {
   const card = document.createElement("div");
@@ -66,7 +68,7 @@ describe("useArrowFocusTarget", () => {
     wait(ARROW_FOCUS_REST_MS - 1);
     expect(result.current).toBeNull();
 
-    wait(1);
+    wait(1 + FRAME_MS);
     expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 
@@ -101,6 +103,22 @@ describe("useArrowFocusTarget", () => {
       dispatchPointer(card, "pointermove", { x: 300 + (step % 2) * 3 });
       wait(ARROW_FOCUS_REST_MS / 4);
     }
+    wait(FRAME_MS);
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+  });
+
+  it("does not take a mouse whose moves arrive late for a resting one", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+
+    // The page was busy: the rest ran out before the waiting move was delivered.
+    dispatchPointer(card, "pointerover");
+    wait(ARROW_FOCUS_REST_MS);
+    dispatchPointer(card, "pointermove", { x: 80 });
+    wait(FRAME_MS * 2);
+    expect(result.current).toBeNull();
+
+    rest();
     expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 
@@ -132,7 +150,7 @@ describe("useArrowFocusTarget", () => {
     wait(ARROW_FOCUS_REST_MS / 2);
     dispatchPointer(first, "pointerout", { related: second });
     dispatchPointer(second, "pointerover");
-    wait(ARROW_FOCUS_REST_MS / 2);
+    wait(ARROW_FOCUS_REST_MS / 2 + FRAME_MS);
     expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 
@@ -148,7 +166,7 @@ describe("useArrowFocusTarget", () => {
     wait(ARROW_FOCUS_REST_MS - 1);
     expect(result.current).toEqual({ kind: "object", id: "7" });
 
-    wait(1);
+    wait(1 + FRAME_MS);
     expect(result.current).toEqual({ kind: "object", id: "8" });
 
     dispatchPointer(second, "pointerout");
