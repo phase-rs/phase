@@ -160,9 +160,11 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
     let db = card_db();
     let (mut confirmed, mut deferred, mut gated) = (0, 0, 0);
     let mut failed = Vec::new();
-    for idx in 0..corpus::corpus_len() {
-        let report = corpus::drive_row(db, idx);
-        match report.status {
+    let reports: Vec<corpus::RowReport> = (0..corpus::corpus_len())
+        .map(|idx| corpus::drive_row(db, idx))
+        .collect();
+    for report in &reports {
+        match &report.status {
             corpus::RowStatus::Confirmed { .. } => confirmed += 1,
             corpus::RowStatus::Deferred { .. } => deferred += 1,
             corpus::RowStatus::Gated { .. } => gated += 1,
@@ -179,6 +181,40 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
         confirmed > 0 && deferred > 0 && gated > 0,
         "{confirmed}/{deferred}/{gated}"
     );
+
+    // The family check admits any seat's axis, so the opponents' axes are pinned per row.
+    let lives =
+        |seats: std::ops::Range<u8>| seats.map(|s| ResourceAxis::Life(PlayerId(s))).collect();
+    let required: [(&str, Vec<ResourceAxis>); 7] = [
+        ("Gravecrawler + Phyrexian Altar + Blood Artist", lives(1..2)),
+        (
+            "Phyrexian Altar + Gravecrawler + Altar of the Brood",
+            (1..4).map(|s| ResourceAxis::LibraryDelta(PlayerId(s))).collect(),
+        ),
+        ("Phyrexian Altar + Gravecrawler + Zulaport Cutthroat", lives(1..4)),
+        (
+            "Grove of the Burnwillows + Tainted Remedy + Marvin, Murderous Mimic + Pili-Pala + Nature's Revolt",
+            lives(1..4),
+        ),
+        ("Hellkite Charger + Bear Umbra", lives(1..2)),
+        (
+            "Najeela, the Blade-Blossom + Urtet, Remnant of Memnarch + Sinister Monolith",
+            lives(1..2),
+        ),
+        (
+            "Archaeomancer + Mnemonic Wall + Time Warp + Ghostly Flicker",
+            vec![ResourceAxis::ExtraTurns],
+        ),
+    ];
+    for (name, axes) in required {
+        match &reports[row_idx(name)].status {
+            corpus::RowStatus::Confirmed { unbounded, .. } => assert!(
+                axes.iter().all(|axis| unbounded.contains(axis)),
+                "{name} must name {axes:?} (got {unbounded:?})"
+            ),
+            other => panic!("{name} must be Confirmed, got {other:?}"),
+        }
+    }
 }
 
 /// A reading confirms or defers its row only when it is the reading the row declares.

@@ -180,7 +180,7 @@ fn drained(driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
 }
 
 /// The count of a loop none of whose cards bounds its repetitions.
-const UNBOUNDED: u32 = 1000;
+const UNBOUNDED: u32 = crate::game::engine::MAX_SHORTCUT_CYCLES;
 
 /// The full acceptance corpus.
 pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
@@ -1896,8 +1896,8 @@ pub(crate) fn drive_offline_pentad_prism_seeded(
 /// ping activation is rejected (`activate_and_resolve` returns `false`, a graceful
 /// no-op — NOT `drive_ballista_ping`, which `.expect()`s and would panic here) and the
 /// cycle degrades to the pure Kilo/Freed/Relic proliferate loop: a `Some` cert with
-/// `WinKind::Advantage` and NO damage axis. Standalone (not in `DRIVERS`, no `CORPUS`
-/// row) — mirrors `drive_offline_pentad_prism_seeded`; the Damage/`LethalDamage` family
+/// `WinKind::Advantage` and NO damage axis. Standalone (no `CORPUS` row) —
+/// mirrors `drive_offline_pentad_prism_seeded`; the Damage/`LethalDamage` family
 /// is already the corpus's row 0 (Heliod+Ballista), so no new row is warranted.
 ///
 /// `victim` is the ping's target; `equipment` names a card installed for P0 and attached to
@@ -1987,8 +1987,7 @@ pub(crate) fn drive_offline_kilo_freed_relic_ballista(
 /// `seed_burden == 0` is the dead-loop CONTROL: no burden for proliferate to grow,
 /// so the cycle degrades to the pure Kilo/Freed/Relic proliferate loop — cert still
 /// `Some(Advantage)` (board identical, equality path) but names NO counter axis.
-/// Standalone (NOT in `DRIVERS`, no `CORPUS` row) — the Counter/Advantage family is
-/// already the 53rd Pentad row; no new row is warranted.
+/// Standalone (no `CORPUS` row); no new row is warranted.
 #[cfg(test)]
 pub(crate) fn drive_offline_kilo_freed_relic_one_ring(
     db: &CardDatabase,
@@ -2424,7 +2423,9 @@ fn drive_mana_outlet_offer(
     newest_span_verdict(runner.state())
 }
 
-/// C1: Eternal Scourge ("You may cast this card from exile. …").
+/// Food Chain's "Add X mana of any one color, where X is 1 plus the exiled creature's mana value"
+/// exiles Eternal Scourge ("You may cast this card from exile."), whose {3} recast leaves one mana:
+/// +1 a repetition.
 pub(crate) fn drive_food_chain_scourge_offer(db: &CardDatabase) -> Option<Driven> {
     drive_mana_outlet_offer(
         db,
@@ -2437,7 +2438,8 @@ pub(crate) fn drive_food_chain_scourge_offer(db: &CardDatabase) -> Option<Driven
     )
 }
 
-/// C2: Squee, the Immortal ("You may cast this card from your graveyard or from exile.").
+/// Food Chain exiles Squee, the Immortal ("You may cast this card from your graveyard or from
+/// exile."), whose {1}{R}{R} recast leaves one of Food Chain's four mana: +1 a repetition.
 pub(crate) fn drive_food_chain_squee_offer(db: &CardDatabase) -> Option<Driven> {
     drive_mana_outlet_offer(
         db,
@@ -2468,7 +2470,8 @@ pub(crate) fn drive_altar_brood_offer(db: &CardDatabase) -> Option<Driven> {
 
 /// Phyrexian Altar sacrificing Gravecrawler beside Walking Corpse, while Blood Artist ("Whenever
 /// this creature or another creature dies, target player loses 1 life and you gain 1 life.")
-/// drains P1 once a cycle.
+/// drains P1 once a cycle; each death may target any opponent, so the count is the opponents'
+/// 19 + 20 + 20 = 59.
 pub(crate) fn drive_altar_blood_artist_offer(db: &CardDatabase) -> Option<Driven> {
     drive_mana_outlet_offer(
         db,
@@ -2619,7 +2622,8 @@ fn named_on(state: &GameState, ids: &im::Vector<ObjectId>, name: &str) -> Option
 /// CR 500.8: Hellkite Charger ("Whenever this creature attacks, you may pay {5}{R}{R}. If you do,
 /// untap all attacking creatures and after this phase, there is an additional combat phase.")
 /// wearing Bear Umbra, whose granted attack trigger untaps the seven Mountains that pay it,
-/// attacks each combat until the engine offers the period.
+/// attacks each combat until the engine offers the period: 5/5 with Umbra's "+2/+2" deals 7 a
+/// combat, P1 at 23, ⌈23/7⌉ = 4.
 pub(crate) fn drive_charger_umbra_offer(db: &CardDatabase) -> Option<Driven> {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -2654,7 +2658,9 @@ pub(crate) fn drive_charger_umbra_offer(db: &CardDatabase) -> Option<Driven> {
 
 /// CR 500.8 + CR 302.6: Najeela, the Blade-Blossom's "{W}{U}{B}{R}{G}: ... After this phase, there
 /// is an additional combat phase. Activate only during combat.", paid by five Myr that Urtet,
-/// Remnant of Memnarch untaps at each beginning of combat, while Sinister Monolith drains P1 there.
+/// Remnant of Memnarch untaps at each beginning of combat, while Sinister Monolith's "At the
+/// beginning of combat on your turn, each opponent loses 1 life" drains P1 there: 1 a combat,
+/// P1 at 18.
 pub(crate) fn drive_najeela_urtet_offer(db: &CardDatabase) -> Option<Driven> {
     const MYR: [&str; 5] = [
         "Gold Myr",
@@ -2710,7 +2716,9 @@ pub(crate) fn drive_najeela_urtet_offer(db: &CardDatabase) -> Option<Driven> {
 }
 
 /// CR 500.7: Time Warp on its caster each precombat main, with Ghostly Flicker blinking
-/// Archaeomancer (returning Time Warp) and Mnemonic Wall (returning Flicker), on eight Islands.
+/// Archaeomancer (returning Time Warp) and Mnemonic Wall (returning Flicker), on eight Islands;
+/// Time Warp's "Target player takes an extra turn after this one" draws one card a turn from a
+/// 24-card library: 24 (CR 504.1, CR 704.5b).
 pub(crate) fn drive_archaeomancer_time_warp_offer(db: &CardDatabase) -> Option<Driven> {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -2869,7 +2877,7 @@ const OFFER_STOP: usize = 400;
 
 /// `play` first; otherwise pass priority, declare no attack or block, pay a cost with its
 /// best-scored choices, take the first zone cards offered, and answer any other prompt with its
-/// best-scored legal action (earliest on ties). It never declines, cancels or proposes.
+/// best-scored legal action (earliest on ties).
 fn scored(play: Play, score: Score) -> impl Fn(&GameState) -> GameAction {
     move |state| {
         if let Some(action) = play(state) {
@@ -2977,15 +2985,8 @@ fn untapped(state: &GameState, name: &str) -> usize {
 
 /// P0's `name` card in `zone`.
 fn in_zone(state: &GameState, zone: Zone, name: &str) -> Option<ObjectId> {
-    let player = &state.players[0];
-    let ids = match zone {
-        Zone::Hand => &player.hand,
-        Zone::Graveyard => &player.graveyard,
-        Zone::Library => &player.library,
-        _ => &state.exile,
-    };
-    ids.iter()
-        .copied()
+    crate::game::targeting::zone_object_ids(state, zone)
+        .into_iter()
         .find(|id| state.objects[id].name == name && state.objects[id].owner == P0)
 }
 
@@ -3682,8 +3683,9 @@ fn drive_faeburrow_pemmin(db: &CardDatabase) -> Option<Driven> {
     )
 }
 
-/// Marwyn "{T}: Add an amount of {G} equal to Marwyn's power" (seven) against Sword of the Paruns'
-/// "{3}: You may tap or untap equipped creature": +{G}{G}{G}{G}.
+/// Marwyn "{T}: Add an amount of {G} equal to Marwyn's power" (nine once tapped, under the Sword's
+/// "tapped creatures you control get +2/+0") against Sword of the Paruns' "{3}: You may tap or
+/// untap equipped creature": six {G} a repetition (CR 608.2h).
 fn drive_marwyn_sword(db: &CardDatabase) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
     let marwyn = put(&mut sc, db, P0, "Marwyn, the Nurturer", Zone::Battlefield)?;
@@ -3754,13 +3756,16 @@ fn drive_mikaeus_triskelion(db: &CardDatabase) -> Option<Driven> {
     )
 }
 
-/// Sanguine Bond's lose and Exquisite Blood's gain trigger each other with no choice to stop.
+/// Sanguine Bond's "Whenever you gain life, target opponent loses that much life" and Exquisite
+/// Blood's "Whenever an opponent loses life, you gain that much life" trigger each other with no
+/// choice to stop, until P1 has 0 life (CR 704.5a).
 fn drive_sanguine_exquisite(db: &CardDatabase) -> Option<Driven> {
     drive_live_drain(db, &["Sanguine Bond", "Exquisite Blood"])
 }
 
-/// Marauding Blight-Priest's lose and Bloodthirsty Conqueror's gain trigger each other with no
-/// choice to stop.
+/// Marauding Blight-Priest's "Whenever you gain life, each opponent loses 1 life" and Bloodthirsty
+/// Conqueror's "Whenever an opponent loses life, you gain that much life" trigger each other with
+/// no choice to stop, until P1 has 0 life (CR 704.5a).
 fn drive_blight_priest_conqueror(db: &CardDatabase) -> Option<Driven> {
     drive_live_drain(db, &["Marauding Blight-Priest", "Bloodthirsty Conqueror"])
 }
@@ -4606,8 +4611,11 @@ fn drive_chatterfang_soultrader(db: &CardDatabase) -> Option<Driven> {
         },
     );
     match answer_to_offer(&mut runner, OFFER_STOP, &answer)? {
-        Driven::Offered { .. } => {}
-        other => return Some(other),
+        Driven::Offered {
+            count: IterationCount::Fixed(17),
+            ..
+        } => {}
+        _ => return None,
     }
     runner.act(GameAction::DeclineShortcut).ok()?;
     answer_to_offer(&mut runner, 40, &answer)
