@@ -10,7 +10,7 @@ const scrollTop = (element: Locator) => element.evaluate((el) => el.scrollTop);
 // land row to exercise wheel forwarding from the battlefield.
 const cards = ["Forest", "Mountain"];
 
-async function openBoard(page: Page, cardPreviewMode: "side" | "shift", surface?: "log" | "lands" | "support") {
+async function openBoard(page: Page, cardPreviewMode: "side" | "shift", surface?: "keyword" | "log" | "lands" | "support") {
   const state = sceneState("board", 2);
   const objects = state.objects as Record<number, GameObject>;
   // Keep the hand fan clear of the land row at this height.
@@ -21,6 +21,11 @@ async function openBoard(page: Page, cardPreviewMode: "side" | "shift", surface?
   const [forest, mountain] = cards.map((name) => Object.values(objects).find((o) => o.name === name && o.zone === "Battlefield")!);
   // Both cards need enough lines to overflow, so switching cards tests the scroll reset.
   const choices = ["Forest", "Mountain", "Island", "Sol Ring", "Giant Growth", "Counterspell", "Lightning Bolt"];
+  if (surface === "keyword") {
+    forest.keywords = ["Flying", "Reach"];
+    // Leave room to page again after the focused keyword has scrolled away.
+    choices.push("Swamp", "Plains", "Llanowar Elves", "Serra Angel", "Grizzly Bears", "Opt", "Shock");
+  }
   forest.chosen_attributes = mountain.chosen_attributes = choices.map((value) => ({ type: "CardName", value }));
   if (surface === "lands" || surface === "support") {
     const source = surface === "lands" ? forest
@@ -36,7 +41,7 @@ async function openBoard(page: Page, cardPreviewMode: "side" | "shift", surface?
     oracle_id: `00000000-0000-4000-8000-00000000000${i}`, face_names: [name.toLowerCase()],
     faces: [{ normal: `https://cards.scryfall.io/normal/front/0/0/${i}.jpg` }],
   }]));
-  await page.route("https://cards.scryfall.io/**", (route) => route.fulfill({
+  await page.route("https://{cards,backs}.scryfall.io/**", (route) => route.fulfill({
     contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680"/></svg>',
   }));
   const { deliver } = await openOnlineFixture(page, state, {
@@ -105,6 +110,33 @@ for (const mode of ["side", "shift"] as const) {
   });
 }
 
+test("paging hides a focused keyword's tooltip until the keyword returns", async ({ page }) => {
+  const { info, first } = await openBoard(page, "side", "keyword");
+  await first.hover();
+  const keywords = info.locator('[aria-describedby^="card-preview-keyword-"]');
+  await keywords.first().focus();
+  await page.keyboard.press("Tab");
+  const keyword = keywords.nth(1);
+  await expect(keyword).toBeFocused();
+  const tooltip = page.locator(`#${await keyword.getAttribute("aria-describedby")}`);
+  await expect(keyword).toBeInViewport();
+  await expect(tooltip).toBeVisible();
+
+  await page.keyboard.press("PageDown");
+  await page.keyboard.press("PageDown");
+  await expect(keyword).not.toBeInViewport();
+  await expect(tooltip).toBeHidden();
+  const before = await scrollTop(info);
+  await page.keyboard.press("PageDown");
+  await expect.poll(() => scrollTop(info)).toBeGreaterThan(before);
+  await expect(keyword).toBeFocused();
+  await expect(tooltip).toBeHidden();
+
+  for (let i = 0; i < 3; i++) await page.keyboard.press("PageUp");
+  await expect(keyword).toBeInViewport();
+  await expect(tooltip).toBeVisible();
+});
+
 test("a docked preview leaves the log clickable and scrollable", async ({ page }) => {
   const { preview, info } = await openBoard(page, "side", "log");
   const log = page.locator("[data-game-log-panel] [role=region]");
@@ -145,7 +177,11 @@ test("paging keys stay with the focused log filters", async ({ page }) => {
 for (const zone of ["lands", "support"] as const) {
   test(`wheel over a card scrolls the ${zone} drawer without a paging hint`, async ({ page }) => {
     const { info, hint } = await openBoard(page, "side", zone);
-    await page.getByTestId("player-area-0").getByRole("button", { name: new RegExp(`^Open ${zone} drawer`) }).click();
+    const launcher = page.getByTestId("player-area-0").getByRole("button", { name: new RegExp(`^Open ${zone} drawer`) });
+    // The library can cover the centre of the lands button. Its count
+    // remains exposed on the right, even with the card back loaded.
+    if (zone === "lands") await launcher.getByText(/^\d+$/).click();
+    else await launcher.click();
     const drawer = page.getByRole("dialog").locator("[data-card-swing-clip]").first();
     await expect(drawer).toBeVisible();
     // Aim at the bottom of the visible cards, where the docked scroll body

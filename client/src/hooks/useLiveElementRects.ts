@@ -232,7 +232,7 @@ function scrollingAncestors(element: Element): readonly ScrollingAncestor[] {
 /** The part of `rect` that shows inside the window and every scrolling
  *  ancestor, or `null` when none does (a creature scrolled out of its crowded
  *  grid is laid out but not seen, so an arrow must use the next anchor). */
-function visiblePart(element: Element, rect: LiveRect): LiveRect | null {
+export function visiblePart(element: Element, rect: LiveRect): LiveRect | null {
   let left = rect.left;
   let top = rect.top;
   let right = rect.left + rect.width;
