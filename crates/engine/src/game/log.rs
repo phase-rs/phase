@@ -85,7 +85,7 @@ pub fn resolve_log_entries(
                 // object in this batch (a shuffled face-down pile manifested or
                 // cloaked) clears the name, so the public row cannot tie the card
                 // to the face-down permanent it became.
-                name_at_event_time(&mut segments, &batch, index + 1);
+                name_at_event_time(&mut segments, event, &batch, index + 1);
                 (!segments.is_empty()).then(|| GameLogEntry {
                     seq: 0, // Assigned by frontend
                     game_number,
@@ -356,14 +356,25 @@ fn is_player_leave_move(events: &[GameEvent], index: usize, batch: &BatchIndex) 
 /// CR 400.7: a card's name can change as it moves, so a card cited before a later move in the
 /// batch takes that move's recorded name, if the move left a public zone face up (CR 400.2); a
 /// card that left one face down had no name (CR 406.3a).
-fn name_at_event_time(segments: &mut [LogSegment], batch: &BatchIndex, from_index: usize) {
+///
+/// CR 608.2b + CR 715.3b: a row about a spell that didn't resolve already has the name it had on
+/// the stack, so a later move of the card (Stomp, then Bonecrusher Giant) must not rename it.
+fn name_at_event_time(
+    segments: &mut [LogSegment],
+    event: &GameEvent,
+    batch: &BatchIndex,
+    from_index: usize,
+) {
+    let named_on_the_stack = matches!(event, GameEvent::StackResolved { .. });
     for segment in segments {
         let LogSegment::CardName { name, object_id } = segment else {
             continue;
         };
         if let Some(&(_, Some(from), record)) = batch.next_move(*object_id, from_index) {
             if departed_face_up(from, record) {
-                record.name.clone_into(name);
+                if !named_on_the_stack {
+                    record.name.clone_into(name);
+                }
             } else if from.is_public() {
                 name.clear();
             }
@@ -4622,7 +4633,15 @@ mod tests {
                 name: "After Name".to_string(),
                 object_id: card,
             }];
-            name_at_event_time(&mut segments, &BatchIndex::new(later, &state), 0);
+            name_at_event_time(
+                &mut segments,
+                &GameEvent::PermanentTapped {
+                    object_id: card,
+                    caused_by: None,
+                },
+                &BatchIndex::new(later, &state),
+                0,
+            );
             match &segments[0] {
                 LogSegment::CardName { name, .. } => name.clone(),
                 other => panic!("{other:?}"),

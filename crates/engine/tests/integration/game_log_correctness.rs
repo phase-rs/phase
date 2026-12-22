@@ -3674,3 +3674,91 @@ fn a_shared_life_loss_is_reported_for_the_team() {
         ]]
     );
 }
+
+/// CR 608.2b + CR 715.3b: Stomp is the spell that doesn't resolve, even if the card has become
+/// Bonecrusher Giant in the graveyard and Planar Void exiles it within the same action.
+#[test]
+fn a_failed_adventure_keeps_its_name_when_the_card_moves_on_in_the_same_action() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Planar Void", Zone::Battlefield, db);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+    let calm = scenario.add_real_card(P1, "Blossoming Calm", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Red); 2]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::White)]);
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&giant].card_id;
+    let mut result = runner
+        .act(GameAction::CastSpell {
+            object_id: giant,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast the card");
+    if matches!(result.waiting_for, WaitingFor::CastOffer { .. }) {
+        result = runner
+            .act(GameAction::ChooseAdventureFace { creature: false })
+            .expect("choose Stomp");
+    }
+    assert!(
+        matches!(result.waiting_for, WaitingFor::TargetSelection { .. }),
+        "{:?}",
+        result.waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("target P1");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(calm).commit();
+    assert_eq!(runner.state().stack.len(), 2);
+
+    let mut last = None;
+    for _ in 0..4 {
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        last = Some(
+            runner
+                .act(GameAction::SetAutoPass {
+                    mode: AutoPassRequest::UntilStackEmpty,
+                })
+                .expect("auto-pass"),
+        );
+    }
+    let last = last.expect("the stack was not empty");
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&giant].name, "Bonecrusher Giant");
+    assert!(
+        last.events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged { object_id, to: Zone::Exile, .. } if *object_id == giant
+        )),
+        "the exile belongs to the same action as the failed spell"
+    );
+    let failures: Vec<_> = last
+        .log_entries
+        .iter()
+        .filter(|entry| {
+            entry.segments.iter().any(|segment| {
+                matches!(segment, LogSegment::Text(text) if text.contains("doesn't resolve"))
+            })
+        })
+        .map(|entry| entry.segments.clone())
+        .collect();
+    assert_eq!(
+        failures,
+        [vec![
+            LogSegment::CardName {
+                name: "Stomp".into(),
+                object_id: giant,
+            },
+            LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
+}
