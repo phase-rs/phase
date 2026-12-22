@@ -1326,7 +1326,9 @@ fn copied_acolyte_ignores_co_entrants_in_a_graveyard_return() {
             .from_oracle_text(CLONE)
             .id();
         let apprentice = scenario
-            .add_creature_to_graveyard(P0, "Iron Apprentice", 1, 1)
+            .add_creature_to_graveyard(P0, "Iron Apprentice", 0, 0)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Construct"])
             .from_oracle_text(IRON_APPRENTICE)
             .id();
         let entrants = if clone_first {

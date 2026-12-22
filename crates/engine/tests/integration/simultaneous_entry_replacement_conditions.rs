@@ -2907,7 +2907,7 @@ fn copied_check_land_condition_ignores_a_co_arriving_forest() {
             }
             let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
             let copy_land = scenario
-                .add_land_to_library_top(P0, "Copy Land")
+                .add_spell_to_library_top(P0, "Copy Land", false)
                 .as_enchantment()
                 .from_oracle_text(COPY_LAND_ORACLE)
                 .id();
@@ -2947,7 +2947,7 @@ fn copied_life_condition_ignores_a_co_entrants_life_payment() {
                 .id();
             let pool = scenario.add_real_card(P0, "Breeding Pool", Zone::Library, db);
             let copy_land = scenario
-                .add_land_to_library_top(P0, "Copy Land")
+                .add_spell_to_library_top(P0, "Copy Land", false)
                 .as_enchantment()
                 .from_oracle_text(COPY_LAND_ORACLE)
                 .id();
