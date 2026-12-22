@@ -40,7 +40,8 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastingVariant, CastingVariantFace, GameRng, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    CastingVariant, CastingVariantFace, GameRng, GameState, ReplacementChoiceKind, StackEntryKind,
+    WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::{Keyword, ProtectionTarget};
@@ -49,7 +50,9 @@ use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use serde_json::Value;
+
+use crate::support::{restore, save, shared_card_db};
 
 // Verbatim Oracle text (MTGJSON 5.3.0+20261116).
 const ANGER: &str = "Anger of the Gods deals 3 damage to each creature. If a creature dealt damage this way would die this turn, exile it instead.";
@@ -1227,6 +1230,56 @@ fn doom_blade_destination(
     outcome.assert_zone(&[victim], expected);
 }
 
+/// The `exact_recipients` of the one parked exile rider. It can sit below the top
+/// resolution frame, so the whole stack is searched; reading it as JSON keeps this
+/// compiling against a build whose damage result lacks the field.
+fn parked_recipients(state: &GameState) -> Option<Value> {
+    fn collect<'a>(value: &'a Value, riders: &mut Vec<&'a Value>) {
+        match value {
+            Value::Object(fields) => {
+                if value["effect"]["type"] == "AddTargetReplacement" {
+                    riders.push(value);
+                }
+                fields.values().for_each(|child| collect(child, riders));
+            }
+            Value::Array(items) => items.iter().for_each(|child| collect(child, riders)),
+            _ => {}
+        }
+    }
+
+    let stack =
+        serde_json::to_value(&state.resolution_stack).expect("serialize the resolution stack");
+    let mut riders = Vec::new();
+    collect(&stack, &mut riders);
+    assert_eq!(riders.len(), 1, "exactly one parked exile rider: {stack}");
+    riders[0]["context"]["direct_damage_result"]
+        .get("exact_recipients")
+        .cloned()
+}
+
+/// Re-read P1's damage replacement order from `state` and return Furnace of
+/// Rath's index in it.
+fn furnace_choice_index(state: &GameState, furnace: ObjectId) -> usize {
+    let WaitingFor::ReplacementChoice {
+        player,
+        candidates,
+        kind: ReplacementChoiceKind::Order,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected a damage replacement order, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(candidates.len(), 2);
+    candidates
+        .iter()
+        .position(|candidate| candidate.source_id == furnace)
+        .expect("Furnace of Rath must be one of the two choices")
+}
+
 /// CR 615.6 + CR 614.1a: a fully prevented hit cannot make a later death
 /// exile the target. A nonlethal hit from the same spell still does.
 #[test]
@@ -1378,21 +1431,28 @@ fn pillar_of_flame_exile_rider_resumes_after_original_hit_replacement_order() {
     };
     assert_eq!(*player, P1, "the controller of the original target chooses");
     assert_eq!(candidates.len(), 2);
-    let furnace_index = candidates
-        .iter()
-        .position(|candidate| candidate.source_id == furnace)
-        .expect("Furnace of Rath must be one of the two choices");
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.source_id == furnace),
+        "Furnace of Rath must be one of the two choices"
+    );
     assert_damage(paused.events(), pillar, original, &[]);
     assert_damage(paused.events(), pillar, recipient, &[]);
 
     // Save and restore at the pause. No damage is recorded yet, so this covers the parked
-    // rider and its empty receipt list; a recorded list is covered in types/ability.rs.
-    let saved = serde_json::to_string(runner.state()).expect("save at the replacement choice");
-    assert!(
-        saved.contains("\"exact_recipients\""),
-        "reach-guard: the parked rider carries a receipt list"
+    // rider and its empty receipt list; a recorded list is covered by the Anger test below
+    // and in types/ability.rs.
+    let empty_receipt = Some(serde_json::json!([]));
+    assert_eq!(
+        parked_recipients(runner.state()),
+        empty_receipt,
+        "reach-guard: the parked rider carries a measured-empty receipt list"
     );
-    *runner.state_mut() = serde_json::from_str(&saved).expect("restore at the replacement choice");
+    let saved = save(&runner);
+    runner = GameRunner::from_state(restore(&saved).expect("restore at the replacement choice"));
+    assert_eq!(parked_recipients(runner.state()), empty_receipt);
+    let furnace_index = furnace_choice_index(runner.state(), furnace);
 
     let resumed = runner
         .act(GameAction::ChooseReplacement {
@@ -1459,10 +1519,12 @@ fn anger_parked_recipient_prefix_round_trips_and_appends_answered_damage() {
     };
     assert_eq!(*player, P1);
     assert_eq!(candidates.len(), 2);
-    let furnace_index = candidates
-        .iter()
-        .position(|candidate| candidate.source_id == furnace)
-        .expect("Furnace of Rath must be offered alongside the prevention shield");
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.source_id == furnace),
+        "Furnace of Rath must be offered alongside the prevention shield"
+    );
     assert_damage(paused.events(), anger, first, &[6]);
     assert_damage(paused.events(), anger, shielded, &[]);
     assert_damage(paused.events(), anger, last, &[]);
@@ -1473,27 +1535,22 @@ fn anger_parked_recipient_prefix_round_trips_and_appends_answered_damage() {
 
     let first_pin = ObjectIncarnationRef::from_object(&runner.state().objects[&first]);
     let first_receipt = serde_json::to_value([first_pin]).expect("serialize the first recipient");
-    let assert_prefix = |runner: &GameRunner| {
-        let continuation = runner
-            .state()
-            .active_ability_continuation()
-            .expect("the remaining damage and rider are parked");
-        let rider = std::iter::successors(Some(continuation.chain.as_ref()), |node| {
-            node.sub_ability.as_deref()
-        })
-        .find(|node| matches!(&node.effect, Effect::AddTargetReplacement { .. }))
-        .expect("the parked batch ends with the exile rider");
-        let result = serde_json::to_value(&rider.context.direct_damage_result)
-            .expect("serialize the parked damage result");
-        assert_eq!(result.get("exact_recipients"), Some(&first_receipt));
-    };
-    assert_prefix(&runner);
-
-    let saved = serde_json::to_string(runner.state()).expect("save at the replacement choice");
-    let mut resumed = GameRunner::from_state(
-        serde_json::from_str(&saved).expect("restore at the replacement choice"),
+    assert_eq!(
+        parked_recipients(runner.state()),
+        Some(first_receipt.clone())
     );
-    assert_prefix(&resumed);
+
+    let saved = save(&runner);
+    let mut resumed =
+        GameRunner::from_state(restore(&saved).expect("restore at the replacement choice"));
+    assert_eq!(parked_recipients(resumed.state()), Some(first_receipt));
+    let furnace_index = furnace_choice_index(resumed.state(), furnace);
+    // The restore settles nothing: all three are still on the battlefield.
+    for (victim, marked) in [(first, 6), (shielded, 0), (last, 0)] {
+        let object = &resumed.state().objects[&victim];
+        assert_eq!(object.zone, Zone::Battlefield);
+        assert_eq!(object.damage_marked(Reader::Outside), marked);
+    }
     let answer = resumed
         .act(GameAction::ChooseReplacement {
             index: furnace_index,
@@ -1533,6 +1590,72 @@ fn red_suns_zenith_still_shuffles_at_zero_but_does_not_exile_its_target() {
         assert_completed(&runner);
         outcome.assert_zone(&[zenith], Zone::Library);
         assert_damage(outcome.events(), zenith, victim, expected_damage);
+        doom_blade_destination(&mut runner, doom_blade, victim, destination);
+    }
+}
+
+/// CR 615.6 + CR 608.2c + CR 614.1a: Chandra's [−X] rider names the permanent
+/// her damage was actually dealt to, not the one she targeted, so a fully
+/// prevented hit cannot make a later death exile it.
+#[test]
+fn chandra_awakened_inferno_exiles_only_the_permanent_it_damaged() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let oracle = db
+        .get_face_by_name("Chandra, Awakened Inferno")
+        .expect("the fixture has Chandra, Awakened Inferno")
+        .oracle_text
+        .as_deref()
+        .expect("Chandra has Oracle text");
+    for shielded in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let victim = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
+        // Parsed here rather than loaded from the fixture, so the rider under test
+        // is the current parser's.
+        let chandra = scenario
+            .add_planeswalker_from_oracle(P0, "Chandra, Awakened Inferno", "Chandra", 6, oracle)
+            .id();
+        let doom_blade = scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db);
+        let hands = scenario.add_real_card(P0, "Mending Hands", Zone::Hand, db);
+        scenario.with_mana_pool(P0, pool(&[ManaType::White]));
+        let mut runner = scenario.build();
+        assert_eq!(
+            runner.state().objects[&chandra].loyalty(Reader::Outside),
+            Some(6)
+        );
+
+        if shielded {
+            runner
+                .cast(hands)
+                .target_object(victim)
+                .resolve()
+                .assert_zone(&[hands], Zone::Graveyard);
+            assert_completed(&runner);
+        }
+        let hit = runner
+            .activate(chandra, 2)
+            .x(1)
+            .target_object(victim)
+            .resolve();
+        assert_completed(&runner);
+        // Reach-guards: X = 1 was paid and the target survived the ability.
+        assert_eq!(
+            runner.state().objects[&chandra].loyalty(Reader::Outside),
+            Some(5)
+        );
+        assert_eq!(runner.state().objects[&victim].zone, Zone::Battlefield);
+
+        let (prevented, damage, marked, destination): (u32, &[u32], u32, Zone) = if shielded {
+            (1, &[], 0, Zone::Graveyard)
+        } else {
+            (0, &[1], 1, Zone::Exile)
+        };
+        assert_prevented(hit.events(), chandra, victim, prevented);
+        assert_damage(hit.events(), chandra, victim, damage);
+        assert_eq!(
+            runner.state().objects[&victim].damage_marked(Reader::Outside),
+            marked
+        );
         doom_blade_destination(&mut runner, doom_blade, victim, destination);
     }
 }
@@ -1775,11 +1898,11 @@ fn the_war_doctor_rider_survives_restore_at_a_lifelink_gain_choice() {
     assert_damage(&events, doctor, victim, &[1]);
 
     let expected_recipients = serde_json::to_value([pin]).expect("serialize the recipient pin");
-    let saved = serde_json::to_string(runner.state()).expect("save at the lifelink choice");
+    let saved = save(&runner);
     for branch in ["live", "restored"] {
         if branch == "restored" {
-            *runner.state_mut() =
-                serde_json::from_str(&saved).expect("restore at the lifelink choice");
+            runner =
+                GameRunner::from_state(restore(&saved).expect("restore at the lifelink choice"));
         }
         let state = runner.state();
         let WaitingFor::ReplacementChoice {
@@ -1811,8 +1934,7 @@ fn the_war_doctor_rider_survives_restore_at_a_lifelink_gain_choice() {
         );
 
         // CR 400.7: the parked rider must name this exact battlefield
-        // incarnation. Inspect its save representation so the same assertion
-        // can run against an older build whose damage result lacks the field.
+        // incarnation.
         let rider = &state
             .active_ability_continuation()
             .expect("the attack trigger's exile rider waits behind the lifelink choice")
@@ -1822,11 +1944,9 @@ fn the_war_doctor_rider_survives_restore_at_a_lifelink_gain_choice() {
             matches!(rider.effect, Effect::AddTargetReplacement { .. }),
             "{branch}"
         );
-        let result = serde_json::to_value(&rider.context.direct_damage_result)
-            .expect("serialize the parked damage result");
         assert_eq!(
-            result.get("exact_recipients"),
-            Some(&expected_recipients),
+            parked_recipients(state),
+            Some(expected_recipients.clone()),
             "{branch}"
         );
 
