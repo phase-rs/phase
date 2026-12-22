@@ -45,9 +45,6 @@ const NON_VISUAL_EVENTS = new Set([
   "ManaAdded",
   "DamageCleared",
   "CardsDrawn",
-  // CR 733.1: a cancelled cast is reported for a later cancel-return flight; until
-  // that consumer lands it animates nothing and must not queue an empty step.
-  "SpellCastCancelled",
   "PermanentTapped",
   "PermanentUntapped",
   "StackPushed",
@@ -1195,11 +1192,19 @@ export function normalizeEvents(
     const effect = toEffect(event, index, pacingMultipliers, strikeBands.get(event));
     if (isBoardFlightEvent(event, options?.postEventState)) {
       // The event decides the candidate stack-layout time; the presenter drops
-      // it when the slide or flight is not actually shown. No stack counts.
+      // it when the slide or flight is not actually shown. A cancelled cast's
+      // flight is presentation-only after its commit, so its step has no wait.
+      // No stack counts.
       const pace = options?.skipBoardMotion ? 0 : pacingMultipliers.effects;
       effect.boardFlightPacing = pace;
-      const cue = stackSlideCue([effect]);
-      effect.duration = cue ? Math.round((cue.delay + BOARD_STACK_SLIDE_MS) * pace) : 0;
+      // A cancelled cast commits at once and its return flight tails the commit:
+      // keep the pacing for the flight, but reserve no stack-slide wait.
+      if (event.type === "SpellCastCancelled") {
+        effect.duration = 0;
+      } else {
+        const cue = stackSlideCue([effect]);
+        effect.duration = cue ? Math.round((cue.delay + BOARD_STACK_SLIDE_MS) * pace) : 0;
+      }
     }
 
     const departure = departurePairs.get(event);
