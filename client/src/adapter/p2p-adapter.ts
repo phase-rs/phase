@@ -43,6 +43,7 @@ import {
   isActionRejection,
   nextSnapshotSeq,
 } from "./types";
+import { arrivedNow, noteAdapterEvent } from "../animation/announcedEvents";
 import { boundedSleeveInput } from "./sleeve-input";
 import {
   createHostSessionOwner,
@@ -2582,6 +2583,8 @@ export class P2PHostAdapter implements EngineAdapter {
     result: SubmitResult,
     browserMutation = this.nativeBridge === null,
   ): BrowserTransition {
+    // The host's own board is read later; a guest may drop out in between.
+    arrivedNow(result.events);
     if (browserMutation) this.browserMutationGeneration += 1;
     const transition = { result, generation: this.browserMutationGeneration };
     if (browserMutation && result.events.some((event) => event.type === "GameOver")) {
@@ -2874,6 +2877,7 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   private emit(event: P2PAdapterEvent): void {
+    noteAdapterEvent(event);
     for (const listener of this.listeners) {
       listener(event);
     }
@@ -7974,6 +7978,7 @@ export class P2PGuestAdapter implements EngineAdapter {
   }
 
   private emit(event: P2PAdapterEvent): void {
+    noteAdapterEvent(event);
     for (const listener of this.listeners) {
       listener(event);
     }

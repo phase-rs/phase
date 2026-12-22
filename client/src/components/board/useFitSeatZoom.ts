@@ -1,8 +1,8 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
 import {
-  COPIED_SURFACES, isPressCancel, onConsumedEnd, PRESS_TARGET, pressIdentity, pressPath,
-  type PressIdentity, seatAuthority, type SeatActivationTracker, sendPressCancel, trackSeatActivations, uniqueRelease,
+  COPIED_SURFACES, isPressCancel, markPictured, markSeatReplay, onConsumedEnd, PRESS_TARGET, pressIdentity, pressPath,
+  type PressIdentity, seatAuthority, type SeatActivationTracker, sendPressCancel, trackSeatActivations, uniqueRelease, trackPictureAuthority,
 } from "./seatActivation.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 
@@ -245,12 +245,14 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       restore(cover.dataset.zoom ?? "");
       abandon();
     };
+    let untrackAuthority = () => {};
     const release = () => {
       window.removeEventListener("keydown", onKey, true);
       liveEvents?.abort();
       liveEvents = undefined;
       // The picture owns the queue, not the lifetime of a native capture.
       if (cover) activations.cancelStale();
+      untrackAuthority();
       gestures.clear();
       current.clear();
       queue.length = 0;
@@ -266,6 +268,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       if (cover || !seat) return;
       const copy = content.cloneNode(true) as HTMLElement;
       const stillCurrent = seatAuthority(content, seat);
+      untrackAuthority = trackPictureAuthority(stillCurrent);
       // The copy is a picture, not a second board: no lookup of a card may find it.
       for (const node of copy.querySelectorAll(COPIED_SURFACES)) node.setAttribute("data-board-surface", "");
       for (const node of [copy, ...copy.querySelectorAll("*")]) {
@@ -290,7 +293,9 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       seat.append(cover);
       // A clone starts at the top of every scroller.
       const copies = copy.querySelectorAll("*");
+      markPictured(copy, content);
       content.querySelectorAll("*").forEach((node, i) => {
+        markPictured(copies[i], node);
         if (node.matches(PRESS_TARGET)) origins.set(copies[i], pressIdentity(node));
         if (node.scrollLeft || node.scrollTop) copies[i].scrollTo(node.scrollLeft, node.scrollTop);
       });
@@ -342,6 +347,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
             if (!gestures.has(gesture)) return;
           }
           replaying = new ("pointerId" in event ? PointerEvent : MouseEvent)(event.type, event);
+          markSeatReplay(replaying, event);
           target.dispatchEvent(replaying);
           replaying = null;
         }

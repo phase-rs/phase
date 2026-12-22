@@ -39,7 +39,7 @@ const enchantCreature = { Enchant: { type: "Typed", type_filters: ["Creature"], 
 // opponent controls Jace Beleren, with its printed loyalty, and its Forest.
 // "pair": "tapped" with a second Grizzly Bears for each opponent (170 + seat),
 // so its two bears group, drawn staggered.
-type ReviewScene = "stack" | "stack-creature" | "held-response" | "attackers" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "dock-board" | "dock-damage" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "opponent-hands" | "bolt" | "crowded";
+type ReviewScene = "stack" | "stack-creature" | "held-response" | "attackers" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "dock-board" | "dock-damage" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "opponent-hands" | "bolt" | "crowded" | "twelve-creatures" | "seven-cards";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -91,6 +91,14 @@ function boardState(seats: 2 | 3 | 4 | 6 | 8 = 4, withBattle = false, scene?: Re
       boardObject("grizzly bears", 500 + seat * 20 + index, seat, "Battlefield", {
         entered_battlefield_turn: 0, counters: { P1P1: index + 1 },
       }))) : []),
+    ...(scene === "seven-cards" ? Array.from({ length: 6 }, (_, index) => boardObject("forest", 800 + index, 0, "Hand")) : []),
+    // Twelve creatures a player: five pairs that each stack, and two singles, one of them tapped.
+    ...(scene === "twelve-creatures" ? [0, ...opponents].flatMap((seat) => Array.from({ length: 11 }, (_, index) => {
+      const stack = index === 10 ? 6 : Math.floor((index + 1) / 2);
+      return boardObject("grizzly bears", 500 + seat * 20 + index, seat, "Battlefield", {
+        entered_battlefield_turn: 0, ...(index === 9 ? { tapped: true } : {}), ...(stack ? { counters: { P1P1: stack } } : {}),
+      });
+    })) : []),
     ...(attachmentZone === "support" || scene === "commanders" ? [] : opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
       ...(scene === "tapped" || scene === "pair" ? { tapped: true } : {}),
       attachments: attachmentZone === "lands" ? auraIds(seat) : [],
@@ -159,7 +167,7 @@ function boardState(seats: 2 | 3 | 4 | 6 | 8 = 4, withBattle = false, scene?: Re
     } } : {}),
     players: libraries.slice(0, seats).map((library, id) => ({
       ...nativePlayerDefaults, id, library: library.map((object) => object.id),
-      hand: id === 0 ? [1] : scene === "opponent-hands" ? Array.from({ length: 10 }, (_, index) => 600 + id * 10 + index) : [],
+      hand: id === 0 ? [1, ...(scene === "seven-cards" ? Array.from({ length: 6 }, (_, index) => 800 + index) : [])] : scene === "opponent-hands" ? Array.from({ length: 10 }, (_, index) => 600 + id * 10 + index) : [],
       graveyard: scene === "zone-counts" && id > 0 ? [190 + id] : [],
       ...(scene === "linked-exile" && id === 0 ? { life: 16 } : {}),
     })),
@@ -5160,6 +5168,46 @@ test("a corner label React removes is no longer observed", async ({ page }) => {
   expect(detached, "no detached corner label stays observed").toBe(0);
 });
 
+test.describe("phone held sideways", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true });
+
+  test("4 seats: an opponent's twelve creatures stay on the table", async ({ page }) => {
+    await loadBoard(page, { seats: 4, scene: "twelve-creatures", display: "art_crop" });
+    const area = page.getByTestId("player-area-1");
+    // All twelve are on the table, and nothing is put away in the pile button.
+    await expect(area.locator("[data-creature-pile-launcher]")).toHaveCount(0);
+    for (const id of [102, ...Array.from({ length: 11 }, (_, index) => 520 + index)]) {
+      await expect(area.locator(`[data-permanent-card="${id}"]`)).toBeVisible();
+    }
+  });
+});
+
+test.describe("narrow upright phone", () => {
+  test.use({ viewport: { width: 320, height: 700 }, hasTouch: true, isMobile: true });
+
+  test("the last of seven hand cards keeps its free width beside the action panel", async ({ page }) => {
+    await loadBoard(page, { seats: 4, scene: "seven-cards" });
+    const cards = page.locator("[data-hand-card]");
+    await expect(cards).toHaveCount(7);
+    await expect(page.locator("[data-action-button-panel]")).toBeVisible();
+    // The widest run of points, level with the action panel, that a tap would give to the last card.
+    const freeWidth = () => cards.last().evaluate((card) => {
+      const box = card.getBoundingClientRect();
+      const panel = document.querySelector("[data-action-button-panel]")!.getBoundingClientRect();
+      let widest = 0;
+      for (let y = Math.ceil(Math.max(box.top, panel.top)); y < Math.min(box.bottom, panel.bottom, innerHeight); y += 2) {
+        let run = 0;
+        for (let x = Math.ceil(box.left); x < Math.min(box.right, innerWidth); x += 2) {
+          run = document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card ? run + 2 : 0;
+          widest = Math.max(widest, run);
+        }
+      }
+      return widest;
+    });
+    await expect.poll(freeWidth).toBeGreaterThanOrEqual(8);
+  });
+});
+
 // The three hints together on a crowded board: at 1366x768 the first one shows; at 1920x1080 the shorter third one
 // stands clear of the creatures where the first would not, so it takes over.
 test("all three first-run hints: one takes another's place, never two, and a tapped one stays closed", async ({ page }) => {
@@ -5190,4 +5238,3 @@ test("all three first-run hints: one takes another's place, never two, and a tap
   await expect(hint).toHaveCount(1);
   await expect(page.locator('[data-rail-nudge="report"]')).toHaveCount(0);
 });
-
