@@ -635,10 +635,15 @@ for (const pointer of ["mouse", "finger"] as const) {
     test.use({ hasTouch: pointer === "finger" });
 
     test("expanding Vile Bile's fan by its count does not touch a card", async ({ page }) => {
-      type TouchObservation = { touchTargets: number[] };
+      type TouchObservation = { touchTargets: number[]; lastPointerOver: string | null };
       await page.addInitScript(() => {
         const observed = window as unknown as TouchObservation;
         observed.touchTargets = [];
+        observed.lastPointerOver = null;
+        window.addEventListener("pointerover", ({ target }) => {
+          const card = target instanceof Element ? target.closest("[data-permanent-card]") : null;
+          observed.lastPointerOver = card?.getAttribute("data-un-touch-object-id") ?? null;
+        }, { capture: true });
         type PostArguments = [message: unknown, options?: Transferable[] | StructuredSerializeOptions];
         const send = Worker.prototype.postMessage as (...args: PostArguments) => void;
         Worker.prototype.postMessage = function (this: Worker, ...args: PostArguments) {
@@ -699,17 +704,26 @@ for (const pointer of ["mouse", "finger"] as const) {
       }
       await expect(page.getByRole("button", { name: "Collapse Vile Bile group", exact: true })).toBeVisible();
       if (pointer === "mouse") {
-        const isOnFirstFace = (at: { x: number; y: number }) => anchor.evaluate((el, { at: { x, y }, faceObstructions }) => {
-          const hit = document.elementFromPoint(x, y);
-          return hit?.closest("[data-permanent-card]") === el && !hit.closest(faceObstructions);
-        }, { at, faceObstructions });
-        // Expanding the fan slides the first face under the still mouse, which touches nothing.
-        await expect.poll(() => isOnFirstFace(point)).toBe(true);
+        // Expanding the fan slides the first face under the still mouse: the browser reports it, and nothing is touched.
+        await expect.poll(() => page.evaluate(() => (window as unknown as TouchObservation).lastPointerOver)).toBe(String(bileIds[0]));
+        // A touch would reach the engine's worker shortly after the browser's report.
         await page.waitForTimeout(200);
         expect(await touchTargets()).toEqual([]);
-        // Moving the mouse there does.
-        const moved = { x: point.x + 2, y: point.y };
-        expect(await isOnFirstFace(moved)).toBe(true);
+        const moved = await anchor.evaluate((el, { point, faceObstructions }) => {
+          const isOnFace = (x: number, y: number) => {
+            const hit = document.elementFromPoint(x, y);
+            return hit?.closest("[data-permanent-card]") === el && !hit.closest(faceObstructions);
+          };
+          if (!isOnFace(point.x, point.y)) return null;
+          for (const step of [2, 4, 8]) {
+            for (const [dx, dy] of [[step, 0], [-step, 0], [0, step], [0, -step]]) {
+              if (isOnFace(point.x + dx, point.y + dy)) return { x: point.x + dx, y: point.y + dy };
+            }
+          }
+          return null;
+        }, { point, faceObstructions });
+        if (!moved) throw new Error("The opened fan's first face is not under the still mouse and beside it");
+        // Moving the mouse on that face does touch it.
         await page.mouse.move(moved.x, moved.y);
         await expect.poll(touchTargets).toEqual([bileIds[0]]);
         await expect(page.getByTestId("stack-panel")).toBeVisible();
