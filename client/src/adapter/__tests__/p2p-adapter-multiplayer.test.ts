@@ -9,6 +9,8 @@ import type { CardPrinting, DeckPrinting } from "../types";
  * not engine behavior (engine concede tests live in `crates/engine`).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import i18n from "i18next";
+import deMultiplayer from "../../i18n/locales/de/multiplayer.json";
 import React from "react";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import type Peer from "peerjs";
@@ -4530,6 +4532,39 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       expect(result.delivery).toBe("advanced");
     });
 
+    it.each(["disposed", "live"] as const)("submits an AI key proposal read before the host was %s only while it is live", async (fate) => {
+      const adapter = await startedHost();
+      mockGetState.mockResolvedValue({
+        ...gameStateFactory.withPlayers(0, 1).onTurn(3).build(),
+        waiting_for: { type: "Priority", data: { player: 0 } },
+        priority_player: 0,
+        loop_detection: { type: "Tournament" },
+      });
+      const key = {
+        token: "proposal-key",
+        semanticOwner: 1,
+        actor: 1,
+        action: { type: "SetLoopRecordingKey", data: { key: "Released" } },
+      };
+      let answer!: (proposal: unknown) => void;
+      (mocks.getAiLoopKeyProposal as ReturnType<typeof vi.fn>)
+        .mockReset()
+        .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }))
+        .mockResolvedValue(null);
+      try {
+        const submitted = adapter.submitAction({ type: "PassPriority" } as never, 0).catch(() => undefined);
+        await vi.waitFor(() => expect(mocks.getAiLoopKeyProposal).toHaveBeenCalledOnce());
+        if (fate === "disposed") adapter.dispose();
+        answer(key);
+        await submitted;
+
+        expect(mocks.submitAiActionProposal.mock.calls).toEqual(fate === "disposed" ? [] : [[key]]);
+      } finally {
+        (mocks.getAiLoopKeyProposal as ReturnType<typeof vi.fn>).mockReset().mockResolvedValue(null);
+        adapter.dispose();
+      }
+    });
+
     it("leaves the result plain when the AI had nothing to add", async () => {
       const adapter = await startedHost();
       mockGetState.mockResolvedValue({ waiting_for: { type: "Priority", data: { player: 0 } } });
@@ -8479,7 +8514,10 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       return adapter.startPregameGame();
     }
 
-    it("refuses a start when a guest's disconnect empties a seat after Start was pressed", async () => {
+    it.each([
+      ["en", "A player left while the game was starting"],
+      ["de", "Ein Spieler hat das Spiel während des Starts verlassen"],
+    ] as const)("refuses a start when a guest's disconnect empties a seat after Start was pressed (%s)", async (language, message) => {
       const { adapter, emitConnection } = makeHost(5);
       await adapter.initialize();
       const guestA = await joinGuest(emitConnection, EMPTY_DECK);
@@ -8489,8 +8527,14 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       expect(adapter.getPlayerSlots().map((slot) => slot.kind.type))
         .toEqual(["HostHuman", "JoinedHuman", "Ai", "JoinedHuman", "Ai"]);
 
-      guestA.simulateClose();
-      await expect(pressStart(adapter)).rejects.toMatchObject({ code: "P2P_ERROR", recoverable: false });
+      i18n.addResourceBundle("de", "multiplayer", deMultiplayer, true, true);
+      await i18n.changeLanguage(language);
+      try {
+        guestA.simulateClose();
+        await expect(pressStart(adapter)).rejects.toMatchObject({ code: "P2P_ERROR", message, recoverable: false });
+      } finally {
+        await i18n.changeLanguage("en");
+      }
 
       expect(mockInitializeHostGame).not.toHaveBeenCalled();
       adapter.dispose();
@@ -8610,6 +8654,94 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         mockSubmitAction.mockImplementation(submitImpl!);
         adapter.dispose();
       }
+    });
+
+    const RELEASED: GameAction = { type: "SetLoopRecordingKey", data: { key: "Released" } };
+    const HELD: GameAction = { type: "SetLoopRecordingKey", data: { key: { Held: { scope: "AllTurns" } } } };
+    const keySends = () => mockSubmitAction.mock.calls
+      .filter(([action]) => (action as GameAction).type === "SetLoopRecordingKey");
+
+    /** A started 3p Tournament host whose guest 1 has just disconnected (`paused-disconnect`). */
+    async function hostPausedByGuestOne() {
+      const { adapter, emitConnection } = makeHost(3, 5_000, undefined, undefined, {
+        match_type: "Bo1",
+        loop_detection: { type: "Off" },
+      });
+      await adapter.initialize();
+      const guestA = await joinGuest(emitConnection, EMPTY_DECK);
+      const guestB = await joinGuest(emitConnection, EMPTY_DECK);
+      await adapter.initializeGame();
+      mockGetState.mockResolvedValue({ ...remoteState("live"), loop_detection: { type: "Tournament" } });
+      guestA.simulateClose();
+      await flushPromises();
+      expect((adapter as unknown as { gameRunState: string }).gameRunState).toBe("paused-disconnect");
+      mockSubmitAction.mockClear();
+      return { adapter, guestB };
+    }
+
+    it("sends no late release into a newer game after this host is disposed", async () => {
+      const { adapter, emitConnection } = makeHost(3, 5_000, undefined, undefined, {
+        match_type: "Bo1",
+        loop_detection: { type: "Off" },
+      });
+      await adapter.initialize();
+      const guest = await joinGuest(emitConnection, EMPTY_DECK);
+      await joinGuest(emitConnection, EMPTY_DECK);
+      await adapter.initializeGame();
+      await flushPromises(20);
+      const live = { ...remoteState("live"), loop_detection: { type: "Tournament" } };
+      const heldReads: Array<() => void> = [];
+      let holding = true;
+      mocks.getState.mockImplementation((() => holding
+        ? new Promise((resolve) => heldReads.push(() => resolve(live)))
+        : Promise.resolve(live)) as never);
+      mockSubmitAction.mockClear();
+
+      guest.simulateClose();
+      await flushPromises();
+      expect(heldReads).toHaveLength(1);
+      expect(keySends()).toEqual([]);
+      adapter.dispose();
+
+      holding = false;
+      const second = makeHost(2, 5_000, undefined, undefined, { match_type: "Bo1", loop_detection: { type: "Tournament" } });
+      await second.adapter.initialize();
+      await joinGuest(second.emitConnection, EMPTY_DECK);
+      await second.adapter.initializeGame();
+      await flushPromises(20);
+      for (const settle of heldReads.splice(0)) settle();
+      await flushPromises(30);
+
+      expect(keySends()).toEqual([]);
+      second.adapter.dispose();
+    });
+
+    it("applies the host seat's release then press during a disconnect pause, and still refuses its pass", async () => {
+      const { adapter } = await hostPausedByGuestOne();
+
+      await expect(adapter.submitAction(RELEASED, 0)).resolves.toBeDefined();
+      await expect(adapter.submitAction(HELD, 0)).resolves.toBeDefined();
+      await expect(adapter.submitAction({ type: "PassPriority" } as GameAction, 0))
+        .rejects.toMatchObject({ code: "P2P_PAUSED" });
+
+      expect(mockSubmitAction.mock.calls).toEqual([[RELEASED, 0], [HELD, 0]]);
+      adapter.dispose();
+    });
+
+    it("applies a guest seat's release then press during another guest's disconnect pause, and still refuses its pass", async () => {
+      const { adapter, guestB } = await hostPausedByGuestOne();
+      const sentBefore = (await guestB.getSentMessages()).length;
+
+      for (const action of [RELEASED, HELD, { type: "PassPriority" } as GameAction]) {
+        await guestB.simulateData({ type: "action", senderPlayerId: 2, action });
+        await flushPromises(10);
+      }
+
+      expect(mockSubmitAction.mock.calls).toEqual([[RELEASED, 2], [HELD, 2]]);
+      const failures = (await guestB.getSentMessages()).slice(sentBefore)
+        .filter((m) => (m as P2PMessage).type === "action_failed");
+      expect(failures).toEqual([expect.objectContaining({ message: "Game paused-disconnect" })]);
+      adapter.dispose();
     });
   });
 });
