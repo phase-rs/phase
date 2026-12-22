@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { isBracketEstimate, isComboDeclaration } from "../bracketEstimate";
+import { BRACKET_AXES, isBracketEstimate, isComboDeclaration } from "../bracketEstimate";
 
 function estimate() {
   return {
     tier: "upgraded",
     axes: {
       game_changers: { count: 1, contributing: ["Smothering Tithe"] },
+      permanent_fast_mana: { count: 0, contributing: [] },
       mass_land_denial: { count: 0, contributing: [] },
       extra_turns: { count: 0, contributing: [] },
       efficient_tutors: { count: 0, contributing: [] },
@@ -56,7 +57,86 @@ const reason = (source: unknown, cuts: unknown[]) => ({
   cuts,
 });
 
+/** A B4 estimate whose Mox Diamond and Chrome Mox count on both the Game
+ * Changers and the Permanent Fast Mana axes. */
+function pfmEstimate() {
+  const fastMana = ["Mox Diamond", "Chrome Mox"];
+  const fastManaCards = fastMana.map((name) => card(name));
+  const why = [
+    reason(
+      {
+        kind: "card_rule",
+        axis: "permanent_fast_mana",
+        comparator: "GE",
+        threshold: 1,
+        observed: 2,
+        tier_below: "upgraded",
+        allowed_below: 0,
+        cards: fastManaCards,
+        combos: [],
+      },
+      [{ kind: "remove_cards", count: 2, from: fastManaCards }],
+    ),
+  ];
+  return {
+    ...estimate(),
+    tier: "optimized",
+    axes: {
+      ...estimate().axes,
+      game_changers: { count: 2, contributing: fastMana },
+      permanent_fast_mana: { count: 2, contributing: fastMana },
+    },
+    checks: [
+      {
+        axis: "permanent_fast_mana",
+        comparator: "GE",
+        threshold: 1,
+        floor: "optimized",
+        observed: 2,
+        outcome: { kind: "fired" },
+        official_line:
+          "Bracket 3: 0 - 3 Game Changers, none from the Permanent Fast Mana category",
+        source_document: "MTG Commander Format",
+        source_published: "2026-12-14",
+        source_url: "https://magic.wizards.com/en/formats/commander",
+        evidence: fastMana,
+      },
+    ],
+    declaration: { kind: "below_floor", floor: "optimized", raised_by: ["permanent_fast_mana"] },
+    explanation: { why, steps: [] },
+  };
+}
+
+describe("BRACKET_AXES", () => {
+  it("mirrors the engine's BracketAxis order", () => {
+    expect(BRACKET_AXES).toEqual([
+      "game_changers",
+      "permanent_fast_mana",
+      "mass_land_denial",
+      "extra_turns",
+      "efficient_tutors",
+    ]);
+  });
+});
+
 describe("isBracketEstimate", () => {
+  it("rejects a payload without the permanent_fast_mana reading", () => {
+    const value = estimate();
+    expect(isBracketEstimate(value)).toBe(true);
+    delete (value.axes as Partial<typeof value.axes>).permanent_fast_mana;
+    expect(isBracketEstimate(value)).toBe(false);
+  });
+
+  it("accepts permanent_fast_mana wherever an axis appears", () => {
+    expect(isBracketEstimate(pfmEstimate())).toBe(true);
+  });
+
+  it("rejects an axis name the engine does not emit", () => {
+    const value = pfmEstimate();
+    (value.checks[0] as { axis: string }).axis = "fast_mana";
+    expect(isBracketEstimate(value)).toBe(false);
+  });
+
   it("accepts an explanation with every reason and cut kind", () => {
     const sources = [
       {
