@@ -192,10 +192,8 @@ export function DialogShell({
     // answering Escape for a prompt the player can no longer see or reach.
     if (!onClose || !isPresent) return;
     const onKey = (e: KeyboardEvent) => {
-      // A press another layer already claimed (HelpSheet closes itself in
-      // window capture and calls preventDefault) or an auto-repeat of a held
-      // press belongs to that layer: one press dismisses one layer.
-      if (e.key !== "Escape" || e.defaultPrevented || e.repeat) return;
+      // An auto-repeat of a held press belongs to the layer that took the press.
+      if (e.key !== "Escape" || e.repeat) return;
       onClose();
     };
     window.addEventListener("keydown", onKey);

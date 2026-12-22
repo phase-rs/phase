@@ -125,12 +125,11 @@ export function useKeyboardShortcuts({
 
   useEffect(() => {
     // `e.code`s of presses an open dialog took: Space/Enter by the ability
-    // chooser, Escape by the scheme viewer, the help sheet and any FocusScope
-    // dialog (all recorded in capture), and by Flex Layout edit mode (recorded
-    // in handler after it exits edit mode). The player may still be holding the
-    // key when the dialog closes, so the key's auto-repeats must not fall
-    // through to the game shortcuts. Cleared only by that key's keyup or by
-    // window blur.
+    // chooser, Escape by the scheme viewer, the help sheet and FocusScope dialogs
+    // (all recorded in capture), and by Flex Layout edit mode (recorded in
+    // handler after it exits edit mode). The player may still be holding the key when the dialog
+    // closes, so the key's auto-repeats must not fall through to the game
+    // shortcuts. Cleared only by that key's keyup or by window blur.
     const suppressedKeys = new Set<string>();
     let mounted = true;
     let tapping = false;
@@ -346,28 +345,21 @@ export function useKeyboardShortcuts({
           break;
 
         case "Escape": {
-          // The same engine-published answer as Enter. Claim the press only
-          // when a game shortcut actually answers it: a DialogShell prompt
-          // behind the game panel ignores an Escape already defaultPrevented,
-          // so an Escape that clears nothing leaves the prompt to dismiss.
+          e.preventDefault();
+          // The same engine-published answer as Enter.
           if (canCancelAutoPass) {
-            e.preventDefault();
             dispatchAction({ type: "CancelAutoPass" });
           } else if (waitingFor?.type === "ManaPayment" && gameState?.allows_cancel_cast !== false) {
-            e.preventDefault();
             dispatchAction({ type: "CancelCast" });
           } else if (waitingFor?.type === "TargetSelection") {
-            e.preventDefault();
             dispatchAction({ type: "CancelCast" });
           } else if (waitingFor?.type === "TriggerTargetSelection") {
             const activeSlot =
               waitingFor.data.target_slots[waitingFor.data.selection.current_slot];
             if (activeSlot?.optional) {
-              e.preventDefault();
               dispatch({ type: "ChooseTarget", data: { target: null } });
             }
           } else {
-            if (uiState.selectedCardIds.length > 0) e.preventDefault();
             uiState.clearSelectedCards();
           }
           break;
@@ -451,15 +443,12 @@ export function useKeyboardShortcuts({
       // way: its own window listener closes it, and it can be pressed from the
       // search box, which `handler` ignores. Decided in the capture phase:
       // those window listeners may run first and close the dialog. A peeked
-      // viewer owns nothing. A FocusScope dialog (Settings, Troubleshooting,
-      // ...) handles Escape in React and stops it before the window bubble, so
-      // remember its press here; its repeats outlive the dialog's unmount. And
-      // a capture-phase layer may have already claimed the press before this
-      // listener ran.
+      // viewer owns nothing. A FocusScope dialog (Settings, Troubleshooting) takes
+      // Escape in React and stops it before the window bubble, so its press is
+      // remembered here: its repeats outlive the dialog.
       if (
         e.key === "Escape"
-        && (e.defaultPrevented
-          || (ui.schemesDialogOpen && !ui.schemesDialogPeeked)
+        && ((ui.schemesDialogOpen && !ui.schemesDialogPeeked)
           || ui.helpSheetOpen
           || (target !== null && isInFocusScope(target)))
       ) {

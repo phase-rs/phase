@@ -181,12 +181,13 @@ export function HelpSheet() {
     if (!open || troubleshootingOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        // Window capture lets this top layer claim the press before any
-        // DialogShell window listener behind it; preventDefault marks the
-        // press as taken. A repeat belongs to whichever layer took the first
-        // press, so it closes nothing here.
+        // A repeat belongs to whichever layer took the press, and a press
+        // already marked taken (a game menu's) is not this sheet's.
         if (event.repeat || event.defaultPrevented) return;
         event.preventDefault();
+        // Help is the top layer and listens in window capture: the press goes
+        // no further, so nothing under it closes or cancels as well.
+        event.stopPropagation();
         setOpen(false);
         return;
       }
