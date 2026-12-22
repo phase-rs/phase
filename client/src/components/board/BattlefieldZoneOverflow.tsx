@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import type { GameObject, ManaColor, ObjectId } from "../../adapter/types.ts";
 import { manaPipToDisplayColors } from "../card/cardFrame.ts";
 import { ManaSymbol } from "../mana/ManaSymbol.tsx";
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
@@ -868,6 +869,7 @@ function BattlefieldZoneDrawer({
         aria-label={t("battlefieldOverflow.close")}
         className="absolute inset-0 bg-black/45"
         onClick={onClose}
+        onKeyDown={keepActivationKeysLocal}
       />
       <div
         ref={panelRef}
