@@ -744,11 +744,11 @@ async function processAction(
   }
 }
 
-/** True when `next` asks this player nothing, so the answered prompt's dialog
- *  has no successor to stay up for. */
-function handsOver(next: WaitingFor, actor: number): boolean {
-  if (next.type === "Priority" || next.type === "GameOver") return true;
-  return !!next.data && "player" in next.data && next.data.player !== actor;
+/** True when `next` asks nobody a choice, so the answered prompt's dialog has no
+ *  successor to stay up for. Another seat's prompt does not count: this player
+ *  may still be the one answering it (a controlled turn, a delegated vote). */
+function handsOver(next: WaitingFor): boolean {
+  return next.type === "Priority" || next.type === "GameOver";
 }
 
 async function runAction(
@@ -1129,8 +1129,9 @@ async function runAction(
   const clears = targetsIllegalClearCount();
   if (timed.length > 0) {
     // The engine has taken the answer: the dialog need not sit over the animations.
-    if (prompt && prompt.type !== "Priority" && actor === getPlayerId()
-      && waitingForActorMatches(prompt, gameState, actor) && handsOver(newState.waiting_for, actor)) {
+    // Not for an old reply, whose events belong to an earlier board.
+    if (prompt && prompt.type !== "Priority" && !result.stale && actor === getPlayerId()
+      && waitingForActorMatches(prompt, gameState, actor) && handsOver(newState.waiting_for)) {
       useUiStore.getState().setAnsweredPrompt(prompt);
     }
     await director.play({

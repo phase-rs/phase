@@ -94,8 +94,8 @@ export function isClickThroughWaitingFor(
   return getBoardChoiceView(waitingFor, objects) != null;
 }
 
-/** Longer than a dialog's own closing fade. */
-const ANSWERED_EXIT_MS = 400;
+/** Longer than a dialog's own closing fade at the slowest pacing. */
+const ANSWERED_EXIT_MS = 1000;
 
 function isDialogVisibleFor(waitingFor: WaitingFor | null | undefined): boolean {
   if (!waitingFor) return false;

@@ -512,7 +512,7 @@ describe("DialogHost around an answered prompt", () => {
       act(() => useUiStore.setState({ answeredPrompt: asked }));
       for (let i = 0; i < 4; i++) {
         act(() => setWaitingFor({ ...priority }));
-        act(() => { vi.advanceTimersByTime(150); });
+        act(() => { vi.advanceTimersByTime(350); });
       }
       expect(useUiStore.getState().answeredPrompt).toBeNull();
     } finally {

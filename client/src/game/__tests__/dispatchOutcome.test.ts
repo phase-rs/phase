@@ -809,6 +809,27 @@ describe("a dialog prompt's answer while it animates", () => {
     await pending;
   });
 
+  it.each([
+    ["another seat is asked next", { ...choiceState.waiting_for, data: { ...choiceState.waiting_for.data, player: 1 } }, lifeLoss],
+    ["the reply is an old one", state.waiting_for, { ...lifeLoss, stale: true }],
+  ])("keeps the dialog when %s", async (_case, next, reply) => {
+    seed({
+      submitAction: vi.fn().mockResolvedValue(reply),
+      getSnapshot: vi.fn(async () => ({
+        state: { ...state, waiting_for: next as typeof state.waiting_for }, legalResult: legal, seq: nextSnapshotSeq(),
+      })),
+    });
+    useGameStore.setState({ gameState: choiceState, waitingFor: choiceState.waiting_for });
+    const play = hold();
+
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+    expect(useUiStore.getState().answeredPrompt).toBeNull();
+
+    play.resolve();
+    await pending;
+  });
+
   it("leaves the dialog alone when the answer is refused", async () => {
     seed({ submitAction: vi.fn().mockRejectedValue(new Error("not now")) });
     useGameStore.setState({ gameState: choiceState, waitingFor: choiceState.waiting_for });
