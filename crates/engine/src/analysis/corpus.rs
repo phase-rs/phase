@@ -2299,17 +2299,8 @@ pub(crate) fn first_gameover_beat(trace: &[BeatTrace]) -> Option<(usize, PlayerI
     })
 }
 
-/// The certificate of the loop shortcut the engine offers at `runner`'s current state.
-#[cfg(test)]
-pub(crate) fn offered_certificate(runner: &GameRunner) -> Option<LoopCertificate> {
-    match &runner.state().waiting_for {
-        WaitingFor::LoopShortcut { certificate, .. } => Some(certificate.clone()),
-        _ => None,
-    }
-}
-
 /// The engine's loop offer or the game's end, if `state` is either.
-fn offered_or_over(state: &GameState) -> Option<Driven> {
+pub(crate) fn offered_or_over(state: &GameState) -> Option<Driven> {
     match &state.waiting_for {
         WaitingFor::LoopShortcut {
             certificate,

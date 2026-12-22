@@ -1853,7 +1853,8 @@ fn the_time_sieve_rows_carried_span_is_offered_its_library_term() {
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
     let start = runner.state().turn_number;
-    while corpus::offered_certificate(&runner).is_none() && runner.state().turn_number <= start + 6
+    while corpus::offered_or_over(runner.state()).is_none()
+        && runner.state().turn_number <= start + 6
     {
         let state = runner.state();
         let priority = matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
