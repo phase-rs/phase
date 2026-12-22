@@ -1567,9 +1567,10 @@ describe("MyDecks", () => {
       expect(screen.getByRole("checkbox", { name: "Bracket Two" })).toBeInTheDocument();
       expect(screen.getByRole("checkbox", { name: "Bracket Five" })).toBeInTheDocument();
 
-      // Searching still leaves the deferred pool on the full legal catalog,
-      // so the warning to the real bracket-5 base is retained.
-      await userEvent.type(screen.getByPlaceholderText(/Search decks/), "Bracket");
+      // Searching a single matching deck still leaves the deferred pool on
+      // the full legal catalog, so the warning to the real bracket-5 base is
+      // retained.
+      await userEvent.type(screen.getByPlaceholderText(/Search decks/), "Bracket Five");
       expect(screen.getByRole("button", { name: "Bracket Five 99 cards" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Bracket Two 99 cards" })).not.toBeInTheDocument();
       expect(screen.getByRole("checkbox", { name: "Bracket Five" })).toBeInTheDocument();
@@ -1709,6 +1710,133 @@ describe("MyDecks", () => {
       expect(screen.queryByText("Untagged Deck")).not.toBeInTheDocument();
       expect(screen.queryByText("Core Precon (COR)")).not.toBeInTheDocument();
       expect(screen.queryByText("Optimized Precon (OPT)")).not.toBeInTheDocument();
+    } finally {
+      act(() => {
+        usePreferencesStore.setState({
+          aiBracketFilter: restoreBracketFilter,
+          cedhMode: restoreCedhMode,
+        });
+      });
+    }
+  });
+
+  it("keeps Random selection and bracket controls available when the bracket filter hides every tile", async () => {
+    saveDeck("Core Deck", { main: [{ name: "Island", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      CorePrecon: {
+        code: "COR",
+        name: "Core Precon",
+        type: "Commander Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Island", count: 99 }],
+        sideBoard: [],
+        commander: [{ name: "Test Commander", count: 1 }],
+      },
+    });
+    const corePrecon = { ...legalCandidate("Core Precon (COR)", 2), id: "precon:CorePrecon" };
+    const prefs = usePreferencesStore.getState();
+    const restoreBracketFilter = prefs.aiBracketFilter;
+    const restoreCedhMode = prefs.cedhMode;
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [], cedhMode: false });
+    });
+    try {
+      const onSelectDeck = vi.fn();
+      render(
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={onSelectDeck}
+          randomSelectionMode="defer"
+          aiCatalog={{
+            candidates: [legalCandidate("Core Deck", 2), corePrecon],
+            allCandidates: [legalCandidate("Core Deck", 2), corePrecon],
+          }}
+        />,
+      );
+
+      await screen.findByText("Core Deck");
+      await screen.findByText("Core Precon (COR)");
+      await userEvent.click(screen.getByRole("button", { name: /^1 / }));
+
+      expect(screen.queryByText("Core Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Core Precon (COR)")).not.toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Random Deck" })).toBeEnabled();
+
+      await userEvent.click(screen.getByRole("button", { name: "Random Deck" }));
+      expect(onSelectDeck).toHaveBeenCalledWith(RANDOM_DECK_SELECTION);
+
+      await userEvent.click(screen.getByRole("button", { name: /^1 / }));
+      expect(await screen.findByText("Core Deck")).toBeInTheDocument();
+      expect(await screen.findByText("Core Precon (COR)")).toBeInTheDocument();
+    } finally {
+      act(() => {
+        usePreferencesStore.setState({
+          aiBracketFilter: restoreBracketFilter,
+          cedhMode: restoreCedhMode,
+        });
+      });
+    }
+  });
+
+  it("keeps a freshly picked precon visible under its prior bracket and declared tag", async () => {
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      CedhPrecon_CED: {
+        code: "CED",
+        name: "Cedh Precon",
+        type: "Commander Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Island", count: 99 }],
+        sideBoard: [],
+        commander: [{ name: "Test Commander", count: 1 }],
+      },
+    });
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    const precon: AiDeckCandidate = {
+      ...preconCandidate("CedhPrecon_CED", "Cedh Precon (CED)"),
+      source: { type: "precon", deckId: "CedhPrecon_CED", code: "CED" },
+      bracket: 5,
+      declaredBracket: 5,
+    };
+    const savedCopy: AiDeckCandidate = {
+      ...legalCandidate("[Pre-built] Cedh Precon (CED)", null),
+      bracket: 2,
+    };
+    const prefs = usePreferencesStore.getState();
+    const restoreBracketFilter = prefs.aiBracketFilter;
+    const restoreCedhMode = prefs.cedhMode;
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [2], cedhMode: true });
+    });
+    try {
+      const onSelectDeck = vi.fn();
+      const renderDecks = (candidates: AiDeckCandidate[]) => (
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={onSelectDeck}
+          randomSelectionMode="defer"
+          aiCatalog={{ candidates, allCandidates: candidates }}
+        />
+      );
+      const { rerender } = render(renderDecks([precon]));
+
+      expect(await screen.findByText("Cedh Precon (CED)")).toBeInTheDocument();
+      await userEvent.click(screen.getByText("Cedh Precon (CED)"));
+      await waitFor(() => expect(onSelectDeck).toHaveBeenCalledWith("[Pre-built] Cedh Precon (CED)"));
+      // The refreshed catalog carries the saved copy's own (lower) estimate
+      // without its declared tag; the precon's declared bracket must win.
+      rerender(renderDecks([precon, savedCopy]));
+      expect(screen.getByText("Cedh Precon (CED)")).toBeInTheDocument();
+
+      // The preserved precon bracket also keeps it visible under a manual filter.
+      act(() => {
+        usePreferencesStore.setState({ aiBracketFilter: [5], cedhMode: false });
+      });
+      expect(screen.getByText("Cedh Precon (CED)")).toBeInTheDocument();
     } finally {
       act(() => {
         usePreferencesStore.setState({

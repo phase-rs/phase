@@ -822,6 +822,20 @@ export function MyDecks({
       ),
     [aiCatalog],
   );
+  // An unsaved precon's estimated bracket lives under its `precon:` id. A
+  // freshly saved copy gets a `saved:` id and has no estimate of its own until
+  // the next catalog scan, so preserve the precon reading by display name.
+  const preconBracketTagsByDeckName = useMemo(() => {
+    const tags = new Map<string, BracketTaggedCandidate>();
+    for (const candidate of aiCatalog?.candidates ?? []) {
+      if (candidate.source.type !== "precon") continue;
+      tags.set(PRECON_PREFIX + candidate.name, {
+        bracket: candidate.bracket,
+        declaredBracket: candidate.declaredBracket,
+      });
+    }
+    return tags;
+  }, [aiCatalog]);
   // The shared bracket constraint narrows the displayed deck grid in the same
   // Commander-family single-player setup where it narrows the random pools,
   // including cEDH precedence over any manual bracket selection.
@@ -958,14 +972,31 @@ export function MyDecks({
     for (const deckName of deckNames) {
       const candidate = deckCandidatesByName.get(deckName);
       const id = candidate?.id ?? savedDeckCatalogId(deckName);
-      const tag = legalBracketTags.get(id);
+      const catalogTag = legalBracketTags.get(id);
+      const preconTag = deckName.startsWith(PRECON_PREFIX)
+        ? preconBracketTagsByDeckName.get(deckName)
+        : undefined;
+      const catalogHasOwnTag =
+        catalogTag !== undefined &&
+        (catalogTag.bracket !== null || catalogTag.declaredBracket !== null);
+      const preconPreservesDeclaration =
+        preconTag !== undefined &&
+        preconTag.declaredBracket !== null &&
+        (catalogTag === undefined || catalogTag.declaredBracket === null);
+      const usePreconTag =
+        preconTag !== undefined && (!catalogHasOwnTag || preconPreservesDeclaration);
       brackets.set(
         deckName,
-        tag ?? { bracket: candidate?.bracket ?? null, declaredBracket: candidate?.bracket ?? null },
+        usePreconTag
+          ? preconTag
+          : catalogTag ?? {
+            bracket: candidate?.bracket ?? null,
+            declaredBracket: candidate?.bracket ?? null,
+          },
       );
     }
     return brackets;
-  }, [deckNames, deckCandidatesByName, legalBracketTags]);
+  }, [deckNames, deckCandidatesByName, legalBracketTags, preconBracketTagsByDeckName]);
   const deckNamesKey = deckNames.join("\0");
 
   useEffect(() => {
@@ -1322,31 +1353,30 @@ export function MyDecks({
   // the shared bracket-then-curation layering applies so your deck lands in
   // the same bracket(s) as the AI seats.
   const randomSelectableCandidates = useMemo(() => {
-    if (!useLegalPreview) {
-      if (isPoolSelectionEmpty(humanPoolSelection)) return randomBaseCandidates;
-      const keep = new Set(
-        applyPoolSelection(
-          withCatalogSavedNames(randomBaseCandidates),
-          humanPoolSelection,
-          poolFolderIndex,
-        ).pool.map((candidate) => candidate.id),
-      );
-      return randomBaseCandidates.filter((candidate) => keep.has(candidate.id));
+    if (useLegalPreview && aiCatalog) {
+      return resolveRandomDrawPool(
+        withCatalogSavedNames(aiCatalog.candidates),
+        {
+          bracketFilter: aiBracketFilter,
+          cedhMode: tableCedh,
+          selectedFormat: selectedFormatForCompatibility ?? null,
+          poolSelection: humanPoolSelection,
+        },
+        poolFolderIndex,
+      ).pool;
     }
-    const resolved = resolveRandomDrawPool(
-      withCatalogSavedNames(randomBaseCandidates),
-      {
-        bracketFilter: aiBracketFilter,
-        cedhMode: tableCedh,
-        selectedFormat: selectedFormatForCompatibility ?? null,
-        poolSelection: humanPoolSelection,
-      },
-      poolFolderIndex,
+    if (isPoolSelectionEmpty(humanPoolSelection)) return randomBaseCandidates;
+    const keep = new Set(
+      applyPoolSelection(
+        withCatalogSavedNames(randomBaseCandidates),
+        humanPoolSelection,
+        poolFolderIndex,
+      ).pool.map((candidate) => candidate.id),
     );
-    const keep = new Set(resolved.pool.map((candidate) => candidate.id));
     return randomBaseCandidates.filter((candidate) => keep.has(candidate.id));
   }, [
     aiBracketFilter,
+    aiCatalog,
     humanPoolSelection,
     poolFolderIndex,
     randomBaseCandidates,
@@ -1849,6 +1879,47 @@ export function MyDecks({
     />
   );
   const deckEntryTiles = <>{importDeckTile}{preconstructedDeckTile}</>;
+  const deckSelectionGrid = (
+    <div className={DECK_GRID_CLASS}>
+      {mode === "select" && (
+        <AddDeckTile
+          label={isPickingRandomDeck ? t("myDecks.randomDeckTileBusy") : t("myDecks.randomDeckTile")}
+          onClick={() => void handleRandomDeckClick()}
+          disabled={randomSelectableCandidates.length === 0 || isPickingRandomDeck}
+          active={randomDeckSelected}
+          icon={
+            <path d="M5.75 3.5a3.25 3.25 0 0 0-3.25 3.25.75.75 0 0 0 1.5 0A1.75 1.75 0 0 1 5.75 5h6.69l-1.22 1.22a.75.75 0 1 0 1.06 1.06l2.5-2.5a.75.75 0 0 0 0-1.06l-2.5-2.5a.75.75 0 1 0-1.06 1.06L12.44 3.5H5.75Zm8.25 9.75A1.75 1.75 0 0 1 12.25 15H5.56l1.22-1.22a.75.75 0 1 0-1.06-1.06l-2.5 2.5a.75.75 0 0 0 0 1.06l2.5 2.5a.75.75 0 0 0 1.06-1.06L5.56 16.5h6.69a3.25 3.25 0 0 0 3.25-3.25.75.75 0 0 0-1.5 0Z" />
+          }
+        />
+      )}
+      {deckEntryTiles}
+    </div>
+  );
+  const randomPoolControls = mode === "select" && (poolTreeItems.length > 0 || humanPoolConflict !== null) ? (
+    <div className="flex flex-col gap-3">
+      {poolTreeItems.length > 0 && (
+        <RandomPoolTree
+          pool="human"
+          items={poolTreeItems}
+          // Toggle membership is the complete raw universe in deferred
+          // mode (as on the AI side): a folder toggle clears overrides
+          // for every true group member, including decks the legal
+          // display universe hides. Display items need the
+          // search-independent display universe for totals instead.
+          allItems={useLegalPreview ? poolToggleItems : poolCompleteItems}
+          baseIds={poolBaseIds}
+          showBracketFilter={
+            useLegalPreview && isCommanderFamilyFormat(selectedFormatForCompatibility ?? undefined)
+          }
+        />
+      )}
+      {humanPoolConflict !== null && (
+        <div role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          {t("myDecks.poolBracketConflict", { selected: humanPoolConflict.selected, total: humanPoolConflict.baseSize })}
+        </div>
+      )}
+    </div>
+  ) : null;
 
   return (
     <Wrapper className={wrapperClass}>
@@ -2105,9 +2176,8 @@ export function MyDecks({
 
       {visibleDeckCount === 0 ? (
         <div className="flex w-full flex-col gap-6">
-          {mode === "manage" && (
-            <div className={DECK_GRID_CLASS}>{deckEntryTiles}</div>
-          )}
+          {deckSelectionGrid}
+          {randomPoolControls}
           <div className="flex w-full flex-col items-center justify-center gap-4 rounded-[20px] border border-dashed border-white/10 bg-black/12 px-6 py-12 text-center">
             <div className="text-lg font-medium text-white">{t("myDecks.empty.title")}</div>
             <div className="max-w-md text-sm leading-6 text-slate-400">
@@ -2158,41 +2228,8 @@ export function MyDecks({
                 )}
               </div>
             )}
-            <div className={DECK_GRID_CLASS}>
-              {mode === "select" && (
-                <AddDeckTile
-                  label={isPickingRandomDeck ? t("myDecks.randomDeckTileBusy") : t("myDecks.randomDeckTile")}
-                  onClick={() => void handleRandomDeckClick()}
-                  disabled={randomSelectableCandidates.length === 0 || isPickingRandomDeck}
-                  active={randomDeckSelected}
-                  icon={
-                    <path d="M5.75 3.5a3.25 3.25 0 0 0-3.25 3.25.75.75 0 0 0 1.5 0A1.75 1.75 0 0 1 5.75 5h6.69l-1.22 1.22a.75.75 0 1 0 1.06 1.06l2.5-2.5a.75.75 0 0 0 0-1.06l-2.5-2.5a.75.75 0 1 0-1.06 1.06L12.44 3.5H5.75Zm8.25 9.75A1.75 1.75 0 0 1 12.25 15H5.56l1.22-1.22a.75.75 0 1 0-1.06-1.06l-2.5 2.5a.75.75 0 0 0 0 1.06l2.5 2.5a.75.75 0 0 0 1.06-1.06L5.56 16.5h6.69a3.25 3.25 0 0 0 3.25-3.25.75.75 0 0 0-1.5 0Z" />
-                  }
-                />
-              )}
-              {deckEntryTiles}
-            </div>
-            {mode === "select" && poolTreeItems.length > 0 && (
-              <RandomPoolTree
-                pool="human"
-                items={poolTreeItems}
-                // Toggle membership is the complete raw universe in deferred
-                // mode (as on the AI side): a folder toggle clears overrides
-                // for every true group member, including decks the legal
-                // display universe hides. Display items need the
-                // search-independent display universe for totals instead.
-                allItems={useLegalPreview ? poolToggleItems : poolCompleteItems}
-                baseIds={poolBaseIds}
-                showBracketFilter={
-                  useLegalPreview && isCommanderFamilyFormat(selectedFormatForCompatibility ?? undefined)
-                }
-              />
-            )}
-            {mode === "select" && humanPoolConflict !== null && (
-              <div role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                {t("myDecks.poolBracketConflict", { selected: humanPoolConflict.selected, total: humanPoolConflict.baseSize })}
-              </div>
-            )}
+            {deckSelectionGrid}
+            {randomPoolControls}
           </div>
 
           {/* User decks: a flat grid until the user creates a folder or stars a
