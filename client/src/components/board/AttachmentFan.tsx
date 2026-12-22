@@ -129,14 +129,18 @@ export function AttachmentFan() {
     dismissPreview();
   }, [setAttachmentFanHost, dismissPreview]);
 
-  // Esc closes, mirroring every other dismissible overlay.
+  // Esc closes, mirroring every other dismissible overlay. The fan paints above
+  // the Help sheet, so it hears the press first (window capture) and marks it
+  // taken: Help, under it, stays open.
   useEffect(() => {
     if (hostId == null) return undefined;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      close();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [hostId, close]);
 
   const handlePick = useCallback(

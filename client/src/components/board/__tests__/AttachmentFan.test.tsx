@@ -21,6 +21,7 @@ import {
   buildPriorityWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { HelpSheet } from "../../help/HelpSheet.tsx";
 import { AttachmentFan } from "../AttachmentFan.tsx";
 
 /**
@@ -711,5 +712,26 @@ describe("AttachmentFan activation confirmation", () => {
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(FREED_TAP);
       expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
     }
+  });
+});
+
+describe("AttachmentFan over the Help sheet", () => {
+  afterEach(() => {
+    cleanup();
+    useUiStore.setState({ attachmentFanHostId: null, helpSheetOpen: false });
+  });
+
+  // The fan paints above Help, so one Escape is the fan's: Help stays for the next.
+  it("takes Escape before Help does", async () => {
+    seed();
+    render(<HelpSheet />);
+    act(() => {
+      useUiStore.setState({ helpSheetOpen: true });
+    });
+
+    fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" });
+
+    expect(useUiStore.getState().attachmentFanHostId).toBeNull();
+    expect(useUiStore.getState().helpSheetOpen).toBe(true);
   });
 });
