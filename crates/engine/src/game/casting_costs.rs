@@ -20450,6 +20450,19 @@ fn finalize_cast_with_phyrexian_choices_inner(
         cast_event_position,
         GameEvent::spell_cast(state, spell, player),
     );
+    // CR 603.2 + CR 702.40a: When a copy cast commits during resolution
+    // (`CastCopyOfCard`), collect its `SpellCast` observers immediately —
+    // before the resuming effect can cast additional copies in the same
+    // action — so Storm counts only spells cast before this copy and
+    // post-action collection does not double-collect (CR 603.2c).
+    if resolution_cast_copy_source.is_some()
+        && state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.is_copy && obj.zone == Zone::Stack)
+    {
+        super::engine::collect_copy_cast_observers(state, events, cast_event_position);
+    }
 
     // Record the resolved-command finalization only after the ledger has minted
     // and the shared authority has stamped the occurrence, so replay reproduces

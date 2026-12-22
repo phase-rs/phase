@@ -500,15 +500,53 @@ mod tests {
         mana_cost: ManaCost,
         oracle_text: &str,
     ) -> ObjectId {
-        let super_strs: Vec<String> = supertypes.iter().map(|s| format!("{s:?}")).collect();
+        add_printed_card_in_zone_with_keywords(
+            state,
+            owner,
+            zone,
+            name,
+            supertypes,
+            core_types,
+            subtypes,
+            mana_cost,
+            &[],
+            oracle_text,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_printed_card_in_zone_with_keywords(
+        state: &mut GameState,
+        owner: PlayerId,
+        zone: Zone,
+        name: &str,
+        supertypes: Vec<Supertype>,
+        core_types: Vec<CoreType>,
+        subtypes: Vec<&str>,
+        mana_cost: ManaCost,
+        keyword_names: &[&str],
+        oracle_text: &str,
+    ) -> ObjectId {
+        let kw_strs: Vec<String> = keyword_names.iter().map(|k| (*k).to_string()).collect();
         let type_strs: Vec<String> = core_types.iter().map(|t| format!("{t:?}")).collect();
         let sub_strs: Vec<String> = subtypes.iter().map(|s| (*s).to_string()).collect();
         let parsed = crate::parser::oracle::parse_oracle_text(
             oracle_text,
             name,
-            &super_strs,
+            &kw_strs,
             &type_strs,
             &sub_strs,
+        );
+        let mut keywords: Vec<crate::types::keywords::Keyword> = kw_strs
+            .iter()
+            .filter_map(|s| {
+                let kw: crate::types::keywords::Keyword = s.parse().unwrap();
+                (!matches!(kw, crate::types::keywords::Keyword::Unknown(_))).then_some(kw)
+            })
+            .collect();
+        crate::database::synthesis::merge_extracted_keywords(
+            &mut keywords,
+            parsed.extracted_keywords,
         );
         let face = CardFace {
             name: name.to_string(),
@@ -519,7 +557,7 @@ mod tests {
                 subtypes: sub_strs,
             },
             oracle_text: Some(oracle_text.to_string()),
-            keywords: parsed.extracted_keywords,
+            keywords,
             abilities: parsed.abilities,
             triggers: parsed.triggers,
             static_abilities: parsed.statics,
@@ -1087,7 +1125,7 @@ mod tests {
     #[test]
     fn cast_copy_of_aura_builds_placeholder_and_filters_untargetable_copy() {
         let mut state = GameState::new_two_player(7);
-        let aura_id = add_printed_card_in_zone(
+        let aura_id = add_printed_card_in_zone_with_keywords(
             &mut state,
             PlayerId(0),
             Zone::Exile,
@@ -1099,6 +1137,7 @@ mod tests {
                 generic: 1,
                 shards: vec![ManaCostShard::White],
             },
+            &["Enchant"],
             "Enchant creature\nEnchanted creature can't attack or block.",
         );
 
@@ -1212,6 +1251,8 @@ mod tests {
         }
 
         // Verbatim Aether Burst: text-defined announced_x = 1 + graveyard count (2), NOT 0.
+        // With zero creatures on the battlefield or in graveyards, "up to X target
+        // creatures" (min 0) commits synchronously onto the stack with `chosen_x == Some(2)`.
         let mut ab_state = GameState::new_two_player(7);
         let aether_burst_text = "Return up to X target creatures to their owners' hands, where X is one plus the number of cards named Aether Burst in all graveyards as you cast this spell.";
         let _gy_ab = add_printed_card_in_zone(
@@ -1242,22 +1283,6 @@ mod tests {
             },
             aether_burst_text,
         );
-        for _ in 0..2 {
-            add_printed_card_in_zone(
-                &mut ab_state,
-                PlayerId(0),
-                Zone::Battlefield,
-                "Grizzly Bears",
-                Vec::new(),
-                vec![CoreType::Creature],
-                vec!["Bear"],
-                ManaCost::Cost {
-                    generic: 1,
-                    shards: vec![ManaCostShard::Green],
-                },
-                "",
-            );
-        }
         let ab_ability = ResolvedAbility::new(
             Effect::CastCopyOfCard {
                 target: TargetFilter::None,
@@ -1271,22 +1296,26 @@ mod tests {
         );
         let mut ab_events = Vec::new();
         resolve(&mut ab_state, &ab_ability, &mut ab_events)
-            .expect("Aether Burst copy opens TargetSelection");
-        match &ab_state.waiting_for {
-            WaitingFor::TargetSelection {
-                pending_cast,
-                target_slots,
-                ..
-            } => {
-                assert_eq!(
-                    pending_cast.ability.chosen_x,
-                    Some(2),
-                    "Aether Burst must preserve text-defined announced_x = 1 + 1 graveyard copy"
-                );
-                assert_eq!(target_slots.len(), 2);
-            }
-            other => panic!("expected TargetSelection for Aether Burst copy, got {other:?}"),
-        }
+            .expect("Aether Burst copy commits onto stack");
+        assert!(
+            matches!(ab_state.waiting_for, WaitingFor::Priority { .. }),
+            "zero legal targets for 'up to X' Aether Burst must commit synchronously, got {:?}",
+            ab_state.waiting_for
+        );
+        assert_eq!(
+            ab_state.stack.len(),
+            1,
+            "Aether Burst copy must be on stack"
+        );
+        assert_eq!(
+            ab_state
+                .stack
+                .back()
+                .and_then(|entry| entry.ability())
+                .and_then(|ability| ability.chosen_x),
+            Some(2),
+            "Aether Burst must preserve text-defined announced_x = 1 + 1 graveyard copy"
+        );
 
         // TotalManaValue constraint threads into WaitingFor::ChooseFromZoneChoice.
         let mut choice_state = GameState::new_two_player(7);
@@ -1466,6 +1495,17 @@ mod tests {
             vec!["Forest"],
             ManaCost::NoCost,
             "({T}: Add {G}.)",
+        );
+        let _island = add_printed_card_in_zone(
+            &mut state,
+            PlayerId(0),
+            Zone::Hand,
+            "Island",
+            vec![Supertype::Basic],
+            vec![CoreType::Land],
+            vec!["Island"],
+            ManaCost::NoCost,
+            "({T}: Add {U}.)",
         );
         let _bear = add_printed_card_in_zone(
             &mut state,

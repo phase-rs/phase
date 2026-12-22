@@ -1839,7 +1839,8 @@ fn uldaros_theorix_enforces_mandatory_additional_cost_on_thrill_of_possibility()
         assert!(runner.state().players[0].hand.is_empty());
     }
 
-    // Part B (Forest in hand): opens PayCost offering Forest -> discard Forest -> draw 2.
+    // Part B1 (1 card in hand: Forest): DiscardCostSelection::Forced auto-discards
+    // the sole eligible card cleanly -> Forest in graveyard, 2 cards drawn.
     {
         let mut sc = GameScenario::new();
         sc.at_phase(Phase::PreCombatMain);
@@ -1869,10 +1870,59 @@ fn uldaros_theorix_enforces_mandatory_additional_cost_on_thrill_of_possibility()
             .act(GameAction::SelectCards {
                 cards: vec![thrill],
             })
-            .expect("selecting Thrill opens PayCost");
+            .expect("sole card in hand auto-discards to pay Thrill");
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "1-card forced discard commits Thrill directly onto the stack, got {:?}",
+            runner.state().waiting_for
+        );
+        advance_to_prompt_or_empty_stack(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(runner.state().objects[&forest].zone, Zone::Graveyard);
+        assert_eq!(
+            runner.state().players[0].hand.len(),
+            2,
+            "P0 auto-discarded Forest and drew 2 cards"
+        );
+    }
+
+    // Part B2 (2 cards in hand: Forest + Island): opens PayCost offering both ->
+    // discard Forest -> keep Island + draw 2 (3 cards in hand).
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        sc.with_library_top(P0, &["Plains", "Swamp", "Mountain"]);
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let forest = sc.add_land_to_hand(P0, "Forest").id();
+        let island = sc.add_land_to_hand(P0, "Island").id();
+        let thrill = sc
+            .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            })
+            .from_oracle_text(THRILL_OF_POSSIBILITY)
+            .id();
+        let mut runner = sc.build();
+
+        cast_from_hand(&mut runner, uldaros);
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(thrill)),
+            })
+            .expect("target Thrill");
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![thrill],
+            })
+            .expect("selecting Thrill with 2 cards in hand opens PayCost");
         match &runner.state().waiting_for {
             WaitingFor::PayCost { choices, .. } => {
                 assert!(choices.contains(&forest), "PayCost must offer Forest");
+                assert!(choices.contains(&island), "PayCost must offer Island");
             }
             other => panic!("expected PayCost for Thrill discard, got {other:?}"),
         }
@@ -1888,21 +1938,24 @@ fn uldaros_theorix_enforces_mandatory_additional_cost_on_thrill_of_possibility()
             WaitingFor::Priority { .. }
         ));
         assert_eq!(runner.state().objects[&forest].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&island].zone, Zone::Hand);
         assert_eq!(
             runner.state().players[0].hand.len(),
-            2,
-            "P0 discarded Forest and drew 2 cards"
+            3,
+            "P0 discarded Forest, kept Island, and drew 2 cards"
         );
     }
 
-    // Part C (CancelCast at PayCost): Forest stays in hand, copy ceases, empty stack.
+    // Part C (CancelCast at PayCost with 2 cards in hand): both cards stay in
+    // hand, copy ceases, empty stack.
     {
         let mut sc = GameScenario::new();
         sc.at_phase(Phase::PreCombatMain);
         sc.with_mana_pool(P0, uldaros_mana_pool());
-        sc.with_library_top(P0, &["Island", "Swamp"]);
+        sc.with_library_top(P0, &["Plains", "Swamp"]);
         let uldaros = add_uldaros_to_hand(&mut sc, P0);
         let forest = sc.add_land_to_hand(P0, "Forest").id();
+        let island = sc.add_land_to_hand(P0, "Island").id();
         let thrill = sc
             .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
             .with_mana_cost(ManaCost::Cost {
@@ -1939,6 +1992,7 @@ fn uldaros_theorix_enforces_mandatory_additional_cost_on_thrill_of_possibility()
             WaitingFor::Priority { .. }
         ));
         assert_eq!(runner.state().objects[&forest].zone, Zone::Hand);
+        assert_eq!(runner.state().objects[&island].zone, Zone::Hand);
         assert!(
             !runner.state().objects.values().any(|obj| obj.is_copy),
             "cancelled ephemeral Thrill copy must cease to exist"
@@ -1957,6 +2011,7 @@ fn uldaros_theorix_cancelling_commit_time_cost_copy_preserves_budget() {
     sc.with_mana_pool(P0, uldaros_mana_pool());
     let uldaros = add_uldaros_to_hand(&mut sc, P0);
     let forest = sc.add_land_to_hand(P0, "Forest").id();
+    let _island = sc.add_land_to_hand(P0, "Island").id();
     let bear = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
     let thrill = sc
         .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
@@ -2278,35 +2333,40 @@ fn uldaros_theorix_split_card_budget_counts_only_cast_half() {
         runner
             .act(GameAction::ChooseModalFace { back_face: false })
             .expect("choose Fire (MV 2)");
-        if matches!(
-            runner.state().waiting_for,
-            WaitingFor::DistributeAmong { .. }
-        ) {
-            runner
-                .act(GameAction::DistributeAmong {
-                    distribution: vec![(TargetRef::Player(P1), 2)],
-                })
-                .expect("deal 2 damage to P1 with Fire");
-        } else if matches!(
-            runner.state().waiting_for,
-            WaitingFor::TargetSelection { .. }
-        ) {
-            runner
-                .act(GameAction::ChooseTarget {
-                    target: Some(TargetRef::Player(P1)),
-                })
-                .expect("target P1 with Fire");
-            if matches!(
-                runner.state().waiting_for,
-                WaitingFor::DistributeAmong { .. }
-            ) {
-                runner
-                    .act(GameAction::DistributeAmong {
-                        distribution: vec![(TargetRef::Player(P1), 2)],
-                    })
-                    .expect("distribute 2 damage to P1");
+        match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { target_slots, .. } => {
+                assert_eq!(
+                    target_slots.len(),
+                    2,
+                    "Fire has 1 required + 1 optional target slot"
+                );
+                assert!(!target_slots[0].optional);
+                assert!(target_slots[1].optional);
             }
+            other => panic!(
+                "Fire (divided among 1 or 2 targets) must open TargetSelection, got {other:?}"
+            ),
         }
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            })
+            .expect("target P1 with Fire (slot 0)");
+        runner
+            .act(GameAction::ChooseTarget { target: None })
+            .expect("decline optional second target for Fire (slot 1)");
+        match &runner.state().waiting_for {
+            WaitingFor::DistributeAmong { total, targets, .. } => {
+                assert_eq!(*total, 2);
+                assert_eq!(targets, &[TargetRef::Player(P1)]);
+            }
+            other => panic!("Fire must open DistributeAmong after target selection, got {other:?}"),
+        }
+        runner
+            .act(GameAction::DistributeAmong {
+                distribution: vec![(TargetRef::Player(P1), 2)],
+            })
+            .expect("distribute 2 damage to P1 with Fire");
         advance_to_prompt_or_empty_stack(&mut runner);
         assert!(runner.state().stack.is_empty());
         assert_eq!(runner.state().players[1].life, p1_life_before - 2);

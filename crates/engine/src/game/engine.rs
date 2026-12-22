@@ -13486,7 +13486,11 @@ fn finalize_copy_walk(
 /// parked in `deferred_triggers` (put on the stack at the next priority, as
 /// before), and their occurrences are claimed so the post-action scan does
 /// not collect them a second time (CR 603.2c).
-fn collect_copy_cast_observers(state: &mut GameState, events: &[GameEvent], cast_start: usize) {
+pub(super) fn collect_copy_cast_observers(
+    state: &mut GameState,
+    events: &[GameEvent],
+    cast_start: usize,
+) {
     let cast_events = &events[cast_start..];
     if cast_events.is_empty() {
         return;

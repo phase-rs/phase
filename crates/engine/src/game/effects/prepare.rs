@@ -306,6 +306,13 @@ pub(crate) fn open_copy_target_selection(
     if !state.stack.iter().any(|e| e.id == copy_id) {
         return Err(format!("copy stack entry {copy_id:?} not found"));
     }
+    // CR 707.12 + CR 601.2c: A stack copy entering fresh target announcement
+    // (`CopyChoiceMode::Announce`) must carry `is_copy = true` so departure
+    // repair and persisted snapshot restore (`copy_choice::uncommitted_copy_ability`)
+    // recognize it as an uncommitted spell copy.
+    if let Some(obj) = state.objects.get_mut(&copy_id) {
+        obj.is_copy = true;
+    }
     // CR 601.2c / CR 722.3c: This is a cast of a fresh copy, not a copied
     // already-targeted spell, so the walk announces (nothing is kept, no
     // "current" is seeded from battlefield order); every offered target comes

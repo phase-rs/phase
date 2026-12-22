@@ -29,7 +29,6 @@ use crate::types::ability::{
     CountBinding, CounterMoveSelection, DamageSource, PlayerScope, QuantitySlotDerivation,
     TapStateChange,
 };
-use crate::types::card_type::CoreType;
 use crate::types::game_state::RandomDraw;
 // CR 601.2c: mana recipient / count-source role slot gate.
 use super::target_occurrences::OccurrenceVerdict;

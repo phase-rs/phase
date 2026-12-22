@@ -24542,6 +24542,26 @@ fn continue_with_prepared(
         );
     }
 
+    // CR 107.3b: a free cast of a printed {X} spell whose X is not defined by
+    // its text still announces X = 0. Stamp it before target selection (even
+    // when targets do not depend on X, e.g., Blaze) without overwriting
+    // text-defined `announced_x` (e.g., Aether Burst).
+    if resolved.chosen_x.is_none()
+        && !casting_costs::cost_has_x(&prepared.mana_cost)
+        && state
+            .objects
+            .get(&prepared.object_id)
+            .is_some_and(|object| {
+                casting_costs::cost_has_x(&object.mana_cost)
+                    && prepared
+                        .casting_permission_index
+                        .and_then(|index| object.casting_permissions.get(index.0))
+                        .is_some_and(is_free_exile_cast_permission)
+            })
+    {
+        resolved.set_chosen_x_recursive(0);
+    }
+
     // CR 601.2b/c/f: When target cardinality depends on an announced X, defer
     // target selection until that X is chosen from the spell's required
     // additional cost or mana cost. CR 601.2d: a divided pool's target count is
@@ -24618,22 +24638,6 @@ fn continue_with_prepared(
             pending_x.deferred_target_selection = true;
             state.pending_cast = Some(Box::new(pending_x));
             return casting_costs::enter_payment_step(state, player, None, events);
-        }
-        // CR 107.3b: a free cast of a printed {X} spell still announces X=0.
-        // Stamp it before building targets; an unset X means that selection
-        // must wait for an announcement.
-        if state
-            .objects
-            .get(&prepared.object_id)
-            .is_some_and(|object| {
-                casting_costs::cost_has_x(&object.mana_cost)
-                    && prepared
-                        .casting_permission_index
-                        .and_then(|index| object.casting_permissions.get(index.0))
-                        .is_some_and(is_free_exile_cast_permission)
-            })
-        {
-            resolved.set_chosen_x_recursive(0);
         }
     }
 
@@ -25746,6 +25750,10 @@ fn spell_has_legal_targets_in_flushed_state_for(
             resolved.context.additional_cost_paid = true;
             resolved.set_context_recursive(resolved.context.clone());
         }
+        // CR 601.2b + CR 601.2c: Publish text-defined announce-locked X
+        // (e.g., Aether Burst) before building target slots so X-bounded
+        // target counts resolve instead of failing closed.
+        super::ability_utils::publish_announced_x(state, &mut resolved, player, obj.id);
         resolved
     };
     let has_legal_assignment =

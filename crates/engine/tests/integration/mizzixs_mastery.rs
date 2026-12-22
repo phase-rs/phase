@@ -546,13 +546,15 @@ fn mizzixs_mastery_self_exiles_after_paused_target_and_pay_cost_copies() {
         );
     }
 
-    // Part B: mandatory additional-cost copy (Thrill of Possibility) pausing at PayCost.
+    // Part B: mandatory additional-cost copy (Thrill of Possibility) pausing at PayCost
+    // when >= 2 cards are in hand (DiscardCostSelection::Prompt).
     {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         scenario.with_library_top(P0, &["Island", "Swamp", "Mountain"]);
         let mizzix = add_mizzix(&mut scenario);
         let forest = scenario.add_land_to_hand(P0, "Forest").id();
+        let island = scenario.add_land_to_hand(P0, "Island").id();
         let thrill = scenario
             .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
             .with_mana_cost(engine::types::mana::ManaCost::Cost {
@@ -584,7 +586,8 @@ fn mizzixs_mastery_self_exiles_after_paused_target_and_pay_cost_copies() {
 
         assert!(runner.state().stack.is_empty());
         assert_eq!(zone_of(&runner, forest), Some(Zone::Graveyard));
-        assert_eq!(runner.state().players[0].hand.len(), 2);
+        assert_eq!(zone_of(&runner, island), Some(Zone::Hand));
+        assert_eq!(runner.state().players[0].hand.len(), 3);
         assert_eq!(
             zone_of(&runner, mizzix),
             Some(Zone::Exile),
@@ -599,6 +602,7 @@ fn mizzixs_mastery_self_exiles_after_paused_target_and_pay_cost_copies() {
         scenario.with_library_top(P0, &["Island", "Swamp"]);
         let mizzix = add_mizzix(&mut scenario);
         let forest = scenario.add_land_to_hand(P0, "Forest").id();
+        let island = scenario.add_land_to_hand(P0, "Island").id();
         let thrill = scenario
             .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
             .with_mana_cost(engine::types::mana::ManaCost::Cost {
@@ -627,6 +631,7 @@ fn mizzixs_mastery_self_exiles_after_paused_target_and_pay_cost_copies() {
 
         assert!(runner.state().stack.is_empty());
         assert_eq!(zone_of(&runner, forest), Some(Zone::Hand));
+        assert_eq!(zone_of(&runner, island), Some(Zone::Hand));
         assert!(
             !runner.state().objects.values().any(|obj| obj.is_copy),
             "cancelled Thrill copy must cease to exist"
