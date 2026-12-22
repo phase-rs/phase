@@ -2920,7 +2920,8 @@ test.describe("with a mouse", () => {
     await keepBubbleMoving(page);
     const box = await rectangle(text);
     const x = box.x + box.width - 4;
-    await page.mouse.move(x, box.y + 12);
+    // On the thumb, below the bar's arrow.
+    await page.mouse.move(x, box.y + 24);
     await page.mouse.down();
     await page.mouse.move(x, box.y + box.height - 6, { steps: 5 });
     await page.mouse.up();
@@ -3009,9 +3010,8 @@ test.describe("with a mouse", () => {
   });
 
   test("a button of the moving bubble works once, and not when it has moved away before the release", async ({ page }) => {
-    // Three long names do not fit a phone's bubble, so it lists them behind a button.
     await page.setViewportSize({ width: 390, height: 740 });
-    await loadBoard(page);
+    await loadBoard(page, { targetCount: 2 });
     const button = shownCallout(page).getByRole("button", { name: "All targets", exact: true });
     const dialog = page.getByRole("dialog", { name: "All targets", exact: true });
     await expect(button).toBeVisible();
