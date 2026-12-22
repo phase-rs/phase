@@ -980,7 +980,8 @@ impl CardDatabase {
     /// whose tiebreak sorts by recorded face order — but only when the export
     /// records the order for every face of the card. Without recorded order
     /// there is no front face to pick (older exports predate the face-order
-    /// index), so every face of the card is queried instead. The order check
+    /// index), so every face of the card is queried instead, except a face
+    /// whose name belongs to a different card. The order check
     /// runs on sibling storage keys: a hidden multiface face lives under a
     /// `"name [oracle]"` key, and its order entry lives there too, so a
     /// face-name check would misdetect ordered exports as unordered. Empty
@@ -1013,7 +1014,19 @@ impl CardDatabase {
                 .into_iter()
                 .collect();
         }
-        faces.into_iter().map(|card| card.name.clone()).collect()
+        // A listed name means the card printed under it. When that name's own
+        // storage key holds a different card, the face only shares the name
+        // (Emeritus of Woe's preparation spell is named Demonic Tutor), so the
+        // listing is not about this card.
+        faces
+            .into_iter()
+            .filter(|card| {
+                self.face_index
+                    .get(&card.name.to_lowercase())
+                    .is_none_or(|named| named.scryfall_oracle_id == card.scryfall_oracle_id)
+            })
+            .map(|card| card.name.clone())
+            .collect()
     }
 
     fn signals_for_single_face(&self, name: &str) -> BracketSignals {
