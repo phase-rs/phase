@@ -125,16 +125,28 @@ export function isPressCancel(event: Event): boolean {
   return pressCancels.has(event);
 }
 
-const seatReplays = new WeakSet<Event>();
+const replayedFrom = new WeakMap<Event, Event>();
 
-/** Marks an event a seat replays from its still picture: it says what happened then, not now. */
-export function markSeatReplay(event: Event): void {
-  seatReplays.add(event);
+/** Marks an event a seat replays from its still picture: it says what `original` did then, not now. */
+export function markSeatReplay(event: Event, original: Event): void {
+  replayedFrom.set(event, original);
 }
 
-/** Whether a seat replayed this event from its still picture. */
-export function isSeatReplay(event: Event): boolean {
-  return seatReplays.has(event);
+/** The event on a seat's still picture that this one replays, if it is a replay. */
+export function seatReplayOf(event: Event): Event | undefined {
+  return replayedFrom.get(event);
+}
+
+const pictured = new WeakMap<Element, Element>();
+
+/** Records which live element of a seat an element of its still picture shows. */
+export function markPictured(copy: Element, live: Element): void {
+  pictured.set(copy, live);
+}
+
+/** The live element that an element of a seat's still picture shows. */
+export function picturedElement(copy: Element): Element | undefined {
+  return pictured.get(copy);
 }
 
 export interface PressCancelSource {

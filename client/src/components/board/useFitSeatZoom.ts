@@ -1,7 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
 import {
-  COPIED_SURFACES, isPressCancel, markSeatReplay, onConsumedEnd, PRESS_TARGET, pressIdentity, pressPath,
+  COPIED_SURFACES, isPressCancel, markPictured, markSeatReplay, onConsumedEnd, PRESS_TARGET, pressIdentity, pressPath,
   type PressIdentity, seatAuthority, type SeatActivationTracker, sendPressCancel, trackSeatActivations, uniqueRelease,
 } from "./seatActivation.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -290,7 +290,9 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       seat.append(cover);
       // A clone starts at the top of every scroller.
       const copies = copy.querySelectorAll("*");
+      markPictured(copy, content);
       content.querySelectorAll("*").forEach((node, i) => {
+        markPictured(copies[i], node);
         if (node.matches(PRESS_TARGET)) origins.set(copies[i], pressIdentity(node));
         if (node.scrollLeft || node.scrollTop) copies[i].scrollTo(node.scrollLeft, node.scrollTop);
       });
@@ -342,7 +344,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
             if (!gestures.has(gesture)) return;
           }
           replaying = new ("pointerId" in event ? PointerEvent : MouseEvent)(event.type, event);
-          markSeatReplay(replaying);
+          markSeatReplay(replaying, event);
           target.dispatchEvent(replaying);
           replaying = null;
         }

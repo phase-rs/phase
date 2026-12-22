@@ -1,6 +1,6 @@
 import type { GameAction, ObjectIncarnationRef } from "../adapter/types.ts";
 import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
-import { carryOwnTouch, isPressCancel, isSeatReplay, onConsumedEnd } from "../components/board/seatActivation.ts";
+import { carryOwnTouch, isPressCancel, onConsumedEnd, picturedElement, seatReplayOf } from "../components/board/seatActivation.ts";
 import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
 /**
@@ -36,35 +36,42 @@ const PERMANENT_CARD_ATTRIBUTE = "data-permanent-card";
 /** The touchable object each pointer is currently over, if any. */
 const overByPointer = new Map<number, ObjectIncarnationRef | null>();
 
-/** Each pointer's press on a seat's still picture, until the seat replays it. */
-const picturePresses = new Map<number, {
-  /** The touchable object the pointer was over when it pressed. */
-  entry: ObjectIncarnationRef | null;
-  /** Whether it has since lifted, left the window or been anywhere but on the picture. */
+/** One stay of a pointer on one card of a seat's still picture, from its first press there. */
+interface PictureContact {
+  /** The touchable object the picture shows where it pressed. */
+  shown: ObjectIncarnationRef | null;
+  /** Whether this stay has been reported as a touch, on the live card or by a replayed press. */
+  counted: boolean;
+  /** Whether the pointer has since lifted, left the window or moved off that card. */
   left: boolean;
-}>();
+}
 
-function leavePicturePress(pointerId: number): void {
-  const press = picturePresses.get(pointerId);
-  if (press) press.left = true;
+/** The contact each pointer is in on a seat's still picture, if it has pressed there. */
+const pictureContacts = new Map<number, PictureContact>();
+/** The contact each press on a picture belongs to: a seat replays its presses late, one by one. */
+const contactOfPress = new WeakMap<Event, PictureContact>();
+
+function leavePictureContact(pointerId: number): void {
+  const contact = pictureContacts.get(pointerId);
+  if (!contact) return;
+  contact.left = true;
+  pictureContacts.delete(pointerId);
 }
 
 /**
- * Where a pointer last was. The screen point follows the player's hand: moving
+ * Where a pointer last was on the screen, which follows the player's hand: moving
  * the window changes a mouse's client point while the hand stays still.
  */
-interface PointerPosition {
+interface ScreenPoint {
   screenX: number;
   screenY: number;
-  clientX: number;
-  clientY: number;
 }
 
 /**
  * Each pointer's last position; for a mouse, only once it has proved motion.
  * `null` once the pointer has left the window: wherever it comes back, it has moved.
  */
-const positionByPointer = new Map<number, PointerPosition | null>();
+const positionByPointer = new Map<number, ScreenPoint | null>();
 
 function isOnPicture(element: Element | null | undefined): boolean {
   return element?.closest("[data-seat-hold]") != null;
@@ -82,8 +89,7 @@ function elementAt(event: PointerEvent): Element | null {
  * card shown at a still mouse's point was put there by the page, not by the mouse.
  */
 function rememberPosition(event: PointerEvent): void {
-  const { screenX, screenY, clientX, clientY } = event;
-  positionByPointer.set(event.pointerId, { screenX, screenY, clientX, clientY });
+  positionByPointer.set(event.pointerId, { screenX: event.screenX, screenY: event.screenY });
 }
 
 /** Whether `event` is at the screen point already remembered for its pointer. */
@@ -186,18 +192,21 @@ export function cardFaceContainsPoint(
  * button) is outside the host's touch region. A keyword badge in the keyword
  * strip straddles the card's top-left edge; its overhanging portion is outside
  * the card face and must not register as a touch on the host, but its inboard
- * portion IS part of the card face.
+ * portion IS part of the card face. `face` is what draws the card, when that is
+ * not the card itself.
  */
 function touchableAt(
   element: Element | null | undefined,
   clientX?: number,
   clientY?: number,
+  face?: Element,
 ): ObjectIncarnationRef | null {
   if (element?.closest(`[${ATTACHMENT_CONTROL_ATTRIBUTE}]`)) return null;
   const card = element?.closest(`[${PERMANENT_CARD_ATTRIBUTE}]`);
   if (!card) return null;
   if (clientX !== undefined && clientY !== undefined) {
-    if (card instanceof HTMLElement && !cardFaceContainsPoint(card, clientX, clientY)) {
+    const drawn = face ?? card;
+    if (drawn instanceof HTMLElement && !cardFaceContainsPoint(drawn, clientX, clientY)) {
       return null;
     }
   } else if (element?.closest(`[${KEYWORD_BADGE_ATTRIBUTE}]`)) {
@@ -213,18 +222,40 @@ function touchableAt(
 }
 
 /**
+ * The touchable object a seat's still picture shows at `element`, by where the picture draws
+ * it: `null` for none there, `undefined` when what the element shows is not known.
+ */
+function touchableShown(element: Element, clientX: number, clientY: number): ObjectIncarnationRef | null | undefined {
+  const live = picturedElement(element);
+  if (!live) return undefined;
+  const card = live.closest(`[${PERMANENT_CARD_ATTRIBUTE}]`);
+  if (!card) return null;
+  let face: Element | null = element;
+  while (face && picturedElement(face) !== card) face = face.parentElement;
+  return face ? touchableAt(live, clientX, clientY, face) : null;
+}
+
+/**
  * Updates the pointer's entry for a hit at an element and its coordinates.
- * A hit inside a seat's still picture has not left the card underneath, so
- * the pointer keeps whatever entry it already had.
+ * A seat's still picture covers the card without the pointer leaving it, so a
+ * hit where the picture shows that same card changes nothing. Anywhere else on
+ * the picture the pointer has left its card, but it enters none: only the live
+ * card, or a press the seat replays onto it, is touched.
  */
 function pointerOverHit(
   pointerId: number,
-  element: Element | null | undefined,
-  clientX?: number,
-  clientY?: number,
+  element: Element | null,
+  clientX: number,
+  clientY: number,
 ): void {
-  if (isOnPicture(element)) return;
-  leavePicturePress(pointerId);
+  if (element && isOnPicture(element)) {
+    const shown = touchableShown(element, clientX, clientY);
+    if (shown === undefined) return;
+    if (!isSameObject(overByPointer.get(pointerId), shown)) overByPointer.set(pointerId, null);
+    if (!isSameObject(pictureContacts.get(pointerId)?.shown, shown)) leavePictureContact(pointerId);
+    return;
+  }
+  leavePictureContact(pointerId);
   pointerOverTouchable(pointerId, touchableAt(element, clientX, clientY));
 }
 
@@ -272,41 +303,41 @@ function onPointerMove(event: PointerEvent): void {
  * A press on a seat's still picture waits for the seat to replay it.
  */
 function onPointerDown(event: PointerEvent): void {
+  const { pointerId } = event;
   const element = event.target instanceof Element ? event.target : null;
-  if (isOnPicture(element)) {
-    picturePresses.set(event.pointerId, { entry: overByPointer.get(event.pointerId) ?? null, left: false });
+  if (event.pointerType === "mouse") {
+    rememberPosition(event);
+    pointerOverHit(pointerId, element, event.clientX, event.clientY);
   }
-  if (event.pointerType !== "mouse") return;
-  rememberPosition(event);
-  pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
+  if (!element || !isOnPicture(element)) return;
+  let contact = pictureContacts.get(pointerId);
+  if (!contact) {
+    const shown = touchableShown(element, event.clientX, event.clientY) ?? null;
+    contact = { shown, counted: shown !== null && isSameObject(overByPointer.get(pointerId), shown), left: false };
+    pictureContacts.set(pointerId, contact);
+  }
+  contactOfPress.set(event, contact);
 }
 
 /**
- * A press the seat replays from its still picture touches the live card it reaches, unless
- * the pointer was already on that card when it pressed. It comes late, so it never replaces
- * what the pointer has done since: the card counts as entered only if the pointer has stayed
- * on the picture and is still on that card. Otherwise it has left, and coming back is a new
- * touch.
+ * A press the seat replays from its still picture touches the live card it reaches, once for
+ * the contact it belongs to. It comes late, so it never replaces what the pointer has done
+ * since: the card counts as entered only if the pointer has not left it. Otherwise coming
+ * back is a new touch.
  */
-function onReplayedPress(event: PointerEvent): void {
-  const { pointerId } = event;
-  const press = picturePresses.get(pointerId);
-  picturePresses.delete(pointerId);
-  const card = event.target instanceof Element ? event.target : null;
-  const target = touchableAt(card, event.clientX, event.clientY);
-  if (target === null || isSameObject(press?.entry, target) || isSameObject(overByPointer.get(pointerId), target)) return;
-  const last = positionByPointer.get(pointerId);
-  if (last && press && !press.left) {
-    const stillOnIt = isSameObject(touchableAt(card, last.clientX, last.clientY), target);
-    overByPointer.set(pointerId, stillOnIt ? target : null);
-  }
-  sendTouch(pointerId, target);
+function onReplayedPress(event: PointerEvent, original: Event): void {
+  const contact = contactOfPress.get(original);
+  const target = touchableAt(event.target instanceof Element ? event.target : null, event.clientX, event.clientY);
+  if (!contact || contact.counted || target === null) return;
+  contact.counted = true;
+  if (!contact.left) overByPointer.set(event.pointerId, target);
+  sendTouch(event.pointerId, target);
 }
 
 /** A pointer that left the window is over nothing; coming back is a new entry. */
 function onPointerOut(event: PointerEvent): void {
   if (event.relatedTarget !== null) return;
-  leavePicturePress(event.pointerId);
+  leavePictureContact(event.pointerId);
   pointerOverTouchable(event.pointerId, null);
   positionByPointer.set(event.pointerId, null);
 }
@@ -314,7 +345,7 @@ function onPointerOut(event: PointerEvent): void {
 /** A lifted finger stops touching; its next contact is a new touch. */
 function onPointerEnd(event: PointerEvent): void {
   if (event.pointerType !== "touch" || isPressCancel(event)) return;
-  leavePicturePress(event.pointerId);
+  leavePictureContact(event.pointerId);
   overByPointer.delete(event.pointerId);
   positionByPointer.delete(event.pointerId);
 }
@@ -331,8 +362,9 @@ const listeners: [string, (event: PointerEvent) => void][] = [
 /** Of what a seat replays, only the press is news: the rest was heard on the picture as it happened. */
 function trackPointer(event: Event): void {
   const pointer = event as PointerEvent;
-  if (isSeatReplay(event)) {
-    if (event.type === "pointerdown") onReplayedPress(pointer);
+  const original = seatReplayOf(event);
+  if (original) {
+    if (event.type === "pointerdown") onReplayedPress(pointer, original);
     return;
   }
   for (const [type, listener] of listeners) if (type === event.type) listener(pointer);
@@ -368,6 +400,6 @@ export function retainTouchTracking(): () => void {
     consumedEnd = undefined;
     overByPointer.clear();
     positionByPointer.clear();
-    picturePresses.clear();
+    pictureContacts.clear();
   };
 }

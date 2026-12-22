@@ -14,6 +14,7 @@ vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
 }));
 
 const { useFitSeatZoom } = await import("../useFitSeatZoom.ts");
+const { picturedElement } = await import("../seatActivation.ts");
 const { retainTouchTracking, UN_TOUCH_ATTRIBUTE } = await import("../../../game/unTouch.ts");
 
 const touchOf = (objectId: number): GameAction => ({
@@ -53,7 +54,8 @@ describe("Un-card touches through a seat's still picture", () => {
     dispatched.length = 0;
     vi.useFakeTimers();
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      const [x, y, width, height] = (this.getAttribute("data-rect") ?? "0,0,0,0").split(",").map(Number);
+      // The picture is drawn where the seat was.
+      const [x, y, width, height] = ((picturedElement(this) ?? this).getAttribute("data-rect") ?? "0,0,0,0").split(",").map(Number);
       return new DOMRect(x, y, width, height);
     });
     release = retainTouchTracking();
@@ -73,12 +75,15 @@ describe("Un-card touches through a seat's still picture", () => {
     const live = [...getByTestId("content").querySelectorAll("button")];
     const outside = getByTestId("outside");
     const hold = () => container.querySelector<HTMLElement>("[data-seat-hold]");
-    const at = (x: number) => (x < 55 ? 0 : 1);
+    // Between and past the two cards there is only their row.
+    const under = (root: Element, x: number) => (x < 50 || (x >= 60 && x < 110)
+      ? root.querySelectorAll("button")[x < 50 ? 0 : 1]
+      : root.querySelectorAll("button")[0].parentElement!.parentElement!);
     // The picture is what a hit test finds, unless it is out of the way.
     vi.spyOn(document, "elementFromPoint").mockImplementation((x) => {
       if (x >= 300) return outside;
       const picture = hold();
-      return picture && picture.style.display !== "none" ? picture.querySelectorAll("button")[at(x)] : live[at(x)];
+      return picture && picture.style.display !== "none" ? under(picture, x) : under(getByTestId("content"), x);
     });
     const pointer = (type: string, x: number, pointerId: number, pointerType: string) => {
       document.elementFromPoint(x, 10)!.dispatchEvent(new PointerEvent(type, {
@@ -182,7 +187,7 @@ describe("Un-card touches through a seat's still picture", () => {
     expect(dispatched, "the return to the window").toEqual([touchOf(1), touchOf(2), touchOf(2)]);
   });
 
-  it("keeps the card outside through a drag back onto the picture before the replay", async () => {
+  it("counts a return to the card outside after a drag back onto the picture before the replay", async () => {
     const { mouse } = await setup();
     mouse("pointerover", 70);
     mouse("pointermove", 70);
@@ -192,7 +197,61 @@ describe("Un-card touches through a seat's still picture", () => {
     await pass(60);
     expect(dispatched).toEqual([touchOf(1), touchOf(4), touchOf(2)]);
     mouse("pointermove", 311);
-    expect(dispatched, "still the one contact with the card outside").toHaveLength(3);
+    expect(dispatched, "the mouse left the card outside and came back").toEqual([touchOf(1), touchOf(4), touchOf(2), touchOf(4)]);
+  });
+
+  it("counts each card once when one mouse clicks two of them before the replay", async () => {
+    const { hold, mouse } = await setup();
+    mouse("pointerdown", 10);
+    mouse("pointerup", 10);
+    mouse("pointerover", 70);
+    mouse("pointermove", 70);
+    mouse("pointerdown", 70);
+    mouse("pointerup", 70);
+    expect(dispatched).toEqual([touchOf(1)]);
+
+    await pass(400);
+    expect(hold()).toBeNull();
+    expect(dispatched).toEqual([touchOf(1), touchOf(2)]);
+    mouse("pointerover", 71);
+    mouse("pointermove", 71);
+    expect(dispatched, "still the one contact with the second card").toHaveLength(2);
+  });
+
+  it("counts two quick presses on one card as one touch, also when the mouse has left", async () => {
+    const { mouse } = await setup();
+    mouse("pointerover", 70);
+    mouse("pointermove", 70);
+    for (const type of ["pointerdown", "pointerup", "pointerdown", "pointerup", "pointerout"]) mouse(type, 70);
+    await pass(400);
+    expect(dispatched).toEqual([touchOf(1), touchOf(2)]);
+  });
+
+  it("counts a return to the card from blank space on the picture, and not a still mouse", async () => {
+    const { hold, live, mouse } = await setup();
+    const uncover = () => live[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    mouse("pointermove", 11);
+    mouse("pointerover", 55);
+    mouse("pointermove", 55);
+    uncover();
+    expect(hold()).toBeNull();
+    mouse("pointerover", 55);
+    mouse("pointermove", 55);
+    expect(dispatched).toEqual([touchOf(1)]);
+    mouse("pointerover", 10);
+    mouse("pointermove", 10);
+    expect(dispatched).toEqual([touchOf(1), touchOf(1)]);
+  });
+
+  it("keeps the one contact while the picture comes and goes under a mouse that stays on the card", async () => {
+    const { hold, live, mouse } = await setup();
+    mouse("pointerover", 10);
+    mouse("pointermove", 11);
+    live[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(hold()).toBeNull();
+    mouse("pointerover", 11);
+    mouse("pointermove", 12);
+    expect(dispatched).toEqual([touchOf(1)]);
   });
 
   it("counts one touch for a finger's press through the picture, and one for its next tap", async () => {
