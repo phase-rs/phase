@@ -30,9 +30,9 @@ const touchOf = (objectId: number): GameAction => ({
 });
 
 /** Two touchable Vile Biles in a seat, and a third outside it; a land past its row's edge makes the seat fit itself. */
-function Seat({ cards = "1,2,3" }: { cards?: string }) {
+function Seat({ fits = true }: { fits?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  useFitSeatZoom(ref, true, cards);
+  useFitSeatZoom(ref, fits, "1,2,3");
   const touchable = (id: number) => ({ "data-permanent-card": id, "data-object-incarnation": 0, [UN_TOUCH_ATTRIBUTE]: id });
   return (<>
     <div data-play-surface="0" data-rect="0,0,200,200">
@@ -134,7 +134,7 @@ describe("Un-card touches through a seat's still picture", () => {
       expect(hold()).not.toBe(before);
     };
     await picture();
-    return { hold, live, mouse, finger, picture, refit: () => rerender(<Seat cards="1,2,3,4" />) };
+    return { hold, live, mouse, finger, picture, startOver: () => { rerender(<Seat fits={false} />); rerender(<Seat />); } };
   }
 
   it("does not touch the card the picture uncovers under a mouse that stopped over the picture", async () => {
@@ -557,7 +557,12 @@ describe("Un-card touches through a seat's still picture", () => {
     const ENDINGS: [string, (scene: Scene) => Promise<void> | void][] = [
       ["its press is complete", letGo],
       ["a key takes it down", ({ live }) => { live[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })); }],
-      ["the seat is fitted again for another card", async ({ refit }) => { refit(); await pass(5000); }],
+      ["its release is never seen", () => pass(5000)],
+      ["the seat's fitting starts over", async ({ hold, startOver }) => {
+        startOver();
+        expect(hold()).toBeNull();
+        await pass(5000);
+      }],
       ["the turn changes under the press", async (scene) => { install(5, 20); await letGo(scene); }],
       ["an undo comes under the press", async (scene) => { useGameStore.setState({ rewindCount: 1 }); await letGo(scene); }],
     ];
