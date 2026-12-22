@@ -6623,8 +6623,8 @@ impl ResolutionStack {
 /// Version 27 decides every entry replacement of a multi-member battlefield
 /// batch in staged approval, against the pre-entry board and the life totals
 /// from before the batch's first choice. Earlier writers delivered those
-/// members one at a time; their paused batches whose remaining entrants a
-/// conditional replacement could decide are refused
+/// members one at a time; their paused batches whose remaining entrants that
+/// order could decide wrongly are refused
 /// (`refuse_legacy_unstaged_battlefield_batches`).
 pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 27;
 
@@ -8659,18 +8659,17 @@ const LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESTORE_ERROR: &str = "RESTORE_INCOMPATI
 /// replacements were checked after the earlier members had entered, after
 /// their life payments (Breeding Pool) and after their post-entry effects
 /// (Land Equilibrium's sacrifice). The save records neither the board nor the
-/// life totals from before the cards entered together. A conditional entry
-/// replacement on a member still to deliver (Hinterland Harbor, Lakeside
-/// Shack, or Land Equilibrium itself) would be checked against a board and
-/// life totals that earlier members already changed, and a member that needs
-/// the pre-entry board (Devour, counts of other permanents, Clone) cannot get
-/// it when the save captured none. Such a save is refused at load.
+/// life totals from before the cards entered together. A remaining member
+/// would be decided wrongly by a replacement that
+/// [`may_misdecide_legacy_entry`] names, and a member that needs the pre-entry
+/// board (Devour, counts of other permanents, Clone) cannot get it when the
+/// save captured none. Such a save is refused at load.
 ///
 /// Every other pause resumes unchanged: a lone entrant, a batch whose
-/// entrants have all been delivered, or remaining entrants whose entry no
-/// conditional replacement can decide and whose pre-entry board the save
-/// already carries (a Devour cohort). Staged batches decide every member
-/// before delivery and are not affected.
+/// entrants have all been delivered, or remaining entrants that no such
+/// replacement reaches and whose pre-entry board the save already carries (a
+/// Devour cohort). Staged batches decide every member before delivery and are
+/// not affected.
 fn refuse_legacy_unstaged_battlefield_batches(state: &GameState) -> Result<(), String> {
     for frame in state.resolution_stack.frames.iter() {
         let ResolutionFrame::BatchDelivery(batch) = frame else {
@@ -8736,34 +8735,76 @@ fn refuse_legacy_unstaged_battlefield_batches(state: &GameState) -> Result<(), S
         if undelivered.is_empty() || entered.len() + undelivered.len() < 2 {
             continue;
         }
-        // CR 614.12: a conditional replacement that could modify how a
-        // remaining member enters — its own (check lands, Lakeside Shack) or
-        // another permanent's (Land Equilibrium).
-        let has_conditional_entry_replacement = |id: &ObjectId| {
-            state.objects.get(id).is_some_and(|object| {
-                object.replacement_definitions.iter_all().any(|def| {
-                    matches!(
-                        def.event,
-                        crate::types::replacements::ReplacementEvent::Moved
-                    ) && def.condition.is_some()
-                })
-            })
-        };
-        let conditional_entry = undelivered
+        let co_entrants: HashSet<ObjectId> = entered.iter().chain(&undelivered).copied().collect();
+        let co_entrant_decides = co_entrants
             .iter()
-            .chain(state.battlefield.iter())
-            .any(has_conditional_entry_replacement);
+            .filter_map(|id| state.objects.get(id))
+            .flat_map(|object| object.replacement_definitions.iter_all())
+            .any(|def| may_misdecide_legacy_entry(def, LegacyEntrySource::CoEntrant));
+        // Every store the replacement lookup reads an entry replacement from:
+        // functioning object definitions (battlefield permanents, emblems) and
+        // the floating ones a spell or ability installed.
+        let resident_decides = crate::game::functioning_abilities::active_replacements(state)
+            .filter(|(_, source, def)| {
+                crate::game::functioning_abilities::replacement_functions_in_zone(source, def)
+            })
+            .map(|(_, _, def)| def)
+            .chain(crate::game::replacement::live_floating_replacements(state).map(|(_, def)| def))
+            .any(|def| may_misdecide_legacy_entry(def, LegacyEntrySource::Resident));
         // CR 614.12 + CR 614.13a: a remaining member that reads the pre-entry
         // board, from a save that never captured it.
         let missing_pre_entry_board = batch.pre_entry_battlefield.is_none()
             && undelivered.iter().any(|id| {
                 crate::game::engine_replacement::object_needs_pre_entry_battlefield(state, *id)
             });
-        if conditional_entry || missing_pre_entry_board {
+        if co_entrant_decides || resident_decides || missing_pre_entry_board {
             return Err(LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESTORE_ERROR.to_string());
         }
     }
     Ok(())
+}
+
+/// Where a replacement that could modify a legacy batch's entry comes from.
+#[derive(Clone, Copy)]
+enum LegacyEntrySource {
+    /// A card entering in the batch itself.
+    CoEntrant,
+    /// A permanent, emblem or floating effect that already existed.
+    Resident,
+}
+
+/// CR 614.12: whether delivering a legacy batch one member at a time could let
+/// `def` decide a remaining member's entry differently from deciding all of
+/// them together.
+///
+/// A co-entrant's replacement for other objects must not reach them at all, and
+/// its own condition would see the members delivered before it. An existing
+/// source's replacement reaches the members either way, so it matters only when
+/// it reads the game state (a condition, or a counter count: Land Equilibrium,
+/// Gev, Scaled Scorch). Its self-replacement reaches no member.
+fn may_misdecide_legacy_entry(
+    def: &crate::types::ability::ReplacementDefinition,
+    source: LegacyEntrySource,
+) -> bool {
+    use crate::types::replacements::ReplacementEvent;
+    if !matches!(
+        def.event,
+        ReplacementEvent::Moved | ReplacementEvent::ChangeZone
+    ) || def
+        .destination_zone
+        .is_some_and(|zone| zone != Zone::Battlefield)
+    {
+        return false;
+    }
+    let self_only = def.valid_card == Some(crate::types::ability::TargetFilter::SelfRef);
+    match source {
+        LegacyEntrySource::CoEntrant => !self_only || def.condition.is_some(),
+        LegacyEntrySource::Resident => {
+            !self_only
+                && (def.condition.is_some()
+                    || crate::game::engine_replacement::replacement_puts_dynamic_counters(def))
+        }
+    }
 }
 
 fn legacy_reveal_readers(

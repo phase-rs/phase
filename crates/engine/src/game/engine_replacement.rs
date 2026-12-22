@@ -212,20 +212,22 @@ pub(crate) fn is_devour_sacrifice_for_ability(
 pub(crate) fn object_has_pre_entry_population_replacement(state: &GameState, id: ObjectId) -> bool {
     state.objects.get(&id).is_some_and(|obj| {
         obj.replacement_definitions.iter_all().any(|def| {
-            def.valid_card == Some(TargetFilter::SelfRef) && {
-                let mut current = def.execute.as_deref();
-                let mut dynamic = false;
-                while let Some(exec) = current {
-                    dynamic |= matches!(
-                        &*exec.effect,
-                        Effect::PutCounter { count, .. }
-                            if !matches!(count, crate::types::ability::QuantityExpr::Fixed { .. })
-                    );
-                    current = exec.sub_ability.as_deref();
-                }
-                dynamic
-            }
+            def.valid_card == Some(TargetFilter::SelfRef) && replacement_puts_dynamic_counters(def)
         })
+    })
+}
+
+/// CR 614.1c: whether `def` makes an object enter with a number of counters
+/// read from the game state rather than a printed constant.
+pub(crate) fn replacement_puts_dynamic_counters(
+    def: &crate::types::ability::ReplacementDefinition,
+) -> bool {
+    std::iter::successors(def.execute.as_deref(), |exec| exec.sub_ability.as_deref()).any(|exec| {
+        matches!(
+            &*exec.effect,
+            Effect::PutCounter { count, .. }
+                if !matches!(count, crate::types::ability::QuantityExpr::Fixed { .. })
+        )
     })
 }
 

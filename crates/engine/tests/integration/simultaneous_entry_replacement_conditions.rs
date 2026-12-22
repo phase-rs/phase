@@ -24,8 +24,8 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     BatchCompletion, CastPaymentMode, GameState, PendingBatchDeliveries,
-    PendingBatchZoneMoveRequest, PendingZoneChangeDelivery, PersistedGameState, WaitingFor,
-    ZoneDeliveryExileTracking,
+    PendingBatchZoneMoveRequest, PendingZoneChangeDelivery, PersistedGameState,
+    StagedBatchMemberState, WaitingFor, ZoneDeliveryExileTracking, ZoneMoveCompletion,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::KeywordKind;
@@ -33,6 +33,7 @@ use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::{EtbTapState, ProposedEvent};
+use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 use std::collections::HashSet;
 
@@ -1181,6 +1182,353 @@ fn v0_147_1_save_paused_with_a_co_entrant_to_deliver_is_refused() {
         let wire = rewrite_dig_pause_as_v0_147_1_save(&mut runner, spell, &[], pool, &[harbor]);
         assert_battlefield_batch_save_refused(&wire, label);
     }
+}
+
+/// v0.147.1 pause of Genesis Ultimatum at Breeding Pool's payment prompt, with
+/// Pool and then `rest` still to enter. P1 casts; `setup` adds what else the
+/// board needs. Returns the runner holding the rewritten legacy state.
+struct LegacyPoolPause {
+    runner: GameRunner,
+    spell: ObjectId,
+    pool: ObjectId,
+    rest: Vec<ObjectId>,
+}
+
+impl LegacyPoolPause {
+    fn new(setup: impl FnOnce(&mut GameScenario), rest: &[&str]) -> Self {
+        let mut pause = Self::staged(setup, rest);
+        rewrite_dig_pause_as_v0_147_1_save(
+            &mut pause.runner,
+            pause.spell,
+            &[],
+            pause.pool,
+            &pause.rest,
+        );
+        pause
+    }
+
+    /// The same pause as this engine holds it, before the legacy rewrite.
+    fn staged(setup: impl FnOnce(&mut GameScenario), rest: &[&str]) -> Self {
+        let db = crate::support::shared_card_db().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        setup(&mut scenario);
+        add_ultimatum_moxen(&mut scenario, P1);
+        let pool = scenario.add_real_card(P1, "Breeding Pool", Zone::Library, db);
+        let rest: Vec<ObjectId> = rest
+            .iter()
+            .map(|name| scenario.add_real_card(P1, name, Zone::Library, db))
+            .collect();
+        let spell = scenario.add_real_card(P1, "Genesis Ultimatum", Zone::Hand, db);
+        let mut runner = scenario.build();
+        set_active_player(&mut runner, P1);
+        let mut kept = vec![pool];
+        kept.extend_from_slice(&rest);
+        place_on_library_top(&mut runner, P1, &kept);
+        cast_spell(&mut runner, spell, "legacy pause");
+        advance_dig_to_breeding_pool_payment(&mut runner, P1, &kept, pool, "legacy pause");
+        Self {
+            runner,
+            spell,
+            pool,
+            rest,
+        }
+    }
+
+    /// The v0.147.1 wire after `edit` reshapes the paused batch frame.
+    fn wire_with(&mut self, edit: impl FnOnce(&mut PendingBatchDeliveries)) -> String {
+        let state = self.runner.state_mut();
+        let mut batch = state
+            .resolution_stack
+            .take_active_batch_delivery()
+            .expect("the batch owns the active frame")
+            .expect("batch exists");
+        edit(&mut batch);
+        state.push_batch_delivery(batch);
+        self.wire()
+    }
+
+    fn wire(&self) -> String {
+        declare_v0_147_1_wire(
+            &serde_json::to_string(&PersistedGameState::capture(self.runner.state().clone()))
+                .expect("save serializes"),
+        )
+    }
+}
+
+fn assert_legacy_save_loads(wire: &str, label: &str) {
+    serde_json::from_str::<PersistedGameState>(wire)
+        .unwrap_or_else(|e| panic!("{label}: deserializes: {e}"))
+        .into_game_state()
+        .map(|_| ())
+        .unwrap_or_else(|e| panic!("{label}: restores: {e}"));
+}
+
+/// The caster controls seven basic lands; the opponent controls eight and Land
+/// Equilibrium, which starts to apply once Breeding Pool is the eighth.
+fn seven_lands_against_land_equilibrium(scenario: &mut GameScenario) {
+    let db = crate::support::shared_card_db().unwrap();
+    for _ in 0..7 {
+        scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+    }
+    for _ in 0..8 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Land Equilibrium", Zone::Battlefield, db);
+}
+
+fn land_equilibrium_id(state: &GameState) -> ObjectId {
+    *state
+        .battlefield
+        .iter()
+        .find(|id| state.objects[id].name == "Land Equilibrium")
+        .expect("Land Equilibrium is on the battlefield")
+}
+
+/// CR 614.12: an existing source's conditional entry replacement refuses the
+/// save even though no card still to enter has one, wherever the replacement
+/// lookup reads it from: a permanent, an emblem, or a floating definition.
+#[test]
+fn v0_147_1_save_is_refused_for_an_existing_conditional_entry_replacement() {
+    #[derive(Clone, Copy, Debug)]
+    enum Store {
+        Permanent,
+        Emblem,
+        Floating,
+    }
+    for store in [Store::Permanent, Store::Emblem, Store::Floating] {
+        for event in [ReplacementEvent::Moved, ReplacementEvent::ChangeZone] {
+            let label = format!("{store:?} {event}");
+            let mut pause = LegacyPoolPause::new(seven_lands_against_land_equilibrium, &["Forest"]);
+            let state = pause.runner.state_mut();
+            let source = land_equilibrium_id(state);
+            let mut definitions: Vec<_> = state.objects[&source]
+                .replacement_definitions
+                .iter_all()
+                .cloned()
+                .collect();
+            assert!(
+                definitions.iter().any(|def| def.condition.is_some()),
+                "{label}: reach: Land Equilibrium's replacement is conditional"
+            );
+            for def in &mut definitions {
+                def.event = event.clone();
+            }
+            let object = state.objects.get_mut(&source).unwrap();
+            object.base_replacement_definitions = Default::default();
+            object.replacement_definitions = Default::default();
+            match store {
+                Store::Permanent | Store::Emblem => {
+                    for def in definitions {
+                        object.replacement_definitions.push(def);
+                    }
+                    if matches!(store, Store::Emblem) {
+                        object.is_emblem = true;
+                        object.zone = Zone::Command;
+                        state.battlefield.retain(|id| *id != source);
+                        state.command_zone.push_back(source);
+                    }
+                }
+                Store::Floating => state.pending_damage_replacements.extend(definitions),
+            }
+            assert_battlefield_batch_save_refused(&pause.wire(), &label);
+        }
+    }
+}
+
+/// CR 614.12: Gev's unconditional replacement counts opponents who lost life,
+/// which a co-entrant's life payment can change, so an existing Gev refuses the
+/// save; a Gev entering with the batch must not reach its co-entrants at all,
+/// so it refuses the save too.
+#[test]
+fn v0_147_1_save_is_refused_for_an_entry_replacement_for_other_permanents() {
+    let db = crate::support::shared_card_db().unwrap();
+    let existing = LegacyPoolPause::new(
+        |scenario| {
+            scenario.add_real_card(P1, "Gev, Scaled Scorch", Zone::Battlefield, db);
+        },
+        &["Grizzly Bears"],
+    );
+    assert_battlefield_batch_save_refused(&existing.wire(), "existing Gev");
+
+    let co_entering = LegacyPoolPause::new(|_| {}, &["Gev, Scaled Scorch", "Grizzly Bears"]);
+    assert_battlefield_batch_save_refused(&co_entering.wire(), "co-entering Gev");
+}
+
+/// CR 614.12a + CR 614.13a: a card still to enter that needs the pre-entry
+/// board (Clone) refuses a save that never captured it, whether the batch
+/// lists it as a request or as a plain id; a captured board lets it load.
+#[test]
+fn v0_147_1_save_is_refused_only_when_a_needed_pre_entry_board_is_missing() {
+    let mut pause = LegacyPoolPause::new(|_| {}, &["Clone"]);
+    assert_battlefield_batch_save_refused(&pause.wire(), "Clone as a request");
+
+    let clone = pause.rest[0];
+    let as_ids = pause.wire_with(|batch| {
+        batch.requests.clear();
+        batch.remaining = vec![clone];
+    });
+    assert_battlefield_batch_save_refused(&as_ids, "Clone as a plain id");
+
+    let board: HashSet<ObjectId> = pause.runner.state().battlefield.iter().copied().collect();
+    let captured = pause.wire_with(|batch| batch.pre_entry_battlefield = Some(board));
+    assert_legacy_save_loads(&captured, "Clone with a captured board");
+}
+
+/// CR 614.12: what counts as a card entering with another. A card that already
+/// entered counts, including one recorded only on the paused delivery; a card
+/// bound for another zone does not; and once every card has entered there is
+/// nothing left to decide.
+#[test]
+fn v0_147_1_save_refusal_counts_the_cards_entering_the_battlefield() {
+    // Forest already entered, Breeding Pool alone still to enter.
+    let mut pause = LegacyPoolPause::new(seven_lands_against_land_equilibrium, &["Forest"]);
+    let forest = pause.rest[0];
+    let state = pause.runner.state_mut();
+    let mut events = Vec::new();
+    engine::game::zones::move_to_zone(state, forest, Zone::Battlefield, &mut events);
+    let entered = pause.wire_with(|batch| {
+        batch
+            .logical_zone_change_group
+            .append_delivery_events(&events)
+            .expect("record the delivered Forest");
+        batch.requests.clear();
+        batch.remaining.clear();
+    });
+    assert_battlefield_batch_save_refused(&entered, "one entered, one to come");
+
+    // Forest entered but recorded only on a finished paused delivery, Plains
+    // still to come.
+    let mut pause =
+        LegacyPoolPause::new(seven_lands_against_land_equilibrium, &["Forest", "Plains"]);
+    let forest = pause.rest[0];
+    let mut events = Vec::new();
+    engine::game::zones::move_to_zone(
+        pause.runner.state_mut(),
+        forest,
+        Zone::Battlefield,
+        &mut events,
+    );
+    let paused_only = pause.wire_with(|batch| {
+        let paused = batch.paused_current.as_mut().expect("paused delivery");
+        paused.delivery_events = events;
+        paused.terminal_completion = Some(ZoneMoveCompletion::Moved);
+        batch.requests.retain(|request| request.object_id != forest);
+    });
+    assert_battlefield_batch_save_refused(&paused_only, "entered on the paused delivery");
+
+    // Breeding Pool alone, already moved but still paused: it is one card, not
+    // one entered and one to come.
+    let mut pause = LegacyPoolPause::new(seven_lands_against_land_equilibrium, &["Forest"]);
+    let pool = pause.pool;
+    let mut events = Vec::new();
+    engine::game::zones::move_to_zone(
+        pause.runner.state_mut(),
+        pool,
+        Zone::Battlefield,
+        &mut events,
+    );
+    let moved = pause.wire_with(|batch| {
+        batch
+            .paused_current
+            .as_mut()
+            .expect("paused delivery")
+            .delivery_events = events;
+        batch.requests.clear();
+        batch.remaining.clear();
+    });
+    assert_legacy_save_loads(&moved, "a lone entrant that has moved");
+
+    // Forest bound for the graveyard, as a plain id and as a request.
+    let mut pause = LegacyPoolPause::new(seven_lands_against_land_equilibrium, &["Forest"]);
+    let forest = pause.rest[0];
+    let request = pause.wire_with(|batch| batch.requests[0].destination = Zone::Graveyard);
+    assert_legacy_save_loads(&request, "request to the graveyard");
+    let plain = pause.wire_with(|batch| {
+        batch.requests.clear();
+        batch.remaining = vec![forest];
+        batch.destination = Zone::Graveyard;
+    });
+    assert_legacy_save_loads(&plain, "plain id to the graveyard");
+
+    // Forest and Plains both entered and nothing is left to enter.
+    let mut pause =
+        LegacyPoolPause::new(seven_lands_against_land_equilibrium, &["Forest", "Plains"]);
+    let mut events = Vec::new();
+    for &id in &pause.rest {
+        engine::game::zones::move_to_zone(
+            pause.runner.state_mut(),
+            id,
+            Zone::Battlefield,
+            &mut events,
+        );
+    }
+    let done = pause.wire_with(|batch| {
+        let paused = batch.paused_current.as_mut().expect("paused delivery");
+        paused.delivery_events = events;
+        paused.terminal_completion = Some(ZoneMoveCompletion::Moved);
+        batch.requests.clear();
+        batch.remaining.clear();
+    });
+    assert_legacy_save_loads(&done, "every card delivered");
+}
+
+/// Narrowness: a save loads when no replacement can tell delivering one card at
+/// a time from delivering them together. A self-replacement on an existing
+/// permanent (Hinterland Harbor), a co-entrant's replacement for another
+/// destination (Rest in Peace), and a card outside the battlefield (Gev in
+/// hand) reach no card still to enter.
+#[test]
+fn v0_147_1_save_loads_beside_replacements_that_reach_no_entrant() {
+    let pause = LegacyPoolPause::new(
+        |scenario| {
+            let db = crate::support::shared_card_db().unwrap();
+            scenario.add_real_card(P1, "Hinterland Harbor", Zone::Battlefield, db);
+            scenario.add_real_card(P1, "Gev, Scaled Scorch", Zone::Hand, db);
+        },
+        &["Forest", "Rest in Peace"],
+    );
+    assert_legacy_save_loads(&pause.wire(), "unrelated replacements");
+}
+
+/// A staged batch decides every card before any of them enters, and v0.147.1
+/// already staged some (mass `ChangeZone` returns), so a staged save at that
+/// wire version loads even with cards listed as still undecided beside a
+/// conditional entry replacement.
+#[test]
+fn v0_147_1_wire_staged_batch_save_loads() {
+    let mut pause = LegacyPoolPause::staged(
+        seven_lands_against_land_equilibrium,
+        &["Hinterland Harbor", "Forest"],
+    );
+    // Return every card but Pool, whose choice is open, to undecided, as the
+    // scheduler holds members it has not consulted.
+    let pool = pause.pool;
+    let wire = pause.wire_with(|batch| {
+        let staged = batch
+            .staged
+            .as_mut()
+            .expect("reach: the Dig batch is staged");
+        for member in &mut staged.members {
+            if member.request.object_id == pool {
+                continue;
+            }
+            member.state = StagedBatchMemberState::Unconsulted;
+            member.approved_event = None;
+            member.pending_outcome = None;
+            member.approved_post_replacement = None;
+            member.held_decision = None;
+        }
+        batch.requests = staged
+            .members
+            .iter()
+            .filter(|member| member.state == StagedBatchMemberState::Unconsulted)
+            .map(|member| member.request.clone())
+            .collect();
+        batch.remaining = batch.requests.iter().map(|r| r.object_id).collect();
+        assert_eq!(batch.requests.len(), 2, "reach: two cards undecided");
+    });
+    assert_legacy_save_loads(&wire, "staged batch");
 }
 
 /// Control for the refusal above: a v0.147.1 save of Genesis Ultimatum that
