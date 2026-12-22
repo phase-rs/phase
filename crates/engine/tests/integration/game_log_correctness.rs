@@ -4184,6 +4184,74 @@ fn a_face_up_token_exiled_before_a_choice_keeps_its_picture() {
     assert_eq!(row.token_image_ref, picture);
 }
 
+/// Returns P0's Goblin `token` to P0's hand with Recoil, stops at the discard choice and returns
+/// the token's move row. P0 must hold another card, or there is no choice. State-based actions
+/// wait for it (CR 704.3), so the token is still in `objects`, face up in the hand.
+fn hand_row_while_recoil_waits(
+    runner: &mut GameRunner,
+    recoil: ObjectId,
+    token: ObjectId,
+) -> GameLogEntry {
+    let before = runner.state().clone();
+    let outcome = runner.cast(recoil).target_object(token).resolve();
+    assert!(
+        matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::DiscardChoice { player, cards, .. }
+                if *player == P0 && cards.contains(&token)
+        ),
+        "expected the discard choice, got {:?}",
+        outcome.final_waiting_for()
+    );
+    let waiting = &outcome.state().objects[&token];
+    assert_eq!(waiting.zone, Zone::Hand);
+    assert!(!waiting.face_down);
+    resolve_log_entries(outcome.events(), &before, outcome.state())
+        .into_iter()
+        .find(|row| is_move_line(row, token, Zone::Battlefield, Zone::Hand, Some("Goblin")))
+        .expect("the move row names the Goblin")
+}
+
+/// CR 400.2: the hand is hidden, but the token left the battlefield in public, so its move row
+/// keeps its picture.
+#[test]
+fn a_face_up_token_returned_to_hand_before_a_choice_keeps_its_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[(P0, "Recoil"), (P0, "Grizzly Bears")],
+        &[(P0, ManaColor::Blue, 2), (P0, ManaColor::Black, 1)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    let picture = token_image(runner.state(), token);
+    assert!(picture.is_some());
+
+    let row = hand_row_while_recoil_waits(&mut runner, hand[0], token);
+    assert_eq!(row.token_image_ref, picture);
+}
+
+/// CR 708.9: a face-down token is revealed as it returns to hand, but it left face down, so its
+/// move row carries no picture.
+#[test]
+fn a_face_down_token_returned_to_hand_before_a_choice_gives_no_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[
+            (P0, "Cyber Conversion"),
+            (P0, "Recoil"),
+            (P0, "Grizzly Bears"),
+        ],
+        &[(P0, ManaColor::Blue, 4), (P0, ManaColor::Black, 1)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    runner.cast(hand[0]).target_object(token).resolve();
+    assert_hides_its_picture(runner.state(), token);
+
+    let row = hand_row_while_recoil_waits(&mut runner, hand[1], token);
+    let departed = departed_context(runner.state(), token);
+    assert!(departed.lki.token_image_ref.is_some());
+    assert_eq!(row.token_image_ref, None);
+}
+
 /// CR 708.2 + CR 707.2: Mirrorweave on a face-down Goblin makes a Soldier token a nameless copy
 /// that is still face up. Its attack row has no name and no picture.
 #[test]

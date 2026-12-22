@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::game::combat::AttackTarget;
-use crate::game::game_object::DisplaySource;
+use crate::game::game_object::{DisplaySource, GameObject};
 use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
 use crate::types::ability::{AbilityTag, KeywordAction, TargetRef};
@@ -268,6 +268,15 @@ impl<'a> BatchIndex<'a> {
         let moves = self.moves.get(&object_id)?;
         moves.get(moves.partition_point(|&(position, ..)| position < from_index))
     }
+
+    /// The record of the object's last move from the battlefield in this batch.
+    fn last_battlefield_departure(&self, object_id: ObjectId) -> Option<&'a ZoneChangeRecord> {
+        self.moves
+            .get(&object_id)?
+            .iter()
+            .rev()
+            .find_map(|&(_, from, record)| (from == Some(Zone::Battlefield)).then_some(record))
+    }
 }
 
 fn departed_face_down(record: &ZoneChangeRecord) -> bool {
@@ -411,31 +420,33 @@ fn first_named_token_image(
     let live = after.objects.get(&object_id);
     // CR 708.2 + CR 612.8: an effect can name a face-down permanent, so its name alone
     // doesn't make it public.
-    // CR 400.2: a token can also wait, named, in a hidden zone (a Horde library).
-    if live.is_some_and(|object| !object.is_token || object.face_down || !object.zone.is_public()) {
+    if live.is_some_and(|object| !object.is_token || object.face_down) {
         return None;
     }
-    if live.is_none_or(|object| object.zone != Zone::Battlefield) {
-        // CR 704.5d: a token that left the battlefield stays in `objects` until state-based
-        // actions remove it, already turned face up and with its own name back. So its departure
-        // record answers first, there or gone. The batch's own record comes before the turn's: a
-        // turn that starts later in the batch clears the turn's records.
-        let departure = batch
-            .moves
-            .get(&object_id)
-            .and_then(|moves| {
-                moves
-                    .iter()
-                    .rev()
-                    .find(|(_, from, _)| *from == Some(Zone::Battlefield))
-            })
-            .map(|&(_, _, record)| record)
-            .or_else(|| terminal_battlefield_departure_row(after, object_id));
-        if let Some(record) = departure {
-            return departed_token_image(record, name);
+    let live_image = || live.and_then(|object| live_token_image(object, name));
+    // CR 704.5d: a token that left the battlefield stays in `objects` until state-based actions
+    // remove it, already turned face up and with its own name back. So off the battlefield its
+    // departure record, if there is one, decides instead of the object.
+    let batch_departure = batch.last_battlefield_departure(object_id);
+    let departure = match live.map(|object| object.zone) {
+        Some(Zone::Battlefield) => return live_image(),
+        // CR 400.2: a token in a hidden zone (a hand, a Horde library) shows only the picture it
+        // publicly left the battlefield with in this batch.
+        Some(zone) if !zone.is_public() => {
+            return batch_departure.and_then(|record| departed_token_image(record, name));
         }
+        // The batch's own record comes before the turn's: a turn that starts later in the batch
+        // clears the turn's records.
+        _ => batch_departure.or_else(|| terminal_battlefield_departure_row(after, object_id)),
+    };
+    match departure {
+        Some(record) => departed_token_image(record, name),
+        None => live_image(),
     }
-    let object = live?;
+}
+
+/// The picture the board shows for a live face-up token, if `name` names it.
+fn live_token_image(object: &GameObject, name: &str) -> Option<TokenImageRef> {
     let shown = object.display_source == DisplaySource::Token && object.name == name;
     shown.then(|| object.token_image_ref.clone()).flatten()
 }
@@ -5338,6 +5349,36 @@ mod tests {
 
         state.objects.get_mut(&token).unwrap().zone = Zone::Battlefield;
         assert_eq!(row_picture(&state, &row), Some(goblin_picture()));
+    }
+
+    /// CR 400.2: a token in a hidden zone shows the picture it left the battlefield with in this
+    /// batch, and nothing from a departure earlier in the turn.
+    #[test]
+    fn a_token_in_a_hidden_zone_shows_only_this_batchs_departure() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let record = state.objects[&token].snapshot_for_zone_change(
+            token,
+            Some(Zone::Battlefield),
+            Zone::Hand,
+        );
+        state.objects.get_mut(&token).unwrap().zone = Zone::Hand;
+        state.zone_changes_this_turn.push_back(record.clone());
+        assert!(terminal_battlefield_departure_row(&state, token).is_some());
+        let row = [card(token, "Goblin")];
+        assert_eq!(row_picture(&state, &row), None);
+
+        let events = [GameEvent::ZoneChanged {
+            object_id: token,
+            from: Some(Zone::Battlefield),
+            to: Zone::Hand,
+            record: Box::new(record),
+        }];
+        let batch = BatchIndex::new(&events, &state);
+        assert_eq!(
+            first_named_token_image(&row, &batch, &state),
+            Some(goblin_picture())
+        );
     }
 
     #[test]
