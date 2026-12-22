@@ -60525,7 +60525,7 @@ mod auto_pass_refusal_wire_tests {
 #[cfg(test)]
 mod eliminated_seat_grace_tests {
     use super::issue_4548_full_create_tests::{
-        recv_server_message, send_test_message, spawn_full_mode_server,
+        recv_server_message as recv_unbounded, send_test_message, spawn_full_mode_server,
     };
     use super::*;
     use engine::types::format::FormatConfig;
@@ -60536,6 +60536,20 @@ mod eliminated_seat_grace_tests {
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
     type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+    /// Fails the test, naming `what` never came, instead of letting it hang.
+    async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), future)
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+    }
+
+    async fn recv_server_message<S>(socket: &mut WebSocketStream<S>) -> ServerMessage
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        within("a server message", recv_unbounded(socket)).await
+    }
 
     struct Table {
         url: String,
@@ -60561,7 +60575,11 @@ mod eliminated_seat_grace_tests {
         match_config: MatchConfig,
     ) -> Table {
         let (url, server, dir, app) = spawn_full_mode_server().await;
-        let mut host = game_submission_tests::connect_and_hello(url.clone()).await;
+        let mut host = within(
+            "a socket",
+            game_submission_tests::connect_and_hello(url.clone()),
+        )
+        .await;
         send_test_message(
             &mut host,
             &ClientMessage::CreateGameWithSettings {
@@ -60605,7 +60623,11 @@ mod eliminated_seat_grace_tests {
         };
         let mut sockets = vec![Some(host)];
         for seat in 1..seats - ai {
-            let mut guest = game_submission_tests::connect_and_hello(url.clone()).await;
+            let mut guest = within(
+                "a socket",
+                game_submission_tests::connect_and_hello(url.clone()),
+            )
+            .await;
             send_test_message(
                 &mut guest,
                 &ClientMessage::JoinGameWithPassword {
@@ -60736,7 +60758,7 @@ mod eliminated_seat_grace_tests {
 
         async fn sweep(&self) {
             let app = &self.app;
-            sweep_full_disconnect_expiry(
+            let sweep = sweep_full_disconnect_expiry(
                 &app.sessions,
                 &app.connections,
                 &app.game_spectators,
@@ -60745,8 +60767,8 @@ mod eliminated_seat_grace_tests {
                 &app.game_db,
                 &app.tournament_hosting,
                 None,
-            )
-            .await;
+            );
+            within("the sweep", sweep).await;
         }
 
         async fn running(&self) -> bool {
@@ -60777,7 +60799,11 @@ mod eliminated_seat_grace_tests {
 
         /// A new socket's return to `seat`: whether it was attached.
         async fn returns(&mut self, seat: usize) -> bool {
-            let mut socket = game_submission_tests::connect_and_hello(self.url.clone()).await;
+            let mut socket = within(
+                "a socket",
+                game_submission_tests::connect_and_hello(self.url.clone()),
+            )
+            .await;
             send_test_message(&mut socket, &self.reconnects[seat], false).await;
             let attached = loop {
                 match recv_server_message(&mut socket).await {
