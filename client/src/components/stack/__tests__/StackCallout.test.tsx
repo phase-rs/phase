@@ -483,7 +483,10 @@ describe("StackCallout pointer", () => {
     render(<Harness side="left" cardHeight={232} />);
     const bubble = screen.getByTestId("stack-callout");
     expect(bubble).toHaveClass("pointer-events-none");
-    seen("touch", "pointerdown");
+    for (const part of ["pointerover", "pointerdown", "pointermove"]) seen("touch", part);
+    advanceNow();
+    expect(bubble, "not within the finger's first press").toHaveClass("pointer-events-none");
+    seen("touch", "pointerup");
     advanceNow();
     expect(bubble).not.toHaveClass("pointer-events-none");
     seen("mouse");
@@ -550,7 +553,9 @@ describe("StackCallout pointer", () => {
     fireEvent.pointerLeave(bubble, finger);
     moveCard();
     expect(bubble).not.toHaveClass("pointer-events-none");
-    fireEvent.pointerLeave(bubble, mouse);
+    // The mouse moves off the bubble and stays over the page.
+    fireEvent.pointerLeave(bubble, { ...mouse, relatedTarget: document.body });
+    fireEvent.pointerMove(document.body, mouse);
     moveCard();
     expect(bubble).toHaveClass("pointer-events-none");
   });
@@ -675,6 +680,44 @@ describe("StackCallout pointer", () => {
     dispatchPointer("pointerup", land, 1, "mouse", 2);
     expect(events.filter((event) => event.includes("click"))).toEqual([]);
     expect(onControl).toHaveBeenCalledOnce();
+  });
+
+  it("scrolls its own text by the wheel while it moves, and not what is beneath", () => {
+    setUp();
+    renderScene();
+    const land = screen.getByRole("button", { name: "land" });
+    const beneath = vi.fn();
+    land.addEventListener("wheel", beneath);
+    // The text's own box inside the bubble, with 100 px more than it shows.
+    const text = screen.getByTestId("stack-callout-content").querySelector("p")!;
+    text.style.overflowY = "auto";
+    vi.spyOn(text, "scrollHeight", "get").mockReturnValue(150);
+    vi.spyOn(text, "clientHeight", "get").mockReturnValue(50);
+    const turn = (init: WheelEventInit) => {
+      const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 20, clientY: 20, ...init });
+      land.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    hitElement = text;
+    expect(turn({ deltaY: 30 })).toBe(true);
+    expect(text.scrollTop).toBe(30);
+    expect(turn({ deltaY: 2, deltaMode: 1 })).toBe(true);
+    expect(text.scrollTop).toBe(62);
+    // At its end, the box around it stays where it is.
+    const around = screen.getByTestId("stack-callout-content");
+    around.style.overflowY = "auto";
+    vi.spyOn(around, "scrollHeight", "get").mockReturnValue(300);
+    vi.spyOn(around, "clientHeight", "get").mockReturnValue(100);
+    text.scrollTop = 100;
+    expect(turn({ deltaY: 30 })).toBe(true);
+    expect(around.scrollTop).toBe(0);
+    text.scrollTop = 62;
+    expect(beneath).not.toHaveBeenCalled();
+
+    hitElement = land;
+    expect(turn({ deltaY: 30 })).toBe(false);
+    expect(text.scrollTop).toBe(62);
+    expect(beneath).toHaveBeenCalledOnce();
   });
 
   it("tells the menus that close on mousedown of each press it swallows, and not the board", () => {

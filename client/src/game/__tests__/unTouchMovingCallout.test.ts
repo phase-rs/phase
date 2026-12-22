@@ -68,6 +68,7 @@ describe("Un-card touches and the stack's moving bubble", () => {
   });
 
   it("a mouse that moves onto the bubble does not touch the card hidden beneath it", () => {
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 100, 100));
     send("pointerover", 1, "mouse");
     send("pointermove", 1, "mouse");
     expect(dispatched).toEqual([]);

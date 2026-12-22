@@ -1,6 +1,7 @@
 /**
  * Whether a mouse is over the page now, as far as it is known: a finger in use, or a mouse
- * that has left the window, means there is none. Before the first pointer event the device
+ * that has left the window, means there is none. A finger counts from its first lift: what
+ * takes the pointer must not change between the parts of one press. Before the first pointer event the device
  * decides: one with nothing that hovers has no mouse.
  */
 let isHovering = !(typeof window !== "undefined" && window.matchMedia?.("(any-hover: none)")?.matches);
@@ -23,8 +24,14 @@ export function subscribeMouseHovering(notify: () => void): () => void {
   if (!listening) {
     listening = new AbortController();
     const options = { capture: true, passive: true, signal: listening.signal };
-    const seen = (event: PointerEvent) => set(event.pointerType !== "touch");
-    for (const type of ["pointerover", "pointermove", "pointerdown"] as const) window.addEventListener(type, seen, options);
+    const hovers = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") set(true);
+    };
+    const lifted = (event: PointerEvent) => {
+      if (event.pointerType === "touch") set(false);
+    };
+    for (const type of ["pointerover", "pointermove"] as const) window.addEventListener(type, hovers, options);
+    for (const type of ["pointerup", "pointercancel"] as const) window.addEventListener(type, lifted, options);
     window.addEventListener("pointerout", (event) => {
       if (event.pointerType !== "touch" && event.relatedTarget === null) set(false);
     }, options);

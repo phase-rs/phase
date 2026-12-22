@@ -2587,6 +2587,42 @@ test.describe("with a mouse", () => {
     }, { id: cardId, minOverlap });
   }
 
+  /** Real input takes longer than an entrance does. The stack panel keeps moving by a pixel, so the
+   *  bubble follows its card, and is a moving one, until this is stopped. */
+  async function keepBubbleMoving(page: Page) {
+    await page.evaluate(() => {
+      const host = window as unknown as { stackCalloutStill?: boolean };
+      host.stackCalloutStill = false;
+      let step = 0;
+      const move = () => {
+        const panel = document.querySelector<HTMLElement>('[data-testid="stack-panel"]');
+        if (panel) panel.style.translate = host.stackCalloutStill ? "" : `${(step += 1) % 2}px`;
+        if (!host.stackCalloutStill) requestAnimationFrame(move);
+      };
+      requestAnimationFrame(move);
+    });
+    return () => page.evaluate(() => { (window as unknown as { stackCalloutStill?: boolean }).stackCalloutStill = true; });
+  }
+
+  const bubblePointerEvents = (page: Page) => shownCallout(page).evaluate((element) => getComputedStyle(element).pointerEvents);
+
+  test("the wheel scrolls the moving bubble's long text", async ({ page }) => {
+    // A short window: the text's cap is 40% of its height.
+    await page.setViewportSize({ width: 1024, height: 260 });
+    await loadBoard(page, { dock: "right", scale: 1, logPanelLastChoice: "closed", custom: { state: longTriggerState(), count: 1 } });
+    const text = shownCallout(page).getByTestId("stack-callout-description");
+    await expect(text).toBeVisible();
+    await expect.poll(() => text.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(8);
+    await keepBubbleMoving(page);
+    await page.mouse.move(2, 2);
+    await expect.poll(() => bubblePointerEvents(page)).toBe("none");
+    const box = await rectangle(text);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect.poll(() => bubblePointerEvents(page)).toBe("none");
+    await page.mouse.wheel(0, 40);
+    await expect.poll(() => text.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  });
+
   test("a press on the moving bubble over a land does not tap the land", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await preparePressBoard(page);
@@ -2631,7 +2667,7 @@ test.describe("with a mouse", () => {
   test.describe("with a finger", () => {
     test.use({ hasTouch: true });
 
-    test("a finger on the moving bubble over Vile Bile does not touch the card", async ({ page }) => {
+    for (const mouse of [false, true]) test(`a finger on the moving bubble over Vile Bile does not touch the card, with ${mouse ? "a" : "no"} mouse over the page`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 720 });
       await preparePressBoard(page, { stackPanel: { dx: -250, dy: 120 }, unCardActions: true });
       await submitPressState(page, pressBoardState(true, {
@@ -2639,13 +2675,19 @@ test.describe("with a mouse", () => {
         creatures: [[pressVileId, 0, vileBileExport], [pressCrasherId, 0, crasherExport]],
         unCardActions: true,
       }));
+      const stop = mouse ? await keepBubbleMoving(page) : null;
       const point = await pressBubblePoint(page, pressVileId);
+      if (mouse) {
+        await page.mouse.move(2, 2);
+        await expect.poll(() => bubblePointerEvents(page)).toBe("none");
+      }
       await page.touchscreen.tap(point.x, point.y);
+      await stop?.();
       await expect.poll(() => page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress)).not.toBeNull();
       const premise = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutPress);
-      expect(premise!.pointerEvents).toBe("none");
-      expect(premise!.hitInLand).toBe(true);
-      expect(premise!.hitCardId).toBe(String(pressVileId));
+      // Only a mouse makes the bubble let the pointer through; without one it takes the tap itself.
+      expect(premise!.pointerEvents).toBe(mouse ? "none" : "auto");
+      expect(premise!.hitInLand).toBe(mouse);
       expect(premise!.inBubble).toBe(true);
       expect(premise!.pointerType).toBe("touch");
 
@@ -2727,20 +2769,13 @@ test.describe("with a mouse", () => {
             onBubble: event.target instanceof Element && Boolean(event.target.closest("[data-stack-callout]")),
           });
         }, { capture: true });
-        // Both pointers' input takes longer than an entrance does. The stack panel keeps moving by a
-        // pixel, so the bubble follows its card, and is a moving one, until the test ends.
-        let step = 0;
-        const move = () => {
-          const panel = document.querySelector<HTMLElement>('[data-testid="stack-panel"]');
-          if (panel) panel.style.translate = `${(step += 1) % 2}px`;
-          requestAnimationFrame(move);
-        };
-        requestAnimationFrame(move);
       }, pressSecondLandId);
 
+      await keepBubbleMoving(page);
       const client = await page.context().newCDPSession(page);
       const point = await pressBubblePoint(page, pressSecondLandId, 16);
       await page.mouse.move(point.x, point.y);
+      await expect.poll(() => bubblePointerEvents(page)).toBe("none");
       await page.mouse.down();
       // The finger goes down, the mouse lets go, and only then does the finger lift: a tap that
       // ends while the mouse is held costs the mouse its click in Chromium.

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 
 import { isMouseHovering, subscribeMouseHovering } from "./hoveringMouse.ts";
-import { isOnMovingCallout, registerMovingCallout, swallowPress } from "./calloutPress.ts";
+import { isOnMovingCallout, movingCalloutAt, registerMovingCallout, swallowPress } from "./calloutPress.ts";
 import { stackCalloutArea, stackCalloutSideRoom } from "./stackCalloutArea.ts";
 import { stackCalloutVariants } from "./stackCalloutMotion.ts";
 import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX } from "./stackLayout.ts";
@@ -12,6 +12,8 @@ const TAIL_INSET_PX = 14;
 const SETTLED_FRAMES = 30;
 /** Frames the placement must hold before the bubble takes the pointer again. */
 const POINTER_REST_FRAMES = 5;
+/** What one line of a wheel that counts in lines scrolls. */
+const WHEEL_LINE_PX = 16;
 /** The tail is a rotated square half outside the bubble, bordered on its two outer sides. */
 const TAIL_CLASS = {
   left: "-left-[7px] border-b border-l",
@@ -157,9 +159,29 @@ export function StackCallout({
     const onPointerDown = (event: PointerEvent) => {
       if (isOnMovingCallout(event.clientX, event.clientY)) swallowPress(event);
     };
+    // The wheel turns the text it is over, too: the browser would turn what is beneath.
+    const onWheel = (event: WheelEvent) => {
+      const over = event.ctrlKey ? null : movingCalloutAt(event.clientX, event.clientY);
+      if (!over) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // The innermost box under it that scrolls. The bubble's boxes contain their scrolling
+      // (`overscroll-contain`), so at its end nothing around it goes on.
+      let box: Element | null = over;
+      while (box && calloutRef.current?.contains(box)) {
+        if (box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY)) break;
+        box = box.parentElement;
+      }
+      if (!box || !calloutRef.current?.contains(box)) return;
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? WHEEL_LINE_PX
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? box.clientHeight : 1;
+      box.scrollTop += event.deltaY * unit;
+    };
     document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("wheel", onWheel, { capture: true, passive: false });
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("wheel", onWheel, true);
       unregister();
     };
   }, [isPresent, takesPointer, calloutRef]);
