@@ -15,9 +15,11 @@ use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_fo
 use engine::types::ability::{ContinuousModification, TargetFilter, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card::TokenImageRef;
+use engine::types::counter::CounterType;
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, CopiedCardData, PersistedGameState,
-    PersistedRestoreFinalization, ReplacementCandidateSummary, ReplacementChoiceKind, WaitingFor,
+    CastPaymentMode, CastingVariant, CopiedCardData, GameState, PersistedGameState,
+    PersistedRestoreFinalization, ReplacementCandidateSummary, ReplacementChoiceKind, ShardChoice,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -1669,22 +1671,28 @@ fn a_gingerbrute_that_waits_for_a_replacement_order_still_costs_one() {
 }
 
 /// CR 708.5 + CR 400.2: a player who may not know the source does not learn which card it copied.
+/// Only the engine reads that card, so no view has it.
 #[test]
-fn a_view_does_not_name_the_card_that_a_hidden_source_copied() {
-    for answer in [CYBER, "Unsummon"] {
-        let (mut runner, queen) = cavalry_ability(CopiedCardData::BroughtByAbility);
-        answer_source(&mut runner, answer, queen);
-        assert!(names_copied_card(&runner.state().stack));
+fn no_view_names_the_card_that_a_waiting_ability_keeps() {
+    let assert_unnamed = |runner: &GameRunner, step: &str| {
+        assert!(names_copied_card(&save(runner)), "{step}");
         for view in [
+            filter_state_for_viewer(runner.state(), P0),
             filter_state_for_viewer(runner.state(), P1),
             filter_state_for_unseated_viewer(runner.state()),
         ] {
-            assert_eq!(view.stack.len(), 1);
-            assert!(!names_copied_card(&view.stack), "{answer}");
+            assert_eq!(view.stack.len(), runner.state().stack.len());
+            assert!(!names_copied_card(&view), "{step}");
         }
+    };
+    for answer in [CYBER, "Unsummon"] {
+        let (mut runner, queen) = cavalry_ability(CopiedCardData::BroughtByAbility);
+        answer_source(&mut runner, answer, queen);
+        assert_unnamed(&runner, answer);
     }
 
     let runner = parked_gingerbrute();
+    assert_unnamed(&runner, "replacement order");
     let chooser = filter_state_for_viewer(runner.state(), P0);
     assert!(matches!(
         chooser.waiting_for,
@@ -1695,13 +1703,63 @@ fn a_view_does_not_name_the_card_that_a_hidden_source_copied() {
         pending.proposed,
         ProposedEvent::CreateToken { .. }
     ));
-    assert!(!names_copied_card(&chooser));
+}
+
+/// CR 708.5: Hornet Queen is a copy of Hex Parasite, "{X}{B/P}: Remove up to X counters from target
+/// permanent", and is face down when the prompt for the counters opens.
+#[test]
+fn a_prompt_does_not_name_the_card_that_its_face_down_source_copied() {
+    let hex = "Hex Parasite";
+    let phase = Phase::PostCombatMain;
+    let mut runner = token_board(phase, &[QUEEN], &[ALTERATION], &[hex, BEARS]);
+    let queen = alter(&mut runner, QUEEN, hex);
+    let bears = card(&runner, P1, BEARS);
+    let counters = &mut runner.state_mut().objects.get_mut(&bears).unwrap().counters;
+    counters.insert(CounterType::Plus1Plus1, 1);
+    fund_any(&mut runner, P0, &[ManaType::Black; 2]);
+    let mut waiting = GameAction::ActivateAbility {
+        source_id: queen,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    loop {
+        runner.act(waiting).unwrap();
+        waiting = match &runner.state().waiting_for {
+            WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: 1 },
+            WaitingFor::TargetSelection { .. } => GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(bears)],
+            },
+            WaitingFor::PhyrexianPayment { .. } => GameAction::SubmitPhyrexianChoices {
+                choices: vec![ShardChoice::PayMana],
+            },
+            WaitingFor::Priority { .. } => break,
+            other => panic!("not a step of the activation: {other:?}"),
+        };
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    answer_source(&mut runner, CYBER, queen);
+    runner.pass_both_players();
+    let prompt = |state: &GameState| {
+        let WaitingFor::RemoveCountersChoice {
+            player: P0,
+            available,
+            pending_effect,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("the counter prompt opens: {:?}", state.waiting_for);
+        };
+        assert_eq!(available.len(), 1);
+        assert_eq!(pending_effect.source_id, queen);
+        names_copied_card(pending_effect)
+    };
+    assert!(prompt(runner.state()));
     for view in [
+        filter_state_for_viewer(runner.state(), P0),
         filter_state_for_viewer(runner.state(), P1),
         filter_state_for_unseated_viewer(runner.state()),
     ] {
-        assert!(view.pending_replacement.is_none());
+        assert!(!prompt(&view));
         assert!(!names_copied_card(&view));
     }
-    assert!(names_copied_card(&save(&runner)));
 }

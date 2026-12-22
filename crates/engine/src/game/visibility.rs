@@ -2688,7 +2688,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
     // CR 708.5: the same abilities, when their source is a face-down permanent, keep no
-    // spellbook list and no copied card, which would name the card.
+    // spellbook list, which would name the card.
     for ability in filtered
         .delayed_triggers
         .iter_mut()
@@ -6110,6 +6110,8 @@ fn redact_ability_payment(
     ability.announced_usage_key = None;
     ability.context.granted_activation_mana_spending = None;
     ability.activation_record = None;
+    // CR 708.5: the source may be face down by now. Only the engine's token lookup reads this card.
+    ability.context.copied_face = None;
     // CR 400.2: a spellbook list names the card it is printed on.
     if hidden_ids.contains(&ability.source_id) {
         crate::game::effects::spellbook::clear_ability_books(ability);
@@ -6513,7 +6515,9 @@ fn redact_paused_ability_payment(
         }
     }
     for index in 0..state.replacement_continuations.len() {
-        if ability_payment_names_hidden_source(&state.replacement_continuations[index], hidden_ids)
+        let rider = &state.replacement_continuations[index];
+        if rider.context.copied_face.is_some()
+            || ability_payment_names_hidden_source(rider, hidden_ids)
         {
             if let Some(rider) = state.replacement_continuations.get_mut(index) {
                 redact_ability_payment(rider, hidden_ids);

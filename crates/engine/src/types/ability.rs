@@ -2862,8 +2862,7 @@ pub struct SpellContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announced_this_ability: Option<AnnouncedThisAbility>,
     /// CR 113.7a: the card a copy showed when this ability was activated, or when this delayed
-    /// ability was created. Only the token lookup reads it. Removed from a viewer who may not
-    /// know the source.
+    /// ability was created. Only the token lookup reads it, so no viewer gets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied_face: Option<Box<PrintedCardRef>>,
     /// CR 608.2c + CR 608.2d: players this ability's own `Choose(Player |
