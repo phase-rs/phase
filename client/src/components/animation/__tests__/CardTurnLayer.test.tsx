@@ -528,7 +528,10 @@ describe("CardTurnLayer", () => {
       stateOf(card(1, FRONT), card(2, FRONT), card(3, FRONT)),
       [{ id: 1, members: [1, 2] }],
     );
-    bothTransform();
+    commit(
+      stateOf(card(1, BACK, { transformed: true }), card(2, BACK, { transformed: true }), card(3, FRONT)),
+      [transformed(1), transformed(2)],
+    );
     await pass(1600);
     expect(rotations("y 0deg").length).toBeGreaterThan(0);
 

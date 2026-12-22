@@ -3,7 +3,7 @@
  * the tile itself to carry the face they expect, and a tile that has shown a
  * face shows text, never a dark box, while a later one loads.
  */
-import { useEffect, useState, type SyntheticEvent } from "react";
+import { useEffect, useLayoutEffect, useState, type SyntheticEvent } from "react";
 
 import type { GameObject } from "../../adapter/types.ts";
 import { skipsDrawMotion } from "../../animation/cardFlightTiming.ts";
@@ -71,8 +71,16 @@ export function useTileFace(
   const [state, setState] = useState<Loaded>({ src, srcSet });
   // A changed picture has painted nothing yet, even one shown before.
   const changed = state.src !== src || state.srcSet !== srcSet;
-  if (tile && changed) setState({ src, srcSet });
   const loaded: Loaded = changed ? { src, srcSet } : state;
+
+  // Reset on commit, not while rendering: a second pass here would run
+  // `useCardImage` again, past the render where it hands back no URL, and keep
+  // one image element for two faces with no load event between them.
+  const onBoard = tile !== undefined;
+  useLayoutEffect(() => {
+    if (!onBoard) return;
+    setState((previous) => (previous.src === src && previous.srcSet === srcSet ? previous : { src, srcSet }));
+  }, [onBoard, src, srcSet]);
 
   const last = tile && tile.session === shownSession ? shown.get(tile.occurrence) : undefined;
   // Reduced motion and speed zero keep the plain loading look.

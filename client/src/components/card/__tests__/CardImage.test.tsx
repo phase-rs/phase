@@ -521,6 +521,22 @@ describe("CardImage on a board tile", () => {
     expect(marker(container)).toBe("flipped");
   });
 
+  it("marks a new face whose lookup passes through no URL back to the same one", async () => {
+    decodes(() => Promise.resolve());
+    mockUseCardImage.mockReturnValue(ready("flip.png"));
+    const { container, rerender } = render(<CardImage cardName="Flip" tileFace={tileFace("905:1", "upright")} />);
+    await load(container);
+    const painted = container.querySelector("img");
+
+    // As the real lookup does: no URL for one render of a changed request.
+    mockUseCardImage.mockReturnValueOnce(loading);
+    rerender(<CardImage cardName="Flip" tileFace={tileFace("905:1", "flipped")} />);
+    // Only a new element loads again.
+    if (container.querySelector("img") !== painted) await load(container);
+
+    expect(marker(container)).toBe("flipped");
+  });
+
   it("decodes again when a rejected picture is retried at the same URL", async () => {
     decodes(() => Promise.reject(new Error("broken")));
     mockUseCardImage.mockReturnValue(ready("retry.png"));
