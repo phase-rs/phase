@@ -39,12 +39,11 @@ export function useFanCardLayer(
   };
 }
 
-/** Width one fan may occupy. The column publishes the free width between
- *  piles and controls into `--hand-fan-width-budget` (`gameLayout.ts`'s
- *  `fanWidth`, index.css's consumer) - CSS falls back to `92vw` where there
- *  is no column (standalone hands: gallery, previews). Sharing one variable
- *  keeps the fan's card-size cap in step with the hand row's insets without
- *  duplicating the arithmetic here. */
+/** Width one fan may occupy. CSS owns the value: `92vw` everywhere except on
+ *  desktop, where `--hand-fan-width-budget` is the viewport minus the corner
+ *  column's reserve and the pile cluster's reserve (floored so the cards stay
+ *  usable). Sharing one variable keeps the fan's card-size cap in step with the
+ *  hand row's insets without duplicating the arithmetic here. */
 const HAND_FAN_WIDTH_BUDGET = "var(--hand-fan-width-budget, 92vw)";
 /** The most of one card the next may be tightened to cover. A hand large
  *  enough that the fan's own profile covers more keeps the profile's figure:
