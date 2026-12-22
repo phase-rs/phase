@@ -399,12 +399,13 @@ export function ActionButton() {
   const priorityDescriptionId = showStackPanel ? resolveTooltipId : priorityTooltipId;
 
   // The request ends when the current turn does, whoever's turn it is; a turn that is not yours is not yours to end, so there it reads Pass All.
+  // The press guard tells the two apart: a press that began on End turn never passes the next player's turn.
   const passTurnLabel = otherTurn ? t("actionButton.passAll") : t("actionButton.endTurn");
   const passWordList = passTurnLabel.split(" ");
   const passLast = passWordList.pop() ?? "";
   const passHead = passWordList.length > 0 ? `${passWordList.join(" ")} ` : "";
   const passTurnButton = (
-    <button {...corner("turn", "endTurn", passTurnLabel, blocked || autoPassRefused ? "dim" : "secondary")}
+    <button {...corner("turn", otherTurn ? "passAll" : "endTurn", passTurnLabel, blocked || autoPassRefused ? "dim" : "secondary")}
       disabled={blocked || autoPassRefused}
       onClick={showIdle ? undefined : () => void dispatchPassTurn()}
       aria-describedby={showIdle ? undefined : passToEndTooltipId}

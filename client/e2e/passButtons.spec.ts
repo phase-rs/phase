@@ -1113,13 +1113,15 @@ test("a label drawn smaller to fit stays on one line at every panel width", asyn
     let shrunk = 0;
     const widest = root.clientWidth + 20;
     for (let width = widest; width > widest - 60; width--) {
+      // The fit runs a frame after the resize is seen, so each reading waits past it.
       root.style.width = `${width}px`;
       await frames();
+      await frames();
       for (const button of Array.from(root.querySelectorAll<HTMLElement>("button[data-corner-fit-px]:not([data-corner-fit-wrap])"))) {
-        shrunk++;
         const range = document.createRange();
         range.selectNodeContents(button.querySelector("[data-corner-label]")!);
         const tops = Array.from(range.getClientRects()).filter((rect) => rect.width > 0).map((rect) => rect.top);
+        if (tops.length > 0) shrunk++;
         if (Math.max(...tops) - Math.min(...tops) > 5) wrapped.push(`${button.textContent} at ${width}px, ${button.style.fontSize}`);
       }
     }

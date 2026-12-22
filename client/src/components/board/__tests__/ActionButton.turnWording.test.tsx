@@ -301,12 +301,15 @@ describe("whose turn it is comes from the engine's turn view", () => {
   });
 });
 
-it("a press on End turn while it turns into Pass All does not pass the next player's turn; a press on Pass All does", () => {
+it("a press that began on End turn, or while its words still show, does not pass the next player's turn; a press on Pass All does", () => {
   mount({ seats: 4, owner: seat(0) });
+  fireEvent.pointerDown(screen.getByRole("button", { name: "End turn" }));
   act(() => {
     const state = useGameStore.getState().gameState!;
     useGameStore.setState({ gameState: { ...state, active_player: 1, derived: { ...state.derived, turn: { owner: seat(1) } } } as GameState });
   });
+  fireEvent.click(screen.getByRole("button", { name: "Pass All" }), { detail: 1 });
+  expect(dispatchAction).not.toHaveBeenCalled();
   for (const [progress, sent] of [[0.49, 0], [0.5, 1]]) {
     const face = fadeIn("Pass All", progress);
     fireEvent.pointerDown(face);
