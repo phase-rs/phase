@@ -1330,6 +1330,8 @@
       "continueRun": "連戦を続ける",
       "backToLobby": "ロビーに戻る",
       "rematch": "再戦",
+      "saveLog": "ログを保存",
+      "saveReplay": "リプレイを保存",
       "viewBoard": "盤面を表示",
       "showResults": "結果を表示",
       "reviewBanner": "ゲーム終了：盤面を確認中",

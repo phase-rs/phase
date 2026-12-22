@@ -1060,6 +1060,63 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(isDispatchIdle()).toBe(true);
   });
 
+  it.each(["local", "remote"] as const)("plays a victory stinger for a winning teammate on the %s path", async (path) => {
+    const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => undefined);
+    const ending = snapshot(2);
+    ending.state.players = buildPlayers([0, 1, 2, 3]);
+    ending.state.waiting_for = { type: "GameOver", data: { winner: 1 } };
+    ending.state.derived = { game_winners: [0, 1] };
+    const events: GameEvent[] = [{ type: "GameOver", data: { winner: 1 } }];
+    useGameStore.setState({ gameMode: "ai" });
+
+    const dispatch = () => {
+      const adapter = {
+        submitAction: vi.fn(async (): Promise<SubmitResult> => ({ events, log_entries: [] })),
+        getSnapshot: vi.fn(async () => ending),
+        dispose: vi.fn(),
+      } as unknown as EngineAdapter;
+      const start = snapshot(1);
+      useGameStore.setState({ adapter, gameState: start.state, waitingFor: start.state.waiting_for });
+      return dispatchAction(LOCAL_PREFERENCE, 0);
+    };
+    const updated = path === "remote" ? processRemoteUpdate(ending, events) : dispatch();
+    await vi.runAllTimersAsync();
+    await updated;
+
+    expect(stinger).toHaveBeenCalledExactlyOnceWith("victory");
+  });
+
+  it("plays neither result stinger for a spectator", async () => {
+    const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => undefined);
+    const fade = vi.spyOn(audioManager, "stopMusic").mockImplementation(() => undefined);
+    const ending = snapshot(2);
+    ending.state.waiting_for = { type: "GameOver", data: { winner: 0 } };
+    ending.state.derived = { game_winners: [0] };
+    useGameStore.setState({ gameMode: "spectate" });
+
+    const updated = processRemoteUpdate(ending, [{ type: "GameOver", data: { winner: 0 } }]);
+    await vi.runAllTimersAsync();
+    await updated;
+
+    expect(stinger).not.toHaveBeenCalled();
+    expect(fade).toHaveBeenCalledOnce();
+  });
+
+  it("announces the viewer's shared team turn when a teammate is the representative", async () => {
+    const banner = vi.spyOn(useUiStore.getState(), "flashTurnBanner");
+    const next = snapshot(2);
+    next.state.players = buildPlayers([0, { id: 1, turns_taken: 1 }, 2, 3]);
+    next.state.active_player = 1;
+    next.state.derived = { turn: { owner: { type: "Team", data: [0, 1] } } };
+    useGameStore.setState({ gameMode: "ai" });
+
+    const updated = processRemoteUpdate(next, [turnStarted(1)]);
+    await vi.runAllTimersAsync();
+    await updated;
+
+    expect(banner).toHaveBeenCalledWith("YOUR TEAM'S TURN", 1, true, expect.any(Function));
+  });
+
   it("plays the end-game stinger for an accepted remote update only, not one the revision gate rejects", async () => {
     const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => undefined);
     const me = getPlayerId();

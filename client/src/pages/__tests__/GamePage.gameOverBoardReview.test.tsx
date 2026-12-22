@@ -14,13 +14,18 @@ import { MemoryRouter } from "react-router";
 import { MotionGlobalConfig } from "framer-motion";
 
 import { GameOverScreen } from "../GamePage";
+import { nextSnapshotSeq, type GameFormat, type GameLogEntry } from "../../adapter/types";
+import { EngineWorkerClient } from "../../adapter/engine-worker-client";
+import { WasmAdapter } from "../../adapter/wasm-adapter";
+import { SPECTATOR_PLAYER_ID } from "../../constants/game";
 import { GameMenu } from "../../components/chrome/GameMenu";
 import { dispatchAction } from "../../game/dispatch";
 import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
-import { gameStateFactory } from "../../test/factories/gameStateFactory";
+import { buildFormatConfig, buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory";
 import { setGameStoreForTest } from "../../test/helpers/gameStoreHelpers";
 import { useDraftStore } from "../../stores/draftStore";
 import { useGameStore } from "../../stores/gameStore";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { useUiStore } from "../../stores/uiStore";
 
@@ -55,6 +60,52 @@ function renderGameOver({ isOnlineMode = false }: { isOnlineMode?: boolean } = {
   );
 }
 
+function renderResult(seatMode: "online" | "spectate" = "online") {
+  // Like GamePage, use the separately delivered wait rather than the board's.
+  function Result() {
+    const waitingFor = useGameStore((s) => s.waitingFor);
+    return waitingFor?.type === "GameOver"
+      ? <GameOverScreen winner={waitingFor.data.winner} mode={seatMode} seatMode={seatMode} isOnlineMode />
+      : null;
+  }
+  return render(<MemoryRouter><Result /></MemoryRouter>);
+}
+
+const teamLayouts: Array<{ format: GameFormat; sides: [number[], number[]]; hordes?: number[] }> = [
+  { format: "TwoHeadedGiant", sides: [[0, 1], [2, 3]] },
+  { format: "Archenemy", sides: [[0], [1, 2, 3]] },
+  { format: "Horde", sides: [[0], [1, 2, 3]], hordes: [0] },
+  { format: "Horde", sides: [[0, 1], [2, 3]], hordes: [2, 3] },
+];
+
+const teamResults = teamLayouts.flatMap(({ format, sides, hordes }) => sides.flatMap(
+  (winningSide) => [0, 1, 2, 3].map((seat) => ({
+    format,
+    hordes,
+    seat,
+    winner: winningSide[0],
+    winningSide,
+    title: winningSide.includes(seat) ? "VICTORY" : "DEFEAT",
+  })),
+));
+
+function captureDownload() {
+  const blobUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:game-over-export");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const filenames: string[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    filenames.push(this.download);
+  });
+  return {
+    filenames,
+    text: async () => {
+      const body = blobUrl.mock.lastCall?.[0];
+      if (!(body instanceof Blob)) throw new Error("No file was downloaded");
+      return body.text();
+    },
+  };
+}
+
 describe("GameOverScreen — reviewing the board after the game", () => {
   beforeEach(() => {
     MotionGlobalConfig.skipAnimations = true;
@@ -70,6 +121,135 @@ describe("GameOverScreen — reviewing the board after the game", () => {
       endCommanderSession: realEndCommanderSession,
     });
     useUiStore.setState({ gameMenuOpen: false });
+    useMultiplayerStore.setState({ activePlayerId: null });
+    vi.restoreAllMocks();
+  });
+
+  it.each(teamResults)("$format ($hordes), winner $winner, seat $seat: $title", ({
+    format, hordes, seat, winner, winningSide, title,
+  }) => {
+    useMultiplayerStore.setState({ activePlayerId: seat });
+    setGameStoreForTest({
+      gameState: gameStateFactory.withPlayers(0, 1, 2, 3).gameOver(winner).build({
+        format_config: buildFormatConfig({ format }),
+        horde_seats: hordes,
+        derived: { game_winners: winningSide },
+      }),
+    });
+
+    renderResult();
+
+    expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+  });
+
+  it("shows a win to a departed teammate and reads the opponent's life, not the teammate's", async () => {
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: true });
+    try {
+      setGameStoreForTest({
+        gameState: gameStateFactory
+          .withPlayers({ id: 0, life: 17, is_eliminated: true }, { id: 1, life: 23 }, { id: 2, life: 0 }, 3)
+          .gameOver(1).build({
+            format_config: buildFormatConfig({ format: "TwoHeadedGiant" }),
+            eliminated_players: [0],
+            derived: { game_winners: [0, 1], teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } },
+          }),
+      });
+
+      renderResult();
+
+      expect.soft(screen.queryByRole("heading", { name: "VICTORY" })).toBeInTheDocument();
+      expect(await screen.findByText(/^You:/)).toHaveTextContent("Opponent: 0");
+    } finally {
+      useMultiplayerStore.setState({ isSpectator: false });
+    }
+  });
+
+  it("uses teammates for a winner-only delivery over an older non-terminal board", () => {
+    useMultiplayerStore.setState({ activePlayerId: 1 });
+    setGameStoreForTest({
+      gameState: gameStateFactory.withPlayers(0, 1, 2, 3).priority(0).build({
+        format_config: buildFormatConfig({ format: "TwoHeadedGiant" }),
+        derived: { teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } },
+      }),
+    });
+    renderResult();
+
+    act(() => useGameStore.setState({ waitingFor: { type: "GameOver", data: { winner: 0 } } }));
+
+    expect(screen.getByRole("heading", { name: "VICTORY" })).toBeInTheDocument();
+  });
+
+  it.each([
+    { seat: 0, winner: 0, title: "VICTORY", seatMode: "online" },
+    { seat: 1, winner: 0, title: "DEFEAT", seatMode: "online" },
+    { seat: 0, winner: null, title: "DRAW", seatMode: "online" },
+    { seat: null, winner: 0, title: "GAME OVER", seatMode: "online" },
+    { seat: SPECTATOR_PLAYER_ID, winner: 0, title: "GAME OVER", seatMode: "spectate" },
+  ] as const)("keeps the $seatMode result $title for seat $seat and winner $winner", ({ seat, winner, title, seatMode }) => {
+    useMultiplayerStore.setState({ activePlayerId: seat });
+    setGameStoreForTest({ gameState: gameStateFactory.withPlayers(0, 1).gameOver(winner).build() });
+
+    renderResult(seatMode);
+
+    expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+  });
+
+  it("exports every kept public log entry online, whatever the panel filters show, without offering Save Replay", async () => {
+    const download = captureDownload();
+    const gameState = gameStateFactory.withPlayers(0, 1).gameOver(0).build();
+    const publicEntries: GameLogEntry[] = Array.from({ length: 3 }, (_, index) => ({
+      seq: index,
+      turn: 1,
+      phase: "PreCombatMain",
+      category: "Game",
+      presentation: { importance: "Detail", tone: "Neutral", boundary: "None", visibility: "Public" },
+      segments: [{ type: "Text", value: `Public event ${index}` }],
+    }));
+    const privateEntry: GameLogEntry = {
+      ...publicEntries[0],
+      presentation: { importance: "Detail", tone: "Neutral", boundary: "None", visibility: "HiddenInformation" },
+      segments: [{ type: "Text", value: "Private hand contents" }],
+    };
+    act(() => {
+      useGameStore.getState().commitEngineSnapshot({
+        state: gameState, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
+      }, { logEntries: [...publicEntries, privateEntry] });
+    });
+    renderResult();
+
+    await userEvent.click(await screen.findByRole("button", { name: "Save Log" }));
+
+    expect(download.filenames).toEqual([expect.stringMatching(/^phase-log-.*\.json$/)]);
+    const exported = await download.text();
+    expect(exported).toContain("Public event 0");
+    expect(exported).toContain("Public event 2");
+    expect(exported).not.toContain("Private hand contents");
+    expect(await screen.findByRole("status")).toHaveTextContent(`Exported ${download.filenames[0]}.`);
+    expect(screen.queryByRole("button", { name: "Save Replay" })).not.toBeInTheDocument();
+  });
+
+  it("downloads an available local replay and reports when exporting fails", async () => {
+    const download = captureDownload();
+    const adapter = new WasmAdapter();
+    // Skip launching a WASM worker; keep the adapter, export service, and download path real.
+    const worker: EngineWorkerClient = Object.create(EngineWorkerClient.prototype);
+    vi.spyOn(adapter, "getEngineClient").mockReturnValue(worker);
+    vi.spyOn(worker, "hasReplayRecording").mockResolvedValue(true);
+    const replayJson = '{"version":1,"actions":[]}';
+    const exportReplay = vi.spyOn(worker, "exportReplayLog").mockResolvedValue(replayJson);
+    setGameStoreForTest({ adapter });
+    renderGameOver();
+
+    const saveReplay = await screen.findByRole("button", { name: "Save Replay" });
+    await userEvent.click(saveReplay);
+
+    expect(download.filenames).toEqual([expect.stringMatching(/^phase-replay-.*\.json$/)]);
+    expect(await download.text()).toBe(replayJson);
+    expect(await screen.findByRole("status")).toHaveTextContent(`Replay saved as ${download.filenames[0]}.`);
+
+    exportReplay.mockRejectedValueOnce(new Error("Recording could not be read"));
+    await userEvent.click(saveReplay);
+    expect(await screen.findByRole("status")).toHaveTextContent("Could not export the replay.");
   });
 
   it("collapses the results overlay into a banner that keeps the outcome", async () => {

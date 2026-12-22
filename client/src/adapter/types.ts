@@ -5493,6 +5493,8 @@ export interface DerivedViews {
    * crash. Mirrors `engine::game::derived_views::DerivedViews::teammates`.
    */
   teammates?: Record<number, PlayerId[]>;
+  /** Engine-projected winning side, including departed teammates. Omitted before a result and on draws. */
+  game_winners?: PlayerId[];
 }
 
 /** Mirrors `engine::types::game_state::CombatDamageSplit`. */

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SEAT_COLORS } from "../../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
@@ -23,6 +24,27 @@ describe("MobilePhaseChip", () => {
     expect(
       screen.getByRole("button", { name: /Current phase: Main Phase 1\./ }),
     ).toHaveTextContent("Main Phase 1");
+  });
+
+  it("uses the viewer's seat color when the viewer shares the active team's turn", () => {
+    const { gameMode, gameState } = useGameStore.getState();
+    useGameStore.setState({
+      gameMode: "ai",
+      gameState: buildGameState({
+        active_player: 1,
+        derived: { turn: { owner: { type: "Team", data: [0, 1] } } },
+      }),
+    });
+
+    try {
+      render(<MobilePhaseChip />);
+
+      const dot = screen.getByRole("button", { name: /Current phase/ }).querySelector<HTMLElement>("span");
+      expect(dot?.style.backgroundColor).toBe(SEAT_COLORS[0]);
+    } finally {
+      cleanup();
+      useGameStore.setState({ gameMode, gameState });
+    }
   });
 
   it("shows the short phase name when compact, in its text and its accessible name", () => {

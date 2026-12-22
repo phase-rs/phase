@@ -56,6 +56,10 @@ import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
+import { downloadGameLog } from "../services/logExport";
+import { downloadCurrentReplay, hasExportableReplay } from "../services/replayExport";
+import { isGameVictory, isOnSameSide } from "../viewmodel/gameResult";
+import { filterLogByView } from "../viewmodel/logFormatting";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useMediaQuery } from "../hooks/useMediaQuery.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
@@ -219,7 +223,7 @@ import {
   seatSource,
   useGameStore,
 } from "../stores/gameStore.ts";
-import { CONFIRM_ACTIVATION_GUARD_MS, PLAYER_ID } from "../constants/game";
+import { CONFIRM_ACTIVATION_GUARD_MS, PLAYER_ID, SPECTATOR_PLAYER_ID } from "../constants/game";
 import { useAnimationStore } from "../stores/animationStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
@@ -3912,13 +3916,51 @@ export function GameOverScreen({
    * the result is recorded at once, so leaving mid-animation still hands it over. */
   presented?: boolean;
 }) {
-  const { t } = useTranslation("game");
+  const { t } = useTranslation(["game", "common"]);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const difficulty = searchParams.get("difficulty") ?? "Medium";
   const gameState = useGameStore((s) => s.gameState);
   const players = gameState?.players;
   const [buttonsVisible, setButtonsVisible] = useState(false);
+  const adapter = useGameStore((s) => s.adapter);
+  const [replayAdapter, setReplayAdapter] = useState<typeof adapter>(null);
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
+  useEffect(() => {
+    if (isOnlineMode || !adapter) return;
+    let current = true;
+    void hasExportableReplay().then((available) => {
+      if (current) setReplayAdapter(available ? adapter : null);
+    }).catch(() => {
+      if (current) setReplayAdapter(null);
+    });
+    return () => { current = false; };
+  }, [adapter, isOnlineMode]);
+  const canSaveReplay = !isOnlineMode && adapter !== null && replayAdapter === adapter;
+
+  const saveExport = async (kind: "log" | "replay") => {
+    setSaveStatus(null);
+    const failure = kind === "replay"
+      ? t("common:help.status.replayExportFailed")
+      : t("engineLost.exportFailed");
+    try {
+      const result = kind === "replay"
+        ? await downloadCurrentReplay()
+        : await downloadGameLog(filterLogByView(useGameStore.getState().logHistory, "diagnostics"));
+      if (!result) setSaveStatus(t("common:help.status.replayExportUnavailable"));
+      else if (result.kind === "failed") setSaveStatus(failure);
+      else if (result.kind === "requested") {
+        setSaveStatus(t("common:help.status.exportRequested", { filename: result.filename }));
+      } else if (result.path) {
+        setSaveStatus(t("common:help.status.exportedTo", { path: result.path }));
+      } else {
+        const key = kind === "replay" ? "common:help.status.replayExported" : "common:help.status.exported";
+        setSaveStatus(t(key, { filename: result.filename }));
+      }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) setSaveStatus(failure);
+    }
+  };
   // Collapses the results overlay into a banner so the final board, the game
   // log and the game menu (Help → Export Replay) stay reachable after the game.
   // The screen stays mounted while collapsed: the draft result reporting below
@@ -3968,16 +4010,18 @@ export function GameOverScreen({
   const playerLife = gameState && seatKnown
     ? seatClockText(gameState, activePlayerId, formatLibrary)
     : null;
-  const opponentId = seatKnown ? players?.find((p) => p.id !== activePlayerId)?.id : undefined;
+  const opponentId = seatKnown
+    ? players?.find((p) => !isOnSameSide(activePlayerId, p.id, gameState?.derived))?.id
+    : undefined;
   const opponentLife =
     gameState && seatKnown && opponentId !== undefined
       ? seatClockText(gameState, opponentId, formatLibrary)
       : null;
 
-  const isVictory = seatKnown && winner === activePlayerId;
+  const isVictory = isGameVictory(winner, localSeat, gameState?.derived);
   const isDraw = winner == null;
-  // A winner with no known seat is neither this client's victory nor its defeat.
-  const outcomeUnknown = winner != null && !seatKnown;
+  // A winner is neither the victory nor the defeat of a client with no known seat, or of a spectator.
+  const outcomeUnknown = winner != null && (!seatKnown || localSeat === SPECTATOR_PLAYER_ID);
 
   const turnCount = gameState?.turn_number ?? 0;
   const gameDuration = gameStartedAt
@@ -4283,6 +4327,35 @@ export function GameOverScreen({
                 ? t("gamePage.gameOver.viewBoard")
                 : t("gamePage.gameOver.finalBoardUnavailable")}
             </button>
+            <button
+              type="button"
+              onClick={() => void saveExport("log")}
+              className={gameButtonClass({
+                tone: "neutral",
+                size: "lg",
+                className: "w-full justify-center sm:w-auto sm:min-w-[12rem]",
+              })}
+            >
+              {t("gamePage.gameOver.saveLog")}
+            </button>
+            {canSaveReplay && (
+              <button
+                type="button"
+                onClick={() => void saveExport("replay")}
+                className={gameButtonClass({
+                  tone: "neutral",
+                  size: "lg",
+                  className: "w-full justify-center sm:w-auto sm:min-w-[12rem]",
+                })}
+              >
+                {t("gamePage.gameOver.saveReplay")}
+              </button>
+            )}
+            {saveStatus && (
+              <p role="status" className="w-full text-center text-xs text-slate-300">
+                {saveStatus}
+              </p>
+            )}
           </motion.div>
         )}
       </AnimatePresence>

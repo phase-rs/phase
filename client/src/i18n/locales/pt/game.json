@@ -1294,6 +1294,8 @@
       "continueRun": "Continuar Run",
       "backToLobby": "Voltar ao Lobby",
       "rematch": "Revanche",
+      "saveLog": "Salvar registro",
+      "saveReplay": "Salvar replay",
       "viewBoard": "Ver o tabuleiro",
       "showResults": "Ver resultados",
       "reviewBanner": "Fim de jogo: revisando o tabuleiro",
