@@ -53,6 +53,8 @@ interface TraceMark {
   value?: string;
   /** The main button's label at the moment of the input. */
   mainLabel?: string;
+  /** The opponent's life at the moment of the input. */
+  life1?: string;
 }
 
 interface Trace {
@@ -572,7 +574,10 @@ async function startTrace(page: Page): Promise<void> {
       const value = greyOnScreen() ? "grey" : "no-grey";
       if (target.closest("[data-undo-button]")) marks.push({ t: performance.now(), kind: "undo-click", value });
       if (target.closest('[data-action-button-panel] [data-corner-slot="main"]')) {
-        marks.push({ t: performance.now(), kind: "main-click", value });
+        marks.push({
+          t: performance.now(), kind: "main-click", value,
+          life1: document.querySelector<HTMLElement>('[data-life-total="1"]')?.textContent?.trim(),
+        });
       }
     };
     const onKey = (event: KeyboardEvent) => {
@@ -604,7 +609,9 @@ async function startTrace(page: Page): Promise<void> {
 }
 
 async function readTrace(page: Page): Promise<Trace> {
-  return page.evaluate(() => {
+  return page.evaluate(async () => {
+    // One more traced frame, so the last sample shows what the page shows now.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const scope = window as unknown as {
       __cueTrace?: { samples: TraceSample[]; marks: TraceMark[]; stop: () => void };
     };
@@ -771,7 +778,12 @@ test.describe("2. two items (touch)", () => {
       const scope = window as unknown as {
         __targetsIllegalProbe?: { hit: Record<string, unknown> | null };
       };
-      return scope.__targetsIllegalProbe?.hit != null;
+      if (scope.__targetsIllegalProbe?.hit == null) return false;
+      // The panel drops a press made while a button's new words still fade in.
+      const panel = document.querySelector<HTMLElement>("[data-action-button-panel]");
+      return panel !== null && panel.querySelector(".corner-action-fading > *") === null
+        && Array.from(panel.querySelectorAll("[data-corner-label]"))
+          .every((label) => label.getAnimations().every((animation) => animation.playState !== "running"));
     }, undefined, { timeout: 30_000 });
     const main = await page.locator('[data-action-button-panel] [data-corner-slot="main"]').boundingBox();
     expect(main).not.toBeNull();
@@ -815,8 +827,7 @@ test.describe("2. two items (touch)", () => {
     expect(lifeChange!.life1).toBe("17");
     // The opponent's life shows that the tap was carried out, not only that the
     // grey card went.
-    const lifeAtPress = trace.samples.filter((sample) => sample.t <= click.t).pop()?.life1;
-    expect(lifeAtPress, "Bolt had not resolved at the tap").toBe("20");
+    expect(click.life1, "Bolt had not resolved at the tap").toBe("20");
     // Natural end at 450 ms times the scene's speed and effects pacing, from the
     // first sampled grey frame. The margin is wider than frame jitter and any
     // press that only ran once the hold expired by itself.
@@ -836,6 +847,8 @@ test.describe("2. two items (touch)", () => {
     console.log("E27 test2 timings " + JSON.stringify(timings));
     expect(gone!.t, "the grey card is gone clearly before the hold's natural end").toBeLessThanOrEqual(holdLimit);
     expect(lifeChange!.t, "Bolt resolves clearly before the hold's natural end").toBeLessThanOrEqual(holdLimit);
+    // Measured from the tap as well: a late first grey frame moves holdLimit.
+    expect(lifeChange!.t - click.t, "Bolt resolves promptly after the tap").toBeLessThanOrEqual(800);
     expect(trace.samples.some((sample) => sample.life1 === "17")).toBe(true);
   });
 });

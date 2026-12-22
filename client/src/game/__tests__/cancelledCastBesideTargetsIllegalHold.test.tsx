@@ -152,9 +152,11 @@ const BEARS = 150;
 const BOUNCED_BEARS = 151;
 const ISLANDS = [160, 161];
 const CANCEL: GameAction = { type: "CancelCast" };
+/** Paid by hand: with Auto the engine taps the Island and never stops at the
+ *  payment prompt, where a cast can still be cancelled. */
 const CAST: GameAction = {
   type: "CastSpell",
-  data: { object_id: UNSUMMON, card_id: 71, targets: [BEARS] },
+  data: { object_id: UNSUMMON, card_id: 71, targets: [BEARS], payment_mode: { type: "Manual" } },
 };
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 
@@ -328,6 +330,8 @@ function states(): {
 } {
   const viewerPlayers = () => buildPlayers([{ id: 0, hand: [UNSUMMON] }, { id: 1, hand: [BOUNCED_BEARS] }]);
   const opponentPlayers = () => buildPlayers([{ id: 0 }, { id: 1, hand: [UNSUMMON, BOUNCED_BEARS] }]);
+  const withBoltInGraveyard = (players: GameState["players"]) =>
+    players.map((player) => player.id === 0 ? { ...player, graveyard: [BOLT] } : player);
   const pendingCast = (cardId: number) => buildPendingCast({
     object_id: UNSUMMON,
     card_id: cardId,
@@ -343,7 +347,7 @@ function states(): {
     derived: { stack_entry_details: { [String(BOLT)]: boltDetails } },
   });
   const afterBolt = buildGameState({
-    players: viewerPlayers(),
+    players: withBoltInGraveyard(viewerPlayers()),
     objects: buildObjectMap(boltGraveyard, unsummonHand, grizzlyBears, bouncedBears, ...islands),
     battlefield: [BEARS, ...ISLANDS],
     stack: [],
@@ -359,7 +363,7 @@ function states(): {
     derived: { stack_entry_details: { [String(BOLT)]: boltDetails } },
   });
   const afterBoltOpponent = buildGameState({
-    players: opponentPlayers(),
+    players: withBoltInGraveyard(opponentPlayers()),
     objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears, bouncedBears, ...islands),
     battlefield: [BEARS, ...ISLANDS],
     stack: [],
@@ -367,7 +371,7 @@ function states(): {
     derived: { stack_entry_details: {} },
   });
   const afterLocalAnnounce = buildGameState({
-    players: viewerPlayers(),
+    players: withBoltInGraveyard(viewerPlayers()),
     objects: buildObjectMap(boltGraveyard, unsummonHand, grizzlyBears, bouncedBears, ...islands),
     battlefield: [BEARS, ...ISLANDS],
     stack: [unsummonPlaceholderEntry],
@@ -377,7 +381,7 @@ function states(): {
     derived: { stack_entry_details: { [String(UNSUMMON)]: unsummonDetails } },
   });
   const afterLocalCancel = buildGameState({
-    players: viewerPlayers(),
+    players: withBoltInGraveyard(viewerPlayers()),
     objects: buildObjectMap(boltGraveyard, unsummonHand, grizzlyBears, bouncedBears, ...islands),
     battlefield: [BEARS, ...ISLANDS],
     stack: [],
@@ -385,16 +389,17 @@ function states(): {
     derived: { stack_entry_details: {} },
   });
   const afterPriorityPass = buildGameState({
-    players: opponentPlayers(),
+    players: withBoltInGraveyard(opponentPlayers()),
     objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears, bouncedBears, ...islands),
     battlefield: [BEARS, ...ISLANDS],
     stack: [],
     waiting_for: buildPriorityWaitingFor({ data: { player: 1 } }),
     priority_player: 1,
+    priority_pass_count: 1,
     derived: { stack_entry_details: {} },
   });
   const afterOpponentAnnounce = buildGameState({
-    players: opponentPlayers(),
+    players: withBoltInGraveyard(opponentPlayers()),
     objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears, bouncedBears, ...islands),
     battlefield: [BEARS, ...ISLANDS],
     stack: [hiddenUnsummonPlaceholderEntry],
@@ -405,7 +410,7 @@ function states(): {
     derived: { stack_entry_details: { [String(UNSUMMON)]: hiddenUnsummonDetails } },
   });
   const afterOpponentCancel = buildGameState({
-    players: opponentPlayers(),
+    players: withBoltInGraveyard(opponentPlayers()),
     objects: buildObjectMap(boltGraveyard, hiddenUnsummonHand, grizzlyBears, bouncedBears, ...islands),
     battlefield: [BEARS, ...ISLANDS],
     stack: [],
