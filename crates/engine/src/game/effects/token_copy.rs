@@ -141,9 +141,9 @@ pub(crate) fn resolve_copy_token_specs(
     // object refs and the resolver creates one copy per target.
     //
     // Zone-eligibility: unlike `Bounce` / `ChangeZone`, a copy source other
-    // than the ability's own source is read live through `copy_source`
-    // (`compute_current_copiable_values`, which is zone-agnostic) — so such
-    // a source in the graveyard is fine.
+    // than the ability's own source is read through `copy_source`: an
+    // incarnation the trigger event names by its last-known copiable values
+    // once it has left (CR 608.2h), any other referent live.
     //
     // CR 109.4 + CR 115.1: `CopyTokenOf` may carry a *player* target in
     // `ability.targets` — the `owner` slot for "target opponent creates a
@@ -320,8 +320,17 @@ pub(crate) fn resolve_copy_token_specs(
         copy_source_ids
             .into_iter()
             .map(|id| {
-                copy_source(state, ability, CopySourceReferent::Object(id))
-                    .ok_or(EffectError::ObjectNotFound(id))
+                let referent = state
+                    .current_trigger_event
+                    .as_ref()
+                    .and_then(|event| {
+                        targeting::event_context_incarnation(target_filter, event, id)
+                    })
+                    .map_or(
+                        CopySourceReferent::Object(id),
+                        CopySourceReferent::Incarnation,
+                    );
+                copy_source(state, ability, referent).ok_or(EffectError::ObjectNotFound(id))
             })
             .collect::<Result<_, _>>()?
     };
@@ -471,6 +480,8 @@ pub(crate) enum CopySourceReferent {
     OwnSource,
     /// An object the effect's route identified at resolution.
     Object(ObjectId),
+    /// An exact incarnation a triggering event named.
+    Incarnation(ObjectIncarnationRef),
 }
 
 fn copies_attachment_host(effect: &Effect) -> bool {
@@ -800,6 +811,12 @@ pub(crate) fn copy_source(
 ) -> Option<CopySource> {
     match referent {
         CopySourceReferent::Object(id) => CopySource::live(state, id),
+        // CR 400.7 + CR 608.2h: once the named incarnation has left, the copy
+        // reads its last-known copiable values, never its new object.
+        CopySourceReferent::Incarnation(pin) if pin.is_current(state) => {
+            CopySource::live(state, pin.object_id)
+        }
+        CopySourceReferent::Incarnation(pin) => CopySource::last_known(state, pin),
         CopySourceReferent::OwnSource if ability.source_is_current(state) => {
             CopySource::live(state, ability.source_id)
         }
