@@ -2639,11 +2639,15 @@ select.select-dark option {
 @keyframes combat-arrow-flow {
   to { stroke-dashoffset: -48; }
 }
+.combat-arrow-step-back {
+  transition: opacity 150ms ease-out;
+}
 .combat-arrow-flow {
   animation: combat-arrow-flow 900ms linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {
   .combat-arrow-flow { animation: none; }
+  .combat-arrow-step-back { transition: none; }
 }
 
 /* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */
