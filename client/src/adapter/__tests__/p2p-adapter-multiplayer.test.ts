@@ -1490,7 +1490,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       // The bridge hands the revision to the host once every seat has it.
       await vi.waitFor(() => expect(published).toEqual([["SpellCast"]]));
       await vi.waitFor(() => expect(playSfx).toHaveBeenCalled());
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      // This suite fakes timers: run them on, so a second sound would be heard.
+      await vi.advanceTimersByTimeAsync(50);
 
       expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast"]);
     } finally {
@@ -1499,8 +1500,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       useGameStore.getState().reset();
       adapter.dispose();
     }
-    // The game store is loaded inside the test; on a busy runner that alone can pass the default limit.
-  }, 20_000);
+  });
 
   it("keeps an in-flight Concede pending slot through reconnect and duplicate requests", async () => {
     nativeWebSocketMocks.real = true;
