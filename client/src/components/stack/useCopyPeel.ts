@@ -5,8 +5,8 @@ import { useGameStore } from "../../stores/gameStore.ts";
 
 /** How long a copy takes to lift off the spell it copies, at normal speed. */
 export const COPY_PEEL_MS = 480;
-/** The resolving spell that made the copy fades first. */
-const COPY_PEEL_DELAY_MS = 150;
+/** The longest a copy waits for the pile to settle before flying anyway. */
+const MAX_WAIT_FRAMES = 60;
 
 type SpellCopied = Extract<GameEvent, { type: "SpellCopied" }>;
 
@@ -35,20 +35,74 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
   useLayoutEffect(() => {
     const card = ref.current;
     if (!copy || !card?.animate) return;
-    const original = card.ownerDocument.querySelector(`[data-stack-entry="${copy.data.original_id}"]`);
+    const doc = card.ownerDocument;
+    const original = doc.querySelector<HTMLElement>(`[data-stack-entry="${copy.data.original_id}"]`);
     if (!original) return;
     flown.add(copy);
-    const from = original.getBoundingClientRect();
-    const to = card.getBoundingClientRect();
-    // Screen pixels to the card's own: the stack may be drawn scaled.
-    const scale = card.offsetWidth ? to.width / card.offsetWidth : 1;
-    const pace = Math.min(speed, 1);
-    // `translate`, not `transform`: the entry's own layout motion keeps that one.
-    const flight = card.animate(
-      [{ translate: `${(from.left - to.left) / scale}px ${(from.top - to.top) / scale}px` }, { translate: "0px 0px" }],
-      { duration: COPY_PEEL_MS * pace, delay: COPY_PEEL_DELAY_MS * pace, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "backwards" },
-    );
-    return () => flight.cancel();
+    // Unseen until the resolving spell has left and the pile has come to rest.
+    card.style.visibility = "hidden";
+    let frame = 0;
+    let frames = 0;
+    let still = 0;
+    let last = "";
+    let undo = () => {};
+    const settle = () => {
+      const box = card.getBoundingClientRect();
+      const now = [box.x, box.y, box.width].map(Math.round).join();
+      still = now === last && !doc.querySelector("[data-stack-departing]") ? still + 1 : 0;
+      last = now;
+      frames += 1;
+      if (still < 3 && frames < MAX_WAIT_FRAMES) {
+        frame = requestAnimationFrame(settle);
+        return;
+      }
+      undo = fly(card, original, speed);
+    };
+    frame = requestAnimationFrame(settle);
+    return () => {
+      cancelAnimationFrame(frame);
+      card.style.visibility = "";
+      undo();
+    };
   }, [copy, ref, speed]);
   return copy !== null;
+}
+
+/** Out of the original, swinging left, into its own place. Returns how to end it early. */
+function fly(card: HTMLElement, original: HTMLElement, speed: number): () => void {
+  const from = original.getBoundingClientRect();
+  const to = card.getBoundingClientRect();
+  // Screen pixels to the card's own: the stack may be drawn scaled.
+  const scale = card.offsetWidth ? to.width / card.offsetWidth : 1;
+  const dx = (from.left - to.left) / scale;
+  const dy = (from.top - to.top) / scale;
+  const side = Math.min(70, (to.width / scale) * 0.4);
+  // The panel cuts off whatever leaves it; it is opened for the length of the flight.
+  const opened: [HTMLElement, string][] = [];
+  for (let node = card.parentElement; node && node !== card.ownerDocument.body; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+      opened.push([node, node.style.overflow]);
+      node.style.overflow = "visible";
+    }
+  }
+  const close = () => {
+    for (const [node, was] of opened.splice(0)) node.style.overflow = was;
+  };
+  card.style.visibility = "";
+  const glow = (size: number) => `drop-shadow(0 0 ${size}px #67e8f9)`;
+  // `translate` and `scale`, not `transform`: the entry's own layout motion keeps that one.
+  const flight = card.animate(
+    [
+      { translate: `${dx}px ${dy}px`, scale: "1", filter: glow(0) },
+      { translate: `${dx / 2 - side}px ${dy / 2}px`, scale: "1.06", filter: glow(14), offset: 0.45 },
+      { translate: "0px 0px", scale: "1", filter: glow(0) },
+    ],
+    { duration: COPY_PEEL_MS * Math.min(speed, 1), easing: "cubic-bezier(0.2, 0.7, 0.3, 1)" },
+  );
+  flight.onfinish = close;
+  return () => {
+    flight.cancel();
+    close();
+  };
 }

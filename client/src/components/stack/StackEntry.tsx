@@ -438,8 +438,12 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const reduced = useReducedMotion();
   const instantArrival = isSpell && (animationSpeed <= 0 || reduced);
-  // CR 707.10: the engine marks a copy; only a spell on the stack shows it here.
-  const isSpellCopy = useGameStore((s) => isSpell && s.gameState?.objects[entry.id]?.is_copy === true);
+  // CR 707.10: a copy of a spell is a spell that no card represents. The engine
+  // marks it as a token (CR 707.10f) or, for a copy made to be cast, as a copy.
+  const isSpellCopy = useGameStore((s) => {
+    const object = isSpell ? s.gameState?.objects[entry.id] : undefined;
+    return object?.is_token === true || object?.is_copy === true;
+  });
   const peelsIn = useCopyPeel(entry.id, cardRef, instantArrival ? 0 : animationSpeed);
   const targetsIllegal = reduced === true ? null : targetsIllegalCue;
   const groupedTargetsIllegal = targetsIllegal !== null && (!held || groupCount > 1);

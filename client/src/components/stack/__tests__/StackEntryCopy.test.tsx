@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 
 import { StackEntry } from "../StackEntry.tsx";
 import { useCopyPeel } from "../useCopyPeel.ts";
@@ -47,27 +47,28 @@ afterEach(() => {
 });
 
 describe("a copied spell lifts off the original", () => {
-  it("flies from the original to its own place", () => {
+  it("flies from the original to its own place", async () => {
     useGameStore.setState({ announcedEvents: [copied(20)] });
     const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
 
     expect(flies(container, 20)).toBe("true");
     expect(flies(container, 12)).toBe("false");
-    expect(animate).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
   });
 
-  it("flies only the first of several copies of one spell", () => {
+  it("flies only the first of several copies of one spell", async () => {
     useGameStore.setState({ announcedEvents: [copied(20), copied(21)] });
     const { container } = render(<><Entry id={12} /><Entry id={20} /><Entry id={21} /></>);
 
     expect(flies(container, 20)).toBe("true");
     expect(flies(container, 21)).toBe("false");
-    expect(animate).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
   });
 
-  it("does not fly again when the card is drawn again", () => {
+  it("does not fly again when the card is drawn again", async () => {
     useGameStore.setState({ announcedEvents: [copied(20)] });
     const first = render(<><Entry id={12} /><Entry id={20} /></>);
+    await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
     first.unmount();
     const { container } = render(<><Entry id={12} /><Entry id={20} /></>);
 
@@ -85,10 +86,10 @@ describe("a copied spell lifts off the original", () => {
 });
 
 describe("the Copy tag", () => {
-  const show = (is_copy: boolean) => {
+  const show = (flags: { is_copy?: boolean; is_token?: boolean }) => {
     useGameStore.setState({
       gameState: buildGameState({
-        objects: buildObjectMap(buildGameObject({ id: 20, card_id: 1, zone: "Stack", name: "Lightning Bolt", is_copy })),
+        objects: buildObjectMap(buildGameObject({ id: 20, card_id: 1, zone: "Stack", name: "Lightning Bolt", ...flags })),
       }),
     });
     const entry = buildStackEntry({ id: 20, source_id: 20, controller: 0, kind: { type: "Spell", data: { card_id: 1, actual_mana_spent: 0 } } });
@@ -97,13 +98,13 @@ describe("the Copy tag", () => {
     );
   };
 
-  it("is on a spell the engine marks as a copy", () => {
-    show(true);
+  it.each([["a token on the stack", { is_token: true }], ["a copy made to be cast", { is_copy: true }]])("is on %s", (_, flags) => {
+    show(flags);
     expect(screen.getByTestId("stack-copy-badge")).toHaveTextContent("Copy");
   });
 
   it("is not on a cast spell", () => {
-    show(false);
+    show({});
     expect(screen.queryByTestId("stack-copy-badge")).not.toBeInTheDocument();
   });
 });
