@@ -10590,8 +10590,9 @@ fn parse_prevent_effect_with_context(
             // marker (`dealt [this turn] to`, shared with the declared path
             // above) instead of re-stripping on the bare "dealt to ", which
             // misses the duration window and drops descriptor recipients
-            // ("...dealt this turn to Dogs you control" — Pack Leader, Divine
-            // Light, Sivvi's Ruse — fell through to the `Any` broadcast).
+            // ("...dealt this turn to Dogs you control" on Pack Leader and
+            // "...dealt this turn to creatures you control" on Divine Light and
+            // Sivvi's Ruse fell through to the `Any` broadcast).
             // Strictly extends the old strip: every bare "dealt to " match is
             // also a marker match at the same position.
             let (_, tp) = TextPair::new(text, &lower).split_at(lower.len() - r.len());
