@@ -356,6 +356,38 @@ describe("Search Library on a landscape phone", () => {
   });
 });
 
+describe("focus when the screen height changes under a prompt", () => {
+  const turn = (viewport: Viewport) => act(() => {
+    setViewport(viewport);
+    window.dispatchEvent(new Event("resize"));
+  });
+
+  it("follows Confirm into the footer and back into the header", () => {
+    turn(LANDSCAPE_PHONE);
+    showPrompt(tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 2, up_to: true }).build());
+    const inHeader = screen.getByRole("button", { name: "Confirm" });
+    act(() => inHeader.focus());
+
+    turn(PORTRAIT_PHONE);
+    const inFooter = screen.getByRole("button", { name: "Confirm" });
+    expect(inFooter).not.toBe(inHeader);
+    expect(inFooter).toHaveFocus();
+
+    turn(LANDSCAPE_PHONE);
+    expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
+
+  it("leaves focus alone when nothing focused was replaced", () => {
+    turn(LANDSCAPE_PHONE);
+    showPrompt(tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 1 }).build());
+    const filter = screen.getByRole("searchbox", { name: "Filter cards by name" });
+    act(() => filter.focus());
+
+    turn(PORTRAIT_PHONE);
+    expect(filter).toHaveFocus();
+  });
+});
+
 describe("effect-zone prompts on a landscape phone", () => {
   beforeEach(() => {
     setViewport(LANDSCAPE_PHONE);

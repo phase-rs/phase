@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement, RefObject } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import type { MotionProps } from "framer-motion";
@@ -78,6 +78,29 @@ function ScrollEdgeFades({ canScrollUp, canScrollDown }: ScrollEdges) {
   );
 }
 
+/**
+ * A change of screen height moves a prompt's confirm between header and footer,
+ * which replaces the button. Left alone the focus would fall to the page, where
+ * the next Enter is a game shortcut. Returns the dialog's ref and focus handler.
+ */
+function useFocusKeptInDialog() {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const lastFocused = useRef<{ element: Element; confirm: number } | null>(null);
+  const confirms = () => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>("[data-choice-confirm]") ?? []);
+  const onFocus = (event: { target: Element }) => {
+    lastFocused.current = { element: event.target, confirm: confirms().indexOf(event.target as HTMLElement) };
+  };
+  useLayoutEffect(() => {
+    const last = lastFocused.current;
+    if (!last || last.element.isConnected) return;
+    lastFocused.current = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    // The same confirm in its new place; anything else leaves the dialog itself focused.
+    (confirms()[last.confirm] ?? dialogRef.current)?.focus({ preventScroll: true });
+  });
+  return { dialogRef, onFocus };
+}
+
 type ChoiceOverlayProps = {
   title: string;
   children: React.ReactNode;
@@ -119,6 +142,7 @@ export function ChoiceOverlay({
   const contentRef = useRef<HTMLDivElement>(null);
   const peek = useOptionalDialogPeek();
   const scrollEdges = useScrollEdges(contentRef, children);
+  const { dialogRef, onFocus } = useFocusKeptInDialog();
 
   return (
     <div
@@ -133,7 +157,10 @@ export function ChoiceOverlay({
       <div
         role="dialog"
         aria-labelledby={titleId}
-        className={`relative flex h-full flex-col lg:h-auto lg:max-h-[calc(100vh_-_3rem)] ${widthClassName} ${maxWidthClassName}`}
+        ref={dialogRef}
+        tabIndex={-1}
+        onFocus={onFocus}
+        className={`relative flex h-full flex-col outline-none lg:h-auto lg:max-h-[calc(100vh_-_3rem)] ${widthClassName} ${maxWidthClassName}`}
       >
         <motion.div
           className="card-scale-reset relative flex h-full min-h-0 flex-col overflow-hidden border-white/10 bg-[#0b1020] shadow-[0_18px_48px_rgba(0,0,0,0.48)] lg:h-auto lg:rounded-[12px] lg:border"
@@ -448,6 +475,7 @@ export function ConfirmButton({
         transition={{ delay: 0.5, duration: 0.3 }}
       >
         <button
+          data-choice-confirm=""
           onClick={onClick}
           disabled={disabled}
           className={menuButtonClass({
@@ -484,6 +512,7 @@ export function ChoiceHeaderConfirm({
   return (
     <button
       type="button"
+      data-choice-confirm=""
       onClick={onClick}
       disabled={disabled}
       className={menuButtonClass({ tone: "cyan", size: "sm", disabled })}
