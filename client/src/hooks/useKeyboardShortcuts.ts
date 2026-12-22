@@ -485,13 +485,14 @@ export function useKeyboardShortcuts({
         }
         if (choosing) suppressedKeys.add(key);
       }
-      if (!choosing || !inChooser) {
-        if (e.repeat && isActivationKey(e.key) && repeatMustNotReach(e.key, heldCode, target)) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
+      // In or out of the open chooser: its rows remember a repeat until their
+      // own keyup, so a row the press did not begin on must never see one.
+      if (e.repeat && isActivationKey(e.key) && repeatMustNotReach(e.key, heldCode, target)) {
+        e.preventDefault();
+        e.stopPropagation();
         return;
       }
+      if (!choosing || !inChooser) return;
       // FocusScope owns bubbling keys, but plain Z typed in the chooser must
       // still reach the existing undo authority (including its input and
       // remote-mode gates). Z anywhere else (Preferences, say) is not the
