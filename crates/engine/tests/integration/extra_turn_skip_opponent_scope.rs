@@ -1,0 +1,138 @@
+//! "If an opponent would begin an extra turn, that player skips that turn
+//! instead." (Trouble in Pairs, Stranglehold) skips opponents' extra turns only.
+//! The enchantment's controller keeps their own.
+//!
+//! CR 500.7: extra turns are added after the specified turn. CR 614.1b +
+//! CR 614.10: a skip is a replacement effect, and it replaces only the events it
+//! names. CR 102.3: "opponent" never includes the player themself.
+//!
+//! The control case is Ugin's Nexus, which says "a player" and so skips its
+//! controller's extra turns too.
+
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::actions::GameAction;
+use engine::types::game_state::WaitingFor;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+
+const TROUBLE_IN_PAIRS: &str = "If an opponent would begin an extra turn, that player skips that turn instead.\nWhenever an opponent attacks you with two or more creatures, draws their second card each turn, or casts their second spell each turn, you draw a card.";
+const STRANGLEHOLD: &str = "Your opponents can't search libraries.\nIf an opponent would begin an extra turn, that player skips that turn instead.";
+const UGINS_NEXUS: &str = "If a player would begin an extra turn, that player skips that turn instead.\nIf Ugin's Nexus would be put into a graveyard from the battlefield, instead exile it and take an extra turn after this one.";
+const TIME_WARP: &str = "Target player takes an extra turn after this one.";
+
+#[derive(Clone, Copy)]
+enum Skipper {
+    TroubleInPairs,
+    Stranglehold,
+    UginsNexus,
+}
+
+/// Walk the real priority loop into the next turn that actually begins.
+fn pass_into_next_turn(runner: &mut GameRunner, cast_turn: u32) {
+    for _ in 0..200 {
+        if runner.state().turn_number > cast_turn {
+            return;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("declare no attackers");
+            }
+            other => panic!("unexpected prompt while advancing: {other:?}"),
+        }
+    }
+    panic!("the next turn never began");
+}
+
+/// P0 controls `skipper`. `taker` casts Time Warp on themself during their own
+/// turn. Returns who is active in the next turn that begins, and how far the
+/// turn number moved (a skipped turn still consumes a number).
+fn next_turn_after_self_time_warp(skipper: Skipper, taker: PlayerId) -> (PlayerId, u32) {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Lib A", "Lib B", "Lib C"]);
+    scenario.with_library_top(P1, &["Opp A", "Opp B", "Opp C"]);
+    match skipper {
+        Skipper::TroubleInPairs => {
+            scenario.add_enchantment_from_oracle(P0, "Trouble in Pairs", TROUBLE_IN_PAIRS);
+        }
+        Skipper::Stranglehold => {
+            scenario.add_enchantment_from_oracle(P0, "Stranglehold", STRANGLEHOLD);
+        }
+        Skipper::UginsNexus => {
+            scenario.add_artifact_from_oracle(P0, "Ugin's Nexus", UGINS_NEXUS);
+        }
+    }
+    let time_warp = scenario
+        .add_spell_to_hand_from_oracle(taker, "Time Warp", true, TIME_WARP)
+        .id();
+
+    let mut runner = scenario.build();
+    if taker != P0 {
+        let state = runner.state_mut();
+        state.active_player = taker;
+        state.priority_player = taker;
+        state.waiting_for = WaitingFor::Priority { player: taker };
+    }
+    let cast_turn = runner.state().turn_number;
+    runner.cast(time_warp).target_player(taker).resolve();
+    // Reach-guard: the extra turn was really granted to `taker`.
+    assert_eq!(runner.state().extra_turns.len(), 1);
+
+    pass_into_next_turn(&mut runner, cast_turn);
+    assert!(
+        runner.state().extra_turns.is_empty(),
+        "the granted turn was either taken or skipped"
+    );
+    (
+        runner.state().active_player,
+        runner.state().turn_number - cast_turn,
+    )
+}
+
+#[test]
+fn trouble_in_pairs_leaves_its_controllers_extra_turn_alone() {
+    assert_eq!(
+        next_turn_after_self_time_warp(Skipper::TroubleInPairs, P0),
+        (P0, 1),
+        "P0 is not their own opponent, so P0 takes the extra turn"
+    );
+}
+
+#[test]
+fn stranglehold_leaves_its_controllers_extra_turn_alone() {
+    assert_eq!(
+        next_turn_after_self_time_warp(Skipper::Stranglehold, P0),
+        (P0, 1),
+        "P0 is not their own opponent, so P0 takes the extra turn"
+    );
+}
+
+#[test]
+fn trouble_in_pairs_skips_an_opponents_extra_turn() {
+    assert_eq!(
+        next_turn_after_self_time_warp(Skipper::TroubleInPairs, P1),
+        (P0, 2),
+        "P1's extra turn is skipped and P0's natural turn begins"
+    );
+}
+
+#[test]
+fn stranglehold_skips_an_opponents_extra_turn() {
+    assert_eq!(
+        next_turn_after_self_time_warp(Skipper::Stranglehold, P1),
+        (P0, 2),
+        "P1's extra turn is skipped and P0's natural turn begins"
+    );
+}
+
+#[test]
+fn ugins_nexus_skips_its_controllers_extra_turn_too() {
+    assert_eq!(
+        next_turn_after_self_time_warp(Skipper::UginsNexus, P0),
+        (P1, 2),
+        "\"a player\" includes the controller, so P1's natural turn begins"
+    );
+}
