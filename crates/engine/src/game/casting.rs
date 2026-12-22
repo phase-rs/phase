@@ -104,6 +104,8 @@ pub(crate) struct ResolutionCastProjectionMeasurements {
     pub(crate) face_clones: u32,
     pub(crate) projected_target_checks: u32,
     pub(crate) trial_casts: u32,
+    pub(crate) trial_x_max: Option<u32>,
+    pub(crate) trial_x_values: u32,
     pub(crate) visited_target_assignments: u32,
     pub(crate) trial_target_assignments: u32,
     pub(crate) target_helper_fallback_clone_flushes: u32,
@@ -118,6 +120,8 @@ impl ResolutionCastProjectionMeasurements {
         face_clones: 0,
         projected_target_checks: 0,
         trial_casts: 0,
+        trial_x_max: None,
+        trial_x_values: 0,
         visited_target_assignments: 0,
         trial_target_assignments: 0,
         target_helper_fallback_clone_flushes: 0,
@@ -19307,10 +19311,18 @@ fn trial_resolution_required_cost(
             else {
                 return false;
             };
+            #[cfg(test)]
+            record_resolution_cast_projection_measurement(|measurements| {
+                measurements.trial_x_max = Some(*max);
+            });
             if casting_costs::resolution_mana_unpayable_before_x(state, player, root) {
                 return false;
             }
             (*min..=*max).any(|value| {
+                #[cfg(test)]
+                record_resolution_cast_projection_measurement(|measurements| {
+                    measurements.trial_x_values += 1;
+                });
                 trial_resolution_answer(state, player, object_id, &prompt, |trial, events| {
                     super::engine::handle_choose_x(
                         trial,

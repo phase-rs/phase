@@ -58479,6 +58479,238 @@ fn etali_checks_pyrotechnics_tax_before_visiting_target_assignments() {
     }
 }
 
+mod malcolm_blight_x {
+    use super::*;
+    use crate::game::combat::AttackTarget;
+
+    enum Mana {
+        TappedElves,
+        TappedElvesAndMystic,
+        SickElves,
+        ElvesAgainstTwoTaxes,
+        MarwynAgainstTwoTaxes,
+    }
+
+    #[test]
+    fn tapped_elves_skip_the_entire_unfunded_range() {
+        // Fail on the small range first if the trial resumes enumerating X.
+        for life in [4, 1_000] {
+            check_offer(life, Mana::TappedElves);
+        }
+    }
+
+    #[test]
+    fn ready_mystic_pays_the_tax_and_soul_resolves() {
+        for life in [4, 1_000] {
+            check_offer(life, Mana::TappedElvesAndMystic);
+        }
+    }
+
+    #[test]
+    fn summoning_sick_elves_skip_the_unfunded_range() {
+        check_offer(4, Mana::SickElves);
+    }
+
+    #[test]
+    fn one_fixed_mana_cannot_pay_two_taxes() {
+        check_offer(4, Mana::ElvesAgainstTwoTaxes);
+    }
+
+    #[test]
+    fn power_dependent_mana_keeps_the_trial() {
+        check_offer(4, Mana::MarwynAgainstTwoTaxes);
+    }
+
+    // CR 118.9d + CR 601.2f: Malcolm waives the mana cost, but Thalia
+    // and Thorn each add {1} regardless of the announced Blight X.
+    fn check_offer(life: i32, mana: Mana) {
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain).with_life(P0, life);
+        let malcolm = s.add_real_card(P0, "Malcolm, Alluring Scoundrel", Zone::Battlefield, db);
+        let chorus = CounterType::Generic("chorus".into());
+        s.with_counter(malcolm, chorus.clone(), 3);
+        let avatar = s.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db);
+        let thalia = s.add_real_card(P1, "Thalia, Guardian of Thraben", Zone::Battlefield, db);
+        let soul = s.add_real_card(P0, "Soul Immolation", Zone::Hand, db);
+        let feed = s.add_real_card(P0, "Feed the Swarm", Zone::Library, db);
+        if matches!(
+            mana,
+            Mana::ElvesAgainstTwoTaxes | Mana::MarwynAgainstTwoTaxes
+        ) {
+            s.add_real_card(P1, "Thorn of Amethyst", Zone::Battlefield, db);
+        }
+        let variable = matches!(mana, Mana::MarwynAgainstTwoTaxes);
+        let name = if variable {
+            "Marwyn, the Nurturer"
+        } else {
+            "Llanowar Elves"
+        };
+        let source = s.add_real_card(P0, name, Zone::Battlefield, db);
+        let tapped = matches!(mana, Mana::TappedElves | Mana::TappedElvesAndMystic);
+        let sick = matches!(mana, Mana::SickElves);
+        let elf = s.state.objects.get_mut(&source).unwrap();
+        elf.tapped = tapped;
+        if sick {
+            elf.entered_battlefield_turn = Some(s.state.turn_number);
+            elf.summoning_sick = true;
+        }
+        let mystic = matches!(mana, Mana::TappedElvesAndMystic)
+            .then(|| s.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db));
+        let mut r = s.build();
+        crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+        r.advance_to_combat();
+        r.declare_attackers(&[(malcolm, AttackTarget::Player(P1))])
+            .unwrap();
+        for phase in [Phase::DeclareAttackers, Phase::DeclareBlockers] {
+            assert_eq!(r.state().phase, phase);
+            if let WaitingFor::DeclareBlockers { player: P1, .. } = r.state().waiting_for {
+                r.declare_blockers(&[]).unwrap();
+            }
+            assert!(r.state().stack.is_empty());
+            for seat in [P0, P1] {
+                assert!(
+                    matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == seat)
+                );
+                r.act(GameAction::PassPriority).unwrap();
+            }
+        }
+        assert_eq!(r.state().phase, Phase::CombatDamage);
+        assert_eq!(r.life(P1), 18);
+        assert_eq!(r.state().stack.len(), 1);
+        let trigger = &r.state().stack[0];
+        assert_eq!((trigger.source_id, trigger.controller), (malcolm, P0));
+        assert!(matches!(
+            trigger.kind,
+            StackEntryKind::TriggeredAbility { .. }
+        ));
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        r.resolve_top();
+
+        let state = r.state();
+        assert_eq!(
+            state.objects[&malcolm]
+                .counters(Reader::Outside)
+                .get(&chorus),
+            Some(&4)
+        );
+        assert_eq!(state.objects[&feed].zone, Zone::Hand);
+        assert!(
+            matches!(&state.waiting_for, WaitingFor::DiscardChoice {
+            player: P0, source_id, count: 1, up_to: false, cards, ..
+        } if *source_id == malcolm && cards.len() == 2 && cards.contains(&soul) && cards.contains(&feed)),
+            "expected Malcolm's discard, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&avatar].toughness(Reader::Outside),
+            Some(life)
+        );
+        // CR 107.5 + CR 302.6: the tap cost requires an untapped, ready source.
+        let elf = &state.objects[&source];
+        assert_eq!(elf.tapped, tapped);
+        assert_eq!(
+            crate::game::restrictions::summoning_sick_for_tap_ability(state, elf),
+            sick
+        );
+        assert_eq!(elf.power(Reader::Outside), Some(1));
+        assert!(state.players[0].mana_pool.is_empty());
+
+        reset_resolution_cast_projection_measurements();
+        r.act(GameAction::SelectCards { cards: vec![soul] })
+            .unwrap();
+        let work = resolution_cast_projection_measurements();
+        let state = r.state();
+        assert!(work.trial_casts > 0);
+        assert_eq!(work.trial_x_max, Some(life as u32));
+        assert_eq!(state.objects[&feed].zone, Zone::Hand);
+        assert_eq!(state.objects[&soul].zone, Zone::Graveyard);
+        assert_eq!(state.objects[&thalia].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&source].tapped, tapped);
+        assert!(state.players[0].mana_pool.is_empty());
+
+        if let Some(mystic) = mystic {
+            assert!(work.trial_x_values > 0);
+            assert!(!state.objects[&mystic].tapped);
+            assert!(
+                matches!(state.waiting_for, WaitingFor::OptionalEffectChoice {
+                player: P0, source_id, ..
+            } if source_id == malcolm),
+                "expected Malcolm's offer, got {:?}",
+                state.waiting_for
+            );
+            r.act(GameAction::DecideOptionalEffect { accept: true })
+                .unwrap();
+            assert!(matches!(&r.state().waiting_for, WaitingFor::ChooseXValue {
+                player: P0, min: 0, max, pending_cast, ..
+            } if *max == life as u32 && pending_cast.object_id == soul && pending_cast.cost == ManaCost::generic(1)));
+            r.act(GameAction::ChooseX { value: 1 }).unwrap();
+            assert!(matches!(&r.state().waiting_for, WaitingFor::BlightChoice {
+                player: P0, counters: 1, creatures, pending_cast
+            } if creatures.contains(&avatar) && pending_cast.object_id == soul));
+            r.act(GameAction::SelectCards {
+                cards: vec![avatar],
+            })
+            .unwrap();
+
+            let state = r.state();
+            // CR 701.68a: only the chosen creature receives the counter.
+            for id in [malcolm, source, mystic, avatar] {
+                assert_eq!(
+                    state.objects[&id]
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Minus1Minus1),
+                    (id == avatar).then_some(&1)
+                );
+            }
+            assert!(state.objects[&source].tapped && state.objects[&mystic].tapped);
+            assert!(state.players[0].mana_pool.is_empty());
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            assert_eq!(state.stack.len(), 1);
+            let spell = &state.stack[0];
+            assert_eq!((spell.id, spell.controller), (soul, P0));
+            assert_eq!(state.objects[&soul].cast_from_zone, Some(Zone::Graveyard));
+            // CR 107.3a + CR 107.3i: the announced additional cost sets the damage.
+            assert!(matches!(&spell.kind, StackEntryKind::Spell {
+                actual_mana_spent: 1, ability: Some(ability), ..
+            } if ability.chosen_x == Some(1)));
+            assert_eq!(state.objects[&thalia].zone, Zone::Battlefield);
+            assert_eq!(r.life(P1), 18);
+            r.resolve_top();
+            // CR 120.3a + CR 704.5g: one damage costs P1 one life and kills Thalia.
+            assert_eq!(r.state().objects[&thalia].zone, Zone::Graveyard);
+        } else if variable {
+            // Marwyn's output depends on power. Keep trying X even though
+            // this board cannot supply the second mana.
+            assert!(work.trial_x_values > 0);
+        } else {
+            assert_eq!(work.trial_x_values, 0, "unfunded range 0..={life}");
+        }
+
+        let state = r.state();
+        assert_eq!(r.life(P0), life);
+        assert_eq!(r.life(P1), if mystic.is_some() { 17 } else { 18 });
+        assert_eq!(state.objects[&soul].zone, Zone::Graveyard);
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert!(state.pending_cast.is_none());
+        assert!(state.stack.is_empty());
+        assert!(state.resolution_stack.is_empty());
+        assert!(state
+            .objects
+            .values()
+            .all(|obj| obj.casting_permissions.is_empty()));
+    }
+}
+
 fn resolution_test_two_spell_faces(
     state: &mut GameState,
     front: CoreType,

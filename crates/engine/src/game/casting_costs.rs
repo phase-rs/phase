@@ -679,12 +679,52 @@ pub(super) fn resolution_mana_unpayable_before_x(
                 StaticMode::ModifyCost { .. } => true,
                 _ => false,
             })
-        || state.battlefield.iter().any(|id| {
-            state.objects.get(id).is_some_and(|object| {
-                object.controller == player
-                    && object.abilities.iter().any(mana_abilities::is_mana_ability)
-            })
-        })
+    {
+        return false;
+    }
+
+    // CR 601.2g + CR 601.2h: mana abilities precede payment. The trial can
+    // still resume payment after placing Blight counters, so keep replaying
+    // X when a source's cost, availability or output could change.
+    let mut has_tap_source = false;
+    for source in state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|source| source.controller == player)
+    {
+        for ability in source
+            .abilities
+            .iter()
+            .filter(|ability| mana_abilities::is_mana_ability(ability))
+        {
+            // CR 107.5: a tapped permanent cannot pay {T}. Its other
+            // abilities may still produce mana without tapping it.
+            if source.tapped
+                && ability
+                    .cost
+                    .as_ref()
+                    .is_some_and(super::casting::requires_untapped)
+            {
+                continue;
+            }
+            if !matches!(ability.cost, Some(AbilityCost::Tap))
+                || !ability.activation_restrictions.is_empty()
+                || !matches!(&*ability.effect, Effect::Mana { restrictions, .. } if restrictions.is_empty())
+                || !has_fixed_standalone_mana_output(ability)
+            {
+                return false;
+            }
+            has_tap_source = true;
+        }
+    }
+    if has_tap_source
+        && (static_kind_present(state, StaticModeKind::CantTap)
+            || static_kind_present(state, StaticModeKind::CantBeActivated)
+            || static_kind_present(state, StaticModeKind::CantActivateDuring)
+            || static_kind_present(state, StaticModeKind::CanActivateAbilitiesAsThoughHaste)
+            || super::replacement::produced_mana_may_be_replaced(state)
+            || !mana_sources::taps_for_mana_trigger_sources(state).is_empty())
     {
         return false;
     }
@@ -23247,21 +23287,25 @@ fn fixed_free_auto_tap_source(state: &GameState, option: &ManaSourceOption) -> b
         return false;
     }
     option.ability_index.is_none()
-        || matches!(
-            source_mana_ability(state, option).and_then(standalone_mana_production),
-            Some(
-                ManaProduction::Fixed { .. }
-                    | ManaProduction::Mixed { .. }
-                    | ManaProduction::Colorless {
-                        count: QuantityExpr::Fixed { .. }
-                    }
-                    | ManaProduction::AnyOneColor {
-                        count: QuantityExpr::Fixed { .. },
-                        ..
-                    }
-                    | ManaProduction::ChoiceAmongCombinations { .. }
-            )
+        || source_mana_ability(state, option).is_some_and(has_fixed_standalone_mana_output)
+}
+
+fn has_fixed_standalone_mana_output(ability: &AbilityDefinition) -> bool {
+    matches!(
+        standalone_mana_production(ability),
+        Some(
+            ManaProduction::Fixed { .. }
+                | ManaProduction::Mixed { .. }
+                | ManaProduction::Colorless {
+                    count: QuantityExpr::Fixed { .. }
+                }
+                | ManaProduction::AnyOneColor {
+                    count: QuantityExpr::Fixed { .. },
+                    ..
+                }
+                | ManaProduction::ChoiceAmongCombinations { .. }
         )
+    )
 }
 
 /// CR 601.2g + CR 106.4: retain ordinary source order when it pays the whole
