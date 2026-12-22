@@ -63,7 +63,7 @@ export function boardFlightMs(mode: BoardFlightMode): number {
 }
 
 export function isBoardFlightEvent(event: AnimationEvent, post?: GameState | null): boolean {
-  if (event.type === "SpellCast" || event.type === "StackPushed") return true;
+  if (event.type === "SpellCast" || event.type === "StackPushed" || event.type === "SpellCastCancelled") return true;
   if (event.type !== "ZoneChanged") return false;
   const { object_id, from, to, record } = event.data;
   if (from === "Stack") return to === "Battlefield" || to === "Graveyard" || to === "Exile" || to === "Hand" || to === "Library" || to === "Command";
@@ -99,6 +99,8 @@ export function stackSlideCue(effects: readonly StepEffect[]) {
     if (event.type === "SpellCast" || event.type === "StackPushed") {
       return { delta: 1, delay: 160, pacing: boardFlightPacing ?? 1 };
     }
+    // A cancelled cast's return flight is presentation-only after its commit:
+    // it has no stack-slide wait that may hold the next input.
     if (event.type === "ZoneChanged" && event.data.from === "Stack") {
       return { delta: -1, delay: event.data.to === "Battlefield" ? 120 : 220, pacing: boardFlightPacing ?? 1 };
     }
