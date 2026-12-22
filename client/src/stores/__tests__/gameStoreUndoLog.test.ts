@@ -8,10 +8,6 @@
  *
  * Each undo here is pressed with nothing in flight. Work still in flight when
  * Undo is pressed (#11014) is covered in `undoInFlightWork.test.tsx`.
- *
- * These tests checkpoint through `gameStore.dispatch`; the `dispatch.ts`
- * pipeline's checkpoints are covered from the LLM seat's side in
- * `aiControllerLlmUndoHistory.test.ts`.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 

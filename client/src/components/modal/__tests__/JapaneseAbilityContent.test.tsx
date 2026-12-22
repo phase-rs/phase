@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { ensureCardLocale, type LocalizedFace } from "../../../services/engineRuntime.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -236,8 +235,6 @@ it("keeps the original when content is absent and never shows a previous card or
 });
 
 describe("global activation boundary", () => {
-  const legacyDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
-
   function KeyboardHarness() {
     useKeyboardShortcuts();
     return <button type="button">Outside shortcuts</button>;
@@ -284,7 +281,6 @@ describe("global activation boundary", () => {
 
   beforeEach(() => {
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    legacyDispatch.mockReset().mockResolvedValue([]);
   });
 
   it.each([
@@ -299,7 +295,6 @@ describe("global activation boundary", () => {
     outside.focus();
     fireEvent.keyDown(outside, { key: " " });
     expect(dispatchActionMock.mock.calls).toEqual([[{ type: "PassPriority" }]]);
-    expect(legacyDispatch).not.toHaveBeenCalled();
     dispatchActionMock.mockClear();
 
     const reader = await focusReader();
@@ -308,7 +303,6 @@ describe("global activation boundary", () => {
 
     expect(event.defaultPrevented).toBe(false);
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(legacyDispatch).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
@@ -323,7 +317,6 @@ describe("global activation boundary", () => {
     expect(within(dialog).getByText(companionText)).toBeInTheDocument();
     expect(within(dialog).getByText("When Spirited Companion enters, draw a card.")).toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
 
   it.each(["button", "body"])("retains outside Space and auto-pass toggling on %s", async (target) => {
@@ -348,7 +341,6 @@ describe("global activation boundary", () => {
       [{ type: "SetAutoPass", data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } }],
       [{ type: "CancelAutoPass" }],
     ]);
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
 });
 

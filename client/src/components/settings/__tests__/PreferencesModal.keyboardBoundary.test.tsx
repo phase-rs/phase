@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types";
+import type { GameAction } from "../../../adapter/types";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { holdsFullControl, usePreferencesStore } from "../../../stores/preferencesStore";
@@ -13,7 +13,6 @@ import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts";
 import { ChromeControls } from "../../chrome/ChromeControls";
 
 const dispatchActionMock = vi.hoisted(() => vi.fn<(action: GameAction) => Promise<void>>());
-const storeDispatchMock = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
 
 vi.mock("../../../game/dispatch", () => ({
   dispatchAction: dispatchActionMock,
@@ -84,8 +83,6 @@ describe("PreferencesModal keyboard boundary", () => {
     savedMultiplayer = useMultiplayerStore.getState();
     dispatchActionMock.mockReset();
     dispatchActionMock.mockResolvedValue(undefined);
-    storeDispatchMock.mockReset();
-    storeDispatchMock.mockResolvedValue([]);
     seedFirstPriority();
   });
 
@@ -111,24 +108,22 @@ describe("PreferencesModal keyboard boundary", () => {
 
     fireEvent.keyDown(launcher, { key: " " });
     expect(
-      [...storeDispatchMock.mock.calls, ...dispatchActionMock.mock.calls]
+      dispatchActionMock.mock.calls
         .map(([action]) => action),
     ).toEqual([{ type: "PassPriority" }]);
-    storeDispatchMock.mockClear();
     dispatchActionMock.mockClear();
 
     fireEvent.keyDown(launcher, { key: "f" });
     expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(true);
     expect(
-      [...storeDispatchMock.mock.calls, ...dispatchActionMock.mock.calls]
+      dispatchActionMock.mock.calls
         .map(([action]) => action),
     ).toEqual([]);
-    storeDispatchMock.mockClear();
     dispatchActionMock.mockClear();
 
     fireEvent.keyDown(launcher, { key: "Enter" });
     expect(
-      [...storeDispatchMock.mock.calls, ...dispatchActionMock.mock.calls]
+      dispatchActionMock.mock.calls
         .map(([action]) => action),
     ).toEqual([{
       type: "SetAutoPass",
@@ -145,7 +140,6 @@ describe("PreferencesModal keyboard boundary", () => {
 
     expect(dialog).toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatchMock).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
   });
 
@@ -159,7 +153,6 @@ describe("PreferencesModal keyboard boundary", () => {
     expect(dialog).toBeInTheDocument();
     expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatchMock).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
   });
 
@@ -176,7 +169,6 @@ describe("PreferencesModal keyboard boundary", () => {
 
     expect(dialog).toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatchMock).not.toHaveBeenCalled();
     expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
     expect(event.defaultPrevented).toBe(false);
   });
@@ -195,7 +187,6 @@ describe("PreferencesModal keyboard boundary", () => {
       expect(await within(dialog).findByPlaceholderText("Enter your name"))
         .toBeInTheDocument();
       expect(dispatchActionMock).not.toHaveBeenCalled();
-      expect(storeDispatchMock).not.toHaveBeenCalled();
       expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
     },
   );
@@ -218,7 +209,6 @@ describe("PreferencesModal keyboard boundary", () => {
     expect(useMultiplayerStore.getState().displayName).toBe("Pilot fzt");
     expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatchMock).not.toHaveBeenCalled();
   });
 
   it("restores focus on Escape and resumes game shortcuts after Settings closes", async () => {
@@ -232,20 +222,18 @@ describe("PreferencesModal keyboard boundary", () => {
     expect(dialog).not.toBeInTheDocument();
     expect(launcher).toHaveFocus();
 
-    storeDispatchMock.mockClear();
     dispatchActionMock.mockClear();
     fireEvent.keyDown(launcher, { key: "f" });
     expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(true);
     expect(
-      [...storeDispatchMock.mock.calls, ...dispatchActionMock.mock.calls]
+      dispatchActionMock.mock.calls
         .map(([action]) => action),
     ).toEqual([]);
 
-    storeDispatchMock.mockClear();
     dispatchActionMock.mockClear();
     fireEvent.keyDown(launcher, { key: " " });
     expect(
-      [...storeDispatchMock.mock.calls, ...dispatchActionMock.mock.calls]
+      dispatchActionMock.mock.calls
         .map(([action]) => action),
     ).toEqual([{ type: "PassPriority" }]);
   });
@@ -315,7 +303,6 @@ describe("PreferencesModal keyboard boundary", () => {
       expect(listbox).toBeInTheDocument();
       expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
       expect(dispatchActionMock).not.toHaveBeenCalled();
-      expect(storeDispatchMock).not.toHaveBeenCalled();
     }
 
     fireEvent.keyDown(selected, { key: "Escape" });
@@ -327,7 +314,6 @@ describe("PreferencesModal keyboard boundary", () => {
     expect(dialog).not.toBeInTheDocument();
     expect(launcher).toHaveFocus();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatchMock).not.toHaveBeenCalled();
   });
 
   it("selects a background through native Enter without arming game auto-pass", async () => {
@@ -358,6 +344,5 @@ describe("PreferencesModal keyboard boundary", () => {
     expect(trigger).toHaveFocus();
     expect(dialog).toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatchMock).not.toHaveBeenCalled();
   });
 });

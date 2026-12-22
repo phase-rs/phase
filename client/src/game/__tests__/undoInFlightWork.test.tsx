@@ -151,6 +151,19 @@ async function startGame() {
       }),
     );
   };
+  /** As `applies`, but the engine is still answering until the returned function finishes it. */
+  const appliesSlowly = (next: GameState, entry: GameLogEntry) => {
+    let finish!: () => void;
+    adapter.submitAction.mockImplementationOnce(() =>
+      inOrder(() => {
+        live = next;
+        return new Promise<SubmitResult>((resolve) => {
+          finish = () => resolve({ events: [], log_entries: [entry] });
+        });
+      }),
+    );
+    return () => finish();
+  };
   /** The LLM-free AI seat's play, which hands the human priority back. */
   const aiPlays = (events: GameEvent[]) => {
     adapter.submitAiActionProposal.mockImplementationOnce(() =>
@@ -241,7 +254,7 @@ async function startGame() {
   useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot(), {
     logEntries: EARLIER_PLAYS,
   });
-  return { adapter, applies, appliesPreference, aiPlays, restoresSlowly, restoreFails, answersByKind };
+  return { adapter, applies, appliesPreference, appliesSlowly, aiPlays, restoresSlowly, restoreFails, answersByKind };
 }
 
 function KeyboardHarness() {
@@ -358,6 +371,36 @@ describe("work in flight when Undo is pressed", () => {
     await play;
 
     expect(loggedLines()).toEqual(EARLIER_LINES);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+  });
+
+  it("takes back a queued action the engine is still answering when Z is pressed", async () => {
+    const { adapter, applies, appliesSlowly } = await startGame();
+
+    // Two queued passes: the first checkpoints, and the engine's reply to the
+    // second is still outstanding when Z is pressed.
+    applies(AFTER_FIRST_PASS, FIRST_PASS);
+    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    expect(useGameStore.getState().stateHistory).toHaveLength(1);
+
+    const finishSecondPass = appliesSlowly(AFTER_SECOND_PASS, SECOND_PASS);
+    const secondPass = dispatchAction({ type: "PassPriority" }, HUMAN);
+    await vi.advanceTimersByTimeAsync(0);
+
+    render(<KeyboardHarness />);
+    pressZ();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
+
+    // The engine answers in call order: the second pass, then the restore. So
+    // the pass commits before the undo does, and the undo's commit takes its
+    // log lines and its checkpoint back with the rest of the undone timeline.
+    finishSecondPass();
+    await secondPass;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(loggedLines()).toEqual(EARLIER_LINES);
+    expect(useGameStore.getState().stateHistory).toEqual([]);
     expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
   });
 

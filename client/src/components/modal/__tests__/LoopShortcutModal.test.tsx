@@ -2359,7 +2359,6 @@ function seedPreviewOffer(store: StoreOverrides = {}) {
   setGameStoreForTest({
     gameState: buildGameState({ objects: {}, priority_player: 0, waiting_for: waitingFor }),
     waitingFor,
-    dispatch: dispatchMock,
     viewerInteraction: shortcutInteraction(
       {
         count: fixedCount(1, 5, 5),
