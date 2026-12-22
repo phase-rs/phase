@@ -6008,12 +6008,11 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
             ) {
                 state.staged_attack_declarations.clear();
             }
-            let declarer =
-                super::combat::next_attacking_player_to_declare_attackers(state)
-                    .unwrap_or(state.active_player);
-            return AutoAdvanceStep::waiting(
-                super::combat::build_declare_attackers_waiting_for(state, declarer),
-            );
+            let declarer = super::combat::next_attacking_player_to_declare_attackers(state)
+                .unwrap_or(state.active_player);
+            return AutoAdvanceStep::waiting(super::combat::build_declare_attackers_waiting_for(
+                state, declarer,
+            ));
         }
         Phase::DeclareBlockers => {
             // CR 509.1: Defending player declares blockers as a turn-based action.

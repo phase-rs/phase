@@ -10812,7 +10812,8 @@ mod combat_prompt_restore_tests {
         let pyrogoyf = scenario.add_creature(P0, "Pyrogoyf", 2, 3).id();
         let guide_of_souls = scenario.add_creature(P0, "Guide of Souls", 2, 2).id();
         let mut runner = scenario.build();
-        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
         let WaitingFor::DeclareAttackers {
             player,
             valid_attack_targets,
@@ -10890,7 +10891,8 @@ mod combat_prompt_restore_tests {
         scenario.at_phase(Phase::DeclareAttackers);
         let attacker = scenario.add_creature(P0, "Pyrogoyf", 2, 3).id();
         let mut runner = scenario.build();
-        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
         let WaitingFor::DeclareAttackers {
             valid_attack_targets,
             valid_attack_targets_by_attacker,
@@ -10955,7 +10957,8 @@ mod combat_prompt_restore_tests {
         let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
         let blocker = scenario.add_creature(P1, "Blocker", 2, 2).id();
         let mut runner = scenario.build();
-        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
         runner
             .act(GameAction::DeclareAttackers {
                 attacks: vec![(attacker, AttackTarget::Player(P1))],

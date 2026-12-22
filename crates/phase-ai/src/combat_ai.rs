@@ -4411,7 +4411,8 @@ mod tests {
         target: AttackTarget,
     ) {
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(state, state.active_player);
         let WaitingFor::DeclareAttackers {
             valid_attack_targets,
             valid_attack_targets_by_attacker,
@@ -4509,7 +4510,8 @@ mod tests {
         let attacker = add_creature(&mut state, PlayerId(0), "Attacker", 4, 4, vec![]);
         let blocker = add_creature(&mut state, PlayerId(3), "Teammate wall", 0, 5, vec![]);
         state.players[2].life = 1;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         reset_expanded_comparison_counters();
         let legacy = choose_attackers_with_targets(&state, PlayerId(0));
         assert_eq!(expanded_comparison_counters().0, 0);
@@ -4866,7 +4868,8 @@ mod tests {
         state.priority_player = PlayerId(0);
         state.phase = engine::types::phase::Phase::DeclareAttackers;
         state.combat = Some(engine::game::combat::CombatState::default());
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         assert!(matches!(
             state.waiting_for,
             WaitingFor::DeclareAttackers { .. }
@@ -5719,7 +5722,8 @@ mod tests {
         );
         let blocker = add_creature(&mut state, PlayerId(1), "Lone 5/5", 5, 5, vec![]);
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let slices = BlockLegalitySlices::collect(&state);
         let WaitingFor::DeclareAttackers {
             valid_attacker_ids,
@@ -5812,7 +5816,8 @@ mod tests {
             .expect("the real three-player declaration is engine legal");
 
         let second = add_creature(&mut state, PlayerId(1), "Second 5/5", 5, 5, vec![]);
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let refreshed_slices = BlockLegalitySlices::collect(&state);
         let WaitingFor::DeclareAttackers {
             valid_attacker_ids,
@@ -5968,8 +5973,10 @@ mod tests {
                 .affected(engine::types::ability::TargetFilter::SelfRef),
             );
         mandatory_state.phase = engine::types::phase::Phase::DeclareAttackers;
-        mandatory_state.waiting_for =
-            engine::game::combat::build_declare_attackers_waiting_for(&mandatory_state, mandatory_state.active_player);
+        mandatory_state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(
+            &mandatory_state,
+            mandatory_state.active_player,
+        );
         reset_expanded_comparison_counters();
         let config = create_config(AiDifficulty::Hard, Platform::Native);
         let mut rng = SmallRng::seed_from_u64(42);
@@ -6082,7 +6089,8 @@ mod tests {
         assert_eq!(choice.attackers.as_deref(), Some(attackers.as_slice()));
 
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         reset_expanded_comparison_counters();
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
@@ -6187,7 +6195,8 @@ mod tests {
         let blocker = add_creature(&mut state, PlayerId(1), "Blocker", 2, 3, vec![]);
         add_creature(&mut state, PlayerId(2), "Wall", 8, 8, vec![]);
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
         reset_expanded_comparison_counters();
@@ -6267,7 +6276,8 @@ mod tests {
             .keywords
             .push(Keyword::Defender);
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let p1 = AttackTarget::Player(PlayerId(1));
         let p2 = AttackTarget::Player(PlayerId(2));
         let engine::types::game_state::WaitingFor::DeclareAttackers {
@@ -6437,7 +6447,8 @@ mod tests {
         open.players[1].life = 3;
         let attacker = add_creature(&mut open, PlayerId(0), "Attacker", 3, 3, vec![]);
         open.phase = engine::types::phase::Phase::DeclareAttackers;
-        open.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&open, open.active_player);
+        open.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&open, open.active_player);
         reset_expanded_comparison_counters();
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
@@ -6468,7 +6479,10 @@ mod tests {
             vec![],
         );
         blocked.phase = engine::types::phase::Phase::DeclareAttackers;
-        blocked.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&blocked, blocked.active_player);
+        blocked.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(
+            &blocked,
+            blocked.active_player,
+        );
         reset_expanded_comparison_counters();
         let mut rng = SmallRng::seed_from_u64(42);
         let blocked_action = crate::search::choose_action(&blocked, PlayerId(0), &config, &mut rng)
@@ -6494,7 +6508,8 @@ mod tests {
         let attacker = add_creature(&mut state, PlayerId(0), "Attacker", 3, 3, vec![]);
         install_combat_prevention_shield(&mut state, PlayerId(1));
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
         let mut rng = SmallRng::seed_from_u64(42);
         reset_expanded_comparison_counters();
@@ -6592,7 +6607,8 @@ mod tests {
         let threat = add_creature(&mut state, PlayerId(2), "Tapped threat", 5, 5, vec![]);
         state.objects.get_mut(&threat).unwrap().tapped = true;
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let engine::types::game_state::WaitingFor::DeclareAttackers {
             valid_attacker_ids,
             valid_attack_targets,
@@ -7074,7 +7090,8 @@ mod tests {
             add_creature(&mut state, PlayerId(2), "Wide blocker", 1, 1, vec![]);
         }
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         reset_expanded_comparison_counters();
         let attacks = choose_attackers_with_targets(&state, PlayerId(0));
         assert!(attacks.is_empty());
@@ -7111,7 +7128,8 @@ mod tests {
             }
         }
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         state
     }
 
@@ -8274,7 +8292,8 @@ mod tests {
         add_creature(&mut state, PlayerId(1), "Wall", 0, 4, vec![]);
         state.players[PlayerId(1).0 as usize].life = 10;
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
 
         let attacks = choose_attackers_with_targets(&state, PlayerId(0));
         assert!(
@@ -11107,7 +11126,8 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         comparison_deadline: Option<Deadline>,
     ) -> Vec<(ObjectId, AttackTarget)> {
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(state, state.active_player);
         let WaitingFor::DeclareAttackers {
             valid_attacker_ids,
             valid_attack_targets,

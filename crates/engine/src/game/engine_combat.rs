@@ -63,13 +63,12 @@ pub(super) fn stage_attack_share(
 
 /// The teammate on whose behalf `actor` stages: the unstaged living member
 /// the actor is the authorized submitter for (usually the actor itself).
-fn unstaged_attacking_member_for_actor(
-    state: &GameState,
-    actor: PlayerId,
-) -> Option<PlayerId> {
+fn unstaged_attacking_member_for_actor(state: &GameState, actor: PlayerId) -> Option<PlayerId> {
     super::combat::unstaged_attacking_team_members(state)
         .into_iter()
-        .find(|member| super::turn_control::authorized_submitter_for_player(state, *member) == actor)
+        .find(|member| {
+            super::turn_control::authorized_submitter_for_player(state, *member) == actor
+        })
 }
 
 /// Commit the staged shares as one combined declaration through the single
@@ -2195,8 +2194,15 @@ mod tests {
 
         // Step 1: declare-attackers must pause for the tax (no deadlock).
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), PlayerId(0), &attacks, &[], &mut events)
-            .expect("declare-attackers must yield WaitingFor::CombatTaxPayment, not error");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("declare-attackers must yield WaitingFor::CombatTaxPayment, not error");
         let WaitingFor::CombatTaxPayment {
             player,
             total_cost,
@@ -2268,8 +2274,15 @@ mod tests {
 
         let attacks = vec![(a1, AttackTarget::Player(PlayerId(1)))];
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), PlayerId(0), &attacks, &[], &mut events)
-            .expect("declare-attackers must yield CombatTaxPayment");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("declare-attackers must yield CombatTaxPayment");
         assert!(matches!(waiting, WaitingFor::CombatTaxPayment { .. }));
 
         let mut events = Vec::new();
@@ -2299,8 +2312,15 @@ mod tests {
 
         let attacks = vec![(attacker, AttackTarget::Player(PlayerId(1)))];
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), PlayerId(0), &attacks, &[], &mut events)
-            .expect("attack declaration reaches the combat-tax choice");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("attack declaration reaches the combat-tax choice");
         assert!(matches!(waiting, WaitingFor::CombatTaxPayment { .. }));
 
         let mut events = Vec::new();
@@ -2350,8 +2370,15 @@ mod tests {
             (untaxed, AttackTarget::Player(PlayerId(2))),
         ];
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), PlayerId(0), &attacks, &[], &mut events)
-            .expect("attack declaration reaches the combat-tax choice");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("attack declaration reaches the combat-tax choice");
         // Reach-guard: only the goaded creature is taxed (proves the proposal really
         // mixes a taxed and an untaxed attacker before the decline).
         let WaitingFor::CombatTaxPayment { per_creature, .. } = &waiting else {

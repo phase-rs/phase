@@ -8076,7 +8076,10 @@ mod tests {
         const ACTION_CAP: usize = 50_000;
         loop {
             let state = runner.state();
-            if state.game_end.is_some() || state.turn_number > TURN_CAP || total_actions >= ACTION_CAP {
+            if state.game_end.is_some()
+                || state.turn_number > TURN_CAP
+                || total_actions >= ACTION_CAP
+            {
                 break;
             }
             if runner.state().turn_number != last_turn {
@@ -8085,7 +8088,13 @@ mod tests {
                     "  turn {last_turn}: lands={lands:?} casts={casts:?} attacks={attacks:?}"
                 );
             }
-            match run_ai_action(runner.state_mut(), &ai_players, &ai_configs, &mut rng, &session) {
+            match run_ai_action(
+                runner.state_mut(),
+                &ai_players,
+                &ai_configs,
+                &mut rng,
+                &session,
+            ) {
                 ControlFlow::Continue(result) => {
                     total_actions += 1;
                     for event in &result.events {
@@ -8096,7 +8105,10 @@ mod tests {
                             engine::types::events::GameEvent::SpellCast { controller, .. } => {
                                 casts[controller.0 as usize] += 1;
                             }
-                            engine::types::events::GameEvent::AttackersDeclared { attacker_ids, .. } => {
+                            engine::types::events::GameEvent::AttackersDeclared {
+                                attacker_ids,
+                                ..
+                            } => {
                                 for id in attacker_ids {
                                     if let Some(obj) = runner.state().objects.get(id) {
                                         attacks[obj.controller.0 as usize] += 1;
@@ -8158,25 +8170,68 @@ mod tests {
         const P3: PlayerId = PlayerId(3);
         // 19 verified-simple cards plus 44 extracted simple creatures.
         const SPELLS: [&str; 63] = [
-            "Llanowar Elves", "Elvish Mystic", "Raging Goblin", "Grizzly Bears",
-            "Runeclaw Bear", "Giant Spider", "Hill Giant", "Gray Ogre", "Shock",
-            "Lightning Bolt", "Giant Growth", "Fog", "Incinerate",
-            "Birds of Paradise", "Elite Vanguard", "Phantom Monster",
-            "Sol Ring", "Arcane Signet", "Mind Stone",
-            "Aardvark Sloth", "Abattoir Ghoul", "Absolver Thrull", "Abu Ja'far",
-            "Abyssal Hunter", "Abyssal Nightstalker", "Abyssal Persecutor",
-            "Abyssal Specter", "Abzan Beastmaster", "Abzan Devotee",
-            "Abzan Falconer", "Academy Loremaster", "Academy Manufactor",
-            "Academy Rector", "Academy Wall", "Accursed Witch",
-            "Acid Web Spider", "Acidic Slime", "Acidic Sliver",
-            "Adaptive Armorer", "Adaptive Automaton", "Adaptive Shimmerer",
-            "Adorable Kitten", "Adrenaline Jockey", "Adventurous Eater",
-            "Aerial Toastmaster", "Affa Protector", "Agency Coroner",
-            "Agent of Raffine", "Agent of Stromgald", "Agent of Treachery",
-            "Ahn-Crop Champion", "Ainok Guide", "Air Elemental",
-            "Air Nomad Student", "Ajani's Chosen", "Ajani's Pridemate",
-            "Ajani's Sunstriker", "Akki Ember-Keeper", "Akki Lavarunner",
-            "Akrasan Squire", "Akroan Crusader", "Akroan Horse",
+            "Llanowar Elves",
+            "Elvish Mystic",
+            "Raging Goblin",
+            "Grizzly Bears",
+            "Runeclaw Bear",
+            "Giant Spider",
+            "Hill Giant",
+            "Gray Ogre",
+            "Shock",
+            "Lightning Bolt",
+            "Giant Growth",
+            "Fog",
+            "Incinerate",
+            "Birds of Paradise",
+            "Elite Vanguard",
+            "Phantom Monster",
+            "Sol Ring",
+            "Arcane Signet",
+            "Mind Stone",
+            "Aardvark Sloth",
+            "Abattoir Ghoul",
+            "Absolver Thrull",
+            "Abu Ja'far",
+            "Abyssal Hunter",
+            "Abyssal Nightstalker",
+            "Abyssal Persecutor",
+            "Abyssal Specter",
+            "Abzan Beastmaster",
+            "Abzan Devotee",
+            "Abzan Falconer",
+            "Academy Loremaster",
+            "Academy Manufactor",
+            "Academy Rector",
+            "Academy Wall",
+            "Accursed Witch",
+            "Acid Web Spider",
+            "Acidic Slime",
+            "Acidic Sliver",
+            "Adaptive Armorer",
+            "Adaptive Automaton",
+            "Adaptive Shimmerer",
+            "Adorable Kitten",
+            "Adrenaline Jockey",
+            "Adventurous Eater",
+            "Aerial Toastmaster",
+            "Affa Protector",
+            "Agency Coroner",
+            "Agent of Raffine",
+            "Agent of Stromgald",
+            "Agent of Treachery",
+            "Ahn-Crop Champion",
+            "Ainok Guide",
+            "Air Elemental",
+            "Air Nomad Student",
+            "Ajani's Chosen",
+            "Ajani's Pridemate",
+            "Ajani's Sunstriker",
+            "Akki Ember-Keeper",
+            "Akki Lavarunner",
+            "Akrasan Squire",
+            "Akroan Crusader",
+            "Akroan Horse",
             "Akron Legionnaire",
         ];
         let basics: Vec<String> = ["Plains", "Island", "Swamp", "Mountain", "Forest"]
@@ -8204,11 +8259,7 @@ mod tests {
         };
         let db = integration_card_db();
         let payload = resolve_deck_list(&db, &ComboTable::default(), &deck_list);
-        let mut state = GameState::new(
-            FormatConfig::two_headed_giant_commander(),
-            4,
-            0xC0FF_EE11,
-        );
+        let mut state = GameState::new(FormatConfig::two_headed_giant_commander(), 4, 0xC0FF_EE11);
         load_and_hydrate_decks(&mut state, &payload, Some(&db));
         engine::game::engine::start_game_with_starting_player(&mut state, P0);
 
@@ -8258,7 +8309,10 @@ mod tests {
                             engine::types::events::GameEvent::SpellCast { controller, .. } => {
                                 casts[controller.0 as usize] += 1;
                             }
-                            engine::types::events::GameEvent::AttackersDeclared { attacker_ids, .. } => {
+                            engine::types::events::GameEvent::AttackersDeclared {
+                                attacker_ids,
+                                ..
+                            } => {
                                 for id in attacker_ids {
                                     if let Some(obj) = state.objects.get(id) {
                                         attacks[obj.controller.0 as usize] += 1;
@@ -9988,7 +10042,8 @@ mod tests {
                 .goaded_by
                 .insert(PlayerId(1));
         }
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         (state, attacker)
     }
 
@@ -10967,7 +11022,8 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Planeswalker);
         obj.set_loyalty(Some(2));
         obj.entered_battlefield_turn = Some(1);
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(17);
         let session = AiSession::arc_from_game(&state);
         let root = score_candidates_core(&state, PlayerId(0), &config, &session, None);
@@ -11003,7 +11059,8 @@ mod tests {
         state.phase = Phase::DeclareAttackers;
         state.active_player = PlayerId(0);
         state.priority_player = PlayerId(0);
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(17);
         let session = AiSession::arc_from_game(&state);
         let root = score_candidates_core(&state, PlayerId(0), &config, &session, None);

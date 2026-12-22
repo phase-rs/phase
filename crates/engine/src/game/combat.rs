@@ -12511,9 +12511,16 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
             // in-place writer that `E0063` cannot flag (it mutates fields on an
             // existing binding), so it must route through the shared builder or the
             // new field would silently stay unpopulated. The staged shares are
-            // state, not prompt: the rebuild keeps the current declarer and
-            // re-excludes what teammates already staged.
-            let declarer = *player;
+            // state, not prompt: mid-flow the prompt legitimately sits with a
+            // teammate, so the rebuild keeps the current declarer and
+            // re-excludes what teammates already staged. Outside a staged
+            // flow the active player is the only legal declarer, so a stale
+            // saved owner is normalized back to them instead of preserved.
+            let declarer = if state.staged_attack_declarations.is_empty() {
+                state.active_player
+            } else {
+                *player
+            };
             let rebuilt = build_declare_attackers_waiting_for(state, declarer);
             state.set_waiting_for(rebuilt);
         }
@@ -23156,7 +23163,8 @@ mod tests {
         let mut attack_step = runner.state().clone();
         attack_step.phase = Phase::DeclareAttackers;
         assert!(!declaration_pending_at_current_phase(&attack_step));
-        attack_step.waiting_for = build_declare_attackers_waiting_for(&attack_step, attack_step.active_player);
+        attack_step.waiting_for =
+            build_declare_attackers_waiting_for(&attack_step, attack_step.active_player);
         assert!(declaration_pending_at_current_phase(&attack_step));
     }
 
