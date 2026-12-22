@@ -94,7 +94,8 @@ pub struct AiSession {
     pub(crate) prospective_fetch_prompt: Arc<RwLock<HashMap<PlayerId, CertifiedFetchPrompt>>>,
     /// One exact cast unlocked by a redeemed prospective fetch prompt. The
     /// engine validates the complete post-selection state before yielding it.
-    pub(crate) prospective_fetch_follow_up: Arc<RwLock<HashMap<PlayerId, CertifiedFetchFollowUp>>>,
+    pub(crate) prospective_fetch_follow_up:
+        Arc<RwLock<HashMap<PlayerId, OwedSteps<CertifiedFetchFollowUp>>>>,
     /// Root-scoring proposals awaiting the same decision's final action. The
     /// chosen proposal is moved into `prospective_fetch_prompt`; all others
     /// are discarded immediately.
@@ -108,7 +109,7 @@ pub struct AiSession {
     pub(crate) pact_proposals: Arc<RwLock<PactPlanProposals>>,
     /// CR 732.2c: the answer a responder that shortened to its zero place plays there, one action
     /// per decision.
-    pub(crate) zero_place_stop: Arc<RwLock<HashMap<PlayerId, VecDeque<GameAction>>>>,
+    pub(crate) zero_place_stop: Arc<RwLock<HashMap<PlayerId, OwedSteps<GameAction>>>>,
     #[cfg(test)]
     pub(crate) policy_registry_override: Option<Arc<PolicyRegistry>>,
 }
@@ -138,6 +139,46 @@ impl std::fmt::Debug for AiSession {
             .field("pact_proposals", &self.pact_proposals)
             .field("zero_place_stop", &self.zero_place_stop)
             .finish()
+    }
+}
+
+/// Steps a session owes a seat, one per decision. The front stays owed until the state moves past
+/// the revision it was handed out at, so a proposal whose token never applied (refused, or
+/// invalidated by a takeback vote) is handed out again.
+#[derive(Debug, Clone)]
+pub(crate) struct OwedSteps<T> {
+    steps: VecDeque<T>,
+    handed_at: Option<u64>,
+}
+
+impl<T> OwedSteps<T> {
+    pub(crate) fn new(steps: impl Into<VecDeque<T>>) -> Self {
+        Self {
+            steps: steps.into(),
+            handed_at: None,
+        }
+    }
+
+    /// The step owed at `state_revision`, now handed out there.
+    pub(crate) fn hand_out(&mut self, state_revision: u64) -> Option<&T> {
+        if (self.handed_at.replace(state_revision)).is_some_and(|at| at != state_revision) {
+            self.steps.pop_front();
+        }
+        self.steps.front()
+    }
+
+    /// The steps still owed at `state_revision`.
+    #[cfg(test)]
+    pub(crate) fn owed_at(&self, state_revision: u64) -> VecDeque<T>
+    where
+        T: Clone,
+    {
+        let handed_past = self.handed_at.is_some_and(|at| at != state_revision);
+        self.steps
+            .iter()
+            .skip(usize::from(handed_past))
+            .cloned()
+            .collect()
     }
 }
 

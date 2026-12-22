@@ -7270,6 +7270,21 @@ mod restored_card_db_requirements_tests {
     /// deals 3 damage to any target.") in P1's hand and a Mountain under P1's control, installed
     /// once P0 declares twelve repetitions: P1 answers the proposal.
     fn install_familiar_bolt_window() -> GameState {
+        let mut state = familiar_bolt_offer();
+        apply(&mut state, PlayerId(0), declare_twelve()).expect("P0 declares the shortcut");
+        install_game_state(Some(state));
+        installed_state()
+    }
+
+    fn declare_twelve() -> GameAction {
+        GameAction::DeclareShortcut {
+            count: engine::analysis::decision_template::IterationCount::Fixed(12),
+            template: None,
+        }
+    }
+
+    /// The Familiar dump of [`install_familiar_bolt_window`] before P0 declares.
+    fn familiar_bolt_offer() -> GameState {
         use std::io::Read;
         clear_game_state();
         set_multiplayer_mode(false);
@@ -7305,17 +7320,7 @@ mod restored_card_db_requirements_tests {
             engine::game::zones::move_to_zone(&mut state, id, zone, &mut Vec::new());
         }
         state.layers_dirty = engine::types::game_state::LayersDirty::full();
-        apply(
-            &mut state,
-            PlayerId(0),
-            GameAction::DeclareShortcut {
-                count: engine::analysis::decision_template::IterationCount::Fixed(12),
-                template: None,
-            },
-        )
-        .expect("P0 declares the shortcut");
-        install_game_state(Some(state));
-        installed_state()
+        state
     }
 
     /// LLM1: P1's heuristic fallback shortens the Familiar loop to place 0 and queues Lightning
@@ -7374,6 +7379,138 @@ mod restored_card_db_requirements_tests {
             ),
             "{proposed:?}"
         );
+        clear_game_state();
+    }
+
+    /// A proposal for `seat` minted by a production proposal route.
+    type Propose = fn(PlayerId) -> Option<(String, PlayerId, GameAction)>;
+
+    fn llm_route(seat: PlayerId) -> Option<(String, PlayerId, GameAction)> {
+        let built = build_for(seat);
+        let proposal = built.get("proposal").filter(|p| p.is_object())?;
+        Some((
+            proposal["token"].as_str().expect("a token").to_string(),
+            PlayerId(u8::try_from(proposal["actor"].as_u64().expect("an actor")).expect("a seat")),
+            serde_json::from_value(proposal["action"].clone()).expect("a game action"),
+        ))
+    }
+
+    /// [`get_ai_action_proposal`] at VeryHard without its JS shell.
+    fn heuristic_route(seat: PlayerId) -> Option<(String, PlayerId, GameAction)> {
+        with_installed_state_mut(|state| {
+            let contract = AiDecisionContract::issue(state, seat);
+            let config = create_config_for_players(AiDifficulty::VeryHard, Platform::Wasm, 2);
+            let action = choose_action_with_issued_contract(
+                state,
+                &config,
+                &mut ChaCha20Rng::seed_from_u64(0),
+                &ai_session_for(state),
+                &contract,
+            )?;
+            let actor = contract.authorized_actor;
+            issue_ai_proposal_token(contract).map(|token| (token, actor, action))
+        })
+        .expect("installed")
+    }
+
+    /// The hosted Familiar window after P0 declares twelve through the host and P1's AI shortens
+    /// to place 0 by its token.
+    fn install_hosted_familiar_shortened() {
+        let offer = familiar_bolt_offer();
+        set_multiplayer_mode(true);
+        install_game_state(Some(offer));
+        assert!(matches!(
+            submit_action_inner(PlayerId(0), declare_twelve()),
+            Ok(SubmittedAction::Applied { .. })
+        ));
+        let (token, actor, shorten) = heuristic_route(PlayerId(1)).expect("P1 answers the offer");
+        assert_eq!(shorten, shorten_at(0));
+        assert!(matches!(
+            submit_ai_action_proposal_inner(&token, actor, shorten),
+            AiProposalSubmission::Applied { .. }
+        ));
+    }
+
+    /// P1's proposals after its zero-place shorten, with a hosted takeback vote opened before
+    /// proposal `vote_at` (after it is minted when `minted` holds) and closed by `close`.
+    fn answer_across_a_vote(
+        propose: Propose,
+        vote_at: usize,
+        minted: bool,
+        close: fn() -> Result<TakebackReply, String>,
+    ) -> Vec<GameAction> {
+        install_hosted_familiar_shortened();
+        let mut proposed = Vec::new();
+        while proposed.len() < 3 {
+            if proposed.len() == vote_at {
+                let stale = minted.then(|| propose(PlayerId(1)).expect("a minted step"));
+                let reply = request_takeback_inner(PlayerId(0), vec![]).expect("installed");
+                assert!(matches!(reply, TakebackReply::Requested(_)), "{reply:?}");
+                if !minted {
+                    assert_eq!(propose(PlayerId(1)), None, "no mint during the vote");
+                }
+                let closed = close().expect("installed");
+                assert!(matches!(closed, TakebackReply::Resolved(_)), "{closed:?}");
+                if let Some((token, actor, action)) = stale {
+                    assert!(matches!(
+                        submit_ai_action_proposal_inner(&token, actor, action),
+                        AiProposalSubmission::Stale { .. }
+                    ));
+                }
+            }
+            let Some((token, actor, action)) = propose(PlayerId(1)) else {
+                break;
+            };
+            assert!(matches!(
+                submit_ai_action_proposal_inner(&token, actor, action.clone()),
+                AiProposalSubmission::Applied { .. }
+            ));
+            proposed.push(action);
+            if installed_state().waiting_for
+                == (WaitingFor::Priority {
+                    player: PlayerId(1),
+                })
+            {
+                break;
+            }
+        }
+        proposed
+    }
+
+    fn deny() -> Result<TakebackReply, String> {
+        respond_takeback_inner(PlayerId(1), false, vec![])
+    }
+
+    fn cancel() -> Result<TakebackReply, String> {
+        cancel_takeback_inner(PlayerId(0))
+    }
+
+    /// P1's queued Bolt at Samwise Gamgee survives a hosted takeback vote that invalidates its
+    /// minted step or refuses its mint, on the LLM route and the heuristic route.
+    #[test]
+    fn a_queued_zero_place_answer_survives_a_closed_takeback_vote() {
+        for propose in [llm_route as Propose, heuristic_route] {
+            for (vote_at, minted, close) in [
+                (0, true, deny as fn() -> _),
+                (0, false, cancel as fn() -> _),
+                (1, true, cancel as fn() -> _),
+                (1, false, deny as fn() -> _),
+            ] {
+                let proposed = answer_across_a_vote(propose, vote_at, minted, close);
+                let state = installed_state();
+                let name = |id: &ObjectId| state.objects[id].name.clone();
+                assert!(
+                    matches!(
+                        proposed.as_slice(),
+                        [GameAction::CastSpell { object_id, .. }, GameAction::ChooseTarget {
+                            target: Some(engine::types::ability::TargetRef::Object(target)),
+                        }] if name(object_id) == "Lightning Bolt" && name(target) == "Samwise Gamgee"
+                    ),
+                    "vote at {vote_at}, minted {minted}: {proposed:?}"
+                );
+            }
+        }
+        set_multiplayer_mode(false);
         clear_game_state();
     }
 

@@ -57,7 +57,7 @@ use crate::policies::strategy_helpers::{cmp_sacrifice, sacrifice_key};
 
 use crate::policies::tutor::score_search_choice_selection;
 use crate::policies::{PolicyId, PolicyRegistry, PolicyVerdict};
-use crate::session::AiSession;
+use crate::session::{AiSession, OwedSteps};
 use crate::tactical_gate::{gate_candidates_in_sweep, gate_prepared_candidates};
 use crate::threat_profile::{
     build_threat_profile_multiplayer, ArchetypeBaseProbabilities, ThreatProfile,
@@ -322,32 +322,33 @@ fn take_zero_place_follow_up(
 ) -> Option<GameAction> {
     let seat = contract.semantic_owner;
     let mut stops = session.zero_place_stop.write().ok()?;
-    let path = stops.get_mut(&seat)?;
-    let next = path
-        .pop_front()
-        .filter(|action| contract.contains_action(state, action));
-    if next.is_none() || path.is_empty() {
+    let next = (stops.get_mut(&seat)?)
+        .hand_out(contract.state_revision)
+        .filter(|action| contract.contains_action(state, action))
+        .cloned();
+    if next.is_none() {
         stops.remove(&seat);
     }
     next
 }
 
-/// The certified fetch cast `contract`'s seat holds, when the contract issues it; consumed either
-/// way.
+/// The certified fetch cast `contract`'s seat holds, when the contract issues it; dropped when it
+/// does not.
 fn take_fetch_follow_up(
     state: &GameState,
     session: &AiSession,
     contract: &AiDecisionContract,
 ) -> Option<GameAction> {
     let seat = contract.semantic_owner;
-    let follow_up = session
-        .prospective_fetch_follow_up
-        .write()
-        .ok()?
-        .remove(&seat)?;
-    follow_up
-        .action_for(state, seat)
-        .filter(|action| contract.contains_action(state, action))
+    let mut follow_ups = session.prospective_fetch_follow_up.write().ok()?;
+    let next = (follow_ups.get_mut(&seat)?)
+        .hand_out(contract.state_revision)
+        .and_then(|follow_up| follow_up.action_for(state, seat))
+        .filter(|action| contract.contains_action(state, action));
+    if next.is_none() {
+        follow_ups.remove(&seat);
+    }
+    next
 }
 
 /// The action a session follow-up owes at this decision, the zero-place answer before the fetch
@@ -603,7 +604,7 @@ fn choose_action_with_session_inner(
                     .and_then(bind_specialist)
                 {
                     if let Ok(mut follow_ups) = session.prospective_fetch_follow_up.write() {
-                        follow_ups.insert(ai_player, prompt.follow_up());
+                        follow_ups.insert(ai_player, OwedSteps::new([prompt.follow_up()]));
                     }
                     return direct(Some(action));
                 }
@@ -935,7 +936,7 @@ fn shortcut_answer(
     if let Some(zero) = zero.as_ref().filter(|zero| domain.contains(&zero.shorten)) {
         if let Some(actions) = proven_stop(state, zero) {
             if let Ok(mut stops) = session.zero_place_stop.write() {
-                stops.insert(ai_player, actions.into());
+                stops.insert(ai_player, OwedSteps::new(actions));
             }
             return Some(zero.shorten.clone());
         }
@@ -7678,14 +7679,17 @@ mod tests {
             .act(fetch_pick.expect("Island selection"))
             .expect("selection applies");
 
-        // FU1: the VeryHard worker route plays the held cast through the session's follow-up.
-        let held = session
-            .prospective_fetch_follow_up
-            .read()
-            .unwrap()
-            .get(&P0)
-            .cloned()
-            .expect("reach-guard: the certified follow-up is held");
+        // FU1: the VeryHard worker route plays the held cast through the session's follow-up,
+        // which stays owed at this decision until the cast applies.
+        let owed = |state: &GameState| {
+            (session.prospective_fetch_follow_up.read().unwrap().get(&P0))
+                .map_or(0, |owed| owed.owed_at(state.state_revision).len())
+        };
+        assert_eq!(
+            owed(runner.state()),
+            1,
+            "reach-guard: the certified follow-up is held"
+        );
         for pool_seed in 0..=3 {
             let selection = worker_route_selection(runner.state(), P0, &session, pool_seed);
             assert!(
@@ -7698,19 +7702,7 @@ mod tests {
                 Some(crate::decision_receipt::AiDecisionReceiptStatus::Direct),
                 "pool seed {pool_seed}"
             );
-            assert!(
-                !session
-                    .prospective_fetch_follow_up
-                    .read()
-                    .unwrap()
-                    .contains_key(&P0),
-                "pool seed {pool_seed}: the follow-up is consumed"
-            );
-            session
-                .prospective_fetch_follow_up
-                .write()
-                .unwrap()
-                .insert(P0, held.clone());
+            assert_eq!(owed(runner.state()), 1, "pool seed {pool_seed}");
         }
 
         let cast = choose_action_with_session(runner.state(), P0, &config, &mut rng, &session)
@@ -7720,6 +7712,11 @@ mod tests {
             .act(cast)
             .expect("ordinary cast reducer commits Phantom Monster");
         assert_eq!(runner.state().objects[&phantom].zone, Zone::Stack);
+        assert_eq!(
+            owed(runner.state()),
+            0,
+            "the applied cast is no longer owed"
+        );
     }
 
     #[test]
@@ -29199,13 +29196,11 @@ one on the bottom of your library.";
                 played
             }
 
-            fn queued(&self) -> Option<VecDeque<GameAction>> {
-                self.session
-                    .zero_place_stop
-                    .read()
-                    .unwrap()
-                    .get(&P1)
-                    .cloned()
+            /// The answer steps P1 still owes at `state`.
+            fn queued(&self, state: &GameState) -> Option<VecDeque<GameAction>> {
+                (self.session.zero_place_stop.read().unwrap().get(&P1))
+                    .map(|owed| owed.owed_at(state.state_revision))
+                    .filter(|owed| !owed.is_empty())
             }
         }
 
@@ -29298,7 +29293,7 @@ one on the bottom of your library.";
                 cast_and_target(&state, &answer),
                 (card.to_string(), target.to_string())
             );
-            assert_eq!(p1.queued(), None, "the answer is played out");
+            assert_eq!(p1.queued(&state), None, "the answer is played out");
             loop_familiar_by_hand(&mut state);
             assert_eq!(life(&state, P1), life(&window, P1) - 1);
             state
@@ -29315,7 +29310,9 @@ one on the bottom of your library.";
         ) {
             let mut p1 = Responder::new(window, 0);
             assert_eq!(p1.decide(window), shorten_at(0));
-            let queued = p1.queued().expect("reach-guard: the answer is queued");
+            let queued = p1
+                .queued(window)
+                .expect("reach-guard: the answer is queued");
             let mut after_shorten = window.clone();
             act(&mut after_shorten, P1, shorten_at(0));
             for pool_seed in 0..=3 {
@@ -29324,7 +29321,7 @@ one on the bottom of your library.";
                     .zero_place_stop
                     .write()
                     .unwrap()
-                    .insert(P1, queued.clone());
+                    .insert(P1, OwedSteps::new(queued.clone()));
                 let mut state = after_shorten.clone();
                 let selection = worker_route_selection(&state, P1, &p1.session, pool_seed);
                 assert_eq!(
@@ -29338,12 +29335,17 @@ one on the bottom of your library.";
                     "pool seed {pool_seed}"
                 );
                 assert_eq!(
-                    p1.queued(),
-                    Some(queued.iter().skip(1).cloned().collect()),
-                    "pool seed {pool_seed}: the cast is popped and its target stays queued"
+                    p1.queued(&state),
+                    Some(queued.clone()),
+                    "pool seed {pool_seed}: the cast stays owed until it applies"
                 );
                 let pick = selection.action.expect("a pick");
                 act(&mut state, P1, pick.clone());
+                assert_eq!(
+                    p1.queued(&state),
+                    Some(queued.iter().skip(1).cloned().collect()),
+                    "pool seed {pool_seed}: the applied cast is done and its target stays queued"
+                );
                 let mut answer = vec![pick];
                 answer.extend(p1.play_answer(&mut state));
                 assert_eq!(
