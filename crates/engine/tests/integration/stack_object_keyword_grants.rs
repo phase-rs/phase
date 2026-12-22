@@ -51,11 +51,12 @@
 //!   resolution — the destination rebound displaces. This is what makes the Exile assertion a
 //!   real end-to-end discriminator rather than a restatement of the keyword assertion.
 
-use engine::ai_support::{legal_actions, legal_actions_for_viewer};
+use engine::ai_support::{legal_actions, legal_actions_for_viewer, AiDecisionContract};
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::functioning_abilities::active_static_definitions;
 use engine::game::keywords::stack_has_split_second;
+use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -67,7 +68,8 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AlternativeCastKeyword, CastPaymentMode, GameState, PayCostKind, StackEntryKind, WaitingFor,
+    AlternativeCastKeyword, CastPaymentMode, GameState, PayCostKind, PersistedGameState,
+    StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -1014,6 +1016,294 @@ fn samut_split_second_refuses_equip_station_and_saddle() {
     assert!(
         other_reasons.is_empty(),
         "refused for a reason other than split second: {other_reasons:?}"
+    );
+}
+
+/// Electrodominance ({X}{R}{R}, X=1, aimed at P1) resolving in P0's main phase
+/// with Lightning Bolt in P0's hand and Shock, a Pyromancer and {R} on P1's
+/// side, stopped at its "you may cast" question. `samut_controller` decides
+/// whether Samut's grant reaches the spell.
+fn electrodominance_mid_resolution(samut_controller: PlayerId) -> ElectrodominanceBoard {
+    let db = crate::support::shared_card_db().expect("fixture database");
+    let (mut scenario, samut) = samut_board();
+    let electrodominance = scenario.add_real_card(P0, "Electrodominance", Zone::Hand, db);
+    let bolt = red_spell(&mut scenario, P0, BOLT, CoreType::Instant, &[]);
+    let (shock, pyromancer, _) = samut_responses(&mut scenario);
+    seed_mana(&mut scenario, P0, &[ManaType::Red; 4]);
+    let mut runner = scenario.build();
+    set_controller(&mut runner, samut, samut_controller);
+
+    runner
+        .cast(electrodominance)
+        .x(1)
+        .target_player(P1)
+        .commit();
+    assert_live_spell(runner.state(), electrodominance, P0, CoreType::Instant);
+    assert_eq!(
+        has_kw(runner.state(), electrodominance, &Keyword::SplitSecond),
+        samut_controller == P0
+    );
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.life(P1), 19);
+    // CR 608.2n: the resolving spell has no stack entry but is still on the stack.
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&electrodominance].zone, Zone::Stack);
+    ElectrodominanceBoard {
+        runner,
+        samut,
+        electrodominance,
+        bolt,
+        shock,
+        pyromancer,
+    }
+}
+
+struct ElectrodominanceBoard {
+    runner: GameRunner,
+    samut: ObjectId,
+    electrodominance: ObjectId,
+    bolt: ObjectId,
+    shock: ObjectId,
+    pyromancer: ObjectId,
+}
+
+fn set_controller(runner: &mut GameRunner, id: ObjectId, player: PlayerId) {
+    let object = runner.state_mut().objects.get_mut(&id).unwrap();
+    object.base_controller = Some(player);
+    object.controller = player;
+    evaluate_layers(runner.state_mut());
+}
+
+/// CR 608.2n: Electrodominance finished resolving without a cast, and with it
+/// split second ended: P0 may cast again, and P1 may cast and activate again.
+fn assert_responses_are_back(mut board: ElectrodominanceBoard) {
+    let state = board.runner.state();
+    assert_eq!(state.objects[&board.electrodominance].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&board.bolt].zone, Zone::Hand);
+    assert!(state.stack.is_empty());
+    assert!(!stack_has_split_second(state));
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    let (actions, _, _) = legal_actions_for_viewer(state, P0);
+    assert!(shock_offer(&actions, board.bolt), "{actions:?}");
+
+    board.runner.act(GameAction::PassPriority).unwrap();
+    assert_p1_priority(board.runner.state());
+    let (actions, _, _) = legal_actions_for_viewer(board.runner.state(), P1);
+    assert!(shock_offer(&actions, board.shock));
+    let activate = pyromancer_offer(&actions, board.pyromancer)
+        .expect("the Pyromancer can be activated again")
+        .clone();
+    let mut activating = GameRunner::from_state(board.runner.state().clone());
+    activating.act(activate).unwrap();
+    let outcome = board.runner.cast(board.shock).target_player(P0).resolve();
+    outcome.assert_life_delta(P0, -2);
+}
+
+/// CR 702.61a + CR 608.2g + CR 608.2n: a spell is still on the stack while it
+/// resolves, so a resolving split-second spell can't cast another spell with its
+/// own "you may cast" instruction. The prohibition lasts through the pause for
+/// that choice and ends when the spell leaves the stack.
+#[test]
+fn samut_split_second_stops_a_cast_while_its_own_spell_resolves() {
+    let mut board = electrodominance_mid_resolution(P0);
+    // The grant is recomputed for the resolving spell, not left over from the cast.
+    evaluate_layers(board.runner.state_mut());
+    assert!(has_kw(
+        board.runner.state(),
+        board.electrodominance,
+        &Keyword::SplitSecond
+    ));
+    let active_while_paused = stack_has_split_second(board.runner.state());
+
+    board
+        .runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert!(
+        matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "no spell may be offered: {:?}",
+        board.runner.state().waiting_for
+    );
+    assert!(active_while_paused);
+    assert_eq!(board.runner.life(P1), 19);
+    assert_responses_are_back(board);
+}
+
+/// The same cast is offered and accepted without split second, and refused when
+/// a saved offer is answered after Samut's controller has changed.
+#[test]
+fn electrodominance_casts_from_hand_only_without_split_second() {
+    let mut board = electrodominance_mid_resolution(P1);
+    assert!(!stack_has_split_second(board.runner.state()));
+    board
+        .runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    let bolt = board.bolt;
+    assert!(
+        matches!(&board.runner.state().waiting_for,
+            WaitingFor::EffectZoneChoice { player: P0, cards, .. } if *cards == [bolt]),
+        "{:?}",
+        board.runner.state().waiting_for
+    );
+    let pick = GameAction::SelectCards { cards: vec![bolt] };
+
+    let mut control = GameRunner::from_state(board.runner.state().clone());
+    control.act(pick.clone()).unwrap();
+    control
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .unwrap();
+    assert_eq!(stack_ids(control.state()), [bolt]);
+    control.resolve_top();
+    assert_eq!(control.life(P1), 16);
+
+    // Samut now gives the resolving Electrodominance split second.
+    set_controller(&mut board.runner, board.samut, P0);
+    assert!(has_kw(
+        board.runner.state(),
+        board.electrodominance,
+        &Keyword::SplitSecond
+    ));
+    board.runner.act(pick).unwrap();
+    assert!(
+        matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "the cast must be refused: {:?}",
+        board.runner.state().waiting_for
+    );
+    assert_eq!(board.runner.life(P1), 19);
+    assert_responses_are_back(board);
+}
+
+/// CR 702.61a + CR 602.2b: older versions could open an activation's creature
+/// prompt under split second, and a save keeps it. The restored prompt offers
+/// no answer, refuses a submitted one before anything is paid, and can be
+/// canceled. The control restores the same prompt without the Bolt.
+#[test]
+fn samut_split_second_leaves_only_cancel_on_a_saved_activation_prompt() {
+    let db = crate::support::shared_card_db().expect("fixture database");
+    let (mut scenario, _) = samut_board();
+    let bolt = red_spell(&mut scenario, P0, BOLT, CoreType::Instant, &[]);
+    seed_mana(&mut scenario, P0, &[ManaType::Red]);
+    let copter = scenario.add_real_card(P1, "Smuggler's Copter", Zone::Battlefield, db);
+    let bonesplitter = scenario.add_real_card(P1, "Bonesplitter", Zone::Battlefield, db);
+    let seedship = scenario.add_real_card(P1, "Sledge-Class Seedship", Zone::Battlefield, db);
+    let possum = scenario.add_real_card(P1, "Rambling Possum", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = build_on_p1_turn(scenario);
+    let main_phase = runner.state().clone();
+    p0_answers_with_split_second_bolt(&mut runner, bolt);
+    let under_bolt = runner.state().clone();
+
+    let crew = |creature_ids| GameAction::CrewVehicle {
+        vehicle_id: copter,
+        creature_ids,
+    };
+    let saddle = |creature_ids| GameAction::SaddleMount {
+        mount_id: possum,
+        creature_ids,
+    };
+    let station = |creature_id| GameAction::ActivateStation {
+        spacecraft_id: seedship,
+        creature_id,
+    };
+    let equip = GameAction::Equip {
+        equipment_id: bonesplitter,
+        target_id: bears,
+    };
+    let restore = |board: &GameState, prompt: &WaitingFor| {
+        let mut saved = serde_json::to_value(board).expect("save the game");
+        saved["waiting_for"] = serde_json::to_value(prompt).expect("save the prompt");
+        serde_json::from_value::<PersistedGameState>(saved)
+            .expect("decode the save")
+            .into_game_state()
+            .expect("restore the save")
+    };
+    let issued = |state: &GameState| -> Vec<GameAction> {
+        AiDecisionContract::issue(state, P1)
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.action)
+            .collect()
+    };
+    // Creatures the prompt itself lists, which is what a player's client shows.
+    let listed = |state: &GameState| match &state.waiting_for {
+        WaitingFor::CrewVehicle {
+            eligible_creatures, ..
+        }
+        | WaitingFor::SaddleMount {
+            eligible_creatures, ..
+        }
+        | WaitingFor::StationTarget {
+            eligible_creatures, ..
+        } => eligible_creatures.clone(),
+        WaitingFor::EquipTarget { valid_targets, .. } => valid_targets.clone(),
+        other => panic!("expected an activation prompt, got {other:?}"),
+    };
+
+    let mut still_offered = Vec::new();
+    for (prompt_kind, activate, answer) in [
+        ("CrewVehicle", crew(vec![]), crew(vec![bears])),
+        ("SaddleMount", saddle(vec![]), saddle(vec![bears])),
+        ("StationTarget", station(None), station(Some(bears))),
+        ("EquipTarget", equip.clone(), equip),
+    ] {
+        let mut opener = GameRunner::from_state(main_phase.clone());
+        opener.act(activate).unwrap();
+        assert_eq!(opener.waiting_for_kind(), prompt_kind);
+        let prompt = opener.state().waiting_for.clone();
+
+        let mut control = GameRunner::from_state(restore(&main_phase, &prompt));
+        assert_eq!(control.state().waiting_for, prompt);
+        assert!(issued(control.state()).contains(&answer), "{prompt_kind}");
+        control.act(answer.clone()).unwrap();
+        assert_eq!(control.state().stack.len(), 1, "{prompt_kind}");
+
+        let mut legacy = GameRunner::from_state(restore(&under_bolt, &prompt));
+        assert_eq!(legacy.waiting_for_kind(), prompt_kind);
+        assert!(stack_has_split_second(legacy.state()));
+        let offers = issued(legacy.state());
+        let creatures = listed(legacy.state());
+        let (viewer_actions, _, _) = legal_actions_for_viewer(legacy.state(), P1);
+        assert!(viewer_actions.contains(&GameAction::CancelCast));
+        assert!(!viewer_actions.contains(&answer), "{prompt_kind}");
+        if offers != [GameAction::CancelCast] || !creatures.is_empty() {
+            still_offered.push((prompt_kind, offers, creatures));
+        }
+
+        let before = activation_footprint(legacy.state());
+        let err = legacy
+            .act(answer)
+            .expect_err("the saved activation can't be completed under split second");
+        assert!(is_split_second_refusal(&err), "{prompt_kind}: {err:?}");
+        assert_eq!(activation_footprint(legacy.state()), before);
+        legacy.act(GameAction::CancelCast).unwrap();
+        assert_p1_priority(legacy.state());
+        assert_eq!(stack_ids(legacy.state()), [bolt], "{prompt_kind}");
+        assert!(!legacy.state().objects[&bears].tapped);
+    }
+    assert!(
+        still_offered.is_empty(),
+        "answers offered under split second: {still_offered:?}"
     );
 }
 
