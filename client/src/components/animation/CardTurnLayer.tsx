@@ -187,6 +187,17 @@ export function CardTurnLayer() {
         releaseAll();
         return;
       }
+      const published = next.events !== previous.events && next.eventsPresented;
+      // A second turn of a card still turning just shows the card. Found first:
+      // the check below would end that turn and let a new one start.
+      const again = new Set<ObjectId>();
+      for (const event of published ? next.events : []) {
+        if (event.type !== "Transformed" && event.type !== "TurnedFaceUp") continue;
+        const turn = turns.get(event.data.object_id);
+        if (!turn) continue;
+        again.add(turn.id);
+        release(turn);
+      }
       if (next.gameState !== previous.gameState) {
         for (const turn of [...turns.values()]) {
           const object = next.gameState?.objects[turn.id];
@@ -195,17 +206,7 @@ export function CardTurnLayer() {
             || faceKey(object) !== turn.face) release(turn);
         }
       }
-      if (next.events === previous.events || !next.eventsPresented
-        || !previous.gameState || !next.gameState) return;
-      // A second turn of a card still turning just shows the card.
-      const again = new Set<ObjectId>();
-      for (const event of next.events) {
-        if (event.type !== "Transformed" && event.type !== "TurnedFaceUp") continue;
-        const turn = turns.get(event.data.object_id);
-        if (!turn) continue;
-        again.add(turn.id);
-        release(turn);
-      }
+      if (!published || !previous.gameState || !next.gameState) return;
       const timing = turnTiming();
       if (!timing) return;
       const turning = turningObjects(previous.gameState, next.gameState, next.events);
