@@ -37995,6 +37995,11 @@ declare_game_state! {
     /// inside that synchronous window; it is never serialized.
     #[serde(skip)]
     pub active_spend_only_on_x_count: Option<(ObjectId, u32)>,
+    /// CR 601.2f + CR 106.6: whether the cost priced for this spell contains {X}, during
+    /// mana probes of a cost other than the printed one and while finalization owns the
+    /// `PendingCast` by value (`casting::cast_total_cost_x`). Never serialized.
+    #[serde(skip)]
+    pub(crate) active_cast_cost_x: Option<(ObjectId, crate::types::mana::CostXSymbol)>,
     /// Open while an action-ingress player-resource change (life, player
     /// counter, energy) settles synchronously (a `try_*` entry's whole call, or
     /// the replacement-choice handler resuming a `Reject` record). A
@@ -51523,6 +51528,7 @@ impl GameState {
             active_top_of_library_cast_latch: None,
             active_paid_resolution_offer_tail: None,
             active_spend_only_on_x_count: None,
+            active_cast_cost_x: None,
             ingress_life_window: None,
             released_entry_rows: Vec::new(),
             replacement_quantity_overflow: None,
@@ -56316,6 +56322,7 @@ impl GameState {
             active_top_of_library_cast_latch: _,
             active_paid_resolution_offer_tail: _,
             active_spend_only_on_x_count: _,
+            active_cast_cost_x: _,
             ingress_life_window: _,
             released_entry_rows: _,
             replacement_quantity_overflow: _,
@@ -57707,6 +57714,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_top_of_library_cast_latch: _,
         active_paid_resolution_offer_tail: _,
         active_spend_only_on_x_count: _,
+        active_cast_cost_x: _,
         ingress_life_window: _,
         released_entry_rows: _,
         replacement_quantity_overflow: _,
@@ -86657,6 +86665,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enters_modifications: Default::default(),
         }));
         state.active_spend_only_on_x_count = Some((ObjectId(123), 5));
+        state.active_cast_cost_x = Some((ObjectId(123), crate::types::mana::CostXSymbol::Present));
         state.active_auto_tap_row_policy =
             Some(crate::game::casting_costs::AutoTapRowPolicy::AllRows);
 
@@ -86676,6 +86685,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             !serialized.contains("active_spend_only_on_x_count"),
             "active_spend_only_on_x_count must be skipped by serde: {serialized}"
+        );
+        assert!(
+            !serialized.contains("active_cast_cost_x"),
+            "active_cast_cost_x must be skipped by serde: {serialized}"
         );
 
         let deserialized: GameState =

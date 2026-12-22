@@ -981,6 +981,9 @@ fn declaration_offerable_with_payment_root(
     }
     let mut pending = pending.clone();
     pending.declared_mana_additions.extend(split.declared);
+    // CR 601.2f + CR 106.6: a declared kicker {X} is part of the total this previews.
+    let cost_x_state = super::casting::pending_cost_x_terms_state(state, &pending);
+    let state = cost_x_state.as_ref().unwrap_or(state);
     // CR 601.2h + CR 107.3a: an unannounced X with a floor can be announced only
     // at or above it, and the total is non-decreasing in X (CR 601.2f), so the
     // declaration is payable for some legal X iff it is payable at the floor.
@@ -2956,6 +2959,8 @@ fn reserved_alternative_verdict_with_budget(
     legs: &[super::cost_payability::ReservableLeg],
     budget: usize,
 ) -> ReservationVerdict {
+    let terms_state = super::casting::cast_base_terms_state(state, object_id, base);
+    let state = terms_state.as_ref().unwrap_or(state);
     let totals = super::casting::cast_mana_totals(
         state,
         player,
@@ -25310,6 +25315,8 @@ fn finalize_mana_payment_with_resume(
         .map(|obj| super::casting::compute_spend_only_on_x_generic_count(state, obj, &pending))
         .unwrap_or(0);
     state.active_spend_only_on_x_count = Some((pending.object_id, spend_only_on_x_count));
+    state.active_cast_cost_x = super::casting::pending_total_cost_x(state, &pending)
+        .map(|cost_x| (pending.object_id, cost_x));
     let finalize_result = (|| -> Result<WaitingFor, EngineError> {
         // CR 702.132a + CR 601.2h: payment has reached the Assist contribution;
         // helper resources begin changing only inside this final payment step.
@@ -25705,6 +25712,7 @@ fn finalize_mana_payment_with_resume(
     state.active_graveyard_permission_latch = None;
     state.active_top_of_library_cast_latch = None;
     state.active_spend_only_on_x_count = None;
+    state.active_cast_cost_x = None;
     match finalize_result {
         Ok(waiting_for) => Ok(waiting_for),
         Err(err) if is_abandoned_cast_finalization(&err) => Err(err),
@@ -25826,6 +25834,8 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
         .map(|obj| super::casting::compute_spend_only_on_x_generic_count(state, obj, &pending))
         .unwrap_or(0);
     state.active_spend_only_on_x_count = Some((pending.object_id, spend_only_on_x_count));
+    state.active_cast_cost_x = super::casting::pending_total_cost_x(state, &pending)
+        .map(|cost_x| (pending.object_id, cost_x));
     let finalize_result = (|| -> Result<WaitingFor, EngineError> {
         // CR 702.132a + CR 601.2h: payment has reached the Assist contribution;
         // helper resources begin changing only inside this final payment step.
@@ -26180,6 +26190,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
     state.active_graveyard_permission_latch = None;
     state.active_top_of_library_cast_latch = None;
     state.active_spend_only_on_x_count = None;
+    state.active_cast_cost_x = None;
     match finalize_result {
         Ok(waiting_for) => Ok(waiting_for),
         Err(err) if is_abandoned_cast_finalization(&err) => Err(err),

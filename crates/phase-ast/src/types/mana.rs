@@ -250,6 +250,11 @@ pub struct SpellMeta {
     /// MV/X spend restrictions (`OnlyForSpellMatchingCostCriteria`). `false` at
     /// payment sites with no associated spell, or when the spell has no `{X}`.
     pub has_x_in_cost: bool,
+    /// CR 601.2f + CR 118.9d: whether the total cost being paid contains an `{X}`: the
+    /// mana cost or the alternative cost chosen instead, plus any additional costs.
+    /// Consulted by [`ManaRestriction::OnlyForXCosts`]. A spell cast for a suspend or
+    /// flashback cost can differ here from `has_x_in_cost`, which stays the printed cost.
+    pub total_cost_x: CostXSymbol,
     /// CR 708.4: Whether the spell is being CAST FACE DOWN (morph/disguise/cloak
     /// cast as a 2/2 face-down creature). Consulted by the "cast face-down
     /// spells" spend restriction ([`ManaRestriction::OnlyForFaceDownSpell`],
@@ -368,13 +373,25 @@ impl PaymentContext<'_> {
     }
 }
 
-/// CR 106.6 + CR 107.3: whether a special action's cost contains {X}, for mana that
-/// may be spent "only on costs that contain {X}" (Rosheen Meanderer). It is read from
-/// the printed cost, because once X is announced the cost being paid shows a number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// CR 106.6 + CR 107.3: whether the cost being paid for a spell or special action
+/// contains {X}, for mana that may be spent "only on costs that contain {X}" (Rosheen
+/// Meanderer). It is read before X is announced, because the cost shows a number after.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CostXSymbol {
+    #[default]
     Absent,
     Present,
+}
+
+impl CostXSymbol {
+    /// Whether any of `costs`, the parts of one total cost, contains {X}.
+    pub fn in_any<'a>(costs: impl IntoIterator<Item = &'a ManaCost>) -> Self {
+        if costs.into_iter().any(ManaCost::has_x) {
+            Self::Present
+        } else {
+            Self::Absent
+        }
+    }
 }
 
 /// CR 106.6: A color constraint imposed by the activated ability whose cost is
@@ -882,8 +899,9 @@ impl ManaRestriction {
             ManaRestriction::OnlyForActivation => false,
             // CR 106.6: Tag-scoped activation mana cannot be used to cast spells.
             ManaRestriction::OnlyForTaggedActivation(_) => false,
-            // CR 106.6: X-cost restriction — spell must have {X} in its mana cost.
-            ManaRestriction::OnlyForXCosts => meta.has_x_in_cost,
+            // CR 106.6 + CR 601.2f: X-cost restriction — the spell's total cost must
+            // contain {X}, whatever its printed mana cost says.
+            ManaRestriction::OnlyForXCosts => meta.total_cost_x == CostXSymbol::Present,
             ManaRestriction::OnlyForSpellWithKeywordKind(required_keyword) => {
                 meta.keyword_kinds.contains(required_keyword)
             }

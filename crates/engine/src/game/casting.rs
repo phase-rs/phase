@@ -3849,6 +3849,83 @@ pub(crate) fn spell_was_kicked(state: &GameState, object_id: ObjectId) -> bool {
     }
 }
 
+/// CR 601.2f + CR 118.9d: whether the total cost of the spell `pending` casts contains
+/// {X}: the base it is cast for (its mana cost or an alternative cost) or a declared
+/// additional cost (Thieving Skydiver's kicker {X}). Both keep their {X} once X is
+/// announced. `None` for an activation.
+pub(super) fn pending_total_cost_x(
+    state: &GameState,
+    pending: &PendingCast,
+) -> Option<CostXSymbol> {
+    if pending.activation_ability_index.is_some() {
+        return None;
+    }
+    let base = match &pending.base_cost {
+        Some(base) => base,
+        None => &state.objects.get(&pending.object_id)?.mana_cost,
+    };
+    Some(CostXSymbol::in_any(
+        std::iter::once(base).chain(&pending.declared_mana_additions),
+    ))
+}
+
+/// CR 106.6 + CR 601.2f: whether the cost of casting `obj` contains {X}, for mana spent
+/// "only on costs that contain {X}" (Rosheen Meanderer). A cost priced by the current
+/// probe or payment decides, then the pending cast's, then the printed mana cost, which
+/// is what a spell not yet announced any other way costs.
+fn cast_total_cost_x(state: &GameState, obj: &GameObject) -> CostXSymbol {
+    let pending = state
+        .pending_cast
+        .as_deref()
+        .or_else(|| state.waiting_for.pending_cast_ref())
+        .filter(|pending| pending.object_id == obj.id);
+    let priced = state
+        .active_cast_cost_x
+        .and_then(|(id, cost_x)| (id == obj.id).then_some(cost_x));
+    match (priced, pending) {
+        // The probe names the base; additional costs already declared still count.
+        (Some(CostXSymbol::Absent), Some(pending)) => {
+            CostXSymbol::in_any(&pending.declared_mana_additions)
+        }
+        (Some(cost_x), _) => cost_x,
+        (None, Some(pending)) => pending_total_cost_x(state, pending)
+            .unwrap_or_else(|| CostXSymbol::in_any([&obj.mana_cost])),
+        (None, None) => CostXSymbol::in_any([&obj.mana_cost]),
+    }
+}
+
+/// CR 601.2f + CR 118.9: `state` for pricing `object_id` cast for `base`, its printed or
+/// an alternative cost, when whether that contains {X} isn't already what `state` says.
+pub(super) fn cast_base_terms_state(
+    state: &GameState,
+    object_id: ObjectId,
+    base: &ManaCost,
+) -> Option<GameState> {
+    cost_x_terms_state(state, object_id, CostXSymbol::in_any([base]))
+}
+
+/// [`cast_base_terms_state`] for the total cost of `pending`, whose declared additional
+/// costs a preview may hold before `state` does.
+pub(super) fn pending_cost_x_terms_state(
+    state: &GameState,
+    pending: &PendingCast,
+) -> Option<GameState> {
+    let cost_x = pending_total_cost_x(state, pending)?;
+    cost_x_terms_state(state, pending.object_id, cost_x)
+}
+
+fn cost_x_terms_state(
+    state: &GameState,
+    object_id: ObjectId,
+    cost_x: CostXSymbol,
+) -> Option<GameState> {
+    (cast_total_cost_x(state, state.objects.get(&object_id)?) != cost_x).then(|| {
+        let mut priced = state.clone();
+        priced.active_cast_cost_x = Some((object_id, cost_x));
+        priced
+    })
+}
+
 pub(super) fn build_spell_meta(
     state: &GameState,
     caster: PlayerId,
@@ -3892,6 +3969,7 @@ pub(super) fn build_spell_meta(
         // detected from shards (mana value alone can't reveal it — X contributes 0
         // off the stack).
         has_x_in_cost: obj.mana_cost.has_x(),
+        total_cost_x: cast_total_cost_x(state, obj),
         // CR 708.4 + CR 702.37c / CR 702.168b: `is_face_down` means "this spell is
         // being CAST FACE DOWN" (morph/disguise — paying {3} to cast as a 2/2
         // face-down creature), NOT merely "the object has `face_down = true`".
@@ -15363,6 +15441,8 @@ pub(super) fn cast_mana_affordable(
     base: &ManaCost,
     pricing: &CastPricing<'_>,
 ) -> bool {
+    let terms_state = cast_base_terms_state(state, object_id, base);
+    let state = terms_state.as_ref().unwrap_or(state);
     cast_mana_totals(state, player, object_id, CastBase::Printed(base), pricing)
         .with_reservations(pricing.reserved)
         .any(|(total, reserved)| reserved_mana_payable(state, player, object_id, total, &reserved))
@@ -18040,7 +18120,7 @@ fn resolution_alternative_cost_payable(
             },
         ),
         // A resolution cast always elects an `ExileWithAltCost`; one without a
-        // non-mana alternative pays mana, which the cast itself judges.
+        // non-mana alternative pays mana (`resolution_cast_mana_is_payable`).
         Some(
             CastingPermission::ExileWithAltCost {
                 alt_ability_cost: None,
@@ -18686,9 +18766,10 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 CastingMode::Actual,
             )
             .is_ok_and(|prepared| {
-                !capped_free_cast
-                    || !needs_capped_resolution_cast_trial(projected, &prepared)
-                    || trial_capped_resolution_cast(projected, player, prepared)
+                resolution_cast_mana_is_payable(projected, player, &prepared)
+                    && (!capped_free_cast
+                        || !needs_capped_resolution_cast_trial(projected, &prepared)
+                        || trial_capped_resolution_cast(projected, player, prepared))
             });
         if back_face {
             legality.back = allowed;
@@ -26566,9 +26647,24 @@ pub(super) fn latch_payment_terms_state(
     })
 }
 
-/// CR 601.2a + CR 609.4b + CR 611.2f: `state` priced under the terms of the
-/// permission elected by `prepared`, when projection is needed.
+/// CR 601.2a + CR 601.2f + CR 609.4b + CR 611.2f: `state` priced under the terms of the
+/// permission elected by `prepared` and the cost it is cast for, when projection is
+/// needed.
 fn prepared_payment_terms_state(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+) -> Option<GameState> {
+    let permission_terms = prepared_permission_terms_state(state, player, prepared);
+    cast_base_terms_state(
+        permission_terms.as_ref().unwrap_or(state),
+        prepared.object_id,
+        &prepared.base_mana_cost,
+    )
+    .or(permission_terms)
+}
+
+fn prepared_permission_terms_state(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
@@ -26707,6 +26803,102 @@ fn granted_alternative_cost(
         prepared.object_id,
         prepared.casting_permission_index,
     )
+}
+
+/// CR 601.2b + CR 601.2f + CR 107.3a: `prepared` with X at the lowest value its caster
+/// may announce, reductions applied after X as they are when it's paid. `None` when its
+/// cost has no {X} or X may be 0, the value the payability checks already use.
+fn prepared_at_x_floor(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+) -> Option<PreparedSpellCast> {
+    if !casting_costs::cost_has_x(&prepared.base_mana_cost) {
+        return None;
+    }
+    let pending = prepared_declaration_pending(prepared, player);
+    let floor = announced_x_floor(state, &pending);
+    (floor > 0).then(|| {
+        let mut at_floor = prepared.clone();
+        at_floor.base_mana_cost.concretize_x(floor);
+        at_floor.mana_cost = recompute_pending_mana_total(state, player, &pending, Some(floor));
+        at_floor
+    })
+}
+
+/// CR 118.3 + CR 601.2f: whether the mana of `prepared` can be paid at the lowest X its
+/// caster may announce, counting target-dependent and Defiler reductions. `state` must
+/// already carry the cast's payment terms ([`prepared_payment_terms_state`]).
+fn prepared_mana_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+    probe: Option<&PriorityCastProbe>,
+) -> bool {
+    let at_x_floor = prepared_at_x_floor(state, player, prepared);
+    let prepared = at_x_floor.as_ref().unwrap_or(prepared);
+    can_feasibly_pay_harmonize_mana_cost_with_probe(
+        state,
+        player,
+        prepared.object_id,
+        prepared.casting_variant,
+        &prepared.mana_cost,
+        probe,
+    ) || target_dependent_reduction_makes_payable(state, player, prepared, probe)
+        || cast_mana_totals(
+            state,
+            player,
+            prepared.object_id,
+            CastBase::Announced(&prepared.base_mana_cost),
+            &CastPricing {
+                variant: Some(prepared.casting_variant),
+                permission: prepared.casting_permission_index,
+                ..CastPricing::OFFER
+            },
+        )
+        .with_defiler
+        .is_some_and(|reduced| {
+            // CR 119.4 + CR 601.2h: the Defiler's life is paid before the mana, so
+            // a life-for-mana budget can't count it again.
+            let scratch =
+                reserved_payment_state(state, player, &PaymentReservation::life(reduced.life));
+            can_feasibly_pay_harmonize_mana_cost_with_probe(
+                scratch.as_ref().unwrap_or(state),
+                player,
+                prepared.object_id,
+                prepared.casting_variant,
+                &reduced.cost,
+                probe,
+            )
+        })
+}
+
+/// CR 608.2d + CR 118.3: whether a spell cast while an effect resolves could have its
+/// mana paid, so a cast that can't be completed isn't offered. The same authority as an
+/// ordinary cast's offer ([`can_cast_prepared_now_with_probe`]).
+fn resolution_cast_mana_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+) -> bool {
+    if prepared.mana_cost.is_without_paying_mana() {
+        return true;
+    }
+    // An optional cost still to be declared can lower the total (Bargain; exiling cards
+    // to cost less), so the cast itself judges it.
+    let undeclared_cost_may_reduce =
+        state.objects.get(&prepared.object_id).is_some_and(|obj| {
+            matches!(obj.additional_cost, Some(AdditionalCost::Optional { .. }))
+        }) || effective_spell_keyword_kinds(state, player, prepared.object_id)
+            .contains(&KeywordKind::Bargain);
+    if undeclared_cost_may_reduce {
+        return true;
+    }
+    let terms_state = prepared_payment_terms_state(state, player, prepared);
+    let state = terms_state.as_ref().unwrap_or(state);
+    prepared_mana_is_payable(state, player, prepared, None)
+        || optional_kicker_declaration_is_payable(state, player, prepared, None)
+        || granted_alternative_cost(state, player, prepared).is_some()
 }
 
 fn can_cast_prepared_now_with_probe(
@@ -27129,41 +27321,7 @@ fn can_cast_prepared_now_with_probe(
         let any = spell_has_legal_targets_with_probe(state, obj.id, player, probe);
         (any, any, false)
     };
-    let base_mana_payable = can_feasibly_pay_harmonize_mana_cost_with_probe(
-        state,
-        player,
-        prepared.object_id,
-        prepared.casting_variant,
-        &prepared.mana_cost,
-        probe,
-    ) || target_dependent_reduction_makes_payable(
-        state, player, prepared, probe,
-    ) || cast_mana_totals(
-        state,
-        player,
-        prepared.object_id,
-        CastBase::Announced(&prepared.base_mana_cost),
-        &CastPricing {
-            variant: Some(prepared.casting_variant),
-            permission: prepared.casting_permission_index,
-            ..CastPricing::OFFER
-        },
-    )
-    .with_defiler
-    .is_some_and(|reduced| {
-        // CR 119.4 + CR 601.2h: the Defiler's life is paid before the mana, so
-        // a life-for-mana budget can't count it again.
-        let scratch =
-            reserved_payment_state(state, player, &PaymentReservation::life(reduced.life));
-        can_feasibly_pay_harmonize_mana_cost_with_probe(
-            scratch.as_ref().unwrap_or(state),
-            player,
-            prepared.object_id,
-            prepared.casting_variant,
-            &reduced.cost,
-            probe,
-        )
-    });
+    let base_mana_payable = prepared_mana_is_payable(state, player, prepared, probe);
     let creature_face_ok = if optional_kicker {
         (unpaid_targets_ok && base_mana_payable)
             || (kicked_targets_ok

@@ -1091,45 +1091,55 @@ fn x9_floating_spell_only_mana_does_not_raise_the_highest_x() {
     }
 }
 
-/// CR 118.9 + CR 702.62a: The Face of Boe has Detritivore cast for its printed suspend
-/// cost, whose X can't be 0, so {3}{R} isn't enough and {1}{3}{R} is.
+/// Activates The Face of Boe, accepts its offer if there is one, and returns the cards it
+/// lets the player cast.
+fn face_of_boe_offers(r: &mut GameRunner, face: ObjectId) -> Vec<ObjectId> {
+    r.act(GameAction::ActivateAbility {
+        source_id: face,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .expect("the Face's ability is activated");
+    r.resolve_top();
+    if matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ) {
+        r.act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("the player may cast a spell");
+    }
+    match &r.state().waiting_for {
+        WaitingFor::EffectZoneChoice { cards, .. } => cards.clone(),
+        WaitingFor::Priority { player: P0 } => {
+            assert!(r.state().objects[&face].tapped && r.state().stack.is_empty());
+            vec![]
+        }
+        other => panic!("expected the card choice or priority, got {other:?}"),
+    }
+}
+
+fn face_of_boe(s: &mut GameScenario) -> ObjectId {
+    // A nonbasic land in an opponent's graveyard, so Detritivore isn't 0/0.
+    s.add_land_to_graveyard(P1, "Command Tower");
+    s.add_creature_from_oracle(P0, "The Face of Boe", 3, 5, THE_FACE_OF_BOE)
+        .id()
+}
+
+/// CR 608.2d + CR 118.9 + CR 702.62a: The Face of Boe has Detritivore cast for its printed
+/// suspend cost, whose X can't be 0. {3}{R} isn't enough, so the card isn't offered, and
+/// {1}{3}{R} is.
 #[test]
 fn x10_a_spell_cast_for_its_suspend_x_cost_keeps_the_floor() {
     for (mountains, payable) in [(4, false), (5, true)] {
-        let (mut r, card, _, face) = detritivore_board(mountains, |s| {
-            // A nonbasic land in an opponent's graveyard, so Detritivore isn't 0/0.
-            s.add_land_to_graveyard(P1, "Command Tower");
-            s.add_creature_from_oracle(P0, "The Face of Boe", 3, 5, THE_FACE_OF_BOE)
-                .id()
-        });
-        let activate = GameAction::ActivateAbility {
-            source_id: face,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        };
-        r.act(activate).expect("the Face's ability is activated");
-        r.resolve_top();
-        if matches!(
-            r.state().waiting_for,
-            WaitingFor::OptionalEffectChoice { player: P0, .. }
-        ) {
-            r.act(GameAction::DecideOptionalEffect { accept: true })
-                .expect("the player may cast a spell");
-        }
-        let WaitingFor::EffectZoneChoice { cards, .. } = &r.state().waiting_for else {
-            panic!("expected the card choice, got {:?}", r.state().waiting_for);
-        };
-        assert_eq!(cards, &vec![card]);
-        assert_eq!(
-            legal_actions(r.state()).contains(&choose_card(card)),
-            payable,
-            "{mountains} Mountains"
-        );
+        let (mut r, card, _, face) = detritivore_board(mountains, face_of_boe);
+        let offered = face_of_boe_offers(&mut r, face);
+        assert_eq!(offered.contains(&card), payable, "{mountains} Mountains");
         if !payable {
             assert!(r.act(choose_card(card)).is_err());
             assert_eq!(r.state().objects[&card].zone, Zone::Hand);
             continue;
         }
+        assert!(legal_actions(r.state()).contains(&choose_card(card)));
         r.act(choose_card(card)).expect("Detritivore is cast");
         assert_eq!(x_range(&r), (1, 1));
         assert!(r.act(GameAction::ChooseX { value: 0 }).is_err());
@@ -1139,6 +1149,69 @@ fn x10_a_spell_cast_for_its_suspend_x_cost_keeps_the_floor() {
         r.resolve_top();
         assert_eq!(r.state().objects[&card].zone, Zone::Battlefield);
         assert_eq!(time_counters(&r, card), 0);
+    }
+}
+
+/// CR 608.2d + CR 118.3: only the cards whose suspend cost can be paid are offered, whether
+/// or not it has {X}. Nantuko Shaman's is {2}{G}{G}, Lotus Bloom's {0}.
+#[test]
+fn x11_the_face_of_boe_offers_only_suspend_costs_that_can_be_paid() {
+    for (forests, payable) in [(3, false), (4, true)] {
+        let (mut r, detritivore, _, (face, shaman, bloom)) = detritivore_board(0, |s| {
+            for _ in 0..forests {
+                s.add_basic_land(P0, ManaColor::Green);
+            }
+            let bloom = s
+                .add_artifact_to_hand_from_oracle(P0, "Lotus Bloom", LOTUS_BLOOM)
+                .with_mana_cost(ManaCost::NoCost)
+                .id();
+            (face_of_boe(s), shaman(s), bloom)
+        });
+        let offered = face_of_boe_offers(&mut r, face);
+        assert!(offered.contains(&bloom), "{forests} Forests");
+        assert!(!offered.contains(&detritivore), "{forests} Forests");
+        assert_eq!(offered.contains(&shaman), payable, "{forests} Forests");
+        let cast = if payable { shaman } else { bloom };
+        r.act(choose_card(cast)).expect("the offered card is cast");
+        assert_eq!(r.state().objects[&cast].zone, Zone::Stack);
+        assert_eq!(tapped_lands(&r), if payable { 4 } else { 0 });
+    }
+}
+
+/// CR 601.2f + CR 106.6: the total cost of a spell cast for its suspend cost contains the
+/// {X} of that cost, so Rosheen's mana pays any part of it, already floating or not.
+/// Nantuko Shaman's suspend cost {2}{G}{G} contains none, so the Face doesn't offer it.
+#[test]
+fn x12_mana_for_costs_that_contain_x_pays_a_borrowed_suspend_x_cost() {
+    for (forests, highest_x) in [(0, 1), (2, 3)] {
+        for floating in [false, true] {
+            let (mut r, card, _, (face, giant)) = detritivore_board(1, |s| {
+                for _ in 0..forests {
+                    s.add_basic_land(P0, ManaColor::Green);
+                }
+                let giant = s
+                    .add_creature_from_oracle(P0, "Rosheen Meanderer", 4, 4, ROSHEEN_MEANDERER)
+                    .id();
+                shaman(s);
+                (face_of_boe(s), giant)
+            });
+            if floating {
+                r.act(mana_ability(&r, giant)).expect("Rosheen adds mana");
+                assert_eq!(payment_pool(&r).total(), 4);
+            }
+            // Reach guard: the printed {2}{R}{R} can't use Rosheen's mana.
+            assert!(!can_cast_object_now(r.state(), P0, card));
+            let context = format!("Forests: {forests}, floating: {floating}");
+            assert_eq!(face_of_boe_offers(&mut r, face), vec![card], "{context}");
+            r.act(choose_card(card)).expect("Detritivore is cast");
+            assert_eq!(x_range(&r), (1, highest_x), "{context}");
+            r.act(GameAction::ChooseX { value: highest_x })
+                .expect("the highest X can be paid");
+            assert_eq!(r.state().objects[&card].zone, Zone::Stack, "{context}");
+            assert!(r.state().objects[&giant].tapped);
+            assert_eq!(tapped_lands(&r), 1 + forests);
+            assert_eq!(payment_pool(&r).total(), 0);
+        }
     }
 }
 
