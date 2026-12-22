@@ -221,11 +221,15 @@ fn run(row: &Row, report: bool) {
             // Only applied special actions count. A spell putting a land onto
             // the battlefield cannot satisfy this criterion (CR 305.4).
             let mut plays = vec![];
+            let mut casts = vec![];
             let mut runner = GameRunner::from_state(s.clone());
             if report || matches!(row.criterion, Hold | Either) {
                 let mut next = choice.clone();
                 for _ in 0..256 {
                     let id = land(&next);
+                    if let GameAction::CastSpell { object_id, .. } = &next {
+                        casts.push(*object_id);
+                    }
                     runner.act(next).unwrap();
                     if let Some(id) = id {
                         plays.push(id);
@@ -287,6 +291,20 @@ fn run(row: &Row, report: bool) {
                             .map(|o| (&o.name, o.zone, o.tapped)),
                     )
                 });
+                // CR 305.4: a hand land that reached the battlefield without an
+                // applied land play was put there by an effect, so it is
+                // reported apart from `plays`, beside the spells cast this turn.
+                let placed = ids
+                    .iter()
+                    .filter(|id| !plays.contains(id))
+                    .filter_map(|id| runner.state().objects.get(id).map(|o| (*id, o)))
+                    .filter(|(_, o)| o.zone == Zone::Battlefield)
+                    .map(|(id, o)| (id, &o.name, o.tapped))
+                    .collect::<Vec<_>>();
+                let cast_names = casts
+                    .iter()
+                    .map(|id| (*id, &s.objects[id].name))
+                    .collect::<Vec<_>>();
                 let board = s
                     .battlefield
                     .iter()
@@ -308,7 +326,7 @@ fn run(row: &Row, report: bool) {
                     RetainCast => "Keep cast available",
                 };
                 println!(
-                    "| {} {:?} {board:?} life {} | {hand:?} | {seed} | {issued:?} | {scores:?} absent {absent:?} | {choice:?} | {outcome:?} spent {spent} | {:?} | {ok} | {better} |",
+                    "| {} {:?} {board:?} life {} | {hand:?} | {seed} | {issued:?} | {scores:?} absent {absent:?} | {choice:?} | {outcome:?} spent {spent} placed by effect {placed:?} casts {cast_names:?} | {:?} | {ok} | {better} |",
                     row.name, s.phase, s.players[0].life, row.criterion
                 );
             }
