@@ -1196,6 +1196,7 @@ export function StackDisplay({
                         choiceObjectId={choiceObjectId}
                         groupedObjectIds={groupedObjectIds}
                         failedMemberIds={heldDraw.failedMemberIds.get(entry.id)}
+                        failedIds={heldDraw.failedIds}
                         index={liveIndex}
                         isTop={entry.id === liveTopEntry?.id}
                         calloutOpen={calloutOpen}

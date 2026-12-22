@@ -105,6 +105,8 @@ interface StackEntryProps {
   choiceObjectId?: ObjectId;
   /** All object identities represented by a compact group. */
   groupedObjectIds?: ObjectId[];
+  /** Entries whose targets were all illegal, which `groupCount` already leaves out. */
+  failedIds?: ReadonlySet<ObjectId>;
   details?: StackEntryDisplay;
   /** Touch/pen inspection pins this entry's target arcs, independently of hover. */
   onTap?: () => void;
@@ -165,7 +167,7 @@ function useTargetsIllegalSlotCue(objectIds: readonly ObjectId[]): string | null
   return key;
 }
 
-export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, failedMemberIds = NO_MEMBERS, heldState, heldStackEmpty = false, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onHoverRestCancel, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout, onClaimCallout, toggleRoom = false, coveredToggles = [] }: StackEntryProps) {
+export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, failedMemberIds = NO_MEMBERS, failedIds, heldState, heldStackEmpty = false, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onHoverRestCancel, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout, onClaimCallout, toggleRoom = false, coveredToggles = [] }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const held = heldState !== undefined;
   const isMobile = useIsMobile();
@@ -220,7 +222,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const flightHidden = targetsIllegalCue !== null ? false : flightVeil;
   // A member that joins this group counts once its own flight lands on it. A failed one is already out of the count.
   const landedCount = groupCount - useAnimationStore((s) =>
-    groupedObjectIds?.filter((id) => id !== entry.id && !failedMemberIds.includes(id) && flightVeilCovers(s, id, "Stack")).length ?? 0);
+    groupedObjectIds?.filter((id) => id !== entry.id && !failedIds?.has(id) && flightVeilCovers(s, id, "Stack")).length ?? 0);
   const isPresent = useIsPresent();
   const isLive = isPresent && !panelLeaving && !held;
   const isLiveRef = useRef(isLive);

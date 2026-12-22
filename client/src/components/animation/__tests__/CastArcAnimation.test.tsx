@@ -1,11 +1,12 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
 
 vi.mock("../../card/CardBackFallback.tsx", () => ({ CardBackFallback: () => <span>Card back</span> }));
-vi.mock("../ResolvedAnimationImage.tsx", () => ({ ResolvedAnimationImage: ({ size }: { size: string }) => <span data-size={size}>Card face</span> }));
+vi.mock("../ResolvedAnimationImage.tsx", () => ({ ResolvedAnimationImage: ({ size, fallback }: { size: string; fallback: ReactNode }) => <span data-size={size}>Card face<span data-testid="fallback">{fallback}</span></span> }));
 
 afterEach(() => {
   cleanup();
@@ -93,6 +94,17 @@ it.each(["art_crop", undefined] as const)("shows both faces in the picture its r
   advance(0);
   const sizes = Array.from(document.querySelectorAll<HTMLElement>("[data-size]"), (el) => el.dataset.size);
   expect(new Set(sizes)).toEqual(new Set([imageSize ?? "normal"]));
+});
+
+it.each([["", "Card back"], ["Shivan Dragon", "Shivan Dragon"]])("without a picture shows the back for a nameless marker, else the name (%s)", (cardName, shown) => {
+  const { advance } = frames();
+  const from = { x: 40, y: 270, w: 90, h: 64, angleDeg: 0 };
+  const face = { objectId: 7, cardName, faceIndex: 0, isToken: true };
+  render(<CastArcAnimation snapshot={face} mode="activation-copy" onComplete={vi.fn()} board={{
+    objectId: 7, snapshotSeq: 1, from, aim: () => ({ ...from, x: 250 }), accepts: () => true, stillThere: () => true, endFace: face,
+  }} />);
+  advance(0);
+  expect(screen.getAllByTestId("fallback").map((el) => el.textContent)).toEqual([shown, shown]);
 });
 
 it("holds an activation copy at its permanent until the entry shows, and gives up when it never does", () => {

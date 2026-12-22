@@ -72,7 +72,7 @@ describe("StackEntry", () => {
       id: FIRST, source_id: 42, controller: 0,
       kind: { type: "ActivatedAbility", data: { source_id: 42, ability: { targets: [], description: "{R}: This creature gets +1/+0 until end of turn." } } },
     });
-    const show = (props: { groupedObjectIds?: number[]; failedMemberIds?: number[] } = {}) => {
+    const show = (props: { groupedObjectIds?: number[]; failedIds?: ReadonlySet<number> } = {}) => {
       useGameStore.setState({
         gameState: createGameState({ objects: buildObjectMap(buildGameObject({ id: 42, name: "Shivan Dragon" })), stack: [ability] }),
       });
@@ -101,7 +101,7 @@ describe("StackEntry", () => {
     it("counts a member out once when its targets turn illegal before its copy lands", () => {
       useAnimationStore.getState().veilFlight(THIRD);
       // The panel's own count has already dropped the failed member.
-      show({ groupedObjectIds: [FIRST, SECOND, THIRD], failedMemberIds: [THIRD] });
+      show({ groupedObjectIds: [FIRST, SECOND, THIRD], failedIds: new Set([THIRD]) });
       expect(count()).toBe("×2");
     });
 
