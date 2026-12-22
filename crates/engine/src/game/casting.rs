@@ -45188,9 +45188,10 @@ pub(crate) enum NonManaKeywordActivationBlock {
 }
 
 /// CR 602.5 + CR 117.1b + CR 702.61a: What, if anything, currently prohibits a
-/// non-mana keyword activated ability (Crew CR 702.122a, Equip CR 702.6a,
-/// Ninjutsu CR 702.49a, Saddle CR 702.171a, Station CR 702.184a) on
-/// `activating_source_id` that does not construct an `AbilityDefinition`.
+/// non-mana keyword activated ability (Crew CR 702.122a, Ninjutsu CR 702.49a,
+/// Saddle CR 702.171a, Station CR 702.184a) on `activating_source_id` that does
+/// not construct an `AbilityDefinition`. The dedicated Equip action checks split
+/// second only; see `equip_activation_targets`.
 /// [`split_second_prevents_activation`] is the split-second check for
 /// activations that do.
 ///

@@ -23882,6 +23882,9 @@ fn mana_unit_eligible_for_cost(
     })
 }
 
+const SPLIT_SECOND_ACTIVATION_REFUSAL: &str =
+    "Split second prevents activating a non-mana ability";
+
 /// CR 602.5 + CR 702.61a: refuse a keyword activation of `source_id` that
 /// [`super::casting::non_mana_keyword_activation_block_reason`] prohibits.
 /// `keyword_rule` is the keyword's own rule number, quoted in the refusal.
@@ -23901,7 +23904,7 @@ fn check_keyword_activation_allowed(
     ) {
         None => Ok(()),
         Some(NonManaKeywordActivationBlock::SplitSecond) => Err(EngineError::ActionNotAllowed(
-            "Split second prevents activating a non-mana ability".to_string(),
+            SPLIT_SECOND_ACTIVATION_REFUSAL.to_string(),
         )),
         Some(NonManaKeywordActivationBlock::CantActivateDuring) => {
             Err(EngineError::ActionNotAllowed(format!(
@@ -23917,8 +23920,12 @@ fn equip_activation_targets(
     player: PlayerId,
     equipment_id: ObjectId,
 ) -> Result<Vec<ObjectId>, EngineError> {
-    // CR 702.6a + CR 602.5 + CR 702.61a: Equip is a non-mana activated ability.
-    check_keyword_activation_allowed(state, player, equipment_id, "CR 702.6a")?;
+    // CR 702.6a + CR 702.61a: Equip is a non-mana activated ability; split second refuses it.
+    if super::keywords::stack_has_split_second(state) {
+        return Err(EngineError::ActionNotAllowed(
+            SPLIT_SECOND_ACTIVATION_REFUSAL.to_string(),
+        ));
+    }
 
     // Validate sorcery-speed timing: main phase, empty stack, active player
     match state.phase {
@@ -24007,43 +24014,21 @@ pub(super) fn refresh_equip_target_offer(state: &mut GameState) {
     }
 }
 
-/// CR 602.5 + CR 702.61a: a crew, saddle or station prompt can outlive the
-/// moment its activation was allowed — a save made while split second didn't stop
-/// crew yet, or a prohibition that began with a concession. The announcement
-/// would refuse every creature, so the prompt lists none; nothing has been paid
-/// (CR 602.2b), so it can still be canceled. Equip has its own refresh,
-/// [`refresh_equip_target_offer`], and a ninjutsu-family activation has no prompt
-/// before it is announced.
+/// CR 702.61a: a crew, saddle or station prompt can outlive the moment its
+/// activation was allowed, as in a save made while split second didn't stop crew
+/// yet. The announcement would refuse every creature, so the prompt lists none;
+/// nothing has been paid (CR 602.2b), so it can still be canceled. Equip has its
+/// own refresh, [`refresh_equip_target_offer`], and a ninjutsu-family activation
+/// has no prompt before it is announced.
 pub(super) fn withdraw_prohibited_tap_payment_offer(state: &mut GameState) {
-    let (player, source_id) = match &state.waiting_for {
-        WaitingFor::CrewVehicle {
-            player,
-            vehicle_id: source_id,
-            eligible_creatures,
-            ..
-        }
-        | WaitingFor::SaddleMount {
-            player,
-            mount_id: source_id,
-            eligible_creatures,
-            ..
-        }
-        | WaitingFor::StationTarget {
-            player,
-            spacecraft_id: source_id,
-            eligible_creatures,
-        } if !eligible_creatures.is_empty() => (*player, *source_id),
-        _ => return,
-    };
-    let split_second_active = super::keywords::stack_has_split_second(state);
-    if super::casting::non_mana_keyword_activation_block_reason(
-        state,
-        player,
-        source_id,
-        split_second_active,
-    )
-    .is_none()
-    {
+    let offers_creatures = matches!(
+        &state.waiting_for,
+        WaitingFor::CrewVehicle { eligible_creatures, .. }
+        | WaitingFor::SaddleMount { eligible_creatures, .. }
+        | WaitingFor::StationTarget { eligible_creatures, .. }
+            if !eligible_creatures.is_empty()
+    );
+    if !offers_creatures || !super::keywords::stack_has_split_second(state) {
         return;
     }
     state.edit_waiting_for(|waiting_for| match waiting_for {

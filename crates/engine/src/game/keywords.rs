@@ -175,21 +175,13 @@ pub fn object_has_effective_keyword_kind(
 
 /// CR 702.61a: True when any spell on the stack has split second. While true,
 /// players can't cast spells or activate abilities that aren't mana abilities.
-///
-/// CR 608.2n: a resolving spell stays on the stack until the final part of its
-/// resolution, although its entry was popped from `state.stack` as it began.
 pub fn stack_has_split_second(state: &GameState) -> bool {
-    let has_split_second = |id: ObjectId| {
+    state.stack.iter().any(|entry| {
         state
             .objects
-            .get(&id)
+            .get(&entry.id)
             .is_some_and(|obj| has_keyword(obj, &Keyword::SplitSecond))
-    };
-    state.stack.iter().any(|entry| has_split_second(entry.id))
-        || state.resolving_stack_entry.as_ref().is_some_and(|entry| {
-            has_split_second(entry.id)
-                && super::stack::resolving_spell_is_still_on_the_stack(state, entry.id)
-        })
+    })
 }
 
 pub fn effective_flashback_cost(state: &GameState, object_id: ObjectId) -> Option<FlashbackCost> {
