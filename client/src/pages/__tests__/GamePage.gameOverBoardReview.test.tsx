@@ -177,13 +177,66 @@ describe("GameOverScreen — reviewing the board after the game", () => {
         .withPlayers({ id: 0, life: 24 }, { id: 1, life: 24 }, { id: 2, life: 0 }, { id: 3, life: 0 })
         .gameOver(0).build({
           format_config: buildFormatConfig({ format: "TwoHeadedGiant" }),
-          derived: { game_winners: [0, 1], teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } },
+          // A side that is out has no pool entry; no seat of a pooled format has a starting total of its own.
+          derived: {
+            game_winners: [0, 1], teammates: { 0: [1], 1: [0], 2: [3], 3: [2] },
+            starting_life: {}, shared_life: [{ current: 24, starting: 30, members: [0, 1] }],
+          },
         }),
     });
 
     renderResult();
 
     expect(await screen.findByText(/^You:/)).toHaveTextContent("Opponent: 0");
+    expect(screen.queryByRole("listitem")).toBeNull();
+  });
+
+  const table = (extra: Parameters<ReturnType<typeof gameStateFactory.withPlayers>["build"]>[0] = {}) => gameStateFactory
+    .withPlayers({ id: 0, life: 21 }, { id: 1, life: 0, is_eliminated: true }, { id: 2, life: 40 }, { id: 3, life: -3, is_eliminated: true })
+    .gameOver(2).build({
+      format_config: buildFormatConfig({ format: "Commander" }),
+      seat_order: [0, 1, 2, 3],
+      derived: { game_winners: [2], starting_life: { 0: 40, 1: 40, 2: 40, 3: 40 } },
+      ...extra,
+    });
+  const lines = async () => (await screen.findAllByRole("listitem")).map((line) => line.textContent);
+
+  it("names each of several opponents with their own life, in turn order from the player", async () => {
+    useMultiplayerStore.setState({ activePlayerId: 2, playerNames: new Map([[0, "Tasigur"], [3, "Ajani"]]) });
+    try {
+      setGameStoreForTest({ gameState: table() });
+      renderResult();
+      expect(await lines()).toEqual(["You:40", "Ajani:-3", "Tasigur:21", "Opp 2:0"]);
+      expect(screen.queryByText(/Opponent:/)).toBeNull();
+    } finally {
+      useMultiplayerStore.setState({ playerNames: new Map() });
+    }
+  });
+
+  it("shows a spectator every player and no life of their own", async () => {
+    useMultiplayerStore.setState({ activePlayerId: SPECTATOR_PLAYER_ID });
+    setGameStoreForTest({ gameState: table() });
+    renderResult("spectate");
+    expect(await lines()).toEqual(["Opp 1:21", "Opp 2:0", "Opp 3:40", "Opp 4:-3"]);
+  });
+
+  it("shows each Horde seat's own library beside the survivors' one total", async () => {
+    useMultiplayerStore.setState({ activePlayerId: 0 });
+    setGameStoreForTest({
+      gameState: gameStateFactory.withPlayers(
+        { id: 0, life: 30 }, { id: 1, life: 10 },
+        { id: 2, has_no_life_total: true, library: [90, 91] }, { id: 3, has_no_life_total: true, library: [92] },
+      ).gameOver(2).build({
+        format_config: buildFormatConfig({ format: "Horde" }),
+        seat_order: [0, 1, 2, 3], horde_seats: [2, 3],
+        derived: {
+          game_winners: [2, 3], teammates: { 0: [1], 1: [0], 2: [3], 3: [2] },
+          starting_life: {}, shared_life: [{ current: 40, starting: 60, members: [0, 1] }],
+        },
+      }),
+    });
+    renderResult();
+    expect(await lines()).toEqual(["You:40", "Opp 3:Library (2 cards)", "Opp 4:Library (1 card)"]);
   });
 
   it("uses teammates for a winner-only delivery over an older non-terminal board", () => {

@@ -459,9 +459,12 @@ for (const { width, height } of PHONES) {
       }).toEqual([kept]);
     });
 
-    test("the game-over screen keeps its title and all three buttons on screen", async ({ page }) => {
-      await openScene(page, "gameover", 2);
+    test("the game-over screen keeps its title, every player's life and all three buttons on screen", async ({ page }) => {
+      await openScene(page, "gameover", 4);
       await expectOnScreen(page, page.getByRole("heading", { name: "VICTORY" }), "title");
+      const lives = page.locator(".game-over-summary li");
+      await expect(lives).toHaveText([/^You:\s*40$/, /^[^:]+:\s*40$/, /^[^:]+:\s*40$/, /^[^:]+:\s*40$/]);
+      for (let i = 0; i < 4; i++) await expectOnScreen(page, lives.nth(i), `life ${i}`);
       for (const name of ["Return to Menu", "Rematch", "View Board"]) {
         await expectOnScreen(page, page.getByRole("button", { name, exact: true }), name);
       }

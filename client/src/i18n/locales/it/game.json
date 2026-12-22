@@ -1292,6 +1292,7 @@
       "defeat": "SCONFITTA",
       "complete": "PARTITA FINITA",
       "lifeSummary": "Tu: <player>{{playerLife}}</player> <sep>/</sep> Avversario: <opponent>{{opponentLife}}</opponent>",
+      "seatLabel": "{{name}}:",
       "turns": "Turni: {{count}}",
       "duration": "Durata: {{time}}",
       "backToDraft": "Torna al Draft",

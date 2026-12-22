@@ -1292,6 +1292,7 @@
       "defeat": "NIEDERLAGE",
       "complete": "SPIEL VORBEI",
       "lifeSummary": "Du: <player>{{playerLife}}</player> <sep>/</sep> Gegner: <opponent>{{opponentLife}}</opponent>",
+      "seatLabel": "{{name}}:",
       "turns": "Züge: {{count}}",
       "duration": "Dauer: {{time}}",
       "backToDraft": "Zurück zum Draft",

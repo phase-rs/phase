@@ -1696,6 +1696,7 @@
       "duration": "时长：{{time}}",
       "finalBoardUnavailable": "最终战场不可用",
       "lifeSummary": "你：<player>{{playerLife}}</player> <sep>/</sep> 对手：<opponent>{{opponentLife}}</opponent>",
+      "seatLabel": "{{name}}：",
       "rematch": "再战一局",
       "saveLog": "保存对局日志",
       "saveReplay": "保存回放",

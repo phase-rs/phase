@@ -1292,6 +1292,7 @@
       "defeat": "PORAŻKA",
       "complete": "KONIEC GRY",
       "lifeSummary": "Ty: <player>{{playerLife}}</player> <sep>/</sep> Przeciwnik: <opponent>{{opponentLife}}</opponent>",
+      "seatLabel": "{{name}}:",
       "turns": "Tury: {{count}}",
       "duration": "Czas trwania: {{time}}",
       "backToDraft": "Powrót do draftu",

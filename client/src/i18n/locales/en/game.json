@@ -1328,6 +1328,7 @@
       "defeat": "DEFEAT",
       "complete": "GAME OVER",
       "lifeSummary": "You: <player>{{playerLife}}</player> <sep>/</sep> Opponent: <opponent>{{opponentLife}}</opponent>",
+      "seatLabel": "{{name}}:",
       "turns": "Turns: {{count}}",
       "duration": "Duration: {{time}}",
       "backToDraft": "Back to Draft",

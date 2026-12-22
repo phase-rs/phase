@@ -63,7 +63,7 @@ import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { downloadGameLog } from "../services/logExport";
 import { downloadCurrentReplay, hasExportableReplay } from "../services/replayExport";
-import { isGameVictory, isOnSameSide } from "../viewmodel/gameResult";
+import { isGameVictory, opposingLifeSeats } from "../viewmodel/gameResult";
 import { filterLogByView } from "../viewmodel/logFormatting";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsSlimBar } from "../hooks/useIsSlimBar.ts";
@@ -4050,16 +4050,12 @@ export function GameOverScreen({
   // Horde-aware: a seat with no life total shows its remaining library ("Library
   // (N cards)"), never the frozen `life` field, which would read as a real total.
   const formatLibrary = (count: number) => t("zone.libraryCount", { count });
-  const playerLife = gameState && seatKnown
-    ? seatClockText(gameState, activePlayerId, formatLibrary)
+  const lifeOf = (seat: number) => seatClockText(gameState, seat, formatLibrary);
+  // A spectator holds no seat, so has no life total to show.
+  const playerLife = seatKnown && players?.some((p) => p.id === activePlayerId)
+    ? lifeOf(activePlayerId)
     : null;
-  const opponentId = seatKnown
-    ? players?.find((p) => !isOnSameSide(activePlayerId, p.id, gameState?.derived))?.id
-    : undefined;
-  const opponentLife =
-    gameState && seatKnown && opponentId !== undefined
-      ? seatClockText(gameState, opponentId, formatLibrary)
-      : null;
+  const opponentIds = gameState && seatKnown ? opposingLifeSeats(gameState, activePlayerId) : [];
 
   const isVictory = isGameVictory(winner, localSeat, gameState?.derived);
   const isDraw = winner == null;
@@ -4248,12 +4244,12 @@ export function GameOverScreen({
             transition={{ duration: 0.4 }}
           >
             {terminalReason && <p className="mb-2 text-sm text-slate-300">{terminalReason}</p>}
-            {gameState && seatKnown && playerLife !== null && opponentLife !== null && (
+            {playerLife !== null && opponentIds.length === 1 ? (
               <p className="text-base text-gray-200 sm:text-lg">
                 <Trans
                   i18nKey="gamePage.gameOver.lifeSummary"
                   t={t}
-                  values={{ playerLife, opponentLife }}
+                  values={{ playerLife, opponentLife: lifeOf(opponentIds[0]) }}
                   components={{
                     player: <span className="font-bold text-white" />,
                     sep: <span className="mx-3 text-gray-500" />,
@@ -4261,6 +4257,17 @@ export function GameOverScreen({
                   }}
                 />
               </p>
+            ) : opponentIds.length > 1 && (
+              <ul className="flex flex-wrap justify-center gap-x-5 gap-y-1 text-base text-gray-200 sm:text-lg">
+                {[...(playerLife === null ? [] : [activePlayerId]), ...opponentIds].map((seat) => (
+                  <li key={seat} className="flex max-w-full gap-1.5">
+                    <span className="min-w-0 truncate">
+                      {t("gamePage.gameOver.seatLabel", { name: getPlayerDisplayName(seat, activePlayerId) })}
+                    </span>
+                    <span className="shrink-0 font-bold text-white">{lifeOf(seat)}</span>
+                  </li>
+                ))}
+              </ul>
             )}
             {(turnCount > 0 || gameDuration !== null) && (
               <p className="mt-2 text-xs text-gray-400 sm:text-sm">
