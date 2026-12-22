@@ -5077,8 +5077,15 @@ pub(crate) fn deterministic_choice_with_deadline(
             scored.iter().take(*keep_count).map(|(id, _)| *id).collect()
         };
         // The enumeration behind the contract is capped, so the ideal pick can
-        // be unissued (an "up to" dig over a wide pool); answer from the domain.
-        return Some(nearest_issued_selection(state, actions, &ideal));
+        // be unissued (a dig over a pool wider than the cap); answer from the
+        // domain with the most valuable issued selection. The empty set is
+        // issued for every "up to" dig, so the take-nothing rule above holds.
+        return Some(issued_selection_for(
+            state,
+            actions,
+            &ideal,
+            UnissuedIdeal::MostValuable,
+        ));
     }
 
     // CR 401.2 + CR 401.4: the submission is a full ARRANGEMENT of the
@@ -5168,7 +5175,12 @@ pub(crate) fn deterministic_choice_with_deadline(
         // single card, all), so from four or more cards the half is unissued:
         // a synthesized pair was refused by the contract and the AI controller
         // halted on `SurveilChoice`. Answer from the issued domain.
-        return Some(nearest_issued_selection(state, actions, &ideal));
+        return Some(issued_selection_for(
+            state,
+            actions,
+            &ideal,
+            UnissuedIdeal::Nearest,
+        ));
     }
 
     if let WaitingFor::ArrangePlanarDeckTopChoice {
@@ -6033,49 +6045,78 @@ fn is_plan_payoff_name(features: &DeckFeatures, name: &str) -> bool {
             .any(|n| n == name)
 }
 
-/// CR 608.2d: answer a "keep some of these cards" prompt with the issued
-/// selection nearest to the heuristic's `ideal` set.
+/// How [`issued_selection_for`] ranks the issued selections when the
+/// heuristic's ideal set was not issued.
+#[derive(Clone, Copy)]
+enum UnissuedIdeal {
+    /// The selection with the fewest cards added to or dropped from the ideal
+    /// set, ties going to the higher total value. Right for a keep-on-top split
+    /// (surveil), where every looked-at card is either kept or milled and the
+    /// ideal half is a deliberate trade-off rather than a list of wanted cards.
+    Nearest,
+    /// The selection with the highest total value, like the constrained dig
+    /// branch. Right for a dig, where each kept card is a gain: an ideal pick
+    /// that includes a card past the capped enumeration must fall back to the
+    /// best offered cards, never to the empty set merely because it is one
+    /// card away (Vivien's Arkbow at X = 13, best creature last).
+    MostValuable,
+}
+
+/// CR 608.2d: answer a "keep some of these cards" prompt from the selections
+/// the engine issued, aiming at the heuristic's `ideal` set.
 ///
 /// `AiDecisionContract::contains_action` is set membership over a capped
 /// enumeration, so a selection synthesized from the prompt payload can be legal
 /// and still unissued, which `choose_action` reports as "no action" and the AI
 /// controller treats as a stuck seat (#6942, #6973). Ranking the issued
 /// selections makes membership hold by construction: the ideal set wins when it
-/// was issued; otherwise the selection with the fewest cards added to or
-/// dropped from it wins, ties going to the higher total value and then to the
-/// enumerator's order. The kept cards are returned best first, which is the
-/// top-of-library order for keep-on-top prompts; set membership ignores order.
+/// was issued; otherwise `fallback` ranks the issued selections, with full ties
+/// going to the enumerator's order. Each selection's ranking key is computed
+/// once. The kept cards are returned best first, which is the top-of-library
+/// order for keep-on-top prompts; set membership ignores order.
 ///
 /// A caller that passes no issued selection (a heuristic probe without a
 /// domain) gets the ideal set itself; every submission is still bound by the
 /// contract gate in `choose_action`.
-fn nearest_issued_selection(
+fn issued_selection_for(
     state: &GameState,
     actions: &[GameAction],
     ideal: &[ObjectId],
+    fallback: UnissuedIdeal,
 ) -> GameAction {
-    let distance = |selection: &[ObjectId]| {
-        selection.iter().filter(|id| !ideal.contains(id)).count()
-            + ideal.iter().filter(|id| !selection.contains(id)).count()
-    };
     let total_value = |selection: &[ObjectId]| {
         selection
             .iter()
             .map(|&id| intrinsic_value(state, id))
             .sum::<f64>()
     };
-    // `min_by` keeps the first of equal elements, so full ties stay in the
-    // enumerator's order.
-    let nearest = issued_selections(actions)
-        .min_by(|a, b| {
-            distance(a).cmp(&distance(b)).then_with(|| {
-                total_value(b)
-                    .partial_cmp(&total_value(a))
-                    .unwrap_or(Ordering::Equal)
+    let is_ideal = |selection: &[ObjectId]| {
+        selection.len() == ideal.len() && selection.iter().all(|id| ideal.contains(id))
+    };
+    let chosen: &[ObjectId] = if issued_selections(actions).any(|s| is_ideal(s)) {
+        ideal
+    } else {
+        // `min_by` keeps the first of equal elements, so full ties stay in the
+        // enumerator's order. Keys are computed once per selection, not per
+        // comparison.
+        let keyed = issued_selections(actions).map(|selection| {
+            let distance = match fallback {
+                UnissuedIdeal::Nearest => {
+                    selection.iter().filter(|id| !ideal.contains(id)).count()
+                        + ideal.iter().filter(|id| !selection.contains(id)).count()
+                }
+                UnissuedIdeal::MostValuable => 0,
+            };
+            (selection, distance, total_value(selection))
+        });
+        keyed
+            .min_by(|a, b| {
+                a.1.cmp(&b.1)
+                    .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(Ordering::Equal))
             })
-        })
-        .map_or(ideal, Vec::as_slice);
-    let mut kept: Vec<_> = nearest
+            .map_or(ideal, |(selection, _, _)| selection.as_slice())
+    };
+    let mut kept: Vec<_> = chosen
         .iter()
         .map(|&id| (id, intrinsic_value(state, id)))
         .collect();
@@ -18447,6 +18488,143 @@ mod tests {
             runner.state().library_of(player).front(),
             Some(&dreadnought),
             "the most valuable looked-at card stays on top"
+        );
+    }
+
+    /// CR 608.2d: Vivien's Arkbow at X = 13 looks at thirteen creatures, and
+    /// the engine offers picks from only the first twelve
+    /// (`SELECTION_POOL_CAP`). With the best creature last, the AI's ideal
+    /// pick is unissued. Answering with the issued selection nearest to it
+    /// picked "take nothing" (one card away, where every offered creature is
+    /// two away), so the AI declined a free creature; synthesizing the ideal
+    /// pick was refused by the contract and stalled the seat. The AI must put
+    /// the most valuable offered creature onto the battlefield. Arkbow is built
+    /// from its printed Oracle text and activated for real.
+    #[test]
+    fn arkbow_wider_than_the_offered_pool_puts_an_offered_creature_onto_the_battlefield() {
+        use engine::types::mana::{ManaCostShard, ManaType, ManaUnit};
+
+        const ARKBOW: &str = "{X}, {T}, Discard a card: Look at the top X cards of your library. You may put a creature card with mana value X or less from among them onto the battlefield. Put the rest on the bottom of your library in a random order.";
+        let player = PlayerId(0);
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let green = |generic| ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic,
+        };
+        // Library top-first: Grizzly Bears x5, Hill Giant, Grizzly Bears x6,
+        // then Colossal Dreadmaw thirteenth, past the offered pool. Built
+        // bottom-up because each card goes on top. The library cards' rules
+        // text is irrelevant; only their printed types, costs and sizes are.
+        let dreadmaw = scenario
+            .add_creature_to_library_top(player, "Colossal Dreadmaw", 6, 6)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 4,
+            })
+            .id();
+        let mut offered = Vec::new();
+        for position in (0..12).rev() {
+            let id = if position == 5 {
+                scenario
+                    .add_creature_to_library_top(player, "Hill Giant", 3, 3)
+                    .with_mana_cost(ManaCost::Cost {
+                        shards: vec![ManaCostShard::Red],
+                        generic: 3,
+                    })
+                    .id()
+            } else {
+                scenario
+                    .add_creature_to_library_top(player, "Grizzly Bears", 2, 2)
+                    .with_mana_cost(green(1))
+                    .id()
+            };
+            offered.push(id);
+        }
+        offered.reverse();
+        let hill_giant = offered[5];
+        let discard = scenario.add_land_to_hand(player, "Forest").id();
+        let arkbow = scenario
+            .add_artifact_from_oracle(player, "Vivien's Arkbow", ARKBOW)
+            .as_legendary()
+            .with_mana_cost(green(1))
+            .id();
+        scenario.with_mana_pool(
+            player,
+            [ManaType::Green; 13]
+                .into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        runner
+            .activate(arkbow, 0)
+            .x(13)
+            .pay_with(&[discard])
+            .resolve();
+
+        let state = runner.state();
+        let WaitingFor::DigChoice {
+            player: chooser,
+            selectable_cards,
+            keep_count,
+            up_to,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "Arkbow's activation must reach a dig prompt, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*chooser, player);
+        assert_eq!(
+            (*keep_count, *up_to),
+            (1, true),
+            "premise: \"you may put a creature card\" keeps up to one"
+        );
+        assert_eq!(
+            selectable_cards.len(),
+            13,
+            "premise: all thirteen looked-at creatures are eligible"
+        );
+        let contract = test_contract(state);
+        assert!(
+            !contract.contains_action(
+                state,
+                &GameAction::SelectCards {
+                    cards: vec![dreadmaw]
+                }
+            ),
+            "premise: the thirteenth creature is past the offered pool"
+        );
+
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let action = choose_action(state, player, &config, &mut SmallRng::seed_from_u64(42))
+            .expect("the AI must answer the dig it owes, never decline it");
+        assert!(
+            contract.contains_action(state, &action),
+            "the answer must be inside the engine-issued domain: {action:?}"
+        );
+        runner
+            .act(action)
+            .expect("the issued dig answer must resolve");
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "the dig must finish resolving, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.battlefield.contains(&hill_giant),
+            "the most valuable offered creature enters the battlefield"
+        );
+        assert!(
+            offered
+                .iter()
+                .filter(|&&id| id != hill_giant)
+                .all(|id| !state.battlefield.contains(id)),
+            "only one creature is put onto the battlefield"
         );
     }
 
