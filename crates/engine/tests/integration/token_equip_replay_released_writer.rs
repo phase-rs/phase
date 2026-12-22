@@ -144,14 +144,24 @@ fn load_released(fixture: &[u8]) -> Released {
             _ => None,
         })
         .collect();
-    let [(act_seq, source, ability_index)] = activations[..] else {
-        panic!("the recording holds exactly one activation: {activations:?}");
-    };
+    // v0.148.0 records the Sol Ring tap as `ActivateAbility { ability_index: 0 }`, so a
+    // branch that taps it first holds two activations; the branch's own is the last.
+    let (&(act_seq, source, ability_index), earlier) = activations
+        .split_last()
+        .expect("the recording holds the branch's activation");
     let db = Arc::new(
         CardDatabase::from_integration_fixture().expect("load the integration card database"),
     );
-    let player = ReplayPlayer::load(log, Some(&db), &ComboTable::default())
+    let mut player = ReplayPlayer::load(log, Some(&db), &ComboTable::default())
         .expect("the production loader accepts the released recording");
+    for &(seq, tapped, index) in earlier {
+        let before = player.seek(seq).expect("the prefix replays");
+        assert_eq!(
+            (Some(tapped), index),
+            (p0_named(&before, "Sol Ring"), 0),
+            "the only earlier activation is the Sol Ring tap (seq {seq})"
+        );
+    }
     Released {
         player,
         act_seq,

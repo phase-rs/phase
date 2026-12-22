@@ -85,7 +85,7 @@ use engine::types::ability::{AbilityCost, AbilityTag, CharacteristicSetRef, Effe
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, ManaChoiceContext, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1630,7 +1630,7 @@ fn rite_selection(
 /// animated Sturdy Shield's granted mana ability follows its equip. Older
 /// formats could sort the Shield's duplicate equip before the Rite's grant, so
 /// an old recording of that mana ability is refused before `apply`; at the
-/// current format it taps the Shield for one mana.
+/// current format it taps the Shield and asks for the mana's color.
 #[test]
 fn old_replay_refuses_a_granted_mana_ability_after_sturdy_shields_equip() {
     let Some((mut runner, shield, _mutation, rite)) = ensouled_shield_board() else {
@@ -1652,17 +1652,26 @@ fn old_replay_refuses_a_granted_mana_ability_after_sturdy_shields_equip() {
             selection: selection.clone(),
         },
     ));
-    let pool_before = mana_left(&runner, P0);
     let state = assert_replays(replay_one(
         &runner,
         NEW,
-        GameAction::ActivateManaSource { selection },
+        GameAction::ActivateManaSource {
+            selection: selection.clone(),
+        },
     ));
     assert!(state.objects[&shield].tapped, "the Shield was tapped");
-    assert_eq!(
-        state.players[P0.0 as usize].mana_pool.total(),
-        pool_before + 1,
-        "Cryptolith Rite's ability added one mana"
+    // "{T}: Add one mana of any color." stops at its color choice; the pending
+    // ability is the Shield's slot that the selection named.
+    assert!(
+        matches!(
+            &state.waiting_for,
+            WaitingFor::ChooseManaColor {
+                context: ManaChoiceContext::ManaAbility(pending),
+                ..
+            } if pending.source_id == shield && pending.ability_index == selection.ability_index
+        ),
+        "Cryptolith Rite's granted ability is pending its color: {:?}",
+        state.waiting_for
     );
 }
 
