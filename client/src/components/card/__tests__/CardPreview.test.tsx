@@ -12,6 +12,7 @@ import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CardPreview } from "../CardPreview.tsx";
 import { GameCardPreview } from "../GameCardPreview.tsx";
 
+const previewArt = vi.hoisted(() => ({ rotated: false }));
 const motionPreference = vi.hoisted(() => ({ reduced: false }));
 vi.mock("framer-motion", async (importOriginal) => ({
   ...await importOriginal<typeof import("framer-motion")>(),
@@ -22,7 +23,7 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn((cardName: string, options?: { oracleId?: string }) => ({
     src: `${options?.oracleId ?? cardName}.png`,
     isLoading: false,
-    isRotated: false,
+    isRotated: previewArt.rotated,
     isFlip: false,
   })),
   useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
@@ -58,6 +59,7 @@ afterEach(() => {
   cleanup();
   document.querySelectorAll("[data-hand-card]").forEach((node) => node.remove());
   vi.clearAllMocks();
+  previewArt.rotated = false;
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 768 });
   useGameStore.setState({
@@ -101,7 +103,52 @@ describe("CardPreview chosen attributes", () => {
     });
   });
 
-  it("anchors a hand preview to the viewport bottom and grows from its source card", () => {
+  it.each([
+    { name: "upright", width: 1280, height: 768, rotated: false, drawn: 318.1714286, left: 120.9142857 },
+    { name: "upright with the old width as a floor", width: 1920, height: 520, rotated: false, drawn: 300, left: 130 },
+    { name: "rotated", width: 1440, height: 900, rotated: true, drawn: 522, left: 19 },
+    { name: "rotated and width-capped", width: 1024, height: 1800, rotated: true, drawn: 921.6, left: 16 },
+  ])("sizes and positions a $name hand preview from its source", ({ width, height, rotated, drawn, left }) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: height });
+    previewArt.rotated = rotated;
+    const object = battlefieldObject({ zone: "Hand" });
+    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.handRotation = "-4";
+    source.dataset.objectId = "101";
+    Object.defineProperty(source, "offsetWidth", { configurable: true, value: 120 });
+    source.matches = vi.fn((selector) => selector === ":hover");
+    source.getBoundingClientRect = () => ({
+      bottom: 748,
+      height: 168,
+      left: 220,
+      right: 340,
+      top: 580,
+      width: 120,
+      x: 220,
+      y: 580,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(source);
+
+    const { container } = render(
+      <CardPreview cardName="Pithing Needle" objectId={101} handSourceObjectId={101} />,
+    );
+
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]");
+    expect(preview).not.toBeNull();
+    expect(preview?.style.bottom).toBe("0px");
+    expect(preview?.style.transformOrigin).toBe("50% 100%");
+    expect(Number.parseFloat(preview!.style.left)).toBeCloseTo(left);
+    const frame = screen.getByAltText("Pithing Needle").parentElement!;
+    expect(frame.style.aspectRatio).toBe(rotated ? "680 / 488" : "488 / 680");
+    expect(Number.parseFloat(frame.parentElement!.style.width)).toBeCloseTo(drawn);
+    source.remove();
+  });
+
+  it("keeps a fitted hand preview at its share of the viewport across a resize", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 768 });
     const object = battlefieldObject({ zone: "Hand" });
@@ -134,7 +181,7 @@ describe("CardPreview chosen attributes", () => {
     expect(preview?.style.bottom).toBe("0px");
     expect(preview?.style.transformOrigin).toBe("50% 100%");
     const frame = screen.getByAltText("Pithing Needle").parentElement;
-    expect(Number.parseFloat(frame?.parentElement?.style.width ?? "")).toBeCloseTo(230.4);
+    expect(Number.parseFloat(frame?.parentElement?.style.width ?? "")).toBeCloseTo(0.58 * 768 * (5 / 7));
     expect(frame?.style.aspectRatio).toBe("488 / 680");
 
     act(() => {
@@ -142,7 +189,7 @@ describe("CardPreview chosen attributes", () => {
       Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 2160 });
       fireEvent(window, new Event("resize"));
     });
-    expect(frame?.parentElement).toHaveStyle({ width: "600px" });
+    expect(Number.parseFloat(frame?.parentElement?.style.width ?? "")).toBeCloseTo(0.58 * 2160 * (5 / 7));
     source.remove();
   });
 
@@ -316,8 +363,8 @@ describe("CardPreview chosen attributes", () => {
     await waitFor(() => expect(preview.style.transform).toMatch(/translateX\([1-9]/), { interval: 10 });
   });
 
-  it("uses the bottom-anchored hand animation for an active mobile scrub", () => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 500 });
+  it.each([500, 1440])("keeps the compact-height hand preview sizing at %ipx", (width) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 440 });
     const source = document.createElement("div");
     source.dataset.handCard = "";
@@ -347,9 +394,10 @@ describe("CardPreview chosen attributes", () => {
     expect(preview).not.toBeNull();
     expect(preview?.style.bottom).toBe("0px");
     expect(preview).toHaveClass("pointer-events-none");
-    expect(screen.getByAltText("Pithing Needle").parentElement!).toHaveClass(
-      "w-[clamp(190px,18vw,300px)]",
-    );
+    const frame = screen.getByAltText("Pithing Needle").parentElement!;
+    // Wide short windows use the fitted frame (66% of the height); phones keep the clamp.
+    if (width < 1024) expect(frame).toHaveClass("w-[clamp(190px,18vw,300px)]");
+    else expect(Number.parseFloat(frame.parentElement!.style.width)).toBeCloseTo(0.66 * 440 * (488 / 680));
     source.remove();
   });
 

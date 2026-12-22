@@ -84,8 +84,10 @@ export interface StepEffect {
   reportedBattlefieldExit?: Zone | null;
   /** Category pacing for an uncovered departure; zero means commit without motion. */
   quietRemovalPacing?: number;
-  /** Presentation-only pace of a cast, stack exit or board landing. */
+  /** Presentation-only pace of a cast, cancelled return, stack exit or board landing. */
   boardFlightPacing?: number;
+  /** Presentation-only pace of an all-targets-illegal report; it never changes the step's wait. */
+  targetsIllegalPacing?: number;
   /** Cue a reported draw/deal. */
   drawSound?: true;
   /** Index of the engine LifeChanged in its batch, retained through regrouping.

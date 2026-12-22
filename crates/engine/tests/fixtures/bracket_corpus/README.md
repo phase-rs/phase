@@ -31,18 +31,20 @@ Designed rows never occupy a train or held-out slot. Disputed population rows ke
 
 ## Seed readings
 
-Axis columns are Game Changers / Mass Land Denial / Extra Turns / Efficient Tutors. Citations are the recorded basis for the label, not an explanation retrofitted to the engine output.
+Axis columns are Game Changers / Permanent Fast Mana / Mass Land Denial / Extra Turns / Efficient Tutors. Engine readings are the rows recorded in `expectations.json` at ratchet 0.146.1 (2026-12-18). Citations are the recorded basis for the label, not an explanation retrofitted to the engine output.
+
+The labels are historically dated: they were captured before WotC published the Permanent Fast Mana category and the 2026-12-14 Game Changers list, so no label counts Permanent Fast Mana and Inalla's label predates Demonic Consultation and Mana Drain joining the Game Changers list. Each axis is scored only over the rows that label it — an absent label is neither a hit nor a miss, while an explicit zero still counts — so the historic Permanent Fast Mana gaps produce no misses at all. The remaining Count miss (Game Changers 9 vs 11 on `population-002-bundled-inalla`) is expected, and the labels stay as captured.
 
 | Fixture | Label | Citation | Current engine reading and note |
 |---|---:|---|---|
-| `designed-001-winter-orb-prison` | Optimized; 0/2/0/0 | *Introducing Commander Brackets Beta*, lines 136 and 138-148. | Optimized; 0/2/0/0. The plan predicted an MLD miss. It is no longer a miss because the landed 2026-02-09 `mass_land_sweepers` + `mass_mana_denial` lists classify both Winter Orb and Blood Moon. |
-| `designed-002-aggravated-assault-combat` | Core; 0/0/0/0 | Aggravated Assault Oracle text captured 2026-09-12: the ability creates an additional combat and main phase, not an extra turn. | Core; 0/0/0/0. The plan predicted an extra-turn miss. It is no longer a miss because Aggravated Assault was re-filed from `extra_turns` to the evidence-only `extra_combats` list. |
-| `designed-003-chained-extra-turns` | Optimized; 0/0/3/0 | *Introducing Commander Brackets Beta*, line 172. | Core; 0/0/3/0. The predicted band miss remains: the current Extra Turns floor is Core even for three cards intended to be chained. |
-| `designed-004-zero-signal` | Core; 0/0/0/0 | *Introducing Commander Brackets Beta*, line 302, plus *Commander Brackets Beta Update*, lines 213-224. | Core; 0/0/0/0. The plan predicted an Exhibition/Core band miss. It is no longer a miss because the landed estimator base floor is Core. |
-| `designed-005-four-game-changers` | Optimized; 4/0/0/0 | *MTG Commander Format* page, line 192 of `cmd.txt`. | Optimized; 4/0/0/0. Clean designed control row. |
-| `population-001-bundled-heliod` | cEDH; 2/0/0/1 | `client/src/data/cedhDecks.ts`, `BundledCedh_HeliodBallista_Demo`. | Upgraded; 2/0/0/1. Owner-declared cEDH band miss; report-only. |
-| `population-002-bundled-inalla` | cEDH; 9/0/0/6 | `client/src/data/cedhDecks.ts`, `BundledCedh_InallaThoracle_Demo`. | Optimized; 9/0/0/6. Owner-declared cEDH band miss; report-only. |
-| `population-003-bundled-winota` | cEDH; 4/0/0/1 | `client/src/data/cedhDecks.ts`, `BundledCedh_WinotaKikiFelidar_Demo`. | Optimized; 4/0/0/1. Owner-declared cEDH band miss; report-only. |
+| `designed-001-winter-orb-prison` | Optimized; 0/0/2/0/0 | *Introducing Commander Brackets Beta*, lines 136 and 138-148. | Cedh; 0/0/2/0/0. Band miss: since 2026-12-14 every bracket below B5 reads "No mass land denial", so any mass land denial floors to B5. |
+| `designed-002-aggravated-assault-combat` | Core; 0/0/0/0/0 | Aggravated Assault Oracle text captured 2026-09-12: the ability creates an additional combat and main phase, not an extra turn. | Core; 0/0/0/0/0. The plan predicted an extra-turn miss. It is no longer a miss because Aggravated Assault was re-filed from `extra_turns` to the evidence-only `extra_combats` list. |
+| `designed-003-chained-extra-turns` | Optimized; 0/0/0/3/0 | *Introducing Commander Brackets Beta*, line 172. | Optimized; 0/0/0/3/0. No longer a miss: since 2026-12-14 a second extra-turn card floors to B4. |
+| `designed-004-zero-signal` | Core; 0/0/0/0/0 | *Introducing Commander Brackets Beta*, line 302, plus *Commander Brackets Beta Update*, lines 213-224. | Core; 0/0/0/0/0. The plan predicted an Exhibition/Core band miss. It is no longer a miss because the landed estimator base floor is Core. |
+| `designed-005-four-game-changers` | Optimized; 4/0/0/0/0 | *MTG Commander Format* page, line 192 of `cmd.txt`. | Optimized; 4/0/0/0/0. Clean designed control row. |
+| `population-001-bundled-heliod` | cEDH; 2/0/0/0/1 | `client/src/data/cedhDecks.ts`, `BundledCedh_HeliodBallista_Demo`. | Optimized; 2/1/0/0/1. Owner-declared cEDH band miss; report-only. Mox Diamond is Permanent Fast Mana. |
+| `population-002-bundled-inalla` | cEDH; 9/0/0/0/6 | `client/src/data/cedhDecks.ts`, `BundledCedh_InallaThoracle_Demo`. | Cedh; 11/3/0/0/6. Agrees: eleven Game Changers exceed Bracket 4's six. Demonic Consultation and Mana Drain are the two Game Changers the label predates; Chrome Mox, Mana Vault and Mox Diamond are Permanent Fast Mana. |
+| `population-003-bundled-winota` | cEDH; 4/0/0/0/1 | `client/src/data/cedhDecks.ts`, `BundledCedh_WinotaKikiFelidar_Demo`. | Optimized; 4/3/0/0/1. Owner-declared cEDH band miss; report-only. Chrome Mox, Mana Vault and Mox Diamond are Permanent Fast Mana, within Bracket 4's three. |
 
 ## Regeneration
 

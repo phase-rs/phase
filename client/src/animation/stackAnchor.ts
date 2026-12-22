@@ -124,7 +124,7 @@ function overlaps(a: DOMRect, b: DOMRect): boolean {
 
 /** The part of `rect` not clipped by the viewport or by any ancestor between
  *  `element` and the body whose overflow is other than visible. */
-function visibleSlotBand(element: Element, rect: DOMRect): DOMRect {
+export function visibleSlotBand(element: Element, rect: DOMRect): DOMRect {
   let left = Math.max(rect.left, 0);
   let top = Math.max(rect.top, 0);
   let right = Math.min(rect.right, window.innerWidth || Number.POSITIVE_INFINITY);
@@ -273,6 +273,37 @@ export function pendingCastHoldSlot(id: ObjectId): PendingCastSlot {
   return { mode: "in-slot", rect: fitted, panel };
 }
 
+/** An element the flight veil has hidden (`visibility: hidden`) is not a
+ *  painted surface: a flight neither starts from it nor treats it as a drawn
+ *  copy. */
+function paintedSurface<T extends HTMLElement>(el: T | null): T | null {
+  if (!el) return null;
+  return el.style.visibility === "hidden" || getComputedStyle(el).visibility === "hidden" ? null : el;
+}
+
+/** The first stack entry element carrying `id` or grouping it. */
+function stackEntryElement(id: ObjectId): HTMLElement | null {
+  for (const entry of document.querySelectorAll<HTMLElement>("[data-stack-entry]")) {
+    if (entry.dataset.stackEntry === String(id) || entry.dataset.groupedIds?.split(" ").includes(String(id))) return entry;
+  }
+  return null;
+}
+
+/** A pending cast's held copy, while it is actually drawn (not hidden behind
+ *  a cast flight's own mask). Its hold veil replaces the stack entry. */
+export function drawnPendingCastHold(id: ObjectId): HTMLElement | null {
+  return paintedSurface(document.querySelector<HTMLElement>(`[data-pending-cast-hold="${id}"]`));
+}
+
+/** Whether the stack entry that supplies a cancelled cast's start pose is
+ *  hidden behind its incoming cast flight. The veiled entry keeps its layout,
+ *  so `stackCardPose` alone would still measure it. An unmounted entry leaves
+ *  the pose to the collapsed tab or panel, which the veil never hides. */
+export function stackEntryHidden(id: ObjectId): boolean {
+  const entry = stackEntryElement(id);
+  return entry !== null && paintedSurface(entry) === null;
+}
+
 /** Where the held copy stands: its mounted box, else the slot's fitted or
  *  fallback rect. When no copy is drawn because the stack UI cannot fit it, a
  *  flight to the stack aims at the stack entry/tab (`stackCardPose`). Null when
@@ -302,13 +333,11 @@ export function stackCardPose(id: ObjectId): CardPose | null {
   const clip = document.querySelector("[data-stack-pile-scroller]")?.getBoundingClientRect();
   const panel = document.querySelector('[data-testid="stack-panel"]')?.getBoundingClientRect();
   const panelPose = panel && panel.width > 0 ? pose(panel, 80, 112) : null;
-  for (const entry of document.querySelectorAll<HTMLElement>("[data-stack-entry]")) {
-    if (entry.dataset.stackEntry !== String(id) && !entry.dataset.groupedIds?.split(" ").includes(String(id))) continue;
-    const rect = entry.getBoundingClientRect();
-    const whole = rect.width > 0 && rect.height > 0
-      && rect.left >= Math.max(0, clip?.left ?? 0) && rect.right <= Math.min(window.innerWidth, clip?.right ?? Infinity)
-      && rect.top >= Math.max(0, clip?.top ?? 0) && rect.bottom <= Math.min(window.innerHeight, clip?.bottom ?? Infinity);
-    return whole ? pose(rect) : panelPose;
-  }
-  return null;
+  const entry = stackEntryElement(id);
+  if (entry === null) return null;
+  const rect = entry.getBoundingClientRect();
+  const whole = rect.width > 0 && rect.height > 0
+    && rect.left >= Math.max(0, clip?.left ?? 0) && rect.right <= Math.min(window.innerWidth, clip?.right ?? Infinity)
+    && rect.top >= Math.max(0, clip?.top ?? 0) && rect.bottom <= Math.min(window.innerHeight, clip?.bottom ?? Infinity);
+  return whole ? pose(rect) : panelPose;
 }
