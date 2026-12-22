@@ -968,6 +968,23 @@ pub(crate) fn active_coin_flip_is_resumable(state: &GameState) -> bool {
             .is_some_and(|pending| pending.kind.follows_a_branch())
 }
 
+/// CR 800.4a: drop the coin-flip runs on top of the resolution stack whose controller has
+/// left the game, each with the instructions that player still owed after it.
+pub(crate) fn abandon_runs_of_departed(state: &mut GameState, leaving: &HashSet<PlayerId>) {
+    while state
+        .active_coin_flip_frame()
+        .is_some_and(|pending| leaving.contains(&pending.controller))
+    {
+        let _ = state.take_active_coin_flip_frame();
+        if state
+            .active_ability_continuation()
+            .is_some_and(|pending| leaving.contains(&pending.chain.controller))
+        {
+            let _ = state.clear_active_ability_continuation();
+        }
+    }
+}
+
 /// CR 608.2c: continue a coin-flip run once the branch that paused above it has finished:
 /// follow the branches of the coins already kept, flip what is still owed, pay the rewards
 /// still owed, and only then run the instructions after the run.

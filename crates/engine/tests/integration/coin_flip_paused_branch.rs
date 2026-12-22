@@ -7,7 +7,7 @@
 //! lives on the resolution stack.
 
 use engine::game::object_reads::Reader;
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CoinFlipRun, Effect, EffectKind, QuantityExpr, TargetFilter,
@@ -19,7 +19,8 @@ use engine::types::game_state::{GameRng, RandomDraw, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
-use engine::types::resolution::{PendingCoinFlipKind, ResolutionStateWire};
+use engine::types::player::PlayerId;
+use engine::types::resolution::{PendingCoinFlipKind, ResolutionFrame, ResolutionStateWire};
 use engine::types::zones::Zone;
 use rand::Rng;
 
@@ -552,4 +553,88 @@ fn a_keep_answer_must_name_one_coin_of_each_flip() {
         })
         .expect("one coin of each flip");
     assert_eq!(tokens(&runner, "Rabid Sheep"), 2);
+}
+
+/// CR 800.4a: in a three-player game P0 leaves at a prompt inside the first branch of
+/// their own run of three won flips, or at the run's keep choice. The rest of the run
+/// leaves with them: no frame stays parked, and the two others play on.
+#[test]
+fn a_run_ends_when_its_controller_leaves_at_a_prompt() {
+    let db = shared_card_db().expect("printed integration card database");
+    for prompt in [Prompt::CreatureType, Prompt::Replacement, Prompt::Keep(3)] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for player in [P0, P1, PlayerId(2)] {
+            for card in ["Card 1", "Card 2", "Card 3"] {
+                scenario.add_card_to_library_top(player, card);
+            }
+        }
+        for land in ["Forest", "Island"] {
+            for _ in 0..6 {
+                scenario.add_real_card(P0, land, Zone::Battlefield, db);
+            }
+        }
+        let creature = scenario.add_real_card(P0, "Metallic Mimic", Zone::Battlefield, db);
+        let mystic = scenario.add_real_card(P0, "Mystic Reflection", Zone::Hand, db);
+        match prompt {
+            Prompt::Replacement => {
+                scenario.add_real_card(P0, "Moonlit Meditation", Zone::Battlefield, db);
+            }
+            Prompt::Keep(_) => {
+                scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db);
+            }
+            _ => {}
+        }
+        let flock = scenario.add_real_card(P0, "Flock of Rabid Sheep", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+        if prompt == Prompt::CreatureType {
+            runner.cast(mystic).target_object(creature).resolve();
+        }
+        drop(runner.cast(flock).x(3).commit());
+        pin(&mut runner, &[W; 6]);
+        while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner.act(GameAction::PassPriority).expect("a legal pass");
+        }
+        let reached = match &runner.state().waiting_for {
+            WaitingFor::NamedChoice { .. } => Prompt::CreatureType,
+            WaitingFor::ReplacementChoice { .. } => Prompt::Replacement,
+            WaitingFor::CoinFlipKeepChoice { sets, .. } => Prompt::Keep(sets.len()),
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        assert_eq!(reached, prompt);
+        assert!(
+            runner
+                .state()
+                .resolution_stack
+                .iter()
+                .any(|frame| { matches!(frame, ResolutionFrame::CoinFlip(_)) }),
+            "reach guard: the run is parked at {prompt:?}"
+        );
+        reload(&mut runner);
+
+        runner
+            .act(GameAction::Concede { player_id: P0 })
+            .expect("P0 may concede");
+
+        let state = runner.state();
+        assert!(
+            state.resolution_stack.is_empty(),
+            "{prompt:?}: {:?}",
+            state.resolution_stack
+        );
+        assert!(state.resolving_stack_entry.is_none(), "{prompt:?}");
+        assert_eq!(
+            tokens(&runner, "Rabid Sheep"),
+            0,
+            "{prompt:?}: no later branch makes a token"
+        );
+        for _ in 0..4 {
+            let WaitingFor::Priority { player } = runner.state().waiting_for else {
+                panic!("{prompt:?}: {:?}", runner.state().waiting_for);
+            };
+            assert_ne!(player, P0, "{prompt:?}");
+            runner.act(GameAction::PassPriority).expect("a legal pass");
+        }
+    }
 }

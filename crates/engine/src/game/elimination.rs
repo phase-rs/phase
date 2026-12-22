@@ -1842,6 +1842,12 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        // CR 800.4a: a coin-flip run parked beneath a prompt this departure ended
+        // goes with its controller, and so do the instructions after it.
+        if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            super::effects::flip_coin::abandon_runs_of_departed(state, &leaving_set);
+        }
+
         // CR 800.4a + CR 608.2m + CR 608.2n: a paused spell the departure sweeps
         // took off the stack while its controller left. When nothing of its
         // resolution is still live because the departed player's unanswered

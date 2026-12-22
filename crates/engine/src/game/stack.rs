@@ -216,9 +216,16 @@ pub(super) fn abandon_active_resolution_carrier(
                 .expect("the checked ChangeZone owner is the active frame");
         }
     }
-    let _ = state
-        .clear_active_ability_continuation()
-        .expect("resolution abandonment cannot clear a buried ability continuation");
+    if state.active_coin_flip_frame().is_none() {
+        let _ = state
+            .clear_active_ability_continuation()
+            .expect("resolution abandonment cannot clear a buried ability continuation");
+    }
+    // CR 608.2c: a coin-flip run parked beneath the abandoned branch, and the
+    // instructions after that run, are the same resolution.
+    while let Ok(Some(_)) = state.take_active_coin_flip_frame() {
+        let _ = state.clear_active_ability_continuation();
+    }
     let owed_spell = spell_awaiting_final_part(state).is_some().then(|| {
         (
             state.resolving_stack_entry.take(),
