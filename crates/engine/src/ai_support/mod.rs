@@ -78,7 +78,7 @@ pub use filter::{
 };
 pub use land_development::{
     analyze_land_plays, LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts,
-    LandRider, ReturnPool, UnlessPayment,
+    LandSideEffects,
 };
 pub use payment_continuation::{
     classify_payment_continuation, finalizes_in_one_step, witness_payment_continuation,

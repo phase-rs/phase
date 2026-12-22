@@ -37,11 +37,15 @@ pub enum SearchDepth {
 }
 
 #[cfg(test)]
-thread_local! {pub(crate) static LAND_ANALYSES:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
+thread_local! {
+    pub(crate) static LAND_ANALYSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
-pub(crate) struct LandGate {
-    pub(crate) lands: Vec<(ObjectId, crate::tactical_gate::GateDecision)>,
-    pub(crate) pass: crate::tactical_gate::GateDecision,
+pub(crate) type LandKey = (usize, bool, i16, bool);
+
+pub(crate) struct LandPreference {
+    pub(super) keys: Vec<(ObjectId, LandKey)>,
+    pub(super) best: LandKey,
 }
 
 /// Scratch space for one candidate sweep on an immutable board. Each dealer
@@ -50,7 +54,7 @@ pub struct PolicySweep<'a> {
     pub(crate) state: &'a GameState,
     pub(crate) decision: &'a AiDecisionContext,
     pub(crate) stack: super::stack_awareness::StackForecast<'a>,
-    pub(crate) land_gate: Option<LandGate>,
+    pub(crate) land_preference: Option<LandPreference>,
     dealers: std::collections::HashMap<ObjectId, DivisionDamage<'a>>,
 }
 
@@ -60,13 +64,13 @@ impl<'a> PolicySweep<'a> {
             state,
             decision,
             stack: super::stack_awareness::StackForecast::new(state),
-            land_gate: None,
+            land_preference: None,
             dealers: Default::default(),
         }
     }
 
     /// Explicit opt-in for the ordinary root. All other sweeps stay inert.
-    pub(crate) fn admit_land_gate(
+    pub(crate) fn admit_land_preference(
         &mut self,
         ai_player: PlayerId,
         config: &AiConfig,
@@ -91,14 +95,19 @@ impl<'a> PolicySweep<'a> {
             .take(usize::from(LIMITS.max_lands) + 1)
             .cloned()
             .collect::<Vec<_>>();
-        if lands.is_empty() || lands.len() > usize::from(LIMITS.max_lands) {
+        if lands.len() < 2
+            || lands.len() > usize::from(LIMITS.max_lands)
+            || super::mana_efficiency::instant_speed_spells(self.state, ai_player)
+                .next()
+                .is_some()
+        {
             return;
         }
         #[cfg(test)]
         LAND_ANALYSES.with(|n| n.set(n.get() + 1));
         if let Some(analysis) = analyze_land_plays(self.state, ai_player, &lands, LIMITS, deadline)
         {
-            self.land_gate = super::land_sequencing::land_gate(self.state, ai_player, &analysis);
+            self.land_preference = super::land_sequencing::land_preference(&lands, &analysis);
         }
     }
 

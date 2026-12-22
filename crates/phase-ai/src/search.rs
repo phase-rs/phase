@@ -635,14 +635,14 @@ fn choose_action_with_session_inner(
         priority_shortcut,
     };
     let mut draw = SelectionDraw::default();
-    let mut root_deadline = RootSearchDeadline::default();
+    let mut root_scoring = RootScoringContext::default();
     let mut score_and_select = |prompt_answers: PromptAnswerValidation| {
         let mut scored = score_candidates_uncertified(
             &root_domain,
             config,
             session,
             ensemble_deadline,
-            &mut root_deadline,
+            &mut root_scoring,
             root,
             prompt_answers,
         );
@@ -654,8 +654,15 @@ fn choose_action_with_session_inner(
         // Issue #4878: total order before softmax so equal scores never depend on
         // HashSet/HashMap allocation order.
         scored.sort_by(|a, b| a.0.cmp_stable(&b.0));
-        let index = softmax_select_index_with(&scored, config.temperature, || draw.uniform(rng))?;
-        Some(ScoredPick { scored, index })
+        let sampled = softmax_select_index_with(&scored, config.temperature, || draw.uniform(rng))?;
+        let active = root_scoring.land_preference;
+        let index = preferred_land_index(&scored, sampled, active);
+        Some(ScoredPick {
+            scored,
+            sampled,
+            index,
+            active,
+        })
     };
     let prompt_answers = PromptAnswerValidation::for_chooser(config);
     let mut pick = score_and_select(prompt_answers);
@@ -665,7 +672,13 @@ fn choose_action_with_session_inner(
     }) {
         pick = score_and_select(PromptAnswerValidation::EachCandidate);
     }
-    let Some(ScoredPick { scored, index }) = pick else {
+    let Some(ScoredPick {
+        scored,
+        sampled,
+        index,
+        active,
+    }) = pick
+    else {
         // No valid candidates from search — fall back to a safe escape action
         // so the game never deadlocks waiting for the AI.
         return direct(
@@ -683,16 +696,17 @@ fn choose_action_with_session_inner(
         arm_certified_pact_route(state, &chosen, ai_player, session);
     }
     emit_decision_trace(state, ai_player, config, &chosen, session);
-    let selected_index = Some(index);
     let action = Some(chosen).filter(in_contract);
     AiDecisionSelection {
         receipt: diagnostics
             .then(|| {
                 action.as_ref().map(|selected| {
-                    crate::decision_receipt::ranked_receipt(
+                    crate::decision_receipt::chooser_receipt(
                         contract,
                         &scored,
-                        selected_index,
+                        sampled,
+                        index,
+                        active,
                         config.temperature,
                         selected.clone(),
                     )
@@ -703,9 +717,30 @@ fn choose_action_with_session_inner(
     }
 }
 
+/// Keep a sampled maximum, including ties. A lower land moves to the
+/// first maximum in the selector's stable order.
+pub(crate) fn preferred_land_index(
+    scored: &[(GameAction, f64)],
+    sampled: usize,
+    active: bool,
+) -> usize {
+    if !active || !matches!(scored[sampled].0, GameAction::PlayLand { .. }) {
+        return sampled;
+    }
+    let mut best = sampled;
+    for (index, (action, score)) in scored.iter().enumerate() {
+        if matches!(action, GameAction::PlayLand { .. }) && *score > scored[best].1 {
+            best = index;
+        }
+    }
+    best
+}
+
 /// One selection of the chooser's scored path: the scored candidates in the
 /// selector's order and the index it selected.
 struct ScoredPick {
+    sampled: usize,
+    active: bool,
     scored: Vec<(GameAction, f64)>,
     index: usize,
 }
@@ -3160,7 +3195,7 @@ pub(crate) fn score_candidates_with_session(
         config,
         session,
         deadline,
-        &mut RootSearchDeadline::default(),
+        &mut RootScoringContext::default(),
         RootReuse::Fresh,
         PromptAnswerValidation::EachCandidate,
     )
@@ -3191,18 +3226,21 @@ fn ensemble_deadline(config: &AiConfig) -> engine::util::Deadline {
 /// samples of one decision share one (`ensemble_deadline`). Measurement mode
 /// has no deadline either way (`PlannerServices::with_deadline`).
 #[derive(Debug, Default)]
-struct RootSearchDeadline(Option<engine::util::Deadline>);
+struct RootScoringContext {
+    deadline: Option<engine::util::Deadline>,
+    land_preference: bool,
+}
 
-impl RootSearchDeadline {
+impl RootScoringContext {
     /// The deadline an earlier pass started, if any.
     fn shared(&self) -> Option<engine::util::Deadline> {
-        self.0
+        self.deadline
     }
 
     /// Keep `deadline`, the one a pass just started, unless an earlier pass
     /// started one.
     fn start(&mut self, deadline: engine::util::Deadline) {
-        self.0.get_or_insert(deadline);
+        self.deadline.get_or_insert(deadline);
     }
 }
 
@@ -3271,8 +3309,8 @@ thread_local! {
 
 /// [`score_candidates_with_session`] after its lethal-reach certification has
 /// declined: shortcuts and scoring only, per sampled world when K > 0.
-/// `root_domain` is the decision state's own priority domain, `root_deadline`
-/// the deadline of its root search and `root` the caller's knowledge of that
+/// `root_domain` is the decision state's own priority domain, `root_scoring`
+/// shares the deadline and records this pass’s preference, and `root` carries knowledge of that
 /// state; all three are forwarded only to the search that runs on the decision
 /// state itself, while every determinized sample is a different state that
 /// builds its own domain and is scored `Fresh`.
@@ -3281,10 +3319,11 @@ fn score_candidates_uncertified(
     config: &AiConfig,
     session: &Arc<AiSession>,
     deadline: engine::util::Deadline,
-    root_deadline: &mut RootSearchDeadline,
+    root_scoring: &mut RootScoringContext,
     root: RootReuse<'_>,
     prompt_answers: PromptAnswerValidation,
 ) -> Vec<(GameAction, f64)> {
+    root_scoring.land_preference = false;
     let (state, ai_player) = (root_domain.state, root_domain.ai_player);
     // Attacker declarations are public-state tactical choices. Running K hidden
     // information samples cannot improve them, but would multiply the bounded
@@ -3295,7 +3334,7 @@ fn score_candidates_uncertified(
             config,
             session,
             None,
-            root_deadline,
+            root_scoring,
             root,
             prompt_answers,
         );
@@ -3308,7 +3347,7 @@ fn score_candidates_uncertified(
             config,
             session,
             (config.search.determinization_samples > 0).then_some(deadline),
-            root_deadline,
+            root_scoring,
             root,
             prompt_answers,
         );
@@ -3321,7 +3360,7 @@ fn score_candidates_uncertified(
             config,
             session,
             None,
-            root_deadline,
+            root_scoring,
             root,
             prompt_answers,
         );
@@ -3981,7 +4020,7 @@ fn score_candidates_core(
         config,
         session,
         deadline_override,
-        &mut RootSearchDeadline::default(),
+        &mut RootScoringContext::default(),
         RootReuse::Fresh,
         PromptAnswerValidation::EachCandidate,
     )
@@ -4091,17 +4130,18 @@ impl RootDecisionContext {
 /// the root. Under [`RootReuse::FromChooser`] the contract's candidates stand
 /// in for a second contract issue, and a priority shortcut the chooser found
 /// absent is not run again; everything else is identical to the `Fresh` path.
-/// Without a `deadline_override`, the search runs under `root_deadline`, the
-/// deadline an earlier pass over this decision state started, or starts it.
+/// Without a `deadline_override`, the search reuses the deadline in
+/// `root_scoring` or starts one. Only the final pass controls selection.
 fn score_candidates_core_for_root(
     domain: &RootPriorityDomain<'_>,
     config: &AiConfig,
     session: &Arc<AiSession>,
     deadline_override: Option<engine::util::Deadline>,
-    root_deadline: &mut RootSearchDeadline,
+    root_scoring: &mut RootScoringContext,
     root: RootReuse<'_>,
     prompt_answers: PromptAnswerValidation,
 ) -> Vec<(GameAction, f64)> {
+    root_scoring.land_preference = false;
     let (state, ai_player) = (domain.state, domain.ai_player);
     // The scored/parallel-worker path bypasses `choose_action_with_session_inner`.
     // Preserve Resolve All's user-proposed shortcut semantics here as well: Grant
@@ -4172,9 +4212,9 @@ fn score_candidates_core_for_root(
         config,
         policies,
         context,
-        deadline_override.or(root_deadline.shared()),
+        deadline_override.or(root_scoring.shared()),
     );
-    root_deadline.start(services.deadline);
+    root_scoring.start(services.deadline);
     #[cfg(test)]
     ROOT_SEARCH_DEADLINES.with_borrow_mut(|deadlines| deadlines.push(services.deadline));
     services.prompt_answers = prompt_answers;
@@ -4217,7 +4257,8 @@ fn score_candidates_core_for_root(
     }
     let prepared = services.validate_prepared_candidates(state, prepared);
     let mut sweep = PolicySweep::new(state, &ctx);
-    sweep.admit_land_gate(ai_player, config, services.deadline);
+    sweep.admit_land_preference(ai_player, config, services.deadline);
+    root_scoring.land_preference = sweep.land_preference.is_some();
     let gated = gate_prepared_candidates(
         &mut sweep,
         prepared.clone(),
@@ -4301,7 +4342,7 @@ fn score_candidates_core_for_root(
                     config,
                     session,
                     deadline_override,
-                    root_deadline,
+                    root_scoring,
                     root,
                     PromptAnswerValidation::EachCandidate,
                 )
@@ -5852,8 +5893,6 @@ fn prefer_land_drop(
         return None;
     }
 
-    // The ordinary root holds a lone demonstrated loss before this shortcut.
-    // Otherwise the shortcut still plays a lone land as at base.
     // This is a latency shortcut only when the land play is unambiguous. A
     // first-match choice bypasses `LandSequencingPolicy`, which must compare
     // self-bouncing lands with their ordinary-land siblings. Let scoring make
@@ -24269,7 +24308,7 @@ one on the bottom of your library.";
             &config,
             &session,
             None,
-            &mut RootSearchDeadline::default(),
+            &mut RootScoringContext::default(),
             RootReuse::FromChooser {
                 contract: &contract,
                 priority_shortcut: RootPriorityShortcut::Recompute,
@@ -24359,7 +24398,7 @@ one on the bottom of your library.";
             &config,
             &session,
             None,
-            &mut RootSearchDeadline::default(),
+            &mut RootScoringContext::default(),
             RootReuse::FromChooser {
                 contract: &contract,
                 priority_shortcut: RootPriorityShortcut::Recompute,
@@ -24388,7 +24427,7 @@ one on the bottom of your library.";
                     &config,
                     &session,
                     ensemble_deadline(&config),
-                    &mut RootSearchDeadline::default(),
+                    &mut RootScoringContext::default(),
                     root,
                     PromptAnswerValidation::EachCandidate,
                 ))
@@ -24438,20 +24477,20 @@ one on the bottom of your library.";
         );
         let score = |config: &AiConfig,
                      deadline_override: Option<engine::util::Deadline>,
-                     root_deadline: &mut RootSearchDeadline| {
+                     root_scoring: &mut RootScoringContext| {
             let session = AiSession::arc_from_game(&state);
             score_bits(&score_candidates_core_for_root(
                 &RootPriorityDomain::new(&state, PlayerId(0)),
                 config,
                 &session,
                 deadline_override,
-                root_deadline,
+                root_scoring,
                 RootReuse::Fresh,
                 PromptAnswerValidation::EachCandidate,
             ))
         };
 
-        let mut started = RootSearchDeadline::default();
+        let mut started = RootScoringContext::default();
         let _ = score(&interactive, None, &mut started);
         assert!(
             started
@@ -24464,19 +24503,19 @@ one on the bottom of your library.";
         let searched = score(
             &interactive.clone().into_measurement(0),
             None,
-            &mut RootSearchDeadline::default(),
+            &mut RootScoringContext::default(),
         );
         assert!(searched.len() >= 2, "reach guard: the root is searched");
         let expired_override = score(
             &interactive,
             Some(engine::util::Deadline::after(0)),
-            &mut RootSearchDeadline::default(),
+            &mut RootScoringContext::default(),
         );
         assert_ne!(
             expired_override, searched,
             "reach guard: an expired deadline stops the search before its first rung"
         );
-        let mut expired = RootSearchDeadline::default();
+        let mut expired = RootScoringContext::default();
         expired.start(engine::util::Deadline::after(0));
         assert_eq!(
             score(&interactive, None, &mut expired),
@@ -24525,7 +24564,7 @@ one on the bottom of your library.";
                 &config,
                 &AiSession::arc_from_game(&state),
                 deadline_override,
-                &mut RootSearchDeadline::default(),
+                &mut RootScoringContext::default(),
                 RootReuse::Fresh,
                 PromptAnswerValidation::EachCandidate,
             )
@@ -29337,133 +29376,422 @@ one on the bottom of your library.";
 #[cfg(test)]
 mod land_root_tests {
     use super::*;
-    use crate::policies::context::{PolicyContext, SearchDepth, LAND_ANALYSES};
-    use crate::tactical_gate::land_tests::{hard, land_ids, setup};
-    use engine::game::scenario::P0;
+    use crate::config::{create_config_for_players, AiDifficulty, Platform};
+    use crate::policies::context::{LandKey, LAND_ANALYSES};
+    use engine::game::scenario::{GameScenario, P0};
+    use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::format::FormatConfig;
     use engine::util::Deadline;
+    use std::sync::OnceLock;
+    fn db() -> &'static engine::database::CardDatabase {
+        static DB: OnceLock<engine::database::CardDatabase> = OnceLock::new();
+        DB.get_or_init(|| {
+            engine::database::CardDatabase::from_integration_fixture_cached().unwrap()
+        })
+    }
+    fn hard() -> AiConfig {
+        create_config_for_players(AiDifficulty::Hard, Platform::Native, 4).into_measurement(42)
+    }
+    fn setup(
+        board: &[&str],
+        lands: &[&str],
+        spells: &[&str],
+        phase: Phase,
+        format: FormatConfig,
+    ) -> (GameState, Vec<ObjectId>, Vec<ObjectId>) {
+        let mut s = GameScenario::new_with_format(format, 4, 42);
+        s.at_phase(phase);
+        for p in (0..4).map(PlayerId) {
+            s.with_life(p, 40);
+        }
+        for n in board {
+            s.add_real_card(P0, n, Zone::Battlefield, db());
+        }
+        let ids = lands
+            .iter()
+            .map(|n| s.add_real_card(P0, n, Zone::Hand, db()))
+            .collect();
+        let casts = spells
+            .iter()
+            .map(|n| s.add_real_card(P0, n, Zone::Hand, db()))
+            .collect();
+        (s.build().state().clone(), ids, casts)
+    }
+    fn land_ids(actions: &[GameAction]) -> Vec<ObjectId> {
+        let mut ids = actions
+            .iter()
+            .filter_map(|a| match a {
+                GameAction::PlayLand { object_id, .. } => Some(*object_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    }
 
     #[test]
-    fn c2_prepared_domains() {
-        for (phase, cobra) in [
-            (Phase::PreCombatMain, true),
-            (Phase::PostCombatMain, true),
-            (Phase::PostCombatMain, false),
-        ] {
-            let (state, ids, spells) = if cobra {
-                setup(
-                    &["Forest"; 2],
-                    &["Forest", "Oran-Rief, the Vastwood"],
-                    &["Lotus Cobra"],
-                    phase,
-                    FormatConfig::standard(),
-                )
-            } else {
-                setup(
-                    &["Island"],
-                    &["Island", "Oran-Rief, the Vastwood"],
-                    &[],
-                    phase,
-                    FormatConfig::standard(),
-                )
-            };
-            let config = hard();
-            let ctx = build_decision_context_for_semantic_owner(&state, P0);
-            let services = PlannerServices::with_deadline(
-                P0,
-                &config,
-                PolicyRegistry::shared(),
-                build_ai_context(&state, P0, &config),
-                Some(Deadline::none()),
-            );
-            let prepared = services.validate_prepared_candidates(
-                &state,
-                prepare_payment_candidates(&state, ctx.candidates.clone()),
-            );
-            let before = prepared
-                .iter()
-                .map(|p| p.candidate.action.clone())
-                .collect::<Vec<_>>();
-            assert_eq!(before.len(), ctx.candidates.len());
-            let mut sweep = PolicySweep::new(&state, &ctx);
-            sweep.admit_land_gate(P0, &config, services.deadline);
-            let after =
-                gate_prepared_candidates(&mut sweep, prepared, P0, &config, &services.context)
-                    .into_iter()
-                    .map(|g| g.candidate.action)
-                    .collect::<Vec<_>>();
-            let winner = ids[usize::from(!cobra)];
-            for (actions, gated) in [(&before, false), (&after, true)] {
-                let pass = !gated || phase == Phase::PreCombatMain;
-                assert_eq!(actions.contains(&GameAction::PassPriority), pass);
-                assert_eq!(
-                    land_ids(actions),
-                    if gated { vec![winner] } else { ids.clone() }
-                );
-                assert_eq!(
-                    actions
-                        .iter()
-                        .filter_map(|a| match a {
-                            GameAction::CastSpell { object_id, .. } => Some(*object_id),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>(),
-                    spells
-                );
-                assert_eq!(
-                    actions.len(),
-                    usize::from(pass) + usize::from(cobra) + if gated { 1 } else { 2 },
-                    "{actions:?}"
-                );
-            }
-            let choice = if cobra {
-                prefer_land_drop(&state, P0, &after).unwrap()
-            } else {
-                assert_eq!(after.len(), 1);
-                after[0].clone()
-            };
-            assert!(matches!(choice,GameAction::PlayLand{object_id,..} if object_id==winner));
-            assert_eq!(score_candidates(&state, P0, &config), vec![(choice, 1.0)]);
+    fn picks_only_redirect_lower_lands() {
+        let (s, _, _) = setup(
+            &[],
+            &["Island", "Forest", "Swamp"],
+            &[],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let mut scored = build_decision_context(&s)
+            .candidates
+            .into_iter()
+            .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
+            .map(|c| (c.action, 2.0))
+            .collect::<Vec<_>>();
+        assert_eq!(scored.len(), 3);
+        scored[0].1 = 1.0;
+        scored.push((GameAction::PassPriority, 3.0));
+        for (draw, expected) in [1, 1, 2, 3].into_iter().enumerate() {
+            assert_eq!(preferred_land_index(&scored, draw, false), draw);
+            assert_eq!(preferred_land_index(&scored, draw, true), expected);
         }
     }
 
     #[test]
-    fn c4_lethal_precedes_analysis() {
+    fn diagnostics_preserve_choice_and_rng() {
+        let (s, ids, _) = setup(
+            &["Island"],
+            &["Island", "Dimir Guildgate"],
+            &["Divination"],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
         let config = hard();
-        for life in [3, 4] {
-            let (mut s, ids, spells) = setup(
-                &["Mountain"],
-                &["Forest", "Oran-Rief, the Vastwood"],
-                &["Lightning Bolt"],
+        let contract = issue_chooser_contract(&s, P0);
+        let mut rng = ChaCha20Rng::seed_from_u64(7);
+        let mut other = rng.clone();
+        let ordinary =
+            choose_action_with_session(&s, P0, &config, &mut rng, &AiSession::arc_from_game(&s));
+        let diagnostic = choose_action_with_session_diagnostic(
+            &s,
+            &config,
+            &mut other,
+            &AiSession::arc_from_game(&s),
+            &contract,
+        );
+        assert_eq!(diagnostic.action, ordinary);
+        assert_eq!(rng.next_u64(), other.next_u64());
+        let receipt = diagnostic.receipt.unwrap();
+        assert_eq!(Some(receipt.selected_action), ordinary);
+        assert!(receipt.candidates.iter().any(
+            |c| matches!(c.action,GameAction::PlayLand{object_id,..} if object_id==ids[0])
+                && c.probability == Some(0.0)
+                && c.weight.is_some_and(|w| w > 0.0)
+        ));
+    }
+
+    fn check_sweep(
+        s: &GameState,
+        config: &AiConfig,
+        ids: &[ObjectId],
+        keys: &[LandKey],
+        calls: usize,
+        name: &str,
+    ) {
+        let ctx = build_decision_context_for_semantic_owner(s, P0);
+        let services = PlannerServices::with_deadline(
+            P0,
+            config,
+            PolicyRegistry::shared(),
+            build_ai_context(s, P0, config),
+            Some(Deadline::none()),
+        );
+        let prepared = services
+            .validate_prepared_candidates(s, prepare_payment_candidates(s, ctx.candidates.clone()));
+        let mut sweep = PolicySweep::new(s, &ctx);
+        LAND_ANALYSES.set(0);
+        sweep.admit_land_preference(P0, config, services.deadline);
+        assert_eq!(LAND_ANALYSES.get(), calls, "{name}");
+        assert_eq!(sweep.land_preference.is_some(), !keys.is_empty(), "{name}");
+        let gated = gate_prepared_candidates(&mut sweep, prepared, P0, config, &services.context)
+            .into_iter()
+            .map(|g| g.candidate.action)
+            .collect::<Vec<_>>();
+        assert!(gated.contains(&GameAction::PassPriority), "{name}");
+        let mut expected = ids.to_vec();
+        expected.sort();
+        assert_eq!(land_ids(&gated), expected, "{name}");
+        sweep.assert_land_verdicts(&services.context, config, ids, keys, name);
+    }
+
+    #[test]
+    fn admitted_keys_charges_fences_and_gated_membership() {
+        const T: LandKey = (0, false, 0, false);
+        const U: LandKey = (0, false, 0, true);
+        const LEFT: LandKey = (0, false, -1, true);
+        const OPEN: LandKey = (0, true, 0, true);
+        const ENABLE: LandKey = (1, true, 0, true);
+        const ENABLE_LEFT: LandKey = (1, true, -1, true);
+        #[rustfmt::skip]
+        let rows: &[SweepRow] = &[
+            ("r1",&["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate"],&[LEFT,T]),
+            ("r1b",&["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate", "Night's Whisper"],&[ENABLE_LEFT,T]),
+            ("r2",&[], &["Island", "Temple of Enlightenment"], &["Gossip's Talent"],&[]),
+            ("r2b",&[], &["Island", "Temple of Enlightenment"], &["Gossip's Talent", "Ponder"],&[]),
+            ("r3",&["Mountain"], &["Forest", "Restless Ridgeline"], &["Cultivate"],&[LEFT,T]),
+            ("r3b",&["Mountain", "Forest"], &["Forest", "Restless Ridgeline"], &["Cultivate"],&[ENABLE_LEFT,T]),
+            ("r4",&[], &["Island", "Island", "Radiant Summit"], &["Arcane Signet"],&[LEFT,LEFT,T]),
+            ("r5",&[], &["Island", "Oran-Rief, the Vastwood"], &["Rampant Growth"],&[LEFT,T]),
+            ("r5b",&[], &["Island", "Oran-Rief, the Vastwood"], &["Rampant Growth", "Ponder"],&[ENABLE_LEFT,T]),
+            ("r6",&[], &["Forest", "Mosswort Bridge"], &["Cultivate"],&[]),
+            ("r6b",&[], &["Forest", "Mosswort Bridge"], &["Cultivate", "Llanowar Elves"],&[]),
+            ("r7",&["Swamp"], &["Command Beacon", "Clifftop Retreat"], &["Cultivate"],&[LEFT,T]),
+            ("r7b",&["Swamp"], &["Command Beacon", "Clifftop Retreat"], &["Cultivate", "Arcane Signet"],&[ENABLE_LEFT,T]),
+            ("r8",&[], &["Animal Sanctuary", "Temple of Plenty"], &["Farseek"],&[]),
+            ("r8b",&[], &["Animal Sanctuary", "Temple of Plenty"], &["Farseek", "Sol Ring"],&[]),
+            ("r9",&["Forest"], &["Exotic Orchard", "Tranquil Cove"], &["Gilraen, Dúnedain Protector"],&[]),
+            ("r9b",&["Forest"], &["Exotic Orchard", "Tranquil Cove"], &["Gilraen, Dúnedain Protector", "Rampant Growth"],&[]),
+            ("r10",&["Plains"], &["Plains", "Barren Moor"], &["Teyo, the Shieldmage"],&[LEFT,T]),
+            ("r10b",&["Plains"], &["Plains", "Barren Moor"], &["Teyo, the Shieldmage", "Adanto Vanguard"],&[ENABLE_LEFT,T]),
+            ("r11",&["Plains"], &["Mountain", "Thriving Bluff"], &["Cut a Deal"],&[LEFT,T]),
+            ("r11b",&["Plains"], &["Mountain", "Thriving Bluff"], &["Cut a Deal", "Adanto Vanguard"],&[ENABLE_LEFT,T]),
+            ("r12",&["Forest", "Forest", "Forest", "Karplusan Forest"], &["Terramorphic Expanse", "Forest"], &["Unnatural Growth"],&[U,ENABLE]),
+            ("r13",&["Swamp", "Forest", "Island"], &["Thriving Grove", "Undergrowth Stadium"], &["Corpsejack Menace"],&[T,ENABLE_LEFT]),
+            ("r14",&["Swamp", "Swamp", "Forest", "Forest", "Forest"], &["Evolving Wilds", "Swamp"], &["Massacre Wurm"],&[U,ENABLE]),
+            ("r15",&["Plains"], &["Plains", "Prairie Stream"], &["Aethergeode Miner"],&[ENABLE,T]),
+            ("r16",&["Island"], &["Academy Ruins", "Forest"], &["Growth Spiral"],&[]),
+            ("r18",&["Island", "Mountain"], &["Swamp", "Forest"], &["Animar, Soul of Elements"],&[U,ENABLE]),
+            ("r20",&["Island", "Luxury Suite"], &["Island", "Smoldering Marsh"], &["Iron Monger, Sadistic Tycoon"],&[ENABLE,T]),
+            ("r20b",&["Island", "Luxury Suite"], &["Island", "Smoldering Marsh"], &[],&[U,T]),
+            ("r21",&["Forest", "Plains"], &["Evolving Wilds", "Forest"], &["M'Baku, Jabari Chieftain"],&[U,ENABLE]),
+            ("r22",&["Forest", "Forest", "Island"], &["Zanarkand, Ancient Metropolis", "Temple of Enlightenment"], &["Adanto Vanguard"],&[]),
+            ("r23",&["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"],&[T,ENABLE_LEFT]),
+            ("r23b",&["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"],&[T,(0,true,-1,true)]),
+            ("r24",&["Mountain", "Mountain"], &["Treasure Vault", "Foreboding Ruins", "Swamp"], &["Read the Bones"],&[U,ENABLE,ENABLE_LEFT]),
+            ("r25",&["Mountain", "Mountain", "Mountain"], &["Swamp", "Foreboding Ruins"], &["Goldspan Dragon"],&[LEFT,U]),
+            ("r26",&["Swamp", "Mountain"], &["Mountain", "Foreboding Ruins"], &["Bedevil"],&[]),
+            ("r26b",&["Swamp", "Mountain"], &["Mountain", "Foreboding Ruins"], &["Bedevil"],&[]),
+            ("r27",&["Plains", "Plains"], &["Castle Vantress", "Sea of Clouds"], &["Mindwhisker"],&[T,ENABLE_LEFT]),
+            ("r28",&["Plains", "Forest"], &["Plains", "Razorverge Thicket"], &["Massacre Wurm"],&[LEFT,U]),
+            ("s17",&["Blood Crypt"], &["Strip Mine", "Llanowar Wastes"], &["Rampant Growth"],&[U,ENABLE]),
+            ("g1",&[], &["Gateway Plaza", "Temple of Enlightenment"], &[],&[]),
+            ("r4b",&["Island";2], &["Island","Island","Radiant Summit"], &["Arcane Signet"],&[OPEN,OPEN,OPEN]),
+            ("r12b",&["Forest","Forest","Forest","Karplusan Forest"], &["Terramorphic Expanse","Forest"], &[],&[U,U]),
+            ("r13b",&["Swamp","Forest","Island"], &["Thriving Grove","Undergrowth Stadium"], &["Corpsejack Menace"],&[(0,false,-1,false),(0,false,-1,false)]),
+            ("r14b",&["Swamp","Forest","Forest","Forest"], &["Evolving Wilds","Swamp"], &["Massacre Wurm"],&[U,U]),
+            ("r15b",&["Plains";2], &["Plains","Prairie Stream"], &["Aethergeode Miner"],&[OPEN,OPEN]),
+            ("r16b",&["Island","Forest"], &["Academy Ruins","Forest"], &["Growth Spiral"],&[]),
+            ("r18b",&["Island","Mountain"], &["Swamp","Forest"], &[],&[U,U]),
+            ("r21b",&["Forest","Plains"], &["Evolving Wilds","Forest"], &[],&[U,U]),
+            ("r22b",&["Forest","Forest","Island"], &["Zanarkand, Ancient Metropolis","Temple of Enlightenment"], &["Llanowar Elves"],&[]),
+            ("r24b",&["Mountain";2], &["Treasure Vault","Foreboding Ruins","Swamp","Mountain"], &["Read the Bones"],&[U,ENABLE,ENABLE,U]),
+            ("r25b",&["Mountain";3], &["Swamp","Foreboding Ruins","Mountain"], &["Goldspan Dragon"],&[U,U,U]),
+            ("r27b",&["Plains";2], &["Castle Vantress","Sea of Clouds"], &["Mindwhisker"],&[(0,false,-1,false),(0,false,-1,false)]),
+            ("r28b",&["Plains"], &["Plains","Razorverge Thicket"], &["Massacre Wurm"],&[U,U]),
+            ("counterspell",&["Island"], &["Island","Dimir Guildgate"], &["Counterspell"],&[]),
+            ("pact",&["Island"], &["Island","Dimir Guildgate"], &["Pact of Negation"],&[]),
+            ("flash",&["Island"], &["Island","Dimir Guildgate"], &["Ambush Viper"],&[]),
+            ("divination",&["Island"], &["Island","Dimir Guildgate"], &["Divination"],&[LEFT,T]),
+            ("shock",&["Swamp"], &["Blood Crypt","Plains"], &["Duress","Lightning Bolt"],&[]),
+            ("third_turn",&[], &["Starting Town","Mistvault Bridge"], &[],&[]),
+            ("prairie",&["Plains"], &["Prairie Stream","Island"], &[],&[T,U]),
+            ("bridge",&[], &["Mistvault Bridge","Island"], &[],&[T,LEFT]),
+            ("phase_trigger",&[], &["Glimmervoid","Oran-Rief, the Vastwood"], &["Llanowar Elves"],&[]),
+            ("damaged",&["Maro"], &["Island","Forest","Swamp"], &[],&[]),
+            ("undamaged",&["Maro"], &["Island","Forest","Swamp"], &[],&[U,U,U]),
+            ("gateway",&[], &["Forest","Gateway Plaza"], &[],&[]),
+            ("bounce",&[], &["Forest","Simic Growth Chamber"], &[],&[]),
+            ("lotus",&[], &["Forest","Lotus Field"], &[],&[]),
+            ("ankh",&["Ankh of Mishra"], &["Forest","Dimir Guildgate"], &[],&[]),
+            ("five",&[], &["Forest";5], &[],&[]),
+            ("lava",&["Island"], &["Mountain","Forest"], &["Lava Spike","Rampant Growth"],&[ENABLE,ENABLE]),
+            ("cobra",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra"],&[(0,true,-1,true),T]),
+            ("bolt",&["Mountain"], &["Forest","Oran-Rief, the Vastwood"], &["Lightning Bolt"],&[]),
+        ];
+        for &(name, board, lands, spells, keys) in rows {
+            let seats = if matches!(name, "lava" | "bolt") {
+                2
+            } else {
+                4
+            };
+            let mut scenario = GameScenario::new_n_player(seats, 42);
+            scenario.at_phase(Phase::PreCombatMain);
+            for n in 0..seats {
+                scenario.with_life(
+                    PlayerId(n),
+                    match (n, name) {
+                        (0, "r12" | "r12b") => 1,
+                        (1, "lava" | "bolt") => 3,
+                        _ => 40,
+                    },
+                );
+                for _ in 0..6 {
+                    scenario.add_real_card(PlayerId(n), "Wastes", Zone::Library, db());
+                }
+            }
+            let board_ids = board
+                .iter()
+                .map(|n| {
+                    scenario.add_real_card(
+                        P0,
+                        n,
+                        if name == "s17" {
+                            Zone::Graveyard
+                        } else {
+                            Zone::Battlefield
+                        },
+                        db(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if matches!(name, "r9" | "r9b") {
+                scenario.add_real_card(PlayerId(1), "Mountain", Zone::Battlefield, db());
+            }
+            if name == "r26" {
+                scenario.add_real_card(PlayerId(1), "Llanowar Elves", Zone::Battlefield, db());
+            }
+            let ids = lands
+                .iter()
+                .map(|n| scenario.add_real_card(P0, n, Zone::Hand, db()))
+                .collect::<Vec<_>>();
+            for n in spells {
+                scenario.add_real_card(P0, n, Zone::Hand, db());
+            }
+            let mut r = scenario.build();
+            let s = r.state_mut();
+            match name {
+                "s17" => {
+                    engine::game::zones::move_to_zone(
+                        s,
+                        board_ids[0],
+                        Zone::Battlefield,
+                        &mut vec![],
+                    );
+                }
+                "r13b" | "r27b" => {
+                    s.players[2].is_eliminated = true;
+                    s.players[3].is_eliminated = true;
+                }
+                "third_turn" => s.players[0].turns_taken = 3,
+                "damaged" => s
+                    .objects
+                    .get_mut(&board_ids[0])
+                    .unwrap()
+                    .set_damage_marked(2),
+                _ => {}
+            }
+            for id in board_ids {
+                let o = s.objects.get_mut(&id).unwrap();
+                o.tapped = name == "r23" && o.name == "Island";
+            }
+            let config = create_config_for_players(AiDifficulty::Hard, Platform::Native, seats)
+                .into_measurement(42);
+            let skipped = matches!(
+                name,
+                "r16"
+                    | "r16b"
+                    | "r26"
+                    | "r26b"
+                    | "bolt"
+                    | "shock"
+                    | "five"
+                    | "counterspell"
+                    | "pact"
+                    | "flash"
+            );
+            check_sweep(s, &config, &ids, keys, usize::from(!skipped), name);
+        }
+    }
+
+    type SweepRow = (
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [LandKey],
+    );
+
+    #[test]
+    fn excluded_domains_and_root_analysis_counts() {
+        for count in [0, 1, 2, 4, 5] {
+            let (s, ids, _) = setup(
+                &[],
+                &vec!["Forest"; count],
+                &[],
                 Phase::PreCombatMain,
                 FormatConfig::standard(),
             );
-            s.players[1].life = life;
-            s.players[2].is_eliminated = true;
-            s.players[3].is_eliminated = true;
-            let actions = build_decision_context(&s)
-                .candidates
-                .into_iter()
-                .map(|c| c.action)
-                .collect::<Vec<_>>();
-            assert_eq!(land_ids(&actions), ids);
-            let bolt = actions
-                .iter()
-                .find(|a| matches!(a,GameAction::CastSpell{object_id,..} if *object_id==spells[0]))
-                .unwrap();
-            let certified =
-                certified_lethal_priority_action(&s, P0, &config, &actions, Deadline::none());
-            assert_eq!(certified.as_ref(), (life == 3).then_some(bolt));
+            let expected = usize::from(matches!(count, 2 | 4));
+            let keys = vec![(0, false, 0, true); count * expected];
+            check_sweep(&s, &hard(), &ids, &keys, expected, "land count");
             LAND_ANALYSES.set(0);
-            let chosen =
-                choose_action(&s, P0, &config, &mut ChaCha20Rng::seed_from_u64(1)).unwrap();
-            assert_eq!(LAND_ANALYSES.get(), usize::from(life == 4));
-            if life == 3 {
-                assert_eq!(&chosen, bolt);
-            } else {
-                assert!(matches!(chosen,GameAction::PlayLand{object_id,..} if object_id==ids[0]));
-            }
+            assert!(!score_candidates(&s, P0, &hard()).is_empty());
+            assert_eq!(LAND_ANALYSES.get(), expected);
         }
+        let (s, ids, _) = setup(
+            &[],
+            &["Island", "Forest"],
+            &[],
+            Phase::PreCombatMain,
+            FormatConfig::two_headed_giant(),
+        );
+        assert!(s.format_config.topology().has_shared_team_turns());
+        check_sweep(&s, &hard(), &ids, &[], 1, "shared turns");
+        let (mut s, ids, _) = setup(
+            &[],
+            &["Island", "Forest"],
+            &[],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let mut cfg = hard();
+        cfg.search.determinization_samples = 2;
+        check_sweep(&s, &cfg, &ids, &[], 0, "determinized");
+        s.turn_decision_controller = Some(PlayerId(1));
+        engine::game::public_state::sync_waiting_for(&mut s, &WaitingFor::Priority { player: P0 });
+        check_sweep(&s, &hard(), &ids, &[], 1, "controlled");
+        let mut scenario = GameScenario::new_n_player(4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Crucible of Worlds", Zone::Battlefield, db());
+        let grave = scenario.add_real_card(P0, "Island", Zone::Graveyard, db());
+        let hand = scenario.add_real_card(P0, "Forest", Zone::Hand, db());
+        check_sweep(
+            scenario.build().state(),
+            &hard(),
+            &[grave, hand],
+            &[],
+            1,
+            "graveyard",
+        );
+        let mut scenario = GameScenario::new_n_player(4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in ["Plains", "Swamp"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db());
+        }
+        let ban = scenario.add_real_card(P0, "Conjurer's Ban", Zone::Hand, db());
+        let banned = scenario.add_real_card(P0, "Forest", Zone::Hand, db());
+        let [island, mountain] =
+            ["Island", "Mountain"].map(|n| scenario.add_real_card(P0, n, Zone::Hand, db()));
+        let drawn = scenario.add_real_card(P0, "Wastes", Zone::Library, db());
+        let mut runner = scenario.build();
+        runner.state_mut().all_card_names = db().card_names();
+        assert!(matches!(
+            runner.cast(ban).resolve().final_waiting_for(),
+            WaitingFor::NamedChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Forest".into(),
+            })
+            .unwrap();
+        assert!(
+            runner.state().stack.is_empty() && runner.state().players[0].hand.contains(&banned)
+        );
+        assert!(runner.state().players[0].hand.contains(&drawn));
+        check_sweep(
+            runner.state(),
+            &hard(),
+            &[island, mountain, drawn],
+            &[],
+            1,
+            "prohibited",
+        );
     }
 
     #[test]
@@ -29517,9 +29845,7 @@ mod land_root_tests {
                 )
                 .is_some());
                 assert_eq!(LAND_ANALYSES.get(), 0);
-                let mut sweep = PolicySweep::new(&s, &ctx);
-                sweep.admit_land_gate(P0, &config, Deadline::none());
-                assert!(sweep.land_gate.is_none());
+                check_sweep(&s, &config, &ids, &[], 0, "128 objects");
                 assert_eq!(LAND_ANALYSES.get(), 0);
             }
             let expected = usize::from(n == 0);

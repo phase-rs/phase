@@ -1,5 +1,8 @@
 //! Land-play sequencing tactical policy.
 //!
+//! At an admitted root the land forecast replaces the local tempo charge.
+//! Other sweeps and incomplete forecasts use the card-local verdict below.
+//!
 //! CR 305.1: every `PlayLand` candidate is otherwise unscored — `PlayLand` is
 //! declared in `BoardDevelopmentPolicy.decision_kinds()` but its `score()` only
 //! handles `CastSpell`/`PassPriority`, so equal priors made land choice a
@@ -45,7 +48,7 @@ use engine::types::replacements::ReplacementEvent;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
-use super::context::PolicyContext;
+use super::context::{LandKey, LandPreference, PolicyContext, PolicySweep};
 use super::mulligan::modal_back_face;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use crate::ability_chain::collect_chain_effects;
@@ -93,6 +96,42 @@ impl TacticalPolicy for LandSequencingPolicy {
         // Applies to every deck; the verdict's bounce-land guard self-gates.
         // activation-constant: land-play sequencing, universal.
         Some(1.0)
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+    ) -> PolicyVerdict {
+        let (Some(preference), GameAction::PlayLand { object_id, .. }) =
+            (&sweep.land_preference, &ctx.candidate.action)
+        else {
+            return self.verdict(ctx);
+        };
+        // Admission checked the entire issued domain before the first verdict.
+        let &(_, key) = preference
+            .keys
+            .iter()
+            .find(|(id, _)| id == object_id)
+            .expect("every admitted land has a key");
+        let color_fixes = land_face(&ctx.state.objects[object_id])
+            .map_or(0, |face| unmet_colors_covered(ctx, &face));
+        let penalties = &ctx.config.policy_penalties;
+        let delta = color_fixes as f64 * penalties.land_color_demand_unit
+            - if key < preference.best {
+                penalties.land_tempo_rider_penalty
+            } else {
+                0.0
+            };
+        PolicyVerdict::score(
+            delta,
+            PolicyReason::new("land_sequencing_ranked")
+                .with_fact("enabled_now", key.0 as i64)
+                .with_fact("open_mana", i64::from(key.1))
+                .with_fact("negative_tapped_left", i64::from(key.2))
+                .with_fact("untapped", i64::from(key.3))
+                .with_fact("color_fixes", color_fixes as i64),
+        )
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
@@ -334,16 +373,12 @@ fn is_etb_self_trigger(trigger: &TriggerDefinition) -> bool {
 /// colors are read first (card-local), and only a land that produces at least
 /// one color triggers the battlefield and hand scans.
 fn unmet_colors_covered(ctx: &PolicyContext<'_>, face: &LandFace<'_>) -> usize {
-    colors_covered(ctx.state, ctx.ai_player, face)
-}
-
-fn colors_covered(state: &GameState, player: PlayerId, face: &LandFace<'_>) -> usize {
     let produced = land_produced_color_types(face.subtypes, face.abilities);
     if produced.is_empty() {
         return 0;
     }
-    let (supply, land_count) = ai_land_supply(state, player);
-    let demand = hand_color_demand(state, player, land_count);
+    let (supply, land_count) = ai_land_supply(ctx.state, ctx.ai_player);
+    let demand = hand_color_demand(ctx.state, ctx.ai_player, land_count);
     produced
         .into_iter()
         .filter_map(mana_type_to_demand_index)
@@ -427,80 +462,41 @@ fn type_filter_is_land(tf: &TypeFilter) -> bool {
     }
 }
 
-// A total preorder. Equal keys preserve distinct physical cards.
-type LandKey = ((u32, usize), bool, i8, bool, usize);
-
-fn land_key(
-    state: &GameState,
-    player: PlayerId,
-    f: &engine::ai_support::LandPlayFacts,
-    root_cast: bool,
-) -> Option<LandKey> {
+fn land_key(f: &engine::ai_support::LandPlayFacts, root_cast: bool) -> Option<LandKey> {
+    if !f.pending.is_empty() || f.side_effects != Default::default() {
+        return None;
+    }
     let enabled = f.enabled_now.as_ref()?;
-    // CR 202.3: use mana value, independent of what the player would spend.
-    let value = enabled
-        .iter()
-        .map(|id| state.objects[id].effective_mana_value())
-        .max()
-        .unwrap_or_default();
     let untapped = f.entry == engine::types::zones::EtbTapState::Untapped;
-    let colors =
-        land_face(&state.objects[&f.land]).map_or(0, |face| colors_covered(state, player, &face));
     Some((
-        (value, enabled.len()),
+        enabled.len(),
         untapped && (root_cast || !enabled.is_empty()),
-        -i8::try_from(f.tapped_left_behind?).ok()?,
+        -i16::from(f.tapped_left_behind?),
         untapped,
-        colors,
     ))
 }
 
-/// Unknown facts cancel the entire decision, including any earlier loss rejections.
-pub(super) fn land_gate(
-    state: &GameState,
-    player: PlayerId,
+pub(super) fn land_preference(
+    issued: &[CandidateAction],
     analysis: &engine::ai_support::LandAnalysis,
-) -> Option<super::context::LandGate> {
-    use crate::tactical_gate::GateDecision::{Allow, Reject};
-    use engine::ai_support::{LandRider, ReturnPool, UnlessPayment};
-    use engine::types::phase::Phase;
-
-    let mut lands = Vec::with_capacity(analysis.lands.len());
-    let mut safe = Vec::new();
-    for slot in &analysis.lands {
-        let f = slot.as_ref()?;
-        let decision = match (f.pending.as_slice(), f.rider) {
-            ([], LandRider::None) => {
-                let key = land_key(state, player, f, !analysis.castable_at_root.is_empty())?;
-                safe.push((lands.len(), key));
-                Allow
-            }
-            (
-                [trigger],
-                LandRider::ReturnsLand {
-                    pool: ReturnPool::OnlyTheEntrant,
-                }
-                | LandRider::SacrificeUnless {
-                    payment: UnlessPayment::Unpayable,
-                },
-            ) if trigger.source_id == f.land && trigger.controller == player => Reject,
-            _ => return None,
-        };
-        lands.push((f.land, decision));
+) -> Option<LandPreference> {
+    let root_cast = !analysis.castable_at_root.is_empty();
+    if issued.len() != analysis.lands.len() {
+        return None;
     }
-
-    let best = safe.iter().map(|(_, key)| *key).max();
-    for (index, key) in safe {
-        if Some(key) < best {
-            lands[index].1 = Reject;
-        }
-    }
-    let pass = if state.phase == Phase::PostCombatMain && best.is_some() {
-        Reject
-    } else {
-        Allow
-    };
-    Some(super::context::LandGate { lands, pass })
+    let keys = issued
+        .iter()
+        .zip(&analysis.lands)
+        .map(|(candidate, slot)| {
+            let f = slot.as_ref()?;
+            let GameAction::PlayLand { object_id, .. } = candidate.action else {
+                return None;
+            };
+            (object_id == f.land).then_some((object_id, land_key(f, root_cast)?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let best = keys.iter().map(|&(_, key)| key).max()?;
+    Some(LandPreference { keys, best })
 }
 
 #[cfg(test)]
@@ -523,6 +519,93 @@ mod tests {
     use engine::types::identifiers::{CardId, ObjectId};
     use engine::types::mana::{ManaCost, ManaCostShard};
     use engine::types::zones::Zone;
+
+    impl PolicySweep<'_> {
+        pub(crate) fn assert_land_verdicts(
+            &mut self,
+            context: &AiContext,
+            config: &AiConfig,
+            ids: &[ObjectId],
+            keys: &[LandKey],
+            name: &str,
+        ) {
+            let best = keys.iter().max();
+            let decision = self.decision;
+            let state = self.state;
+            for candidate in &decision.candidates {
+                let GameAction::PlayLand { object_id, .. } = candidate.action else {
+                    continue;
+                };
+                let policy = PolicyContext {
+                    state,
+                    decision,
+                    candidate,
+                    ai_player: AI,
+                    config,
+                    context,
+                    cast_facts: None,
+                    search_depth: super::super::context::SearchDepth::Root,
+                };
+                let PolicyVerdict::Score { delta, reason } =
+                    LandSequencingPolicy.verdict_in_sweep(&policy, self)
+                else {
+                    panic!("{name} rejected")
+                };
+                if let Some(best) = best {
+                    let key = keys[ids.iter().position(|id| *id == object_id).unwrap()];
+                    let preference = self.land_preference.as_ref().unwrap();
+                    assert_eq!(preference.best, *best, "{name} {:?}", preference.keys);
+                    assert!(
+                        preference.keys.contains(&(object_id, key)),
+                        "{name} {object_id:?} {:?}",
+                        preference.keys
+                    );
+                    let colors = unmet_colors_covered(
+                        &policy,
+                        &land_face(&state.objects[&object_id]).unwrap(),
+                    );
+                    assert_eq!(reason.kind, "land_sequencing_ranked");
+                    assert_eq!(
+                        reason.facts,
+                        [
+                            ("enabled_now", key.0 as i64),
+                            ("open_mana", key.1.into()),
+                            ("negative_tapped_left", key.2.into()),
+                            ("untapped", key.3.into()),
+                            ("color_fixes", colors as i64)
+                        ]
+                    );
+                    let penalties = &config.policy_penalties;
+                    assert_eq!(
+                        delta,
+                        colors as f64 * penalties.land_color_demand_unit
+                            - if key < *best {
+                                penalties.land_tempo_rider_penalty
+                            } else {
+                                0.0
+                            },
+                        "{name}"
+                    );
+                } else {
+                    let PolicyVerdict::Score {
+                        delta: old,
+                        reason: base,
+                    } = LandSequencingPolicy.verdict(&policy)
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(
+                        (delta, reason.kind, &reason.facts),
+                        (old, base.kind, &base.facts),
+                        "{name}"
+                    );
+                    if name == "shock" && object_id == ids[0] {
+                        assert!(delta > 0.0);
+                    }
+                }
+            }
+        }
+    }
 
     const AI: PlayerId = PlayerId(0);
 
@@ -1063,108 +1146,5 @@ mod tests {
                     .policy_penalties
                     .land_tempo_rider_penalty,
         );
-    }
-}
-
-#[cfg(test)]
-mod gate_tests {
-    use super::*;
-    use crate::tactical_gate::land_tests::{analyze_issued, setup};
-    use engine::ai_support::{LandRider, UnlessPayment};
-    use engine::game::scenario::P0;
-    use engine::types::{format::FormatConfig, phase::Phase};
-    #[test]
-    fn unknown_cancels_ranking_and_loss_rejection() {
-        for (board, lands) in [
-            (vec![], vec!["Command Bridge", "Forest"]),
-            (vec!["Plains"], vec!["Karoo", "Plains"]),
-            (
-                vec![],
-                vec!["Gateway Plaza", "Branchloft Pathway", "Forest"],
-            ),
-        ] {
-            let (s, ids, _) = setup(
-                &board,
-                &lands,
-                &[],
-                Phase::PostCombatMain,
-                FormatConfig::standard(),
-            );
-            let (issued, a) = analyze_issued(&s);
-            assert_eq!(issued.len(), ids.len());
-            let first = a.lands.iter().flatten().find(|f| f.land == ids[0]).unwrap();
-            let loss = ids.len() == 3;
-            assert_eq!(
-                first.rider,
-                LandRider::SacrificeUnless {
-                    payment: if loss {
-                        UnlessPayment::Unpayable
-                    } else {
-                        UnlessPayment::NotModeled
-                    }
-                }
-            );
-            if loss {
-                assert!(a.lands.iter().any(Option::is_none));
-            }
-            assert!(land_gate(&s, P0, &a).is_none());
-        }
-    }
-    #[test]
-    fn lexicographic_key_order() {
-        use engine::ai_support::LandPlayFacts;
-        use engine::types::zones::EtbTapState::{Tapped, Untapped};
-        let (state, lands, spells) = setup(
-            &["Mountain"],
-            &["Swamp", "Island", "Forest"],
-            &["Ponder", "Opt", "Rampant Growth", "Llanowar Elves"],
-            Phase::PreCombatMain,
-            FormatConfig::standard(),
-        );
-        let key = |land, entry, left, root_cast, enabled: &[ObjectId]| {
-            let facts = LandPlayFacts {
-                land,
-                entry,
-                enabled_now: Some(enabled.to_vec()),
-                tapped_left_behind: Some(left),
-                rider: LandRider::None,
-                pending: Vec::new(),
-            };
-            land_key(&state, P0, &facts, root_cast).unwrap()
-        };
-        // Ascending priorities, including cases where a lower component favors the loser.
-        let mut keys = [
-            key(lands[0], Tapped, 1, false, &[]),
-            key(lands[1], Tapped, 1, false, &[]),
-            key(lands[0], Untapped, 1, false, &[]),
-            key(lands[1], Tapped, 0, true, &[]),
-            key(lands[0], Untapped, 1, true, &[]),
-            key(lands[1], Untapped, 0, false, &spells[..1]),
-            key(lands[1], Untapped, 1, false, &spells[..2]),
-            key(lands[2], Untapped, 1, false, &spells[2..3]),
-            key(lands[2], Untapped, 1, false, &spells[2..]),
-        ];
-        assert_eq!(keys[0], ((0, 0), false, -1, false, 0));
-        assert_eq!(keys[8], ((2, 2), true, -1, true, 1));
-        assert_eq!(
-            keys[8],
-            key(lands[2], Untapped, 1, false, &[spells[3], spells[2]])
-        );
-        for (i, a) in keys.iter().enumerate() {
-            assert_eq!(a.cmp(a), std::cmp::Ordering::Equal);
-            for b in &keys[i + 1..] {
-                assert!(a < b);
-                for c in &keys {
-                    if b <= c {
-                        assert!(a < c);
-                    }
-                }
-            }
-        }
-        let best = keys.iter().copied().max();
-        for _ in 0..keys.len() {
-            keys.rotate_left(1);
-            assert_eq!(keys.iter().copied().max(), best);
-        }
     }
 }

@@ -2,24 +2,18 @@
 use super::{candidate_actions, CandidateAction};
 use crate::game::{
     casting::{can_cast_object_now_with_probe, PriorityCastProbe},
-    costs,
-    effects::bounce,
     engine::{apply_interaction_for_simulation, modal_land_face_election_available},
     replacement, turn_control,
 };
 use crate::types::{
-    ability::{
-        AbilityCost, BounceSelection, ControllerRef, Effect, ResolvedAbility, TargetFilter,
-        TypeFilter,
-    },
+    ability::{AbilityCost, ReplacementMode, ResolvedAbility},
     actions::GameAction,
     card_type::CoreType,
-    game_state::{
-        GameState, NamedChoiceSourceBinding, ResolutionPaymentOrigin, StackEntryKind, WaitingFor,
-    },
+    game_state::{GameState, NamedChoiceSourceBinding, StackEntryKind, WaitingFor},
     identifiers::ObjectId,
     phase::Phase,
     player::PlayerId,
+    triggers::TriggerMode,
     zones::{EtbTapState, Zone},
 };
 use crate::util::deadline::Deadline;
@@ -34,31 +28,52 @@ pub struct LandPlayFacts {
     /// Newly castable sources are known only at actor priority with an empty stack.
     pub enabled_now: Option<Vec<ObjectId>>,
     pub tapped_left_behind: Option<u8>,
-    pub rider: LandRider,
+    pub side_effects: LandSideEffects,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LandRider {
-    None,
-    /// CR 603.3 + CR 608.2d: the controller chooses the land as the trigger resolves.
-    ReturnsLand {
-        pool: ReturnPool,
-    },
-    /// CR 118.12a: declining payment causes the sacrifice.
-    SacrificeUnless {
-        payment: UnlessPayment,
-    },
+
+/// Observations at priority, excluding the entrant's own move.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LandSideEffects {
+    pub changed_objects: usize,
+    pub changed_life_totals: usize,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReturnPool {
-    OnlyTheEntrant,
-    OtherLandsAvailable,
+
+impl LandSideEffects {
+    // CR 117.5: state-based actions run before priority. CR 400.7: a card
+    // returning to the same zone can still be a new object.
+    fn between(root: &GameState, next: &GameState, land: ObjectId) -> Self {
+        let moved_or_gone = root
+            .objects
+            .iter()
+            .filter(|&(id, old)| {
+                *id != land
+                    && next.objects.get(id).is_none_or(|new| {
+                        old.zone != new.zone || old.incarnation != new.incarnation
+                    })
+            })
+            .count();
+        let appeared = next
+            .objects
+            .keys()
+            .filter(|id| **id != land && !root.objects.contains_key(id))
+            .count();
+        let changed_life_totals = root
+            .players
+            .iter()
+            .filter(|p| {
+                next.players
+                    .iter()
+                    .find(|q| q.id == p.id)
+                    .is_none_or(|q| q.life != p.life)
+            })
+            .count();
+        Self {
+            changed_objects: moved_or_gone + appeared,
+            changed_life_totals,
+        }
+    }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnlessPayment {
-    Payable,
-    Unpayable,
-    NotModeled,
-}
+
 #[derive(Debug)]
 pub struct LandAnalysis {
     pub castable_at_root: Vec<ObjectId>,
@@ -82,8 +97,6 @@ pub struct LandAnalysisWork {
     pub continuation_submissions: u32,
     pub cast_probes: u32,
     pub cast_checks: u32,
-    pub rider_queries: u32,
-    pub decline_queries: u32,
     pub outlook_queries: u32,
 }
 
@@ -215,8 +228,7 @@ fn analyze_into(
                 }
             }
         }
-        count(deadline, &mut scan.work.rider_queries)?;
-        let rider = rider(&next, land, actor);
+        let side_effects = LandSideEffects::between(state, &next, land);
         // CR 305.1: the play itself never goes on the stack. Decline the slot
         // if a non-trigger object or inconsistent source would go unreported.
         let pending = next
@@ -238,7 +250,7 @@ fn analyze_into(
             entry,
             enabled_now,
             tapped_left_behind,
-            rider,
+            side_effects,
         }));
     }
     (!deadline.expired()).then_some(LandAnalysis {
@@ -285,6 +297,25 @@ impl Forecast<'_> {
         land: ObjectId,
         action: &GameAction,
     ) -> Option<Option<(GameState, EtbTapState)>> {
+        // CR 603.2: a later phase or step can trigger a cost invisible at entry.
+        // CR 614.12a: leave an optional life payment to the actual entry choice.
+        let original = &state.objects[&land];
+        if original
+            .base_trigger_definitions
+            .iter()
+            .any(|t| t.mode == TriggerMode::Phase)
+            || original.base_replacement_definitions.iter().any(|d| {
+                matches!(
+                    d.mode,
+                    ReplacementMode::MayCost {
+                        cost: AbilityCost::PayLife { .. },
+                        ..
+                    }
+                )
+            })
+        {
+            return Some(None);
+        }
         count(self.deadline, &mut self.work.entry_simulations)?;
         let mut next = state.clone();
         let actor = self.actor;
@@ -297,7 +328,6 @@ impl Forecast<'_> {
             return Some(None);
         }
         let mut named = false;
-        let mut declined = false;
         for _ in 0..2 {
             if self.deadline.expired() {
                 return None;
@@ -317,11 +347,6 @@ impl Forecast<'_> {
                     })
                     .max_by_key(Vec::len)
                     .map(|cards| GameAction::SelectCards { cards }),
-                WaitingFor::ReplacementChoice { player, .. } if *player == actor && !declined => {
-                    declined = true;
-                    count(self.deadline, &mut self.work.decline_queries)?;
-                    replacement::entry_payment_decline_action(&next, land, actor)
-                }
                 WaitingFor::NamedChoice {
                     player,
                     source: Some(src),
@@ -369,67 +394,6 @@ impl Forecast<'_> {
         };
         Some(Some((next, entry)))
     }
-}
-
-fn rider(state: &GameState, land: ObjectId, actor: PlayerId) -> LandRider {
-    for entry in &state.stack {
-        if entry.source_id != land || entry.controller != actor {
-            continue;
-        }
-        let StackEntryKind::TriggeredAbility { ability, .. } = &entry.kind else {
-            continue;
-        };
-        match &ability.effect {
-            Effect::Bounce {
-                target: target @ TargetFilter::Typed(t),
-                selection: BounceSelection::AtResolution,
-                ..
-            } if t.controller == Some(ControllerRef::You)
-                && t.type_filters == [TypeFilter::Land] =>
-            {
-                let pool = bounce::untargeted_battlefield_pool(state, ability, target);
-                if !pool.is_empty() {
-                    return LandRider::ReturnsLand {
-                        pool: if pool == [land] {
-                            ReturnPool::OnlyTheEntrant
-                        } else {
-                            ReturnPool::OtherLandsAvailable
-                        },
-                    };
-                }
-            }
-            Effect::Sacrifice {
-                target: TargetFilter::SelfRef,
-                ..
-            } => {
-                let Some(unless) = &ability.unless_pay else {
-                    continue;
-                };
-                let payment = if !matches!(unless.cost, AbilityCost::Mana { .. })
-                    || !matches!(unless.payer, TargetFilter::Controller)
-                {
-                    UnlessPayment::NotModeled
-                } else if costs::can_pay(
-                    state,
-                    actor,
-                    land,
-                    &unless.cost,
-                    &costs::PaymentScope::Resolution {
-                        ability,
-                        cost_move_root: costs::ResolutionCostMoveRoot::EffectPayCost,
-                        origin: ResolutionPaymentOrigin::FreshChoice,
-                    },
-                ) {
-                    UnlessPayment::Payable
-                } else {
-                    UnlessPayment::Unpayable
-                };
-                return LandRider::SacrificeUnless { payment };
-            }
-            _ => {}
-        }
-    }
-    LandRider::None
 }
 
 #[cfg(test)]

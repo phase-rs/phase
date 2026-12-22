@@ -3010,30 +3010,6 @@ pub(super) fn entry_payment(
     }
 }
 
-/// CR 614.12: project the declined life payment, without predicting the live choice.
-pub(crate) fn entry_payment_decline_action(
-    state: &GameState,
-    land: ObjectId,
-    actor: PlayerId,
-) -> Option<crate::types::actions::GameAction> {
-    let EntryPayment::Life {
-        declined: Some(EtbTapState::Tapped),
-        ..
-    } = entry_payment(state, land, actor)?
-    else {
-        return None;
-    };
-    crate::ai_support::candidate_actions(state)
-        .into_iter()
-        .map(|c| c.action)
-        .find(|a| {
-            matches!(
-                a,
-                crate::types::actions::GameAction::ChooseReplacement { index: 1 }
-            )
-        })
-}
-
 /// CR 614.12: estimate another hand land's entry on the current board.
 /// Assume this board persists to the next land drop. Other sources, ordering
 /// dependencies and changes of face make the estimate unavailable.
@@ -3066,8 +3042,24 @@ pub(crate) fn self_entry_tap_outlook(
                 Some(CommuteClass::EnterTapped)
             )
     };
-    let defs = obj.replacement_definitions.as_slice();
-    if has_entry_copy(defs) {
+    // CR 614.12: applicability can change by the next entry. Inspect even
+    // inactive definitions before consulting the current event.
+    let defs = obj.base_replacement_definitions.as_slice();
+    if has_entry_copy(defs)
+        || defs.iter().any(|d| {
+            self_moved(d)
+                && (!matches!(
+                    d.condition,
+                    None | Some(
+                        ReplacementCondition::UnlessControlsSubtype { .. }
+                            | ReplacementCondition::UnlessControlsOtherLeq { .. }
+                            | ReplacementCondition::UnlessControlsCountMatching { .. }
+                            | ReplacementCondition::UnlessControlsMatching { .. }
+                            | ReplacementCondition::UnlessMultipleOpponents
+                    )
+                ) || matches!(d.mode, ReplacementMode::MayCost { .. }))
+        })
+    {
         return None;
     }
     if defs.iter().any(|d| as_enters_choice_type(d).is_some())
@@ -3110,13 +3102,6 @@ pub(crate) fn self_entry_tap_outlook(
                     result = EtbTapState::Tapped;
                 }
             }
-            (
-                ReplacementMode::MayCost {
-                    cost: AbilityCost::PayLife { .. },
-                    decline: Some(a),
-                },
-                None,
-            ) if taps(a) => result = EtbTapState::Tapped,
             _ => return None,
         }
     }
@@ -45139,7 +45124,9 @@ mod land_development {
             assert_eq!(bare, full);
             assert_eq!(full.len(), expected);
             let forecast = super::self_entry_tap_outlook(r.state(), id, P0);
-            let expect = if name == "Thran Portal" || opponent == Some("Root Maze") {
+            let expect = if matches!(name, "Thran Portal" | "Blood Crypt")
+                || opponent == Some("Root Maze")
+            {
                 None
             } else if tapped {
                 Some(EtbTapState::Tapped)

@@ -2,7 +2,7 @@ use crate::support::shared_card_db;
 use engine::ai_support::legal_actions;
 use engine::ai_support::{
     analyze_land_plays, candidate_actions, CandidateAction, LandAnalysis, LandAnalysisLimits,
-    LandAnalysisWork, LandPlayFacts, LandRider, ReturnPool, UnlessPayment,
+    LandAnalysisWork, LandPlayFacts, LandSideEffects,
 };
 use engine::game::scenario::GameRunner;
 use engine::game::scenario::{GameScenario, P0, P1};
@@ -134,19 +134,14 @@ fn entry_candidates_and_real_play() {
         r.act(play).unwrap();
         match name {
             "Blood Crypt" => {
-                let WaitingFor::ReplacementChoice {
-                    player: P0,
-                    candidates,
-                    ..
-                } = &r.state().waiting_for
-                else {
-                    panic!()
-                };
-                let index = candidates
-                    .iter()
-                    .position(|c| c.description == "Decline")
-                    .unwrap();
-                r.act(GameAction::ChooseReplacement { index }).unwrap();
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::ReplacementChoice { player: P0, .. }
+                ));
+                let facts = analyze(&root);
+                assert!(matches!(facts.lands.as_slice(), [None]));
+                assert_eq!(facts.work.continuation_submissions, 0);
+                continue;
             }
             "Thriving Grove" | "Thriving Bluff" | "Thran Portal" => {
                 if name == "Thran Portal" && tapped {
@@ -211,7 +206,6 @@ fn entry_candidates_and_real_play() {
             // the named choice settles untapped and still gives no forecast.
             let facts = analyze(&root);
             assert!(matches!(facts.lands.as_slice(), [None]));
-            assert_eq!(facts.work.decline_queries, u32::from(tapped));
             assert_eq!(facts.work.continuation_submissions, u32::from(!tapped));
         } else if !(name == "Port Town" && witness == Some("Prairie Stream") && tapped) {
             let facts = analyze(&root);
@@ -224,9 +218,6 @@ fn entry_candidates_and_real_play() {
                 },
                 "{name}"
             );
-            if name == "Blood Crypt" {
-                assert_eq!(facts.work.decline_queries, 1);
-            }
         }
     }
 }
@@ -524,7 +515,8 @@ fn e4_outlook_and_e5_consumed_witness() {
         ("Thriving Bluff", vec![]),
         ("Thriving Grove", vec![]),
         ("Unclaimed Territory", vec![]),
-        ("Blood Crypt", vec![]),
+        ("Mistvault Bridge", vec![]),
+        ("Prairie Stream", vec![]),
         ("Port Town", vec![]),
         ("Foreboding Ruins", vec![]),
         ("Forest", vec![]),
@@ -543,13 +535,6 @@ fn e4_outlook_and_e5_consumed_witness() {
                 r.act(legal_actions(r.state()).into_iter().next().unwrap())
                     .unwrap();
             }
-            "Blood Crypt" => {
-                assert!(matches!(
-                    r.state().waiting_for,
-                    WaitingFor::ReplacementChoice { player: P0, .. }
-                ));
-                r.act(GameAction::ChooseReplacement { index: 1 }).unwrap();
-            }
             _ => {}
         }
         assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
@@ -567,6 +552,7 @@ fn e4_outlook_and_e5_consumed_witness() {
     for (board, name) in [
         (vec!["Island"], "Thran Portal"),
         (vec!["Island"; 2], "Thran Portal"),
+        (vec![], "Blood Crypt"),
         (vec![], "Tangled Florahedron"),
         (vec![], "Branchloft Pathway"),
         (vec!["Root Maze"], "Forest"),
@@ -665,7 +651,6 @@ fn review_filter_work() {
             entry_simulations: 2,
             cast_probes: 3,
             cast_checks: 9,
-            rider_queries: 2,
             outlook_queries: 2,
             ..Default::default()
         }
@@ -791,90 +776,58 @@ fn e6_new_casts() {
 }
 
 #[test]
-fn e7_riders_resolve() {
-    for (name, board, payment) in [
-        ("Gateway Plaza", vec![], UnlessPayment::Unpayable),
-        ("Gateway Plaza", vec!["Forest"; 2], UnlessPayment::Payable),
-        ("Karoo", vec!["Plains"], UnlessPayment::NotModeled),
-        ("Dromar's Cavern", vec!["Island"], UnlessPayment::NotModeled),
-        ("Command Bridge", vec!["Forest"], UnlessPayment::NotModeled),
-    ] {
-        let (mut r, ids) = position(&board, &[name]);
-        let id = ids[0];
-        let root = r.state().clone();
-        play(&mut r, id);
-        assert_eq!(r.state().stack.back().unwrap().source_id, id);
-        r.advance_until_stack_empty();
-        let pay = payment == UnlessPayment::Payable;
-        assert!(
-            matches!(
-                r.state().waiting_for,
-                WaitingFor::UnlessPayment { player: P0, .. }
-            ),
-            "{name}: {:?}",
-            r.state().waiting_for
-        );
-        r.act(GameAction::PayUnlessCost { pay }).unwrap();
-        assert_eq!(
-            r.state().objects[&id].zone,
-            if pay {
-                Zone::Battlefield
-            } else {
-                Zone::Graveyard
-            }
-        );
-        assert!(
-            r.state().stack.is_empty()
-                && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
-        );
-        assert_eq!(
-            fact(&analyze(&root), id).rider,
-            LandRider::SacrificeUnless { payment },
-            "{name}"
-        );
-    }
-    for (name, board) in [
-        ("Simic Growth Chamber", vec![]),
-        ("Simic Growth Chamber", vec!["Forest"]),
-        ("Arid Archway", vec!["Desert"]),
-    ] {
-        let (mut r, ids) = position(&board, &[name]);
-        let id = ids[0];
-        let root = r.state().clone();
-        play(&mut r, id);
-        assert_eq!(r.state().stack.back().unwrap().source_id, id);
-        r.advance_until_stack_empty();
-        let pool = if board.is_empty() {
-            assert_eq!(r.state().objects[&id].zone, Zone::Hand);
-            ReturnPool::OnlyTheEntrant
-        } else {
-            let other = root.battlefield[0];
-            assert!(
-                matches!(&r.state().waiting_for,WaitingFor::EffectZoneChoice{player:P0,cards,..} if cards.contains(&other)&&cards.contains(&id))
+fn side_effects_include_lethal_damage_after_hand_shrinks() {
+    for damage in [0, 2] {
+        let (mut r, ids) = position(&["Maro"], &["Island", "Forest", "Swamp"]);
+        let maro = r.state().battlefield[0];
+        r.state_mut()
+            .objects
+            .get_mut(&maro)
+            .unwrap()
+            .set_damage_marked(damage);
+        let facts = analyze(r.state());
+        assert_eq!(facts.lands.len(), 3);
+        for id in &ids {
+            assert_eq!(
+                fact(&facts, *id).side_effects,
+                LandSideEffects {
+                    changed_objects: usize::from(damage == 2),
+                    changed_life_totals: 0
+                }
             );
-            r.act(GameAction::SelectCards { cards: vec![other] })
-                .unwrap();
-            assert_eq!(r.state().objects[&other].zone, Zone::Hand);
-            assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
-            if name == "Arid Archway" {
-                assert!(matches!(
-                    r.state().waiting_for,
-                    WaitingFor::SurveilChoice { player: P0, .. }
-                ));
-                r.act(GameAction::SelectCards { cards: vec![] }).unwrap();
-            }
-            ReturnPool::OtherLandsAvailable
-        };
-        assert!(
-            r.state().stack.is_empty()
-                && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
-        );
-        assert_eq!(r.state().players[0].lands_played_this_turn, 1);
+        }
+        play(&mut r, ids[0]);
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        // CR 704.5g: two marked damage become lethal at two toughness.
         assert_eq!(
-            fact(&analyze(&root), id).rider,
-            LandRider::ReturnsLand { pool }
+            r.state().objects[&maro].zone,
+            if damage == 2 {
+                Zone::Graveyard
+            } else {
+                Zone::Battlefield
+            }
         );
     }
+}
+
+#[test]
+fn phase_and_inactive_turn_conditions_are_fenced() {
+    let (r, ids) = position(&[], &["Glimmervoid", "Restless Ridgeline"]);
+    let a = analyze(r.state());
+    assert_eq!(a.lands.len(), 2);
+    assert_eq!(
+        a.lands.iter().flatten().map(|f| f.land).collect::<Vec<_>>(),
+        [ids[1]]
+    );
+    let (mut r, ids) = position(&[], &["Starting Town", "Mistvault Bridge"]);
+    r.state_mut().players[0].turns_taken = 3;
+    let a = analyze(r.state());
+    assert_eq!(fact(&a, ids[0]).entry, EtbTapState::Untapped);
+    assert_eq!(fact(&a, ids[0]).tapped_left_behind, Some(1));
+    assert_eq!(fact(&a, ids[1]).tapped_left_behind, None);
 }
 
 #[test]
@@ -977,13 +930,11 @@ fn e9_limits_and_work() {
     assert_eq!(
         a.work,
         LandAnalysisWork {
-            entry_simulations: 4,
-            continuation_submissions: 2,
-            cast_probes: 4,
-            cast_checks: 17,
-            rider_queries: 4,
-            decline_queries: 1,
-            outlook_queries: 12
+            entry_simulations: 3,
+            continuation_submissions: 1,
+            cast_probes: 3,
+            cast_checks: 13,
+            outlook_queries: 3
         }
     );
 }

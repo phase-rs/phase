@@ -122,6 +122,16 @@ fn spell_mana_value(ctx: &PolicyContext<'_>) -> Option<u32> {
 /// Maximum mana value among instant-speed spells in the player's hand.
 /// Considers instants and creatures with Flash.
 fn instant_speed_mana_needed(state: &GameState, player: PlayerId) -> usize {
+    instant_speed_spells(state, player)
+        .map(|obj| obj.mana_cost.mana_value() as usize)
+        .max()
+        .unwrap_or(0)
+}
+
+pub(super) fn instant_speed_spells(
+    state: &GameState,
+    player: PlayerId,
+) -> impl Iterator<Item = &engine::game::game_object::GameObject> {
     state.players[player.0 as usize]
         .hand
         .iter()
@@ -130,9 +140,6 @@ fn instant_speed_mana_needed(state: &GameState, player: PlayerId) -> usize {
             obj.card_types.core_types.contains(&CoreType::Instant)
                 || (obj.card_types.core_types.contains(&CoreType::Creature) && has_flash(obj))
         })
-        .map(|obj| obj.mana_cost.mana_value() as usize)
-        .max()
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
