@@ -335,26 +335,6 @@ describe("StackDisplay all-targets-illegal hold", () => {
     hold.cancel();
   });
 
-  it("counts a group's failed member out before the board commits and keeps the group playable", () => {
-    setGameStoreForTest({
-      gameState: makeState({
-        stack: [boltEntry, kavuEntry, sorcEntry],
-        groups: [{ representative: BOLT, member_ids: [BOLT, KAVU, SORC], count: 3 }],
-      }),
-    });
-    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
-    expect(screen.getByTestId("stack-group-count")).toHaveTextContent("×3");
-    let hold!: TargetsIllegalHold;
-    act(() => { hold = holdTargetsIllegal(SORC, 1)!; });
-
-    expect(shownCount()).toBe("2");
-    expect(screen.getByTestId("stack-group-count")).toHaveTextContent("×2");
-    expect(row(BOLT)).not.toHaveAttribute("inert");
-    expect(cardWrapper(BOLT).style.filter).toBe("");
-    expect(screen.getAllByText("All targets illegal")).toHaveLength(1);
-    hold.cancel();
-  });
-
   describe("with owner printings", () => {
     // Lightning Bolt: "Lightning Bolt deals 3 damage to any target." The second
     // copy has another printing, so owner printings unfold the pairs it is in.
@@ -396,6 +376,21 @@ describe("StackDisplay all-targets-illegal hold", () => {
         expect(row(other)).not.toHaveAttribute("inert");
       }
     };
+
+    it("counts a folded group's failed member out before the board commits and keeps the group playable", () => {
+      setGameStoreForTest({ gameState: boltState([FIRST, SECOND, THIRD]) });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      expect(screen.getByTestId("stack-group-count")).toHaveTextContent("×3");
+      let hold!: TargetsIllegalHold;
+      act(() => { hold = holdTargetsIllegal(THIRD, 1)!; });
+
+      expect(shownCount()).toBe("2");
+      expect(screen.getByTestId("stack-group-count")).toHaveTextContent("×2");
+      expect(row(FIRST)).not.toHaveAttribute("inert");
+      expect(cardWrapper(FIRST).style.filter).toBe("");
+      expect(screen.getAllByText("All targets illegal")).toHaveLength(1);
+      hold.cancel();
+    });
 
     it("keeps the engine's order when a folded group splits during a hold", () => {
       setGameStoreForTest({ gameState: boltState([FIRST, SECOND], [THIRD], [FAILED]) });

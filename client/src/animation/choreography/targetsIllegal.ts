@@ -1,7 +1,6 @@
 import type { GameEvent, ObjectId } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { scrollportRect } from "../../utils/visibleRect.ts";
 import {
   holdTargetsIllegal,
   showTargetsIllegalNotice,
@@ -9,34 +8,11 @@ import {
   type TargetsIllegalRect,
 } from "../targetsIllegalCues.ts";
 import { holdFlightVeil } from "../presenters/flightVeilHold.ts";
+import { visibleSlotBand } from "../stackAnchor.ts";
 import type { ChoreographyContext } from "../presenters/types.ts";
 import type { AnimationEvent, AnimationStep, StepEffect } from "../types.ts";
 
 const MIN_VISIBLE_PX = 8;
-const CLIPPING_OVERFLOW: Record<string, true> = { auto: true, clip: true, hidden: true, scroll: true };
-
-function visibleAmount(element: HTMLElement, rect: DOMRect): number {
-  let left = Math.max(rect.left, 0);
-  let top = Math.max(rect.top, 0);
-  let right = Math.min(rect.right, window.innerWidth || Number.POSITIVE_INFINITY);
-  let bottom = Math.min(rect.bottom, window.innerHeight || Number.POSITIVE_INFINITY);
-  for (let node = element.parentElement; node !== null; node = node.parentElement) {
-    const style = getComputedStyle(node);
-    const clipsX = CLIPPING_OVERFLOW[style.overflowX] === true;
-    const clipsY = CLIPPING_OVERFLOW[style.overflowY] === true;
-    if (!clipsX && !clipsY) continue;
-    const port = scrollportRect(node);
-    if (clipsX) {
-      left = Math.max(left, port.left);
-      right = Math.min(right, port.right);
-    }
-    if (clipsY) {
-      top = Math.max(top, port.top);
-      bottom = Math.min(bottom, port.bottom);
-    }
-  }
-  return Math.min(right - left, bottom - top);
-}
 
 function visibleStackCard(objectId: ObjectId): { element: HTMLElement; rect: DOMRect } | null {
   const entries = document.querySelectorAll<HTMLElement>(
@@ -46,7 +22,8 @@ function visibleStackCard(objectId: ObjectId): { element: HTMLElement; rect: DOM
     if (element.hasAttribute("data-stack-departing")) continue;
     const rect = element.getBoundingClientRect();
     if (!(rect.width > 0) || !(rect.height > 0)) continue;
-    if (visibleAmount(element, rect) >= MIN_VISIBLE_PX) return { element, rect };
+    const visible = visibleSlotBand(element, rect);
+    if (Math.min(visible.width, visible.height) >= MIN_VISIBLE_PX) return { element, rect };
   }
   return null;
 }
