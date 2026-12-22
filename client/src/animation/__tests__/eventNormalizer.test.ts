@@ -357,7 +357,7 @@ describe("normalizeEvents", () => {
           buildGameObject({
             id: 10,
             zone: "Battlefield",
-            ...(merged ? { merge_kind: "Meld", merged_components: [10, 11] } : {}),
+            ...(merged ? { merge_kind: "Meld" as const, merged_components: [10, 11] } : {}),
           }),
           buildGameObject({ id: 11, zone: "Battlefield" }),
         ),
