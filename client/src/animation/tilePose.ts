@@ -11,13 +11,16 @@ export function tileZoom(tile: HTMLElement): number {
   return (box && box.getBoundingClientRect().width / box.offsetWidth) || 1;
 }
 
-/** The angle a tile is painted at, in degrees; an attachment also leans with its host. */
+/**
+ * The angle a tile stands at, in degrees; an attachment also leans with its host.
+ * Read from what `PermanentCard` turns the tile by, not from its `transform`:
+ * framer-motion's layout measurement takes the rotation off every card until the
+ * next frame, and an update is presented before that frame.
+ */
 export function tileAngle(tile: HTMLElement): number {
   let angle = 0;
   for (let element: HTMLElement | null = tile; element; element = element.parentElement) {
-    if (!element.hasAttribute("data-permanent-card")) continue;
-    const matrix = /^matrix(?:3d)?\(([^,]+),([^,]+)/.exec(window.getComputedStyle(element).transform);
-    if (matrix) angle += (Math.atan2(Number(matrix[2]), Number(matrix[1])) * 180) / Math.PI;
+    if (element.hasAttribute("data-permanent-card")) angle += Number(element.dataset.tapAngle ?? 0);
   }
   return angle;
 }

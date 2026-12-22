@@ -8,8 +8,8 @@ describe("a board tile's pose", () => {
   it("reads an attached card's lean together with its host's, and the scale off the box around them", () => {
     document.body.innerHTML = `
       <div id="row">
-        <div data-permanent-card="1" style="transform: matrix(0, 1, -1, 0, 0, 0)">
-          <div><div data-permanent-card="2" id="attached"></div></div>
+        <div data-permanent-card="1" data-tap-angle="90" style="transform: none">
+          <div><div data-permanent-card="2" data-tap-angle="8" id="attached"></div></div>
         </div>
       </div>`;
     const row = document.getElementById("row")!;
@@ -17,7 +17,8 @@ describe("a board tile's pose", () => {
     Object.defineProperty(row, "offsetWidth", { value: 300 });
     const attached = document.getElementById("attached")!;
 
-    expect(tileAngle(attached)).toBeCloseTo(90);
+    // As while the layout is measured: the tiles are turned, their transforms bare.
+    expect(tileAngle(attached)).toBeCloseTo(98);
     expect(tileZoom(attached)).toBeCloseTo(0.5);
   });
 });
