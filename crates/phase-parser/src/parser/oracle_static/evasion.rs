@@ -9,7 +9,7 @@ use crate::parser::oracle_nom::defender_exception::DefenderExceptionSegment;
 use crate::parser::oracle_nom::target::{controller_phrase_among_mixed_case, ControllerPhrase};
 use crate::parser::oracle_target::scope_target_spell_phrase;
 #[allow(unused_imports)]
-use crate::types::ability::AttachmentReferent;
+use crate::types::ability::{AttachmentReferent, DamageAssignmentBasis};
 
 /// CR 509.1b / CR 702.111b: "<N> or more creatures" minimum-blocker phrase.
 /// Composed from `parse_number` + `tag(" or more creatures")`.
@@ -2159,7 +2159,7 @@ pub(crate) fn try_parse_compound_subtypes(
 /// rather than <poss> power" predicate. CR 510.1a is the default ("assigns combat
 /// damage equal to its power"); this is a continuous rule-modification effect
 /// (CR 613.11) that substitutes toughness for power. All surface forms map to the
-/// same [`ContinuousModification::AssignDamageFromToughness`] rule.
+/// same [`ContinuousModification::AssignDamageFrom`] rule (basis `Toughness`).
 ///
 /// The phrase is decoupled into two independent axes rather than enumerated as
 /// whole-string permutations:
@@ -2192,8 +2192,8 @@ pub(crate) fn parse_assigns_damage_from_toughness_predicate(input: &str) -> Orac
     .parse(input)
 }
 
-/// CR 510.1c: Parse "each creature [you control] [with condition] assigns combat damage
-/// equal to its toughness rather than its power" patterns.
+/// CR 510.1a + CR 101.1: Parse "each creature [you control] [with condition] assigns combat
+/// damage equal to its toughness rather than its power" patterns.
 ///
 /// Supports Oracle patterns:
 /// - "each creature you control assigns combat damage equal to its toughness..."
@@ -2208,7 +2208,7 @@ pub(crate) fn parse_assigns_damage_from_toughness(
     let suffix = "assigns combat damage equal to its toughness rather than its power";
     let suffix_alt = "assign combat damage equal to their toughness rather than their power";
 
-    // CR 510.1c: Self-referential variant — "This creature assigns..." or
+    // CR 510.1a + CR 101.1: Self-referential variant — "This creature assigns..." or
     // the canonical "~ assigns..." form (post-self-noun normalization).
     if let Some(rest) =
         nom_tag_lower(lower, lower, "this creature ").or_else(|| nom_tag_lower(lower, lower, "~ "))
@@ -2218,7 +2218,9 @@ pub(crate) fn parse_assigns_damage_from_toughness(
             return Some(
                 StaticDefinition::continuous()
                     .affected(TargetFilter::SelfRef)
-                    .modifications(vec![ContinuousModification::AssignDamageFromToughness])
+                    .modifications(vec![ContinuousModification::AssignDamageFrom {
+                        basis: DamageAssignmentBasis::Toughness,
+                    }])
                     .description(text.to_string()),
             );
         }
@@ -2268,7 +2270,53 @@ pub(crate) fn parse_assigns_damage_from_toughness(
     Some(
         StaticDefinition::continuous()
             .affected(TargetFilter::Typed(filter))
-            .modifications(vec![ContinuousModification::AssignDamageFromToughness])
+            .modifications(vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness,
+            }])
+            .description(text.to_string()),
+    )
+}
+
+/// CR 510.1a + CR 101.1 + CR 613.11: Parse the self-referential combat-damage
+/// assignment rule "~ assigns combat damage as though <poss> power were
+/// positive" and its conditional printed form "If ~'s power is negative, <nom>
+/// assigns combat damage as though <poss> power were positive" (Zimone the
+/// Calculating; Loot, the Anomaly). Both forms map to the same continuous rule
+/// modification: for nonnegative power the positive-magnitude rule equals power,
+/// so the leading negative-power guard is semantically redundant and the single
+/// typed modification covers both. Does not alter the creature's power.
+pub(crate) fn parse_assigns_damage_as_though_power_positive(
+    tp: &TextPair<'_>,
+    text: &str,
+) -> Option<StaticDefinition> {
+    type VE<'a> = OracleError<'a>;
+    let lower = tp.lower.trim().trim_end_matches('.').trim();
+    let self_ref = || alt((tag::<_, _, VE<'_>>("~"), tag("this creature")));
+    let self_possessive = || alt((tag::<_, _, VE<'_>>("~'s"), tag("this creature's")));
+    let bare = (
+        self_ref(),
+        tag(" assigns combat damage as though "),
+        parse_possessive_pronoun,
+        tag(" power were positive"),
+    );
+    let conditional = (
+        tag("if "),
+        alt((self_possessive(), parse_possessive_pronoun)),
+        tag(" power is negative, "),
+        alt((self_ref(), parse_nominative_pronoun)),
+        tag(" assigns combat damage as though "),
+        parse_possessive_pronoun,
+        tag(" power were positive"),
+    );
+    all_consuming(alt((value((), conditional), value((), bare))))
+        .parse(lower)
+        .ok()?;
+    Some(
+        StaticDefinition::continuous()
+            .affected(TargetFilter::SelfRef)
+            .modifications(vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::PositivePower,
+            }])
             .description(text.to_string()),
     )
 }
@@ -2327,7 +2375,9 @@ pub(crate) fn parse_attached_assigns_damage_from_toughness(
             .affected(TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![attachment_prop, condition_prop]),
             ))
-            .modifications(vec![ContinuousModification::AssignDamageFromToughness])
+            .modifications(vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness,
+            }])
             .description(text.to_string()),
     )
 }

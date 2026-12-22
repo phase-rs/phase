@@ -55,11 +55,14 @@
 //! actions: the scenario runner's cast / activation builders for ordinary flow,
 //! and one explicit step for each prompt a test observes.
 
-use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::ai_support::legal_actions_for_viewer;
+use engine::game::derived_views::ClientGameStateRef;
+use engine::game::game_object::{DisplaySource, ObjectIncarnationRefExt};
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::token_presets::known_token_preset_by_id;
 use engine::types::ability::{
     AbilityDefinition, AbilityProvenance, ActivationRestriction, AnnouncedThisAbility,
     CharacteristicSetRef, ContinuousModification, ControllerRef, Effect, ResolvedAbility,
@@ -81,7 +84,7 @@ use engine::types::statics::{ActivationExemption, CostModifyMode, StaticMode};
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{install_synthetic_card_db, shared_card_db};
 
 const LIKENESS_ORACLE: &str = "Flying\n{T}: Draw a card, then discard a card.\n{X}: This creature becomes a copy of target creature card in your graveyard with mana value X, except it has flying and this ability. Activate only as a sorcery.";
 
@@ -599,6 +602,160 @@ fn murder_to_optional(runner: &mut GameRunner, murder: ObjectId, target: ObjectI
 // ---------------------------------------------------------------------------
 // Printed holders (parser rows of run 1, now on the scenario runner)
 // ---------------------------------------------------------------------------
+
+fn activation_preview(state: &GameState, id: ObjectId, slots: &[usize]) -> serde_json::Value {
+    let actions = legal_actions_for_viewer(state, P0).2;
+    for &slot in slots {
+        assert!(
+            actions[&id].iter().any(|action| matches!(action,
+                GameAction::ActivateAbility { source_id, ability_index, .. }
+                    if *source_id == id && *ability_index == slot
+            )),
+            "expected an offered activation at {id:?} slot {slot}"
+        );
+    }
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(state, Some(P0))).unwrap();
+    wire["derived"]["activation_preview_text"][id.0.to_string()].clone()
+}
+
+#[test]
+fn activation_preview_follows_the_retained_looter_slot_and_current_face() {
+    const COPY: &str = "{X}: ~ becomes a copy of target creature card in your graveyard with mana value X, except it has flying and this ability. Activate only as a sorcery.";
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool(ManaType::Colorless, 8));
+    let looter = printed(&mut scenario, P0, "Likeness Looter", Zone::Battlefield);
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let doll = printed(&mut scenario, P0, "Twitching Doll", Zone::Graveyard);
+    let other = printed(&mut scenario, P0, "Likeness Looter", Zone::Graveyard);
+    let mut runner = scenario.build();
+    let db = shared_card_db().unwrap();
+    let faces = ["Likeness Looter", "Grizzly Bears", "Twitching Doll"]
+        .map(|name| db.get_face_by_name(name).unwrap().clone());
+    install_synthetic_card_db(runner.state_mut(), &faces);
+
+    let without_db = |runner: &GameRunner, index| {
+        let mut state = runner.state().clone();
+        state.card_db = None;
+        activation_preview(&state, looter, &[index])
+    };
+    assert_eq!(copy_ability_index(&runner, looter), Some(1));
+    assert!(activation_preview(runner.state(), looter, &[1]).is_null());
+    assert!(without_db(&runner, 1).is_null());
+
+    // CR 707.9a: flying and the announced activation survive each copy.
+    // CR 602.5d: activate again in main phase with priority and an empty stack.
+    for (index, target) in [(1, bears), (0, doll), (2, other)] {
+        let image = runner.state().objects[&target].printed_ref.clone().unwrap();
+        runner
+            .activate(looter, index)
+            .x(2)
+            .target_object(target)
+            .resolve();
+        assert_completed(&runner);
+        assert_priority(&runner, P0);
+        let copy = &runner.state().objects[&looter];
+        assert_eq!(copy.printed_ref.as_ref(), Some(&image));
+        assert!(copy.has_keyword(&Keyword::Flying));
+        if target == bears {
+            assert_eq!(
+                (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+                (Some(2), Some(2))
+            );
+            assert_eq!(retained_copy_ability(&runner, looter), Some(0));
+            let expected = serde_json::json!({"0": COPY});
+            assert_eq!(activation_preview(runner.state(), looter, &[0]), expected);
+            assert_eq!(without_db(&runner, 0), expected);
+        } else if target == doll {
+            assert_eq!(retained_copy_ability(&runner, looter), Some(2));
+            assert_eq!(&copy.abilities[..2], &faces[2].abilities[..]);
+            assert_eq!(
+                activation_preview(runner.state(), looter, &[0, 1, 2]),
+                serde_json::json!({"2": COPY})
+            );
+        } else {
+            // CR 113.2c: both instances work, but the image already explains both.
+            assert_eq!(copy_ability_count(&runner, looter), 2);
+            assert!(activation_preview(runner.state(), looter, &[1, 2]).is_null());
+        }
+    }
+}
+
+#[test]
+fn activation_preview_keeps_volrath_text_on_a_soldier_image() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut mana = pool(ManaType::Colorless, 3);
+    mana.extend(pool(ManaType::White, 1));
+    mana.extend(pool(ManaType::Green, 1));
+    scenario.with_mana_pool(P0, mana);
+    let volrath = printed(
+        &mut scenario,
+        P0,
+        "Volrath, the Shapestealer",
+        Zone::Battlefield,
+    );
+    let alarm = printed(&mut scenario, P0, "Raise the Alarm", Zone::Hand);
+    let growth = printed(&mut scenario, P0, "Battlegrowth", Zone::Hand);
+    let mut runner = scenario.build();
+    let db = shared_card_db().unwrap();
+    let faces = [
+        "Volrath, the Shapestealer",
+        "Raise the Alarm",
+        "Battlegrowth",
+    ]
+    .map(|name| db.get_face_by_name(name).unwrap().clone());
+    install_synthetic_card_db(runner.state_mut(), &faces);
+
+    runner.cast(alarm).resolve();
+    assert_completed(&runner);
+    assert_priority(&runner, P0);
+    let soldiers: Vec<_> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| runner.state().objects[id].is_token)
+        .collect();
+    assert_eq!(soldiers.len(), 2);
+    let soldier = soldiers[0];
+    let image = runner.state().objects[&soldier]
+        .token_image_ref
+        .clone()
+        .unwrap();
+    let preset = known_token_preset_by_id(&image.preset_id).unwrap();
+    assert_eq!(preset.token_image_ref.as_ref(), Some(&image));
+    assert_eq!(preset.rules_text, None);
+    runner.cast(growth).target_object(soldier).resolve();
+    assert_completed(&runner);
+    assert_priority(&runner, P0);
+
+    // CR 111.3 + CR 707.2 + CR 707.9a: the Soldier has no printed text.
+    // Volrath keeps its activation and does not copy the target's counter.
+    runner.activate(volrath, 0).target_object(soldier).resolve();
+    assert_completed(&runner);
+    assert_priority(&runner, P0);
+    assert_eq!(
+        runner.state().objects[&soldier]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+    let copy = &runner.state().objects[&volrath];
+    assert_eq!(
+        (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+        (Some(7), Some(5))
+    );
+    assert_eq!(copy.card_types.subtypes, ["Soldier"]);
+    assert_eq!(copy.display_source, DisplaySource::Token);
+    assert_eq!(copy.token_image_ref.as_ref(), Some(&image));
+    assert_eq!(retained_copy_ability(&runner, volrath), Some(0));
+    let expected = serde_json::json!({"0": "{1}: Until your next turn, ~ becomes a copy of target creature with a counter on it, except it's 7/5 and it has this ability."});
+    assert_eq!(activation_preview(runner.state(), volrath, &[0]), expected);
+    let mut no_image = runner.state().clone();
+    no_image.objects.get_mut(&volrath).unwrap().token_image_ref = None;
+    assert_eq!(activation_preview(&no_image, volrath, &[0]), expected);
+}
 
 /// CR 707.9a + CR 707.2 + CR 602.5d: Likeness Looter becomes a copy of a
 /// graveyard creature card, keeps flying and its {X} ability, loses the {T} loot

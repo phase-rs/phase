@@ -294,7 +294,7 @@ it("paints the physical pool copy and preserves the deck-side presentation", asy
       {(["sideboard", "deck"] as const).map((zone) => (
         <div key={zone} data-zone={zone}>
           <CardPoolBoard deckOnlyIds={NO_DECK_ONLY_IDS} zone={zone} pool={pool} poolGroups={view(pool).pool_groups}
-            workspace={workspace} preferences={{ sort: "cmc", columnCount: 3, rows: "one", showHeaders: true }}
+            workspace={workspace} preferences={{ sort: "cmc", order: "none", columnCount: 3, rows: "one", showHeaders: true }}
             cardPreviewMode="none" cardPreviewHoverDelayMs={0}
             onWorkspaceChange={vi.fn()} onPreferencesChange={vi.fn()}
           />

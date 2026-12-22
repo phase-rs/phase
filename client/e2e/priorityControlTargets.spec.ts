@@ -30,11 +30,11 @@ const handForest = {
   trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
   replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1,
 };
-function stateFor(seats: number) {
+function stateFor(seats: number, phase = "PreCombatMain") {
   const ids = Array.from({ length: seats }, (_, id) => id);
   return {
     ...native,
-    turn_number: 2, active_player: 0, phase: "PreCombatMain",
+    turn_number: 2, active_player: 0, phase,
     ...(seats > 2 ? {
       format_config: { ...(native.format_config as Record<string, unknown>), format: "FreeForAll", starting_life: 40, min_players: 2, max_players: seats },
     } : {}),
@@ -52,27 +52,32 @@ const database = {
   },
 };
 
-async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | "closed"): Promise<Locator> {
+async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | "closed", phase?: string, railScale = 1, chip = true): Promise<Locator> {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript((logPanelLastChoice) => {
+  await page.addInitScript(({ logPanelLastChoice, railScale }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0, masterVolume: 0,
         sfxVolume: 0, musicVolume: 0, priorityPassingMode: "FullControl", cardPreviewMode: "side", boardBackground: "none",
         ...(logPanelLastChoice ? { logPanelLastChoice } : {}),
+        ...(railScale !== 1 ? {
+          flexLayout: { activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale }, cellAlign: {} },
+        } : {}),
       },
     }));
-  }, logPanelLastChoice);
+  }, { logPanelLastChoice, railScale });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(stateFor(seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(stateFor(seats, phase)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   const control = page.getByTestId("bar-mode-chip").filter({ visible: true });
-  await expect(control).toBeVisible();
+  // A screen whose chip shows elsewhere waits for the board instead.
+  if (chip) await expect(control).toBeVisible();
+  else await expect(page.locator(CURRENT).first()).toBeAttached();
   return control;
 }
 
@@ -133,8 +138,8 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       expect(await rows.evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-checked")))).toEqual(["true", "false", "false", "false"]);
       await expect(menu.getByText("✓", { exact: true }).filter({ visible: true })).toHaveCount(1);
       for (const row of await rows.all()) {
-        // Nearest-edge scrolling can round a fractional row bottom out of the
-        // scrollport. Aim for the centre and require the entire row on screen.
+        // Nearest-edge scrolling can round a fractional row bottom out of the scrollport.
+        // Aim for the centre and require the entire row on screen.
         await row.evaluate((item) => item.scrollIntoView({ block: "center" }));
         await expect(row).toBeInViewport({ ratio: 1 });
         await expect(row).toHaveAccessibleDescription(/\S/);
@@ -181,17 +186,37 @@ test.describe("touch-tablet reach", () => {
         await expect(rows).toHaveCount(4);
         await expectReach44(rows);
         await page.keyboard.press("Escape");
-        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
         const undo = page.locator("[data-undo-button]");
         await expect(undo).toBeVisible();
         await expectReach44(undo);
-        const current = bar.locator('[data-phase-current="true"]:visible');
+        const current = bar.locator(CURRENT).filter({ visible: true });
         await expect(current).toHaveCount(1);
         await expect(current).toBeVisible();
         await expectReach44(current);
         const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
+        // At the strip's tightest fits the steps sit in group tiles (the mains stay single), or all behind one tile: such a step is the same
+        // stop button one tap further, in its group's menu. Each group tile, and every member in its menu, is a 44px target; all eleven
+        // steps are reached once, whichever way the bar arranges them.
+        const groups = bar.locator("button[data-phase-group]").filter({ visible: true });
+        if (await groups.count()) {
+          if (await tiles.count()) await expectReach44(tiles);
+          await expectReach44(groups);
+          const seen = new Set(await tiles.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-phase"))));
+          for (let index = 0; index < await groups.count(); index++) {
+            await groups.nth(index).click();
+            const members = page.locator('[data-testid="two-mains-group-members"], [data-testid="bar-phase-stops"]').getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
+            await expect(members).not.toHaveCount(0);
+            await expectReach44(members);
+            for (const phase of await members.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-phase")))) seen.add(phase);
+            await page.keyboard.press("Escape");
+            // The menu fades out before it unmounts: wait, or the next group's members are counted with this one's.
+            await expect(members).toHaveCount(0);
+          }
+          expect(seen.size, "the eleven steps, once each").toBe(11);
+        } else {
         await expectReach44(tiles);
-        const overflow = bar.getByRole("button", { name: /Open phase stop settings\.$|^Show more bar details$/ }).filter({ visible: true });
+        const overflow = bar.getByRole("button", { name: /Open phase stop settings\.$|^Steps(?:: \d+)?$/ }).filter({ visible: true });
         if (await overflow.count()) {
           await overflow.first().click();
           const stops = page.getByTestId("bar-phase-stops").getByRole("button");
@@ -199,6 +224,7 @@ test.describe("touch-tablet reach", () => {
           await expectReach44(stops);
         } else {
           await expect(tiles).toHaveCount(11);
+        }
         }
         await page.keyboard.press("Escape");
         await undo.click();
@@ -248,3 +274,107 @@ for (const [width, height] of [[1440, 900], [1920, 1080]] as const) {
     expect(missed).toBe(0);
   });
 }
+
+/** The current step's tile: `data-phase-now` in the slim bar (its one marked tile), `data-phase-current` in the rail and stacked strips. */
+const CURRENT = "[data-phase-current='true'], [data-phase-now='true']";
+
+/** Every tick in the page, and whether it is painted on the tile that owns it. */
+const ticks = (page: Page) => page.locator(".phase-tick").evaluateAll((marks) => marks.map((mark) => {
+  const tile = mark.closest("[data-phase-current='true'], [data-phase-now='true']");
+  return {
+    name: tile?.getAttribute("aria-label")?.split(".")[0] ?? "no tile",
+    // The docked strip does not draw the tick (index.css: `[data-player-bar-slot] .phase-tick { display: none }`, as on the approved
+    // 6183 build): its tiles carry none. Every other layout keeps main's tick, painted on the tile that owns it.
+    drawn: getComputedStyle(mark).display !== "none",
+  };
+}));
+
+for (const { name, width, height, strip, railScale } of [
+  { name: "the slim bar", width: 1440, height: 900, strip: "[data-player-bar-layout]" },
+  { name: "the 4K slim bar", width: 3840, height: 2160, strip: "[data-player-bar-layout]" },
+  { name: "the short desktop's groups", width: 1280, height: 450, strip: "[data-testid='hud-phase-groups']" },
+  { name: "the rail's combat strip", width: 900, height: 740, strip: "[data-flex-zone='actionRail'] [data-combat-phase-indicator]" },
+  { name: "a shrunk rail's combat strip", width: 900, height: 740, strip: "[data-flex-zone='actionRail'] [data-combat-phase-indicator]", railScale: 0.7 },
+]) {
+  test(`a combat step's one tick belongs to its tile in ${name}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadControl(page, 2, "closed", "BeginCombat", railScale);
+    const current = page.locator(strip).locator(CURRENT).filter({ visible: true });
+    await expect(current).toHaveCount(1);
+    const label = (await current.getAttribute("aria-label"))!.split(".")[0];
+    // The slim bar's tiles carry no tick at all (its current tile is marked by the gliding highlight); the rail's and stacked strips
+    // keep main's one mark, painted. Either way: never more than the one, and on the current tile.
+    const slim = strip === "[data-player-bar-layout]";
+    await expect.poll(() => ticks(page)).toEqual(slim ? [] : [{ name: label, drawn: true }]);
+    expect(await current.evaluate((tile) => tile.querySelectorAll(".phase-tick").length)).toBe(slim ? 0 : 1);
+  });
+}
+
+// The strips show by CSS breakpoints in rem; at another default font size those differ from the
+// 1024px a width check in script reads. The one tick still sits on the current tile that shows, or
+// there is none. 900x740: the rail's strip; 1100x450 (a short desktop): the stacked row; 1200x740
+// at 20px: the slim bar and the rail's strip both show, and only one of them has the tick.
+for (const [width, height, fontSize, exactlyOne] of [[900, 740, 16, true], [900, 740, 12, false], [1100, 450, 16, true], [1100, 450, 20, false], [1200, 740, 20, false]] as const) {
+  test(`at ${width}x${height} with a ${fontSize}px default font, the only tick is on the current tile that shows`, async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: fontSize, fixed: fontSize } });
+    await page.setViewportSize({ width, height });
+    await loadControl(page, 2, "closed", "BeginCombat", 1, false);
+    // The breakpoint really moved: 64rem is 1024px only at a 16px default.
+    expect(await page.evaluate(() => matchMedia("(width < 64rem)").matches)).toBe(width < 64 * fontSize);
+    const placed = () => page.locator(".phase-tick").evaluateAll((marks, current) => marks.map((mark) =>
+      mark.closest(current)?.checkVisibility() ?? false), CURRENT);
+    if (exactlyOne) await expect.poll(placed).toEqual([true]);
+    else {
+      await page.waitForTimeout(300);
+      const now = await placed();
+      expect(now.filter((shown) => !shown), "a tick on a hidden tile").toEqual([]);
+      expect(now.length).toBeLessThanOrEqual(1);
+    }
+  });
+}
+
+// A portrait phone shows no strip; a landscape phone is a short screen, where the rail's
+// strip hides itself and the status row's chip names the step. Neither keeps a tick.
+for (const [width, height] of [[390, 844], [812, 375]] as const) {
+  test(`a ${width}x${height} phone with no inline strip has no tick, and opening its stop sheet adds none`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadControl(page, 2, "closed", "BeginCombat");
+    await expect(page.locator(".phase-tick")).toHaveCount(0);
+    await page.getByRole("button", { name: /^Current phase:/ }).filter({ visible: true }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(page.locator(".phase-tick")).toHaveCount(0);
+  });
+}
+
+test("the bar and the priority controls stay mounted while the inline stops give way and return", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const chip = await loadControl(page, 2, "closed", "BeginCombat");
+  const bar = page.locator("[data-player-bar-layout]");
+  const stops = bar.getByTestId("bar-phase-tiles").getByRole("button").filter({ visible: true });
+  const pass = page.getByRole("button", { name: "End turn", exact: true });
+  for (const node of [bar, chip, pass]) await node.evaluate((element) => element.setAttribute("data-same-node", ""));
+  for (const [width, inline] of [[1920, true], [1024, false], [1920, true]] as const) {
+    await page.setViewportSize({ width, height: 1080 });
+    // At 1024 the eleven steps fold into five tiles (the two mains and three group tiles); none is hidden.
+    await expect(stops).toHaveCount(inline ? 11 : 5);
+    // Nothing is painted, and any mark is on the current tile that shows, not on the arrangement the resize hid.
+    await expect.poll(async () => (await ticks(page)).filter((tick) => tick.drawn).length).toBe(0);
+    expect((await ticks(page)).length).toBeLessThanOrEqual(1);
+    const shown = bar.locator(CURRENT).filter({ visible: true });
+    await expect(shown).toHaveCount(1);
+    await expect(shown.locator(".phase-tick")).toHaveCount(0);
+    for (const node of [bar, chip, pass]) await expect(node).toHaveAttribute("data-same-node", "");
+    await pass.click({ trial: true });
+    await chip.click();
+    await expect(page.getByRole("menu").getByRole("menuitemradio")).toHaveCount(4);
+    await page.keyboard.press("Escape");
+    if (!inline) {
+      await bar.locator("button[data-phase-group]").filter({ visible: true }).first().click();
+      await expect(page.getByTestId("two-mains-group-members").getByRole("button", { name: /^Phase stop:/ })).not.toHaveCount(0);
+      // No menu takes a tick either.
+      await expect(page.locator(".phase-tick")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+    }
+  }
+});

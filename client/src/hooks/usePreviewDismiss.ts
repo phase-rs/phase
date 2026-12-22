@@ -19,6 +19,7 @@ import { elementInCardHover, pointerOverCardHover } from "../utils/cardHoverProb
  */
 export function usePreviewDismiss() {
   const inspectedObjectId = useUiStore((s) => s.inspectedObjectId);
+  const inspectedCardName = useUiStore((s) => s.inspectedCardName);
   const previewSticky = useUiStore((s) => s.previewSticky);
   const altHeld = useUiStore((s) => s.altHeld);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
@@ -30,7 +31,7 @@ export function usePreviewDismiss() {
   // card to click "Report a Problem" or scroll rulings. Alt-off or a click
   // outside (the pointerdown-outside effect below) still dismisses it.
   useEffect(() => {
-    if (inspectedObjectId == null || previewSticky || altHeld) return;
+    if ((inspectedObjectId == null && inspectedCardName == null) || previewSticky || altHeld) return;
 
     let skipFirst = true;
 
@@ -58,7 +59,7 @@ export function usePreviewDismiss() {
     }, 300);
 
     return () => clearInterval(id);
-  }, [inspectedObjectId, previewSticky, altHeld, dismissPreview, hoverObject]);
+  }, [inspectedObjectId, inspectedCardName, previewSticky, altHeld, dismissPreview, hoverObject]);
 
   // Any later pointer interaction outside a card or the preview dismisses it.
   // Registering after the current event lets the long-press/click that opened
@@ -66,7 +67,7 @@ export function usePreviewDismiss() {
   // that stop bubbling, and `elementFromPoint` sees through the desktop
   // preview's pointer-events-none surface.
   useEffect(() => {
-    if (inspectedObjectId == null) return;
+    if (inspectedObjectId == null && inspectedCardName == null) return;
 
     function isOverPreview(x: number, y: number): boolean {
       return Array.from(document.querySelectorAll<HTMLElement>("[data-card-preview]")).some((preview) => {
@@ -79,6 +80,9 @@ export function usePreviewDismiss() {
 
     function onPointerDown(event: PointerEvent) {
       const el = document.elementFromPoint(event.clientX, event.clientY);
+      // A mouse or pen working the companion leaves a finger's held card up.
+      if (event.pointerType !== "touch" && useUiStore.getState().touchHoldObjectId != null
+        && el?.closest("[data-companion-fan-card], [data-companion-hold-patch]")) return;
       const isOverCard = elementInCardHover(el);
       if (!isOverCard && !isOverPreview(event.clientX, event.clientY)) {
         dismissPreview();
@@ -96,5 +100,5 @@ export function usePreviewDismiss() {
       clearTimeout(timer);
       document.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [inspectedObjectId, dismissPreview, hoverObject]);
+  }, [inspectedObjectId, inspectedCardName, dismissPreview, hoverObject]);
 }

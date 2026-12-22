@@ -150,6 +150,24 @@ describe("multiplayerDraftStore Bo3", () => {
     await useMultiplayerDraftStore.getState().leave();
   });
 
+  it("rejects a workspace change after the sideboard prompt ends", () => {
+    const draftView = view();
+    const original = {
+      schemaVersion: 1 as const,
+      placements: {},
+      virtualBasics: [],
+    };
+    useMultiplayerDraftStore.setState({
+      phase: "matchInProgress", sideboardPrompt: null,
+      view: draftView, intergameWorkspaceState: original,
+    });
+    expect(useMultiplayerDraftStore.getState().setIntergameWorkspaceState({
+      ...original,
+      placements: { "twin-a": { zone: "sideboard", column: 0, row: 0, order: 0 } },
+    })).toBe(false);
+    expect(useMultiplayerDraftStore.getState().intergameWorkspaceState).toBe(original);
+  });
+
   describe("BO3-01: match result reporting", () => {
     it.todo("reports match result only when MatchPhase is Completed");
     it.todo("does not report match result after game 1 in Bo3");
@@ -235,7 +253,7 @@ describe("multiplayerDraftStore Bo3", () => {
           "twin-b": { ...seeded.placements["twin-b"], zone: "deck" as const },
         },
       };
-      useMultiplayerDraftStore.getState().setIntergameWorkspaceState(moved);
+      expect(useMultiplayerDraftStore.getState().setIntergameWorkspaceState(moved)).toBe(true);
       const partition = projectWorkspacePartition(moved, draftView.pool);
       useMultiplayerDraftStore.getState().submitSideboard(
         "match-1", partition.mainDeck, countProjectedNames(partition.sideboard),

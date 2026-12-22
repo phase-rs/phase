@@ -127,6 +127,19 @@ export interface DraftWorkspaceRowClassification {
   noncreature_instance_ids: string[];
 }
 
+/** Secondary order key mirroring `draft_core::view::PoolOrderKey`. */
+export type PoolOrderKey = "mana_value" | "color" | "type" | "rarity" | "name";
+
+/** Primary grouping mirroring `draft_core::view::PoolGroupingKey`. */
+export type PoolGroupingKey = "mana_value" | "color" | "type" | "rarity";
+
+/** Inclusive mana-value bounds mirroring `draft_core::view::ManaValueRange`;
+ * `max: null` has no upper bound. */
+export interface ManaValueRange {
+  min: number;
+  max: number | null;
+}
+
 /** Typed filter contract mirroring `draft_core::view::PoolFilter` (#7546):
  * the display sends WHAT it asks for; the engine decides WHICH instances
  * match. Empty axis = unconstrained. */
@@ -135,6 +148,30 @@ export interface PoolFilter {
   types: DraftPoolGroupKind[];
   colors: DraftPoolGroupKind[];
   rarities: DraftPoolGroupKind[];
+  mana_value?: ManaValueRange | null;
+}
+
+/** One display request for a listing (`draft_core::view::PoolListingRequest`). */
+export interface PoolListingRequest {
+  distribution?: PackDistribution;
+  grouping: PoolGroupingKey;
+  order: PoolOrderKey | null;
+  filter: PoolFilter;
+}
+
+/** One primary group of a projected listing (`draft_core::view::PoolListingGroup`). */
+export interface PoolListingGroup {
+  kind: DraftPoolGroupKind;
+  instance_ids: string[];
+}
+
+/** The engine's final projection of a listing (`draft_core::view::PoolListingProjection`):
+ * the matching copies by primary group, each group in its final order, and the
+ * matching and total counts of the listing. */
+export interface PoolListingProjection {
+  groups: PoolListingGroup[];
+  matching: number;
+  total: number;
 }
 
 /** Engine-computed filter option lists (`draft_core::view::PoolFilterOptions`):
@@ -1452,6 +1489,7 @@ export interface DraftRegistration {
 
 export interface DraftWorkspaceDeckRequest {
   physical_deck: DraftCardInstance[];
+  deck_columns?: Record<string, number>;
   virtual_deck: DraftWorkspaceVirtualCopy[];
   authorized_addition_names: string[];
 }
@@ -1464,6 +1502,7 @@ export interface DraftWorkspaceAddition {
   basic_land: boolean | null;
   land: boolean | null;
   snow: boolean | null;
+  spell_stack: { row: number; column: number } | null;
 }
 
 export type DraftWorkspaceTypeRowKind =
@@ -1496,11 +1535,39 @@ export interface DraftWorkspaceDeckAnalysis {
   additions: DraftWorkspaceAddition[];
   total: number;
   basic_land_ids: string[];
+  basic_land_count: number;
+  stack_counts: [number, number][];
+  virtual_spells: DraftCardInstance[];
   nonbasic_physical_deck_ids: string[];
   removable_virtual_ids: string[];
   unresolved_ids: string[];
   /** Absent whenever a Deck card is unresolved. */
   statistics: DraftWorkspaceDeckStatistics | null;
+  /** The Deck's sections in display order (`draft_core::workspace::DraftWorkspaceDeckSection`). */
+  sections: DraftWorkspaceDeckSection[];
+  /** Every Deck copy that is a land, whatever its other card types (CR 205.2b). */
+  land_ids: string[];
+}
+
+/** Mirrors `draft_core::workspace::DraftWorkspaceDeckSectionKind`. */
+export type DraftWorkspaceDeckSectionKind = "creatures" | "noncreature_spells" | "lands" | "unresolved";
+
+/** Every copy of one name in one Deck section (`draft_core::workspace::DraftWorkspaceDeckRow`). */
+export interface DraftWorkspaceDeckRow {
+  name: string;
+  /** Physical copies in request order, then virtual ones. */
+  instance_ids: string[];
+  count: number;
+  mana_value: number | null;
+  colors: string[];
+  land_kind: "basic" | "nonbasic" | "nonland" | null;
+}
+
+/** One Deck section, its rows in order (`draft_core::workspace::DraftWorkspaceDeckSection`). */
+export interface DraftWorkspaceDeckSection {
+  kind: DraftWorkspaceDeckSectionKind;
+  rows: DraftWorkspaceDeckRow[];
+  count: number;
 }
 
 // ── Lazy WASM singleton ─────────────────────────────────────────────────
@@ -1638,14 +1705,14 @@ export class DraftEngineOperationLease {
     ) as LocalFifoSession;
   }
 
-  filterPoolListing(listing: DraftCardInstance[], filter: PoolFilter): string[] {
-    return this.wasm.filter_pool_listing(
+  projectPoolListing(listing: readonly DraftCardInstance[], request: PoolListingRequest): PoolListingProjection {
+    return this.wasm.project_pool_listing(
       JSON.stringify(listing),
-      JSON.stringify(filter),
-    ) as string[];
+      JSON.stringify(request),
+    ) as PoolListingProjection;
   }
 
-  poolFilterOptions(pool: DraftCardInstance[]): PoolFilterOptions {
+  poolFilterOptions(pool: readonly DraftCardInstance[]): PoolFilterOptions {
     return this.wasm.pool_filter_options(JSON.stringify(pool)) as PoolFilterOptions;
   }
 
@@ -2172,17 +2239,17 @@ export class DraftAdapter {
   }
 
   /**
-   * Narrow a limited-pool listing through the ENGINE's filtering authority
-   * (#7546 review). Each instance is classified inside draft-core — the
-   * wire-delivered groups are not an input, so a legacy (pre-v11) view
-   * filters every collapsed copy correctly. Stateless — works for P2P
-   * guests; no draft session is required.
+   * The engine's final projection of physical copies for one display request
+   * (`draft_core::view::project_pool_listing`): the copies the filter keeps by
+   * primary group, each group in its final order, with the listing's matching
+   * and total counts. Stateless — usable by P2P guests; no draft session is
+   * required.
    */
-  async filterPoolListing(
-    listing: DraftCardInstance[],
-    filter: PoolFilter,
-  ): Promise<string[]> {
-    return withDraftEngineOperation((lease) => lease.filterPoolListing(listing, filter));
+  async projectPoolListing(
+    listing: readonly DraftCardInstance[],
+    request: PoolListingRequest,
+  ): Promise<PoolListingProjection> {
+    return withDraftEngineOperation((lease) => lease.projectPoolListing(listing, request));
   }
 
   /**
@@ -2190,7 +2257,7 @@ export class DraftAdapter {
    * alone — for views whose delivered groups predate the option fields
    * (review round 5). Never reconstructed in the display layer.
    */
-  async poolFilterOptions(pool: DraftCardInstance[]): Promise<PoolFilterOptions> {
+  async poolFilterOptions(pool: readonly DraftCardInstance[]): Promise<PoolFilterOptions> {
     return withDraftEngineOperation((lease) => lease.poolFilterOptions(pool));
   }
 

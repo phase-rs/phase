@@ -9,6 +9,7 @@ use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolution::LookEvidence;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
@@ -56,7 +57,75 @@ fn portent_at_prompt() -> (GameRunner, Vec<ObjectId>) {
     runner.advance_until_stack_empty();
     let cards = assert_dig_choice(&runner, 3, Zone::Library);
     assert_eq!(cards.len(), 3);
+    assert_eq!(
+        pending_look(&runner),
+        Some(LookEvidence {
+            library: P1,
+            count: 3
+        })
+    );
     (runner, cards)
+}
+
+fn pending_look(runner: &GameRunner) -> Option<LookEvidence> {
+    *runner
+        .state()
+        .active_ability_continuation()
+        .expect("pending Portent continuation")
+        .pending_look
+        .get()
+}
+
+fn assert_portent_steps(runner: &GameRunner, count: u32) {
+    use engine::game::derived_views::ClientGameStateRef;
+    use serde_json::json;
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P0))).unwrap();
+    let view = &wire["derived"]["choice_presentation"];
+    let library = json!({"type":"Player","id":1});
+    assert_eq!(
+        view["question"],
+        json!({"type":"ShuffleLibrary","library":library})
+    );
+    let done = if count == 0 {
+        json!([])
+    } else {
+        json!([{"type":"LookAtTop","library":library,"count":count}])
+    };
+    assert_eq!(view["done_steps"], done);
+    assert_eq!(view["later_steps"], json!([]));
+}
+
+#[test]
+fn short_portent_delays_the_draw_until_next_upkeep() {
+    let mut scenario = GameScenario::new();
+    scenario
+        .at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Island", "Plains"])
+        .with_library_top(P1, &["Swamp", "Mountain"]);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Portent", false, PORTENT)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(spell).target_player(P1).commit();
+    runner.advance_until_stack_empty();
+    let mut cards = assert_dig_choice(&runner, 2, Zone::Library);
+    cards.reverse();
+    runner
+        .act(GameAction::SelectCards {
+            cards: cards.clone(),
+        })
+        .unwrap();
+    assert_portent_steps(&runner, 2);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    assert_eq!(library_top(&runner, P1, 2), cards);
+    assert!(runner.state().players[0].hand.is_empty());
+    assert_eq!(runner.state().delayed_triggers.len(), 1);
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().active_player, P1);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].hand.len(), 1);
 }
 
 fn concede(runner: &mut GameRunner, player: PlayerId) {
@@ -90,6 +159,7 @@ fn portent_finishes_when_the_looked_at_library_owner_concedes() {
         "got {:?}",
         runner.state().waiting_for
     );
+    assert_portent_steps(&runner, 0);
     for card in &cards {
         assert_eq!(runner.state().objects[card].zone, Zone::Exile);
     }
@@ -127,6 +197,7 @@ fn portent_prompt_shrinks_to_the_cards_still_in_the_library() {
         state.objects.get_mut(&moved).unwrap().zone = Zone::Hand;
     }
     concede(&mut runner, P2);
+    assert_eq!(pending_look(&runner), None);
 
     let WaitingFor::DigChoice {
         cards: live,
@@ -147,13 +218,16 @@ fn portent_prompt_shrinks_to_the_cards_still_in_the_library() {
         })
         .expect("the shrunk prompt accepts a permutation of the cards left");
     assert_eq!(library_top(&runner, P1, 2), vec![c2, c1]);
+    assert_portent_steps(&runner, 0);
 }
 
 #[test]
 fn portent_prompt_is_unchanged_when_a_bystander_concedes() {
     let (mut runner, cards) = portent_at_prompt();
     let prompt = runner.state().waiting_for.clone();
+    let look = pending_look(&runner);
     concede(&mut runner, P2);
+    assert_eq!(pending_look(&runner), look);
 
     assert_eq!(runner.state().waiting_for, prompt);
     let order = vec![cards[2], cards[0], cards[1]];
@@ -163,6 +237,7 @@ fn portent_prompt_is_unchanged_when_a_bystander_concedes() {
         })
         .expect("the unchanged prompt accepts the arrangement");
     assert_eq!(library_top(&runner, P1, 3), order);
+    assert_portent_steps(&runner, 3);
 }
 
 #[test]

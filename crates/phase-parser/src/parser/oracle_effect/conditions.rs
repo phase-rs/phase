@@ -48,8 +48,8 @@ use crate::types::ability::{
     effect_stack_target_declaration_matching, payer_is_declared_target, AbilityCondition,
     AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin, AttachCardinality,
     AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipResult,
-    Comparator, ControllerRef, CostCategory, CountScope, DamageChannel, DigSource, Duration,
-    Effect, EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectScope,
+    Comparator, ControllerRef, CostCategory, CountScope, DamageChannel, DieResultFilter, DigSource,
+    Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectScope,
     ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr, QuantityRef, SharedQuality,
     SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter,
     TypedFilter,
@@ -5313,68 +5313,12 @@ fn parse_same_quality_reference<'a>(
 
 /// CR 608.2k: whether this ability's cost has exactly one slot-binding payment
 /// component and that component is of kind `kind`, so a cost participle naming
-/// that kind has exactly one referent. Each paid component that references an
-/// object overwrites the single cost-paid slot, so the count is over payment
-/// components (`ParseContext::current_ability_cost_components`), not over the
-/// deduplicated category set: "Sacrifice a creature, Sacrifice an enchantment"
-/// is two sacrifice payments and "the sacrificed creature" is ambiguous. A
-/// component is slot-binding when any of its categories is, as classified by
-/// [`cost_category_binds_cost_paid_object`]; the sole slot-binding component
-/// must have no slot-binding category other than `kind` (a behold-and-exile
-/// cost is one component that both reveals and exiles). A `OneOf` contributes
-/// every branch's components, so a "discard or sacrifice" choice is two
-/// slot-binding components. Any other shape is ambiguous and is declined (fail
-/// closed).
+/// that kind has exactly one referent. The shared classification authority is
+/// [`ParseContext::sole_slot_binding_cost_kind`], so every cost-paid-object
+/// reader agrees on ambiguous costs; this wrapper keeps the existing
+/// same-quality call site.
 fn is_sole_slot_binding_cost_kind(kind: CostCategory, ctx: &ParseContext) -> bool {
-    let binds = |category: &CostCategory| cost_category_binds_cost_paid_object(*category);
-    let mut slot_binding_components = ctx
-        .current_ability_cost_components
-        .iter()
-        .filter(|component| component.iter().any(binds));
-    match (
-        slot_binding_components.next(),
-        slot_binding_components.next(),
-    ) {
-        (Some(component), None) => component
-            .iter()
-            .filter(|category| binds(category))
-            .all(|category| *category == kind),
-        _ => false,
-    }
-}
-
-/// CR 608.2k: whether paying a cost of this category can bind (write) the
-/// ability's cost-paid object. `TargetFilter::CostPaidObject` resolves from a
-/// single cost-paid slot that each object-referencing cost payment overwrites,
-/// so a cost participle has one referent only when no other such payment can
-/// write that slot. Only the categories that move or reference no object are
-/// not slot-binding; every other category, including self-referential costs
-/// (exile-self within `ExilesCards`) and costs whose payment shape is unknown
-/// here (`KeywordCost`), is treated as binding on purpose, so an ambiguous
-/// reference stays an honest unsupported clause rather than resolving wrong.
-/// Exhaustive match with no wildcard arm, so a new category must be classified.
-fn cost_category_binds_cost_paid_object(category: CostCategory) -> bool {
-    match category {
-        CostCategory::ManaOnly
-        | CostCategory::TapsSelf
-        | CostCategory::UntapsSelf
-        | CostCategory::PaysLife
-        | CostCategory::PaysLoyalty
-        | CostCategory::PaysEnergy
-        | CostCategory::PaysSpeed => false,
-        CostCategory::SacrificesPermanent
-        | CostCategory::Discards
-        | CostCategory::ExilesCards
-        | CostCategory::TapsOtherCreatures
-        | CostCategory::RemovesCounters
-        | CostCategory::ReturnsToHand
-        | CostCategory::Unattaches
-        | CostCategory::Mills
-        | CostCategory::PutsCounters
-        | CostCategory::Reveals
-        | CostCategory::Exerts
-        | CostCategory::KeywordCost => true,
-    }
+    ctx.sole_slot_binding_cost_kind() == Some(kind)
 }
 
 /// CR 608.2c: "it" in a trailing rider names the object the gated instruction
@@ -7135,8 +7079,8 @@ fn parse_cast_during_phase_condition(
 
 /// CR 500.1 + CR 505.1 + CR 505.1a: Map a phase/step *name phrase* to the
 /// concrete `Phase` set it denotes. Shared by the casting-time
-/// `parse_cast_during_phase_condition`, the resolution-time
-/// `parse_current_phase_condition`, and the activation during-gate in
+/// `parse_cast_during_phase_condition`, the shared
+/// `nom_condition::parse_current_phase_condition`, and the activation during-gate in
 /// `oracle.rs` (`parse_activation_during_gate`). NON-`all_consuming` by design — callers
 /// wrap with `all_consuming` (or `preceded`) and own any trailing text. The
 /// `alt` ordering is load-bearing: the grouped "main phase" (both main phases,
@@ -7168,41 +7112,6 @@ pub(crate) fn parse_phase_name_set(
         value(vec![Phase::Cleanup], tag("cleanup step")),
     ))
     .parse(input)
-}
-
-/// CR 505.1 + CR 102.1 + CR 608.2c: "it is[n't] your [phase/step]" — the
-/// resolution-time current-phase gate (CR 608.2c: read the whole text when the
-/// ability resolves). The "your [phase]" possessive decomposes into two
-/// orthogonal checks: `CurrentPhaseIs { phases }` (the live phase, via
-/// `parse_phase_name_set`) AND `IsYourTurn` (CR 102.1: the active player is the
-/// controller — "your" phase means a phase of your turn). The polarity prefix
-/// selects negation, wrapping the conjunction in `Not`. NON-`all_consuming`:
-/// the dispatcher wraps with `all_consuming` so the whole clause must be
-/// consumed, which (together with the expletive "it") rules out any anaphoric
-/// mis-binding.
-fn parse_current_phase_condition(
-    input: &str,
-) -> super::super::oracle_nom::error::OracleResult<'_, AbilityCondition> {
-    let (rest, negated) = alt((
-        value(
-            true,
-            alt((
-                tag::<_, _, OracleError<'_>>("it isn't your "),
-                tag("it is not your "),
-                tag("it's not your "),
-            )),
-        ),
-        value(false, alt((tag("it is your "), tag("it's your ")))),
-    ))
-    .parse(input)?;
-    let (rest, phases) = parse_phase_name_set(rest)?;
-    let condition = AbilityCondition::And {
-        conditions: vec![
-            AbilityCondition::CurrentPhaseIs { phases },
-            AbilityCondition::IsYourTurn,
-        ],
-    };
-    Ok((rest, maybe_negate(condition, negated)))
 }
 
 fn parse_mana_color_spent_condition_text(text: &str) -> Option<AbilityCondition> {
@@ -8272,6 +8181,7 @@ pub(crate) fn static_condition_to_ability_condition(
     ctx: &mut ParseContext,
 ) -> Option<AbilityCondition> {
     match sc {
+        StaticCondition::CurrentPhaseIs { phases } => Some(AbilityCondition::CurrentPhaseIs { phases: phases.clone() }),
         StaticCondition::DuringYourTurn => Some(AbilityCondition::IsYourTurn),
         // CR 500.8 + CR 506.1 + CR 608.2c: the shared phase-occurrence gate
         // bridges 1:1 (the possessive composition arrives as an `And`).
@@ -8821,6 +8731,7 @@ fn source_zone_ability_condition(sc: &StaticCondition) -> Option<AbilityConditio
         | StaticCondition::UnlessPay { .. }
         | StaticCondition::Unrecognized { .. }
         | StaticCondition::DuringYourTurn
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::DuringOpponentsTurn
         | StaticCondition::SharesColorWithMostCommonColorAmongPermanents
@@ -9016,11 +8927,11 @@ pub fn ability_condition_to_static_condition(ac: &AbilityCondition) -> Option<St
         | AbilityCondition::ScopedPlayerMatches { .. } => None,
         AbilityCondition::DiscardedCardMatchesFilter { .. } => None,
 
+        AbilityCondition::CurrentPhaseIs { phases } => Some(StaticCondition::CurrentPhaseIs { phases: phases.clone() }),
         // No `StaticCondition` counterpart exists for these game-state
         // predicates.
         AbilityCondition::FirstCombatPhaseOfTurn
         | AbilityCondition::FirstEndStepOfTurn
-        | AbilityCondition::CurrentPhaseIs { .. }
         | AbilityCondition::DayNightIsNeither
         | AbilityCondition::SourceLacksKeyword { .. } => None,
 
@@ -9523,7 +9434,13 @@ fn try_routed_nom_condition_in_scope(
     // Placed before every anaphoric arm: the subject "it" here is an expletive
     // (it never anaphors to a target), and the `all_consuming` wrap over the
     // unique "it … your <phase>" shape forbids any partial / mis-bound match.
-    if let Ok((_, condition)) = all_consuming(parse_current_phase_condition).parse(lower.as_str()) {
+    if let Ok((_, condition)) = all_consuming(preceded(
+        peek(tag("it")),
+        nom_condition::parse_current_phase_condition,
+    ))
+    .parse(lower.as_str())
+    {
+        let condition = static_condition_to_ability_condition(&condition, ctx)?;
         return Some((condition, LeadingConditionRoute::General));
     }
 
@@ -11147,6 +11064,33 @@ fn parse_objects_share_quality_reference<'a>(
 }
 
 fn parse_die_result_condition(lower: &str) -> Option<AbilityCondition> {
+    // CR 706.4: "If you rolled N exactly K times" (Luck Bobblehead) counts the
+    // individual results of the roll instruction this ability just resolved
+    // that equal N, and gates on that count being exactly K. First, because
+    // "you rolled " is shared with the "or higher" arm below.
+    if let Ok((_, (face, times))) = all_consuming((
+        preceded(
+            tag::<_, _, OracleError<'_>>("you rolled "),
+            map_opt(nom_primitives::parse_number, |n| u8::try_from(n).ok()),
+        ),
+        delimited(
+            tag(" exactly "),
+            map_opt(nom_primitives::parse_number, |n| i32::try_from(n).ok()),
+            tag(" times"),
+        ),
+    ))
+    .parse(lower)
+    {
+        return Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::DieResultCount {
+                    filter: DieResultFilter::Exact(vec![face]),
+                },
+            },
+            comparator: Comparator::EQ,
+            rhs: QuantityExpr::Fixed { value: times },
+        });
+    }
     // CR 706.2 + CR 608.2c: "the roll" a die-roll ability's body names is the
     // roll it is resolving for — the triggering DieRolled event's result, which
     // EventContextAmount reads (extract_amount_from_event); "If the roll was N
@@ -20723,6 +20667,37 @@ mod tests {
         );
         assert!(parse_die_result_condition("you rolled 6 or higher").is_some());
         assert_eq!(parse_die_result_condition("you rolled 6"), None);
+        // CR 706.4: "you rolled N exactly K times" counts matching results.
+        let six_exactly_seven = Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::DieResultCount {
+                    filter: crate::types::ability::DieResultFilter::Exact(vec![6]),
+                },
+            },
+            comparator: Comparator::EQ,
+            rhs: QuantityExpr::Fixed { value: 7 },
+        });
+        assert_eq!(
+            parse_die_result_condition("you rolled 6 exactly seven times"),
+            six_exactly_seven
+        );
+        assert_eq!(
+            parse_die_result_condition("you rolled 6 exactly 7 times"),
+            six_exactly_seven
+        );
+        assert_eq!(
+            parse_die_result_condition("you rolled 6 exactly seven"),
+            None
+        );
+        assert_eq!(parse_die_result_condition("you rolled 6 seven times"), None);
+        assert_eq!(
+            try_nom_condition_as_ability_condition(
+                "you rolled 6 exactly seven times",
+                &mut ParseContext::default()
+            ),
+            six_exactly_seven,
+            "the production dispatcher reaches the exactly-K-times arm"
+        );
         assert_eq!(parse_die_result_condition("the roll was 4"), None);
         assert_eq!(
             parse_die_result_condition("the roll was 4 or higher than"),
@@ -22109,5 +22084,90 @@ mod spell_copula_tests {
             ))
         );
         assert_no_unimplemented(&parsed, "Jenson");
+    }
+
+    /// CR 608.2k: the shared sole-slot-binding classifier. Tap+Mana+Untap is
+    /// the Benthic Explorers shape (only the untap cost binds the cost-paid
+    /// object); non-binding costs and ambiguous multi/payment shapes fail
+    /// closed, while existing discard/sacrifice/exile rows stay claimed.
+    #[test]
+    fn sole_slot_binding_kind_classifies_untap_and_declines_ambiguous() {
+        let cost_ctx = |components: Vec<Vec<CostCategory>>| ParseContext {
+            current_ability_cost_components: components,
+            ..Default::default()
+        };
+
+        let benthic = cost_ctx(vec![
+            vec![CostCategory::TapsSelf, CostCategory::ManaOnly],
+            vec![CostCategory::UntapsOtherPermanents],
+        ]);
+        assert_eq!(
+            benthic.sole_slot_binding_cost_kind(),
+            Some(CostCategory::UntapsOtherPermanents)
+        );
+        assert!(is_sole_slot_binding_cost_kind(
+            CostCategory::UntapsOtherPermanents,
+            &benthic
+        ));
+        assert!(!is_sole_slot_binding_cost_kind(
+            CostCategory::TapsOtherCreatures,
+            &benthic
+        ));
+
+        let tap_only = cost_ctx(vec![vec![CostCategory::TapsSelf, CostCategory::ManaOnly]]);
+        assert_eq!(tap_only.sole_slot_binding_cost_kind(), None);
+        let self_untap = cost_ctx(vec![vec![CostCategory::UntapsSelf]]);
+        assert_eq!(self_untap.sole_slot_binding_cost_kind(), None);
+        assert_eq!(
+            cost_ctx(vec![]).sole_slot_binding_cost_kind(),
+            None,
+            "an empty cost binds nothing"
+        );
+
+        let untap_and_sacrifice = cost_ctx(vec![
+            vec![CostCategory::UntapsOtherPermanents],
+            vec![CostCategory::SacrificesPermanent],
+        ]);
+        assert_eq!(
+            untap_and_sacrifice.sole_slot_binding_cost_kind(),
+            None,
+            "two slot-binding components are ambiguous"
+        );
+        let one_of = cost_ctx(vec![
+            vec![CostCategory::Discards],
+            vec![CostCategory::SacrificesPermanent],
+        ]);
+        assert_eq!(
+            one_of.sole_slot_binding_cost_kind(),
+            None,
+            "a OneOf contributes every branch's components"
+        );
+        let mixed_kind = cost_ctx(vec![vec![CostCategory::Reveals, CostCategory::ExilesCards]]);
+        assert_eq!(
+            mixed_kind.sole_slot_binding_cost_kind(),
+            None,
+            "a component with two slot-binding categories is ambiguous"
+        );
+
+        for (kind, components) in [
+            (
+                CostCategory::Discards,
+                vec![vec![CostCategory::ManaOnly, CostCategory::Discards]],
+            ),
+            (
+                CostCategory::SacrificesPermanent,
+                vec![vec![CostCategory::SacrificesPermanent]],
+            ),
+            (
+                CostCategory::ExilesCards,
+                vec![vec![CostCategory::ExilesCards]],
+            ),
+        ] {
+            assert_eq!(
+                cost_ctx(components).sole_slot_binding_cost_kind(),
+                Some(kind),
+                "existing cost-paid rows stay claimed"
+            );
+        }
     }
 }

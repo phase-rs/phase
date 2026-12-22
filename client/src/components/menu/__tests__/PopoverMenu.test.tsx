@@ -541,4 +541,37 @@ describe("PopoverMenu", () => {
       else Reflect.deleteProperty(window, "innerHeight");
     }
   });
+
+  it("leaves no copy of its items after close unless its host opts into the fade", () => {
+    const originalGetComputedStyle = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+      if (element === document.documentElement) {
+        return { getPropertyValue: (name: string) => (name === "--menu-exit-ms" ? "150" : "") } as CSSStyleDeclaration;
+      }
+      return originalGetComputedStyle(element, pseudo);
+    });
+    const media = vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      ({ matches: false, media: query }) as MediaQueryList,
+    );
+    try {
+      render(
+        <PopoverMenu ariaLabel="Deck actions">
+          {(close) => (
+            <button type="button" role="menuitem" onClick={close}>Archive deck</button>
+          )}
+        </PopoverMenu>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Deck actions" }));
+      expect(screen.getByRole("menuitem", { name: "Archive deck" })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("menuitem", { name: "Archive deck" }));
+
+      // The app's 150ms exit token is present, yet the shared default closes at once: no fading copy keeps live items.
+      expect(document.querySelector("[data-popover-menu]")).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Archive deck", hidden: true })).not.toBeInTheDocument();
+    } finally {
+      computed.mockRestore();
+      media.mockRestore();
+    }
+  });
 });

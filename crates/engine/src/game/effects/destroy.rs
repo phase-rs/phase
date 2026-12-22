@@ -71,10 +71,7 @@ pub(crate) fn destroy_approved_outer(
                     return false;
                 }
             }
-            events.push(GameEvent::CreatureDestroyed {
-                object_id,
-                source_id: source,
-            });
+            events.push(GameEvent::creature_destroyed(state, object_id, source));
             true
         }
         ProposedEvent::ZoneChange { .. } => {
@@ -474,8 +471,11 @@ pub fn resolve_all(
     };
 
     // Collect matching object IDs that are on the battlefield and not indestructible.
-    // CR 107.3a + CR 601.2b: ability-context filter evaluation.
+    // CR 107.3a + CR 601.2b + CR 608.2h: bind created-token membership once per
+    // sweep so `DistinctFrom { LastCreated }` stays O(N + X) rather than O(N * X).
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    let last_created = crate::game::filter::scan_last_created(state, &effective_filter, &ctx);
+    let ctx = ctx.scoped_to_last_created(&last_created);
     let matching: Vec<_> = state
         .battlefield
         .iter()
@@ -1062,7 +1062,7 @@ mod tests {
 
         assert!(events.iter().any(|e| matches!(
             e,
-            GameEvent::CreatureDestroyed { object_id, source_id }
+            GameEvent::CreatureDestroyed { object_id, source_id, .. }
                 if *object_id == obj_id && *source_id == Some(ObjectId(100))
         )));
     }

@@ -160,38 +160,22 @@ pub(crate) fn is_poison_source_parts(core_types: &[CoreType], keywords: &[Keywor
     })
 }
 
-/// CR 702.90b / CR 702.164c / CR 702.70a: how many poison counters this
-/// creature's combat damage to a PLAYER would produce.
-///
-/// * Infect (CR 702.90b) converts the damage itself, so it yields `power`;
-///   CR 702.90f makes multiple instances redundant.
-/// * Toxic (CR 702.164c) adds the creature's total toxic value, which
-///   CR 702.164b defines as the SUM of every toxic ability's N.
-/// * Poisonous N (CR 702.70a) is a separate triggered ability per instance.
-///
-/// Parts-based so the arithmetic is testable without a `GameObject`; the live
-/// caller passes `obj.card_types.core_types`, `obj.keywords`, and `obj.power`.
-pub(crate) fn poison_yield_parts(core_types: &[CoreType], keywords: &[Keyword], power: i32) -> u32 {
-    if !is_poison_source_parts(core_types, keywords) {
+/// CR 702.90b + CR 702.164c + CR 702.70a: combine recipient-classified
+/// damage with each additional source of poison from a combat hit.
+pub(crate) fn poison_yield_parts(
+    core_types: &[CoreType],
+    keywords: &[Keyword],
+    damage_as_poison: u32,
+) -> u32 {
+    if !core_types.contains(&CoreType::Creature) {
         return 0;
     }
-    let mut has_infect = false;
-    let mut flat = 0u32;
-    for keyword in keywords {
-        match keyword {
-            Keyword::Infect => has_infect = true,
-            Keyword::Toxic(n) | Keyword::Poisonous(n) => flat = flat.saturating_add(*n),
-            _ => {}
-        }
-    }
-    // CR 702.90b: damage dealt to a player by an infect source becomes that
-    // many poison counters. Negative or absent power deals no damage.
-    let from_infect = if has_infect {
-        u32::try_from(power).unwrap_or(0)
-    } else {
-        0
-    };
-    from_infect.saturating_add(flat)
+    keywords
+        .iter()
+        .fold(damage_as_poison, |total, keyword| match keyword {
+            Keyword::Toxic(n) | Keyword::Poisonous(n) => total.saturating_add(*n),
+            _ => total,
+        })
 }
 
 /// CR 102.3 + CR 810.10: which opponents a direct-poison effect is guaranteed to reach.

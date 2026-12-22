@@ -4,12 +4,20 @@
 // card VFX offer goes through here, so the same body runs above the Classic
 // DOM presentation and above the card VFX layer.
 
-import type { ObjectId, PlayerId, TargetRef } from "../../adapter/types.ts";
+import type { GameEvent, GameState, ObjectId, PlayerId, TargetRef, Zone } from "../../adapter/types.ts";
+import type { BoardFlightLayer, BoardFlightMode, BoardFlightTiming } from "../boardMotion.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
 import type { MillCard } from "../../components/animation/MillRevealAnimation.tsx";
 import type { BatchTiming } from "../batchTiming.ts";
 import type { RGB } from "../../components/animation/particleSystem.ts";
 import type { AnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
+import type { CardPose, DrawAnchors } from "../../components/animation/cardVfx/cardAnchors.ts";
+import type { BackPresentation } from "../../services/sleeves.ts";
+import type { CardDrawFlight } from "../cardDrawFlights.ts";
+import type { QuietRemovalLook } from "../quietRemoval.ts";
+import type { PresentingBounds } from "../../utils/visibleRect.ts";
+import type { CardFlightSpec } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
+import type { QuietRemovalVeilOptions } from "./quietRemovalVeil.ts";
 import type {
   CardVfxSpec,
   DamageBlowSpec,
@@ -26,6 +34,31 @@ export interface Point {
 export interface CardRect extends Point {
   width: number;
   height: number;
+}
+
+/** The box a quiet removal paints, and the surface layer it must paint above. */
+export interface QuietRemovalPosition extends CardRect {
+  angleDeg?: number;
+  layer?: "drawer";
+}
+
+export interface QuietRemovalRequest extends QuietRemovalVeilOptions {
+  objectId: ObjectId;
+  look: QuietRemovalLook;
+  position: CardRect & { angleDeg?: number };
+  /** A drawer hand card paints above the mobile drawer. */
+  layer?: "drawer";
+  cardName: string | null;
+  timeScale: number;
+  delayMs: number;
+  snapshotSeq: number;
+  onLanded: () => void;
+}
+
+export interface QuietRemoval extends QuietRemovalRequest {
+  id: number;
+  start: () => void;
+  complete: () => void;
 }
 
 export interface Size {
@@ -69,16 +102,102 @@ export interface ActiveShatter {
   timeScale: number;
 }
 
-export type CastArcMode = "cast" | "resolve-permanent" | "resolve-spell";
+export type CastArcMode = BoardFlightMode;
 
-export interface ActiveCastArc {
+/** The layer and row treatment a flight resolves when it actually starts, from
+ *  the live layout. A return's destination can open or close during the stack wait. */
+export interface BoardLaunchPlacement {
+  layer: BoardFlightLayer;
+  /** The card lands in an opponent's hand row on the board. */
+  opponentRow?: boolean;
+}
+
+export interface BoardArcRequest {
+  objectId: ObjectId;
+  /** The card's owner: the seat whose hand row's plate and strip clip the flight. */
+  ownerId?: PlayerId;
+  snapshotSeq: number;
+  signal?: AbortSignal;
+  from: CardPose;
+  /** Authorize the destination from the accepted snapshot and, for an event flight, its event. */
+  accepts: (state: GameState | null, presentedEvents: ReadonlySet<GameEvent> | null) => boolean;
+  /** Whether a later snapshot still has the card where this flight takes it. The next
+   *  commit can arrive mid-flight (an automatic pass waits 200 ms), and must not cut it. */
+  stillThere: (state: GameState | null) => boolean;
+  timing?: BoardFlightTiming;
+  /** The closing mobile drawer covers the board layer; drawer flights paint above it. */
+  layer?: BoardFlightLayer;
+  /** The card lands in an opponent's hand row: Classic passes it under their life
+   *  plate and turns it as their resting cards are. */
+  opponentRow?: boolean;
+  /** Evaluated at launch (after the stack-slide wait) for a flight whose layer
+   *  depends on where it will land; overrides `layer` and `opponentRow`. */
+  launchPlacement?: () => BoardLaunchPlacement;
+  /** Read after commit; live slots may move during a layout or tap transition. */
+  aim: () => CardPose | null;
+  /** While this answers true, a null `aim` keeps the last painted destination,
+   *  or holds at the origin before there is one (e.g., a drawer destination
+   *  still sliding in). Otherwise a null `aim` completes the flight. */
+  waitForAim?: () => boolean;
+  /** The face each endpoint is allowed to show. `null` is a card back. */
+  endFace: AnimationImageSnapshot | null;
+  startBack?: BackPresentation;
+  endBack?: BackPresentation;
+  /** Rules-event travel can use WebGL; a cancelled payment's return is DOM. */
+  flight?: CardFlightSpec;
+  /** Called once, when this request's flight settles or is never started. */
+  onSettled?: () => void;
+}
+
+export interface CastArc {
   id: number;
-  from: Point;
-  to: Point;
   snapshot: AnimationImageSnapshot | null;
   mode: CastArcMode;
   /** Fixed when the arc spawns, so a later pace change cannot retime it mid-flight. */
   timeScale: number;
+  board: BoardArcRequest;
+}
+
+export interface ActiveCastArc extends CastArc {
+  complete: () => void;
+  renderer: "webgl" | "classic";
+  /** The WebGL flight has drawn its first frame; its DOM stand-in is gone. */
+  painted?: boolean;
+}
+
+export interface DrawPresentation {
+  anchors: DrawAnchors;
+  timing: CardDrawFlight;
+  snapshot: AnimationImageSnapshot | null;
+  projectionEpoch: number;
+  startsFaceUp: boolean;
+  startBack?: BackPresentation;
+  endBack?: BackPresentation;
+  signal?: AbortSignal;
+  /** Cancel epoch captured when the draw was offered. */
+  cancelEpoch: number;
+}
+
+export interface HandDrawRequest extends DrawAnchors {
+  objectId: ObjectId;
+  ownerId: PlayerId;
+  snapshotSeq: number;
+  snapshot: AnimationImageSnapshot | null;
+  projectionEpoch: number;
+  startsFaceUp: boolean;
+  startBack?: BackPresentation;
+  endBack?: BackPresentation;
+  pace: number;
+  delayMs: number;
+  signal?: AbortSignal;
+  /** Cancel epoch captured when the draw was offered. */
+  cancelEpoch: number;
+}
+
+export interface ActiveHandDraw extends HandDrawRequest {
+  id: number;
+  release: () => void;
+  complete: () => void;
 }
 
 export interface ActiveMillReveal {
@@ -147,7 +266,6 @@ export type ScreenShakeIntensity = "light" | "medium" | "heavy";
 /** The particle canvas, narrowed to what the choreographies call. */
 export interface ParticleEffectsPresenter {
   explosion(x: number, y: number, color?: RGB): void;
-  spellImpact(x: number, y: number, color?: RGB): void;
   playerDamage(x: number, y: number, amount: number): void;
   healEffect(x: number, y: number, amount: number): void;
   summonBurst(x: number, y: number, color?: RGB): void;
@@ -169,12 +287,20 @@ export interface ClassicPresenter {
   spawnFloat(position: Point, value: number, color: string): void;
   spawnDeathClone(position: CardRect, cardName: string | null): void;
   spawnReveal(position: Point, colors: string[]): void;
+  spawnHandDraw(draw: HandDrawRequest): void;
+  spawnQuietRemoval(request: QuietRemovalRequest): void;
+  quietRemovalPosition(
+    objectId: ObjectId, from: Zone, look: QuietRemovalLook, ownerId: PlayerId, libraryPileSeat?: PlayerId,
+  ): QuietRemovalPosition | null;
+  /** The board column's viewport box, shared with effects that test whether
+   *  a source card is unclipped. */
+  presentingBounds(): PresentingBounds;
+  measureDrawHand(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose>;
   spawnCastArc(
-    from: Point,
-    to: Point,
     snapshot: AnimationImageSnapshot | null,
     mode: CastArcMode,
     timeScale: number,
+    board: BoardArcRequest,
   ): void;
   spawnMillReveal(
     cards: MillCard[],
@@ -202,13 +328,10 @@ export interface ClassicPresenter {
   objectPosition(objectId: number): Point | null;
   /** Query the actual DOM position of a player's HUD element. */
   playerHudPosition(playerId: PlayerId): Point;
-  /** The rendered stack's position: `objectId`'s own stack entry when it is on
-   *  the stack, else the stack panel, else the pre-rendered fallback point. */
-  stackPosition(objectId?: ObjectId): Point;
   /** Where a damage event's target is on screen. */
-  damageTargetPosition(target: TargetRef): Point;
+  damageTargetPosition(target: TargetRef, combat: boolean): Point | null;
   center(rect: DOMRect): Point;
-  cardElement(objectId: number): HTMLElement | null;
+  cardElement(objectId: number, combat?: boolean): HTMLElement | null;
   pileRect(pile: "library" | "graveyard", seat: number): DOMRect | null;
 
   scheduleStepTimeout(callback: () => void, delay: number): void;
@@ -235,6 +358,14 @@ export interface ChoreographyContext {
    *  Classic presents it afterwards. */
   readonly elapsedMs?: number;
   readonly snapshotSeq: number;
+  readonly draw?: DrawPresentation;
+  readonly quietRemoval?: { look: QuietRemovalLook; staggerMs: number; pace: number };
+  readonly onQuietRemovalLanded?: () => void;
+  /** Per-effect quiet departure hook: returns the once-only callback its
+   *  presenter calls when the cue ends. */
+  readonly trackQuiet?: (effect: StepEffect) => () => void;
+  readonly boardTiming?: BoardFlightTiming;
+  readonly boardFlight?: CardFlightSpec;
   readonly pace: number;
   readonly vfxQuality: VfxQuality;
   /** `null` while the reduced-motion query has no answer yet. */

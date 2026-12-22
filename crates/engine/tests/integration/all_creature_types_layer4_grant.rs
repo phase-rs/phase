@@ -44,16 +44,10 @@ fn mana(colors: &[ManaType], snow: bool) -> Vec<ManaUnit> {
 }
 
 /// CR 205.3m: the game's creature types, as game setup installs them, then
-/// the layers recomputed with them. The trimmed integration fixture omits
-/// Shroofus Sproutsire (the printed Saproling creature in the full card-data
-/// export), so include Saproling here to match the full vocabulary.
+/// the layers recomputed with them.
 fn build(scenario: GameScenario) -> GameRunner {
     let mut runner = scenario.build();
-    let mut types = db().creature_type_vocabulary().to_vec();
-    if !types.iter().any(|t| t == "Saproling") {
-        types.push("Saproling".to_string());
-    }
-    runner.state_mut().all_creature_types = types;
+    runner.state_mut().all_creature_types = db().creature_type_vocabulary().to_vec();
     evaluate_layers(runner.state_mut());
     runner
 }

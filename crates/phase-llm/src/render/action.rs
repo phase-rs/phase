@@ -2047,11 +2047,12 @@ fn decision_subject(state: &GameState) -> Option<String> {
         // turn structure, game setup and combat declarations, choices a game
         // rule asks for (the legend rule, a commander's zone), and choices
         // whose prompt holds only the objects it moves or offers (scry,
-        // surveil, search, top or bottom, entering attacking).
+        // surveil, search, top or bottom, entering attacking or blocking).
         WaitingFor::Priority { .. }
         | WaitingFor::ResolveAllConsent { .. }
         | WaitingFor::ResolveAllReady { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::OpeningHandBottomCards { .. }
         | WaitingFor::DeclareAttackers { .. }

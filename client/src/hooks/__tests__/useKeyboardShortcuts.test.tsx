@@ -133,6 +133,8 @@ describe("useKeyboardShortcuts", () => {
     const gameState = buildGameState({
       waiting_for: buildManaPaymentWaitingFor(),
     });
+    vi.mocked(dispatchAction).mockClear();
+    vi.mocked(dispatchAction).mockResolvedValueOnce(undefined as never);
 
     act(() => {
       useGameStore.setState({
@@ -149,7 +151,36 @@ describe("useKeyboardShortcuts", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
 
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
+  });
+
+  it("escape does not cancel a committed mana payment", () => {
+    const dispatch = vi.fn().mockResolvedValue([]);
+    const gameState = buildGameState({
+      allows_cancel_cast: false,
+      waiting_for: buildManaPaymentWaitingFor(),
+    });
+    vi.mocked(dispatchAction).mockClear();
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        dispatch,
+        stateHistory: [],
+      });
+    });
+
+    render(<KeyboardHarness />);
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+
+    expect(dispatchAction).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    // Reach guard: the shortcut handler ran and fell through to card-selection clearing.
+    expect(useUiStore.getState().selectedCardIds).toEqual([]);
   });
 
   it("t dispatches the engine-authored mana-payment shortcut actions serially", async () => {

@@ -15,7 +15,7 @@ use engine::game::engine::{
     EngineError, RestoredStackAutomationOutcome, RestoredStackAutomationPresentation,
 };
 use engine::game::interaction::{bind_interaction_authority, submit_interaction_with_rejection};
-use engine::game::match_flow::apply_trusted_match_forfeit;
+use engine::game::match_flow::{apply_trusted_match_forfeit, apply_trusted_match_settlement};
 use engine::game::public_state::{
     bump_state_revision, finalize_public_state, mark_public_state_all_dirty,
 };
@@ -181,6 +181,32 @@ pub struct AiTransition {
 }
 
 impl AiTransition {
+    /// A transition carrying one handled result, with its decision, for a
+    /// publisher of transitions.
+    pub fn from_action_result(state_revision: u64, result: ActionResult) -> Self {
+        let (
+            state,
+            events,
+            legal_actions,
+            log_entries,
+            auto_pass_recommended,
+            spell_costs,
+            by_object,
+        ) = result;
+        Self {
+            state_revision,
+            state,
+            events,
+            log_entries,
+            decision: Some(DecisionSnapshot {
+                legal_actions,
+                auto_pass_recommended,
+                spell_costs,
+                legal_actions_by_object: by_object,
+            }),
+        }
+    }
+
     /// Extract a decision-bearing transition for a single-snapshot recipient.
     pub fn into_action_result(self) -> Option<RevisionedActionResult> {
         let decision = self.decision?;
@@ -546,6 +572,26 @@ impl std::fmt::Display for StartGameError {
 }
 
 impl std::error::Error for StartGameError {}
+
+/// A match end an organized event settled, staged on a copy of a session's
+/// match by [`GameSession::stage_settlement`] and not yet applied to it.
+pub struct StagedSettlement {
+    state: GameState,
+    events: Vec<GameEvent>,
+    revision: u64,
+}
+
+impl StagedSettlement {
+    /// The match as it stands once the settlement is applied.
+    pub fn state(&self) -> &GameState {
+        &self.state
+    }
+
+    /// The session revision the settlement will be applied at.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+}
 
 pub struct GameSession {
     pub game_code: String,
@@ -2399,11 +2445,78 @@ impl GameSession {
         let player = self
             .player_for_token(player_token)
             .ok_or_else(|| "Invalid player token".to_string())?;
+        self.forfeit_match(player, MatchForfeitCause::MatchConcede)
+    }
+
+    /// End this session's match as a forfeit by `player`. The caller is the
+    /// trusted transport boundary that established both the seat and the
+    /// cause; the engine decides the resulting match score and winner.
+    pub fn forfeit_match(
+        &mut self,
+        player: PlayerId,
+        cause: MatchForfeitCause,
+    ) -> Result<(u64, HandledAction), SessionActionError> {
         self.reject_if_ai_driver_faulted()?;
 
-        let events =
-            apply_trusted_match_forfeit(&mut self.state, player, MatchForfeitCause::MatchConcede)
-                .map_err(SessionActionError::RequestRejected)?;
+        let events = apply_trusted_match_forfeit(&mut self.state, player, cause)
+            .map_err(SessionActionError::RequestRejected)?;
+        let (revision, result, takeback) = self.finish_trusted_match_end(events);
+        Ok((
+            revision,
+            HandledAction {
+                result,
+                takeback,
+                action: GameAction::Concede { player_id: player },
+            },
+        ))
+    }
+
+    /// The match end this session's organized event settled, `winner` or no
+    /// result, computed on a copy of the match: the session itself is not
+    /// changed until [`Self::apply_settlement`]. The caller is the transport
+    /// boundary holding the event's settlement, which records the staged
+    /// outcome durably first, so a failed write leaves the match as it was.
+    /// Unlike [`Self::forfeit_match`] it also replaces the outcome of a match
+    /// the games already completed. `None` when the match already shows this
+    /// outcome, so there is nothing new to apply or publish.
+    pub fn stage_settlement(
+        &self,
+        winner: Option<PlayerId>,
+    ) -> Result<Option<StagedSettlement>, String> {
+        let mut state = self.state.clone();
+        let events = apply_trusted_match_settlement(&mut state, winner)?;
+        if events.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(StagedSettlement {
+            state,
+            events,
+            revision: self.state_revision.saturating_add(1),
+        }))
+    }
+
+    /// Apply a settlement staged from this session, once its outcome is
+    /// recorded. The session must not have changed since it was staged; the
+    /// caller holds it throughout.
+    ///
+    /// No player acted, so it returns the result to publish, not a
+    /// [`HandledAction`].
+    pub fn apply_settlement(&mut self, staged: StagedSettlement) -> (u64, ActionResult) {
+        self.state = staged.state;
+        let (revision, result, _takeback) = self.finish_trusted_match_end(staged.events);
+        debug_assert_eq!(
+            revision, staged.revision,
+            "a staged settlement is applied to the session it was staged from"
+        );
+        (revision, result)
+    }
+
+    /// The session half of a match ended outside `apply`: withdraw any
+    /// takeback, advance the revision and build the result to publish.
+    fn finish_trusted_match_end(
+        &mut self,
+        events: Vec<GameEvent>,
+    ) -> (u64, ActionResult, Option<TakebackResolution>) {
         let takeback = self.takeback.observe_match_forfeit();
         let (legal_actions, spell_costs, by_object) = engine_legal_actions_full(&self.state);
         let auto_pass = auto_pass_recommended(&self.state, &legal_actions);
@@ -2412,22 +2525,19 @@ impl GameSession {
         // "can conceding a match start a turn?" never has to be proved.
         let post_state = self.state.clone();
         self.observe_transition(&events, &post_state);
-        Ok((
+        (
             revision,
-            HandledAction {
-                result: (
-                    post_state,
-                    events,
-                    legal_actions,
-                    Vec::new(),
-                    auto_pass,
-                    spell_costs,
-                    by_object,
-                ),
-                takeback,
-                action: GameAction::Concede { player_id: player },
-            },
-        ))
+            (
+                post_state,
+                events,
+                legal_actions,
+                Vec::new(),
+                auto_pass,
+                spell_costs,
+                by_object,
+            ),
+            takeback,
+        )
     }
 
     /// Mark a seat disconnected. The registry half — recording the grace-period
@@ -2631,6 +2741,32 @@ pub struct SessionManager {
     /// Disabled (no-op writes) unless the transport wires a real one in
     /// (`phase-server` does this once at startup, from `PHASE_LOG_DIR`).
     pub game_log: Arc<GameFileCache>,
+    /// The last game to end on a single-user instance; see [`EndedGame`].
+    ended_game: Option<EndedGame>,
+}
+
+/// A finished local game's final state, kept after its session retires so its
+/// host can still export the game they are looking at (issue #9079). A shared
+/// instance never exports authoritative state, so it keeps none.
+#[derive(Clone)]
+pub struct EndedGame {
+    /// Seat zero's token. It names one game lifetime, so a later game that
+    /// reuses the code neither serves this state nor is served by it.
+    host_token: String,
+    state: Arc<GameState>,
+}
+
+impl EndedGame {
+    /// The record `session` leaves behind, `None` on a shared instance.
+    pub fn of(session: &GameSession) -> Option<Self> {
+        match session.hosting {
+            HostingMode::Shared => None,
+            HostingMode::SingleUser => Some(Self {
+                host_token: session.player_tokens.first()?.clone(),
+                state: Arc::new(session.state.clone()),
+            }),
+        }
+    }
 }
 
 impl SessionManager {
@@ -2642,6 +2778,7 @@ impl SessionManager {
             hosting: HostingMode::Shared,
             token_to_game: HashMap::new(),
             game_log: Arc::default(),
+            ended_game: None,
         }
     }
 
@@ -2655,7 +2792,21 @@ impl SessionManager {
             hosting: HostingMode::SingleUser,
             token_to_game: HashMap::new(),
             game_log: Arc::default(),
+            ended_game: None,
         }
+    }
+
+    /// Keeps `ended` for export in place of any earlier ended game.
+    pub fn retain_ended_game(&mut self, ended: EndedGame) {
+        self.ended_game = Some(ended);
+    }
+
+    /// The final state of the retained ended game `player_token` hosted.
+    pub fn ended_game_state(&self, player_token: &str) -> Option<Arc<GameState>> {
+        self.ended_game
+            .as_ref()
+            .filter(|ended| !player_token.is_empty() && ended.host_token == player_token)
+            .map(|ended| Arc::clone(&ended.state))
     }
 
     /// Clone this game's lock handle out of the registry. The only way to
@@ -6676,6 +6827,51 @@ mod tests {
         assert_eq!(handled.takeback, None);
     }
 
+    /// A staged settlement leaves the session's match untouched until it is
+    /// applied, and is applied at the revision it was staged for.
+    #[test]
+    fn a_staged_settlement_changes_nothing_until_applied() {
+        use engine::types::game_state::WaitingFor;
+        use engine::types::match_config::{MatchForfeitCause, MatchPhase};
+
+        let (mgr, code, _token0, _token1) = started_bo3_duel();
+        let mut session = mgr.try_session(&code).unwrap();
+        let before_revision = session.state_revision;
+        let before_wait = session.state.waiting_for.clone();
+
+        let staged = session
+            .stage_settlement(Some(PlayerId(1)))
+            .expect("a two-seat match can be settled")
+            .expect("a match in progress has an outcome to settle");
+        assert_eq!(session.state_revision, before_revision);
+        assert_eq!(session.state.waiting_for, before_wait);
+        assert_eq!(session.state.match_phase, MatchPhase::InGame);
+        assert_eq!(
+            staged.state().waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(1))
+            }
+        );
+        assert_eq!(staged.revision(), before_revision + 1);
+
+        let (revision, result) = session.apply_settlement(staged);
+        assert_eq!(revision, before_revision + 1);
+        assert_eq!(session.state_revision, revision);
+        assert_eq!(session.state.match_phase, MatchPhase::Completed);
+        assert_eq!(
+            session
+                .state
+                .match_forfeit_result
+                .map(|result| result.cause),
+            Some(MatchForfeitCause::EventSettlement)
+        );
+        assert_eq!(result.0.waiting_for, session.state.waiting_for);
+        assert!(session
+            .stage_settlement(Some(PlayerId(1)))
+            .expect("settling again is accepted")
+            .is_none());
+    }
+
     /// Bolt-AI: three seats at P0's precombat main. P0 (human) holds a Mountain
     /// on the battlefield and one in hand, and has cast Lightning Bolt at P2
     /// (human, 3 life); P1 is an AI seat. The Bolt is on the stack and P0 holds
@@ -6894,6 +7090,30 @@ mod tests {
     /// it directly is exactly what `SessionManager::restore_session` does.
     fn single_user_game() -> (SessionManager, String, String, String) {
         padded_game(HostingMode::SingleUser)
+    }
+
+    /// Issue #9079: only the ended game's own host token reads its state, only
+    /// the latest ended game is kept, and a shared instance leaves no record.
+    #[test]
+    fn an_ended_game_is_kept_for_its_local_host_only() {
+        let (mut mgr, code, host, guest) = single_user_game();
+        assert!(mgr.ended_game_state(&host).is_none());
+
+        let ended = EndedGame::of(&mgr.try_session(&code).unwrap()).unwrap();
+        let turn = mgr.try_session(&code).unwrap().state.turn_number;
+        mgr.retain_ended_game(ended);
+        assert!(mgr.remove_game(&code));
+        assert_eq!(mgr.ended_game_state(&host).unwrap().turn_number, turn);
+        assert!(mgr.ended_game_state(&guest).is_none());
+        assert!(mgr.ended_game_state("").is_none());
+
+        let (later, later_code, later_host, _) = single_user_game();
+        mgr.retain_ended_game(EndedGame::of(&later.try_session(&later_code).unwrap()).unwrap());
+        assert!(mgr.ended_game_state(&later_host).is_some());
+        assert!(mgr.ended_game_state(&host).is_none());
+
+        let (shared, shared_code, _, _) = padded_game(HostingMode::Shared);
+        assert!(EndedGame::of(&shared.try_session(&shared_code).unwrap()).is_none());
     }
 
     fn priority_token(mgr: &SessionManager, code: &str, token0: &str, token1: &str) -> String {
@@ -8770,6 +8990,7 @@ mod tests {
                 counters: vec![(CounterType::Plus1Plus1, 3)],
             }],
             max_total: None,
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(pending),
@@ -9489,6 +9710,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
 
         // Non-canonical permutation [c, a, b] — not an enumerated candidate.

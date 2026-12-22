@@ -13,6 +13,7 @@ pub mod blitz;
 #[cfg(test)]
 #[path = "blitz_tests.rs"]
 mod blitz_tests;
+mod block_requirement_solver;
 pub mod boosters;
 pub mod bracket_estimate;
 // The bracket corpus harness: labelled-deck fixtures, the scorer, and the
@@ -190,6 +191,7 @@ pub mod quantity;
 pub mod replacement;
 pub mod replay;
 pub(crate) mod resolution_prompt;
+pub(crate) mod restore_history_scan;
 pub mod restrictions;
 pub(crate) mod retarget_completion;
 pub mod room;
@@ -262,7 +264,7 @@ pub use bracket_estimate::{
     Barometer, BarometerAuthority, BracketAxis, BracketCheck, BracketCheckOutcome, BracketCoverage,
     BracketEstimate, BracketEstimateRequest, ComboBarometer, ComboCheck, ComboDeclaration,
     ComboFloorRule, ComboFloorTrigger, ComboWindow, CommanderBracketTier, DeclarationVerdict,
-    EstimateConfidence, FloorRule, FloorRuleSource, EARLY_ASSEMBLE_CEILING,
+    EstimateConfidence, FloorRule, FloorRuleSource,
 };
 pub use bracket_explanation::{
     BracketCard, BracketCardRole, BracketCut, BracketExplanation, BracketLadderStep, BracketReason,

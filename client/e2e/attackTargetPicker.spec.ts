@@ -347,14 +347,19 @@ for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
   });
 }
 
-test("the real connection-lost banner stays above the open picker and its Return to Menu works", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+async function joinAttackPicker(page: Page) {
   const { sockets } = await openOnlineFixture(page, attackState(4, 3), { database, playerCount: 4 });
   await page.getByRole("button", { name: "Attack with All", exact: true }).click({ timeout: 30_000 });
   await page.getByRole("button", { name: "Confirm Attackers (3)", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Choose Attack Target" });
   await expect(dialog).toBeVisible();
   expect(sockets).toHaveLength(1);
+  return { sockets, dialog };
+}
+
+test("the real connection-lost banner stays above the open picker and its Return to Menu works", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { sockets, dialog } = await joinAttackPicker(page);
 
   // Drop the real transport; the adapter's reconnect is answered with Error.
   await sockets[0].close();
@@ -372,6 +377,100 @@ test("the real connection-lost banner stays above the open picker and its Return
 
   await returnToMenu.click();
   await page.waitForURL((url) => url.pathname === "/", { timeout: 10_000 });
+});
+
+// At 240px tall the banner leaves the board column too short for the tab below the button: it stands beside it.
+for (const height of [375, 240]) {
+  test(`a moved-aside picker stays clear of the Game Menu button under the connection banner, log open, 812x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { sockets } = await joinAttackPicker(page);
+    await page.getByLabel("Move dialog out of the way").click();
+    const menu = page.getByRole("button", { name: "Game menu", exact: true });
+    await menu.click();
+    await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+    await page.setViewportSize({ width: 812, height });
+    await sockets[0]!.close();
+    await expect(page.getByRole("button", { name: "Return to Menu", exact: true })).toBeVisible({ timeout: 15_000 });
+    await page.waitForTimeout(700);
+    const log = page.getByRole("region", { name: "Game log panel", exact: true });
+    await expect(log, "the log is still open").toBeVisible();
+    const restore = page.getByLabel("Restore dialog");
+    const tab = (await restore.boundingBox())!;
+    const button = (await menu.boundingBox())!;
+    expect(tab.x >= button.x + button.width || tab.y >= button.y + button.height,
+      "the restore tab does not cover the pushed-down menu button").toBe(true);
+    expect(tab.y + tab.height, "the whole tab stays on the board, above the log")
+      .toBeLessThanOrEqual((await log.boundingBox())!.y + 0.5);
+    await menu.click();
+    await expect(page.locator(".game-menu-scroll"), "the menu button takes its own tap").toBeVisible();
+    await menu.click();
+    await restore.click();
+    await expect(page.getByRole("dialog", { name: "Choose Attack Target" })).toBeVisible();
+  });
+}
+
+test.describe("short log behind a connection banner", () => {
+  test.use({ hasTouch: true });
+  for (const [height, top, bottom] of [[160, 0, 0], [212, 32, 21]] as const)
+  test(`Un-actions and Restore keep separate touch targets under the banner at 568x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    const game = attackState(2, 0);
+    const hand = Array.from({ length: 8 }, (_, i) => boardObject("mountain", 200 + i, 0, { zone: "Hand" }));
+    const ids = hand.map(({ id }) => id);
+    const { sockets } = await openOnlineFixture(page, {
+      ...game,
+      phase: "Cleanup",
+      players: game.players.map((p) => p.id === 0 ? { ...p, hand: ids } : p),
+      objects: { ...game.objects, ...Object.fromEntries(hand.map((card) => [card.id, card])) },
+      waiting_for: { type: "DiscardToHandSize", data: { player: 0, count: 1, cards: ids } },
+      un_actions: { enabled_players: [0], menu: [{ type: "Physical", data: "TouchFace" }] },
+    }, { database, playerCount: 2 });
+    await page.getByLabel("Move dialog out of the way").tap();
+    await page.getByRole("button", { name: "Game menu", exact: true }).tap();
+    await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top, bottom } });
+    await page.setViewportSize({ width: 568, height });
+    await sockets[0]!.close();
+    await expect(page.getByRole("button", { name: "Return to Menu", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+    const restore = page.getByLabel("Restore dialog");
+    const launcher = page.getByRole("button", { name: "Open Un-actions menu" });
+    await expect(launcher).toBeVisible();
+    await expect(restore).toBeVisible();
+    // The previous hit areas overlapped at this point inside the launcher.
+    await page.touchscreen.tap(53, height / 2 + 15);
+    await expect(page.getByRole("menu")).toBeVisible({ timeout: 3000 });
+    await expect(restore).toHaveCount(1);
+    await page.getByRole("button", { name: "Close Un-actions menu" }).tap();
+    await expect(restore).toBeVisible();
+    // The view row can scroll up into the same strip. Its buttons must
+    // still take their own taps beside the fixed launcher and Restore.
+    const log = page.getByRole("region", { name: "Game log panel", exact: true });
+    const timeline = log.getByRole("button", { name: "Timeline", exact: true });
+    await log.getByRole("button", { name: "Details", exact: true }).tap();
+    await expect(timeline).toHaveAttribute("aria-pressed", "false");
+    await log.evaluate((panel) => { panel.scrollTop = 61; });
+    const view = (await timeline.boundingBox())!;
+    const y = height / 2 + 15;
+    expect(view.y).toBeLessThan(y);
+    expect(view.y + view.height).toBeGreaterThan(y);
+    expect(view.x).toBeGreaterThanOrEqual(108);
+    await page.touchscreen.tap(view.x + 12, y);
+    await expect(timeline).toHaveAttribute("aria-pressed", "true");
+    const box = (await restore.boundingBox())!;
+    const button = (await launcher.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(button.x + button.width);
+    expect(await restore.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const owns = (x: number, y: number) => el.contains(document.elementFromPoint(x, y));
+      return Array.from({ length: 44 }, (_, i) => i + 0.5).every((offset) =>
+        owns(r.x + offset, r.y + 22) && owns(r.x + 22, r.y + offset));
+    })).toBe(true);
+    await page.touchscreen.tap(box.x + 42, box.y + 22);
+    await expect(restore).toHaveCount(0);
+    await expect(page.getByLabel("Move dialog out of the way")).toBeInViewport();
+  });
 });
 
 function sacrificeState(extraPriorChoices = 0) {

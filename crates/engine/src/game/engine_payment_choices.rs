@@ -196,6 +196,7 @@ fn handle_optional_effect_choice_inner(
                 .map_err(|error| EngineError::InvalidAction(error.to_string()))?
                 .expect("selected the active optional-effect frame");
             let OptionalEffectFrame {
+                completed_look: _,
                 ability,
                 trigger_event: pending_event,
                 trigger_events: pending_events,
@@ -654,6 +655,7 @@ fn handle_opponent_may_choice_inner(
                 // replacement action it was made in included, rather than capturing the
                 // context now (this action's guard has already dropped).
                 let mut offer = OptionalEffectFrame {
+                    completed_look: Default::default(),
                     parked_poll: None,
                     ability: reoffered,
                     ..frame.clone()
@@ -3412,7 +3414,10 @@ pub(crate) fn payment_outcome_condition(condition: &AbilityCondition) -> bool {
             | EffectOutcomeSignal::RevealUntilMatched
             // CR 608.2c: the repeat directive reads this pass's repeat
             // request, not whether a cost was paid.
-            | EffectOutcomeSignal::RepeatDirectiveReached => false,
+            | EffectOutcomeSignal::RepeatDirectiveReached
+            // CR 608.2c: a saved PutAtLibraryPosition arrival reads the
+            // placement's own delivery result, not whether a cost was paid.
+            | EffectOutcomeSignal::PutAtLibraryPositionArrived => false,
         },
         AbilityCondition::Not { condition } => payment_outcome_condition(condition),
         AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => {
@@ -7692,6 +7697,7 @@ mod tests {
         ability.optional = true;
         ability.optional_for = Some(crate::types::ability::OpponentMayScope::AnyPlayer);
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(ability),
             trigger_event: None,
@@ -8103,6 +8109,7 @@ mod tests {
         });
         optional.sub_ability = Some(Box::new(decline_branch));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8142,6 +8149,7 @@ mod tests {
         });
         optional.sub_ability = Some(Box::new(decline_branch));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8187,6 +8195,7 @@ mod tests {
         });
         optional.sub_ability = Some(Box::new(decline_branch));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8229,6 +8238,7 @@ mod tests {
         )));
         optional.sub_ability = Some(Box::new(if_you_do));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8269,6 +8279,7 @@ mod tests {
         continuation_sub.sub_link = SubAbilityLink::ContinuationStep;
         optional.sub_ability = Some(Box::new(continuation_sub));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8308,6 +8319,7 @@ mod tests {
         });
         optional.sub_ability = Some(Box::new(decline_branch));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8347,6 +8359,7 @@ mod tests {
         let mut optional = ResolvedAbility::new(gain_life(2), vec![], source_id, PlayerId(0));
         optional.optional = true;
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,

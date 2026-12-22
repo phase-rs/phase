@@ -296,8 +296,31 @@
     },
     "compact": { "sideboardRegion": "Reserva de cartas compacta" },
     "toolbar": { "label": "Layout do tabuleiro" },
-    "layout": { "label": "Layout", "columns": "Colunas", "maxPerRow": "Máximo de colunas por linha", "decreaseMaxPerRow": "Diminuir máximo de colunas por linha", "increaseMaxPerRow": "Aumentar máximo de colunas por linha" },
-    "sort": { "label": "Agrupar por", "group": "Agrupar", "cmc": "Valor de mana", "color": "Cor", "rarity": "Raridade", "type": "Tipo" },
+    "layout": { "label": "Layout", "columns": "Colunas", "maxPerRow": "Máximo de colunas por linha", "decreaseMaxPerRow": "Diminuir máximo de colunas por linha", "increaseMaxPerRow": "Aumentar máximo de colunas por linha", "sort": "Ordenar" },
+    "builderLayout": { "label": "Layout", "rail": "Deck lateral", "boards": "Painéis", "columns": "Colunas", "stacks": "Pilhas", "list": "Lista", "inspector": "Inspetor", "settings": "Configurações de layout" },
+    "inspector": { "rail": "Carta e deck", "stats": "Estatísticas", "empty": "Passe o cursor ou foque uma carta para examiná-la." },
+    "phoneLayout": { "tabs": "Abas", "drawer": "Gaveta" },
+    "drawer": { "label": "Deck", "view": "Ver deck", "done": "Concluído" },
+    "stacks": { "rail": "Resumo do deck", "otherLands": "Outros terrenos" },
+    "filters": {
+      "label": "Filtros",
+      "search": "Buscar nomes de cartas",
+      "colors": "Cores",
+      "types": "Tipos",
+      "rarities": "Raridades",
+      "min": "Valor de mana mínimo",
+      "max": "Valor de mana máximo",
+      "showing": "Mostrando {{shown}} de {{total}}",
+      "reset": "Redefinir",
+      "sevenPlus": "7+"
+    },
+    "sort": {
+      "thenOrderBy": "Depois ordenar por",
+      "swap": "Trocar agrupamento e ordenação",
+      "name": "Nome",
+      "none": "Nenhum",
+      "label": "Agrupar por", "group": "Agrupar", "cmc": "Valor de mana", "color": "Cor", "rarity": "Raridade", "type": "Tipo"
+    },
     "rows": { "label": "Linhas do tabuleiro", "one": "Uma linha", "two": "Duas linhas" },
     "rowHeaders": { "creatures": "Criaturas", "nonCreatures": "Não criaturas" },
     "columns": { "label": "Colunas do tabuleiro", "add": "Adicionar coluna", "removeFinal": "Remover última coluna", "removeHeader": "Remover coluna {{column}}" },
@@ -321,6 +344,7 @@
     "drag": { "started": "Arrastando {{card}}.", "target": "Soltar em {{zone}}, coluna {{column}}.", "success": "{{card}} escolhida.", "moved": "{{card}} movida.", "cancelled": "Escolha cancelada.", "rejected": "Não foi possível escolher {{card}}. Ela foi restaurada.", "dispatchError": "Não foi possível enviar {{card}}. Tente novamente." },
     "announcement": {
       "moved": "{{card}} movida para {{zone}}, coluna {{column}}, posição {{position}}.",
+      "movedToSurface": "{{card}} movida para {{zone}} ({{surface}}).",
       "columnRemoved": "Coluna {{column}} removida e tabuleiro reconstruído."
     }
   },
@@ -334,6 +358,11 @@
     "versus": "vs"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "Criaturas",
+      "spells": "Mágicas que não são criaturas",
+      "lands": "Terrenos"
+    },
     "clearDeck": "Limpar deck",
     "undoClear": "Desfazer",
     "basicLandsCount_one": "Terrenos básicos ({{count}})",

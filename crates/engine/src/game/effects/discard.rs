@@ -565,7 +565,7 @@ pub fn resolve(
                         state.objects.get(id).is_some_and(|obj| {
                             discard_card_filter_matches(
                                 state,
-                                &discard_filter_scope(ability, obj.owner),
+                                &ability.scoped_to_player(obj.owner),
                                 *id,
                                 filter,
                             )
@@ -1141,7 +1141,7 @@ pub(super) fn player_hand_discard_pool(
     // takes the same no-op path as an empty hand).
     let cards = match card_filter {
         Some(filter) => {
-            let scoped = discard_filter_scope(ability, discard_player);
+            let scoped = ability.scoped_to_player(discard_player);
             hand.iter()
                 .copied()
                 .filter(|id| discard_card_filter_matches(state, &scoped, *id, filter))
@@ -1238,7 +1238,7 @@ fn required_discard_count(
 /// CR 608.2c + CR 608.2h + CR 701.9a: the number of cards this discard requires
 /// of `discard_player`, read once when the discard is applied (CR 608.2h) and
 /// evaluated with that player bound as "they", the same
-/// binding [`discard_filter_scope`] gives the card filter. "Target player
+/// binding [`ResolvedAbility::scoped_to_player`] gives the card filter. "Target player
 /// reveals their hand and discards all nonland cards" counts the nonland cards
 /// in the DISCARDING player's hand, not the caster's; the controller is
 /// unchanged, so "you" keeps its meaning (CR 109.5).
@@ -1258,27 +1258,21 @@ pub(super) fn discard_count(
         Effect::Discard { count, .. } => resolve_quantity_with_targets(
             state,
             count.peel_up_to().0,
-            &discard_filter_scope(ability, discard_player),
+            &ability.scoped_to_player(discard_player),
         )
         .max(0) as u32,
         _ => 1,
     }
 }
 
-/// CR 608.2c + CR 109.5: bind the discarding player as the scoped "they" for a
-/// discard's card filter. "Target player discards a card with the greatest mana
-/// value among cards in their hand" (Draconic Fealty, Intruder's Inquisition)
-/// compares against the DISCARDING player's hand, not the caster's; the
-/// controller stays the ability's controller, so "you" is unchanged.
-fn discard_filter_scope(ability: &ResolvedAbility, discard_player: PlayerId) -> ResolvedAbility {
-    let mut scoped = ability.clone();
-    scoped.scoped_player = Some(discard_player);
-    scoped
-}
-
 /// CR 608.2c + CR 201.2a: whether `card` satisfies the discard's card filter
 /// ("a card with that name", "a nonland card with the greatest mana value ...")
-/// evaluated against the recipient-scoped ability from [`discard_filter_scope`].
+/// evaluated against the recipient-scoped ability from
+/// [`ResolvedAbility::scoped_to_player`]. "Target player discards a card with
+/// the greatest mana value among cards in their hand" (Draconic Fealty,
+/// Intruder's Inquisition) compares against the DISCARDING player's hand, not
+/// the caster's; the controller stays the ability's controller, so "you" is
+/// unchanged (CR 109.5).
 fn discard_card_filter_matches(
     state: &GameState,
     scoped: &ResolvedAbility,

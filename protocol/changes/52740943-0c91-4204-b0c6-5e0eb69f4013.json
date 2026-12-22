@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "TapCreatures costs and PayCost prompts carry a typed Tap/Untap direction; old peers would silently treat untap costs as tap costs"
+}

@@ -565,5 +565,47 @@
       "unreachable": "Nie udało się połączyć z endpointem. Sprawdź adres URL oraz to, czy dostawca zezwala na zapytania z przeglądarki.",
       "oversized": "Endpoint zwrócił znacznie więcej danych niż odpowiedź czatu."
     }
+  },
+  "deckBuilder": {
+    "saveFailed": "Nie udało się zapisać układu.",
+    "title": "Budowanie talii",
+    "wideLayout": "Układ na komputer i tablet",
+    "phoneLayout": "Układ na telefon",
+    "layouts": {
+      "rail": {
+        "label": "Talia z boku",
+        "description": "Pula wypełnia ekran; talia to wąska kolumna po prawej."
+      },
+      "boards": {
+        "label": "Plansze",
+        "description": "Talia zajmuje całą szerokość nad mniejszą pulą, którą można zwinąć."
+      },
+      "columns": {
+        "label": "Kolumny",
+        "description": "Pula to przewijany rząd kart nad talią na całą szerokość."
+      },
+      "stacks": {
+        "label": "Stosy",
+        "description": "Stosy według kosztu many ze stworów i innych czarów, krainy w panelu bocznym, pula na tacy."
+      },
+      "list": {
+        "label": "Lista",
+        "description": "Pula wypełnia ekran; talia to lista tekstowa po prawej."
+      },
+      "inspector": {
+        "label": "Inspektor",
+        "description": "Filtry po lewej, pula pośrodku, wskazana karta i talia po prawej."
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "Karty",
+        "description": "Przełączaj między listami puli i talii."
+      },
+      "drawer": {
+        "label": "Szuflada",
+        "description": "Pula jako siatka kart, talia w szufladzie na dole."
+      }
+    }
   }
 }

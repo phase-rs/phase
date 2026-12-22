@@ -63,6 +63,17 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
         }));
+    // The decode-only previous-turn damage-history carrier records field absence
+    // at persistence ingress and is consumed after rehydration; no rules-resolution
+    // writer.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "legacy_unrecorded_damage_last_turn",
+            "classification": "out_of_reachable_closure",
+            "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
+        }));
     // The compressed P0 snapshot predates the dealt-life receipt. Classify the
     // setup-only field in the expected matrix, not as a census exclusion.
     matrix["fields"]
@@ -104,6 +115,20 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Serde-skipped presentation counter written only by the action boundary (advance_priority_window), the concession departure, takeback, the between-games carry and the payment-recovery shadow hydration; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    // The compressed P0 snapshot also predates the runtime-only touch receipt. The successful end
+    // of every action boundary overwrites it (finish_action_boundary_with_lifecycle): a receipt
+    // for a clean Un-card touch, otherwise none. The viewer projection and the loop normalizer
+    // clear it on their clones. A rejected action and a takeback restore it with the whole board;
+    // it is published only to the player who touched, and only while the state revision is still
+    // the one that touch produced. Saves skip it.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "touch_receipt",
+            "classification": "out_of_reachable_closure",
+            "reason": "Serde-skipped presentation receipt, overwritten at the successful end of every action boundary (finish_action_boundary_with_lifecycle) and cleared on clones by the viewer projection and the loop normalizer; a rejection or takeback restores it only with the whole board, and a load starts with none. No ability-cost, mana-ability or replacement-resolution writer, and no rule reads it."
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
@@ -138,6 +163,43 @@ fn authority_matrix() -> Value {
             "excluded_non_gamestate_site_ids": [
                 "crates/engine/src/types/game_state.rs:49942:_loop_incarnation_carriers_are_classified:destructure",
                 "crates/engine/src/types/game_state.rs:51621:_gamestate_partition_is_total:destructure"
+            ]
+        }));
+    // The compressed P0 snapshot also predates the die-result ledger. The roll
+    // writes it and the stack-entry boundaries clear it; later clauses of the
+    // same resolution read it ("for each even result", "if you rolled 6 exactly
+    // seven times").
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "die_results_this_resolution",
+            "classification": "proposed_authority",
+            "reason": "Later clauses of the same stack resolution read the surviving die results. The roll writes them, and the start and end of a stack-entry resolution clear them.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/ledger.rs",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "surviving post-modifier die results of the latest roll, scoped to the resolving stack entry."
+            }],
+            "composition_policy": "Each roll replaces the results; a prevented or zero-dice roll and the stack-entry boundaries clear them. Nested depth-0 chains inside the resolution leave them intact.",
+            "census_site_count": 8,
+            "reachable_site_count": 6,
+            "reroute_site_ids": [
+                "crates/engine/src/game/effects/roll_die.rs:350:resolve_step:mut_method:clear",
+                "crates/engine/src/game/effects/roll_die.rs:501:execute_roll:mut_method:clear",
+                "crates/engine/src/game/effects/roll_die.rs:1087:resume_after_ignore:assign",
+                "crates/engine/src/game/stack.rs:118:finish_resolving_stack_entry:mut_method:clear",
+                "crates/engine/src/game/stack.rs:2908:resolve_top:mut_method:clear"
+            ],
+            "excluded_clone_site_ids": [
+                "crates/engine/src/analysis/repetition_delta.rs:883:compare:destructure"
+            ],
+            "excluded_non_gamestate_site_ids": [
+                "crates/engine/src/types/game_state.rs:54595:_loop_incarnation_carriers_are_classified:destructure",
+                "crates/engine/src/types/game_state.rs:56045:_gamestate_partition_is_total:destructure"
             ]
         }));
     // The compressed P0 snapshot also predates the reaction-aware Pass turn
@@ -185,12 +247,44 @@ fn authority_matrix() -> Value {
             "field": "projected_stack_source_names",
             "classification": "out_of_closure_clone",
             "clone_site_ids": [
-                "crates/engine/src/analysis/repetition_delta.rs:534:compare:destructure",
-                "crates/engine/src/game/visibility.rs:2764:filter_state_for_scope:assign"
+                "crates/engine/src/analysis/repetition_delta.rs:540:compare:destructure",
+                "crates/engine/src/game/visibility.rs:2772:filter_state_for_scope:assign"
             ],
             "provenance_ref": "crates/engine/src/game/visibility.rs::filter_state_for_scope",
             "reason": "Display-only source names for a viewer projection's stack entries. The reachable census sites are the assignment in filter_state_for_scope, which writes the local filtered clone and returns it by value, so it never mutates canonical state, and the repetition comparator's destructure of its own clones. The two non-reachable sites in game_state.rs are compile-time totality guards that destructure the field. It is not a P0 closure mutation authority and P2 must not reroute it."
         }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "viewer_serialization",
+            "classification": "out_of_closure_clone",
+            "clone_site_ids": ["crates/engine/src/game/visibility.rs:1895:filter_state_for_scope:assign"],
+            "provenance_ref": "crates/engine/src/game/visibility.rs::filter_state_for_scope",
+            "reason": "Only the filtered clone receives the serialization policy, including for unseated viewers. The comparison destructure ignores it. Neither site writes authoritative game state."
+        }));
+    // The compressed P0 snapshot also predates the previous-turn damage ledger
+    // (`damage_dealt_last_turn`), which rotates from `damage_dealt_this_turn`
+    // at `turns::begin_next_turn` after turn-skip exits and shares its P2
+    // ledger command family.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "damage_dealt_last_turn",
+            "classification": "proposed_authority",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit (P2, new)",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "previous-turn damage ledger rotated from damage_dealt_this_turn at committed turn boundaries."
+            }],
+            "composition_policy": "semantic keyed edit; rotate from damage_dealt_this_turn only at a committed turn boundary after turn-skip exits."
+        }));
+    // The resolution_stack row owns the rules operands of frame transitions.
+    // The nested pending_look, predecessor_look and completed_look are derived
+    // DisplayOnly values. record_frame_transition omits them from the journal
+    // (see private_look_is_live_only_in_the_frame_that_owns_it).
     matrix
 }
 

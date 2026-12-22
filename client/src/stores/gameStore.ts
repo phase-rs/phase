@@ -32,6 +32,7 @@ import type {
 } from "../adapter/types";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
+import { announcedSince, arrivedNow } from "../animation/announcedEvents";
 import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
 import { presentBatchOnce } from "../game/batchPresentation";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
@@ -276,6 +277,10 @@ interface GameStoreState {
   nativeEngineFallbackReason: string | null;
   gameState: GameState | null;
   events: GameEvent[];
+  /** The events that may be announced as news with the last accepted board,
+   *  unanimated catch-up included. A stale reply's events, and those a lost
+   *  connection or an undo overtook, reach only the history. */
+  announcedEvents: readonly GameEvent[] | null;
   /** Presentation eligibility of `events`; history remains available when false. */
   eventsPresented: boolean;
   eventHistory: GameEvent[];
@@ -409,6 +414,8 @@ interface GameStoreState {
    * previews can prove they still describe the current engine snapshot.
    */
   engineCommitEpoch: number;
+  /** Presentation events explicitly paired with the last accepted snapshot, not its history. */
+  presentedEvents: ReadonlySet<GameEvent> | null;
   /**
    * Engine-returned mana sources for the spell currently being dragged. This
    * display state is cleared with every accepted engine snapshot.
@@ -425,6 +432,7 @@ interface GameStoreState {
  */
 type CommitExtraState = Partial<Omit<GameStoreState,
   | "gameState"
+  | "announcedEvents"
   | "eventsPresented"
   | "localPosition"
   | "waitingFor"
@@ -438,6 +446,7 @@ type CommitExtraState = Partial<Omit<GameStoreState,
   | "stuckDiagnostic"
   | "lastCommittedSeq"
   | "engineCommitEpoch"
+  | "presentedEvents"
   | "manaPaymentPreviewSourceIds">>;
 
 interface GameStoreActions {
@@ -512,6 +521,10 @@ interface GameStoreActions {
       events?: GameEvent[];
       /** False for catch-up batches retained as history without presentation. */
       presentEvents?: boolean;
+      /** Events queued for presentation of this exact pair; omitted on bare or superseded commits. */
+      presentedEvents?: readonly GameEvent[];
+      /** The part of `events` that may be announced as news; all of it when omitted. */
+      announcedEvents?: readonly GameEvent[];
       /** Seq-stamped and appended to `logHistory`. Applied even when the pair is dropped. */
       logEntries?: GameLogEntry[];
       /**
@@ -1354,10 +1367,14 @@ function commitLocalDelivery(
   binding: LocalGameBinding, snapshot: EngineSnapshot, batch: LocalDeliveryBatch,
   turnCheckpoint?: TrustedLocalCapture,
   localRecovery?: LocalInstallAttempt,
+  presentationReceipt?: OwnedLocalReceipt,
 ): boolean {
   if (snapshot.seq < useGameStore.getState().lastCommittedSeq || !retainsLocalGameBinding(binding)) return false;
   return useGameStore.getState().commitEngineSnapshot(snapshot, {
     localDelivery: { binding, batch },
+    presentedEvents: presentationReceipt && batch.receipts.includes(presentationReceipt)
+      && presentationReceipt.after?.position === snapshot.localPosition?.position
+      ? localMutationSidecars(presentationReceipt)?.events : undefined,
     turnCheckpoint, localRecovery,
     extraState: { restoredStackAutomation: null },
   });
@@ -1368,6 +1385,7 @@ export function publishLocalMutation(
   receipt: OwnedLocalReceipt,
   snapshot: EngineSnapshot,
   turnCheckpoint?: TrustedLocalCapture,
+  present = false,
 ): boolean {
   if (binding.delivered.has(receipt)) {
     requestLocalMutationPublication(binding, receipt);
@@ -1377,7 +1395,7 @@ export function publishLocalMutation(
   if (localPublicationAllowed(binding) && position?.installation === binding.installation
     && binding.delivery.some(({ outcome }) => outcome === receipt)) {
     const batch = provenLocalDelivery(binding, useGameStore.getState().localPosition, position);
-    if (batch && commitLocalDelivery(binding, snapshot, batch, turnCheckpoint)) return true;
+    if (batch && commitLocalDelivery(binding, snapshot, batch, turnCheckpoint, undefined, present ? receipt : undefined)) return true;
   }
   requestLocalMutationPublication(binding, receipt);
   return false;
@@ -1869,6 +1887,7 @@ const initialState: GameStoreState = {
   nativeEngineFallbackReason: null,
   gameState: null,
   events: [],
+  announcedEvents: null,
   eventsPresented: false,
   eventHistory: [],
   logHistory: [],
@@ -1902,6 +1921,7 @@ const initialState: GameStoreState = {
   aiSeatIds: [],
   lastCommittedSeq: 0,
   engineCommitEpoch: 0,
+  presentedEvents: null,
   manaPaymentPreviewSourceIds: [],
 };
 
@@ -2027,6 +2047,9 @@ export const useGameStore = create<GameStore>()(
                 ...legalResultState(snapshot.legalResult),
                 lastCommittedSeq: snapshot.seq,
                 engineCommitEpoch: prev.engineCommitEpoch + 1,
+                // An init/resume/restore reset wins here just as it does for history.
+                announcedEvents: opts?.extraState?.events === undefined ? opts?.announcedEvents ?? opts?.events ?? null : null,
+                presentedEvents: opts?.presentedEvents?.length ? new Set(opts.presentedEvents) : null,
                 manaPaymentPreviewSourceIds: [],
               }
             : {}),
@@ -2407,6 +2430,7 @@ export const useGameStore = create<GameStore>()(
         if (await recoverIfStateLost(err, "dispatch", sentClaim)) return [];
         throw err;
       }
+      const arrival = arrivedNow(result.events, result.stale);
       // ONE atomic pair â€” a separate getState()/getLegalActions() pair could
       // straddle an engine advance and commit a mismatched state/actions pair.
       let snapshot: EngineSnapshot;
@@ -2430,6 +2454,7 @@ export const useGameStore = create<GameStore>()(
       if (!sessionCurrent() || isEngineRecovering(get())) return [];
       const accepted = get().commitEngineSnapshot(snapshot, {
         events: result.events,
+        announcedEvents: announcedSince(arrival),
         logEntries: result.log_entries ?? [],
         undoCheckpoint: checkpoint ?? undefined,
         extraState: { restoredStackAutomation: null },

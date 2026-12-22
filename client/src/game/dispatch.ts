@@ -9,7 +9,12 @@ import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHol
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
+import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
+import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } from "../animation/announcedEvents";
+import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
 import { director } from "../animation/director";
+import { skipsDrawMotion } from "../animation/cardFlightTiming";
+import { commitPresentationTail, discardPresentationTail } from "../animation/presentationTail";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { audioManager } from "../audio/AudioManager";
@@ -174,16 +179,27 @@ interface PendingLocalAction {
   reject: (err: unknown) => void;
 }
 
+type SummonCue = Extract<GameEvent["type"], "SpellCast" | "TokenCreated">;
+
+interface RewindPublication {
+  seq: number;
+  targets: RewindOption[];
+}
+
 interface PendingRemoteUpdate {
   kind: "remote";
   snapshot: EngineSnapshot;
   events: GameEvent[];
   logEntries?: GameLogEntry[];
-  /** See `processRemoteUpdateInner`: `undefined` and `[]` mean different things. */
-  rewindTargets?: RewindOption[];
+  rewindPublication?: RewindPublication;
   /** Owns its sidecar arrays after the first merge; intermediate snapshots are gone. */
   merged: boolean;
   hiddenAtArrival: boolean;
+  /** Each caller's events, with what was known when they arrived. */
+  arrivals: UpdateArrival[];
+  onlyPriorityPasses: boolean;
+  /** Newest source sequence per cue type for foreground catch-up. */
+  summonCues?: Map<SummonCue, number>;
   /** Every caller merged into this entry; settled together, in arrival order. */
   waiters: RemoteWaiter[];
   resolve: () => void;
@@ -243,9 +259,10 @@ let isAnimating = false;
 /**
  * Unified queue for local actions and remote state updates.
  *
- * Adjacent hidden remote updates share one snapshot. Once the queue holds
- * MAX_ANIMATED_BACKLOG entries, a visible remote update merges into a remote
- * tail. Local actions are ordering barriers: a remote update that follows one
+ * Adjacent hidden remote updates share one snapshot, and so do adjacent
+ * priority-only ones, which have nothing to show. Once the queue holds
+ * MAX_ANIMATED_BACKLOG other entries, a visible remote update merges into a
+ * remote tail. Local actions are ordering barriers: a remote update that follows one
  * always gets its own entry, so the queue can exceed that length. The queue is
  * therefore NOT strictly bounded: an alternating remote/local pattern keeps
  * adding entries, each holding its own snapshot.
@@ -317,12 +334,6 @@ let inFlightLocalAction: {
   session: BoundGameSession | null;
   waitingFor: WaitingFor | null;
 } | null = null;
-
-/** The post-event state the normalizer reads spell announcements from, when a
- *  card-flight layer will present them. */
-function announcementStateFor(state: GameState): GameState | null {
-  return useAnimationStore.getState().cardVfxReady ? state : null;
-}
 
 function isCurrentDispatchGeneration(generation: DispatchGeneration): boolean {
   return generation === dispatchGeneration;
@@ -763,7 +774,7 @@ async function runAction(
     throw error;
   };
   if (!isDispatchContextCurrent(generation, session)) return lost();
-  const { adapter, gameState } = useGameStore.getState();
+  const { adapter, gameState, gameMode } = useGameStore.getState();
   if (!adapter || !gameState) {
     debugLog("processAction called with no adapter or gameState");
     throw new Error("Game not initialized");
@@ -782,7 +793,7 @@ async function runAction(
   //    d) Actor is not an AI seat — machine passes would fill the ring with
   //       states the AI loop instantly re-applies, so undo would land nowhere.
   //    e) Not loop-automated (auto-pass) — same re-application one beat later.
-  const { gameMode, aiSeatIds } = useGameStore.getState();
+  const { aiSeatIds } = useGameStore.getState();
   const shouldSaveHistory =
     UNDOABLE_ACTIONS.has(action.type) &&
     !isAuthorityRemote(gameMode) &&
@@ -797,6 +808,7 @@ async function runAction(
     : null;
   let receipt: Extract<LocalMutationResult, { kind: "completed" }> | undefined;
   let result: Awaited<ReturnType<EngineAdapter["submitAction"]>>;
+  let arrival: EventArrival;
   let snapshotResult: EngineSnapshot;
   const sentOwner = useGameStore.getState();
   const sentClaim = currentEngineClaim();
@@ -939,6 +951,7 @@ async function runAction(
     }
     proposalOutcome?.("applied");
     result = localResult.outcome.result;
+    arrival = arrivedNow(result.events);
     if (receipt.pair?.kind !== "read") return finishTyped(receipt, result.events);
     snapshotResult = receipt.pair.snapshot;
   } else {
@@ -990,6 +1003,7 @@ async function runAction(
     } catch (error) {
       return handleLost(error, "submitAction");
     }
+    arrival = arrivedNow(result.events, result.stale);
     if (!sentOwnerCurrent() || !isDispatchContextCurrent(generation, session)) return lost();
     try {
       snapshotResult = await adapter.getSnapshot();
@@ -1006,6 +1020,11 @@ async function runAction(
   }
   if (!isDispatchContextCurrent(generation, session)) return lost();
   const newState = snapshotResult.state;
+  if (!automated && !aiSeatIds.includes(actor) && !result.stale
+    && (gameState.stack.length !== newState.stack.length
+      || gameState.stack.some((entry, index) => entry.id !== newState.stack[index].id))) {
+    endTargetsIllegalHolds();
+  }
 
   // 3c. Feed the throughput tracker: count stack entries that left the stack
   //     this action (resolved, countered, or otherwise removed), id-diffed so a
@@ -1078,18 +1097,35 @@ async function runAction(
     ? []
     : normalizeEvents(events, {
         pacingMultipliers,
-        announcementState: announcementStateFor(newState),
+        announcementState: newState,
         // `gameState` was read before the action was submitted and the new
         // snapshot (`newState`) is still uncommitted: this is the pre-event state.
         preEventState: gameState,
+        postEventState: newState,
+        skipBoardMotion: skipsDrawMotion() || result.delivery !== undefined,
+        skipDrawMotion: skipsDrawMotion(),
+        quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
 
   // 7. Play animations through the Director, which owns the one clock. It
   //    applies speed × stack pressure once (so the snapshot cannot commit
   //    before the last beat of this action), plays each beat's SFX when that
   //    beat starts, and handles speed 0 and a hidden tab by queueing nothing.
-  if (steps.length > 0) {
-    await director.play({ steps, snapshotSeq: snapshotResult.seq, state: newState });
+  //    Trailing all-targets-illegal reports have no timed beat: show them last
+  //    and commit without waiting for a step render or timer.
+  const { timed, reports } = splitTrailingReports(steps);
+  const clears = targetsIllegalClearCount();
+  if (timed.length > 0) {
+    await director.play({
+      steps: timed, snapshotSeq: snapshotResult.seq, state: newState,
+      legalActionsByObject: snapshotResult.legalResult.legalActionsByObject,
+    });
+  }
+  // An undo, a lost connection or a newer board during those steps drops them.
+  if (reports.length > 0 && isDispatchContextCurrent(generation, session)
+    && targetsIllegalClearCount() === clears
+    && useGameStore.getState().lastCommittedSeq < snapshotResult.seq) {
+    director.presentImmediately({ steps: reports, snapshotSeq: snapshotResult.seq, state: newState });
   }
 
   // 8. Commit the snapshot captured in step 3b — the pair, together.
@@ -1105,13 +1141,24 @@ async function runAction(
   // THIS older pair is dropped rather than clobbering it.
   if (binding && receipt) {
     if (canPresentTyped()) {
-      publishLocalMutation(binding, receipt, snapshotResult, turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined);
+      publishLocalMutation(binding, receipt, snapshotResult, turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
+        result.delivery === undefined);
     }
-    return finishTyped(receipt, events);
+    const outcome = await finishTyped(receipt, events);
+    if (outcome.status === "applied" && useGameStore.getState().lastCommittedSeq === snapshotResult.seq) {
+      commitPresentationTail(snapshotResult.seq);
+    } else discardPresentationTail(snapshotResult.seq);
+    return outcome;
   } else {
-    if (!isDispatchContextCurrent(generation, session)) return lost();
+    if (!isDispatchContextCurrent(generation, session)) {
+      discardPresentationTail(snapshotResult.seq);
+      return lost();
+    }
     const checkpoint = checkpointPromise ? await checkpointPromise : null;
-    if (!isDispatchContextCurrent(generation, session)) return lost();
+    if (!isDispatchContextCurrent(generation, session)) {
+      discardPresentationTail(snapshotResult.seq);
+      return lost();
+    }
     // The engine applied this command, but this client was handed no board for
     // it: the snapshot read is the adapter's earlier one, so the command's effect
     // is not shown. The void caller still sees the legacy resolution below.
@@ -1129,6 +1176,8 @@ async function runAction(
     // (even synchronously) cannot settle an accepted board as abandoned.
     const committed = useGameStore.getState().commitEngineSnapshot(snapshotResult, {
       events,
+      presentedEvents: shown.status === "applied" ? events : undefined,
+      announcedEvents: announcedSince(arrival),
       logEntries: result.log_entries ?? [],
       undoCheckpoint: checkpoint ?? undefined,
       turnCheckpoint: turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
@@ -1145,6 +1194,8 @@ async function runAction(
       : decide({ status: "superseded", cause: "stale-commit" });
     // The legacy terminal audio follows the commit attempt, not its disposition.
     playGameOverStinger(events);
+    if (committed) commitPresentationTail(snapshotResult.seq);
+    else discardPresentationTail(snapshotResult.seq);
     return outcome;
   }
 }
@@ -1223,8 +1274,8 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
         next.events,
         next.logEntries,
         generation,
-        next.rewindTargets,
-        next.hiddenAtArrival || next.merged,
+        next.rewindPublication,
+        next,
       );
       next.resolve();
     } catch (err) {
@@ -1607,6 +1658,7 @@ export async function dispatchInteraction(
       );
     }
     const result = await adapter.submitInteraction(submission, actor);
+    const arrival = arrivedNow(result.events, result.stale);
     if (!isDispatchContextCurrent(generation, session)) return { status: "stale" };
 
     const snapshot = await adapter.getSnapshot();
@@ -1614,6 +1666,7 @@ export async function dispatchInteraction(
 
     const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
       events: result.events,
+      announcedEvents: announcedSince(arrival),
       logEntries: result.log_entries ?? [],
       extraState: { restoredStackAutomation: null },
     });
@@ -1691,22 +1744,25 @@ async function processRemoteUpdateInner(
   events: GameEvent[],
   logEntries: GameLogEntry[] = [],
   generation: DispatchGeneration,
-  rewindTargets?: RewindOption[],
-  skipPresentation = false,
+  rewindPublication?: RewindPublication,
+  queued?: Pick<PendingRemoteUpdate, "hiddenAtArrival" | "merged" | "summonCues" | "arrivals">,
 ): Promise<void> {
   if (!isCurrentDispatchGeneration(generation)) return;
+  const arrivals = queued?.arrivals ?? [{ ...arrivedNow(events), seq: snapshot.seq }];
   const state = snapshot.state;
   const stale = snapshot.seq < useGameStore.getState().lastCommittedSeq;
   // Hidden and merged batches have no intermediate snapshots to present.
-  const skipAnimation = isDocumentHidden() || skipPresentation || stale;
+  const skipAnimation = isDocumentHidden() || queued?.hiddenAtArrival || queued?.merged || stale;
 
   // 1. Capture positions before updating state (for lookups during animation)
   currentSnapshot = useAnimationStore.getState().captureSnapshot();
 
-  // 2. Flash turn banner (the latest turn start: a coalesced batch can span several)
-  const turnEvent = [...events].reverse().find((e) => e.type === "TurnStarted");
-  if (!stale && turnEvent && "data" in turnEvent) {
-    const turnPlayerId = (turnEvent.data as { player_id: number }).player_id;
+  // 2. A coalesced batch retains events in arrival order even when it keeps a
+  // newer snapshot. Announce the turn that belongs to that snapshot.
+  const turnEvent = events.find((event) => event.type === "TurnStarted"
+    && event.data.turn_number === state.turn_number && event.data.player_id === state.active_player);
+  if (!stale && turnEvent?.type === "TurnStarted") {
+    const turnPlayerId = turnEvent.data.player_id;
     const isYourTurn = turnPlayerId === getPlayerId();
     const bannerText = turnBannerText(turnPlayerId, isYourTurn);
     // CR 500: per-player turn count from the post-update state.
@@ -1724,19 +1780,33 @@ async function processRemoteUpdateInner(
   const pacingMultipliers = usePreferencesStore.getState().pacingMultipliers;
   // The store has not committed this update yet (step 5): its gameState is the
   // state before `events`, while `state` is the post-update snapshot.
-  const preEventState = useGameStore.getState().gameState;
+  const { gameState: preEventState } = useGameStore.getState();
   const steps = skipAnimation
     ? []
     : normalizeEvents(events, {
         pacingMultipliers,
-        announcementState: announcementStateFor(state),
+        announcementState: state,
         preEventState,
+        postEventState: state,
+        skipDrawMotion: skipsDrawMotion(),
+        skipBoardMotion: skipsDrawMotion(),
+        quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
 
   // 4. Play animations through the Director (the one clock, paced by speed ×
-  //    stack pressure on this remote path too).
-  if (steps.length > 0) {
-    await director.play({ steps, snapshotSeq: snapshot.seq, state });
+  //    stack pressure on this remote path too). Trailing all-targets-illegal
+  //    reports are shown synchronously and do not delay the commit.
+  const { timed, reports } = splitTrailingReports(steps);
+  const clears = targetsIllegalClearCount();
+  if (timed.length > 0) {
+    await director.play({
+      steps: timed, snapshotSeq: snapshot.seq, state, legalActionsByObject: snapshot.legalResult.legalActionsByObject,
+    });
+  }
+  if (reports.length > 0 && isCurrentDispatchGeneration(generation)
+    && targetsIllegalClearCount() === clears
+    && useGameStore.getState().lastCommittedSeq < snapshot.seq) {
+    director.presentImmediately({ steps: reports, snapshotSeq: snapshot.seq, state });
   }
 
   // 5. Commit the pair after animations complete — revision-gated, so a remote
@@ -1744,22 +1814,40 @@ async function processRemoteUpdateInner(
   //    than clobbering the newer state.
   // A recovery restoring a save owns the board: this update was queued or
   // animated for the one it is replacing.
-  if (!isCurrentDispatchGeneration(generation) || isEngineRecovering(useGameStore.getState())) return;
+  if (!isCurrentDispatchGeneration(generation) || isEngineRecovering(useGameStore.getState())) {
+    discardPresentationTail(snapshot.seq);
+    return;
+  }
+  const committedSeqBefore = useGameStore.getState().lastCommittedSeq;
   const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
     events,
     presentEvents: !skipAnimation,
+    presentedEvents: skipAnimation ? undefined : events,
+    // Merged with a newer board, an update already overtaken by the shown one is
+    // still only history, as it would be alone.
+    announcedEvents: announcedSince(...arrivals.filter((arrival) => arrival.seq >= committedSeqBefore)),
     logEntries,
     extraState: { restoredStackAutomation: null },
   });
   // Written INSIDE the generation gate, alongside the snapshot it describes:
   // outside it, a superseded update would clobber the list with a stale one.
-  // `undefined` means "this transport does not publish rollback targets" (p2p,
-  // draft) and leaves the store alone; `[]` means "the server published none"
-  // and clears it. The two are deliberately not collapsed.
-  if (committed && rewindTargets) {
-    useGameStore.getState().setRewindTargets(rewindTargets);
+  // A coalesced catch-up can carry a publication from a different snapshot.
+  // Its source must still pass the same pre-commit revision floor.
+  if (committed && rewindPublication && rewindPublication.seq >= committedSeqBefore) {
+    useGameStore.getState().setRewindTargets(rewindPublication.targets);
   }
-  if (!committed) return;
+  if (!committed) {
+    discardPresentationTail(snapshot.seq);
+    return;
+  }
+  commitPresentationTail(snapshot.seq);
+  if (!isCurrentDispatchGeneration(generation)) return;
+
+  if (queued?.summonCues && !stale && !isDocumentHidden() && isCurrentDispatchGeneration(generation)) {
+    for (const [cue, seq] of queued.summonCues) {
+      if (seq >= committedSeqBefore) audioManager.playSfx(cue);
+    }
+  }
 
   // 6. Play victory/defeat stinger on GameOver
   const gameOverEvent = events.find((e) => e.type === "GameOver");
@@ -1785,29 +1873,39 @@ export async function processRemoteUpdate(
   logEntries?: GameLogEntry[],
   rewindTargets?: RewindOption[],
 ): Promise<void> {
+  // Omission leaves the current rewind targets alone. An empty array clears them.
+  const rewindPublication = rewindTargets === undefined ? undefined : { seq: snapshot.seq, targets: rewindTargets };
   if (isAnimating) {
-    return enqueueRemoteUpdate(snapshot, events, logEntries, rewindTargets);
+    return enqueueRemoteUpdate(snapshot, events, logEntries, rewindPublication);
   }
 
   const generation = dispatchGeneration;
   isAnimating = true;
   try {
-    await processRemoteUpdateInner(snapshot, events, logEntries, generation, rewindTargets);
+    await processRemoteUpdateInner(snapshot, events, logEntries, generation, rewindPublication);
   } finally {
     releaseDispatchMutex(generation);
   }
 }
 
+function collectSummonCues(cues: Map<SummonCue, number>, events: GameEvent[], seq: number): void {
+  for (const event of events) {
+    if (event.type === "SpellCast" || event.type === "TokenCreated") cues.set(event.type, seq);
+  }
+}
+
 /**
- * Queue a remote update behind the work in flight, coalescing it into the
- * queue's last remote entry when both arrivals were hidden or the backlog is full.
+ * Queue a remote update behind the work in flight. Consecutive priority-only
+ * updates merge, take no slot from an animation and never join an update that
+ * will still animate. Other updates merge when both arrived while hidden or the
+ * backlog is full.
  *
  * Remote updates are full engine snapshots, so only the newest one matters for
  * state; the older ones contribute history. The merged entry therefore keeps
  * the higher-`seq` snapshot (the same ordering `commitEngineSnapshot` gates
  * on, so an out-of-order older update never wins), concatenates events and log
  * entries in arrival order so the game log stays complete, and carries the
- * rewind targets published alongside the winning snapshot. A queued local
+ * newest rewind publication with its own source revision. A queued local
  * action is never overtaken: coalescing only looks at the LAST entry, so a
  * `remote, local, remote` queue keeps all three in order.
  *
@@ -1817,30 +1915,52 @@ function enqueueRemoteUpdate(
   snapshot: EngineSnapshot,
   events: GameEvent[],
   logEntries: GameLogEntry[] | undefined,
-  rewindTargets: RewindOption[] | undefined,
+  rewindPublication: RewindPublication | undefined,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const last = pendingQueue[pendingQueue.length - 1];
     const hiddenAtArrival = isDocumentHidden();
-    if (last?.kind !== "remote"
-      || (!(hiddenAtArrival && last.hiddenAtArrival) && pendingQueue.length < MAX_ANIMATED_BACKLOG)) {
+    const onlyPriorityPasses = events.every((event) => event.type === "PriorityPassed");
+    const backlog = pendingQueue.filter((entry) => entry.kind !== "remote" || !entry.onlyPriorityPasses).length;
+    const mergesIntoLast = last?.kind === "remote" && (
+      (hiddenAtArrival && last.hiddenAtArrival)
+      || (onlyPriorityPasses && (last.onlyPriorityPasses || last.merged))
+      || (!onlyPriorityPasses && backlog >= MAX_ANIMATED_BACKLOG)
+    );
+    if (!mergesIntoLast) {
       const waiters: RemoteWaiter[] = [{ resolve, reject }];
       pendingQueue.push({
         kind: "remote",
         snapshot,
         events,
         logEntries,
-        rewindTargets,
+        rewindPublication,
         merged: false,
         hiddenAtArrival,
+        arrivals: [{ ...arrivedNow(events), seq: snapshot.seq }],
+        onlyPriorityPasses,
         waiters,
         ...sharedRemoteSettlement(waiters),
       });
       return;
     }
 
+    // The original tail loses its ordinary beats on the first merge, even if
+    // the arriving snapshot is older and contributes only history.
+    if (!last.merged && !last.hiddenAtArrival) {
+      collectSummonCues((last.summonCues ??= new Map()), last.events, last.snapshot.seq);
+    }
     const incomingIsNewest = snapshot.seq >= last.snapshot.seq;
-    if (incomingIsNewest) last.snapshot = snapshot;
+    if (incomingIsNewest) {
+      last.snapshot = snapshot;
+      // A foreground burst still gets its sound, without replaying skipped
+      // animations against the wrong board or playing a backlog of sounds.
+      if (hiddenAtArrival) {
+        last.summonCues = undefined;
+      } else {
+        collectSummonCues((last.summonCues ??= new Map()), events, snapshot.seq);
+      }
+    }
     // From its first merge the entry owns its sidecar arrays (the first
     // caller's arrays are not mutated); later merges append in place rather
     // than recopying the accumulated history on every update.
@@ -1849,16 +1969,16 @@ function enqueueRemoteUpdate(
       if (last.logEntries) last.logEntries = [...last.logEntries];
     }
     for (const event of events) last.events.push(event);
+    last.arrivals.push({ ...arrivedNow(events), seq: snapshot.seq });
     if (logEntries && logEntries.length > 0) {
       const merged = (last.logEntries ??= []);
       for (const entry of logEntries) merged.push(entry);
     }
-    // `undefined` means "this transport publishes no rewind targets" and must
-    // not erase a list that was published; otherwise the winner's list wins.
-    last.rewindTargets = incomingIsNewest
-      ? (rewindTargets ?? last.rewindTargets)
-      : (last.rewindTargets ?? rewindTargets);
+    if (rewindPublication && (!last.rewindPublication || rewindPublication.seq >= last.rewindPublication.seq)) {
+      last.rewindPublication = rewindPublication;
+    }
     last.merged = true;
+    last.onlyPriorityPasses &&= onlyPriorityPasses;
     last.waiters.push({ resolve, reject });
   });
 }

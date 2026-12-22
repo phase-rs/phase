@@ -13,7 +13,9 @@ JSON Lines shards by first letter (format: `scripts/lib/fixture_shards.py`), tha
 Scans the integration tests under `crates/engine/tests`, source-side test
 modules under `crates/engine/src` and `crates/phase-parser/src`, source files
 that load the same fixture through `crate::test_support::shared_card_db`, and
-Phase AI tests that load the fixture directly.
+Phase AI source and test files that load the fixture directly (through
+`CardDatabase::from_integration_fixture` or
+`test_support::shared_integration_card_db`).
 
 Re-run after adding a test that references a new card:
 
@@ -62,19 +64,30 @@ PROVENANCE_SIDECAR_NAME = "card-data.provenance.json"
 # These tests exercise printed cards by parsing their Oracle text at runtime.
 # Every other referenced card is selected from the production export below.
 PARSER_BACKED_FIXTURE_CARDS = {
+    "case of the gateway express",
     "chancellor of the dross",
     "chancellor of the tangle",
+    "clash of elements",
     "colfenor's urn",
+    "danitha, sword of hope",
     "dawnhand dissident",
+    "doran, the siege tower",
+    "flourishing grapple",
     "kaheera, the orphanguard",
     "lion umbra",
+    "loot, the anomaly",
     "momentary blink",
+    "orcish captain",
     "prowl, stoic strategist",
     "rona, disciple of gix",
+    "runescale stormbrood",
     "sakashima of a thousand faces",
+    "sanctum lurker",
     "sphinx of foresight",
+    "spoils of the vault",
     "voltaic visionary",
     "witherbloom apprentice",
+    "zimone the calculating",
 }
 
 # A few non-test-named source files contain test-only card references or corpus
@@ -87,9 +100,18 @@ ALWAYS_SCAN_SRC_FILES = [
     REPO_ROOT / "crates/engine/src/game/meld_tests.rs",
 ]
 
-# Phase AI owns a small number of real-card scenarios that load the engine
-# fixture directly, rather than through the engine test-support wrapper.
-FIXTURE_CONSUMER_TEST_FILES = [REPO_ROOT / "crates/phase-ai/src/search.rs"]
+# Phase AI loads the engine fixture directly, rather than through the engine
+# test-support wrapper: through `CardDatabase::from_integration_fixture` (or
+# its `_cached` variant), or through `test_support::shared_integration_card_db`.
+# Its unit tests and integration tests both do, so the whole crate is searched
+# for those markers; the tests dir is also scanned wholesale.
+PHASE_AI_DIR = REPO_ROOT / "crates/phase-ai"
+PHASE_AI_FIXTURE_MARKERS = ("from_integration_fixture", "shared_integration_card_db")
+FIXTURE_CONSUMER_TEST_DIRS = [REPO_ROOT / "crates/phase-ai/tests"]
+FIXTURE_CONSUMER_TEST_FILES = [
+    REPO_ROOT / "crates/phase-ai/src/search.rs",
+    REPO_ROOT / "crates/phase-ai/tests/scenarios.rs",
+]
 
 # Double-quoted Rust string literal contents (handles \" escapes).
 STRING_LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -116,6 +138,16 @@ def src_fixture_files() -> list[Path]:
     return sorted(files)
 
 
+def phase_ai_fixture_files() -> list[Path]:
+    """Phase AI source and test files that load the integration fixture."""
+    files: set[Path] = set()
+    for rs in PHASE_AI_DIR.rglob("*.rs"):
+        text = rs.read_text(encoding="utf-8", errors="ignore")
+        if any(marker in text for marker in PHASE_AI_FIXTURE_MARKERS):
+            files.add(rs)
+    return sorted(files)
+
+
 def referenced_card_keys(export: dict[str, object]) -> set[str]:
     """Every quoted string in the test sources that is a real card key.
 
@@ -127,6 +159,13 @@ def referenced_card_keys(export: dict[str, object]) -> set[str]:
     for rs in [
         *TESTS_DIR.rglob("*.rs"),
         *src_fixture_files(),
+        *phase_ai_fixture_files(),
+        *(
+            rs
+            for root in FIXTURE_CONSUMER_TEST_DIRS
+            if root.is_dir()
+            for rs in root.rglob("*.rs")
+        ),
         *FIXTURE_CONSUMER_TEST_FILES,
     ]:
         text = rs.read_text(encoding="utf-8", errors="ignore")

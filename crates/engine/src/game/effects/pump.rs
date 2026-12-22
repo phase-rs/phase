@@ -189,6 +189,8 @@ pub(crate) fn pump_all_affected_objects(
     let target_filter = crate::game::effects::resolved_object_filter(state, ability, target);
     // CR 107.3a + CR 601.2b: ability-context filter evaluation.
     let ctx = filter::FilterContext::from_ability(ability);
+    let last_created = filter::scan_last_created(state, &target_filter, &ctx);
+    let ctx = ctx.scoped_to_last_created(&last_created);
     // CR 702.26b: a phased-out permanent "is treated as though it does not
     // exist". CR 702.26e is the specific rule for this producer: a continuous
     // effect from a resolving spell/ability that modifies characteristics does

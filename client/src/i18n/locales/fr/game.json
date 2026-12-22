@@ -5,6 +5,9 @@
     "bottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de la bibliothèque de son propriétaire.",
     "mulliganBottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de votre bibliothèque."
   },
+  "animation": {
+    "hiddenCard": "Carte cachée"
+  },
   "priorZoneChoices": {
     "heading": "Choix précédents",
     "declined": "A décliné",
@@ -256,12 +259,10 @@
     "resolveAll": "Tout résoudre",
     "resolveAllTooltip": "Continuez de passer la priorité pendant que la pile se résout. Un choix requis ou un arrêt peut l'interrompre.",
     "priorityTooltip": "Passez la priorité. Si la pile est vide, cela avance dans la fenêtre de priorité actuelle. Raccourci : Espace.",
-    "pass": "Passer le tour",
-    "stopPassing": "Arrêter de passer",
-    "passHint": "Passer la priorité",
-    "spaceKey": "Espace",
-    "passToEndTooltip": "Passage automatique jusqu'à l'étape de fin sauf si un choix, un arrêt ou le Contrôle total interrompt. Raccourci : Entrée.",
-    "autoPassing": "Passage automatique jusqu'à l'étape de fin...",
+    "endTurn": "Finir le tour",
+    "stopPassing": "Ne plus passer",
+    "passToEndTooltip": "Continue de passer la priorité jusqu'à la fin de ce tour, sauf si un choix, un arrêt ou le Contrôle total interrompt. Quand un autre joueur lance un sort ou active une capacité autre qu'une capacité de mana, vous recevez la priorité ; avec Moins d’arrêts, seulement si vous pouvez y répondre. Raccourci : Entrée.",
+    "passing": "Passage…",
     "resolvingStack": "Résolution de la pile..."
   },
   "cardReport": {
@@ -734,6 +735,9 @@
     "exileLower": "exil",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Aucune carte dans {{zone}}",
+    "noFilterMatches": "Aucune carte ne correspond à ce filtre",
+    "organizeGraveyard": "Organiser le cimetière",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} sur {{count}})",
     "castFromZone": "Lancer depuis {{zone}} : {{name}}",
     "activateFromZone": "Activer depuis {{zone}} : {{name}}",
     "viewCount": "Voir {{count}}",
@@ -876,6 +880,7 @@
     "assignRemainingTo_other": "Assigner les {{count}} blessures restantes à {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Traduction officielle",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -889,6 +894,8 @@
     "collapsePanel": "Réduire le panneau de la pile",
     "expandPanelWithCount": "Afficher la pile ({{count}}), prochain : {{next}}",
     "allTargets": "Toutes les cibles",
+    "allTargetsIllegal": "Toutes les cibles sont illégales",
+    "allTargetsIllegalAnnouncement": "{{name}} : toutes les cibles sont illégales",
     "moreTargets_one": "+{{count}} de plus",
     "moreTargets_other": "+{{count}} de plus",
     "moreTargets_few": "+{{count}} de plus",
@@ -911,7 +918,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} couleurs",
+    "paidColorsSpent_one": "{{count}} couleur",
+    "paidColorsSpent_few": "{{count}} couleurs",
+    "paidColorsSpent_many": "{{count}} couleurs",
+    "paidColorsSpent_other": "{{count}} couleurs",
     "paidKicked": "kické",
     "paidKickedTimes": "kické ×{{count}}",
     "paidAdditionalCost": "coût supplémentaire",
@@ -944,6 +954,8 @@
     "chooseCreatureTokenToPopulate": "Choisissez un jeton de créature à peupler",
     "chooseReturnAsAuraTarget": "Choisissez un permanent à enchanter",
     "chooseTokenHost": "Choisissez un hôte pour le jeton",
+    "chooseBlockingAttacker": "Choisissez quel attaquant {{name}} bloque",
+    "chooseBlockingAttackerUnnamed": "Choisissez quel attaquant il bloque",
     "chooseOneHighlighted": "Choisissez l'une des options en surbrillance",
     "chooseUpToOneHighlighted": "Choisissez jusqu'à une des options en surbrillance",
     "tapUntappedCreatures_one": "Engagez {{count}} créature dégagée",
@@ -1331,7 +1343,9 @@
         "commander": "votre commandant",
         "notOwnedByCaster": "les sorts que vous ne possédez pas",
         "noAbilities": "les sorts sans capacités",
-        "withoutXInManaCost": "les sorts sans {X} dans leur coût de mana"
+        "withoutXInManaCost": "les sorts sans {X} dans leur coût de mana",
+        "noncreature": "les sorts non-créature",
+        "kicked": "les sorts avec kicker"
       },
       "impossible": "Ce mana ne peut pas être dépensé.",
       "convokePayment": "Uniquement pour ce paiement de convocation.",
@@ -1593,6 +1607,8 @@
       "destinationTop": "au-dessus de votre bibliothèque",
       "destinationBattlefield": "sur le champ de bataille",
       "destinationHand": "dans votre main",
+      "titleGraveyardOrder": "Ordonnez les cartes pour votre cimetière",
+      "hintGraveyardOrder": "Disposez ces cartes de bas en haut.",
       "titleSplit": "Répartir les cartes restantes",
       "subtitleSplit_one": "Organisez les cartes : {{count}} ira sur le dessus de votre bibliothèque, les {{remaining}} autres iront dessous",
       "subtitleSplit_other": "Organisez les cartes : {{count}} iront sur le dessus de votre bibliothèque, les {{remaining}} autres iront dessous",
@@ -2209,6 +2225,7 @@
     "additionalCollectEvidence": "+ Rassembler des preuves {{amount}}",
     "additionalDiscard": "+ Se défausser d'une carte",
     "additionalTapCreatures": "+ Engager des créatures",
+    "additionalUntapCreatures": "+ Dégager des créatures",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2247,12 +2264,47 @@
     "attachments": "Avec {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Payer le coût de progéniture de {{cost}} ?",
+      "pay": "Payer la progéniture",
+      "without": "Continuer sans progéniture"
+    },
+    "buyback": {
+      "question": "Payer le coût de rappel de {{cost}} ?",
+      "pay": "Payer le rappel",
+      "without": "Continuer sans rappel"
+    },
+    "kicker": {
+      "question": "Payer le kick {{cost}} ?",
+      "multi": "Payer le multikick {{cost}} ?",
+      "kick": "Kicker ce sort",
+      "damage_one": "À sa résolution, inflige {{count}} blessure",
+      "damage_few": "À sa résolution, inflige {{count}} blessures",
+      "damage_many": "À sa résolution, inflige {{count}} blessures",
+      "damage_other": "À sa résolution, inflige {{count}} blessures",
+      "without": "Continuer sans kicker",
+      "choose": "Choisir le kick {{cost}}",
+      "skip": "Ignorer ce kick",
+      "too": "Choisir aussi le kick {{cost}}",
+      "keep": "Garder uniquement le kick {{cost}}",
+      "once": "Kicker une fois",
+      "more_one": "Kicker encore une fois ({{count}} au total)",
+      "more_few": "Kicker encore une fois ({{count}} au total)",
+      "more_many": "Kicker encore une fois ({{count}} au total)",
+      "more_other": "Kicker encore une fois ({{count}} au total)",
+      "stop_one": "S’arrêter à {{count}}",
+      "stop_few": "S’arrêter à {{count}}",
+      "stop_many": "S’arrêter à {{count}}",
+      "stop_other": "S’arrêter à {{count}}"
+    },
     "replicate": {
       "title": "Payer le coût de duplication ?",
       "again": "Payer à nouveau le coût de duplication ? (Payé {{times}} fois)",
       "decline": "Terminer",
       "tapSubtype": "Engagez un {{subtype}} dégagé que vous contrôlez",
+      "untapSubtype": "Dégagez un {{subtype}} engagé que vous contrôlez",
       "tapCreature": "Engagez une créature dégagée",
+      "untapCreature": "Dégagez une créature engagée",
       "payEnergy": "Payez {{amount}} énergies"
     },
     "gift": {
@@ -2581,7 +2633,32 @@
   "choiceModal": {
     "holdForFullCard": "Maintenez appuyé pour voir la carte en entier"
   },
+  "entryPayment": {
+    "payToEnter": "Payer {{amount}} points de vie pour que {{name}} arrive dégagé ?",
+    "payQuestion": "Payer {{amount}} points de vie ?",
+    "discardToEnter": "Se défausser d’un terrain pour que {{name}} arrive ?",
+    "discardQuestion": "Se défausser d’un terrain pour {{name}} ?",
+    "pay": "Payer {{amount}} points de vie",
+    "decline": "Ne pas payer",
+    "tapped": "{{action}} · arrive engagé",
+    "untapped": "{{action}} · arrive dégagé",
+    "change": "Points de vie : {{before}} → {{after}}",
+    "unchanged": "Vous restez à {{before}} points de vie",
+    "discard": "Se défausser d’un terrain",
+    "graveyard": "Mettre {{name}} au cimetière",
+    "keep": "Ne pas se défausser d’un terrain"
+  },
   "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Regarder {{count}} carte",
+      "lookAtTop_few": "Regarder {{count}} cartes",
+      "lookAtTop_many": "Regarder {{count}} cartes",
+      "lookAtTop_other": "Regarder {{count}} cartes",
+      "lookAtTopPlayer_one": "Regarder {{count}} carte du dessus de la bibliothèque de {{player}}",
+      "lookAtTopPlayer_few": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}",
+      "lookAtTopPlayer_many": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}",
+      "lookAtTopPlayer_other": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}"
+    },
     "shuffleQuestion": "Mélanger votre bibliothèque ?",
     "shufflePlayerQuestion": "Mélanger la bibliothèque de {{player}} ?",
     "keepOrder": "Garder cet ordre",
@@ -2760,6 +2837,13 @@
     "keep": "Conserver"
   },
   "separatePiles": {
+    "faceDown": "Face cachée",
+    "faceUp": "Face visible",
+    "chooseFaceDown": "Choisir le tas face cachée",
+    "chooseFaceUp": "Choisir le tas face visible",
+    "partitionLibrarySubtitle": "Séparez les cartes en deux tas. {{chooser}} en choisira un.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Un adversaire",
     "chooserName": "Joueur {{number}}",
     "partitionTitle": "Séparer en deux tas",
     "partitionSubtitle": "Séparez vos créatures en deux tas. {{chooser}} en choisira un.",
@@ -2841,7 +2925,21 @@
   "advance": {
     "resolve": "Résoudre",
     "passPriority": "Passer la priorité",
-    "toNextTurn": "Tour suivant"
+    "toNextTurn": "Vers le tour suivant",
+    "goTo": {
+      "Untap": "Vers le dégagement",
+      "Upkeep": "Vers l'entretien",
+      "Draw": "Vers la pioche",
+      "PreCombatMain": "Vers principale 1",
+      "BeginCombat": "Vers le combat",
+      "DeclareAttackers": "Vers les attaquants",
+      "DeclareBlockers": "Vers les bloqueurs",
+      "CombatDamage": "Vers les blessures",
+      "EndCombat": "Vers fin de combat",
+      "PostCombatMain": "Vers principale 2",
+      "End": "Vers l'étape de fin",
+      "Cleanup": "Vers le nettoyage"
+    }
   },
   "outsideGame": {
     "fromExile": "Depuis l'exil",
@@ -2973,7 +3071,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Ce point de restauration n’appartient pas à la partie en cours.",
@@ -3274,8 +3380,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} manas",
     "detailsTitle": "Détails de la barre",
-    "moreAria": "Afficher plus de détails de la barre"
+    "moreAria": "Afficher plus de détails de la barre",
+    "phaseGroupBeginning": "Début",
+    "phaseGroupCombat": "Combat",
+    "phaseGroupEnding": "Fin",
+    "phaseGroupSteps": "Étapes"
   },
   "stateDisplay": {
     "turn": {

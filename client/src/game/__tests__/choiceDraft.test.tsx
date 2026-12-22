@@ -9,7 +9,7 @@ import { seedBlockRooms } from "../../test/helpers/gameStoreHelpers";
 import {
   applyBlockClick,
   blockEditTargets,
-  combatDecisionKey,
+  blockOfferKey,
   canPickBlocker,
   canToggleBlock,
   canSubmitBlockDraft,
@@ -212,7 +212,7 @@ describe("the final submit check", () => {
   });
 
   it("keys an offer without throwing on a partial viewer interaction", () => {
-    expect(() => combatDecisionKey(prompt(), 1, { canSubmit: true } as never, 0)).not.toThrow();
+    expect(() => blockOfferKey(prompt(), 1, { canSubmit: true } as never, 0)).not.toThrow();
   });
 });
 
@@ -308,25 +308,25 @@ describe("useBlockDraft", () => {
   });
 
   it("keys an offer by the session, the acting seat and the rewind as well as the prompt", () => {
-    const base = combatDecisionKey(prompt(), 1, null, 0);
-    expect(combatDecisionKey(prompt(), 1, null, 0)).toBe(base);
-    expect(combatDecisionKey(prompt(), 2, null, 0)).not.toBe(base);
-    expect(combatDecisionKey(prompt({ player: 1 }), 1, null, 0)).not.toBe(base);
-    expect(combatDecisionKey(prompt(), 1, null, 1)).not.toBe(base);
+    const base = blockOfferKey(prompt(), 1, null, 0);
+    expect(blockOfferKey(prompt(), 1, null, 0)).toBe(base);
+    expect(blockOfferKey(prompt(), 2, null, 0)).not.toBe(base);
+    expect(blockOfferKey(prompt({ player: 1 }), 1, null, 0)).not.toBe(base);
+    expect(blockOfferKey(prompt(), 1, null, 1)).not.toBe(base);
   });
 
   it("keys an offer by the engine's interaction id: equal prompts under different ids are different decisions", () => {
-    const a = combatDecisionKey(prompt(), 1, viewAt("s.1.1"), 0);
-    expect(combatDecisionKey(prompt(), 1, viewAt("s.1.1"), 0)).toBe(a);
-    expect(combatDecisionKey(prompt(), 1, viewAt("t.9.1"), 0)).not.toBe(a);
+    const a = blockOfferKey(prompt(), 1, viewAt("s.1.1"), 0);
+    expect(blockOfferKey(prompt(), 1, viewAt("s.1.1"), 0)).toBe(a);
+    expect(blockOfferKey(prompt(), 1, viewAt("t.9.1"), 0)).not.toBe(a);
   });
 
   it("falls back to the rewind count only when the engine published no interaction id", () => {
     // With an id, the late takeback notice (rewind count + 1) is not part of the identity ...
-    expect(combatDecisionKey(prompt(), 1, viewAt("s.1.1"), 1)).toBe(combatDecisionKey(prompt(), 1, viewAt("s.1.1"), 0));
+    expect(blockOfferKey(prompt(), 1, viewAt("s.1.1"), 1)).toBe(blockOfferKey(prompt(), 1, viewAt("s.1.1"), 0));
     // ... without one, it is the only identity there is.
     const noOpportunities = { canSubmit: true, authorizedSubmitters: [0], opportunities: [] } as never;
-    expect(combatDecisionKey(prompt(), 1, noOpportunities, 1)).not.toBe(combatDecisionKey(prompt(), 1, noOpportunities, 0));
+    expect(blockOfferKey(prompt(), 1, noOpportunities, 1)).not.toBe(blockOfferKey(prompt(), 1, noOpportunities, 0));
   });
 });
 

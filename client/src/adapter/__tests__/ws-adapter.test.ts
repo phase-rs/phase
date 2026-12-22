@@ -47,6 +47,9 @@ import {
 } from "../ws-adapter";
 import { NativeP2PBridge } from "../p2p-adapter";
 import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
+import { kickerActions } from "./kickerFixture";
+import { declarationCases, declarationProjection } from "./buybackFixture";
+import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
@@ -67,6 +70,7 @@ import type { PhaseSocketTransport } from "../../services/openPhaseSocket";
 import type { FullTerminalDelivery } from "../../services/fullTerminalResult";
 import { decodeJsonEnvelope, encodeJsonEnvelope } from "../../network/wireEnvelope";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
+import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
 
 // Minimal mock WebSocket. Latest-constructed instance is exposed via
@@ -662,6 +666,15 @@ describe("WebSocketAdapter", () => {
       expect(result.events).toEqual(events);
     },
   );
+
+  it.each(kickerActions)("sends the kicker action unchanged ($type $data)", async (action) => {
+    const pending = adapter.submitAction(action, 0);
+    expect(JSON.parse(ws.send.mock.lastCall![0] as string)).toMatchObject({ type: "Action", data: { action } });
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate", data: { state: createMockState(), events: [], log_entries: [], legal_actions: [] },
+    }));
+    await pending;
+  });
 
   it("rejects a correlated action failure and a mana-preview failure as recoverable request failures", async () => {
     const action = adapter.submitAction({ type: "PassPriority" }, 0);
@@ -1259,7 +1272,10 @@ describe("WebSocketAdapter", () => {
 
       const listener = vi.fn();
       nativeAdapter.onEvent(listener);
+      const waiting = arrivedNow([{ type: "StackResolved", data: { object_id: 7, outcome: "AllTargetsIllegal" } }]);
+      expect(announcedSince(waiting)).toHaveLength(1);
       nativeSocket.dispatchSynthetic("close");
+      expect(announcedSince(waiting), "a dropped socket overtakes failures waiting for their board").toEqual([]);
 
       // Presently unsatisfiable on the old code: `attemptReconnect` returned
       // before the `reconnecting` emit, so this event was NEVER produced for
@@ -1491,6 +1507,26 @@ describe("WebSocketAdapter", () => {
 
       nativeSocket.dispatchSynthetic("error");
       expect(events).not.toContainEqual(expect.objectContaining({ type: "error" }));
+      nativeAdapter.dispose();
+    });
+
+    it("exports a finished native game over its still-open bridge", async () => {
+      // Issue #9079: the finished board is where most games are reported from.
+      const { nativeAdapter, nativeSocket, events } = await liveNativeGame();
+      nativeSocket.dispatchSynthetic("message", JSON.stringify({
+        type: "TerminalResult",
+        data: { delivery: nativeDelivery },
+      }));
+      await vi.waitFor(() => {
+        expect(events).toContainEqual({ type: "terminalDelivery", delivery: nativeDelivery });
+      });
+
+      const exported = nativeAdapter.exportPersistenceState();
+      expect(nativeSocket.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ExportAuthoritativeState" }));
+      nativeSocket.dispatchSynthetic("message", JSON.stringify({
+        type: "AuthoritativeStateExport", data: { state: "{\"state\":{}}" },
+      }));
+      await expect(exported).resolves.toBe("{\"state\":{}}");
       nativeAdapter.dispose();
     });
 
@@ -2565,6 +2601,49 @@ describe("WebSocketAdapter", () => {
         }),
       );
     });
+  });
+
+  it("retains activation preview text across GameStarted and StateUpdate on the shared web and native adapter", async () => {
+    const setup = { 73: { 0: "{T}, Sacrifice ~: Add one mana of any color" } };
+    const update = {
+      ...setup,
+      42: { 1: "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery." },
+    };
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "GameStarted",
+      data: { state: createMockState(), derived: { activation_preview_text: setup }, your_player: 0 },
+    }));
+    expect((await adapter.getState()).derived?.activation_preview_text).toEqual(setup);
+
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate",
+      data: { state: createMockState(), derived: { activation_preview_text: update }, events: [], log_entries: [] },
+    }));
+    expect((await adapter.getSnapshot()).state.derived?.activation_preview_text).toEqual(update);
+  });
+
+  it("retains own_touch unchanged across StateUpdate and GameStarted", async () => {
+    const ownTouch = { target: { object_id: 7, incarnation: 0 }, from_revision: 10 };
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate",
+      data: {
+        state: createMockState(),
+        derived: { state_revision: 11, own_touch: ownTouch },
+        events: [],
+        log_entries: [],
+      },
+    }));
+    expect((await adapter.getState()).derived?.own_touch).toEqual(ownTouch);
+
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "GameStarted",
+      data: {
+        state: createMockState(),
+        derived: { state_revision: 12, own_touch: ownTouch },
+        your_player: 0,
+      },
+    }));
+    expect((await adapter.getSnapshot()).state.derived?.own_touch).toEqual(ownTouch);
   });
 
   describe("teammates projection retention", () => {
@@ -5227,7 +5306,16 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     { normalTotal: undefined, viewer: 1 },
     { normalTotal: 0, viewer: 0 },
     { normalTotal: 2, viewer: 1 },
-  ])("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes (normal total=$normalTotal, viewer=$viewer)", async ({ normalTotal, viewer }) => {
+    ...declarationCases.flatMap((payment) => [
+      { normalTotal: 0, viewer: 0, payment },
+      { normalTotal: 2, viewer: 1, payment },
+    ]),
+    { normalTotal: 0, viewer: 0, payment: true },
+    { normalTotal: 2, viewer: 1, payment: true },
+  ])("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes (normal total=$normalTotal, viewer=$viewer, payment=$payment)", async ({ normalTotal, viewer, payment }) => {
+    const { deriveChoice, expectChoice, chooser } = typeof payment === "string"
+      ? declarationProjection(payment)
+      : { chooser: 0, deriveChoice: payment ? paymentDerived : ponderDerived, expectChoice: payment ? expectPaymentView : expectPonderView };
     const initial = createMockState();
     const changed = {
       ...initial,
@@ -5239,7 +5327,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     const removed = { ...initial, turn_number: 5 };
     const derived = normalTotal === undefined ? undefined : {
       combat_damage_normal_total: normalTotal,
-      ...ponderDerived(viewer, 0),
+      ...deriveChoice(viewer, chooser),
     };
     const started = {
       type: "GameStarted",
@@ -5302,11 +5390,11 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
         await init;
         const snapshot = await adapter.getSnapshot();
         expect(snapshot.state).toEqual({ ...initial, derived });
-        expectPonderView(snapshot.state, viewer === 0);
+        expectChoice(snapshot.state, viewer === chooser);
         expect(states).toEqual([]); // Initial state is consumed through getSnapshot.
         deliver(enriched, true); // GameStarted is FullOnly; the first update is Full.
         await vi.waitFor(() => expect(states).toHaveLength(1));
-        expectPonderView((await adapter.getSnapshot()).state, viewer === 0);
+        expectChoice((await adapter.getSnapshot()).state, viewer === chooser);
         expect(states[0]).toEqual({
           type: "stateChanged", snapshot: {
             seq: expect.any(Number),

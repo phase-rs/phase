@@ -1816,6 +1816,7 @@ mod tests {
                 choice_optional: false,
                 reveal: true,
                 cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+                choice_count: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             source_id,
@@ -2351,6 +2352,7 @@ mod tests {
                     GameEvent::CardsDrawn {
                         player_id,
                         count: 1,
+                        hand_slot: None,
                     },
                 )
             };

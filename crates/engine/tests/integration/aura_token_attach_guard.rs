@@ -380,6 +380,7 @@ fn a_replacement_that_leaves_a_non_aura_entrant_still_creates_the_token() {
     let spec = TokenSpec {
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        blocking_choice: Default::default(),
         characteristics: TokenCharacteristics {
             display_name: "Spirit".to_string(),
             power: Some(1),
@@ -449,6 +450,7 @@ fn an_unbound_aura_entrant_is_denied_at_the_apply_seam() {
     let spec = TokenSpec {
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        blocking_choice: Default::default(),
         characteristics: TokenCharacteristics {
             display_name: "Cursed Role".to_string(),
             power: Some(0),

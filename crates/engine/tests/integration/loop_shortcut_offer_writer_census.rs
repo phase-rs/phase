@@ -312,11 +312,14 @@ fn census(needle: &str) -> Vec<Hit> {
 /// mints no offer, certifies nothing, reads none of the offer's fields, and its arm cannot run
 /// unless an offer is already open. A twelfth benign read, `opportunity_for_slot`'s loop-shortcut
 /// arm in `game/interaction.rs`, reads the open offer's period objects from the authoritative
-/// state; it mints no offer, certifies nothing, and cannot run unless an offer is open. A
-/// thirteenth benign read, `redact_waiting_for_stack_source` in `game/visibility.rs`, names the
+/// state; it mints no offer, certifies nothing, and cannot run unless an offer is open.
+/// A thirteenth benign read, the exhaustive `WaitingFor` arm in
+/// `derived_views.rs`'s private library pile projection, names the variant only to
+/// return no pile view: it reads no field, mints no offer, and certifies nothing. A
+/// fourteenth benign read, `redact_waiting_for_stack_source` in `game/visibility.rs`, names the
 /// variant only in its exhaustive no-op arm: a per-viewer projection pass over an already-open
 /// prompt that drops a hidden stack source's id. It mints no offer, certifies nothing and reads
-/// none of the offer's fields. A fourteenth benign read,
+/// none of the offer's fields. A fifteenth benign read,
 /// `WaitingFor::for_each_prompt_trigger_event_mut` in `types/game_state.rs`, names the variant
 /// only in its exhaustive no-op arm: a walker over the trigger events a prompt holds, which the
 /// per-viewer projection runs over an already-open prompt. It mints no offer, certifies nothing
@@ -353,7 +356,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (37, 25),
+        (38, 25),
         "CR 732.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
@@ -368,7 +371,9 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
          open. That file holds no declare-time authority call. The exhaustive \
          `redact_paid_cast_cleanup_authority` match in `game/visibility.rs` is an additional \
          benign read on the same ground: it projects/redacts an already-open offer and owns no \
-         declaration or certification authority.\n\
+         declaration or certification authority. The exhaustive `WaitingFor` arm in \
+         `derived_views.rs`'s private library pile projection is another benign read: it \
+         returns no pile view and reads no offer field.\n\
          A new PRODUCTION site in a certification-path file means the period machinery may \
          certify without declaring or driving — §10 ruling condition (2), i.e. \
          answer-legality-at-certification becomes OWED WORK and the U-series stops. A new READ \
@@ -385,7 +390,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
             ("engine/src/analysis/corpus.rs".to_string(), 1),
             ("engine/src/analysis/corpus_tests.rs".to_string(), 1),
             ("engine/src/analysis/repetition_delta.rs".to_string(), 1),
-            ("engine/src/game/derived_views.rs".to_string(), 1),
+            ("engine/src/game/derived_views.rs".to_string(), 2),
             ("engine/src/game/effects/mod.rs".to_string(), 1),
             ("engine/src/game/engine.rs".to_string(), 6),
             ("engine/src/game/interaction.rs".to_string(), 6),

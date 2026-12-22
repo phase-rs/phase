@@ -608,7 +608,9 @@ impl FilterPipeline {
     }
 
     pub fn accepts(&self, state: &GameState, candidate: &CandidateAction) -> bool {
-        self.filters.iter().all(|f| f.accept(state, candidate))
+        crate::game::casting::with_untap_witness_search_scope(|| {
+            self.filters.iter().all(|f| f.accept(state, candidate))
+        })
     }
 
     pub fn accepts_with_probe(
@@ -617,9 +619,11 @@ impl FilterPipeline {
         candidate: &CandidateAction,
         probe: Option<&casting::PriorityCastProbe>,
     ) -> bool {
-        self.filters
-            .iter()
-            .all(|f| f.accept_with_probe(state, candidate, probe))
+        crate::game::casting::with_untap_witness_search_scope(|| {
+            self.filters
+                .iter()
+                .all(|f| f.accept_with_probe(state, candidate, probe))
+        })
     }
 
     /// Apply the pipeline to an iterator of candidates.
@@ -643,6 +647,20 @@ impl FilterPipeline {
     }
 
     pub fn apply_with_probe<I>(
+        &self,
+        state: &GameState,
+        candidates: I,
+        probe: Option<&casting::PriorityCastProbe>,
+    ) -> Vec<CandidateAction>
+    where
+        I: IntoIterator<Item = CandidateAction>,
+    {
+        crate::game::casting::with_untap_witness_search_scope(|| {
+            self.apply_with_probe_inner(state, candidates, probe)
+        })
+    }
+
+    fn apply_with_probe_inner<I>(
         &self,
         state: &GameState,
         candidates: I,

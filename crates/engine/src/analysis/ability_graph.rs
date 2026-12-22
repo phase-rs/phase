@@ -1370,7 +1370,7 @@ fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
         | TriggerMode::Evolved
         | TriggerMode::GotchaSaid
         | TriggerMode::Touched
-        | TriggerMode::Explored
+        | TriggerMode::Explored { .. }
         | TriggerMode::Exploited
         | TriggerMode::Enlisted
         | TriggerMode::ManaExpend
@@ -1776,9 +1776,20 @@ fn fold_cost(acc: &mut NodeAcc, cost: &AbilityCost) {
         AbilityCost::ManaDynamic { printed: None, .. } => acc.net.mana[COLORLESS_INDEX] -= 1,
         AbilityCost::NinjutsuFamily { mana_cost, .. } => sink_mana_cost(acc, mana_cost),
         // CR 701.26a/b: tap costs consume / untap costs produce untapped state.
-        AbilityCost::Tap | AbilityCost::TapCreatures { .. } => {
+        // A Tap-direction TapCreatures leg consumes the tap axis; an
+        // Untap-direction leg sets tapped permanents up, so it produces the
+        // tap axis just like the {Q} untap symbol.
+        AbilityCost::Tap => {
             acc.requires.insert(AxisKey::Tap);
         }
+        AbilityCost::TapCreatures { direction, .. } => match direction {
+            crate::types::ability::TapStateChange::Tap => {
+                acc.requires.insert(AxisKey::Tap);
+            }
+            crate::types::ability::TapStateChange::Untap => {
+                acc.produces.insert(AxisKey::Tap);
+            }
+        },
         // {Q} — the untap-cost producer that closes the {Q}-untap engine class.
         AbilityCost::Untap => {
             acc.produces.insert(AxisKey::Tap);
@@ -3007,6 +3018,35 @@ mod tests {
             .unbounded
             .iter()
             .any(|x| matches!(x, ResourceAxis::Mana(_))));
+    }
+
+    #[test]
+    fn tap_creatures_direction_controls_axis_polarity() {
+        let mut untap = activated(Effect::unimplemented("test", "untap cost"));
+        untap.cost = Some(AbilityCost::TapCreatures {
+            requirement: crate::types::ability::TapCreaturesRequirement::count(1),
+            filter: crate::types::ability::TargetFilter::Any,
+            direction: crate::types::ability::TapStateChange::Untap,
+        });
+        let untap_node = build_node(ORIGIN, &untap, None);
+        assert!(
+            untap_node.produces.contains(&AxisKey::Tap),
+            "CR 701.26b: an Untap-direction TapCreatures cost produces the Tap axis"
+        );
+        assert!(!untap_node.requires.contains(&AxisKey::Tap));
+
+        let mut tap = activated(Effect::unimplemented("test", "tap cost"));
+        tap.cost = Some(AbilityCost::TapCreatures {
+            requirement: crate::types::ability::TapCreaturesRequirement::count(2),
+            filter: crate::types::ability::TargetFilter::Any,
+            direction: crate::types::ability::TapStateChange::Tap,
+        });
+        let tap_node = build_node(ORIGIN, &tap, None);
+        assert!(
+            tap_node.requires.contains(&AxisKey::Tap),
+            "CR 701.26a: a Tap-direction TapCreatures cost requires the Tap axis"
+        );
+        assert!(!tap_node.produces.contains(&AxisKey::Tap));
     }
 
     #[test]

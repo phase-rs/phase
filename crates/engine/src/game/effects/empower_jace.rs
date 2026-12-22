@@ -126,6 +126,7 @@ fn jace_token_spec(controller: PlayerId, source_id: ObjectId) -> TokenSpec {
         controller,
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        blocking_choice: Default::default(),
     }
 }
 

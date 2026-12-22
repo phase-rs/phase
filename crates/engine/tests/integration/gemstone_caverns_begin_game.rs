@@ -1141,3 +1141,113 @@ fn gemstone_caverns_starting_player_gets_no_begin_game_prompt() {
         "Gemstone Caverns must stay in the starting player's hand",
     );
 }
+
+/// Build a two-player game where P1's library is Gemstone Caverns among
+/// `library_size - 1` Forests (P0 has seven Forests), shuffled by `seed`, and
+/// start it with P0 as the starting player. Returns the state at the first
+/// mulligan decision.
+fn setup_deep_library(db: &CardDatabase, seed: u64, library_size: usize) -> GameState {
+    let mut state = GameState::new(format_for_seats(2), 2, seed);
+    let gemstone = db
+        .get_face_by_name("Gemstone Caverns")
+        .expect("Gemstone Caverns must be in the card database");
+    let forest = db
+        .get_face_by_name("Forest")
+        .expect("Forest must be in the card database");
+    for _ in 0..7 {
+        create_object_from_card_face(&mut state, forest, PlayerId(0));
+    }
+    create_object_from_card_face(&mut state, gemstone, PlayerId(1));
+    for _ in 1..library_size {
+        create_object_from_card_face(&mut state, forest, PlayerId(1));
+    }
+    let result = start_game_with_starting_player(&mut state, PlayerId(0));
+    state.waiting_for = result.waiting_for;
+    state
+}
+
+fn p1_holds_gemstone(state: &GameState) -> bool {
+    state.players[1]
+        .hand
+        .iter()
+        .any(|id| state.objects[id].name == "Gemstone Caverns")
+}
+
+/// Issue #8999: CR 103.5 + CR 103.6: the opening hand is the hand a player keeps
+/// after mulligans, so a non-starting player whose first seven lacks Gemstone
+/// Caverns but who mulligans into it and keeps is offered its opening-hand
+/// action. P1's library is deep and shuffled, so the seed is searched for a
+/// deal where Caverns is absent from the first seven and present in the
+/// redrawn hand; both hands are checked before the prompt is looked for.
+#[test]
+fn gemstone_caverns_is_offered_after_its_holder_mulligans_into_it() {
+    let Some(db) = load_db() else {
+        return;
+    };
+
+    for seed in 0..500u64 {
+        let mut state = setup_deep_library(db, seed, 30);
+        if p1_holds_gemstone(&state) {
+            continue;
+        }
+        // P1's first seven lacks Caverns. Both seats decide; P1 mulligans once.
+        let mut mulliganed = false;
+        let mut redrawn_has_caverns = false;
+        while let WaitingFor::MulliganDecision { pending, .. } = state.waiting_for.clone() {
+            let entry = pending
+                .first()
+                .expect("a pending mulligan decision")
+                .clone();
+            let action = match entry.phase {
+                engine::types::game_state::MulliganDecisionPhase::BottomCards { count, .. } => {
+                    assert_eq!(entry.player, PlayerId(1), "only P1 mulliganed");
+                    redrawn_has_caverns = p1_holds_gemstone(&state);
+                    let forests: Vec<_> = state.players[1]
+                        .hand
+                        .iter()
+                        .copied()
+                        .filter(|id| state.objects[id].name == "Forest")
+                        .take(usize::from(count))
+                        .collect();
+                    GameAction::SelectCards { cards: forests }
+                }
+                engine::types::game_state::MulliganDecisionPhase::Declare
+                    if entry.player == PlayerId(1) && !mulliganed =>
+                {
+                    mulliganed = true;
+                    GameAction::MulliganDecision {
+                        choice: MulliganChoice::Mulligan,
+                    }
+                }
+                engine::types::game_state::MulliganDecisionPhase::Declare => {
+                    GameAction::MulliganDecision {
+                        choice: MulliganChoice::Keep,
+                    }
+                }
+            };
+            let result = apply(&mut state, entry.player, action).expect("mulligan step");
+            state.waiting_for = result.waiting_for;
+            if mulliganed
+                && !redrawn_has_caverns
+                && !matches!(state.waiting_for, WaitingFor::MulliganDecision { .. })
+            {
+                break;
+            }
+        }
+        if !mulliganed || !redrawn_has_caverns || !p1_holds_gemstone(&state) {
+            continue;
+        }
+
+        assert_eq!(
+            state.players[1].hand.len(),
+            6,
+            "P1 kept six cards after one mulligan"
+        );
+        let caverns = gemstone_in_hand(&state);
+        accept_and_exile(&mut state, PlayerId(1), "Forest");
+        assert_eq!(state.objects[&caverns].zone, Zone::Battlefield);
+        assert_first_turn_begins(&state, PlayerId(0));
+        return;
+    }
+    panic!("no seed in 0..500 dealt Caverns only into the redrawn hand");
+}

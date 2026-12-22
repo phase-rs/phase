@@ -1569,3 +1569,89 @@ fn a_performed_doubling_take_drains_its_last_run() {
     );
     assert_eq!(created, vec![2, 256]);
 }
+
+/// CR 732.2a + CR 401.2: board G beside Carnival of Souls ("Whenever a creature enters, you lose 1
+/// life and add {B}.") and Liliana the Repentant ("Whenever another creature or planeswalker you
+/// control enters, mill two cards."), P1's Syr Konrad, the Grim ("Whenever another creature dies,
+/// or a creature card is put into a graveyard from anywhere other than the battlefield, ...,
+/// Syr Konrad deals 1 damage to each opponent.") opposite, P0 at 100 over 80 Swamps. The counted
+/// offer states its first repetition and charges the hidden cards milled: repetition k makes 2^k
+/// Scutes, Carnival takes 2^k and Liliana mills 2^(k+1), so a take of 4 leaves P0 at 69 with 32
+/// Scutes. Six Grizzly Bears four cards down mill in repetition 2, whose charge grows with the
+/// mill, and Konrad's 6 is delivered within it: P0 63.
+#[test]
+fn a_counted_take_whose_charge_grows_with_its_mill_delivers_the_hidden_damage() {
+    let db = shared_card_db().expect("the integration card database");
+    for (bears, life) in [(0, 69), (6, 63)] {
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in [
+            SCUTE,
+            "Retreat to Coralhelm",
+            "Carnival of Souls",
+            "Liliana the Repentant",
+        ] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let gardener = scenario.add_real_card(P0, "Budoka Gardener", Zone::Battlefield, db);
+        for _ in 0..6 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        let chancery = scenario.add_real_card(P0, "Azorius Chancery", Zone::Hand, db);
+        scenario.add_real_card(P1, "Syr Konrad, the Grim", Zone::Battlefield, db);
+        for _ in 0..80 {
+            scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+        }
+        let placed: Vec<ObjectId> = (0..bears)
+            .map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db))
+            .collect();
+        for _ in 0..10 {
+            scenario.add_real_card(P1, "Swamp", Zone::Library, db);
+        }
+        scenario.with_life(P0, 100);
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        let mut board = Board {
+            runner,
+            gardener,
+            chancery,
+        };
+        assert_eq!(board.repetition(Order::Printed), Stop::Offer, "{bears}");
+        let library = &mut board.runner.state_mut().players[0].library;
+        for (depth, id) in placed.iter().enumerate() {
+            let at = library.index_of(id).expect("in the library");
+            library.remove(at);
+            library.insert(4 + depth, *id);
+        }
+        let signature = offered_signature(board.state()).expect("the offer's period");
+        assert_eq!(
+            (
+                offered_count(board.state()),
+                signature.scope,
+                signature.period.delta.life.clone(),
+                signature.period.hidden_charge,
+                named(board.state(), SCUTE),
+            ),
+            (
+                Some(IterationCount::Fixed(4)),
+                SignatureScope::OneRepetition,
+                std::collections::BTreeMap::from([(P0, -6)]),
+                4,
+                2,
+            ),
+            "{bears}"
+        );
+        reset_take_cost();
+        let mut taken = board.state().clone();
+        take_recorded(&mut taken, 4);
+        assert_eq!(
+            (
+                take_cost_records().last().map(|record| record.delivered),
+                taken.players[0].life,
+                named(&taken, SCUTE),
+            ),
+            (Some(4), life, 32),
+            "{bears}"
+        );
+    }
+}

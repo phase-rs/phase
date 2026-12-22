@@ -17,6 +17,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
+import { PEEK_OPTION_CLEARANCE, PEEK_TAB_PLACEMENT, type PeekTabPlacement } from "./peekTabGeometry.ts";
 
 interface DialogShellProps {
   eyebrow?: ReactNode;
@@ -63,6 +64,13 @@ const OVERLAY_CLASS = [
   "fixed inset-0 z-50 flex py-2 lg:py-6",
   "pl-[max(env(safe-area-inset-left),0.5rem)] pr-[max(env(safe-area-inset-right),0.5rem)]",
   "lg:pl-[max(env(safe-area-inset-left),1rem)] lg:pr-[max(env(safe-area-inset-right),1rem)]",
+].join(" ");
+
+// Only a side tab needs a gutter beyond the cutout for its overhang.
+const SIDE_PEEK_OVERLAY_CLASS = [
+  "fixed inset-0 z-50 flex py-2 lg:py-6",
+  "pl-[calc(env(safe-area-inset-left,0px)_+_0.5rem)] pr-[calc(env(safe-area-inset-right,0px)_+_0.5rem)]",
+  "lg:pl-[calc(env(safe-area-inset-left,0px)_+_1rem)] lg:pr-[calc(env(safe-area-inset-right,0px)_+_1rem)]",
 ].join(" ");
 
 const SIZE_CLASS: Record<NonNullable<DialogShellProps["size"]>, string> = {
@@ -228,14 +236,16 @@ export function DialogShell({
 
   // On a phone the narrow tab moves clear of the close button's 44px tap area,
   // which it sits under at `right-3`.
-  const peekClearanceClass = onClose && isNarrow ? "touch-phone:right-[3.5rem]" : undefined;
+  const peekClearanceClass = onClose && isNarrow ? "touch-phone:right-[max(3.5rem,56px)]" : undefined;
+
+  const overlayClass = peek && !isNarrow ? SIDE_PEEK_OVERLAY_CLASS : OVERLAY_CLASS;
 
   const overlay = (
     onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void,
   ) => (
     <motion.div
       ref={constraintsRef}
-      className={isPresent ? OVERLAY_CLASS : `${OVERLAY_CLASS} pointer-events-none`}
+      className={isPresent ? overlayClass : `${overlayClass} pointer-events-none`}
       data-card-preview-dock="side"
       // Retired the instant the exit starts: the departing dialog is still
       // animating out, but can no longer be clicked, tabbed to, or submit a
@@ -302,7 +312,7 @@ export function DialogShell({
           {onClose ? <CloseButton onClose={onClose} /> : null}
           <div className={BODY_CLASS}>{children}</div>
           {footer ? (
-            <div className="dialog-footer shrink-0 border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4">
+            <div className={`dialog-footer shrink-0 border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4 ${peek ? PEEK_OPTION_CLEARANCE : ""}`}>
               {footer}
             </div>
           ) : null}
@@ -311,6 +321,7 @@ export function DialogShell({
           <PeekTab
             onClick={peek.togglePeek}
             direction={isNarrow ? "bottom" : "right"}
+            placement="dialog"
             className={peekClearanceClass}
           />
         ) : null}
@@ -393,11 +404,14 @@ export function PeekTab({
   onClick,
   direction = "right",
   className,
+  placement = "centred",
 }: {
   onClick: () => void;
   direction?: "right" | "bottom";
-  /** The caller's own positioning nuance, appended to the tab's classes. */
+  /** The phone's square tab can move clear of Close. */
   className?: string;
+  /** The gutter the side tab hangs into beside its dialog. */
+  placement?: PeekTabPlacement;
 }) {
   const { t } = useTranslation("game");
   const shouldReduceMotion = useReducedMotion();
@@ -415,10 +429,10 @@ export function PeekTab({
 
   const positionClass =
     direction === "right"
-      ? "right-0 top-1/2 h-24 w-9 -translate-y-1/2 translate-x-1/3"
+      ? `top-1/2 h-24 w-9 pointer-coarse:min-w-[36px] pointer-coarse:min-h-[44px] -translate-y-1/2 ${PEEK_TAB_PLACEMENT[placement]}`
       : // On a phone the tab is drawn as elsewhere, above the dialog's title. Its tap area
         // reaches down, so 44px of it stay on screen under a dialog at the screen's top.
-        "right-3 top-1 h-9 w-9 -translate-y-1/3 touch-phone:before:!-top-px touch-phone:before:!-bottom-[17px]";
+        `right-3 top-1 h-9 w-9 -translate-y-1/3 touch-phone:before:!-top-px touch-phone:before:bottom-[min(-17px,calc(100%_-_43px))]! ${className ? "" : "touch-phone:right-[max(0.75rem,12px)]"}`;
 
   // The chevron points the way the modal exits: right as-is, down when rotated.
   const iconClass =

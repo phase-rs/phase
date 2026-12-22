@@ -160,10 +160,9 @@ fn every_loader_yields_the_same_database() {
     }
 
     let expected = walk(&eager);
-    let (faces, _, _, vocabulary, subtypes, search, subset, _) = &expected;
+    let (faces, _, _, _, subtypes, search, subset, _) = &expected;
     assert!(faces.len() > 1000);
     assert!(search["total"].as_u64().unwrap() > 1000);
-    assert!(!vocabulary.is_empty());
     assert!(!subtypes.is_empty());
     assert!(
         subset

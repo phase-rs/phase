@@ -26,7 +26,7 @@ use crate::types::game_state::{
     PendingCounterRemovalInFlight, PendingCounterRemovalQueue, PendingEffectResolutionEvent,
     PendingEffectResolved, WaitingFor,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
     CounterCause, CounterMoveStage, CounterPlacement, LoyaltyCostRoot, ProposedEvent,
@@ -95,27 +95,6 @@ fn sync_derived_from_counters(obj: &mut GameObject, counter_type: &CounterType) 
     }
 }
 
-/// Mark layers dirty if this counter type projects into a derived characteristic
-/// computed by the layer system. P/T counters feed layer 7c (CR 613.4c);
-/// Loyalty/Defense are cached fields mirrored from the counter map; keyword
-/// counters grant abilities at layer 6 (CR 613.1f + CR 122.1b); generic
-/// counters can gate static/trigger conditions (e.g. Spacecraft Station
-/// thresholds) whose effects are realized by layer recomputation. Setting
-/// `layers_dirty` for these is defensive — the layer reset/re-derive path is
-/// idempotent when counters already match.
-pub(crate) fn counter_type_affects_layers(counter_type: &CounterType) -> bool {
-    // CR 613.1: Recompute the continuous-effect layer system whenever a
-    // counter change can alter condition-gated effects.
-    counter_type.power_toughness_delta().is_some()
-        || matches!(
-            counter_type,
-            CounterType::Loyalty
-                | CounterType::Defense
-                | CounterType::Keyword(_)
-                | CounterType::Generic(_)
-        )
-}
-
 /// The replacement-aware result of previewing a counter addition.
 ///
 /// This is intentionally an engine-internal decision fact rather than wire
@@ -181,6 +160,7 @@ pub fn preview_counter_addition(
             object_id: target.object_id,
             counter_type,
             cause,
+            ability_tag: None,
         },
         count,
         applied: HashSet::new(),
@@ -252,8 +232,47 @@ pub(crate) fn place_counter_addition(
     cause: CounterCause,
     events: &mut Vec<GameEvent>,
 ) -> CounterAdditionOutcome {
+    place_counter_addition_with_receipt(
+        state,
+        actor,
+        object_id,
+        counter_type,
+        count,
+        cause,
+        None,
+        events,
+    )
+    .0
+}
+
+// Keep the receipt window strictly inside the replacement boundary. A
+// replacement's own nested instructions may have added unrelated counters.
+pub(crate) fn commit_counter_placement(
+    state: &mut GameState,
+    actor: PlayerId,
+    object_id: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+    events: &mut Vec<GameEvent>,
+) -> Option<ObjectId> {
+    let start = events.len();
+    apply_counter_addition(state, actor, object_id, counter_type, count, events);
+    events[start..].iter().find_map(super::counter_recipient)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_counter_addition_with_receipt(
+    state: &mut GameState,
+    actor: PlayerId,
+    object_id: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+    cause: CounterCause,
+    ability_tag: Option<AbilityTag>,
+    events: &mut Vec<GameEvent>,
+) -> (CounterAdditionOutcome, Option<ObjectId>) {
     if count == 0 {
-        return CounterAdditionOutcome::Settled;
+        return (CounterAdditionOutcome::Settled, None);
     }
     // CR 614.1c + CR 122.6a: an entrant whose entry has been decided but has not
     // yet committed is in `liminal_entries` and in no zone at all, so there is no
@@ -267,8 +286,10 @@ pub(crate) fn place_counter_addition(
     // The redirect is safe against itself: the commit removes the liminal entry
     // BEFORE it inserts the object and re-enters this function for those counters,
     // so the second pass takes the ordinary live-object path below.
+    //
+    // CR 702.43a: the liminal-entry redirect drops the origin; unreachable for keyword-triggered placements, whose target is a battlefield artifact creature.
     if state.schedule_entry_counters(object_id, counter_type.clone(), count) {
-        return CounterAdditionOutcome::Settled;
+        return (CounterAdditionOutcome::Settled, None);
     }
     let proposed = ProposedEvent::AddCounter {
         placement: CounterPlacement::Object {
@@ -276,6 +297,7 @@ pub(crate) fn place_counter_addition(
             object_id,
             counter_type,
             cause,
+            ability_tag,
         },
         count,
         applied: HashSet::new(),
@@ -295,16 +317,18 @@ pub(crate) fn place_counter_addition(
                 ..
             } = event
             {
-                apply_counter_addition(state, actor, object_id, counter_type, count, events);
+                let receipt =
+                    commit_counter_placement(state, actor, object_id, counter_type, count, events);
+                return (CounterAdditionOutcome::Settled, receipt);
             }
-            CounterAdditionOutcome::Settled
+            (CounterAdditionOutcome::Settled, None)
         }
-        ReplacementResult::Prevented => CounterAdditionOutcome::Prevented,
+        ReplacementResult::Prevented => (CounterAdditionOutcome::Prevented, None),
         ReplacementResult::NeedsChoice(player) => {
             state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
                 player, state,
             ));
-            CounterAdditionOutcome::Paused
+            (CounterAdditionOutcome::Paused, None)
         }
     }
 }
@@ -349,7 +373,7 @@ pub(crate) fn add_object_counters_then(
     let additions: Vec<PendingCounterAddition> = recipients
         .iter()
         .map(|&object_id| {
-            object_counter_addition(actor, object_id, counter_type.clone(), count, cause)
+            object_counter_addition(actor, object_id, counter_type.clone(), count, cause, None)
         })
         .collect();
     for (index, addition) in additions.iter().cloned().enumerate() {
@@ -359,6 +383,75 @@ pub(crate) fn add_object_counters_then(
         }
     }
     apply_pending_counter_post_action(state, post_action, events)
+}
+
+/// CR 701.34a + CR 608.2c: re-enter the producing instruction's set before
+/// publishing a placement, even if another instruction published during a pause.
+pub(crate) fn publish_proliferate_receipt(
+    state: &mut GameState,
+    referent_set: Option<TrackedSetId>,
+    receipt: Option<ObjectId>,
+) {
+    if let (Some(set), Some(id)) = (referent_set, receipt) {
+        state.chain_tracked_set_id = Some(set);
+        super::publish_tracked_set(state, vec![id]);
+    }
+}
+
+pub(super) fn apply_counter_addition_plan_item(
+    state: &mut GameState,
+    addition: PendingCounterAddition,
+    referent_set: Option<TrackedSetId>,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    match addition {
+        PendingCounterAddition::Object {
+            actor,
+            object_id,
+            counter_type,
+            count,
+            cause,
+            ability_tag,
+        } => {
+            let (outcome, receipt) = place_counter_addition_with_receipt(
+                state,
+                actor,
+                object_id,
+                counter_type,
+                count,
+                cause,
+                ability_tag,
+                events,
+            );
+            publish_proliferate_receipt(state, referent_set, receipt);
+            !matches!(outcome, CounterAdditionOutcome::Paused)
+        }
+        PendingCounterAddition::Player {
+            actor,
+            player_id,
+            counter_kind,
+            count,
+            cause,
+        } => {
+            super::player_counter::add_player_counter_with_replacement(
+                state,
+                actor,
+                player_id,
+                counter_kind,
+                count,
+                cause,
+                events,
+            ) != super::player_counter::PlayerCounterAdditionOutcome::NeedsChoice
+        }
+        PendingCounterAddition::Energy {
+            actor,
+            player_id,
+            count,
+            cause,
+        } => super::energy::add_energy_with_replacement(
+            state, actor, player_id, count, cause, events,
+        ),
+    }
 }
 
 pub(crate) fn stash_pending_counter_additions(
@@ -509,6 +602,7 @@ fn object_counter_addition(
     counter_type: CounterType,
     count: u32,
     cause: CounterCause,
+    ability_tag: Option<AbilityTag>,
 ) -> PendingCounterAddition {
     PendingCounterAddition::Object {
         actor,
@@ -516,6 +610,7 @@ fn object_counter_addition(
         counter_type,
         count,
         cause,
+        ability_tag,
     }
 }
 
@@ -530,11 +625,25 @@ fn apply_object_counter_addition(
         counter_type,
         count,
         cause,
+        ability_tag,
     } = addition
     else {
         return true;
     };
-    add_counter_with_replacement(state, actor, object_id, counter_type, count, cause, events)
+    !matches!(
+        place_counter_addition_with_receipt(
+            state,
+            actor,
+            object_id,
+            counter_type,
+            count,
+            cause,
+            ability_tag,
+            events,
+        )
+        .0,
+        CounterAdditionOutcome::Paused
+    )
 }
 
 fn merge_pending_counter_completion_after_nested_pause(
@@ -779,51 +888,14 @@ fn drain_pending_counter_additions_inner(state: &mut GameState, events: &mut Vec
             continue;
         };
         queue.remaining.remove(0);
+        let referent_set = queue
+            .completion
+            .as_ref()
+            .and_then(PendingEffectResolved::proliferate_referent_set);
         state
             .replace_active_counter_additions(queue)
             .expect("re-parked counter-additions queue must own the active frame");
-        let completed = match next {
-            PendingCounterAddition::Object {
-                actor,
-                object_id,
-                counter_type,
-                count,
-                cause,
-            } => add_counter_with_replacement(
-                state,
-                actor,
-                object_id,
-                counter_type,
-                count,
-                cause,
-                events,
-            ),
-            PendingCounterAddition::Player {
-                actor,
-                player_id,
-                counter_kind,
-                count,
-                cause,
-            } => {
-                super::player_counter::add_player_counter_with_replacement(
-                    state,
-                    actor,
-                    player_id,
-                    counter_kind,
-                    count,
-                    cause,
-                    events,
-                ) != super::player_counter::PlayerCounterAdditionOutcome::NeedsChoice
-            }
-            PendingCounterAddition::Energy {
-                actor,
-                player_id,
-                count,
-                cause,
-            } => super::energy::add_energy_with_replacement(
-                state, actor, player_id, count, cause, events,
-            ),
-        };
+        let completed = apply_counter_addition_plan_item(state, next, referent_set, events);
         if !completed {
             return;
         }
@@ -1044,6 +1116,26 @@ fn apply_pending_counter_post_action(
             crate::game::zones::record_and_emit_entry_from_no_zone(state, object_id, events);
             true
         }
+        // CR 508.4 + CR 509.4: resolve the blocking choice owed after an
+        // entry's earlier attack-destination answer before publication.
+        PendingCounterPostAction::SettleEntryBlocking {
+            object_id,
+            controller,
+        } => {
+            if super::token::settle_deferred_entry_blocking(state, object_id, controller, events) {
+                stash_pending_counter_post_actions(
+                    state,
+                    EffectKind::CopyTokenOf,
+                    object_id,
+                    vec![PendingCounterPostAction::SettleEntryBlocking {
+                        object_id,
+                        controller,
+                    }],
+                );
+                return false;
+            }
+            true
+        }
         PendingCounterPostAction::FinalizeTokenEntry {
             object_id,
             name,
@@ -1086,7 +1178,9 @@ fn apply_pending_counter_post_action(
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
-            if matches!(sacrifice_at, Some(Duration::UntilEndOfCombat)) {
+            if state.objects.contains_key(&object_id)
+                && matches!(sacrifice_at, Some(Duration::UntilEndOfCombat))
+            {
                 let sacrifice_token = DelayedTrigger {
                     condition: DelayedTriggerCondition::AtNextPhase {
                         phase: crate::types::phase::Phase::EndCombat,
@@ -1152,6 +1246,7 @@ fn apply_pending_counter_post_action(
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
         } => {
@@ -1182,7 +1277,9 @@ fn apply_pending_counter_post_action(
             // because `push_committed_token_entry_events` gates `TokenCreated` on the authority's
             // `None` verdict, so it never disagrees with the existence-guarded
             // `record_token_created` ledger write immediately above it.
-            super::token::place_token_blocking(state, object_id, blocking_attacker, events);
+            if blocking_choice == crate::types::proposed_event::TokenBlockingChoice::Pinned {
+                super::token::place_token_blocking(state, object_id, blocking_attacker, events);
+            }
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
@@ -1238,8 +1335,10 @@ fn apply_pending_counter_post_action(
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
+            choose_defender,
             remaining_modifications,
             donor,
         } => super::token_copy::apply_remaining_token_modifications_after_counter_pause(
@@ -1249,8 +1348,10 @@ fn apply_pending_counter_post_action(
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
+            choose_defender,
             remaining_modifications,
             donor,
             events,
@@ -1279,6 +1380,17 @@ fn apply_pending_counter_post_action(
             events,
         ),
         PendingCounterPostAction::EmitCommittedCopyTokenEntry { object_id } => {
+            // CR 509.4: a ControllerChooses parked entry settles at this
+            // pausable preflush, after the copy body and mandatory choices.
+            if super::token::settle_pending_token_entry_blocking(state, object_id, events) {
+                stash_pending_counter_post_actions(
+                    state,
+                    EffectKind::CopyTokenOf,
+                    object_id,
+                    vec![PendingCounterPostAction::EmitCommittedCopyTokenEntry { object_id }],
+                );
+                return false;
+            }
             // CR 400.7 + CR 616.1: the ETB-counter ordering choice is answered and `BecomeCopy`
             // has run (or, on the pre-`BecomeCopy` commit pause, the copy chain was abandoned and
             // this is as realized as that route gets), so realize the entry inside the drain —
@@ -1380,6 +1492,7 @@ fn apply_pending_counter_post_action(
                 // placement is not a shuffle; the tail's auto-shuffle gate is moot
                 // here because this path never delivers to the library.)
                 None,
+                crate::types::ability::LibraryShuffleMode::PerObject,
                 events,
             ) {
                 super::change_zone::ZoneDeliveryResult::Done => {
@@ -1447,6 +1560,12 @@ fn apply_pending_counter_post_action(
                 obj.is_renowned = true;
             }
             true
+        }
+        // CR 701.44a + CR 701.44b: the explore's counter settled; deal with the
+        // revealed card or publish the explore. `false` = the disposition
+        // prompt is open and owns its own resumption.
+        PendingCounterPostAction::ContinueExploreAfterCounter { tail } => {
+            super::explore::finish_explore_after_counter(state, tail, events)
         }
     }
 }
@@ -1613,7 +1732,6 @@ pub fn apply_resolved_counter_edit(
         })
         .collect();
 
-    let affects_layers = counter_type_affects_layers(&command.counter_type);
     let added_record = {
         let object = state.objects.get_mut(&command.object.object_id).ok_or(
             ResolvedObjectCounterReplayInvariantError::MissingObject(command.object),
@@ -1678,7 +1796,6 @@ pub fn apply_resolved_counter_edit(
 
     // CR 611.2a + CR 611.2b: Retire effects whose duration ends on this
     // edit; later counters cannot resume an ended effect.
-    let mut retired = false;
     if !started_counter_durations.is_empty() {
         state.transient_continuous_effects.retain(|effect| {
             if !started_counter_durations.contains(&effect.id) {
@@ -1695,21 +1812,22 @@ pub fn apply_resolved_counter_edit(
             else {
                 return true;
             };
-            let still_holds = state
+            state
                 .objects
                 .get(&command.object.object_id)
                 .is_some_and(|object| {
                     crate::game::conditions::counter_condition_matches(
                         object, counters, *minimum, *maximum,
                     )
-                });
-            retired |= !still_holds;
-            still_holds
+                })
         });
     }
-    if affects_layers || retired {
-        state.layers_dirty.mark_full();
-    }
+    // CR 613.1 + CR 613.1f + CR 122.1: Any accepted counter edit can change
+    // whether a continuous effect or static ability observes "has a counter"
+    // (keyword counters grant abilities at layer 6, and a counter-gated grant
+    // such as Rishkar's "{T}: Add {G}" stops when the last counter leaves).
+    // Mark layers dirty unconditionally rather than whitelisting counter kinds.
+    state.layers_dirty.mark_full();
     if let Some(record) = added_record {
         state.counter_added_this_turn.push_back(record);
     }
@@ -2291,6 +2409,8 @@ pub(crate) fn resolved_counter_additions(
                         *count,
                         // CR 614.16: resolving-effect placements are eligible.
                         CounterCause::ResolvingEffect,
+                        // CR 702.43a: carry the resolving ability's keyword origin (a modular triggered ability) onto the placement.
+                        ability.context.ability_tag,
                     ))
                 } else {
                     None
@@ -2310,6 +2430,8 @@ pub(crate) fn resolved_counter_additions(
                     counter_count(obj_id),
                     // CR 614.16: resolving-effect placements are eligible.
                     CounterCause::ResolvingEffect,
+                    // CR 702.43a: carry the resolving ability's keyword origin (a modular triggered ability) onto the placement.
+                    ability.context.ability_tag,
                 )
             })
             .collect()
@@ -2433,6 +2555,7 @@ pub fn resolve_reproduce_event_counters(
                     *amount,
                     // CR 614.16: resolving-effect placements are eligible.
                     CounterCause::ResolvingEffect,
+                    None,
                 )
             })
         })
@@ -2556,8 +2679,10 @@ pub fn resolve_add_all(
         };
 
     // Collect matching IDs first to avoid borrow conflict during mutation.
-    // CR 107.3a + CR 601.2b: ability-context filter evaluation.
+    // CR 107.3a + CR 601.2b + CR 608.2h: bind created-token membership once per scan.
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    let last_created = crate::game::filter::scan_last_created(state, &target_filter, &ctx);
+    let ctx = ctx.scoped_to_last_created(&last_created);
     let matching_ids: Vec<crate::types::identifiers::ObjectId> =
         if let TargetFilter::TrackedSet { id } = target_filter {
             state
@@ -2601,6 +2726,7 @@ pub fn resolve_add_all(
                 counter_num,
                 // CR 614.16: resolving-effect placements are eligible.
                 CounterCause::ResolvingEffect,
+                None,
             )
         })
         .collect();
@@ -2661,6 +2787,7 @@ pub fn resolve_multiply(
                 to_add,
                 // CR 614.16: resolving-effect placements are eligible.
                 CounterCause::ResolvingEffect,
+                None,
             ));
         }
     }
@@ -3225,6 +3352,7 @@ pub fn resolve_move(
                         count,
                         // CR 614.16: resolving-effect placements are eligible.
                         CounterCause::ResolvingEffect,
+                        None,
                     ));
                     if let Some(limit) = remaining.as_mut() {
                         *limit = limit.saturating_sub(count);
@@ -3869,6 +3997,30 @@ pub fn resolve_remove(
     let raw_count = crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
 
     let targets = counter_removal_targets(state, ability);
+
+    // CR 608.2d: A finite untyped single removal ("remove a counter from target
+    // permanent", Thrull Parasite) gives the controller the choice of which counter
+    // to remove when the target has more than one kind that can be removed. The
+    // prompt lists the same removable kinds this check counts.
+    if counter_type.is_none() && scope == CounterRemovalScope::Single && raw_count > 0 {
+        if let [target] = targets.as_slice() {
+            let budgets = counter_removal_budgets(state, [*target], &CounterMatch::Any);
+            if budgets
+                .first()
+                .is_some_and(|budget| budget.counters.len() > 1)
+            {
+                return resolve_remove_interactive(
+                    state,
+                    ability,
+                    scope,
+                    None,
+                    Some(raw_count as u32),
+                    events,
+                );
+            }
+        }
+    }
+
     let mut remaining = VecDeque::new();
     for obj_id in targets {
         // Build the list of (counter_type, count) pairs to remove.
@@ -3892,16 +4044,16 @@ pub fn resolve_remove(
             }
         } else {
             // Remove all counter types. count == -1 means remove all of each type;
-            // positive count means remove up to that many total (player's choice — for now, remove
-            // proportionally starting from the first type).
+            // a positive count removes that many in total. A single target with
+            // more than one removable kind asked its controller above (CR 608.2d),
+            // so a finite single removal reaching here has at most one kind to take.
+            // CR 122.1 + CR 101.2: only counters that can be removed are walked.
             let mut counters: Vec<(CounterType, u32)> = state
                 .objects
                 .get(&obj_id)
                 .map(|obj| {
-                    obj.counters(Reader::Ability)
-                        .iter()
-                        .filter(|(_, &v)| v > 0)
-                        .map(|(ct, &v)| (ct.clone(), v))
+                    removable_counter_entries(state, obj, &CounterMatch::Any)
+                        .map(|(ct, v)| (ct.clone(), v))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -4139,6 +4291,7 @@ fn resolve_remove_interactive(
     let result_producer = counter_removal_producer(state, ability)?;
 
     let optional = removal_owns_optional_choice(ability);
+    let min_total = counter_removal_min_total(ability, optional, max_total);
     if !optional && (available.is_empty() || max_total == Some(0)) {
         publish_counter_removal_total(state, 0, result_producer);
         events.push(GameEvent::EffectResolved {
@@ -4153,6 +4306,7 @@ fn resolve_remove_interactive(
         player: ability.controller,
         available,
         max_total,
+        min_total,
         optionality: if optional {
             crate::game::play_trace::AnswerOptionality::Optional
         } else {
@@ -4162,6 +4316,57 @@ fn resolve_remove_interactive(
         pending_effect: Box::new(ability.clone()),
     });
     Ok(())
+}
+
+/// CR 608.2d: The fewest counters a removal prompt's answer may remove. A printed
+/// count ("remove a counter", "remove two counters") is removed in full, up to the
+/// counters available (`max_total` is already capped there); only an "up to N" or
+/// "any number" count, or a removal the player may elect not to perform, lets the
+/// player remove fewer, down to none. The prompt publishes this value, and the
+/// validator, the interaction projection and the AI candidates read it from there.
+fn counter_removal_min_total(
+    ability: &ResolvedAbility,
+    optional: bool,
+    max_total: Option<u32>,
+) -> u32 {
+    let player_chooses_count = matches!(
+        &ability.effect,
+        Effect::RemoveCounter { count, .. } if count.peel_up_to().1
+    );
+    if optional || player_chooses_count {
+        0
+    } else {
+        max_total.unwrap_or(0)
+    }
+}
+
+/// CR 608.2d: The total a removal prompt's answer must fall within: at least
+/// `min_total` (the prompt's published minimum) and, when capped, at most
+/// `max_total`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CounterRemovalBounds {
+    pub(crate) min_total: u32,
+    pub(crate) max_total: Option<u32>,
+}
+
+impl CounterRemovalBounds {
+    fn check(self, total: u32) -> Result<(), EffectError> {
+        if self.max_total.is_some_and(|cap| total > cap) {
+            return Err(EffectError::InvalidParam(
+                "counter removal request exceeds the most counters the effect may remove".into(),
+            ));
+        }
+        // CR 608.2d: "The player can't choose an option that's illegal or
+        // impossible" — a printed count must be removed in full (`min_total`,
+        // published on the prompt by `counter_removal_min_total`).
+        if total < self.min_total {
+            return Err(EffectError::InvalidParam(format!(
+                "counter removal must remove at least {} counter(s)",
+                self.min_total
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Validate cost and effect distributions against the same per-object, per-type budget.
@@ -4209,7 +4414,7 @@ pub(crate) fn validate_and_queue_counter_removal(
     state: &mut GameState,
     response: &CounterRemovalResponse,
     available: &[CounterRemovalBudget],
-    max_total: Option<u32>,
+    bounds: CounterRemovalBounds,
     optionality: AnswerOptionality,
     pending_effect: &ResolvedAbility,
     result_producer: Option<(ReturnResultOccurrenceId, ReturnResultId)>,
@@ -4224,11 +4429,7 @@ pub(crate) fn validate_and_queue_counter_removal(
         (CounterRemovalResponse::Remove(rows), _) => rows.as_slice(),
     };
     let total = validate_counter_selection(available, selections)?;
-    if max_total.is_some_and(|cap| total > cap) {
-        return Err(EffectError::InvalidParam(
-            "counter removal request exceeds the most counters the effect may remove".into(),
-        ));
-    }
+    bounds.check(total)?;
 
     // CR 118.12: The elected payment is independent of the settled counter total.
     if optionality == AnswerOptionality::Optional && pending_effect.sub_ability.is_some() {
@@ -4438,6 +4639,7 @@ mod tests {
             player: PlayerId(0),
             available: budgets.clone(),
             max_total: Some(3),
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(ability),
@@ -6120,6 +6322,7 @@ mod tests {
                     counter_type: CounterType::Plus1Plus1,
                     count: 1,
                     cause,
+                    ability_tag: None,
                 }],
                 PendingEffectResolved::new(EffectKind::GenericEffect, target_id),
             );
@@ -6617,6 +6820,43 @@ mod tests {
     }
 
     #[test]
+    fn stun_counter_add_and_remove_marks_layers_dirty() {
+        let mut state = GameState::new_two_player(42);
+        let obj_id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Creature".to_string(),
+            Zone::Battlefield,
+        );
+        let mut events = Vec::new();
+
+        state.layers_dirty = crate::types::game_state::LayersDirty::Clean;
+        apply_counter_addition(
+            &mut state,
+            PlayerId(0),
+            obj_id,
+            CounterType::Stun,
+            1,
+            &mut events,
+        );
+        assert!(state.layers_dirty.is_dirty());
+        assert_eq!(
+            state.objects[&obj_id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
+            Some(&1)
+        );
+
+        state.layers_dirty = crate::types::game_state::LayersDirty::Clean;
+        apply_counter_removal(&mut state, obj_id, CounterType::Stun, 1, &mut events);
+        assert!(state.layers_dirty.is_dirty());
+        assert!(!state.objects[&obj_id]
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Stun));
+    }
+
+    #[test]
     fn remove_counter_decrements_clamped() {
         let mut state = GameState::new_two_player(42);
         let obj_id = create_object(
@@ -6844,6 +7084,7 @@ mod tests {
                 counter_type: CounterType::Plus1Plus1,
                 count: 1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             }],
             completion: Some(PendingEffectResolved::with_post_actions_without_effect(
                 EffectKind::Token,
@@ -8093,6 +8334,7 @@ mod tests {
                 counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
             }],
             max_total: None,
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(make_counter_ability(
@@ -8379,6 +8621,7 @@ mod tests {
                 counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
             }],
             max_total: None,
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(make_counter_ability(
@@ -8496,6 +8739,7 @@ mod tests {
                 counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
             }],
             max_total: None,
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(make_counter_ability(
@@ -10262,6 +10506,7 @@ mod tests {
             let liminal_entry =
                 |entry_events| PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Saproling".to_string(),
                     source_id,
@@ -10278,6 +10523,7 @@ mod tests {
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Saproling".to_string(),
                     enters_attacking: false,
@@ -10299,6 +10545,7 @@ mod tests {
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
                         blocking_attacker: None,
+                        blocking_choice: Default::default(),
                         object_id,
                         name: "Saproling".to_string(),
                         enters_attacking: false,
@@ -10306,6 +10553,7 @@ mod tests {
                             crate::types::ability::EntryAttackDestination::AnyDefender,
                         source_id,
                         controller: PlayerId(0),
+                        choose_defender: false,
                         remaining_modifications: Vec::new(),
                         donor: None,
                     }
@@ -10615,6 +10863,7 @@ mod tests {
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Copy Token".to_string(),
                     enters_attacking: false,
@@ -10625,6 +10874,7 @@ mod tests {
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
                         blocking_attacker: None,
+                        blocking_choice: Default::default(),
                         object_id,
                         name: "Copy Token".to_string(),
                         enters_attacking: false,
@@ -10632,6 +10882,7 @@ mod tests {
                             crate::types::ability::EntryAttackDestination::AnyDefender,
                         source_id,
                         controller: PlayerId(0),
+                        choose_defender: false,
                         remaining_modifications: Vec::new(),
                         donor: None,
                     }
@@ -10722,6 +10973,7 @@ mod tests {
                     ResolutionFrame::Proliferate(PendingProliferateActions {
                         actor: PlayerId(0),
                         source_id: ObjectId(77),
+                        referent_set: None,
                         remaining: 1,
                     }),
                     WaitingFor::ProliferateChoice {

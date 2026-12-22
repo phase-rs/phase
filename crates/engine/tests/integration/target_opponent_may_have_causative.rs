@@ -2020,7 +2020,7 @@ fn rakdos_end_step_picker_departure_republishes_a_payable_pool() {
                 .events
                 .iter()
                 .filter(|event| matches!(
-                    event, GameEvent::PermanentSacrificed { player_id: P1, object_id }
+                    event, GameEvent::PermanentSacrificed { player_id: P1, object_id, .. }
                         if *object_id == bear
                 ))
                 .count(),
