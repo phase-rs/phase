@@ -60,6 +60,7 @@ import type {
 interface StackEntryProps {
   entry: StackEntryType;
   index: number;
+  /** Laid out as the card drawn last in the pile; the Next badge also needs it live. */
   isTop: boolean;
   /** Set on a held picture: read its face from this state, and behave as departed. */
   heldState?: GameState;
@@ -1081,7 +1082,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           card; on a small card its line height tightens so it never reaches the printed cost. */}
       {isPending ? (
         <CastingBadge cardSize={cardSize} passThrough={badgePassThrough} />
-      ) : isTop && (
+      ) : isTop && !held && (
         <span data-testid="stack-next-badge" className={`absolute -right-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md${badgePassThrough}`} style={cornerBadgeStyle}>
           {t("stack.next")}
         </span>

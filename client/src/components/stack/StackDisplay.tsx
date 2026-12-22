@@ -308,7 +308,6 @@ export function StackDisplay({
   const [reserved, reserve] = useState<{ seq: number; depth: number; pace: number; generation: number; cancellation: number }>();
   const heldMemoryRef = useRef<HeldStackMemory | null>(null);
   const previousGeometryRef = useRef({ held: false, depth: 0, cardDepth: 0, width: 0, height: 0 });
-  const lastShownCountRef = useRef(0);
   const panelOpenRef = useRef(false);
   const lastLiveCalloutRef = useRef<CalloutSnapshot | null>(null);
   const heldCalloutRef = useRef<CalloutSnapshot | null>(null);
@@ -328,9 +327,8 @@ export function StackDisplay({
     (s) => s.gameState?.derived?.stack_entry_details ?? EMPTY_DETAILS,
   );
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const hasStack = stack.length > 0;
   // Keep AnimatePresence alive for the render that removes its last child.
-  const [panelExited, setPanelExited] = useState(!hasStack);
+  const [panelExited, setPanelExited] = useState(stack.length === 0);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const restoreToggleFocus = useRef(false);
@@ -564,18 +562,18 @@ export function StackDisplay({
       groupedStack.push({ entry, groupCount: 1 });
     }
   }
-  const displayStack = groupedStack.map((g) => g.entry);
-  const liveDepth = displayStack.length;
-  const liveTopEntry = displayStack[liveDepth - 1];
+  // Cards in the committed stack. The slide to the next board is measured from
+  // these; what the player can use comes from `liveStack` below.
+  const boardDepth = groupedStack.length;
   const session = { generation, rewindCount };
   const canHold = !shouldReduceMotion && !instant;
-  const liveInputs: LiveStackItem[] = groupedStack.map((entry) => ({
+  const boardInputs: LiveStackItem[] = groupedStack.map((entry) => ({
     ...entry,
     details: stackEntryDetails[String(entry.entry.id)],
   }));
   const heldDraw = deriveHeldStack({
     memory: heldMemoryRef.current ?? emptyHeldStackMemory(session),
-    live: liveInputs,
+    board: boardInputs,
     cues,
     gameState: gameState ?? null,
     session,
@@ -584,6 +582,15 @@ export function StackDisplay({
   useLayoutEffect(() => {
     heldMemoryRef.current = heldDraw.memory;
   });
+  // The one answer to which entries are still in play: a grey card is a picture
+  // from its first frame, before and after the board that removes it commits.
+  const liveStack = heldDraw.failedIds.size === 0
+    ? stack
+    : stack.filter((entry) => !heldDraw.failedIds.has(entry.id));
+  const hasLiveStack = liveStack.length > 0;
+  const displayStack = heldDraw.live.map((item) => item.entry);
+  const liveDepth = displayStack.length;
+  const liveTopEntry = displayStack[liveDepth - 1];
   const heldCards: readonly HeldStackCard[] = heldDraw.held;
   const holdingCards = heldCards.length > 0;
   const drawnEntries: DrawnStackRenderEntry[] = [
@@ -595,7 +602,7 @@ export function StackDisplay({
     })),
   ].sort((a, b) => a.item.index - b.item.index);
   const drawnExtent = drawnEntries.reduce((max, { item }) => Math.max(max, item.index + 1), 0);
-  const panelOpen = hasStack || holdingCards;
+  const panelOpen = hasLiveStack || holdingCards;
   useEffect(() => {
     if (panelOpen) setPanelExited(false);
   }, [panelOpen]);
@@ -612,7 +619,7 @@ export function StackDisplay({
     const noSlide = () => recordStackSlideWait(activeStep, 0);
     const panel = stackPanelRef.current;
     if (!panel || !onScreen(panel) || activeStep.snapshotSeq <= lastSettledSeq
-      || shouldReduceMotion || instant || isCollapsed || liveDepth === 0) {
+      || shouldReduceMotion || instant || isCollapsed || boardDepth === 0) {
       noSlide();
       return;
     }
@@ -628,7 +635,7 @@ export function StackDisplay({
     const nextDepth = groups?.length ? groups.reduce((count, group) => count +
       (shouldSplitStackGroup(group, group.member_ids.filter((id) => choices.has(id)), details, showOwnerPrintings) ? group.member_ids.length : 1), 0)
       : next.stack.length;
-    if (nextDepth < 1 || Math.sign(nextDepth - liveDepth) !== cue.delta) {
+    if (nextDepth < 1 || Math.sign(nextDepth - boardDepth) !== cue.delta) {
       noSlide();
       return;
     }
@@ -648,7 +655,7 @@ export function StackDisplay({
       clearStackSlideWait(activeStep);
       clearTimeout(timer);
     };
-  }, [activeStep, cancellation, liveDepth, generation, instant, isCollapsed, lastSettledSeq, pace, shouldReduceMotion, showOwnerPrintings]);
+  }, [activeStep, cancellation, boardDepth, generation, instant, isCollapsed, lastSettledSeq, pace, shouldReduceMotion, showOwnerPrintings]);
   const displayIdsKey = displayStack.map((entry) => entry.id).join(" ");
   useLayoutEffect(() => {
     const ids = new Set(displayIdsKey === "" ? [] : displayIdsKey.split(" ").map(Number));
@@ -684,7 +691,7 @@ export function StackDisplay({
   const focusedEntry = displayStack.find((entry) => entry.id === focusedStackEntryId);
   const inspectedEntryId = focusedEntry?.id ?? hoveredEntry?.id;
   const askedEntry = claimedEntry?.id ?? inspectedEntryId ?? pinnedEntry?.id;
-  const activeEntry = askedEntry ?? stack[stack.length - 1]?.id;
+  const activeEntry = askedEntry ?? liveStack[liveStack.length - 1]?.id;
   const activeStackEntryId = activeEntry === undefined
     ? null
     : stackEntryRepresentatives.get(activeEntry) ?? activeEntry;
@@ -709,7 +716,7 @@ export function StackDisplay({
     : null;
   // A held ability alone with an empty live stack keeps the callout it had in
   // the last committed render, without making selection state keep it alive.
-  const emptyLiveHold = !hasStack && holdingCards && !isCollapsed;
+  const emptyLiveHold = !hasLiveStack && holdingCards && !isCollapsed;
   const storedCallout = heldCalloutRef.current;
   const storedHeldCallout = emptyLiveHold && storedCallout !== null
     && heldCards.some((card) => card.entry.id === storedCallout.entryId)
@@ -795,21 +802,14 @@ export function StackDisplay({
   // x (off the right), left dock → negative x (off the left).
   const collapsedX = dockedLeft ? -collapsedOffset : collapsedOffset;
   const topDrawn = drawnEntries[drawnEntries.length - 1];
-  const nextDrawnEntry = liveTopEntry ?? topDrawn?.item.entry;
-  const nextDrawnDetails = liveTopEntry
-    ? stackEntryDetails[String(liveTopEntry.id)]
-    : topDrawn?.item.details;
-  const nextDrawnObjects = liveTopEntry ? gameState?.objects : topDrawn?.heldState?.objects ?? gameState?.objects;
-  const nextDrawnName =
-    nextDrawnDetails?.source_name ||
-    (nextDrawnEntry?.kind.type === "TriggeredAbility" ? nextDrawnEntry.kind.data.source_name : undefined) ||
-    (nextDrawnEntry ? nextDrawnObjects?.[nextDrawnEntry.source_id]?.name : undefined) ||
+  const nextName =
+    (liveTopEntry && stackEntryDetails[String(liveTopEntry.id)]?.source_name) ||
+    (liveTopEntry?.kind.type === "TriggeredAbility" ? liveTopEntry.kind.data.source_name : undefined) ||
+    (liveTopEntry ? gameState?.objects[liveTopEntry.source_id]?.name : undefined) ||
     "";
-  const shownCount = hasStack
-    ? stack.length
-    : holdingCards
-      ? lastShownCountRef.current || Math.max(...heldCards.map((card) => card.heldState.stack.length), 0)
-      : 0;
+  const expandLabel = liveTopEntry
+    ? t("stack.expandPanelWithCount", { count: liveStack.length, next: nextName })
+    : t("stack.title");
   // All panel geometry is in the containing board's coordinates. The log can
   // shorten this box without changing the viewport or overlapping the rail.
   const boardTopInset = boardBounds?.top ?? VERTICAL_VIEWPORT_INSET;
@@ -879,7 +879,6 @@ export function StackDisplay({
       width: panelWidth,
       height: panelHeight,
     };
-    lastShownCountRef.current = shownCount;
     heldCalloutRef.current = emptyLiveHold ? activeHeldCallout : null;
     lastLiveCalloutRef.current = liveCalloutSnapshot;
   });
@@ -995,12 +994,12 @@ export function StackDisplay({
     // This live boundary must sit outside AnimatePresence: departing children
     // retain their last props. Inert also removes their controls from tab order.
     <div
-      inert={!hasStack}
-      style={hasStack ? undefined : { pointerEvents: "none" }}
+      inert={!hasLiveStack}
+      style={hasLiveStack ? undefined : { pointerEvents: "none" }}
       onClickCapture={(event) => {
         // Portaled menus are outside the inert DOM, even though React captures
         // their clicks here. Keep their pointer and keyboard activation live.
-        if (!hasStack && event.target instanceof Node && event.currentTarget.contains(event.target)) {
+        if (!hasLiveStack && event.target instanceof Node && event.currentTarget.contains(event.target)) {
           event.preventDefault();
           event.stopPropagation();
         }
@@ -1045,12 +1044,12 @@ export function StackDisplay({
               event.stopPropagation();
             }
           }}
-          className={`relative outline-none${hasStack ? "" : " pointer-events-none"}`}
+          className={`relative outline-none${hasLiveStack ? "" : " pointer-events-none"}`}
           style={{
             width: panelWidth,
             height: panelHeight,
             transition: stackSlide ? `height ${stackSlide}, width ${stackSlide}` : undefined,
-            ...(hasStack ? {} : { pointerEvents: "none" as const }),
+            ...(hasLiveStack ? {} : { pointerEvents: "none" as const }),
           }}
         >
           {isCollapsed ? (
@@ -1062,12 +1061,12 @@ export function StackDisplay({
               data-dock={dockedLeft ? "left" : "right"}
               data-collapsed-peek={COLLAPSED_PEEK_PX}
               onClick={(event) => toggleCollapsed(event.currentTarget)}
-              className={`${hasStack ? "pointer-events-auto" : "pointer-events-none"} absolute top-1/2 z-20 flex h-16 w-11 -translate-y-1/2 flex-col items-center justify-center gap-1 border border-white/12 bg-gray-950 text-gray-300 shadow-[0_8px_18px_rgba(0,0,0,0.36)] transition-colors hover:bg-gray-900 hover:text-white ${dockedLeft ? "right-0 rounded-r-[8px]" : "left-0 rounded-l-[8px]"}`}
-              aria-label={t("stack.expandPanelWithCount", { count: shownCount, next: nextDrawnName })}
-              title={t("stack.expandPanelWithCount", { count: shownCount, next: nextDrawnName })}
+              className={`${hasLiveStack ? "pointer-events-auto" : "pointer-events-none"} absolute top-1/2 z-20 flex h-16 w-11 -translate-y-1/2 flex-col items-center justify-center gap-1 border border-white/12 bg-gray-950 text-gray-300 shadow-[0_8px_18px_rgba(0,0,0,0.36)] transition-colors hover:bg-gray-900 hover:text-white ${dockedLeft ? "right-0 rounded-r-[8px]" : "left-0 rounded-l-[8px]"}`}
+              aria-label={expandLabel}
+              title={expandLabel}
             >
               <span aria-hidden="true" className="rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-cyan-200">
-                {shownCount}
+                {liveStack.length}
               </span>
               {/* Chevron points back toward the board (the direction the panel
                   expands): ◀ for a right dock, ▶ (rotated) for a left dock. */}
@@ -1081,7 +1080,7 @@ export function StackDisplay({
             </button>
           ) : (
 
-          <div className={`${hasStack ? "pointer-events-auto" : "pointer-events-none"} relative flex h-full flex-col overflow-hidden rounded-[10px] border border-white/10 bg-[rgba(3,7,18,0.55)] shadow-[0_16px_36px_rgba(0,0,0,0.25)] backdrop-blur-sm`}>
+          <div className={`${hasLiveStack ? "pointer-events-auto" : "pointer-events-none"} relative flex h-full flex-col overflow-hidden rounded-[10px] border border-white/10 bg-[rgba(3,7,18,0.55)] shadow-[0_16px_36px_rgba(0,0,0,0.25)] backdrop-blur-sm`}>
             <div
               className="relative z-20 flex shrink-0 items-center justify-between border-b border-white/10 px-3"
               style={{ height: PANEL_HEADER_HEIGHT }}
@@ -1091,7 +1090,7 @@ export function StackDisplay({
                   {t("stack.title")}
                 </span>
                 <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
-                  {shownCount}
+                  {liveStack.length}
                 </span>
               </div>
               <div className="flex shrink-0 items-center">
@@ -1168,7 +1167,7 @@ export function StackDisplay({
                             choiceObjectId={choiceObjectId}
                             groupedObjectIds={groupedObjectIds}
                             index={item.index}
-                            isTop={!hasStack && entry.id === topDrawn?.item.entry.id}
+                            isTop={!hasLiveStack && entry.id === topDrawn?.item.entry.id}
                             calloutOpen={heldCalloutOpen}
                             calloutSide={heldCalloutOpen ? activeHeldCallout?.side ?? calloutSide : calloutSide}
                             cardSize={cardSize}
@@ -1180,7 +1179,7 @@ export function StackDisplay({
                             groupCount={groupCount}
                             details={details}
                             heldState={drawnEntry.heldState}
-                            heldStackEmpty={!hasStack}
+                            heldStackEmpty={!hasLiveStack}
                             onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered, false, false)}
                             onHoverRestCancel={() => cancelHoverRestFor(entry.id)}
                             onFocusChange={(focused) => handleStackEntryFocus(entry.id, heldMemberIds, focused)}

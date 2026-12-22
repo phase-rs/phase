@@ -244,7 +244,7 @@ afterAll(() => {
 });
 
 describe("StackDisplay all-targets-illegal hold", () => {
-  it("holds one grey card with its count, Next badge and panel size for 449 ms, then lets it go", async () => {
+  it("holds one grey card in a panel of the same size, with a count of 0 and no Next badge, for 449 ms", async () => {
     setGameStoreForTest({ gameState: makeState({ stack: [boltEntry] }) });
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
     const width = panel().style.width;
@@ -261,14 +261,14 @@ describe("StackDisplay all-targets-illegal hold", () => {
     commit(makeState({ stack: [], objects: [] }));
 
     const held = row(BOLT)!;
-    expect(shownCount()).toBe("1");
+    expect(shownCount()).toBe("0");
     expect(panel().style.width).toBe(width);
     expect(panel().style.height).toBe(height);
     expect(widget.style.top).toBe(anchorTop);
     expect(widget.style.width).toBe(anchorWidth);
     expect(cardWrapper(BOLT).style.filter).toBe("grayscale(1) brightness(0.72)");
     expect(screen.getByText("All targets illegal")).toBeInTheDocument();
-    expect(held.querySelector('[data-testid="stack-next-badge"]')).not.toBeNull();
+    expect(screen.queryByTestId("stack-next-badge")).toBeNull();
     expect(held).toHaveAttribute("inert");
     expect(held).toHaveAttribute("aria-hidden", "true");
     expect(held).toHaveAttribute("data-stack-departing", "");
@@ -279,12 +279,131 @@ describe("StackDisplay all-targets-illegal hold", () => {
 
     await act(async () => { await vi.advanceTimersByTimeAsync(449); });
     expect(row(BOLT)).not.toBeNull();
-    expect(shownCount()).toBe("1");
+    expect(shownCount()).toBe("0");
     expect(screen.getByText("All targets illegal")).toBeInTheDocument();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(row(BOLT)).toBeNull();
     expect(screen.queryByTestId("stack-panel")).toBeNull();
+    hold.cancel();
+  });
+
+  it("makes the grey card a picture from its first frame, before the board that removes it commits", () => {
+    const before = makeState({ stack: [boltEntry, sorcEntry] });
+    setGameStoreForTest({ gameState: before });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const node = row(SORC)!;
+    const places = [row(BOLT)!.style.top, node.style.top, panel().style.width, panel().style.height];
+    node.focus();
+    expect(document.activeElement).toBe(node);
+    expect(shownCount()).toBe("2");
+
+    let hold!: TargetsIllegalHold;
+    act(() => { hold = holdTargetsIllegal(SORC, 1)!; });
+
+    const expectPicture = () => {
+      expect(row(SORC)).toBe(node);
+      expect(cardWrapper(SORC).style.filter).toBe("grayscale(1) brightness(0.72)");
+      expect(node).toHaveAttribute("inert");
+      expect(node.style.pointerEvents).toBe("none");
+      expect(node.contains(document.activeElement)).toBe(false);
+      expect(node.querySelector('[data-testid="stack-next-badge"]')).toBeNull();
+      expect(row(BOLT)!.querySelector('[data-testid="stack-next-badge"]')).not.toBeNull();
+      expect(row(BOLT)).not.toHaveAttribute("inert");
+      expect(shownCount()).toBe("1");
+      expect([row(BOLT)!.style.top, node.style.top, panel().style.width, panel().style.height]).toEqual(places);
+    };
+    // The committed board still lists the failed entry.
+    expect(useGameStore.getState().gameState).toBe(before);
+    expectPicture();
+    commit(makeState({ stack: [boltEntry] }));
+    expectPicture();
+    hold.cancel();
+  });
+
+  it("shows no live entry and no Next card from the first grey frame of the last entry", () => {
+    setGameStoreForTest({ gameState: makeState({ stack: [boltEntry] }) });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    let hold!: TargetsIllegalHold;
+    act(() => { hold = holdTargetsIllegal(BOLT, 1)!; });
+
+    expect(useGameStore.getState().gameState!.stack).toHaveLength(1);
+    expect(shownCount()).toBe("0");
+    expect(screen.queryByTestId("stack-next-badge")).toBeNull();
+    expect(row(BOLT)).toHaveAttribute("inert");
+    expect(panel().closest("[inert]")).not.toBeNull();
+    hold.cancel();
+  });
+
+  it("counts a group's failed member out before the board commits and keeps the group playable", () => {
+    setGameStoreForTest({
+      gameState: makeState({
+        stack: [boltEntry, kavuEntry, sorcEntry],
+        groups: [{ representative: BOLT, member_ids: [BOLT, KAVU, SORC], count: 3 }],
+      }),
+    });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    expect(screen.getByTestId("stack-group-count")).toHaveTextContent("×3");
+    let hold!: TargetsIllegalHold;
+    act(() => { hold = holdTargetsIllegal(SORC, 1)!; });
+
+    expect(shownCount()).toBe("2");
+    expect(screen.getByTestId("stack-group-count")).toHaveTextContent("×2");
+    expect(row(BOLT)).not.toHaveAttribute("inert");
+    expect(cardWrapper(BOLT).style.filter).toBe("");
+    expect(screen.getAllByText("All targets illegal")).toHaveLength(1);
+    hold.cancel();
+  });
+
+  it("keeps the engine's order when a folded group splits during a hold", () => {
+    // Lightning Bolt: "Lightning Bolt deals 3 damage to any target." Four copies,
+    // the lower two of different printings, so owner printings unfold them.
+    const [FIRST, SECOND, THIRD, FAILED] = [171, 172, 173, 174];
+    const bolt = (id: number) => buildStackEntry({
+      id, source_id: id, controller: 0,
+      kind: { type: "Spell", data: { card_id: 70, ability: { targets: [] } } },
+    });
+    const printing = (set: string): StackEntryDisplay => ({
+      source_name: "Lightning Bolt", kind_label: "Spell", controller: 0,
+      printing: { set_code: set, collector_number: "1" },
+      printed_ref: { oracle_id: "lightning-bolt", face_name: "Lightning Bolt" },
+    });
+    const details = {
+      [FIRST]: printing("lea"), [SECOND]: printing("m10"), [THIRD]: printing("lea"), [FAILED]: printing("lea"),
+    };
+    const objects = [FIRST, SECOND, THIRD, FAILED].map((id) => buildGameObject({
+      id, card_id: 70, name: "Lightning Bolt", zone: "Stack", owner: 0, controller: 0, display_visible_to_viewer: true,
+    }));
+    const pair = { representative: FIRST, member_ids: [FIRST, SECOND], count: 2 };
+    const single = (id: number) => ({ representative: id, member_ids: [id], count: 1 });
+    setGameStoreForTest({
+      gameState: makeState({
+        stack: [FIRST, SECOND, THIRD, FAILED].map(bolt), objects, details,
+        groups: [pair, single(THIRD), single(FAILED)],
+      }),
+    });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    let hold!: TargetsIllegalHold;
+    act(() => { hold = holdTargetsIllegal(FAILED, 1)!; });
+    commit(makeState({
+      stack: [FIRST, SECOND, THIRD].map(bolt), objects, details, groups: [pair, single(THIRD)],
+    }));
+    expect(row(SECOND)).toBeNull();
+
+    const expectOrder = (ids: number[]) => {
+      const tops = ids.map((id) => parseFloat(row(id)!.style.top));
+      const layers = ids.map((id) => Number(row(id)!.style.zIndex));
+      expect(tops).toEqual([...new Set(tops)].sort((a, b) => a - b));
+      expect(layers).toEqual([...new Set(layers)].sort((a, b) => a - b));
+    };
+    act(() => { usePreferencesStore.setState({ showOwnerPrintings: true }); });
+    expectOrder([FIRST, SECOND, THIRD, FAILED]);
+    // Another render during the hold must not move the held card down again.
+    act(() => { useGameStore.setState((state) => ({ gameState: { ...state.gameState! } })); });
+    expectOrder([FIRST, SECOND, THIRD, FAILED]);
+    expect(row(THIRD)!.querySelector('[data-testid="stack-next-badge"]')).not.toBeNull();
+    act(() => { usePreferencesStore.setState({ showOwnerPrintings: false }); });
+    expectOrder([FIRST, THIRD, FAILED]);
     hold.cancel();
   });
 
