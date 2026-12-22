@@ -938,5 +938,11 @@ describe("useNudgeYieldsToCards subscriptions", () => {
     expect(result.current).toBe("sandbox");
     draw("sandbox", 30);
     await flushMutations();
+    // No hint is wanted for a while: afterwards the order decides afresh.
+    hint?.remove();
+    hint = null;
+    rerender({ wanted: [] });
+    rerender({ wanted: ["flow", "sandbox"] });
+    expect(result.current).toBe("flow");
   });
 });

@@ -319,6 +319,7 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
   useLayoutEffect(() => {
     const ids = wantedKey ? wantedKey.split(" ") : [];
     if (ids.length === 0) {
+      heldRef.current = null;
       setChoice(undefined);
       return;
     }
@@ -436,9 +437,8 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
         else rejected.add(drawn);
       }
       // A hint that has lost its spot gives up its place: the order decides again when there is room.
-      if (heldRef.current && ids.includes(heldRef.current) && !fits(heldRef.current)) heldRef.current = null;
-      const held = heldRef.current;
-      return held && ids.includes(held) ? held : ids.find(fits) ?? null;
+      if (heldRef.current && (!ids.includes(heldRef.current) || !fits(heldRef.current))) heldRef.current = null;
+      return heldRef.current ?? ids.find(fits) ?? null;
     };
     // From an observer, apply a change before the frame is painted. The commit
     // (the hint mounting or unmounting, and what renders with it) writes to
@@ -480,6 +480,7 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
       if (propertyName === "left" || propertyName === "transform") measure();
     };
     document.addEventListener("transitionend", settled, { capture: true, passive: true });
+    document.addEventListener("transitioncancel", settled, { capture: true, passive: true });
     return () => {
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
@@ -487,6 +488,7 @@ export function useFittingRailNudge(wanted: readonly string[], boardLayout: stri
       stopViewport();
       document.removeEventListener("scroll", measure, { capture: true });
       document.removeEventListener("transitionend", settled, { capture: true });
+      document.removeEventListener("transitioncancel", settled, { capture: true });
     };
   }, [wantedKey, boardLayout]);
 
