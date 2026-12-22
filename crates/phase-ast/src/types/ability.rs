@@ -45771,7 +45771,8 @@ pub enum ReplacementCondition {
     PlacementByTaggedAbility { tag: AbilityTag },
     /// CR 500.7 + CR 614.10: Replacement applies only when the triggering
     /// event is an *extra* turn (granted by an effect, not a natural turn).
-    /// Used by Stranglehold ("If a player would begin an extra turn...").
+    /// Used by Ugin's Nexus ("If a player would begin an extra turn...") and
+    /// Stranglehold ("If an opponent would begin an extra turn...").
     /// Evaluated by `begin_turn_matcher` against `ProposedEvent::BeginTurn`.
     OnlyExtraTurn,
     /// CR 614.1a + CR 111.1: Gate a `CreateToken` replacement on whether the
@@ -48434,6 +48435,7 @@ pub enum PlaneswalkReplacementScope {
 /// `Some(You)` is the explicit source-player scope,
 /// `Some(Opponent)` an opponent-scoped replacement (Tainted Remedy), and
 /// `Some(AnyPlayer)` a global all-players replacement (Rain of Gore).
+/// `BeginTurn` is the exception: there `None` applies to every player.
 ///
 /// Serialized as a bare string (no `#[serde(tag)]`) to match the prior
 /// `Option<ControllerRef>` field encoding — existing persisted / in-flight
@@ -48762,7 +48764,8 @@ pub struct ReplacementDefinition {
     /// CR 614.1a: Restricts which player this replacement applies to.
     /// "an opponent would gain life" → Some(Opponent); "a spell or ability would
     /// cause its controller to gain life" (Rain of Gore) → Some(AnyPlayer).
-    /// None = applies to the replacement source player only.
+    /// None = applies to the replacement source player only, except for
+    /// `BeginTurn`, where it applies to every player.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_player: Option<ReplacementPlayerScope>,
     /// Parser/runtime flag: mark `is_consumed` after this replacement successfully

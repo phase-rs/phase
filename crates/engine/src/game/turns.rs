@@ -2015,6 +2015,12 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
         .saturating_add(16);
     let mut attempts = 0usize;
 
+    // CR 514.2 + CR 613.1b: the live turn ends before any later one begins, and
+    // "until end of turn" effects end with it, temporary control of a skip's
+    // source included. The preview runs no triggers or turn-based actions.
+    super::layers::prune_end_of_turn_effects(&mut scratch);
+    super::layers::flush_layers(&mut scratch);
+
     while slots.len() < max_slots && attempts < attempt_cap {
         attempts += 1;
 
@@ -16166,6 +16172,100 @@ card into your hand at the beginning of your next end step.";
         obj.replacement_definitions = vec![def].into();
         state.objects.insert(obj_id, obj);
         state.battlefield.push_back(obj_id);
+    }
+
+    /// The printed "an opponent" scope (Stranglehold) on the permanent above.
+    fn scope_skip_to_opponents(state: &mut GameState, obj_id: ObjectId) {
+        use crate::types::ability::ReplacementPlayerScope;
+
+        let obj = state.objects.get_mut(&obj_id).unwrap();
+        let mut def = obj
+            .replacement_definitions
+            .iter_all()
+            .next()
+            .cloned()
+            .expect("the skip permanent carries its definition");
+        def.valid_player = Some(ReplacementPlayerScope::Opponent);
+        obj.replacement_definitions = vec![def].into();
+    }
+
+    #[test]
+    fn opponent_scoped_extra_turn_skip_spares_the_controllers_team() {
+        // CR 102.3 + CR 805.8: in Two-Headed Giant, Stranglehold controlled by
+        // P1 skips the other team's extra turns, not its own team's.
+        use crate::types::ability::ReplacementCondition;
+        use crate::types::format::FormatConfig;
+
+        for (taker, skipped) in [(PlayerId(0), false), (PlayerId(2), true)] {
+            let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+            state.turn_number = 1;
+            state.active_player = taker;
+            install_begin_turn_skip_permanent(
+                &mut state,
+                ObjectId(100),
+                PlayerId(1),
+                Some(ReplacementCondition::OnlyExtraTurn),
+            );
+            scope_skip_to_opponents(&mut state, ObjectId(100));
+            assert!(!super::super::players::is_opponent(
+                &state,
+                PlayerId(1),
+                PlayerId(0)
+            ));
+            assert!(super::super::players::is_opponent(
+                &state,
+                PlayerId(1),
+                PlayerId(2)
+            ));
+            let mut events = Vec::new();
+            enqueue_extra_turn(&mut state, taker, taker, &mut events);
+
+            start_next_turn(&mut state, &mut events);
+
+            assert_eq!(
+                events.iter().any(|e| matches!(
+                    e,
+                    GameEvent::ReplacementApplied { event_type, .. } if event_type == "BeginTurn"
+                )),
+                skipped,
+                "taker {taker:?}"
+            );
+            assert_eq!(state.current_extra_turn.is_none(), skipped);
+            assert!(
+                [PlayerId(0), PlayerId(1)].contains(&state.active_player),
+                "P0's team takes its own extra turn, or follows P2's skipped one"
+            );
+        }
+    }
+
+    #[test]
+    fn opponent_scoped_extra_turn_skip_follows_the_controller_not_the_owner() {
+        // CR 109.5: "an opponent" is relative to Stranglehold's controller (P1),
+        // not its owner (P0).
+        use crate::types::ability::ReplacementCondition;
+
+        for (taker, expected) in [
+            (PlayerId(0), [PlayerId(0), PlayerId(1), PlayerId(2)]),
+            (PlayerId(1), [PlayerId(1), PlayerId(1), PlayerId(2)]),
+        ] {
+            let mut state =
+                GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+            state.active_player = taker;
+            install_begin_turn_skip_permanent(
+                &mut state,
+                ObjectId(100),
+                PlayerId(0),
+                Some(ReplacementCondition::OnlyExtraTurn),
+            );
+            scope_skip_to_opponents(&mut state, ObjectId(100));
+            let obj = state.objects.get_mut(&ObjectId(100)).unwrap();
+            obj.controller = PlayerId(1);
+            obj.base_controller = Some(PlayerId(1));
+            assert_eq!((obj.owner, obj.controller), (PlayerId(0), PlayerId(1)));
+            enqueue_extra_turn(&mut state, taker, taker, &mut Vec::new());
+
+            assert_eq!(projected_turn_order(&state, 3), expected, "taker {taker:?}");
+        }
     }
 
     #[test]

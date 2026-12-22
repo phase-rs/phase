@@ -13559,6 +13559,23 @@ fn object_replacement_candidate_applies_on_entry_board(
             return false;
         }
     }
+    // CR 614.1b + CR 102.3 + CR 805.8: a turn skip scoped to opponents spares
+    // the source's controller and teammates. Unlike the draw and life events, a
+    // `BeginTurn` definition with no scope is not limited to any player.
+    if let ProposedEvent::BeginTurn { player_id, .. } = event {
+        let player_ok = match &repl_def.valid_player {
+            Some(crate::types::ability::ReplacementPlayerScope::Opponent) => {
+                crate::game::players::is_opponent(state, replacement_player, *player_id)
+            }
+            Some(crate::types::ability::ReplacementPlayerScope::You) => {
+                *player_id == replacement_player
+            }
+            Some(crate::types::ability::ReplacementPlayerScope::AnyPlayer) | None => true,
+        };
+        if !player_ok {
+            return false;
+        }
+    }
     if !draw_scope_matches_event_stage(repl_def, event) {
         return false;
     }
