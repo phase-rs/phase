@@ -615,6 +615,20 @@ describe("Un-card touch pointer boundary", () => {
       expect(dispatched).toEqual([touchAction]);
     });
 
+    it("touches the card a captured mouse is dragged onto in one move", () => {
+      let under: Element = elsewhere;
+      Object.defineProperty(document, "elementFromPoint", { value: () => under, configurable: true });
+      fire("pointermove", elsewhere, 1, 100, 100);
+      fire("pointerdown", elsewhere, 1, 100, 100);
+
+      // The browser names the capturing element in both events of the one move, and in the one after the release.
+      under = card;
+      fire("pointerover", elsewhere, 1, 200, 100);
+      fire("pointermove", elsewhere, 1, 200, 100);
+      fire("pointerover", card, 1, 200, 100);
+      expect(dispatched).toEqual([touchAction]);
+    });
+
     it("waits for the first motion when tracking starts under a still mouse", () => {
       fire("pointerover", elsewhere, 1, 100, 100);
       expect(dispatched).toEqual([]);

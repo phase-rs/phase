@@ -263,11 +263,12 @@ function pointerOverHit(
  * A finger landing, or a mouse that has proved motion, reports the card it is
  * now on through `pointerOverHit`, so one entry is never counted twice. A mouse
  * pointerover at its remembered screen point is the page moving under a still
- * mouse and changes nothing. Before any point is known, a mouse pointerover
+ * mouse and changes nothing. While a press has the mouse captured, the event names
+ * the capturing element, so the point itself is tested. Before any point is known, a mouse pointerover
  * proves no motion either: it does nothing and is not remembered.
  */
 function onPointerOver(event: PointerEvent): void {
-  const element = event.target as Element | null;
+  const element = event.pointerType === "mouse" ? elementAt(event) : event.target as Element | null;
   if (event.pointerType === "mouse") {
     if (!positionByPointer.has(event.pointerId)) return;
     if (isSamePoint(event)) return;
