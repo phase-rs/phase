@@ -3,7 +3,7 @@ import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
 import { carryOwnTouch } from "../components/board/seatActivation.ts";
 import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
-import { isMovingCalloutContact } from "../components/stack/calloutPress.ts";
+import { hasRested, isMovingCalloutContact } from "../components/stack/calloutPress.ts";
 
 /**
  * Carried by a permanent while the local player's pointer entering it would be
@@ -203,13 +203,25 @@ const listeners: [string, (event: PointerEvent) => void][] = [
 
 const contactTypes = ["pointerover", "pointermove", "pointerdown"];
 
+/** Where each finger last was with no moving bubble under it. */
+const barePoints = new Map<number, { clientX: number; clientY: number }>();
+
 /**
  * A finger on the stack's moving bubble touches the bubble, not the card the bubble lets a
- * hovering mouse reach: its contact changes nothing here. Its end still does.
+ * hovering mouse reach. A bubble that slides over a resting finger does not end that finger's
+ * contact with its card; a finger that slides onto the bubble has left the card.
  */
 function trackPointer(event: Event): void {
   const pointer = event as PointerEvent;
-  if (contactTypes.includes(pointer.type) && isMovingCalloutContact(pointer)) return;
+  const { pointerId, clientX, clientY } = pointer;
+  if (contactTypes.includes(pointer.type)) {
+    if (isMovingCalloutContact(pointer)) {
+      const last = barePoints.get(pointerId);
+      if (pointer.pointerType !== "mouse" && !(last && hasRested(last, pointer))) pointerOverTouchable(pointerId, null);
+      return;
+    }
+    if (pointer.pointerType !== "mouse") barePoints.set(pointerId, { clientX, clientY });
+  } else if (pointer.type !== "pointerout") barePoints.delete(pointerId);
   for (const [type, listener] of listeners) if (type === pointer.type) listener(pointer);
 }
 
@@ -236,5 +248,6 @@ export function retainTouchTracking(): () => void {
       document.removeEventListener(type, trackPointer, { capture: true });
     }
     overByPointer.clear();
+    barePoints.clear();
   };
 }

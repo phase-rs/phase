@@ -58,11 +58,23 @@ const swallowed = new Map<number, SwallowedPress>();
 let nextMenu: "key" | "pointer" | null = null;
 let listening: AbortController | null = null;
 
-/** How far a finger may stray, in px, and still be where it pressed or let go. */
+/** How far from its press or release, in px, a finger's click or context menu can come. */
 const SAME_PLACE_PX = 10;
+/** How far a finger that rests may stray, in px: beyond this it slides. */
+const RESTING_PX = 3;
 
-function isInPlace(press: SwallowedPress, { clientX, clientY }: MouseEvent): boolean {
-  return Math.abs(clientX - press.clientX) <= SAME_PLACE_PX && Math.abs(clientY - press.clientY) <= SAME_PLACE_PX;
+interface ClientPoint {
+  clientX: number;
+  clientY: number;
+}
+
+function isWithin(px: number, a: ClientPoint, b: ClientPoint): boolean {
+  return Math.abs(a.clientX - b.clientX) <= px && Math.abs(a.clientY - b.clientY) <= px;
+}
+
+/** Whether a finger last at `from` has rested there until now, and not slid. */
+export function hasRested(from: ClientPoint, now: ClientPoint): boolean {
+  return isWithin(RESTING_PX, from, now);
 }
 
 /** The swallowed press this click or context menu belongs to, if any. */
@@ -76,12 +88,12 @@ function pressOf(event: MouseEvent): SwallowedPress | undefined {
     // context menu may carry the mouse's id: the key and the place tell whose they are.
     if (event.type === "contextmenu") {
       const isAnothers = nextMenu === "key" || (nextMenu === "pointer" && pointerId === null);
-      if (!isAnothers && isInPlace(press, event) && !press.finished) return press;
+      if (!isAnothers && isWithin(SAME_PLACE_PX, press, event) && !press.finished) return press;
       continue;
     }
     if (pointerId !== null) return press;
     // A click comes only after its press was let go.
-    if (isInPlace(press, event) && !(event.type === "click" && press.down)) return press;
+    if (isWithin(SAME_PLACE_PX, press, event) && !(event.type === "click" && press.down)) return press;
   }
   return undefined;
 }
@@ -162,5 +174,5 @@ export function isMovingCalloutContact(event: PointerEvent): boolean {
   if (event.pointerType === "mouse" && event.type !== "pointerdown") return false;
   if (isOnMovingCallout(event.clientX, event.clientY)) return true;
   const press = swallowed.get(event.pointerId);
-  return press?.down === true && isInPlace(press, event) && !isOnCallout(press.clientX, press.clientY);
+  return press?.down === true && hasRested(press, event) && !isOnCallout(press.clientX, press.clientY);
 }
