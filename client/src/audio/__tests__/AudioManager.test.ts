@@ -113,6 +113,7 @@ vi.stubGlobal(
 
 // Import after mocks are set up
 import { audioManager, initAudioOnInteraction } from "../AudioManager";
+import { PLANESWALKER_THEME } from "../planeswalkerTheme";
 
 describe("AudioManager", () => {
   beforeEach(() => {
@@ -508,9 +509,11 @@ describe("AudioManager", () => {
   });
 
   it.each([
-    ["one draw", 1, 0.6],
-    ["three draws at once", 3, 0.6 * 1.45],
-  ])("plays %s at 60% of the file's level", async (_, count, level) => {
+    ["one draw", 1, 1],
+    ["three draws at once", 3, 1.45],
+  ])("plays %s at the theme's draw level", async (_, count, boost) => {
+    const { volume } = PLANESWALKER_THEME.sfx.find((entry) => entry.eventType === "CardDrawn")!;
+    expect(volume).toBeLessThan(1);
     audioManager.warmUp();
     await audioManager.preloadSfx();
     mockCreateGain.mockClear();
@@ -519,7 +522,7 @@ describe("AudioManager", () => {
 
     expect(mockCreateGain).toHaveBeenCalledTimes(1);
     const gain = mockCreateGain.mock.results[0].value;
-    expect(gain.gain.value).toBeCloseTo(level);
+    expect(gain.gain.value).toBeCloseTo(volume! * boost);
     const source = mockCreateBufferSource.mock.results.at(-1)!.value;
     expect(source.connect).toHaveBeenCalledWith(gain);
     expect(source.start).toHaveBeenCalledTimes(1);
