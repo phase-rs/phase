@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type * as Motion from "framer-motion";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import type { CardPrinting, GameEvent, GameState, StackEntryDisplay } from "../../../adapter/types.ts";
 import { StackDisplay } from "../StackDisplay.tsx";
@@ -916,6 +916,46 @@ describe("StackDisplay real grouped surfaces", () => {
       vi.useRealTimers();
       hud.remove();
     }
+  });
+
+  it("keeps the bolt-opened bubble's entry when a press lands on the moving bubble", () => {
+    const ability = (id: number, name: string) => buildStackEntry({
+      id,
+      source_id: id,
+      controller: 0,
+      kind: { type: "TriggeredAbility", data: { source_id: id, ability: { targets: [] }, source_name: name } },
+    });
+    const state = buildGameState({
+      objects: {},
+      stack: [ability(10, "Eternal Witness"), ability(11, "Primeval Titan")],
+    });
+    act(() => useGameStore.setState({ gameMode: "local", gameState: state, waitingFor: state.waiting_for }));
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    expect(renderedIds()).toEqual([10, 11]);
+
+    // Claim the covered entry through its bolt: its bubble, not the top entry's, shows.
+    fireEvent.click(within(row(10)).getByTestId("stack-callout-toggle"));
+    expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble).toHaveAttribute("data-stack-callout-moving");
+    expect(bubble).toHaveAttribute("aria-label", expect.stringContaining("Eternal Witness"));
+
+    const pressOn = (target: Element) => act(() => {
+      target.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, button: 0, clientX: 5, clientY: 5, pointerId: 1, pointerType: "mouse",
+      }));
+    });
+
+    pressOn(screen.getByTestId("stack-callout-content"));
+    expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("stack-callout")).toHaveAttribute("aria-label", expect.stringContaining("Eternal Witness"));
+
+    pressOn(document.body);
+    expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("stack-callout")).toHaveAttribute("aria-label", expect.stringContaining("Primeval Titan"));
   });
 });
 
