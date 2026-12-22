@@ -2601,18 +2601,16 @@ fn parse_suspend_count(input: &str) -> OracleResult<'_, SuspendCount> {
 /// the X chosen for the suspend special action, so the floor rides the keyword that
 /// grants the action. Every other keyword is returned unchanged.
 pub(crate) fn raise_suspend_x_floor(keyword: Keyword, min_x_value: u32) -> Keyword {
-    match keyword {
-        Keyword::Suspend {
-            count: SuspendCount::X { min },
-            cost,
-        } => Keyword::Suspend {
-            count: SuspendCount::X {
-                min: min.max(min_x_value),
-            },
-            cost,
+    let Keyword::Suspend { count, cost } = keyword else {
+        return keyword;
+    };
+    let count = match count {
+        SuspendCount::Fixed(count) => SuspendCount::Fixed(count),
+        SuspendCount::X { min } => SuspendCount::X {
+            min: min.max(min_x_value),
         },
-        other => other,
-    }
+    };
+    Keyword::Suspend { count, cost }
 }
 
 /// CR 602.5b: the only modeled modifier sentence a routed keyword line may carry
@@ -6140,6 +6138,10 @@ mod tests {
 
     /// CR 107.3d: suspend X keeps the {X} of its cost; an X no cost gives a value to is
     /// left unread, as is a clause after the cost.
+    ///
+    /// The first line is Detritivore's as the router passes it: the document parser has
+    /// taken off "X can't be 0.", and `raise_suspend_x_floor` adds that floor afterwards.
+    /// The unread lines are made up, to check what is refused; Detritivore is the nearest card.
     #[test]
     fn parse_router_keyword_fragment_suspend_x() {
         assert_eq!(

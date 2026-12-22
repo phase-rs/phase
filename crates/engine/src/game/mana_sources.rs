@@ -3018,8 +3018,8 @@ pub(crate) enum CapacityUse {
     XCeiling,
 }
 
-/// CR 107.3 + CR 601.2f: One permanent's mana capacity toward the largest {X}
-/// the controller can announce (see [`CapacityUse::XCeiling`]).
+/// CR 107.3 + CR 601.2f: The mana capacity of one permanent, or one card in hand,
+/// toward the largest {X} the controller can announce (see [`CapacityUse::XCeiling`]).
 pub(crate) fn x_ceiling_mana_capacity(
     state: &GameState,
     object_id: ObjectId,
@@ -3097,7 +3097,13 @@ fn mana_capacity(
     let Some(obj) = state.objects.get(&object_id) else {
         return 0;
     };
-    if obj.zone != Zone::Battlefield || obj.controller != controller {
+    // CR 605.3a: only the {X} ceiling sizes a card in hand (Simian Spirit Guide).
+    let sized_zone = match obj.zone {
+        Zone::Battlefield => true,
+        Zone::Hand => capacity_use == CapacityUse::XCeiling,
+        _ => false,
+    };
+    if !sized_zone || obj.controller_or_owner() != controller {
         return 0;
     }
 

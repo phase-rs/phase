@@ -42,9 +42,9 @@ use crate::types::game_state::{
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::keywords::{FlashbackCost, Keyword, KeywordKind, SuspendCount};
 use crate::types::mana::{
-    ActivationManaColorConstraint, ManaColor, ManaCost, ManaCostShard, ManaSourceOutput,
-    ManaSourceSelection, ManaSpellGrant, ManaType, ManaUnit, PaymentContext, SpecialAction,
-    SpellCasterRelation, SpellMeta,
+    ActivationManaColorConstraint, CostXSymbol, ManaColor, ManaCost, ManaCostShard,
+    ManaSourceOutput, ManaSourceSelection, ManaSpellGrant, ManaType, ManaUnit, PaymentContext,
+    SpecialAction, SpellCasterRelation, SpellMeta,
 };
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::ManaPaymentRecipient;
@@ -6353,7 +6353,7 @@ pub(super) fn player_mana_spend_permission_for_payment(
     // exile-cast permission checks. A special action casts nothing
     // (CR 116.2), so "to cast creature spells" never covers it.
     match ctx {
-        Some(PaymentContext::Effect | PaymentContext::SpecialAction(_)) => {
+        Some(PaymentContext::Effect | PaymentContext::SpecialAction { .. }) => {
             super::static_abilities::player_board_wide_mana_spend_permission(state, player)
                 .map(Into::into)
         }
@@ -14611,6 +14611,8 @@ pub(crate) fn spend_only_on_x_info(
 /// one X per object, so the object floor binds whichever cost announces it.
 /// CR 602.2b + CR 107.3k: an activated ability's X is its own, so the object's
 /// spell floor never applies to an activation.
+/// CR 118.9 + CR 702.62a: a spell cast for its own suspend cost (The Face of Boe)
+/// takes the floor printed with that cost ("Suspend X—{X}{3}{R}. X can't be 0.").
 pub(crate) fn announced_x_floor(state: &GameState, pending: &PendingCast) -> u32 {
     let ability_floor = pending.ability.min_x_value;
     if pending.activation_ability_index.is_some() {
@@ -14627,7 +14629,25 @@ pub(crate) fn announced_x_floor(state: &GameState, pending: &PendingCast) -> u32
             )
         })
         .unwrap_or(0);
-    ability_floor.max(object_floor)
+    ability_floor
+        .max(object_floor)
+        .max(borrowed_suspend_x_floor(state, pending).unwrap_or(0))
+}
+
+/// CR 118.9 + CR 702.62a: the X floor of the suspend cost `pending` is being cast for,
+/// or `None` when the elected permission charges some other cost.
+fn borrowed_suspend_x_floor(state: &GameState, pending: &PendingCast) -> Option<u32> {
+    let CastingPermissionIndex(index) = pending.casting_permission_index?;
+    let object = state.objects.get(&pending.object_id)?;
+    let CastingPermission::ExileWithAltCost {
+        cost,
+        cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
+        ..
+    } = object.casting_permissions.get(index)?
+    else {
+        return None;
+    };
+    super::keywords::effective_suspend_x_floor(state, pending.object_id, cost)
 }
 
 /// CR 601.2f: Recompute the FULL concrete pending cost for a known X. Floors
@@ -31038,7 +31058,13 @@ pub(crate) fn pay_special_action_mana_cost_with_resume(
         player,
         source_id,
         cost,
-        PaymentContext::SpecialAction(action),
+        PaymentContext::SpecialAction {
+            action,
+            // Suspend, the action whose {X} is reported, pays as an activation
+            // (`activation_payment_context`). A turn-face-up cost's {X} isn't
+            // reported, here or in the probe below.
+            cost_x: CostXSymbol::Absent,
+        },
         resume,
         events,
     ) {
@@ -31090,7 +31116,10 @@ pub(crate) fn can_pay_special_action_mana_cost_after_auto_tap(
     action: crate::types::mana::SpecialAction,
     paused: PausedManaPayment,
 ) -> bool {
-    let ctx = PaymentContext::SpecialAction(action);
+    let ctx = PaymentContext::SpecialAction {
+        action,
+        cost_x: CostXSymbol::Absent,
+    };
     let mut simulated = state.clone();
     can_pay_mana_cost_after_auto_tap_with_context_and_cache(
         &mut simulated,
@@ -31288,7 +31317,10 @@ fn auto_tap_and_pay_cost_excluding(
     let events_before = events.len();
     let suspended = matches!(
         ctx,
-        Some(PaymentContext::SpecialAction(SpecialAction::Suspend))
+        Some(PaymentContext::SpecialAction {
+            action: SpecialAction::Suspend,
+            ..
+        })
     )
     .then(|| ObjectIncarnationRef {
         object_id: source_id,
@@ -31437,7 +31469,10 @@ fn auto_tap_and_pay_cost_excluding(
         events,
         if matches!(
             ctx,
-            Some(PaymentContext::SpecialAction(SpecialAction::Suspend))
+            Some(PaymentContext::SpecialAction {
+                action: SpecialAction::Suspend,
+                ..
+            })
         ) {
             super::life_costs::pay_life_as_cost
         } else {
@@ -31521,7 +31556,10 @@ pub(super) enum ActivationPaymentContext {
         mana_color_constraint: ActivationManaColorConstraint,
         granted_mana_spending: Option<crate::types::ability::GrantedActivationManaSpending>,
     },
-    SpecialAction(SpecialAction),
+    SpecialAction {
+        action: SpecialAction,
+        cost_x: CostXSymbol,
+    },
 }
 
 impl ActivationPaymentContext {
@@ -31540,12 +31578,21 @@ impl ActivationPaymentContext {
                 mana_color_constraint: *mana_color_constraint,
                 granted_mana_spending: *granted_mana_spending,
             },
-            Self::SpecialAction(action) => PaymentContext::SpecialAction(*action),
+            Self::SpecialAction { action, cost_x } => PaymentContext::SpecialAction {
+                action: *action,
+                cost_x: *cost_x,
+            },
         }
     }
 
     fn is_suspend(&self) -> bool {
-        matches!(self, Self::SpecialAction(SpecialAction::Suspend))
+        matches!(
+            self,
+            Self::SpecialAction {
+                action: SpecialAction::Suspend,
+                ..
+            }
+        )
     }
 }
 
@@ -31682,11 +31729,22 @@ pub(super) fn activation_payment_context(
     // the printed `obj.abilities` slice but retain their enumerated indices.
     let ability =
         ability_index.and_then(|index| activation_ability_definition(state, source_id, index));
-    if ability
+    if let Some(suspend) = ability
         .as_ref()
-        .is_some_and(|ability| is_suspend_special_action(Some(source), ability))
+        .filter(|ability| is_suspend_special_action(Some(source), ability))
     {
-        return ActivationPaymentContext::SpecialAction(SpecialAction::Suspend);
+        let has_x = suspend
+            .cost
+            .as_ref()
+            .is_some_and(|cost| casting_costs::extract_x_mana_cost(cost).is_some());
+        return ActivationPaymentContext::SpecialAction {
+            action: SpecialAction::Suspend,
+            cost_x: if has_x {
+                CostXSymbol::Present
+            } else {
+                CostXSymbol::Absent
+            },
+        };
     }
     let mana_color_constraint = activation_mana_color_constraint(source, ability.as_ref());
     ActivationPaymentContext::Ability {
@@ -33348,8 +33406,17 @@ fn activation_cost_passes_early_affordability_gate(
     let life = ActivationLifeWindow::for_payment_mode(player, source_id, payment_mode);
     let index = Some(ability_index);
     let affordable = if activation_payment_context(state, source_id, index).is_suspend() {
+        let at_x_floor = activation_ability_definition(state, source_id, ability_index)
+            .and_then(|ability| activation_cost_at_x_floor(cost, ability.min_x_value));
         payment_mode_pays_mana_manually(payment_mode)
-            || can_pay_ability_cost_now(state, player, source_id, cost, index, &life)
+            || can_pay_ability_cost_now(
+                state,
+                player,
+                source_id,
+                at_x_floor.as_ref().unwrap_or(cost),
+                index,
+                &life,
+            )
     } else if let Some(locked) =
         super::costs::lock_half_life_activation_cost(state, player, source_id, cost)
     {
@@ -34571,17 +34638,11 @@ pub(super) fn can_pay_suspend_mana(
     )
 }
 
-/// CR 107.3a + CR 107.3d + CR 118.3: an `{X}` whose floor is above 0 ("X can't be 0.")
+/// CR 107.3a + CR 107.3d + CR 118.3: an `{X}` whose `floor` is above 0 ("X can't be 0.")
 /// is affordable only if the cost at that floor is, so `cost` is judged with X set
 /// to it. `None` when the cost has no `{X}` mana leg or its X may be 0.
-fn activation_cost_at_x_floor(
-    state: &GameState,
-    source_id: ObjectId,
-    cost: &AbilityCost,
-    ability_index: Option<usize>,
-) -> Option<AbilityCost> {
+fn activation_cost_at_x_floor(cost: &AbilityCost, floor: u32) -> Option<AbilityCost> {
     casting_costs::extract_x_mana_cost(cost)?;
-    let floor = activation_ability_definition(state, source_id, ability_index?)?.min_x_value;
     (floor > 0).then(|| super::mana_abilities::concretize_announced_mana_x(cost, floor))
 }
 
@@ -34614,8 +34675,6 @@ pub(crate) fn can_pay_ability_cost_now(
     if super::un_actions::cost_requires_unavailable_speech(state, player, cost) {
         return false;
     }
-    let at_x_floor = activation_cost_at_x_floor(state, source_id, cost, ability_index);
-    let cost = at_x_floor.as_ref().unwrap_or(cost);
     if activation_payment_context(state, source_id, ability_index).is_suspend() {
         let mana = activation_mana_component(cost);
         return suspend_mana_is_payable(state, player, source_id, ability_index, &mana);
@@ -37052,19 +37111,32 @@ fn activation_verdict_inner(
     // CR 601.2c + CR 602.2b: a cost that may depend on the targets is judged
     // over the legal assignments; `proved_unpayable` means none is affordable.
     let life = ActivationLifeWindow::for_payment_mode(player, source_id, payment_mode);
+    // CR 601.2b + CR 601.2f: X is announced before the total cost is determined, so
+    // the reductions apply to the cost with X at its floor, as they do when it's paid
+    // (Zirda, the Dawnwaker and Lair of the Hydra). `ability_def` keeps its `{X}` for
+    // the target check below.
+    let mut at_x_floor = ability_def
+        .cost
+        .as_ref()
+        .and_then(|cost| activation_cost_at_x_floor(cost, ability_def.min_x_value))
+        .map(|cost| AbilityDefinition {
+            cost: Some(cost),
+            ..ability_def.clone()
+        });
+    let priced_def = at_x_floor.as_mut().unwrap_or(&mut ability_def);
     let proved_unpayable = fold_activation_cost_for_feasibility(
         state,
-        &mut ability_def,
+        priced_def,
         player,
         source_id,
         ability_index,
         defined_x,
         &life,
     );
-    let affordability_cost = ability_def
+    let affordability_cost = priced_def
         .cost
         .clone()
-        .map(|cost| activation_cost_for_affordability(cost, ability_def.ability_tag));
+        .map(|cost| activation_cost_for_affordability(cost, priced_def.ability_tag));
 
     // CR 118.3 read-out declinations, placed BEFORE the payability probe so
     // these abilities never reach `costs::can_pay`'s dry-run clone.

@@ -346,7 +346,10 @@ pub enum PaymentContext<'a> {
     /// matching action class. Parameterized over [`SpecialAction`] so one
     /// context variant covers every restrictable special-action class rather
     /// than a sibling per action.
-    SpecialAction(SpecialAction),
+    SpecialAction {
+        action: SpecialAction,
+        cost_x: CostXSymbol,
+    },
 }
 
 impl PaymentContext<'_> {
@@ -360,9 +363,18 @@ impl PaymentContext<'_> {
                 mana_color_constraint,
                 ..
             } => mana_color_constraint.permits(mana_type),
-            Self::Spell(_) | Self::Effect | Self::SpecialAction(_) => true,
+            Self::Spell(_) | Self::Effect | Self::SpecialAction { .. } => true,
         }
     }
+}
+
+/// CR 106.6 + CR 107.3: whether a special action's cost contains {X}, for mana that
+/// may be spent "only on costs that contain {X}" (Rosheen Meanderer). It is read from
+/// the printed cost, because once X is announced the cost being paid shows a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CostXSymbol {
+    Absent,
+    Present,
 }
 
 /// CR 106.6: A color constraint imposed by the activated ability whose cost is
@@ -1046,7 +1058,9 @@ impl ManaRestriction {
             // exact special-action class (directly or through a disjunction).
             // A negative restriction naming only one spell-cast class does not
             // restrict special-action payments.
-            PaymentContext::SpecialAction(action) => self.allows_special_action(*action),
+            PaymentContext::SpecialAction { action, cost_x } => {
+                self.allows_special_action(*action, *cost_x)
+            }
         }
     }
 
@@ -1055,8 +1069,10 @@ impl ManaRestriction {
     /// [`ManaRestriction::OnlyForSpecialAction`] or a matching disjunction may
     /// authorize one; a restriction that prohibits only a spell-cast class does
     /// not restrict special actions at all.
-    pub fn allows_special_action(&self, action: SpecialAction) -> bool {
+    pub fn allows_special_action(&self, action: SpecialAction, cost_x: CostXSymbol) -> bool {
         match self {
+            // CR 107.3d: a special action's cost, such as a suspend cost, can have an {X}.
+            ManaRestriction::OnlyForXCosts => cost_x == CostXSymbol::Present,
             ManaRestriction::OnlyForSpecialAction(allowed) => *allowed == action,
             ManaRestriction::CannotCastSpellFromZone(_) => true,
             ManaRestriction::OnlyForTypeSpellsOrAbilities { ability, .. } => match ability {
@@ -1064,14 +1080,13 @@ impl ManaRestriction {
                 AbilityActivationScope::OfSpellType | AbilityActivationScope::Any => false,
             },
             ManaRestriction::OnlyForAny(subs) => {
-                subs.iter().any(|r| r.allows_special_action(action))
+                subs.iter().any(|r| r.allows_special_action(action, cost_x))
             }
             ManaRestriction::OnlyForSpell
             | ManaRestriction::OnlyForSpellType(_)
             | ManaRestriction::OnlyForCreatureType(_)
             | ManaRestriction::OnlyForActivation
             | ManaRestriction::OnlyForTaggedActivation(_)
-            | ManaRestriction::OnlyForXCosts
             | ManaRestriction::OnlyForSpellWithKeywordKind(_)
             | ManaRestriction::OnlyForSpellWithKeywordKindFromZone(_, _)
             | ManaRestriction::OnlyForSpellWithManaValue { .. }
@@ -3602,7 +3617,8 @@ mod tests {
 
         // CR 106.6: a spell property never authorizes a non-spell payment.
         assert!(!commander_restriction.allows_activation(&[], &[], None));
-        assert!(!commander_restriction.allows_special_action(SpecialAction::UnlockDoor));
+        assert!(!commander_restriction
+            .allows_special_action(SpecialAction::UnlockDoor, CostXSymbol::Absent));
     }
 
     // CR 708.4: "Spend this mana only to cast face-down spells" (Tin Street
@@ -3642,8 +3658,31 @@ mod tests {
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         }));
         assert!(!restriction.allows(&PaymentContext::Effect));
-        assert!(!restriction.allows(&PaymentContext::SpecialAction(SpecialAction::UnlockDoor)));
-        assert!(!restriction.allows(&PaymentContext::SpecialAction(SpecialAction::TurnFaceUp)));
+        assert!(!restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::UnlockDoor,
+            cost_x: CostXSymbol::Absent
+        }));
+        assert!(!restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::TurnFaceUp,
+            cost_x: CostXSymbol::Absent
+        }));
+    }
+
+    // CR 106.6 + CR 107.3d: "Spend this mana only on costs that contain {X}" (Rosheen
+    // Meanderer) covers a special action whose cost has an {X}, and no other.
+    #[test]
+    fn restriction_x_costs_reads_the_special_actions_cost() {
+        for (cost_x, allowed) in [(CostXSymbol::Present, true), (CostXSymbol::Absent, false)] {
+            let suspend = PaymentContext::SpecialAction {
+                action: SpecialAction::Suspend,
+                cost_x,
+            };
+            assert_eq!(ManaRestriction::OnlyForXCosts.allows(&suspend), allowed);
+            assert!(!ManaRestriction::OnlyForSpell.allows(&suspend));
+            assert!(
+                !ManaRestriction::OnlyForSpecialAction(SpecialAction::UnlockDoor).allows(&suspend)
+            );
+        }
     }
 
     // CR 116.2b + CR 702.37e: "turn permanents face up" lowers to a
@@ -3653,9 +3692,15 @@ mod tests {
     fn restriction_turn_face_up_special_action_gate() {
         let restriction = ManaRestriction::OnlyForSpecialAction(SpecialAction::TurnFaceUp);
         // Accepts the matching special action.
-        assert!(restriction.allows(&PaymentContext::SpecialAction(SpecialAction::TurnFaceUp)));
+        assert!(restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::TurnFaceUp,
+            cost_x: CostXSymbol::Absent
+        }));
         // Rejects the unrelated door-unlock special action.
-        assert!(!restriction.allows(&PaymentContext::SpecialAction(SpecialAction::UnlockDoor)));
+        assert!(!restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::UnlockDoor,
+            cost_x: CostXSymbol::Absent
+        }));
         // Rejects spell casts (face-down or not), activations, and effects.
         let spell = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3699,7 +3744,10 @@ mod tests {
         // LEGAL: enchantment cast (first branch).
         assert!(restriction.allows(&PaymentContext::Spell(&enchantment)));
         // LEGAL: door-unlock special action (second branch).
-        assert!(restriction.allows(&PaymentContext::SpecialAction(SpecialAction::UnlockDoor)));
+        assert!(restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::UnlockDoor,
+            cost_x: CostXSymbol::Absent
+        }));
         // ILLEGAL: a non-enchantment (creature) cast satisfies no branch.
         assert!(!restriction.allows(&PaymentContext::Spell(&creature)));
     }

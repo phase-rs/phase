@@ -19905,34 +19905,68 @@ fn suspend_x_annotation_is_not_a_cast_floor() {
     assert!(r.abilities.is_empty(), "{:?}", r.abilities);
 }
 
-/// CR 107.3d: a suspend line reads the same on the keyword-less route, for a permanent
-/// and for a spell, and takes a floor only from a printed "X can't be 0."
+/// CR 107.3d: Benalish Commander's suspend X and its floor read the same whether or not
+/// MTGJSON names the keyword.
 #[test]
 fn suspend_x_floor_is_read_on_every_keyword_route() {
+    const BENALISH_COMMANDER: &str = "Benalish Commander's power and toughness are each equal to the number of Soldiers you control.\nSuspend X—{X}{W}{W}. X can't be 0.\nWhenever a time counter is removed from this card while it's exiled, create a 1/1 white Soldier creature token.";
+    for names in suspend_keyword_name_routes() {
+        let r = parse(
+            BENALISH_COMMANDER,
+            "Benalish Commander",
+            &names,
+            &["Creature"],
+            &["Human", "Soldier"],
+        );
+        assert_eq!(
+            r.extracted_keywords,
+            vec![suspend_x_ww(1)],
+            "MTGJSON keywords {names:?}"
+        );
+        assert!(r.abilities.is_empty(), "{:?}", r.abilities);
+    }
+}
+
+/// Made-up lines, to check the router alone; the nearest printed card is Benalish
+/// Commander. No sorcery has suspend X, and no suspend X lacks "X can't be 0.": the first
+/// checks that a spell's line isn't read as its effect, the second that the floor comes
+/// only from that sentence.
+#[test]
+fn synthetic_suspend_x_lines_take_a_floor_only_from_its_sentence() {
     for types in [["Creature"], ["Sorcery"]] {
-        for names in [
-            vec![],
-            vec![Keyword::Suspend {
-                count: SuspendCount::Fixed(0),
-                cost: ManaCost::zero(),
-            }],
-        ] {
+        for names in suspend_keyword_name_routes() {
             for (line, min) in [
                 ("Suspend X—{X}{W}{W}. X can't be 0.", 1),
                 ("Suspend X—{X}{W}{W}", 0),
             ] {
-                let r = parse(line, "Test Suspend X", &names, &types, &[]);
+                let r = parse(line, "Synthetic Suspend X", &names, &types, &[]);
                 assert_eq!(
                     r.extracted_keywords,
-                    vec![Keyword::Suspend {
-                        count: SuspendCount::X { min },
-                        cost: crate::types::mana::parse_mtgjson_mana_cost("{X}{W}{W}"),
-                    }],
+                    vec![suspend_x_ww(min)],
                     "{types:?} {names:?} {line}"
                 );
                 assert!(r.abilities.is_empty(), "{line}: {:?}", r.abilities);
             }
         }
+    }
+}
+
+/// The MTGJSON keyword names a suspend card can come with: none, or a bare "Suspend".
+fn suspend_keyword_name_routes() -> [Vec<Keyword>; 2] {
+    [
+        vec![],
+        vec![Keyword::Suspend {
+            count: SuspendCount::Fixed(0),
+            cost: ManaCost::zero(),
+        }],
+    ]
+}
+
+/// "Suspend X—{X}{W}{W}", Benalish Commander's cost, with `min` as the lowest X.
+fn suspend_x_ww(min: u32) -> Keyword {
+    Keyword::Suspend {
+        count: SuspendCount::X { min },
+        cost: crate::types::mana::parse_mtgjson_mana_cost("{X}{W}{W}"),
     }
 }
 

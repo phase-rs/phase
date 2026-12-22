@@ -3525,12 +3525,17 @@ fn inquisitive_glimmer_reduces_room_unlock_cost() {
 /// `OnlyForSpecialAction` gate (e.g. making it `true` for `Effect`) flips this.
 #[test]
 fn unlock_door_restricted_mana_rejected_for_effect_and_spell_payments() {
-    use crate::types::mana::{ManaRestriction, ManaType, PaymentContext, SpecialAction, SpellMeta};
+    use crate::types::mana::{
+        CostXSymbol, ManaRestriction, ManaType, PaymentContext, SpecialAction, SpellMeta,
+    };
 
     let restriction = ManaRestriction::OnlyForSpecialAction(SpecialAction::UnlockDoor);
 
     // Accepts the matching special action.
-    assert!(restriction.allows(&PaymentContext::SpecialAction(SpecialAction::UnlockDoor)));
+    assert!(restriction.allows(&PaymentContext::SpecialAction {
+        action: SpecialAction::UnlockDoor,
+        cost_x: CostXSymbol::Absent
+    }));
     // Rejects generic effect-resolution payments (the pre-fix unlock path).
     assert!(!restriction.allows(&PaymentContext::Effect));
     // Rejects a Room spell cast (this leaf is the door half only).

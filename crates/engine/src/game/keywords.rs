@@ -15,6 +15,7 @@ use crate::types::keywords::{
     BestowCost, BlitzCost, EmbalmCost, EmergeCost, EternalizeCost, EvokeCost, FlashbackCost,
     GiftKind, Keyword, KeywordGrantPolicy, KeywordKind, MatchedProtectionQuality,
     ProtectionColorSet, ProtectionColorlessness, ProtectionPlayerScope, ProtectionTarget,
+    SuspendCount,
 };
 use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::phase::Phase;
@@ -399,6 +400,26 @@ pub fn effective_suspend_cost(state: &GameState, object_id: ObjectId) -> Option<
     match effective_keyword_for_object(state, object_id, KeywordKind::Suspend)? {
         Keyword::Suspend { cost, .. } => Some(resolve_keyword_mana_cost(state, object_id, &cost)),
         _ => None,
+    }
+}
+
+/// CR 107.3 + CR 702.62a: the lowest X an object's "Suspend X—[cost]" lets a player
+/// choose ("X can't be 0."), when `paid` is that suspend cost.
+pub(super) fn effective_suspend_x_floor(
+    state: &GameState,
+    object_id: ObjectId,
+    paid: &ManaCost,
+) -> Option<u32> {
+    let Keyword::Suspend { count, cost } =
+        effective_keyword_for_object(state, object_id, KeywordKind::Suspend)?
+    else {
+        return None;
+    };
+    match count {
+        SuspendCount::X { min } => {
+            (resolve_keyword_mana_cost(state, object_id, &cost) == *paid).then_some(min)
+        }
+        SuspendCount::Fixed(_) => None,
     }
 }
 

@@ -10237,7 +10237,7 @@ mod tests {
     fn hydraulic_helper_restricted_mana_pays_artifacts_and_any_ability() {
         use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
         use crate::types::ability::ManaSpendRestriction;
-        use crate::types::mana::{AbilityActivationScope, SpecialAction};
+        use crate::types::mana::{AbilityActivationScope, CostXSymbol, SpecialAction};
 
         let state = GameState::new_two_player(42);
         let source = ObjectId(1);
@@ -10347,11 +10347,17 @@ mod tests {
             assert!(can_pay(activation));
             assert_eq!(can_pay(PaymentContext::Effect), allows_other_payments);
             assert_eq!(
-                can_pay(PaymentContext::SpecialAction(SpecialAction::UnlockDoor)),
+                can_pay(PaymentContext::SpecialAction {
+                    action: SpecialAction::UnlockDoor,
+                    cost_x: CostXSymbol::Absent
+                }),
                 allows_other_payments,
             );
             assert_eq!(
-                can_pay(PaymentContext::SpecialAction(SpecialAction::TurnFaceUp)),
+                can_pay(PaymentContext::SpecialAction {
+                    action: SpecialAction::TurnFaceUp,
+                    cost_x: CostXSymbol::Absent
+                }),
                 allows_other_payments,
             );
         }

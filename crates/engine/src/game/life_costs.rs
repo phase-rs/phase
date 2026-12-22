@@ -120,7 +120,10 @@ pub(super) fn max_phyrexian_life_payments_for_payment(
 ) -> u32 {
     let suspend = matches!(
         ctx,
-        Some(PaymentContext::SpecialAction(SpecialAction::Suspend))
+        Some(PaymentContext::SpecialAction {
+            action: SpecialAction::Suspend,
+            ..
+        })
     );
     if player_has_cant_lose_life(state, player)
         || (!suspend && player_cant_pay_life_as_cost(state, player))

@@ -9885,6 +9885,7 @@ pub fn synthesize_suspend(face: &mut CardFace) {
     use crate::types::ability::ActivationRestriction;
 
     // Find the first Suspend keyword. Cards do not print multiple Suspends.
+    // allow-raw-authority: reads the printed keyword of a card face being built; no game object exists yet
     let Some((suspend_count, suspend_cost)) = face.keywords.iter().find_map(|k| match k {
         Keyword::Suspend { count, cost } => Some((*count, cost.clone())),
         _ => None,
@@ -20353,6 +20354,11 @@ mod suspend_synthesis_tests {
 
     /// CR 107.3d + CR 702.62a: suspend X places the X chosen for its {X} cost, with the
     /// printed floor on the ability. A bare suspend, with no N, has no hand ability.
+    ///
+    /// Floor 1 is Detritivore's keyword ("Suspend X—{X}{3}{R}. X can't be 0."). Two shapes
+    /// are made up: floor 0, which checks that the ability's floor follows the keyword's
+    /// (Detritivore is the nearest card; every printed Suspend X has "X can't be 0."), and
+    /// the bare suspend, which a card has only by gaining it (Jhoira of the Ghitu).
     #[test]
     fn synthesize_suspend_x_binds_the_count_and_floor_to_the_hand_ability() {
         let cost = crate::types::mana::parse_mtgjson_mana_cost("{X}{3}{R}");

@@ -35,7 +35,7 @@ use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{GiftKind, Keyword};
 use crate::types::mana::{
     CostPermissionContext, ManaCost, ManaCostShard, ManaPool, ManaSpendPolicy, ManaSupertype,
-    ManaType, ManaUnit, PaymentContext, SpecialAction,
+    ManaType, ManaUnit, PaymentContext,
 };
 use crate::types::player::PlayerId;
 use crate::types::replacements::ReplacementEvent;
@@ -24288,34 +24288,38 @@ pub(super) fn max_x_value_excluding(
         .sum::<u32>()
         + *generic;
 
+    // CR 107.3d + CR 116.2f: the X of "suspend X" is chosen for a special action, so
+    // nothing that applies to the card as a spell (tap payments, delve, mana that
+    // only casts spells) raises its cap.
+    let activation = state.pending_cast.as_deref().filter(|pending| {
+        object_id == Some(pending.object_id) && pending.activation_ability_index.is_some()
+    });
+    let suspends = activation
+        .is_some_and(|pending| super::casting::pending_suspend(pending, player).is_some());
+    let spell_id = object_id.filter(|_| !suspends);
+    let tap_payment_mode =
+        spell_id.and_then(|oid| super::casting::spell_tap_payment_mode(state, player, oid));
+    // CR 106.6 + CR 601.2f: The X cap is a payment preview. Restricted mana (for
+    // example, Sunken Citadel's two mana usable only for land abilities) must be
+    // evaluated against the spell or ability being announced, as it is when spent.
+    let activation_context = activation
+        .map(|pending| super::casting::pending_activation_payment_context(state, pending));
+    let spell_meta = spell_id.and_then(|oid| super::casting::build_spell_meta(state, player, oid));
+    let payment_ctx = activation_context
+        .as_ref()
+        .map(|context| context.as_payment_context())
+        .or_else(|| spell_meta.as_ref().map(PaymentContext::Spell));
     let pool = state
         .players
         .iter()
         .find(|p| p.id == player)
-        .map_or(0, |p| p.mana_pool.total() as u32);
-
-    // CR 107.3d + CR 116.2f: the X of "suspend X" is chosen for a special action, so
-    // nothing that applies to the card as a spell (tap payments, delve, mana that
-    // only casts spells) raises its cap.
-    let suspends = object_id.is_some_and(|oid| {
-        state
-            .pending_cast
-            .as_deref()
-            .and_then(|pending| super::casting::pending_suspend(pending, player))
-            .is_some_and(|source| source.object_id == oid)
-    });
-    let spell_id = object_id.filter(|_| !suspends);
-    let tap_payment_mode =
-        spell_id.and_then(|oid| super::casting::spell_tap_payment_mode(state, player, oid));
-    // CR 106.6 + CR 601.2f: The X cap is a spell-payment preview. Restricted
-    // mana (for example, Sunken Citadel's two mana usable only for land
-    // abilities) must be evaluated against the spell being announced.
-    let spell_meta = spell_id.and_then(|oid| super::casting::build_spell_meta(state, player, oid));
-    let payment_ctx = if suspends {
-        Some(PaymentContext::SpecialAction(SpecialAction::Suspend))
-    } else {
-        spell_meta.as_ref().map(PaymentContext::Spell)
-    };
+        .map_or(0, |p| {
+            p.mana_pool.count_where(|unit| {
+                payment_ctx
+                    .as_ref()
+                    .is_none_or(|ctx| mana_payment::mana_unit_permits_payment_context(unit, ctx))
+            }) as u32
+        });
 
     // CR 702.126a / 702.51a: tap-payment keywords (Improvise/Convoke/Waterbend)
     // let the caster pay generic mana by tapping permanents. The mode is
@@ -24362,6 +24366,27 @@ pub(super) fn max_x_value_excluding(
             }))
         })
         .sum();
+    // CR 605.3a + CR 702.62a: the suspend payment window also offers the mana
+    // abilities of the other cards in hand (Simian Spirit Guide;
+    // `mana_sources::mana_actions_for_player`).
+    let hand_capacity: u32 = super::casting::reserved_suspend_card(state, player)
+        .filter(|_| suspends)
+        .map_or(0, |reserved| {
+            state.players[player.0 as usize]
+                .hand
+                .iter()
+                .filter(|&&id| id != reserved && !excluded_sources.contains(&id))
+                .map(|&id| {
+                    mana_sources::x_ceiling_mana_capacity(
+                        state,
+                        id,
+                        player,
+                        payment_ctx.as_ref(),
+                        spell_id,
+                    )
+                })
+                .sum()
+        });
     // CR 702.66a-b: Delve applies after total cost is determined and can pay
     // only generic mana by exiling cards from the caster's graveyard. Unlike
     // tap-payment keywords, this is an additional graveyard-card channel rather
@@ -24392,7 +24417,8 @@ pub(super) fn max_x_value_excluding(
     let exile_reduction_capacity = spell_id
         .map(|spell_id| exile_any_number_cost_reduction_capacity(state, player, spell_id))
         .unwrap_or(0);
-    let available = pool + permanent_capacity + delve_capacity + exile_reduction_capacity;
+    let available =
+        pool + permanent_capacity + hand_capacity + delve_capacity + exile_reduction_capacity;
     let formula_max = available.saturating_sub(fixed_portion) / x_count;
 
     // An object-less X cost (the `max_x_value` public path used by the

@@ -22,7 +22,7 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ManaChoice, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, SuspendCount};
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaCost, ManaType};
@@ -44,6 +44,11 @@ const DETRITIVORE: &str = "Detritivore's power and toughness are each equal to t
 const FUNGAL_BEHEMOTH: &str = "Fungal Behemoth's power and toughness are each equal to the number of +1/+1 counters on creatures you control.\nSuspend X—{X}{G}{G}. X can't be 0. (Rather than cast this card from your hand, you may pay {X}{G}{G} and exile it with X time counters on it. At the beginning of your upkeep, remove a time counter. When the last is removed, you may cast it without paying its mana cost. It has haste.)\nWhenever a time counter is removed from this card while it's exiled, you may put a +1/+1 counter on target creature.";
 const ROILING_HORROR: &str = "Roiling Horror's power and toughness are each equal to your life total minus the life total of an opponent with the most life.\nSuspend X—{X}{B}{B}{B}. X can't be 0. (Rather than cast this card from your hand, you may pay {X}{B}{B}{B} and exile it with X time counters on it. At the beginning of your upkeep, remove a time counter. When the last is removed, you may cast it without paying its mana cost. It has haste.)\nWhenever a time counter is removed from this card while it's exiled, target player loses 1 life and you gain 1 life.";
 const LAIR_OF_THE_HYDRA: &str = "If you control two or more other lands, this land enters tapped.\n{T}: Add {G}.\n{X}{G}: Until end of turn, this land becomes an X/X green Hydra creature. It's still a land. X can't be 0.";
+const ZIRDA_THE_DAWNWAKER: &str = "Companion — Each permanent card in your starting deck has an activated ability. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)\nAbilities you activate that aren't mana abilities cost {2} less to activate. This effect can't reduce the mana in that cost to less than one mana.\n{1}, {T}: Target creature can't block this turn.";
+const ROSHEEN_MEANDERER: &str =
+    "{T}: Add {C}{C}{C}{C}. Spend this mana only on costs that contain {X}.";
+const SIMIAN_SPIRIT_GUIDE: &str = "Exile this card from your hand: Add {R}.";
+const THE_FACE_OF_BOE: &str = "{T}: You may cast a spell with suspend from your hand. If you do, pay its suspend cost rather than its mana cost. Activate only as a sorcery.";
 const SOMBERWALD_SAGE: &str =
     "{T}: Add three mana of any one color. Spend this mana only to cast creature spells.";
 const INSPIRING_STATUARY: &str = "Nonartifact spells you cast have improvise. (Your artifacts can help cast those spells. Each artifact you tap after you're done activating mana abilities pays for {1}.)";
@@ -917,6 +922,224 @@ fn x5_manual_suspend_x_chooses_x_before_the_mana_window() {
     check_suspend_delivery(&r, card, 2);
     assert_counter_event(&finished.events, card, 2);
     assert_eq!(payment_pool(&r).total(), 0);
+}
+
+/// CR 107.3a + CR 601.2f: X is chosen before the total cost is determined, so Zirda's
+/// reduction applies to {1}{G} at the lowest X and the Lair's own {G} animates it.
+#[test]
+fn x3_the_lowest_x_is_priced_after_cost_reductions() {
+    for with_zirda in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        if with_zirda {
+            s.add_creature(P0, "Zirda, the Dawnwaker", 3, 3)
+                .as_legendary()
+                .from_oracle_text(ZIRDA_THE_DAWNWAKER);
+        }
+        let lair = s
+            .add_land_from_oracle(P0, "Lair of the Hydra", LAIR_OF_THE_HYDRA)
+            .id();
+        let mut r = s.build();
+        let animate = GameAction::ActivateAbility {
+            source_id: lair,
+            ability_index: r.state().objects[&lair]
+                .abilities
+                .iter()
+                .position(|ability| ability.min_x_value == 1)
+                .expect("the animation ability can't have X = 0"),
+            payment_mode: CastPaymentMode::Auto,
+        };
+        assert_eq!(legal_actions(r.state()).contains(&animate), with_zirda);
+        assert_eq!(r.act(animate).is_ok(), with_zirda);
+        if with_zirda {
+            assert_eq!(x_range(&r).0, 1);
+            r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+            r.resolve_top();
+            evaluate_layers(r.state_mut());
+            let hydra = &r.state().objects[&lair];
+            assert!(hydra.tapped, "its own mana paid the cost");
+            assert!(hydra.card_types.core_types.contains(&CoreType::Creature));
+            assert_eq!(hydra.power(Reader::Outside), Some(1));
+        }
+    }
+}
+
+/// CR 106.6 + CR 107.3d: Detritivore's suspend cost contains {X}, so Rosheen's mana pays
+/// any part of it, already floating or not. Nantuko Shaman's {2}{G}{G} contains none.
+#[test]
+fn x7_mana_for_costs_that_contain_x_pays_suspend_x_only() {
+    let rosheen = |s: &mut GameScenario| {
+        s.add_creature_from_oracle(P0, "Rosheen Meanderer", 4, 4, ROSHEEN_MEANDERER)
+            .id()
+    };
+    for manual in [false, true] {
+        for floating in [false, true] {
+            let (mut r, card, lands, giant) = detritivore_board(1, rosheen);
+            if floating {
+                r.act(mana_ability(&r, giant)).expect("Rosheen adds mana");
+                assert_eq!(payment_pool(&r).total(), 4);
+            }
+            let action = if manual {
+                manual_suspend(&r, card)
+            } else {
+                suspend_action(&r, card)
+            };
+            assert!(
+                legal_actions(r.state()).contains(&suspend_action(&r, card)),
+                "manual: {manual}, floating: {floating}"
+            );
+            r.act(action).expect("suspend X begins");
+            assert_eq!(
+                x_range(&r),
+                (1, 1),
+                "manual: {manual}, floating: {floating}"
+            );
+            r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+            if manual {
+                if !floating {
+                    r.act(mana_ability(&r, giant)).expect("Rosheen adds mana");
+                }
+                tap_land(&mut r, lands[0]);
+                r.act(GameAction::PassPriority).expect("{1}{3}{R} is paid");
+            }
+            check_suspend_delivery(&r, card, 1);
+            assert!(r.state().objects[&giant].tapped);
+            assert_eq!(payment_pool(&r).total(), 0);
+        }
+    }
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for _ in 0..2 {
+        s.add_basic_land(P0, ManaColor::Green);
+    }
+    let giant = rosheen(&mut s);
+    let card = shaman(&mut s);
+    let mut r = s.build();
+    for floating in [false, true] {
+        if floating {
+            r.act(mana_ability(&r, giant)).expect("Rosheen adds mana");
+            assert_eq!(payment_pool(&r).total(), 4);
+        }
+        for action in [suspend_action(&r, card), manual_suspend(&r, card)] {
+            assert!(!legal_actions(r.state()).contains(&action));
+            let mut copy = GameRunner::from_state(r.state().clone());
+            assert!(copy.act(action).is_err(), "floating: {floating}");
+        }
+    }
+}
+
+/// CR 605.3a + CR 107.3d: the payment window offers the Guide in hand, so its mana counts
+/// toward the highest X. Only a manual payment exiles it.
+#[test]
+fn x8_a_mana_ability_in_hand_raises_the_highest_x() {
+    let (mut r, card, lands, guide) = detritivore_board(4, |s| {
+        s.add_creature_to_hand_from_oracle(P0, "Simian Spirit Guide", 2, 2, SIMIAN_SPIRIT_GUIDE)
+            .id()
+    });
+    assert!(!legal_actions(r.state()).contains(&suspend_action(&r, card)));
+    assert!(GameRunner::from_state(r.state().clone())
+        .act(suspend_action(&r, card))
+        .is_err());
+
+    let action = manual_suspend(&r, card);
+    assert!(legal_actions(r.state()).contains(&action));
+    r.act(action).expect("suspend X begins");
+    assert_eq!(x_range(&r), (1, 1));
+    assert_eq!(r.state().objects[&guide].zone, Zone::Hand);
+    r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+    for land in lands {
+        tap_land(&mut r, land);
+    }
+    r.act(mana_ability(&r, guide)).expect("the Guide adds {R}");
+    assert_eq!(r.state().objects[&guide].zone, Zone::Exile);
+    r.act(GameAction::PassPriority).expect("{1}{3}{R} is paid");
+    check_suspend_delivery(&r, card, 1);
+    assert_eq!(payment_pool(&r).total(), 0);
+}
+
+/// CR 106.6 + CR 116.2f: creature-spell mana already floating can't pay a suspend cost, so
+/// it neither raises the highest X nor is spent.
+#[test]
+fn x9_floating_spell_only_mana_does_not_raise_the_highest_x() {
+    for mountains in [4, 5] {
+        let (mut r, card, _, sage) = detritivore_board(mountains, |s| {
+            s.add_creature_from_oracle(P0, "Somberwald Sage", 0, 1, SOMBERWALD_SAGE)
+                .id()
+        });
+        r.act(mana_ability(&r, sage)).expect("the Sage adds mana");
+        if matches!(r.state().waiting_for, WaitingFor::ChooseManaColor { .. }) {
+            r.act(GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Red),
+                count: 1,
+            })
+            .expect("the Sage's mana is red");
+        }
+        assert_eq!(payment_pool(&r).count_color(ManaType::Red), 3);
+        let action = suspend_action(&r, card);
+        assert_eq!(legal_actions(r.state()).contains(&action), mountains == 5);
+        if mountains == 4 {
+            assert!(r.act(action).is_err());
+            continue;
+        }
+        r.act(action).expect("suspend X begins");
+        assert_eq!(x_range(&r), (1, 1));
+        r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+        check_suspend_delivery(&r, card, 1);
+        assert_eq!(payment_pool(&r).count_color(ManaType::Red), 3);
+        assert_eq!(tapped_lands(&r), 5);
+    }
+}
+
+/// CR 118.9 + CR 702.62a: The Face of Boe has Detritivore cast for its printed suspend
+/// cost, whose X can't be 0, so {3}{R} isn't enough and {1}{3}{R} is.
+#[test]
+fn x10_a_spell_cast_for_its_suspend_x_cost_keeps_the_floor() {
+    for (mountains, payable) in [(4, false), (5, true)] {
+        let (mut r, card, _, face) = detritivore_board(mountains, |s| {
+            // A nonbasic land in an opponent's graveyard, so Detritivore isn't 0/0.
+            s.add_land_to_graveyard(P1, "Command Tower");
+            s.add_creature_from_oracle(P0, "The Face of Boe", 3, 5, THE_FACE_OF_BOE)
+                .id()
+        });
+        let activate = GameAction::ActivateAbility {
+            source_id: face,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        };
+        r.act(activate).expect("the Face's ability is activated");
+        r.resolve_top();
+        if matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ) {
+            r.act(GameAction::DecideOptionalEffect { accept: true })
+                .expect("the player may cast a spell");
+        }
+        let WaitingFor::EffectZoneChoice { cards, .. } = &r.state().waiting_for else {
+            panic!("expected the card choice, got {:?}", r.state().waiting_for);
+        };
+        assert_eq!(cards, &vec![card]);
+        assert_eq!(
+            legal_actions(r.state()).contains(&choose_card(card)),
+            payable,
+            "{mountains} Mountains"
+        );
+        if !payable {
+            assert!(r.act(choose_card(card)).is_err());
+            assert_eq!(r.state().objects[&card].zone, Zone::Hand);
+            continue;
+        }
+        r.act(choose_card(card)).expect("Detritivore is cast");
+        assert_eq!(x_range(&r), (1, 1));
+        assert!(r.act(GameAction::ChooseX { value: 0 }).is_err());
+        r.act(GameAction::ChooseX { value: 1 }).expect("X is 1");
+        assert_eq!(r.state().objects[&card].zone, Zone::Stack);
+        assert_eq!(tapped_lands(&r), 5);
+        r.resolve_top();
+        assert_eq!(r.state().objects[&card].zone, Zone::Battlefield);
+        assert_eq!(time_counters(&r, card), 0);
+    }
 }
 
 /// CR 702.62a, clause by clause for Detritivore: each upkeep removal from the exiled card
