@@ -4461,7 +4461,6 @@ are outside the detector's class.
 - Cerebral Eruption
 - Chandra Nalaar
 - Chandra's Flame Wave
-- Chandra's Fury
 - Chandra, Bold Pyromancer
 - Chandra, Fire of Kaladesh
 - Chandra, Flame's Fury
