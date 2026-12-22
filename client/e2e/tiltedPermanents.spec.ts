@@ -2102,6 +2102,35 @@ for (const [width, height] of [[375, 812], [390, 844]] as const) {
   });
 }
 
+// Red proof: scrollportsOf in freeAttackRoom (attackSlide.ts). Without it the attackers step out of the grid's top and lose their upper half.
+for (const [width, height] of [[375, 812], [390, 844]] as const) {
+  test(`${width}x${height} 4 seats split: attackers in your scrolling creature grid are not cut off at its top`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 8, tapped: "none", motion: true, attackingSeat: 0 });
+    const scroll = page.getByTestId("player-area-0").locator('[data-pile-layout="scroll"] [data-card-swing-clip]');
+    await expect(scroll.locator("[data-attack-arrow]").first()).toBeVisible();
+    // The attackers are sorted to the first line. They are followed until they have stood still for half a second.
+    const cut = await scroll.evaluate(async (grid) => {
+      const attackers = Array.from(grid.querySelectorAll("[data-attack-arrow]"), (arrow) => arrow.closest("[data-permanent-card]")!);
+      let last = "";
+      let worst = -Infinity;
+      for (let still = 0, frame = 0; still < 30 && frame < 600; frame++) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const top = grid.getBoundingClientRect().top;
+        const tops = attackers.map((card) => top - card.getBoundingClientRect().top);
+        worst = Math.max(worst, ...tops);
+        const now = tops.map((each) => each.toFixed(1)).join();
+        still = now === last ? still + 1 : 0;
+        last = now;
+      }
+      return { attackers: attackers.length, scrolled: grid.scrollTop, worst };
+    });
+    expect(cut.attackers).toBe(3);
+    expect(cut.scrolled).toBe(0);
+    expect(cut.worst, "px of an attacker above the grid's top edge").toBeLessThanOrEqual(1);
+  });
+}
+
 // Every counted shelf uses the same on-face badge, including the viewer's bottom row.
 for (const display of ["art_crop", "full_card"] as const) {
   for (const [width, height, seats, layout] of [[1920, 1080, 2, "focused"], [1024, 768, 2, "focused"], [1920, 1080, 4, "split"]] as const) {
