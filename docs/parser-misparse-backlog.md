@@ -1326,7 +1326,6 @@ per-player target announcement.
 - Venom, Eddie Brock
 - Verity Circle
 - Vessel of the All-Consuming
-- Vesuvan Drifter
 - Visage of Bolas
 - Vision, Synthezoid Avenger
 - Visions of Beyond
