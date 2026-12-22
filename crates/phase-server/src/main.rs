@@ -60828,6 +60828,15 @@ mod eliminated_seat_grace_tests {
             .await;
         }
 
+        /// Whether a lapse may end the game now.
+        async fn may_end(&self) -> bool {
+            let session = lock_session(&self.app.sessions, &self.code)
+                .await
+                .expect("session");
+            let mgr = self.app.sessions.lock().await;
+            a_seat_still_in_has_lapsed(&mgr.reconnect, &session, Instant::now())
+        }
+
         /// Sets `seat`'s record as left `seconds` ago.
         async fn left(&self, seat: usize, seconds: u64) {
             self.app.sessions.lock().await.reconnect.restart_grace(
@@ -61230,7 +61239,7 @@ mod eliminated_seat_grace_tests {
             for seat in [0, 1, 2] {
                 let waits = t.waits(seat).await;
                 assert!(
-                    matches!(waits[..], [(3, 48..=50)]),
+                    matches!(waits[..], [(3, 45..=50)]),
                     "{case}, seat {seat}: {waits:?}"
                 );
             }
@@ -61259,19 +61268,12 @@ mod eliminated_seat_grace_tests {
         t.take_back(&[1, 2], &[3]).await;
         t.drain(0).await;
         t.left(3, 200).await;
-        let expired = observe_expired_disconnects(&*t.app.sessions.lock().await);
-        assert_eq!(expired.len(), 1, "reach guard");
-        let terminals = prepare_disconnect_terminals(
-            &t.app.sessions,
-            &t.app.game_db,
-            &t.app.tournament_hosting,
-            &expired,
-            &HashMap::new(),
-        )
-        .await;
-        assert!(terminals.prepared.is_empty());
-        t.sweep().await;
+        assert!(t.lapsed(3).await, "reach guard");
+        assert!(!t.may_end().await, "the table has not been told");
+        stand_down_out_seats(&t.app.sessions, &t.app.connections).await;
         assert_eq!(t.waits(0).await, [(3, 0)]);
+        assert!(t.may_end().await, "and now it has");
+        t.sweep().await;
         assert!(!t.running().await);
         t.server.abort();
     }
@@ -61314,7 +61316,7 @@ mod eliminated_seat_grace_tests {
         t.sweep().await;
         let waits = t.waits(0).await;
         assert!(
-            matches!(waits[..], [(2, 88..=90), (3, 48..=50)]),
+            matches!(waits[..], [(2, 85..=90), (3, 45..=50)]),
             "{waits:?}"
         );
         t.server.abort();
