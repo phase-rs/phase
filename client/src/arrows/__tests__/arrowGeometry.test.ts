@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  boxOf, cardLabels, cardTipPoint, chooseBow, contains, curveOf, drawnPart, leanToward, plateTipPoint, pointOn, reachToward,
+  boxOf, cardLabels, cardTipPoint, chooseBow, contains, curveOf, drawnPart, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
   tailPoint, type Box, type Label,
 } from "../arrowGeometry.ts";
 
@@ -69,6 +69,28 @@ describe("plateTipPoint", () => {
   it("moves a full row with the life total", () => {
     const tip = (aim: number) => plateTipPoint(plate, aim, { x: 900, y: 800 }, { slot: -3.5, count: 8 }, 1).x;
     expect(tip(330) - tip(310)).toBeGreaterThan(2);
+  });
+});
+
+describe("the way round a plate", () => {
+  const plate = { left: 300, top: 20, width: 200, height: 40 };
+  const places = { top: { x: 350, y: 16 }, right: { x: 504, y: 40 }, bottom: { x: 450, y: 64 }, left: { x: 296, y: 40 } };
+
+  it.each(Object.entries(places).flatMap(([a, from]) => Object.entries(places).map(([b, to]) => [a, b, from, to] as const)))(
+    "stays off it from %s to %s", (_a, _b, from, to) => {
+      const path = [from, ...cornersBetween(plate, from, to, 1), to];
+      for (let i = 0; i <= 50; i++) {
+        const { x, y } = pointAlong(path, i / 50);
+        expect(x > 300 && x < 500 && y > 20 && y < 60, `${x}, ${y}`).toBe(false);
+      }
+      expect(pointAlong(path, 0)).toEqual(from);
+      expect(pointAlong(path, 1).x).toBeCloseTo(to.x);
+      expect(pointAlong(path, 1).y).toBeCloseTo(to.y);
+    });
+
+  it("takes the shorter way", () => {
+    expect(cornersBetween(plate, places.bottom, { x: 400, y: 16 }, 1).map(({ x }) => x)).toEqual([504, 504]);
+    expect(cornersBetween(plate, { x: 310, y: 64 }, { x: 320, y: 16 }, 1).map(({ x }) => x)).toEqual([296, 296]);
   });
 });
 

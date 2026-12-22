@@ -259,7 +259,7 @@ describe("ArrowLayer", () => {
     expect(inside(tip("100->o50"), boxes.get(jace)!)).toBe(true);
   });
 
-  it("glides to another edge of the plate as its card passes the plate's corner", () => {
+  it("glides round the plate to another edge as its card passes the corner", () => {
     const { giant } = twoAttackers();
     boxes.set(giant, new DOMRect(900, 0, 160, 80));
     show(game({ [HILL_GIANT]: ON_SEAT_1 }));
@@ -273,6 +273,7 @@ describe("ArrowLayer", () => {
       frame();
       const now = tip("100->p1");
       expect(Math.hypot(now.x - before.x, now.y - before.y), `frame ${count}`).toBeLessThan(plate.width / 3);
+      expect(inside(now, plate), `frame ${count}`).toBe(false);
       before = now;
     }
     expect(before.y).toBeGreaterThan(plate.bottom);

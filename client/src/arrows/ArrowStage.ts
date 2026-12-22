@@ -11,12 +11,14 @@ import {
   cardLabels,
   cardTipPoint,
   chooseBow,
+  cornersBetween,
   curveOf,
   drawnPart,
   leanToward,
   outlinePath,
   plateEdge,
   plateTipPoint,
+  pointAlong,
   stubPoint,
   tailPoint,
   type Box,
@@ -82,9 +84,9 @@ interface End {
   /** The same place as shares of the surface's size from its middle. */
   landing: Point | null;
   onPlate: boolean;
-  /** Set while the end glides: how far it still was at the start, in pixels to another
-   *  surface, or in shares of the surface's size (`onSurface`) to another place on it. */
-  glide: { readonly dx: number; readonly dy: number; readonly at: number; readonly onSurface: boolean } | null;
+  /** Set while the end glides from `start`: to another surface, measured in pixels from
+   *  where it goes, or to another place on this one (`onSurface`), in shares of its size. */
+  glide: { readonly start: Point; readonly at: number; readonly onSurface: boolean } | null;
 }
 
 interface Arrow {
@@ -483,15 +485,14 @@ export class ArrowStage {
     if (edge && arrow.edge && edge !== arrow.edge) arrow.shifted = true;
     arrow.edge = edge;
     const middle = boxOf(target);
-    const landing = { x: (end.x - middle.x) / (middle.width || 1), y: (end.y - middle.y) / (middle.height || 1) };
     if (!to.missing && (arrow.turned || to.onPlate !== to.found.plate)) {
-      to.glide = to.point && { dx: to.point.x - end.x, dy: to.point.y - end.y, at: now, onSurface: false };
+      to.glide = to.point && { start: { x: to.point.x - end.x, y: to.point.y - end.y }, at: now, onSurface: false };
     } else if (!to.missing && arrow.shifted && to.landing) {
       // On the same card it glides from where it stood on it, wherever and however large the card is now.
-      to.glide = { dx: to.landing.x - landing.x, dy: to.landing.y - landing.y, at: now, onSurface: true };
+      to.glide = { start: to.landing, at: now, onSurface: true };
     }
     to.onPlate = to.found.plate;
-    const toMoves = glide(to, end, middle, now, input.motionScale);
+    const toMoves = glide(to, end, middle, scale, now, input.motionScale);
     to.landing = { x: (to.point!.x - middle.x) / (middle.width || 1), y: (to.point!.y - middle.y) / (middle.height || 1) };
     if (!to.missing) {
       arrow.turned = false;
@@ -606,19 +607,21 @@ function aimOf(plate: Element, rect: LiveRect, seat: PlayerId | undefined): numb
   return life && life.width > 0 ? life.left + life.width / 2 : rect.left + rect.width / 2;
 }
 
-/** Puts an end at `point` on `surface`, or on its way there. True while gliding. */
-function glide(end: End, point: Point, surface: Box, now: number, motionScale: number): boolean {
+/** Puts an end at `point` on `surface`, or on its way there: straight over a card, round
+ *  the outside of a plate. True while gliding. */
+function glide(end: End, point: Point, surface: Box, scale: number, now: number, motionScale: number): boolean {
   const left = end.glide && motionScale > 0 ? 1 - ease((now - end.glide.at) / (GLIDE_MS * motionScale)) : 0;
   if (!end.glide || !(left > 0)) {
     end.glide = null;
     end.point = point;
     return false;
   }
-  const { dx, dy, onSurface } = end.glide;
-  end.point = {
-    x: point.x + dx * left * (onSurface ? surface.width : 1),
-    y: point.y + dy * left * (onSurface ? surface.height : 1),
-  };
+  const { start, onSurface } = end.glide;
+  const from = onSurface
+    ? { x: surface.x + start.x * surface.width, y: surface.y + start.y * surface.height }
+    : { x: point.x + start.x, y: point.y + start.y };
+  const round = onSurface && end.found?.plate ? cornersBetween(end.found.rect, from, point, scale) : [];
+  end.point = pointAlong([from, ...round, point], 1 - left);
   return true;
 }
 

@@ -166,6 +166,40 @@ export function plateEdge(plate: LiveRect, from: Point): "left" | "right" | "top
   return from.y < plate.top + plate.height / 2 ? "top" : "bottom";
 }
 
+/** The corners a tip passes on its way round the outside of a plate from one place beside
+ *  it to another. None when one of them is on the plate itself. */
+export function cornersBetween(plate: LiveRect, from: Point, to: Point, scale: number): Point[] {
+  const gap = PLATE_GAP * scale;
+  const [left, right] = [plate.left - gap, plate.left + plate.width + gap];
+  const [top, bottom] = [plate.top - gap, plate.top + plate.height + gap];
+  // Clockwise; corner `n` lies between edge `n` and the next one.
+  const corners = [{ x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }, { x: left, y: top }];
+  const edgeAt = ({ x, y }: Point) => [
+    y <= plate.top, x >= plate.left + plate.width, y >= plate.top + plate.height, x <= plate.left,
+  ].indexOf(true);
+  const [start, end] = [edgeAt(from), edgeAt(to)];
+  if (start < 0 || end < 0) return [];
+  const clockwise = Array.from({ length: (end - start + 4) % 4 }, (_, step) => corners[(start + step) % 4]);
+  const other = Array.from({ length: (start - end + 4) % 4 }, (_, step) => corners[(start - 1 - step + 4) % 4]);
+  return lengthOf([from, ...clockwise, to]) <= lengthOf([from, ...other, to]) ? clockwise : other;
+}
+
+function lengthOf(path: readonly Point[]): number {
+  return path.slice(1).reduce((sum, { x, y }, i) => sum + Math.hypot(x - path[i].x, y - path[i].y), 0);
+}
+
+/** The point after this `share` of the way along straight pieces. */
+export function pointAlong(path: readonly Point[], share: number): Point {
+  let left = lengthOf(path) * share;
+  for (let i = 1; i < path.length; i++) {
+    const [a, b] = [path[i - 1], path[i]];
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (left <= length && length > 0) return { x: a.x + (b.x - a.x) * left / length, y: a.y + (b.y - a.y) * left / length };
+    left -= length;
+  }
+  return path[path.length - 1];
+}
+
 /** Just outside a seat's plate, level with its life total. */
 export function plateTipPoint(
   plate: LiveRect,
