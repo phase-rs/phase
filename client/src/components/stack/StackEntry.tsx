@@ -29,6 +29,7 @@ import { getWaitingForObjectChoiceIds } from "../../viewmodel/gameStateView.ts";
 import { formatStackAbilityKind } from "../../utils/formatStackAbilityKind.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
+import { useCopyPeel } from "./useCopyPeel.ts";
 import { triggerArrival } from "./triggerArrival.ts";
 import { getTargetsIllegalCuesSnapshot, subscribeTargetsIllegalCues } from "../../animation/targetsIllegalCues.ts";
 import { StackCallout } from "./StackCallout.tsx";
@@ -437,6 +438,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const reduced = useReducedMotion();
   const instantArrival = isSpell && (animationSpeed <= 0 || reduced);
+  // CR 707.10: the engine marks a copy; only a spell on the stack shows it here.
+  const isSpellCopy = useGameStore((s) => isSpell && s.gameState?.objects[entry.id]?.is_copy === true);
+  const peelsIn = useCopyPeel(entry.id, cardRef, instantArrival ? 0 : animationSpeed);
   const targetsIllegal = reduced === true ? null : targetsIllegalCue;
   const groupedTargetsIllegal = targetsIllegal !== null && (!held || groupCount > 1);
   const singleTargetsIllegal = targetsIllegal !== null && !groupedTargetsIllegal;
@@ -925,7 +929,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   return (
     <motion.div
       layout
-      initial={flightHidden || instantArrival ? false : { opacity: 0, x: 30, scale: 0.9 }}
+      initial={flightHidden || instantArrival || peelsIn ? false : { opacity: 0, x: 30, scale: 0.9 }}
       animate={{ opacity: 1, x: 0, scale: 1 }}
       exit={flightHidden || instantArrival ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, x: 30, scale: 0.9 }}
       transition={
@@ -1064,6 +1068,17 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           most consequential while it is on the stack about to resolve, so the
           same badge is shown here from the same engine-provided projection. */}
       <UnimplementedMechanicsBadge mechanics={sourceObj?.unimplemented_mechanics} variant="corner" />
+
+      {/* A copy was not cast: say so for as long as it is on the stack. */}
+      {isSpellCopy && (
+        <span
+          data-testid="stack-copy-badge"
+          className="pointer-events-none absolute bottom-1 left-1/2 z-20 -translate-x-1/2 rounded-full bg-indigo-600/95 px-2 py-0.5 font-bold leading-none text-white shadow-md"
+          style={{ fontSize: stackChipFontPx(cardSize.height) }}
+        >
+          {t("cardChoice.legend.identityCopy")}
+        </span>
+      )}
 
       {/* Badge: ×N coalesce count for engine-grouped mass triggers. */}
       {groupCount > 1 && (
