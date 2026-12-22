@@ -66784,9 +66784,21 @@ fn resolution_cast_rejection_restores_adventure_front_face_and_clears_face_commi
             state.waiting_for
         );
 
-        // Announce X = 2 -> resulting MV on stack is 2 + 2 = 4 > 3 -> triggers
-        // `handle_resolution_cast_rejection` in `finalize_cast_pre_payment_checks`.
+        // Announce X = 2 -> resulting MV on stack is 2 + 2 = 4 > 3. Under
+        // `FullCost`, entering payment opens `ManaPayment`; passing to commit
+        // payment reaches `finalize_cast_pre_payment_checks` ->
+        // `handle_resolution_cast_rejection`.
         apply_as_current(&mut state, GameAction::ChooseX { value: 2 })
+            .expect("ChooseX advances to ManaPayment");
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ),
+            "expected ManaPayment after ChooseX=2, got {:?}",
+            state.waiting_for
+        );
+        apply_as_current(&mut state, GameAction::PassPriority)
             .expect("rejection unwinds cleanly and returns priority");
 
         assert!(

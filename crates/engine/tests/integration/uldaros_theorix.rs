@@ -2913,7 +2913,7 @@ fn uldaros_theorix_casts_fertile_footsteps_for_three_and_refuses_giant() {
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::PreCombatMain);
     sc.with_mana_pool(P0, uldaros_mana_pool());
-    sc.with_library_top(P0, &["Forest", "Island", "Swamp"]);
+    sc.with_library_top(P0, &["Island", "Swamp", "Forest"]);
     let uldaros = add_uldaros_to_hand(&mut sc, P0);
     let beanstalk = sc
         .add_creature_to_graveyard(P0, "Beanstalk Giant", 0, 0)
