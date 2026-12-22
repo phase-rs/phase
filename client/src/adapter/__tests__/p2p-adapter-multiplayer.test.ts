@@ -18,7 +18,7 @@ import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { useContestStore } from "../../stores/contestStore";
 import { useGameStore } from "../../stores/gameStore";
-import { buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { buildGameState, buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
 import { trackSeatActivations } from "../../components/board/seatActivation";
 import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { retainTouchTracking, UN_TOUCH_ATTRIBUTE, UN_TOUCH_INCARNATION_ATTRIBUTE } from "../../game/unTouch";
