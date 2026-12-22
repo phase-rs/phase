@@ -42,7 +42,7 @@ function setViewport(width: number, height: number) {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
 }
 
-function Harness({ side, cardHeight, open = true, id = "callout", onMouseLeave }: { side: "left" | "right"; cardHeight: number; open?: boolean; id?: string; onMouseLeave?: () => void }) {
+function Harness({ side, cardHeight, open = true, id = "callout", onMouseLeave, onControl }: { side: "left" | "right"; cardHeight: number; open?: boolean; id?: string; onMouseLeave?: () => void; onControl?: () => void }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const calloutRef = useRef<HTMLDivElement>(null);
   // The game board StackDisplay measures (`.contain-paint`), when the case gives one.
@@ -64,6 +64,7 @@ function Harness({ side, cardHeight, open = true, id = "callout", onMouseLeave }
         >
           {/* Oracle text from api.scryfall.com/cards/named?exact=Primeval%20Titan. */}
           <p>Whenever this creature enters or attacks, you may search your library for up to two land cards, put them onto the battlefield tapped, then shuffle.</p>
+          {onControl && <button type="button" onClick={onControl}>All targets</button>}
         </StackCallout>}
         </AnimatePresence>
       </div>
@@ -613,6 +614,33 @@ describe("StackCallout pointer", () => {
     fireEvent.click(button, { detail: 1, clientX: 20, clientY: 20 });
 
     expect(events).toEqual(["native:pointerup"]);
+  });
+
+  it.each(CLICK_FORMS)("works the bubble's own button when it is tapped while the bubble moves, and not the land (%s)", (_browser, form) => {
+    setUp();
+    const events: string[] = [];
+    const onControl = vi.fn();
+    render(<><PressTarget onEvent={(event) => events.push(event)} /><Harness side="left" cardHeight={232} onControl={onControl} /></>);
+    const land = screen.getByRole("button", { name: "land" });
+    const control = screen.getByRole("button", { name: "All targets" });
+    expect(screen.getByTestId("stack-callout")).toHaveClass("pointer-events-none");
+    hitElement = control;
+
+    dispatchPress(land, 1, "touch");
+    expect(onControl).not.toHaveBeenCalled();
+    dispatchRelease(land, 1, "touch");
+    act(() => { dispatchClick(land, form, 1); });
+    expect(onControl).toHaveBeenCalledOnce();
+    expect(events).toEqual(["native:pointerup"]);
+
+    // Dragged off it, or pressed with another button, it stays as it is.
+    dispatchPress(land, 1, "touch");
+    land.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 60, clientY: 20, pointerId: 1, pointerType: "touch" }));
+    dispatchRelease(land, 1, "touch");
+    act(() => { dispatchClick(land, form, 1); });
+    dispatchPointer("pointerdown", land, 1, "mouse", 2);
+    dispatchPointer("pointerup", land, 1, "mouse", 2);
+    expect(onControl).toHaveBeenCalledOnce();
   });
 
   it("tells the menus that close on mousedown of each press it swallows, and not the board", () => {

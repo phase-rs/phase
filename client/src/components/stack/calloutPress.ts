@@ -18,23 +18,28 @@ export function registerMovingCallout(callout: RefObject<HTMLElement | null>): (
 }
 
 /**
- * Whether a moving bubble is the topmost thing painted at this point. Hit testing decides,
+ * What of a moving bubble is the topmost thing painted at this point, if any. Hit testing decides,
  * with the bubble taking the pointer for the length of the test: this also respects its
  * rounded corners, a hidden bubble and a menu drawn over it, with no geometry of our own.
  */
-export function isOnMovingCallout(clientX: number, clientY: number): boolean {
+function movingCalloutAt(clientX: number, clientY: number): Element | null {
   for (const { current: bubble } of movingCallouts) {
     if (!bubble) continue;
     const previous = bubble.style.pointerEvents;
     bubble.style.pointerEvents = "auto";
     try {
       const hit = document.elementFromPoint(clientX, clientY);
-      if (hit && bubble.contains(hit)) return true;
+      if (hit && bubble.contains(hit)) return hit;
     } finally {
       bubble.style.pointerEvents = previous;
     }
   }
-  return false;
+  return null;
+}
+
+/** Whether a moving bubble is the topmost thing painted at this point. */
+export function isOnMovingCallout(clientX: number, clientY: number): boolean {
+  return movingCalloutAt(clientX, clientY) !== null;
 }
 
 /**
@@ -48,6 +53,8 @@ interface Press {
   swallowed: boolean;
   /** What was under it, or under the bubble it landed on: its click goes there. */
   target: EventTarget | null;
+  /** The bubble's own control that a swallowed press landed on. */
+  control: HTMLElement | null;
   /** Where it was pressed, then where it was let go: its click and context menu come there. */
   clientX: number;
   clientY: number;
@@ -131,11 +138,11 @@ function forget(press: Press) {
   listening = null;
 }
 
-function remember(event: PointerEvent, swallowed: boolean) {
+function remember(event: PointerEvent, swallowed: boolean, control: HTMLElement | null = null) {
   const { pointerId: id, clientX, clientY, button, pointerType, ctrlKey } = event;
   const isFinger = pointerType === "touch";
   presses.set(id, {
-    id, swallowed, target: event.target, clientX, clientY, mainButton: button === 0, opensMenu: button === 2 || ctrlKey || isFinger, isFinger,
+    id, swallowed, target: event.target, control, clientX, clientY, mainButton: button === 0, opensMenu: button === 2 || ctrlKey || isFinger, isFinger,
     down: true, slid: false, clicked: false, menuSent: false, releasedAt: 0, expiry: 0,
   });
 }
@@ -182,6 +189,10 @@ function listen() {
     if (!press.swallowed) return;
     event.preventDefault();
     event.stopPropagation();
+    if (event.type !== "click" || !press.control?.isConnected || press.slid) return;
+    // The bubble took no pointer, so the browser aimed this click at what is beneath it.
+    press.control.focus({ preventScroll: true });
+    press.control.click();
   };
   for (const type of ["mousedown", "click", "auxclick", "dblclick", "contextmenu"] as const) {
     window.addEventListener(type, stop, options);
@@ -193,14 +204,16 @@ function listen() {
  * other pointer's, and the keyboard's, still arrive. The press stops here, at the document in
  * the capture phase, so React's root and the board never see it, while the app's window and
  * document listeners (which close menus) still do. Some menus close on `mousedown`, which the
- * browser no longer sends for this press, so the document is told of it here.
+ * browser no longer sends for this press, so the document is told of it here. A press on a
+ * control of the bubble's own still works it: its click goes there.
  */
 export function swallowPress(event: PointerEvent): void {
   event.preventDefault();
   event.stopPropagation();
   const { clientX, clientY, button } = event;
+  const control = movingCalloutAt(clientX, clientY)?.closest<HTMLElement>('a, button, [role="button"]') ?? null;
   document.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX, clientY, button }));
-  remember(event, true);
+  remember(event, true, control);
   menuKeyPressed = false;
   listen();
 }
