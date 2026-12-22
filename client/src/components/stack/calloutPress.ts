@@ -37,6 +37,14 @@ export function movingCalloutAt(clientX: number, clientY: number): Element | nul
   return null;
 }
 
+/** What of a bubble, moving or at rest, is the topmost thing painted at this point, if any. */
+function calloutAt(clientX: number, clientY: number): Element | null {
+  const moving = movingCalloutAt(clientX, clientY);
+  if (moving) return moving;
+  const hit = document.elementFromPoint?.(clientX, clientY);
+  return hit?.closest("[data-stack-callout]") ? hit : null;
+}
+
 /** Whether a moving bubble is the topmost thing painted at this point. */
 export function isOnMovingCallout(clientX: number, clientY: number): boolean {
   return movingCalloutAt(clientX, clientY) !== null;
@@ -58,8 +66,8 @@ interface Press {
   /** Where it was pressed, then where it was let go: its click and context menu come there. */
   clientX: number;
   clientY: number;
-  /** Only the main button's press ends in a click. */
-  mainButton: boolean;
+  /** Only the main button's press, 0, ends in a click. */
+  button: number;
   /** A right-click, a Mac's control-click or a finger's long press opens a context menu. */
   opensMenu: boolean;
   isFinger: boolean;
@@ -68,12 +76,17 @@ interface Press {
   slid: boolean;
   clicked: boolean;
   menuSent: boolean;
+  /** Called off: what the browser sends without naming a pointer is no longer its own. */
+  cancelled: boolean;
+  /** Its place in the order of the presses. */
+  order: number;
   releasedAt: number;
   expiry: number;
 }
 
 /** By pointer, in the order they were let go after those still down. */
 const presses = new Map<number, Press>();
+let pressCount = 0;
 /** Whether a key has just asked for a context menu: the next one is the keyboard's. */
 let menuKeyPressed = false;
 let listening: AbortController | null = null;
@@ -98,10 +111,11 @@ function isWithin(px: number, a: ClientPoint, b: ClientPoint): boolean {
 
 /** Whether `press` can have sent an event of this type that does not name its pointer. */
 function canSend(press: Press, type: string): boolean {
+  if (press.cancelled) return false;
   switch (type) {
     case "mousedown": return !press.clicked;
-    case "click": return press.mainButton && !press.down && !press.clicked;
-    case "auxclick": return !press.mainButton && !press.down;
+    case "click": return press.button === 0 && !press.down && !press.clicked;
+    case "auxclick": return press.button !== 0 && !press.down;
     case "dblclick": return press.clicked;
     default: return press.opensMenu && !press.menuSent;
   }
@@ -120,7 +134,13 @@ function pressOf(event: MouseEvent): Press | undefined {
   if (event.type === "mousedown") return candidates.at(-1);
   if (event.type === "contextmenu") {
     const byButton = event.button === 2 || event.ctrlKey;
-    return candidates.find((press) => press.isFinger !== byButton) ?? candidates[0];
+    // The latest press of its kind asked for it, and of those the one on its target.
+    const score = (press: Press) => [press.isFinger !== byButton, press.target === event.target].map(Number);
+    return candidates.sort((a, b) => {
+      const [kindA, targetA] = score(a);
+      const [kindB, targetB] = score(b);
+      return kindB - kindA || targetB - targetA || b.order - a.order;
+    })[0];
   }
   const onTarget = candidates.filter(({ target }) => target === event.target);
   const pool = onTarget.length ? onTarget : candidates;
@@ -142,8 +162,8 @@ function remember(event: PointerEvent, swallowed: boolean, control: HTMLElement 
   const { pointerId: id, clientX, clientY, button, pointerType, ctrlKey } = event;
   const isFinger = pointerType === "touch";
   presses.set(id, {
-    id, swallowed, target: event.target, control, clientX, clientY, mainButton: button === 0, opensMenu: button === 2 || ctrlKey || isFinger, isFinger,
-    down: true, slid: false, clicked: false, menuSent: false, releasedAt: 0, expiry: 0,
+    id, swallowed, target: event.target, control, clientX, clientY, button, opensMenu: button === 2 || ctrlKey || isFinger, isFinger,
+    down: true, slid: false, clicked: false, menuSent: false, cancelled: false, order: pressCount += 1, releasedAt: 0, expiry: 0,
   });
 }
 
@@ -165,7 +185,7 @@ function listen() {
     if (!press.down) return;
     press.down = false;
     press.releasedAt = event.timeStamp;
-    if (event.type === "pointercancel") press.clicked = true;
+    if (event.type === "pointercancel") press.cancelled = true;
     else [press.clientX, press.clientY] = [event.clientX, event.clientY];
     presses.delete(press.id);
     presses.set(press.id, press);
@@ -189,8 +209,9 @@ function listen() {
     if (!press.swallowed) return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.type !== "click" || !press.control?.isConnected || press.slid) return;
-    // The bubble took no pointer, so the browser aimed this click at what is beneath it.
+    // The bubble took no pointer, so the browser aimed this click at what is beneath it. As on
+    // any button, the release has to be on the control too: the bubble can have moved it away.
+    if (event.type !== "click" || !press.control?.contains(calloutAt(event.clientX, event.clientY))) return;
     press.control.focus({ preventScroll: true });
     press.control.click();
   };
@@ -218,12 +239,6 @@ export function swallowPress(event: PointerEvent): void {
   listen();
 }
 
-/** Whether a bubble, moving or at rest, is the topmost thing painted at this point. */
-function isOnCallout(clientX: number, clientY: number): boolean {
-  return isOnMovingCallout(clientX, clientY)
-    || document.elementFromPoint(clientX, clientY)?.closest("[data-stack-callout]") != null;
-}
-
 /**
  * Whether this contact is with a moving bubble rather than with the card beneath it: a finger
  * on it, or any press on it. A finger that pressed it and has stayed there is still one when
@@ -236,14 +251,19 @@ export function isMovingCalloutContact(event: PointerEvent): boolean {
   if (isOnMovingCallout(event.clientX, event.clientY)) return true;
   const press = presses.get(event.pointerId);
   return press?.swallowed === true && press.down && !press.slid && isWithin(RESTING_PX, press, event)
-    && !isOnCallout(press.clientX, press.clientY);
+    && !calloutAt(press.clientX, press.clientY);
+}
+
+/** Whether a finger is on a bubble that has come to rest, by where it is and not by the event's target. */
+export function isSettledCalloutContact(event: PointerEvent): boolean {
+  return event.pointerType !== "mouse" && calloutAt(event.clientX, event.clientY) !== null;
 }
 
 /**
- * Whether a moving bubble has slid over a finger that rests, last seen at `from` with no
- * bubble there and now under one: the bubble covers that point as well, and the finger has
- * not slid.
+ * Whether a bubble has slid over a finger that rests, last seen at `from` with no bubble
+ * there and now under one, which may have come to rest since: the bubble covers that point as
+ * well, and the finger has not slid.
  */
 export function hasCalloutCome(from: ClientPoint, now: ClientPoint): boolean {
-  return isWithin(RESTING_PX, from, now) && isOnMovingCallout(from.clientX, from.clientY);
+  return isWithin(RESTING_PX, from, now) && calloutAt(from.clientX, from.clientY) !== null;
 }

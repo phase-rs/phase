@@ -551,6 +551,8 @@ describe("StackCallout pointer", () => {
   it("follows a card that starts moving frames after the scroll that woke it", async () => {
     setUp();
     render(<Harness side="left" cardHeight={232} />);
+    // At rest, with the follow loop stopped, only the scroll can wake it.
+    await rested();
     const before = placed();
     // Woken from rest by a scroll while the card stands still for 10 frames.
     act(() => window.dispatchEvent(new Event("scroll")));
@@ -633,13 +635,16 @@ describe("StackCallout pointer", () => {
     expect(onControl).toHaveBeenCalledOnce();
     expect(events).toEqual(["native:pointerup"]);
 
-    // Dragged off it, or pressed with another button, it stays as it is.
+    // When it has moved off the pointer by the release, or was pressed with another button, it stays as it is.
     dispatchPress(land, 1, "touch");
+    hitElement = screen.getByTestId("stack-callout-content");
     land.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 60, clientY: 20, pointerId: 1, pointerType: "touch" }));
     dispatchRelease(land, 1, "touch");
     act(() => { dispatchClick(land, form, 1); });
+    hitElement = control;
     dispatchPointer("pointerdown", land, 1, "mouse", 2);
     dispatchPointer("pointerup", land, 1, "mouse", 2);
+    expect(events.filter((event) => event.includes("click"))).toEqual([]);
     expect(onControl).toHaveBeenCalledOnce();
   });
 
@@ -996,16 +1001,47 @@ describe("StackCallout pointer", () => {
     };
 
     it.each([["main", 0], ["right", 2], ["middle", 1]] as const)("lets a finger tap after the mouse's swallowed %s-button press", (_name, pressed) => {
-      const { button, bubbleGone, clicks } = scene();
+      const { events, button, bubbleGone, clicks } = scene();
       pointer(button, "pointerdown", 1, "mouse", pressed);
       pointer(button, "pointerup", 1, "mouse", pressed);
-      plain(button, pressed === 0 ? "click" : "auxclick", pressed);
-      expect(clicks()).toBe(0);
+      const sent = pressed === 0 ? "click" : "auxclick";
+      plain(button, sent, pressed);
+      expect(events).not.toContain(`native:${sent}`);
       bubbleGone();
       pointer(button, "pointerdown", 7, "touch");
       pointer(button, "pointerup", 7, "touch");
       plain(button, "click");
       expect(clicks()).toBe(1);
+    });
+
+    it("lets an ordinary middle click through after a swallowed one", () => {
+      const { events, button, bubbleGone } = scene();
+      for (const arrives of [false, true]) {
+        if (arrives) bubbleGone();
+        pointer(button, "pointerdown", 1, "mouse", 1);
+        pointer(button, "pointerup", 1, "mouse", 1);
+        plain(button, "auxclick", 1);
+        expect(events.includes("native:auxclick")).toBe(arrives);
+      }
+    });
+
+    it.each(["released", "cancelled"] as const)("keeps a swallowed pen's menu, and lets the mouse's right-click after it was %s open one", (end) => {
+      const { button, bubbleGone } = scene();
+      const menus: Event[] = [];
+      button.addEventListener("contextmenu", (event) => { menus.push(event); });
+      const press = (id: number, pointerType: string) => pointer(button, "pointerdown", id, pointerType, 2);
+      // The pen's own menu.
+      press(5, "pen");
+      plain(button, "contextmenu", 2);
+      expect(menus).toEqual([]);
+      pointer(button, "pointerup", 5, "pen", 2);
+      // Another pen press, which sends none.
+      press(5, "pen");
+      pointer(button, end === "released" ? "pointerup" : "pointercancel", 5, "pen", 2);
+      bubbleGone();
+      press(1, "mouse");
+      plain(button, "contextmenu", 2);
+      expect(menus).toHaveLength(1);
     });
 
     it("gives each of two late clicks to its own press", () => {

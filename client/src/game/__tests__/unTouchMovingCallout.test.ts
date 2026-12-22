@@ -119,6 +119,29 @@ describe("Un-card touches and the stack's moving bubble", () => {
     expect(dispatched).toEqual([touchAction]);
   });
 
+  it.each([[1, "rests", 0], [2, "slides along the settled bubble and back", 30]] as const)(
+    "counts %i for a finger held through a bubble that slides over it, settles and leaves, when it %s", (touches, _name, slide) => {
+      vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 200, 100));
+      let settled = false;
+      Object.defineProperty(document, "elementFromPoint", {
+        configurable: true, value: () => (settled || bubble.style.pointerEvents === "auto" ? bubble : card),
+      });
+      bubble.setAttribute("data-stack-callout", "");
+      bubbleLeaves();
+      send("pointerover", 7, "touch");
+      bubbleArrives();
+      send("pointermove", 7, "touch", 1);
+      bubbleLeaves();
+      settled = true;
+      send("pointermove", 7, "touch", 0);
+      send("pointermove", 7, "touch", slide);
+      send("pointermove", 7, "touch", 1);
+      settled = false;
+      send("pointermove", 7, "touch", 0);
+      expect(dispatched).toHaveLength(touches);
+    },
+  );
+
   it("a finger that slides from the card onto the bubble and back touches the card twice", () => {
     vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(-50, -50, 100, 100));
     Object.defineProperty(document, "elementFromPoint", {
