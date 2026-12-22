@@ -581,7 +581,7 @@ fn chameleon_blur_prevents_creature_ability_damage_to_either_player_until_cleanu
     let mut runner = scenario.build();
     cast_chameleon_blur(&mut runner, blur);
 
-    // CR 120.2b + CR 615.6: each Sorcerer deals its own noncombat damage.
+    // CR 120.2b + CR 615.6: each Sorcerer is the source of the noncombat damage Blur prevents.
     let ping = runner.activate(first, 0).target_player(P1).resolve();
     assert_complete(ping.state());
     // CR 107.5: tapping pays the activation cost even when damage is prevented.
