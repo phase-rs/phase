@@ -20,7 +20,7 @@ import { clearCardLandings } from "../../animation/cardLanding.ts";
 import { clearReleaseOrigins } from "../../animation/releaseOrigin.ts";
 import { boardFlightTimingAtLaunch, stackSlideWaitMs } from "../../animation/boardMotion.ts";
 import { holdFlightVeil } from "../../animation/presenters/flightVeilHold.ts";
-import { clearTargetsIllegalCues, targetsIllegalHoldFor, type TargetsIllegalHold } from "../../animation/targetsIllegalCues.ts";
+import { cancelTargetsIllegalHolds, clearTargetsIllegalCues, targetsIllegalHoldFor, type TargetsIllegalHold } from "../../animation/targetsIllegalCues.ts";
 import { presentEffect } from "../../animation/choreography/index.ts";
 import { createClassicPresenter, nextDeathCloneId } from "../../animation/presenters/classic.ts";
 import { createCardVfxPresenter } from "../../animation/presenters/cardVfx.ts";
@@ -507,7 +507,10 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   }, [context, classicPresenter]);
 
   useLayoutEffect(() => {
-    if (!motionEnabled) cancelPresentationTails();
+    if (motionEnabled) return;
+    // A hold must not come back to life if motion is turned on again.
+    cancelTargetsIllegalHolds();
+    cancelPresentationTails();
   }, [motionEnabled]);
 
   // Explicit invalidation is independent of natural step promotion/drain. It

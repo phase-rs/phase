@@ -62,8 +62,9 @@ export interface HeldStackDraw {
   live: readonly DrawnStackItem[];
   /** Entries with no live member left, as held pictures. */
   held: readonly HeldStackCard[];
-  /** Remembered group member ids each live entry continues, for cue matching. */
-  groupCueMemberIds: ReadonlyMap<ObjectId, readonly ObjectId[]>;
+  /** Failed members each live group entry shows the mark for. A failed entry
+   *  with a held picture of its own is not among them. */
+  failedMemberIds: ReadonlyMap<ObjectId, readonly ObjectId[]>;
   memory: HeldStackMemory;
 }
 
@@ -94,6 +95,7 @@ function assignSlots(
   live: readonly LiveStackItem[],
   held: readonly HeldCandidate[],
   previousDrawn: readonly DrawnStackItem[],
+  stackOrder: readonly ObjectId[],
 ): { liveSlots: number[]; heldSlots: number[] } {
   if (held.length === 0) return { liveSlots: live.map((_, index) => index), heldSlots: [] };
 
@@ -107,15 +109,22 @@ function assignSlots(
   });
   const liveSlots = new Array<number>(live.length);
   const heldSlots = new Array<number>(held.length);
+  const stackPlace = (item: LiveStackItem) => {
+    const ids = memberIds(item);
+    return stackOrder.findIndex((id) => ids.includes(id));
+  };
+  // How many live cards, from the bottom, a held one lies above: by the stack
+  // while it is still listed there, by the slot it was drawn in after that.
+  const liveBelow = (candidate: HeldCandidate) => {
+    const place = stackPlace(candidate.item);
+    return place >= 0
+      ? live.filter((item) => stackPlace(item) < place).length
+      : lastSlots.reduce<number>((below, slot, liveIndex) =>
+        slot !== undefined && slot < candidate.item.index ? liveIndex + 1 : below, 0);
+  };
   const waiting = held
-    .map((candidate, heldIndex) => ({
-      heldIndex,
-      slot: candidate.item.index,
-      // How many live cards, from the bottom, it lies above.
-      above: lastSlots.reduce<number>((above, slot, liveIndex) =>
-        slot !== undefined && slot < candidate.item.index ? liveIndex + 1 : above, 0),
-    }))
-    .sort((a, b) => a.slot - b.slot);
+    .map((candidate, heldIndex) => ({ heldIndex, slot: candidate.item.index, above: liveBelow(candidate) }))
+    .sort((a, b) => a.above - b.above || a.slot - b.slot);
   let next = 0;
   const take = (preferred: number) => {
     const slot = Math.max(next, preferred);
@@ -154,7 +163,7 @@ export function deriveHeldStack({
       failedIds: NO_FAILED_IDS,
       live: board.map((item, index) => ({ ...item, index })),
       held: [],
-      groupCueMemberIds: new Map(),
+      failedMemberIds: new Map(),
       memory: emptyHeldStackMemory(session),
     };
   }
@@ -167,7 +176,7 @@ export function deriveHeldStack({
       failedIds: NO_FAILED_IDS,
       live: drawnBoard,
       held: [],
-      groupCueMemberIds: new Map(),
+      failedMemberIds: new Map(),
       memory: {
         committed: { gameState, drawn: drawnBoard },
         previous: null,
@@ -199,16 +208,28 @@ export function deriveHeldStack({
     live.push(failedMembers === 0 ? item : { ...item, groupCount: item.groupCount - failedMembers });
   }
 
+  // Failed entries the committed stack still draws as cards of their own. Each
+  // is its own picture, also when it was folded into a live group until now.
+  const failedCards = drawnBoard.filter((item) => memberIds(item).every((id) => failedIds.has(id)));
   const candidates: HeldCandidate[] = [];
   for (const candidate of memory.candidates) {
     const ids = memberIds(candidate.item);
-    if (failedCues.some((cue) => ids.includes(cue.objectId))) candidates.push(candidate);
+    if (!failedCues.some((cue) => ids.includes(cue.objectId))) continue;
+    const unfolded = ids.some((id) => liveStackIds.has(id))
+      && failedCards.some((card) => ids.includes(card.entry.id));
+    if (!unfolded) candidates.push(candidate);
   }
   const hasCandidateFor = (objectId: ObjectId) =>
     candidates.some((candidate) => memberIds(candidate.item).includes(objectId));
   const snapshots = [memory.committed, memory.previous, { gameState, drawn: drawnBoard }];
   for (const cue of failedCues) {
     if (hasCandidateFor(cue.objectId)) continue;
+    const card = failedCards.find((item) => memberIds(item).includes(cue.objectId));
+    if (card) {
+      const drawnBefore = memory.committed?.drawn.find((item) => memberIds(item).includes(cue.objectId));
+      candidates.push({ item: { ...card, index: drawnBefore?.index ?? card.index }, heldState: gameState });
+      continue;
+    }
     for (const snapshot of snapshots) {
       if (!snapshot) continue;
       const found = snapshot.drawn.find((item) => memberIds(item).includes(cue.objectId));
@@ -219,37 +240,34 @@ export function deriveHeldStack({
   }
 
   const heldCandidates: HeldCandidate[] = [];
-  const groupMatches: { rememberedIds: ObjectId[]; remaining: ObjectId[] }[] = [];
+  const groupMatches: { failed: ObjectId[]; remaining: ObjectId[] }[] = [];
   for (const candidate of candidates) {
     const rememberedIds = memberIds(candidate.item);
     const remaining = rememberedIds.filter((id) => liveStackIds.has(id));
     if (remaining.length === 0) {
       heldCandidates.push(candidate);
     } else if ((candidate.item.groupedObjectIds?.length ?? 0) > 1) {
-      groupMatches.push({ rememberedIds, remaining });
+      groupMatches.push({ failed: rememberedIds.filter((id) => failedIds.has(id)), remaining });
     }
   }
 
-  const groupCueMemberIds = new Map<ObjectId, ObjectId[]>();
+  const failedMemberIds = new Map<ObjectId, ObjectId[]>();
   if (groupMatches.length > 0) {
     const liveMembers = live.map((item) => ({ entryId: item.entry.id, ids: memberIds(item) }));
-    for (const { rememberedIds, remaining } of groupMatches) {
+    for (const { failed, remaining } of groupMatches) {
       let matched = liveMembers.filter(({ ids }) => remaining.every((id) => ids.includes(id)));
       if (matched.length === 0) {
         matched = liveMembers.filter(({ ids }) => remaining.some((id) => ids.includes(id)));
       }
       for (const { entryId } of matched) {
-        const existing = groupCueMemberIds.get(entryId);
-        if (!existing) {
-          groupCueMemberIds.set(entryId, [...rememberedIds]);
-        } else {
-          for (const id of rememberedIds) if (!existing.includes(id)) existing.push(id);
-        }
+        failedMemberIds.set(entryId, [...(failedMemberIds.get(entryId) ?? []), ...failed]);
       }
     }
   }
 
-  const { liveSlots, heldSlots } = assignSlots(live, heldCandidates, memory.committed?.drawn ?? []);
+  const { liveSlots, heldSlots } = assignSlots(
+    live, heldCandidates, memory.committed?.drawn ?? [], [...boardIds],
+  );
 
   const liveOutput = live.map((item, liveIndex) => ({ ...item, index: liveSlots[liveIndex] }));
   const heldOutput = heldCandidates.map((candidate, heldIndex) => ({
@@ -268,7 +286,7 @@ export function deriveHeldStack({
     failedIds,
     live: liveOutput,
     held: heldOutput,
-    groupCueMemberIds,
+    failedMemberIds,
     memory: {
       committed,
       previous: stateChanged ? memory.committed : memory.previous,

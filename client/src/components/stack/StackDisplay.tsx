@@ -704,7 +704,8 @@ export function StackDisplay({
     : stackEntryRepresentatives.get(calloutEntry) ?? calloutEntry;
   const calloutMemberIds = calloutRepresentative === null
     ? []
-    : groupedStack.find(({ entry }) => entry.id === calloutRepresentative)?.groupedObjectIds ?? [calloutRepresentative];
+    : (groupedStack.find(({ entry }) => entry.id === calloutRepresentative)?.groupedObjectIds ?? [calloutRepresentative])
+      .filter((id) => !heldDraw.failedIds.has(id));
   const calloutEntryId = calloutMemberIds.some((id) => dismissedCalloutEntryIds.has(id))
     ? null
     : calloutRepresentative;
@@ -1194,7 +1195,7 @@ export function StackDisplay({
                         entry={entry}
                         choiceObjectId={choiceObjectId}
                         groupedObjectIds={groupedObjectIds}
-                        rememberedGroupedObjectIds={heldDraw.groupCueMemberIds.get(entry.id)}
+                        failedMemberIds={heldDraw.failedMemberIds.get(entry.id)}
                         index={liveIndex}
                         isTop={entry.id === liveTopEntry?.id}
                         calloutOpen={calloutOpen}

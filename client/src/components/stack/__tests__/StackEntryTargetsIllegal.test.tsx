@@ -79,16 +79,18 @@ function cardWrapper(id: number) {
 
 function renderEntry(
   entry: StackEntryType,
-  extra: { groupCount?: number; groupedObjectIds?: ObjectId[]; isTop?: boolean; details?: StackEntryDisplay } = {},
+  extra: { groupCount?: number; groupedObjectIds?: ObjectId[]; failedMemberIds?: ObjectId[]; live?: boolean; details?: StackEntryDisplay } = {},
 ) {
   return render(
     <StackEntry
       entry={entry}
       index={0}
-      isTop={extra.isTop ?? true}
+      isTop={!extra.live}
       cardSize={cardSize}
       groupCount={extra.groupCount}
       groupedObjectIds={extra.groupedObjectIds}
+      failedMemberIds={extra.failedMemberIds}
+      heldState={extra.live ? undefined : gameStateWith(objects)}
       details={extra.details}
     />,
   );
@@ -136,7 +138,7 @@ describe("StackEntry all-targets-illegal cue", () => {
     expect(mark.className).toContain("border-[rgba(255,255,255,0.55)]");
 
     // The badges are siblings of the dimmed image wrapper, not inside its filter.
-    expect(wrapper.contains(screen.getByTestId("stack-next-badge"))).toBe(false);
+    expect(screen.queryByTestId("stack-next-badge")).toBeNull();
     expect(wrapper.contains(screen.getByTestId("stack-controller-name-pill"))).toBe(false);
 
     act(() => remove());
@@ -144,8 +146,8 @@ describe("StackEntry all-targets-illegal cue", () => {
     expectNoSlotStyling(wrapper);
   });
 
-  it("shows only the mark for a grouped entry, matching any member id", () => {
-    renderEntry(lightningBolt, { groupCount: 2, groupedObjectIds: [BOLT, 82], isTop: false });
+  it("shows only the mark for a live group with a failed member", () => {
+    renderEntry(lightningBolt, { live: true, groupCount: 2, groupedObjectIds: [BOLT, 82, 83], failedMemberIds: [82] });
 
     act(() => {
       showTargetsIllegalCue({ key: "group-fizzle-1", objectId: 82, mode: "slot" });
@@ -160,6 +162,18 @@ describe("StackEntry all-targets-illegal cue", () => {
     const markWrapper = mark.parentElement!;
     expect(markWrapper.className).toContain("z-40");
     expect(markWrapper.className).toContain("pointer-events-none");
+  });
+
+  it("never greys or marks a live card for a cue alone", () => {
+    renderEntry(lightningBolt, { live: true, groupedObjectIds: [BOLT, 82] });
+
+    act(() => {
+      showTargetsIllegalCue({ key: "bolt-recast", objectId: BOLT, mode: "slot" });
+      showTargetsIllegalCue({ key: "member-held-elsewhere", objectId: 82, mode: "slot" });
+    });
+
+    expect(screen.queryByText("All targets illegal")).toBeNull();
+    expectNoSlotStyling(cardWrapper(BOLT));
   });
 
   it("does nothing for another entry's cue or a notice cue", () => {

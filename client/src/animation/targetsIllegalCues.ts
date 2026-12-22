@@ -311,6 +311,12 @@ export function endTargetsIllegalHolds(): void {
   for (const record of [...holds.values()]) endHold(record, "left");
 }
 
+/** Ends every live hold now, as "cancelled": its card goes where it belongs
+ *  without a flight. Unlike a clear, a spoken failure stays. */
+export function cancelTargetsIllegalHolds(): void {
+  for (const record of [...holds.values()]) endHold(record, "cancelled");
+}
+
 export function subscribeTargetsIllegalCues(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

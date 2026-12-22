@@ -66,8 +66,8 @@ interface StackEntryProps {
   heldState?: GameState;
   /** True while the held picture is drawn with an empty live stack (the panel stays for the hold). */
   heldStackEmpty?: boolean;
-  /** Remembered group member ids a live group entry continues after a member left. */
-  rememberedGroupedObjectIds?: readonly ObjectId[];
+  /** Failed members of this live group entry, which shows the mark for them. */
+  failedMemberIds?: readonly ObjectId[];
   isPending?: boolean;
   /** An ability whose text and controls show in the callout beside the panel (the active entry). */
   calloutOpen?: boolean;
@@ -148,12 +148,10 @@ function releaseStackPreview(owner: string) {
  *  cross the card to its bolt tab without opening it. */
 const STACK_HOVER_PREVIEW_DELAY_MS = 250;
 
-/** The newest slot cue naming this entry or any object in its group. */
-function useTargetsIllegalSlotCue(
-  entryId: ObjectId,
-  groupedObjectIds?: ObjectId[],
-  rememberedGroupedObjectIds?: readonly ObjectId[],
-): string | null {
+const NO_MEMBERS: readonly ObjectId[] = [];
+
+/** The newest slot cue naming one of these objects. */
+function useTargetsIllegalSlotCue(objectIds: readonly ObjectId[]): string | null {
   const cues = useSyncExternalStore(
     subscribeTargetsIllegalCues,
     getTargetsIllegalCuesSnapshot,
@@ -161,15 +159,12 @@ function useTargetsIllegalSlotCue(
   );
   let key: string | null = null;
   for (const cue of cues) {
-    if (cue.mode !== "slot") continue;
-    if (cue.objectId === entryId
-      || groupedObjectIds?.includes(cue.objectId)
-      || rememberedGroupedObjectIds?.includes(cue.objectId)) key = cue.key;
+    if (cue.mode === "slot" && objectIds.includes(cue.objectId)) key = cue.key;
   }
   return key;
 }
 
-export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, rememberedGroupedObjectIds, heldState, heldStackEmpty = false, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onHoverRestCancel, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout, onClaimCallout, toggleRoom = false, coveredToggles = [] }: StackEntryProps) {
+export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, failedMemberIds = NO_MEMBERS, heldState, heldStackEmpty = false, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onHoverRestCancel, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout, onClaimCallout, toggleRoom = false, coveredToggles = [] }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const held = heldState !== undefined;
   const isMobile = useIsMobile();
@@ -210,8 +205,12 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const panelLeaving = useContext(StackPanelLeavingContext);
   // The slot cue is subscribed to rather than passed in: a card kept under the
   // panel's exit retains its old props but must still stop ignoring the veil
-  // the moment its cue ends.
-  const targetsIllegalCue = useTargetsIllegalSlotCue(entry.id, groupedObjectIds, rememberedGroupedObjectIds);
+  // the moment its cue ends. Which cues count is the panel's answer: a held
+  // picture's own, or those of a live group's failed members. A cue alone never
+  // greys a live card.
+  const targetsIllegalCue = useTargetsIllegalSlotCue(
+    held ? [entry.id, ...(groupedObjectIds ?? NO_MEMBERS)] : failedMemberIds,
+  );
   // A spell's stack entry id is its object id, so a card flight veils the
   // entry by that id. The row leaves with its panel too, and its veil stays
   // latched through that exit. While the card is held grey for its illegal
@@ -439,8 +438,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const reduced = useReducedMotion();
   const instantArrival = isSpell && (animationSpeed <= 0 || reduced);
   const targetsIllegal = reduced === true ? null : targetsIllegalCue;
-  const groupedTargetsIllegal = targetsIllegal !== null
-    && (groupCount > 1 || (rememberedGroupedObjectIds?.length ?? 0) > 0);
+  const groupedTargetsIllegal = targetsIllegal !== null && (!held || groupCount > 1);
   const singleTargetsIllegal = targetsIllegal !== null && !groupedTargetsIllegal;
   // CR 400.7 + CR 704.5d: the card identity an `AllCopies` yield matches on.
   // Prefer the engine-stamped `source_card_id` (set on triggered abilities so it
