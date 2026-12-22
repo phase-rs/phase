@@ -962,6 +962,8 @@ fn an_old_level_or_solve_ability_does_nothing_to_the_returned_card() {
         let unsummon = card(&mut scenario, "Unsummon", Zone::Hand);
         let scroll = card(&mut scenario, "Scroll of Fate", Zone::Battlefield);
         let mut runner = scenario.build();
+        // The board has been there since an earlier turn.
+        runner.state_mut().zone_changes_this_turn.clear();
         if name == CLASS {
             fund(&mut runner, &[Red, Colorless]);
             runner
