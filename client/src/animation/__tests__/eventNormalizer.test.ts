@@ -309,6 +309,20 @@ describe("normalizeEvents", () => {
     expect(normalizeEvents(tap)).toEqual([]);
   });
 
+  // Two Mana Confluences auto-tapped for one spell: each asks for 1 life of its own.
+  it("keeps each source's life payment in its own beat", () => {
+    const tap = (source_id: number, life: number) => [
+      { type: "LifeChanged", data: { player_id: 0, amount: -1, new_total: life } },
+      { type: "ManaAdded", data: { player_id: 0, mana_type: "Green", source_id, tapped_for_mana: true } },
+      { type: "ManaAbilityProduced", data: { player_id: 0, source_id, produced: ["Green"] } },
+      { type: "TappedForMana", data: { player_id: 0, source_id, produced: ["Green"] } },
+    ];
+
+    const steps = normalizeEvents([...tap(1, 19), ...tap(2, 18)] as unknown as GameEvent[]);
+
+    expect(steps.map((step) => step.effects.map(({ event }) => event.type))).toEqual([["LifeChanged"], ["LifeChanged"]]);
+  });
+
   describe("Melded", () => {
     const melded: GameEvent = {
       type: "Melded",
