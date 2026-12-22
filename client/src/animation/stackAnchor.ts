@@ -124,7 +124,7 @@ function overlaps(a: DOMRect, b: DOMRect): boolean {
 
 /** The part of `rect` not clipped by the viewport or by any ancestor between
  *  `element` and the body whose overflow is other than visible. */
-function visibleSlotBand(element: Element, rect: DOMRect): DOMRect {
+export function visibleSlotBand(element: Element, rect: DOMRect): DOMRect {
   let left = Math.max(rect.left, 0);
   let top = Math.max(rect.top, 0);
   let right = Math.min(rect.right, window.innerWidth || Number.POSITIVE_INFINITY);
