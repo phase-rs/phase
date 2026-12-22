@@ -188,6 +188,24 @@ describe("ArrowLayer", () => {
     expect(tip("100->p1").y).toBeLessThan(80);
   });
 
+  it("doesn't go on pointing at the old target while the new one shows nowhere", () => {
+    const { seat2 } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    const old = tip("100->p1");
+    seat2.remove();
+    show(game({ [HILL_GIANT]: ON_SEAT_2 }));
+    frame();
+    expect(strength("100->p2")).toBe(0);
+
+    place("playerHud", 2, 900, 20);
+    moved();
+    settle();
+    expect(strength("100->p2")).toBe(1);
+    expect(tip("100->p2")).not.toEqual(old);
+    expect(tip("100->p2").x).toBeGreaterThan(900);
+  });
+
   it("turns the same arrow to the attack's new target", () => {
     twoAttackers();
     show(game({ [HILL_GIANT]: ON_SEAT_1 }));

@@ -324,6 +324,8 @@ export class ArrowStage {
         else look(end, selectors, seat, matches, seen);
         if (end.missing !== missing || movedFrom(found, end.found)) changed = true;
       }
+      // Nothing shows its new target: it doesn't go on pointing at the old one.
+      if (arrow.turned && arrow.to.missing) arrow.to = freshEnd();
       arrow.lostAt = arrow.from.missing || arrow.to.missing ? arrow.lostAt ?? now : null;
     }
     return changed;
