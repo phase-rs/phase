@@ -5623,6 +5623,30 @@ mod tests {
         );
     }
 
+    /// CR 708.9 + CR 704.5d: a token that left the battlefield in an earlier batch can still be in
+    /// `objects`, turned face up. The turn's record of its departure still decides its picture.
+    #[test]
+    fn a_departed_token_still_in_a_public_zone_follows_the_turns_record() {
+        for (face_down, expected) in [(false, Some(goblin_picture())), (true, None)] {
+            let mut state = GameState::new_two_player(42);
+            let token = goblin_token(&mut state);
+            set_face_down(&mut state, token, face_down);
+            let record = state.objects[&token].snapshot_for_zone_change(
+                token,
+                Some(Zone::Battlefield),
+                Zone::Graveyard,
+            );
+            set_face_down(&mut state, token, false);
+            state.objects.get_mut(&token).unwrap().zone = Zone::Graveyard;
+            state.zone_changes_this_turn.push_back(record);
+            assert_eq!(
+                row_picture(&state, &[card(token, "Goblin")]),
+                expected,
+                "left face down: {face_down}"
+            );
+        }
+    }
+
     #[test]
     fn terminal_turn_departure_answers_like_the_shared_lookup() {
         let [departed, moved_again, never_departed, departed_twice, unmoved] =
