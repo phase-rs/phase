@@ -5324,12 +5324,14 @@ impl GameObject {
             // A game saved before the record. Turning a pile face down stamped this cause on
             // a component that was already hidden too. So a pile proves nothing, unless it
             // was never turned down itself: it is face up, has had one merge, and still has
-            // the component's stored face, which turning the pile up again used up.
+            // the Class as its stored face, which turning the pile up again used up.
             self.face_down_cause == Some(crate::types::ability::FaceDownCause::TurnedFaceDown)
                 && (self.component_face_down != Some(true)
                     || !self.face_down
                         && self.merged_components.len() == 2
-                        && self.back_face.is_some())
+                        && self.back_face.as_ref().is_some_and(|face| {
+                            face.card_types.subtypes.iter().any(|kind| kind == "Class")
+                        }))
         })
     }
 
