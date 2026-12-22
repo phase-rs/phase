@@ -1853,7 +1853,7 @@ export async function processRemoteUpdate(
 
 function collectSummonCues(cues: Map<SummonCue, number>, events: GameEvent[], { seq, state }: EngineSnapshot): void {
   for (const event of events) {
-    if (event.type === "SpellCast" || event.type === "TokenCreated") cues.set(event.type, seq);
+    if (event.type === "SpellCast" || event.type === "TokenCreated" || event.type === "LandPlayed") cues.set(event.type, seq);
   }
   for (const sound of arrivalSounds(events, state).values()) cues.set(sound, seq);
 }

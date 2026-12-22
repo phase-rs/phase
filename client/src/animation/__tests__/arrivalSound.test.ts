@@ -51,6 +51,18 @@ describe("a permanent an effect puts onto the battlefield", () => {
     expect(played).not.toContain("PermanentArrived");
   });
 
+  // Outfitted Jouster conjures its Equipment straight onto the battlefield, from no zone.
+  it("sounds for a card conjured there", () => {
+    expect(sounds([move(1, null, "Battlefield", "Artifact")])).toEqual(["PermanentArrived"]);
+  });
+
+  // Conqueror's Galleon leaves as an artifact and returns transformed as Conqueror's Foothold, a land.
+  it("goes by what arrived, not by what left", () => {
+    const foothold = gameObjectFactory.land().onBattlefield().withId(1).named("Conqueror's Foothold").build();
+
+    expect(sounds([move(1, "Exile", "Battlefield", "Artifact")], [foothold])).toEqual(["LandPlayed"]);
+  });
+
   it.each([
     ["a resolving creature spell", [move(1, "Stack", "Battlefield")]],
     ["a created token", [move(1, null, "Battlefield", "Creature", true)]],

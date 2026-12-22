@@ -499,13 +499,15 @@ describe("processRemoteUpdate queue coalescing", () => {
     { type: "TokenCreated", position: "both tail and overflow", turns: [6, 7] },
     { type: "PermanentArrived", position: "both tail and overflow", turns: [6, 7] },
     { type: "LandPlayed", position: "an overflow update", turns: [7] },
-  ] as const)("plays $type from $position once through visible catch-up", async ({ type, turns }) => {
+    { type: "LandPlayed", position: "a land drop in an overflow update", turns: [7], played: true },
+  ] as const)("plays $type from $position once through visible catch-up", async ({ type, turns, ...row }) => {
     // The last two are what an effect puts onto the battlefield, which reports only the move.
     const entry = (id: number, core_type: "Creature" | "Land"): GameEvent =>
       ({ type: "ZoneChanged", data: { object_id: id, from: "Library", to: "Battlefield", record: { core_types: [core_type] } } });
     const summon = (id: number): GameEvent => {
       if (type === "SpellCast") return { type, data: { card_id: id, controller: 1, object_id: id } };
       if (type === "TokenCreated") return { type, data: { object_id: id, name: "Bear", source_id: 9 } };
+      if ("played" in row) return { type: "LandPlayed", data: { object_id: id, player_id: 1, from_zone: "Hand" } };
       return entry(id, type === "LandPlayed" ? "Land" : "Creature");
     };
     const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});

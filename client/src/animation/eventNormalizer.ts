@@ -265,15 +265,20 @@ function meldPresentedZoneChanges(events: GameEvent[]): Set<number> {
  */
 export function arrivalSounds(events: GameEvent[], state?: GameState | null): Map<GameEvent, ArrivalSound> {
   const played = new Set(events.flatMap((event) => (event.type === "LandPlayed" ? [event.data.object_id] : [])));
+  const tokens = new Set(events.flatMap((event) => (event.type === "TokenCreated" ? [event.data.object_id] : [])));
   const melded = meldPresentedZoneChanges(events);
   const sounds = new Map<GameEvent, ArrivalSound>();
   events.forEach((event, index) => {
     if (event.type !== "ZoneChanged" || melded.has(index)) return;
     const { object_id, from, to, record } = event.data;
-    if (to !== "Battlefield" || from === null || from === "Stack" || from === "Battlefield") return;
-    if (record?.is_token) return;
+    // `from` is null for a card conjured there as well as for a new token.
+    if (to !== "Battlefield" || from === "Stack" || from === "Battlefield") return;
+    if (record?.is_token || tokens.has(object_id)) return;
     const object = state?.objects[object_id];
-    const types: readonly string[] = record?.core_types ?? object?.card_types.core_types ?? [];
+    // The record holds what the card was where it left; the object is what
+    // arrived (a transformed or face-down permanent).
+    const types: readonly string[] =
+      (object?.zone === "Battlefield" ? object.card_types.core_types : record?.core_types) ?? [];
     if (!types.includes("Land")) sounds.set(event, "PermanentArrived");
     else if (!played.has(object_id) && !object?.played_from_zone) sounds.set(event, "LandPlayed");
   });
