@@ -166,7 +166,7 @@ export function CardImage({
         <>
         {tileFace.hidePicture && (
           <CardArtFallback
-            name={cardName}
+            name={renderedAlt}
             className={`${baseClasses} absolute left-0 top-0`}
             style={borderStyle ?? { border: "1px solid #4b5563" }}
           />
