@@ -282,6 +282,69 @@ fn permanent_phasing_timeline_does_not_backfill_a_later_reveal() {
     );
 }
 
+/// CR 702.26a + CR 704.5f: Grizzly Bears and a manifested card phase in, then die as 0/0s under
+/// Elesh Norn in the same action. The Bears were face up all along; the manifested card is
+/// revealed only as it dies (CR 708.9).
+#[test]
+fn phasing_in_names_a_face_up_permanent_that_dies_in_the_same_action() {
+    let db = CardDatabase::from_integration_fixture_cached().unwrap();
+    let mut scenario = GameScenario::new();
+    scenario
+        .at_phase(Phase::PreCombatMain)
+        .with_mana_pool(P0, vec![mana(ManaType::White); 3]);
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+    let secret = scenario.add_real_card(P0, "Arbor Elf", Zone::Library, &db);
+    let protection = scenario.add_real_card(P0, "Teferi's Protection", Zone::Hand, &db);
+    scenario.add_real_card(P1, "Island", Zone::Library, &db);
+    let norn = scenario.add_real_card(P1, "Elesh Norn, Grand Cenobite", Zone::Hand, &db);
+    let plains: [_; 7] =
+        std::array::from_fn(|_| scenario.add_real_card(P1, "Plains", Zone::Battlefield, &db));
+    let mut runner = scenario.build();
+    engine::game::morph::manifest(runner.state_mut(), P0, &mut Vec::new()).unwrap();
+    announce_untargeted(&mut runner, protection);
+    settle_spell(&mut runner);
+
+    next_upkeep(&mut runner, |_| {});
+    runner.advance_to_phase(Phase::PreCombatMain);
+    for land in plains {
+        runner.activate(land, 0).resolve();
+    }
+    announce_untargeted(&mut runner, norn);
+    settle_spell(&mut runner);
+    assert!(!runner.state().objects[&bear].face_down);
+    assert!(runner.state().objects[&secret].face_down);
+
+    let batch = next_upkeep(&mut runner, |_| {});
+    for id in [bear, secret] {
+        let phased = batch.events.iter().position(
+            |event| matches!(event, GameEvent::PermanentPhasedIn { object_id } if *object_id == id),
+        );
+        let died = batch.events.iter().position(|event| {
+            matches!(event,
+                GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Graveyard, .. }
+                    if *object_id == id)
+        });
+        assert!(
+            phased.is_some() && phased < died,
+            "one action holds the phasing, then the death: {phased:?} {died:?}"
+        );
+    }
+
+    let rows: Vec<_> = batch
+        .log_entries
+        .iter()
+        .map(|entry| entry.segments.as_slice())
+        .filter(|row| matches!(row.last(), Some(LogSegment::Text(text)) if text == " phased in"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.contains(&permanent_row("Grizzly Bears", bear, " phased in").as_slice()));
+    let unnamed = [
+        LogSegment::Text("A permanent".into()),
+        LogSegment::Text(" phased in".into()),
+    ];
+    assert!(rows.contains(&unnamed.as_slice()));
+}
+
 #[test]
 fn phasing_timeline_does_not_reuse_a_copy_name_after_its_aura_leaves() {
     let db = CardDatabase::from_integration_fixture_cached().unwrap();
