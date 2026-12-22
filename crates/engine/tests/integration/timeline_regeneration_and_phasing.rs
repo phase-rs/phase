@@ -7,7 +7,9 @@ use engine::types::ability::{Effect, ShieldKind, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{ActionResult, CastPaymentMode, WaitingFor};
+use engine::types::game_state::{
+    ActionResult, AutoPassMode, CastPaymentMode, StackResolutionPolicy, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::log::{
     GameLogEntry, LogBoundary, LogCategory, LogImportance, LogSegment, LogVisibility,
@@ -117,9 +119,12 @@ fn regeneration_timeline_reports_consumption_not_shield_creation() {
     let shield = settle_spell(&mut runner);
     let bear_obj = &runner.state().objects[&bear];
     // CR 701.19c: creating a shield is not itself regeneration.
-    assert!(bear_obj.replacement_definitions.iter_all().any(|definition| {
-        definition.shield_kind == ShieldKind::Regeneration && !definition.is_consumed
-    }));
+    assert!(bear_obj
+        .replacement_definitions
+        .iter_all()
+        .any(|definition| {
+            definition.shield_kind == ShieldKind::Regeneration && !definition.is_consumed
+        }));
     assert!(!bear_obj.tapped);
     assert!(!shield
         .events
@@ -279,6 +284,71 @@ fn permanent_phasing_timeline_does_not_backfill_a_later_reveal() {
 }
 
 #[test]
+fn phasing_timeline_does_not_reuse_a_copy_name_after_its_aura_leaves() {
+    let db = CardDatabase::from_integration_fixture_cached().unwrap();
+    let mut scenario = GameScenario::new();
+    scenario
+        .at_phase(Phase::PreCombatMain)
+        .with_mana_pool(P0, vec![mana(ManaType::Blue); 4])
+        .with_mana_pool(P1, vec![mana(ManaType::White); 2]);
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+    let donor = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, &db);
+    let aura = scenario.add_real_card(P0, "Metamorphic Alteration", Zone::Hand, &db);
+    let phase = scenario.add_real_card(P0, "Slip Out the Back", Zone::Hand, &db);
+    let destroy = scenario.add_real_card(P1, "Disenchant", Zone::Hand, &db);
+    let mut runner = scenario.build();
+    runner
+        .cast(aura)
+        .target_object(bear)
+        .copy_target(donor)
+        .resolve();
+    assert_eq!(runner.state().objects[&bear].name, "Llanowar Elves");
+
+    runner.cast(phase).target_object(bear).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(destroy).target_object(aura).commit();
+    assert_eq!(runner.state().stack.len(), 2);
+    for seat in [P0, P1] {
+        runner.state_mut().auto_pass.insert(
+            seat,
+            AutoPassMode::UntilStackEmpty {
+                initial_stack_len: 2,
+                policy: StackResolutionPolicy::Committed,
+            },
+        );
+    }
+    let result = runner.act(GameAction::PassPriority).unwrap();
+    assert!(runner.state().stack.is_empty());
+    // CR 611.3b: Disenchant ends the Aura's copy effect before Slip Out the Back
+    // phases out the same permanent in this action; its earlier name is stale.
+    let aura_left = result
+        .events
+        .iter()
+        .position(|event| {
+            matches!(event,
+                GameEvent::ZoneChanged { object_id, to: Zone::Graveyard, .. } if *object_id == aura
+            )
+        })
+        .expect("Disenchant destroys the Aura");
+    let phased = result
+        .events
+        .iter()
+        .position(|event| {
+            matches!(event,
+                GameEvent::PermanentPhasedOut { object_id, .. } if *object_id == bear
+            )
+        })
+        .expect("Slip Out the Back resolves in the same action");
+    assert!(aura_left < phased);
+    assert_eq!(runner.state().objects[&bear].name, "Grizzly Bears");
+    let expected = [
+        LogSegment::Text("A permanent".into()),
+        LogSegment::Text(" phased out".into()),
+    ];
+    assert_eq!(state_rows(&result), [expected.as_slice()]);
+}
+
+#[test]
 fn player_phasing_timeline_follows_real_resolution_and_untap() {
     let db = CardDatabase::from_integration_fixture_cached().unwrap();
     let mut scenario = GameScenario::new();
@@ -398,8 +468,8 @@ fn four_player_commander_timeline_census_with_ten_phasing_tokens() {
         GameEvent::TurnStarted { player_id: P1, turn_number } if *turn_number == turn + 1)));
     assert_eq!(transitions, 10);
     assert_eq!(
-        lookups, 10,
-        "one keyed label lookup per transition, unrelated permanents are not visited"
+        lookups, 20,
+        "two keyed label lookups per transition; unrelated permanents are not visited"
     );
     assert_eq!(
         rows.len(),

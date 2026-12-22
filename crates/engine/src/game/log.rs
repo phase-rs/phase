@@ -10,7 +10,7 @@ use crate::types::game_state::{
     FaceState, GameState, StackEntry, StackEntryKind, StackObjectClass, StackReportDebt,
     ZoneChangeRecord,
 };
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::log::{
     GameLogEntry, LogBoundary, LogCategory, LogImportance, LogPresentation, LogSegment, LogTone,
     LogVisibility,
@@ -287,19 +287,24 @@ impl<'a> BatchIndex<'a> {
     }
 
     fn index_failure_subjects(&mut self, before: &'a GameState, after: &'a GameState) {
-        if self.failed_entries.is_empty() {
+        let mut remaining = self.failed_entries.len();
+        if remaining == 0 {
             return;
         }
         for entry in before
             .resolving_stack_entry
             .iter()
-            .chain(before.stack.iter())
+            .chain(before.stack.iter().rev())
         {
-            if let Some(slot) = self.failed_entries.get_mut(&entry.id) {
+            if let Some(slot @ None) = self.failed_entries.get_mut(&entry.id) {
                 *slot = Some(StackEvidence {
                     entry,
                     placed_at: None,
                 });
+                remaining -= 1;
+                if remaining == 0 {
+                    return;
+                }
             }
         }
         let mut pushes = HashMap::new();
@@ -367,7 +372,7 @@ impl<'a> BatchIndex<'a> {
                 self.failed_entries
                     .values()
                     .flatten()
-                    .map(|evidence| evidence.entry.source_id),
+                    .map(|evidence| stack_log_source(evidence.entry)),
             )
             .collect();
         if subjects.is_empty() {
@@ -412,14 +417,24 @@ impl<'a> BatchIndex<'a> {
         let move_before = self.previous_move(id, index);
         if change_before.is_none() && move_before.is_none() {
             let object = timeline_object(before, id)?;
-            // CR 707.2: a copy effect can change public characteristics without
-            // moving or turning a permanent. A batch-start label is not a proof
-            // once such an effect has run in this batch.
-            let copy_may_have_renamed = object.zone == Zone::Battlefield
-                && self.first_copy.is_some_and(|copy| copy < index);
-            return (admissible_zone(object.zone) && !object.face_down && !copy_may_have_renamed)
-                .then(|| named_card(id, &object.name))
-                .flatten();
+            if !admissible_zone(object.zone) || object.face_down {
+                return None;
+            }
+            // CR 707.2 + CR 611.3b: a copy can change or end without its
+            // recipient changing faces or zones. If the snapshots disagree,
+            // neither one supplies the name at an intermediate occurrence.
+            if object.zone == Zone::Battlefield
+                && (self.first_copy.is_some_and(|copy| copy < index)
+                    || timeline_object(after, id).is_none_or(|settled| {
+                        settled.zone != object.zone
+                            || settled.face_down
+                            || settled.incarnation != object.incarnation
+                            || settled.name != object.name
+                    }))
+            {
+                return None;
+            }
+            return named_card(id, &object.name);
         }
 
         // Read a later face only across an uninterrupted public stretch. Exile
@@ -503,7 +518,7 @@ impl<'a> BatchIndex<'a> {
     ) -> Option<(LogSegment, StackObjectClass)> {
         let evidence = self.failed_entries.get(&id)?.as_ref()?;
         let entry = evidence.entry;
-        let source = entry.source_id;
+        let source = stack_log_source(entry);
         let label = match &entry.kind {
             StackEntryKind::Spell {
                 casting_variant, ..
@@ -572,12 +587,7 @@ impl<'a> BatchIndex<'a> {
                 self.public_stack_ability_source(source, incarnation, index, before, after)
             }
             StackEntryKind::KeywordAction { action } => {
-                let pin = match action {
-                    KeywordAction::Equip { equipment, .. } => equipment,
-                    KeywordAction::Crew { source, .. }
-                    | KeywordAction::Saddle { source, .. }
-                    | KeywordAction::Station { source, .. } => source,
-                };
+                let pin = keyword_source(action);
                 self.public_stack_ability_source(
                     source,
                     Some(pin.incarnation),
@@ -605,6 +615,24 @@ impl<'a> BatchIndex<'a> {
             return None;
         }
         self.public_card_at(source, index, None, before, after)
+    }
+}
+
+fn keyword_source(action: &KeywordAction) -> ObjectIncarnationRef {
+    match action {
+        KeywordAction::Equip { equipment, .. } => *equipment,
+        KeywordAction::Crew { source, .. }
+        | KeywordAction::Saddle { source, .. }
+        | KeywordAction::Station { source, .. } => *source,
+    }
+}
+
+fn stack_log_source(entry: &StackEntry) -> ObjectId {
+    // CR 707.10b: the copy keeps this payload's source even when its
+    // presentation-independent stack source ID is the copy itself.
+    match &entry.kind {
+        StackEntryKind::KeywordAction { action } => keyword_source(action).object_id,
+        _ => entry.source_id,
     }
 }
 
@@ -4743,7 +4771,6 @@ mod tests {
     #[test]
     fn public_fact_paused_adventure_fizzle_uses_the_stack_face() {
         use crate::types::game_state::CastingVariant;
-        use crate::types::identifiers::ObjectIncarnationRef;
 
         let mut before = GameState::new_two_player(42);
         let card_id = CardId(1);
@@ -4791,6 +4818,49 @@ mod tests {
             [
                 named_card(id, "Stomp").unwrap(),
                 text(" doesn't resolve: all its targets are illegal"),
+            ]
+        );
+    }
+
+    #[test]
+    fn public_fact_copied_equip_failure_names_the_equipment_not_the_copy_id() {
+        let mut state = GameState::new_two_player(42);
+        let player = PlayerId(0);
+        let blade = create_object(
+            &mut state,
+            CardId(1),
+            player,
+            "Bonesplitter".into(),
+            Zone::Battlefield,
+        );
+        let bear = create_object(
+            &mut state,
+            CardId(2),
+            player,
+            "Grizzly Bears".into(),
+            Zone::Battlefield,
+        );
+        let action = KeywordAction::equip(&state.objects[&blade], &state.objects[&bear]);
+        let copy = ObjectId(99);
+        state.stack.push_back(StackEntry {
+            id: copy,
+            source_id: copy,
+            controller: player,
+            kind: StackEntryKind::KeywordAction { action },
+        });
+        let entries = resolve_log_entries(
+            &[GameEvent::StackResolved {
+                object_id: copy,
+                outcome: StackResolutionOutcome::AllTargetsIllegal,
+            }],
+            &state,
+            &state,
+        );
+        assert_eq!(
+            entries[0].segments,
+            [
+                card_seg(&state, blade),
+                text("'s ability doesn't resolve: all its targets are illegal"),
             ]
         );
     }
