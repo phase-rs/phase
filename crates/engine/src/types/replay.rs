@@ -52,7 +52,28 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// that removes an open explore prompt's chooser while the game continues; or
 /// an explore whose counter waits on a replacement order choice (CR 616.1) (see
 /// `EXPLORE_COMPLETION_FORMAT_VERSION`).
-pub const REPLAY_FORMAT_VERSION: u32 = 12;
+/// Version 13 installs an equip from a token's own text once (CR 111.3, CR
+/// 113.2c). Recordings from format 5 on (v0.127.0, when layer 6 began comparing
+/// only granted abilities) also granted it again through the token's own
+/// static, as a later, granted instance. Formats 2–4 deduplicated against the
+/// whole list, which may have collapsed it; the reader cannot tell, so it
+/// treats them the same. Version 13 also reads "… are Equipment in addition to
+/// their other types and have … equip {N}" grants that older builds dropped or
+/// read twice, and gives Covert Sunglasses its equip. `ReplayPlayer` rejects a
+/// format 2–12 recording at an activation, or a mana ability selection, on a
+/// token or copy whose own abilities include an equip: at or after its first
+/// equip ability while anything grants it an ability, past the end of its list
+/// otherwise, and at every index once its own abilities were removed. While
+/// such a grant is in play it also rejects one at or after an object's first
+/// granted equip (see `EQUIP_NUMBERING_FORMAT_VERSION`). Other abilities replay
+/// as before.
+pub const REPLAY_FORMAT_VERSION: u32 = 13;
+
+/// First format version whose equip abilities are numbered as this engine
+/// numbers them: a token's equip from its own text is one ability instance,
+/// and an "are Equipment … and have … equip {N}" grant installs each equip once
+/// (CR 111.3, CR 113.2c, CR 702.6a).
+pub const EQUIP_NUMBERING_FORMAT_VERSION: u32 = 13;
 
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;

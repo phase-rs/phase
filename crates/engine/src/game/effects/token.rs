@@ -1308,13 +1308,7 @@ fn take_intrinsic_equip_abilities(
         for modification in std::mem::take(&mut static_def.modifications) {
             match modification {
                 ContinuousModification::GrantAbility { definition }
-                    if matches!(
-                        definition.effect.as_ref(),
-                        Effect::Attach {
-                            attachment: TargetFilter::SelfRef,
-                            ..
-                        }
-                    ) =>
+                    if is_intrinsic_equip_grant(&definition) =>
                 {
                     taken.push(*definition);
                 }
@@ -1323,6 +1317,21 @@ fn take_intrinsic_equip_abilities(
         }
     }
     taken
+}
+
+/// CR 702.6a + CR 111.3: whether `definition` is a self-attaching equip
+/// ability ("Attach this to target creature you control"), the shape
+/// `take_intrinsic_equip_abilities` moves out of a spec token's statics. Also
+/// read by `game::replay` to find objects whose old-format ability numbering
+/// differs, so the selection and that check cannot drift apart.
+pub(crate) fn is_intrinsic_equip_grant(definition: &AbilityDefinition) -> bool {
+    matches!(
+        definition.effect.as_ref(),
+        Effect::Attach {
+            attachment: TargetFilter::SelfRef,
+            ..
+        }
+    )
 }
 
 /// CR 111.3 + CR 702.5a: Extract the unconditional intrinsic `Enchant`

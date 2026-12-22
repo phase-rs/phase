@@ -15,19 +15,22 @@ use thiserror::Error;
 
 use crate::database::{CardDatabase, ComboTable};
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::types::ability::{Effect, EffectKind, ResolvedAbility};
+use crate::types::ability::{
+    AbilityDefinition, AbilityProvenance, AbilityTag, CharacteristicSetRef, ContinuousModification,
+    Effect, EffectKind, ResolvedAbility,
+};
 use crate::types::actions::GameAction;
 use crate::types::events::{EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
     GameState, PendingCounterPostAction, PriorityPassingMode, WaitingFor,
 };
-use crate::types::identifiers::{ObjectIncarnationRef, LEGACY_INCARNATION};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
+    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
@@ -35,14 +38,17 @@ use crate::types::resolution::ResolutionFrame;
 use crate::types::triggers::{TriggerEventKey, TriggerMode};
 use crate::types::zones::Zone;
 
+use super::casting::activated_ability_definitions;
 use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
+use super::effects::token::is_intrinsic_equip_grant;
 use super::engine::{
     apply, apply_interaction, apply_verified_ai_priority_pass, pre_owned_pass_reads_differently,
     priority_window_holder, resolve_all_ready_access, resolve_all_ready_prefix, start_game,
     start_game_winner_plays_first, start_game_with_starting_player, ResolveAllReadyAccess,
 };
+use super::game_object::GameObject;
 use super::match_flow::game_on_board;
 use super::trigger_index::keys_from_trigger_def;
 use super::{players, priority, turn_control};
@@ -401,6 +407,7 @@ impl ReplayPlayer {
             .enumerate()
         {
             admit_recorded_pass(self.log.format_version, &state, recorded)?;
+            reject_pre_equip_numbering_activation(self.log.format_version, &state, recorded)?;
             let game_before = game_on_board(&state);
             let first_strike_done_before = state
                 .combat
@@ -1056,6 +1063,195 @@ fn reject_pre_explore_completion_recording(
         }),
         None => Ok(()),
     }
+}
+
+/// The `(source, ability index)` a recorded action names in its source's
+/// activated-ability list (`casting::activated_ability_definitions`), which
+/// numbers mana and non-mana abilities in one index space. The two recorded
+/// carriers of such an index are `GameAction::ActivateAbility.ability_index`
+/// and `ManaSourceSelection.ability_index` (in `TapLandForMana` and
+/// `ActivateManaSource`); a new carrier must be added here.
+fn recorded_ability_slot(action: &GameAction) -> Option<(ObjectId, usize)> {
+    match action {
+        GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            ..
+        } => Some((*source_id, *ability_index)),
+        GameAction::TapLandForMana { selection, .. }
+        | GameAction::ActivateManaSource { selection } => selection
+            .ability_index
+            .map(|index| (selection.source.object_id, index)),
+        // Every other action names no activated-ability index: `Equip` builds
+        // its ability without one, and other `index` fields index
+        // engine-authored prompt lists (as `GameAction::payment_mode_mut`
+        // selects its few carriers).
+        _ => None,
+    }
+}
+
+/// CR 702.6a: an equip ability, by its keyword tag or by its self-attaching
+/// effect. The union only moves an equip boundary earlier, so it fails safe.
+fn is_equip_slot(definition: &AbilityDefinition) -> bool {
+    definition.ability_tag == Some(AbilityTag::Equip) || is_intrinsic_equip_grant(definition)
+}
+
+/// CR 111.3 + CR 707.2: whether `object`'s own copiable abilities include a
+/// self-attaching equip — a spec token whose creating text gave it equip, or a
+/// layer-1 copy whose copied values carry one (a token copy takes the token's
+/// body as its own abilities). Older formats could grant such an equip a
+/// second time through the token's own static. A copy effect that cannot be
+/// found counts as a holder (fail closed).
+fn holds_own_equip(state: &GameState, object: &GameObject) -> bool {
+    if object.is_token && object.base_abilities.iter().any(is_intrinsic_equip_grant) {
+        return true;
+    }
+    match object.characteristic_set() {
+        CharacteristicSetRef::Own => false,
+        CharacteristicSetRef::Copied(copy) => {
+            let Some(ContinuousModification::CopyValues { values, .. }) = state
+                .transient_continuous_effects
+                .iter()
+                .find(|effect| effect.id == copy.continuous_effect_id)
+                .and_then(|effect| effect.modifications.get(copy.modification_index))
+            else {
+                return true;
+            };
+            values.abilities.iter().any(is_intrinsic_equip_grant)
+        }
+    }
+}
+
+/// CR 205.3g + CR 702.6a: whether `modifications` both make their recipient an
+/// Equipment and grant it an equip ability ("… are Equipment in addition to
+/// their other types and have … equip {N}"), the grant shape whose reading
+/// changed in replay format 13.
+fn grants_equipment_and_equip(modifications: &[ContinuousModification]) -> bool {
+    let adds_equipment = modifications.iter().any(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::AddSubtype { subtype } if subtype == "Equipment"
+        )
+    });
+    let grants_equip = modifications.iter().any(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::GrantAbility { definition } if is_equip_slot(definition)
+        )
+    });
+    adds_equipment && grants_equip
+}
+
+/// Whether a static on the battlefield (granted statics included) or a
+/// transient continuous effect carries the "are Equipment … and have … equip"
+/// grant shape. The transient scan only fails safe: the cards of this shape
+/// grant through statics on the battlefield.
+fn equip_grant_shape_in_play(state: &GameState) -> bool {
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .any(|object| {
+            object
+                .static_definitions
+                .iter_all()
+                .any(|definition| grants_equipment_and_equip(&definition.modifications))
+        })
+        || state
+            .transient_continuous_effects
+            .iter()
+            .any(|effect| grants_equipment_and_equip(&effect.modifications))
+}
+
+fn equip_numbering_refusal(index: usize, name: &str) -> String {
+    format!(
+        "recording predates replay format version {EQUIP_NUMBERING_FORMAT_VERSION}: it uses \
+         ability {index} of {name}, which older formats may have numbered differently; they \
+         could give a token's own equip a second, granted instance, and read some \"are \
+         Equipment … and equip\" grants differently (CR 113.2c, CR 702.6a)"
+    )
+}
+
+/// CR 113.2c + CR 702.6a: a recording older than
+/// `EQUIP_NUMBERING_FORMAT_VERSION` names an activated ability by its index in
+/// the source's list, and that list changed in format 13 in two places.
+///
+/// - A token (or a copy of one, CR 707.2) whose own text gives it equip had that
+///   equip once as its own ability and again as a granted instance from its own
+///   static, after its characteristic abilities (CR 613.1f). Covert Sunglasses
+///   also gained its equip. With anything granting the object an ability, the
+///   old duplicate may sort among the granted slots, so every index at or after
+///   its first equip is refused; with nothing granted, only an index past the
+///   current list (the old duplicate's slot) is; once its own abilities were
+///   removed (CR 613.1f) its old suffix order is undecidable, so every index is.
+/// - "… are Equipment … and have … equip {N}" grants now install an equip older
+///   builds dropped or read twice. While such a grant is in play, an index at or
+///   after an object's first granted equip (CR 613.7a orders the granted slots)
+///   may name a different ability, and is refused.
+///
+/// Indices before those boundaries name the same ability in both formats. The
+/// check reads the pre-action state, which is the list the index was recorded
+/// against (as `admit_recorded_pass` does); applying first would let a shifted
+/// index resolve a different ability.
+fn reject_pre_equip_numbering_activation(
+    format_version: Option<u32>,
+    state: &GameState,
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    // A current recording (or one with no version, which `load` rejects)
+    // numbers abilities as this engine does.
+    if format_version.is_none_or(|version| version >= EQUIP_NUMBERING_FORMAT_VERSION) {
+        return Ok(());
+    }
+    let Some((source_id, index)) = recorded_ability_slot(&recorded.action) else {
+        return Ok(());
+    };
+    // A missing source is rejected by `apply`, which the loop reports as a desync.
+    let Some(object) = state.objects.get(&source_id) else {
+        return Ok(());
+    };
+    let slots = activated_ability_definitions(state, source_id);
+    let equip_slots: Vec<usize> = slots
+        .iter()
+        .filter(|(_, definition)| is_equip_slot(definition))
+        .map(|(slot, _)| *slot)
+        .collect();
+    let first_granted_equip = equip_slots
+        .iter()
+        .copied()
+        .find(|slot| object.activated_ability_provenance(*slot) == AbilityProvenance::Granted);
+
+    let own_equip_numbering_differs = holds_own_equip(state, object) && {
+        let has_granted_slot = slots.iter().any(|(slot, _)| {
+            object.activated_ability_provenance(*slot) == AbilityProvenance::Granted
+        });
+        let has_characteristic_equip = equip_slots.iter().any(|slot| {
+            matches!(
+                object.activated_ability_provenance(*slot),
+                AbilityProvenance::Characteristic(_)
+            )
+        });
+        if !has_characteristic_equip {
+            // CR 613.1f: its own abilities were removed; refuse every index.
+            true
+        } else if has_granted_slot {
+            equip_slots.first().is_some_and(|first| index >= *first)
+        } else {
+            // Nothing grants it an ability: the list is the old one without
+            // the old duplicate, which was its last slot.
+            index >= slots.len()
+        }
+    };
+    let grant_numbering_differs =
+        first_granted_equip.is_some_and(|first| index >= first) && equip_grant_shape_in_play(state);
+
+    if own_equip_numbering_differs || grant_numbering_differs {
+        return Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: equip_numbering_refusal(index, &object.name),
+        });
+    }
+    Ok(())
 }
 
 /// Verify owned passes against the pre-action window. Only untyped passes

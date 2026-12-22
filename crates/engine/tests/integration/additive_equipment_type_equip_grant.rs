@@ -78,17 +78,22 @@ use engine::game::combat::has_cant_be_blocked_static;
 use engine::game::game_object::AttachTarget;
 use engine::game::mana_sources::activatable_mana_source_selections;
 use engine::game::object_reads::Reader;
+use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityCost, AbilityTag, Effect, TargetRef};
+use engine::types::ability::{AbilityCost, AbilityTag, CharacteristicSetRef, Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::replay::{
+    ReplayHeader, ReplayLog, EQUIP_NUMBERING_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+};
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db as load_db;
@@ -1204,4 +1209,494 @@ fn armed_with_proof_investigates_two_clues_with_one_equip_each() {
     assert_eq!(mana_left(&runner, P0), 0, "equip {{2}} was paid");
     assert_eq!(power_toughness(&runner, bear), (Some(4), Some(2)));
     assert_eq!(runner.state().objects[&other].attached_to, None);
+}
+
+// ---------------------------------------------------------------------------
+// Replay format 13: an older recording is refused where this change renumbers
+// an object's abilities (`ReplayPlayer`'s equip-numbering check). The released
+// v0.148.0 recordings are in `token_equip_replay_released_writer.rs`; these rows
+// cover the shapes no released recording carries.
+// ---------------------------------------------------------------------------
+
+/// The last replay format whose equips may be numbered differently.
+const OLD: u32 = EQUIP_NUMBERING_FORMAT_VERSION - 1;
+/// The current replay format.
+const NEW: u32 = REPLAY_FORMAT_VERSION;
+
+/// A recording stamped with replay format `format` holding `actions`.
+fn log_at(format: u32, actions: Vec<(PlayerId, GameAction)>) -> ReplayLog {
+    let mut log = ReplayLog::new(ReplayHeader {
+        accepted_registrations: None,
+        format_config: FormatConfig::standard(),
+        match_config: Default::default(),
+        player_count: 2,
+        first_player: Some(0),
+        seed: 42,
+        deck_data: None,
+    });
+    log.format_version = Some(format);
+    for (actor, action) in actions {
+        log.push_action(actor, action);
+    }
+    log
+}
+
+/// Replays P0's `action`, recorded at replay format `format`, from the
+/// runner's current state through `ReplayPlayer::seek`.
+fn replay_one(
+    runner: &GameRunner,
+    format: u32,
+    action: GameAction,
+) -> Result<GameState, ReplayError> {
+    let mut player = ReplayPlayer::from_test_checkpoint(
+        log_at(format, vec![(P0, action)]),
+        runner.state().clone(),
+    );
+    player.seek(1).cloned()
+}
+
+fn activation(source: ObjectId, index: usize) -> GameAction {
+    GameAction::ActivateAbility {
+        source_id: source,
+        ability_index: index,
+        payment_mode: CastPaymentMode::Auto,
+    }
+}
+
+/// The replay stopped at its one action with the format-13 compatibility
+/// error.
+fn assert_equip_numbering_refusal(result: Result<GameState, ReplayError>) {
+    match result {
+        Err(ReplayError::Desync { index: 0, message })
+            if message.contains(&format!(
+                "replay format version {EQUIP_NUMBERING_FORMAT_VERSION}"
+            )) && message.contains("which older formats may have numbered differently") => {}
+        Err(other) => panic!("expected the equip-numbering refusal, got {other:?}"),
+        Ok(_) => panic!("the old-format action replayed"),
+    }
+}
+
+/// The replay applied its one action.
+fn assert_replays(result: Result<GameState, ReplayError>) -> GameState {
+    result.unwrap_or_else(|error| panic!("the recording replays: {error:?}"))
+}
+
+/// The activation is pending (a target prompt) or on the stack.
+fn assert_activation_pending(state: &GameState, source: ObjectId) {
+    assert!(
+        matches!(state.waiting_for, WaitingFor::TargetSelection { .. })
+            || state.stack.iter().any(|entry| entry.source_id == source),
+        "the activation was accepted: {:?}",
+        state.waiting_for
+    );
+}
+
+/// P0 casts U.S.Agent, John Walker from hand in main phase 1 and resolves it
+/// and its enters trigger, which creates Sturdy Shield attached to it. `setup`
+/// adds further objects before the game starts. Returns the runner, U.S.Agent,
+/// Sturdy Shield, and `setup`'s value.
+fn us_agent_board<T>(
+    setup: impl FnOnce(&mut GameScenario, &CardDatabase) -> T,
+) -> Option<(GameRunner, ObjectId, ObjectId, T)> {
+    let db = load_db()?;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let agent = scenario
+        .add_creature_to_hand_from_oracle(P0, "U.S.Agent, John Walker", 3, 2, US_AGENT_JOHN_WALKER)
+        .as_legendary()
+        .with_subtypes(vec!["Human", "Soldier", "Hero"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::WhiteBlack],
+            generic: 3,
+        })
+        .id();
+    let extra = setup(&mut scenario, db);
+    let mut runner = scenario.build();
+    add_mana(
+        &mut runner,
+        P0,
+        &[
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ],
+    );
+    runner.cast(agent).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    let shields = p0_tokens_named(&runner, "Sturdy Shield");
+    assert_eq!(shields.len(), 1, "the enters trigger created Sturdy Shield");
+    Some((runner, agent, shields[0], extra))
+}
+
+/// P0 casts `paladin` (Puresteel Paladin, {W}{W}) and resolves it. Cast last,
+/// so its "Whenever an Equipment you control enters" never triggers.
+fn cast_puresteel_paladin(runner: &mut GameRunner, paladin: ObjectId) {
+    add_mana(runner, P0, &[ManaType::White, ManaType::White]);
+    runner.cast(paladin).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(runner);
+    assert_eq!(runner.state().objects[&paladin].zone, Zone::Battlefield);
+}
+
+/// `source`'s granted Puresteel Paladin equip {0}: its one equip costing
+/// nothing, next to its own equip {2}.
+fn puresteel_equip(runner: &GameRunner, source: ObjectId) -> usize {
+    let equips = equip_indices(runner, source);
+    assert_eq!(
+        equips.len(),
+        2,
+        "its own equip and Puresteel Paladin's granted equip"
+    );
+    let free: Vec<usize> = equips
+        .into_iter()
+        .filter(|index| generic_cost(runner, source, *index) == 0)
+        .collect();
+    assert_eq!(free.len(), 1, "one equip {{0}}");
+    free[0]
+}
+
+/// R-C1 (CR 707.2 + CR 113.2c): a Cogwork Assembler token copy of Sturdy Shield
+/// copies the token's equip, so older formats gave the copy the same second,
+/// granted equip as the original. Under Puresteel Paladin an old recording is
+/// refused at the copy's Puresteel equip; the same recording at the current
+/// format plays.
+#[test]
+fn old_replay_refuses_a_cogwork_copy_of_sturdy_shield_at_its_granted_equip() {
+    let Some((mut runner, _agent, shield, (cogwork, paladin))) = us_agent_board(|scenario, db| {
+        let cogwork = scenario.add_real_card(P0, "Cogwork Assembler", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Ornithopter", Zone::Battlefield, db);
+        let paladin = scenario.add_real_card(P0, "Puresteel Paladin", Zone::Hand, db);
+        (cogwork, paladin)
+    }) else {
+        return;
+    };
+    add_mana(&mut runner, P0, &[ManaType::Colorless; 7]);
+    runner.activate(cogwork, 0).target_object(shield).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    let copies: Vec<ObjectId> = p0_tokens_named(&runner, "Sturdy Shield")
+        .into_iter()
+        .filter(|id| *id != shield)
+        .collect();
+    assert_eq!(copies.len(), 1, "Cogwork Assembler made one copy");
+    let copy = copies[0];
+    cast_puresteel_paladin(&mut runner, paladin);
+    let slot = puresteel_equip(&runner, copy);
+    println!(
+        "R-C1 copy characteristic set: {:?}",
+        runner.state().objects[&copy].characteristic_set()
+    );
+
+    assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(copy, slot)));
+    let state = assert_replays(replay_one(&runner, NEW, activation(copy, slot)));
+    assert_activation_pending(&state, copy);
+}
+
+/// R-C2 (CR 707.2): Sculpting Steel ("You may have this artifact enter as a
+/// copy of any artifact on the battlefield.") entering as a copy of Sturdy
+/// Shield holds the Shield's equip through its layer-1 copy values. Under
+/// Puresteel Paladin an old recording is refused at its Puresteel equip; the
+/// same recording at the current format plays.
+#[test]
+fn old_replay_refuses_a_sculpting_steel_copy_of_sturdy_shield_at_its_granted_equip() {
+    let Some((mut runner, _agent, shield, (steel, paladin))) = us_agent_board(|scenario, db| {
+        let steel = scenario.add_real_card(P0, "Sculpting Steel", Zone::Hand, db);
+        scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Ornithopter", Zone::Battlefield, db);
+        let paladin = scenario.add_real_card(P0, "Puresteel Paladin", Zone::Hand, db);
+        (steel, paladin)
+    }) else {
+        return;
+    };
+    add_mana(&mut runner, P0, &[ManaType::Colorless; 3]);
+    runner.cast(steel).replacement_choice(0).resolve();
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::CopyTargetChoice { source_id, valid_targets, .. }
+                if *source_id == steel && valid_targets.contains(&shield)
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(shield)),
+        })
+        .expect("Sculpting Steel copies Sturdy Shield");
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    // Reach guard (probe P2): the copy's abilities come from a layer-1 copy
+    // effect.
+    assert_eq!(runner.state().objects[&steel].name, "Sturdy Shield");
+    assert!(
+        matches!(
+            runner.state().objects[&steel].characteristic_set(),
+            CharacteristicSetRef::Copied(_)
+        ),
+        "{:?}",
+        runner.state().objects[&steel].characteristic_set()
+    );
+    cast_puresteel_paladin(&mut runner, paladin);
+    let slot = puresteel_equip(&runner, steel);
+
+    assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(steel, slot)));
+    let state = assert_replays(replay_one(&runner, NEW, activation(steel, slot)));
+    assert_activation_pending(&state, steel);
+}
+
+/// R-G1 (CR 613.1f + CR 702.6a): under Armed with Proof a Clue's granted equip
+/// {2} follows its own "{2}, Sacrifice this token: Draw a card." Older formats
+/// dropped that equip, so an old recording is refused at it, and still plays
+/// the draw ability before it. At the current format the equip plays.
+#[test]
+fn old_replay_refuses_a_clues_granted_equip_and_plays_its_draw() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let armed = scenario
+        .add_enchantment_to_hand_from_oracle(P0, "Armed with Proof", ARMED_WITH_PROOF)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 2,
+        })
+        .id();
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    let mut runner = scenario.build();
+    add_mana(
+        &mut runner,
+        P0,
+        &[ManaType::White, ManaType::Colorless, ManaType::Colorless],
+    );
+    runner.cast(armed).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    let clue = tokens_with_subtype(&runner, P0, "Clue")[0];
+    let equip = equip_indices(&runner, clue)[0];
+    let draw = draw_indices(&runner, clue)[0];
+    assert!(draw < equip, "the Clue's own ability comes first");
+    add_mana(&mut runner, P0, &[ManaType::Colorless, ManaType::Colorless]);
+
+    assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(clue, equip)));
+    // Paired positive: the same old format replays the index before the shift.
+    assert_replays(replay_one(&runner, OLD, activation(clue, draw)));
+    let state = assert_replays(replay_one(&runner, NEW, activation(clue, equip)));
+    assert_activation_pending(&state, clue);
+}
+
+/// R-G2 (CR 613.1f): under Dan Lewis, Sol Ring's printed "{T}: Add {C}{C}." is
+/// index 0 and its granted equip {1} follows. An old recording of the mana
+/// ability replays (the check reads the mana selection's index and lets it
+/// through); one of the granted equip is refused.
+#[test]
+fn old_replay_refuses_sol_rings_granted_equip_and_plays_its_mana_ability() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let dan = scenario
+        .add_creature_to_hand_from_oracle(P0, "Dan Lewis", 2, 2, DAN_LEWIS)
+        .as_legendary()
+        .with_subtypes(vec!["Human"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .id();
+    let ring = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, &[ManaType::Red, ManaType::Colorless]);
+    runner.cast(dan).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    let equips = equip_indices(&runner, ring);
+    assert_eq!(equips.len(), 1, "Sol Ring has Dan Lewis's equip {{1}}");
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| selection.source.object_id == ring)
+        .expect("Sol Ring's mana ability is offered");
+    // Reach guard: the selection names slot 0, before the granted equip.
+    assert_eq!(selection.ability_index, Some(0));
+    assert!(equips[0] > 0);
+
+    assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(ring, equips[0])));
+    let pool_before = mana_left(&runner, P0);
+    let state = assert_replays(replay_one(
+        &runner,
+        OLD,
+        GameAction::ActivateManaSource { selection },
+    ));
+    assert_eq!(
+        state.players[P0.0 as usize].mana_pool.total(),
+        pool_before + 2,
+        "Sol Ring added {{C}}{{C}}"
+    );
+}
+
+/// R-G3 (CR 613.1f): under Arterial Alchemy an old recording is refused at a
+/// Blood token's granted equip {2}; at the current format it plays.
+#[test]
+fn old_replay_refuses_a_bloods_granted_equip() {
+    let Some((mut runner, _alchemy, _bear, ())) = alchemy_board(|_, _| ()) else {
+        return;
+    };
+    let blood = only_blood(&runner);
+    let equip = equip_indices(&runner, blood)[0];
+    add_mana(&mut runner, P0, &[ManaType::Colorless, ManaType::Colorless]);
+
+    assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(blood, equip)));
+    let state = assert_replays(replay_one(&runner, NEW, activation(blood, equip)));
+    assert_activation_pending(&state, blood);
+}
+
+/// Sturdy Shield's board with Ensoul Artifact ("Enchant artifact" / "Enchanted
+/// artifact is a creature with base power and toughness 5/5 in addition to its
+/// other types."), Darksteel Mutation and Cryptolith Rite ("Creatures you
+/// control have "{T}: Add one mana of any color."") in P0's hand, and library
+/// cards for the turns ahead. Ensoul Artifact is cast on the Shield. Returns
+/// the runner, the Shield, Darksteel Mutation and Cryptolith Rite.
+fn ensouled_shield_board() -> Option<(GameRunner, ObjectId, ObjectId, ObjectId)> {
+    let (mut runner, _agent, shield, (ensoul, mutation, rite)) = us_agent_board(|scenario, db| {
+        let ensoul = scenario.add_real_card(P0, "Ensoul Artifact", Zone::Hand, db);
+        let mutation = scenario.add_real_card(P0, "Darksteel Mutation", Zone::Hand, db);
+        let rite = scenario.add_real_card(P0, "Cryptolith Rite", Zone::Hand, db);
+        for player in [P0, P1] {
+            for _ in 0..2 {
+                scenario.add_real_card(player, "Grizzly Bears", Zone::Library, db);
+            }
+        }
+        (ensoul, mutation, rite)
+    })?;
+    add_mana(&mut runner, P0, &[ManaType::Blue, ManaType::Colorless]);
+    runner.cast(ensoul).target_object(shield).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert!(
+        runner.state().objects[&shield]
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature),
+        "reach: Ensoul Artifact animated the Shield"
+    );
+    Some((runner, shield, mutation, rite))
+}
+
+/// P0 casts Cryptolith Rite and resolves it.
+fn cast_cryptolith_rite(runner: &mut GameRunner, rite: ObjectId) {
+    add_mana(runner, P0, &[ManaType::Green, ManaType::Colorless]);
+    runner.cast(rite).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(runner);
+    assert_eq!(runner.state().objects[&rite].zone, Zone::Battlefield);
+}
+
+/// CR 302.6: a creature taps for a mana ability only once its controller has
+/// controlled it continuously since their most recent turn began, so the
+/// animated Shield waits for P0's next precombat main phase.
+fn advance_to_own_next_precombat_main(runner: &mut GameRunner) {
+    advance_to_own_next_upkeep(runner);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_settled(runner);
+}
+
+/// The engine-authored mana selection for `source`'s granted Cryptolith Rite
+/// ability.
+fn rite_selection(
+    runner: &GameRunner,
+    source: ObjectId,
+) -> engine::types::mana::ManaSourceSelection {
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| selection.source.object_id == source)
+        .expect("the animated Shield's Cryptolith Rite ability is offered");
+    assert!(
+        selection.ability_index.is_some(),
+        "the selection names an ability slot"
+    );
+    selection
+}
+
+/// R-M1 (CR 613.1f + CR 613.7a): with Ensoul Artifact and Cryptolith Rite the
+/// animated Sturdy Shield's granted mana ability follows its equip. Older
+/// formats could sort the Shield's duplicate equip before the Rite's grant, so
+/// an old recording of that mana ability is refused before `apply`; at the
+/// current format it taps the Shield for one mana.
+#[test]
+fn old_replay_refuses_a_granted_mana_ability_after_sturdy_shields_equip() {
+    let Some((mut runner, shield, _mutation, rite)) = ensouled_shield_board() else {
+        return;
+    };
+    cast_cryptolith_rite(&mut runner, rite);
+    advance_to_own_next_precombat_main(&mut runner);
+    assert_eq!(
+        equip_indices(&runner, shield).len(),
+        1,
+        "the Shield's own equip"
+    );
+    let selection = rite_selection(&runner, shield);
+
+    assert_equip_numbering_refusal(replay_one(
+        &runner,
+        OLD,
+        GameAction::ActivateManaSource {
+            selection: selection.clone(),
+        },
+    ));
+    let pool_before = mana_left(&runner, P0);
+    let state = assert_replays(replay_one(
+        &runner,
+        NEW,
+        GameAction::ActivateManaSource { selection },
+    ));
+    assert!(state.objects[&shield].tapped, "the Shield was tapped");
+    assert_eq!(
+        state.players[P0.0 as usize].mana_pool.total(),
+        pool_before + 1,
+        "Cryptolith Rite's ability added one mana"
+    );
+}
+
+/// R-R1 (CR 613.1f): Darksteel Mutation ("… and it loses all other abilities
+/// …") removes the animated Shield's own abilities before Cryptolith Rite grants
+/// it a mana ability. Whether the old format still granted the duplicate equip
+/// after that removal cannot be told, so an old recording is refused at every
+/// index of the Shield (fail closed); at the current format it plays.
+#[test]
+fn old_replay_refuses_every_index_once_sturdy_shields_abilities_are_removed() {
+    let Some((mut runner, shield, mutation, rite)) = ensouled_shield_board() else {
+        return;
+    };
+    add_mana(&mut runner, P0, &[ManaType::White, ManaType::Colorless]);
+    runner.cast(mutation).target_object(shield).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    cast_cryptolith_rite(&mut runner, rite);
+    advance_to_own_next_precombat_main(&mut runner);
+    // Reach guard: no equip remains on the Shield, and the Rite's grant does.
+    assert!(equip_indices(&runner, shield).is_empty());
+    let selection = rite_selection(&runner, shield);
+
+    assert_equip_numbering_refusal(replay_one(
+        &runner,
+        OLD,
+        GameAction::ActivateManaSource {
+            selection: selection.clone(),
+        },
+    ));
+    let state = assert_replays(replay_one(
+        &runner,
+        NEW,
+        GameAction::ActivateManaSource { selection },
+    ));
+    assert!(state.objects[&shield].tapped, "the Shield was tapped");
 }
