@@ -4803,6 +4803,100 @@ const PLANE_TEXT: &str = "When you planeswalk to The Maelstrom and at the beginn
 const FISH_TEXT: &str = "(Gain the next level as a sorcery to add its ability.)\nAt the beginning of your upkeep, look at the top card of your library. You may reveal it if it's a land card. Create a 1/1 blue Fish creature token if you revealed it this way. Then draw a card.\n{G}{U}: Level 2\nIf you would create a Fish token, create a 3/3 blue Shark creature token instead.\n{2}{G}{U}: Level 3\nIf you would create a Shark token, create an 8/8 blue Octopus creature token instead.";
 
 #[test]
+fn passive_reveal_binding_watchtower_uses_the_adjacent_object() {
+    let parsed = parse_card(WATCH_TEXT, "Isolated Watchtower", &[], &["Land"]);
+    let scry = &parsed.abilities[1];
+    let reveal = scry.sub_ability.as_deref().expect("reveal after scry");
+    assert!(matches!(
+        reveal.effect.as_ref(),
+        Effect::RevealTop {
+            count: 1,
+            player: TargetFilter::Controller
+        }
+    ));
+    let put = reveal.sub_ability.as_deref().expect("move after reveal");
+    assert!(matches!(
+        put.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
+    assert_eq!(
+        put.condition,
+        Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Land],
+                controller: None,
+                properties: vec![FilterProp::HasSupertype {
+                    value: Supertype::Basic
+                }],
+            }),
+            subject: ObjectScope::Target,
+            subject_slot: None,
+            use_lki: false,
+        })
+    );
+}
+
+fn assert_reveal_ledger_transform(
+    name: &str,
+    text: &str,
+    keywords: &[&str],
+    card_types: Vec<CoreType>,
+    additional_filter: Option<FilterProp>,
+) {
+    let parsed = parse_card(text, name, keywords, &["Creature"]);
+    let look = parsed
+        .triggers
+        .iter()
+        .filter_map(|t| t.execute.as_deref())
+        .find(|root| matches!(root.effect.as_ref(), Effect::Dig { .. }))
+        .expect("upkeep look");
+    let reveal = look.sub_ability.as_deref().expect("reveal after look");
+    assert!(reveal.optional && matches!(reveal.effect.as_ref(), Effect::Reveal { .. }));
+    let transform = reveal
+        .sub_ability
+        .as_deref()
+        .expect("transform after reveal");
+    assert!(matches!(
+        transform.effect.as_ref(),
+        Effect::Transform { .. }
+    ));
+    assert_eq!(
+        transform.condition,
+        Some(AbilityCondition::RevealedHasCardType {
+            card_types,
+            additional_filter,
+            subtype_filter: None,
+        }),
+        "{name}"
+    );
+}
+
+#[test]
+fn passive_reveal_binding_runo_uses_the_ledger_with_mana_value() {
+    assert_reveal_ledger_transform(
+        "Runo Stromkirk",
+        "Flying\nWhen Runo enters, put up to one target creature card from your graveyard on top of your library.\nAt the beginning of your upkeep, look at the top card of your library. You may reveal that card. If a creature card with mana value 6 or greater is revealed this way, transform Runo.",
+        &["Flying"],
+        vec![CoreType::Creature],
+        Some(FilterProp::Cmc { comparator: Comparator::GE, value: QuantityExpr::Fixed { value: 6 } }),
+    );
+}
+
+#[test]
+fn passive_reveal_binding_delver_uses_the_ledger_with_both_types() {
+    assert_reveal_ledger_transform(
+        "Delver of Secrets",
+        "At the beginning of your upkeep, look at the top card of your library. You may reveal that card. If an instant or sorcery card is revealed this way, transform this creature.",
+        &[],
+        vec![CoreType::Instant, CoreType::Sorcery],
+        None,
+    );
+}
+
+#[test]
 fn single_top_reveal_guards_bind_the_immediate_result() {
     let cases = [
         (
@@ -4922,6 +5016,7 @@ fn single_top_reveal_refuses_unbound_guards() {
 fn single_top_reveal_consumes_the_whole_description_and_guard() {
     let (gate, body) = conditions::single_reveal_guard(
         "If a basic land card is revealed this way, put it onto the battlefield tapped.",
+        conditions::single_reveal_object_condition,
     )
     .unwrap();
     assert_eq!(body, "put it onto the battlefield tapped.");
@@ -4934,6 +5029,10 @@ fn single_top_reveal_consumes_the_whole_description_and_guard() {
         "If a basic land card was revealed this way twice, draw a card.",
         "If a basic land card painted yesterday is revealed this way, draw a card.",
     ] {
-        assert!(conditions::single_reveal_guard(text).is_none(), "{text}");
+        assert!(
+            conditions::single_reveal_guard(text, conditions::single_reveal_object_condition)
+                .is_none(),
+            "{text}"
+        );
     }
 }
