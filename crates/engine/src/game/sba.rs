@@ -2104,6 +2104,15 @@ fn check_sector_designation_wipe(
     waiting: &[crate::game::triggers::PendingTriggerContext],
 ) {
     let _ = events;
+    // Fast path (F4g, wipe half only): with no designation on any permanent
+    // in the snapshot, the wipe loop below clears nothing whatever liveness
+    // says, so skip the liveness scan. `any_performed` stays untouched.
+    let any_designated = battlefield_snapshot
+        .iter()
+        .any(|id| live_battlefield_object(state, id).is_some_and(|obj| obj.sector.is_some()));
+    if !any_designated {
+        return;
+    }
     // Per-check evaluation: liveness is evaluated inside this check (an
     // earlier SBA in the same pass, e.g. CR 704.5i zero loyalty removing the
     // last sculptor, can flip live→dead mid-pass), threading the pass's
@@ -3532,6 +3541,70 @@ mod tests {
         assert!(
             !space_sculptor_is_live(&state, &[]),
             "a resolving spell keeps nothing live even from a sculptor card"
+        );
+    }
+
+    /// CR 702.158b wipe bookkeeping (F4g): `any_performed` flips iff the wipe
+    /// cleared >= 1 designation. A pass with no designations anywhere is a
+    /// silent no-op (the fast path skips the liveness scan); a pass that
+    /// clears a designation reports performed.
+    #[test]
+    fn sector_wipe_any_performed_iff_designation_cleared() {
+        use crate::types::sector::Sector;
+
+        let empty_batch: Vec<crate::game::triggers::PendingTriggerContext> = Vec::new();
+
+        // No designations anywhere: silent no-op, `any_performed` untouched.
+        let mut state = setup();
+        let plain = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Plain".to_string(),
+            Zone::Battlefield,
+        );
+        let snapshot = vec![plain];
+        let mut events = Vec::new();
+        let mut any_performed = false;
+        check_sector_designation_wipe(
+            &mut state,
+            &mut events,
+            &mut any_performed,
+            &snapshot,
+            &empty_batch,
+        );
+        assert!(
+            !any_performed,
+            "a wipe that clears nothing must leave any_performed untouched"
+        );
+
+        // One designation, no live sculptor: cleared and reported.
+        let mut state = setup();
+        let sectored = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Sectoid".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&sectored).unwrap().sector = Some(Sector::Alpha);
+        let snapshot = vec![sectored];
+        let mut events = Vec::new();
+        let mut any_performed = false;
+        check_sector_designation_wipe(
+            &mut state,
+            &mut events,
+            &mut any_performed,
+            &snapshot,
+            &empty_batch,
+        );
+        assert!(
+            any_performed,
+            "a wipe that clears a designation must set any_performed"
+        );
+        assert!(
+            state.objects.get(&sectored).unwrap().sector.is_none(),
+            "guard: the designation was really cleared"
         );
     }
 

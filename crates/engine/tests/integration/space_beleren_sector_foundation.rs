@@ -38,6 +38,11 @@ use engine::types::zones::Zone;
 const CLONE_ORACLE: &str =
     "You may have this creature enter as a copy of any creature on the battlefield.";
 
+// Space Beleren's printed sculptor line (verbatim, MTGJSON 5.3.0+20261124;
+// MTGJSON `keywords` is null for Space Beleren, so the Oracle line is the
+// sole recovery surface for the keyword).
+const SPACE_BELEREN_SCULPTOR_LINE: &str = "Space sculptor (Space Beleren divides the battlefield into alpha, beta, and gamma sectors. If a creature isn't assigned to a sector, its controller assigns it to one. Opponents assign first.)";
+
 // P1-T1: Sector round-trip.
 #[test]
 fn sector_round_trip() {
@@ -124,6 +129,44 @@ fn space_sculptor_keyword_parse() {
             "{text:?}"
         );
     }
+}
+
+// P1-T2 (production half): Space Beleren's printed sculptor reminder line,
+// fed through the real Oracle pipeline with empty MTGJSON keyword names (the
+// production input shape when MTGJSON `keywords` is null), must reach card
+// data as `Keyword::SpaceSculptor` — not just `FromStr`.
+#[test]
+fn space_sculptor_reminder_line_reaches_card_data_through_oracle_pipeline() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let beleren = scenario
+        .add_planeswalker_from_oracle(
+            P0,
+            "Space Beleren",
+            "Beleren",
+            4,
+            SPACE_BELEREN_SCULPTOR_LINE,
+        )
+        .id();
+    let runner = scenario.build();
+    let obj = runner.state().objects.get(&beleren).unwrap();
+    assert!(
+        obj.keywords.contains(&Keyword::SpaceSculptor),
+        "the printed sculptor line must reach card data as Keyword::SpaceSculptor, got {:?}",
+        obj.keywords
+    );
+    assert!(
+        obj.has_keyword(&Keyword::SpaceSculptor),
+        "the sculptor keyword must answer on the live object"
+    );
+    // Honesty pin: the line must not smuggle an Unknown marker alongside.
+    assert!(
+        !obj.keywords
+            .iter()
+            .any(|k| matches!(k, Keyword::Unknown(_))),
+        "no Unknown residue: {:?}",
+        obj.keywords
+    );
 }
 
 // P1-T3: battlefield exit clears the designation (entry is pinned in-crate:

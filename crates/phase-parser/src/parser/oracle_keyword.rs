@@ -627,6 +627,10 @@ fn parse_mtgjson_missing_standalone_keyword_line(
         // standalone keyword line MTGJSON does not surface in its `keywords` array,
         // so it must be recovered from the Oracle line here.
         Keyword::TotemArmor => Some(vec![keyword]),
+        // CR 702.158a: "space sculptor" is a standalone keyword line MTGJSON
+        // does not surface in its `keywords` array (null for Space Beleren),
+        // so it must be recovered from the Oracle line here.
+        Keyword::SpaceSculptor => Some(vec![keyword]),
         // CR 702.22: "Bands with other [quality]" carries the quality in Oracle
         // text; MTGJSON's keyword list has no typed payload to preserve it.
         Keyword::BandsWithOther(_) => Some(vec![keyword]),
@@ -2320,6 +2324,19 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     .is_ok()
     {
         return Some((Keyword::TotemArmor, ""));
+    }
+
+    // CR 702.158a: "space sculptor" is a single two-word keyword. The generic
+    // name/parameter split below would read "space" as the name and drop
+    // "sculptor", so recognize the whole phrase here (mirrors the `umbra
+    // armor` / `totem armor` check above). MTGJSON's `keywords` array is null
+    // for the only printing (Space Beleren), so the Oracle line is the sole
+    // recovery surface (see `parse_mtgjson_missing_standalone_keyword_line`).
+    if all_consuming(tag::<_, _, OracleError<'_>>("space sculptor"))
+        .parse(text)
+        .is_ok()
+    {
+        return Some((Keyword::SpaceSculptor, ""));
     }
 
     if let Ok((quality, _)) = tag::<_, _, OracleError<'_>>("bands with other ").parse(text) {
