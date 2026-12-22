@@ -6273,15 +6273,8 @@ pub(crate) fn handle_discard_for_cost(
     // `events` (including the cost-discard `ZoneChanged` records above) and
     // graveyard-entry observers fire normally.
     //
-    // But when the cast PAUSES on a later mana-payment / target / modal choice
-    // (a non-`Priority` `WaitingFor`), `apply_action` does NOT run the
-    // post-action pipeline over this action's `events` (engine.rs gates the
-    // pipeline on `WaitingFor::Priority`), and the cast lands in a LATER
-    // action whose fresh `events` vector no longer carries these records — so
-    // a "whenever one or more creature cards are put into your graveyard"
-    // observer (Sefris of the Hidden Ways) would under-observe a discard paid
-    // before the remaining mana leg. Mirror the established B2 parking pattern
-    // used by `handle_sacrifice_for_cost`.
+    // When another cost or replacement choice pauses settlement, preserve
+    // the discard events for trigger collection across the continuation.
     park_cost_payment_triggers_if_paused(
         state,
         events,
@@ -8086,6 +8079,7 @@ fn spend_locked_spell_mana(
 ) -> Result<Option<u32>, EngineError> {
     validate_deferred_spell_energy(state, player, pending)?;
     validate_deferred_spell_sacrifices_at_commit(state, player, pending)?;
+    super::engine_casting::begin_spell_payment(state)?;
     stamp_convoked_creatures(state, pending.object_id, &pending.convoked_creatures);
     let resume_at_resolution_depth = state.resolution_stack.len();
     let payment = super::casting::pay_mana_cost_from_pool_with_choices(
@@ -8179,6 +8173,159 @@ fn settle_locked_spell_costs(
     finish_pending_cost_or_cast(state, player, pending, events)
 }
 
+/// CR 118.3 + CR 118.11 + CR 601.2h: count locked demands once.
+/// Only reject a deficit if no payment can replenish the resource. Keep
+/// replacement-sensitive legs in the search even when their amounts are fixed.
+#[derive(Default)]
+struct SpellPaymentResources {
+    life: i64,
+    energy: u64,
+    hand: usize,
+    graveyard: usize,
+    battlefield: usize,
+    evidence: u32,
+    counters: HashMap<crate::types::counter::CounterMatch, u64>,
+    replacements: HashSet<ReplacementEvent>,
+}
+
+impl SpellPaymentResources {
+    fn for_spell(state: &GameState, pending: &PendingCast) -> Self {
+        let mut totals = Self {
+            replacements: super::functioning_abilities::active_replacements(state)
+                .map(|(_, _, definition)| definition.event.clone())
+                .collect(),
+            ..Self::default()
+        };
+        for leg in &pending.unpaid_spell_costs {
+            match &leg.cost {
+                AbilityCost::PayLife {
+                    amount: QuantityExpr::Fixed { value },
+                } => totals.life += i64::from(*value),
+                AbilityCost::PayEnergy {
+                    amount: QuantityExpr::Fixed { value },
+                } => totals.energy += (*value).max(0) as u64,
+                AbilityCost::Discard {
+                    count: QuantityExpr::Fixed { value },
+                    ..
+                } => totals.hand += (*value).max(0) as usize,
+                AbilityCost::ReturnToHand { count, .. } => totals.battlefield += *count as usize,
+                AbilityCost::Exile {
+                    count,
+                    zone,
+                    filter,
+                } if *count != EXILE_COST_ANY_NUMBER => {
+                    match super::cost_payability::exile_cost_effective_zone(*zone, filter.as_ref())
+                    {
+                        Zone::Hand => totals.hand += *count as usize,
+                        Zone::Graveyard => totals.graveyard += *count as usize,
+                        Zone::Battlefield => totals.battlefield += *count as usize,
+                        _ => {}
+                    }
+                }
+                AbilityCost::CollectEvidence { amount } => {
+                    totals.evidence = totals.evidence.saturating_add(*amount);
+                    totals.graveyard += usize::from(*amount > 0);
+                }
+                AbilityCost::RemoveCounter {
+                    count,
+                    counter_type,
+                    ..
+                } => {
+                    *totals.counters.entry(counter_type.clone()).or_default() += u64::from(*count);
+                }
+                _ => {}
+            }
+        }
+        totals
+    }
+
+    fn life_is_additive(&self) -> bool {
+        [
+            ReplacementEvent::LoseLife,
+            ReplacementEvent::LifeReduced,
+            ReplacementEvent::PayLife,
+        ]
+        .iter()
+        .all(|event| !self.replacements.contains(event))
+    }
+
+    fn shortfall(&self, state: &GameState, player: PlayerId, pending: &PendingCast) -> bool {
+        let payer = &state.players[player.0 as usize];
+        // CR 119.4 + CR 107.14: use the shared life total and reserve
+        // energy still owed for replicate.
+        if (self.life_is_additive()
+            && self.life > super::players::team_life_sum(state, player).max(0))
+            || self.energy > u64::from(payer.energy.saturating_sub(pending.unpaid_replicate_energy))
+        {
+            return true;
+        }
+        // CR 122.1: each kind is a separate pool. A fixed filter can
+        // further restrict the available counters at selection time.
+        if !self.replacements.contains(&ReplacementEvent::RemoveCounter)
+            && self.counters.iter().any(|(kind, required)| {
+                let available: u64 = state
+                    .battlefield
+                    .iter()
+                    .filter_map(|id| state.objects.get(id))
+                    .filter(|obj| obj.controller == player)
+                    .map(|obj| {
+                        u64::from(super::casting::removable_counter_count_for_cost_selection(
+                            state,
+                            obj,
+                            kind,
+                            CounterCostSelection::AmongObjects,
+                        ))
+                    })
+                    .sum();
+                *required > available
+            })
+        {
+            return true;
+        }
+        if self.replacements.contains(&ReplacementEvent::Moved) {
+            return false;
+        }
+        let costs = &pending.unpaid_spell_costs;
+        let returns = costs
+            .iter()
+            .any(|leg| matches!(leg.cost, AbilityCost::ReturnToHand { .. }));
+        let discards = costs
+            .iter()
+            .any(|leg| matches!(leg.cost, AbilityCost::Discard { .. }));
+        let available = |zone| {
+            super::casting::find_eligible_exile_for_cost_targets(
+                state,
+                player,
+                pending.object_id,
+                pending.ability.context.granting_object,
+                zone,
+                None,
+            )
+            .len()
+        };
+        (!returns && self.hand > 0 && self.hand > available(ExileCostSourceZone::Hand))
+            || self.battlefield > state.battlefield.len()
+            || (!discards
+                && (self.graveyard > 0
+                    && self.graveyard > available(ExileCostSourceZone::Graveyard)
+                    || (self.evidence > 0
+                        && !super::effects::collect_evidence::can_collect_evidence(
+                            state,
+                            player,
+                            Some(pending.object_id),
+                            self.evidence,
+                        ))))
+    }
+
+    fn independent(&self, cost: &AbilityCost) -> bool {
+        match cost {
+            AbilityCost::PayLife { .. } => self.life_is_additive(),
+            AbilityCost::PayEnergy { .. } => true,
+            _ => false,
+        }
+    }
+}
+
 /// CR 601.2h + CR 733.1: settle the locked obligations. A pause
 /// carries only the remaining obligations and the original mana receipt.
 fn continue_prepaid_spell(
@@ -8199,62 +8346,39 @@ fn continue_prepaid_spell(
     if pending.unpaid_spell_costs.is_empty() {
         return finish_prepaid_spell(state, player, pending, events);
     }
-    if pending
-        .unpaid_spell_costs
-        .iter()
-        .skip(1)
-        .all(|leg| *leg == pending.unpaid_spell_costs[0])
-    {
-        return pay_spell_costs_in_order(state, player, pending, &mut Vec::new(), events);
-    }
-
-    // CR 118.3 + CR 601.2h: when no other leg can supply cards to
-    // these zones, a shortfall is independent of the payment order.
-    // In particular, interleaving identical life taxes with an impossible
-    // exile cannot make it payable. Discard and bounce can supply cards,
-    // so leave those combinations to the ordered trials.
-    if pending.unpaid_spell_costs.iter().all(|leg| {
-        matches!(
-            leg.cost,
-            AbilityCost::PayLife { .. }
-                | AbilityCost::PayEnergy { .. }
-                | AbilityCost::CollectEvidence { .. }
-                | AbilityCost::Exile {
-                    zone: Some(Zone::Hand | Zone::Graveyard),
-                    filter: None,
-                    ..
-                }
-        )
-    }) && pending.unpaid_spell_costs.iter().any(|leg| {
-        matches!(
-            leg.cost,
-            AbilityCost::CollectEvidence { .. } | AbilityCost::Exile { .. }
-        ) && !leg
-            .cost
-            .is_payable_for_spell(state, player, pending.object_id)
-    }) {
+    let resources = SpellPaymentResources::for_spell(state, &pending);
+    if resources.shortfall(state, player, &pending) {
         return Err(unpayable_cost_leg(
             player,
             pending,
-            "Insufficient cards for payment",
+            "Insufficient resources for payment",
         ));
     }
-
+    let independent = pending
+        .unpaid_spell_costs
+        .iter()
+        .filter(|leg| resources.independent(&leg.cost))
+        .count();
     // CR 601.2h: reveal before moving a shared card. Try narrower filters
     // first, retaining the announced order within each group.
     pending
         .unpaid_spell_costs
         .make_contiguous()
         .sort_by_key(|leg| match leg.cost {
-            AbilityCost::Reveal { .. } | AbilityCost::PayLife { .. } => 0,
+            _ if resources.independent(&leg.cost) => 0,
+            AbilityCost::Reveal { .. } | AbilityCost::PayLife { .. } => 1,
             AbilityCost::Discard {
                 filter: Some(_), ..
             }
             | AbilityCost::Exile {
                 filter: Some(_), ..
-            } => 1,
-            _ => 2,
+            } => 2,
+            _ => 3,
         });
+    let dependent = &pending.unpaid_spell_costs.make_contiguous()[independent..];
+    if dependent.windows(2).all(|pair| pair[0] == pair[1]) {
+        return pay_spell_costs_in_order(state, player, pending, &mut Vec::new(), events);
+    }
     // Keep only the branch indices, replaying the prefix on one scratch
     // state per attempt. Always allow a linear pass, even for many identical
     // taxes. Limit the total legs explored by speculative reordering.
@@ -8276,54 +8400,66 @@ fn continue_prepaid_spell(
                 return Ok(waiting);
             }
             Err(EngineError::SpellCastReversed { .. }) => {
-                if !next_payment_order(&pending, &mut path) {
+                if !next_payment_order(&pending, &mut path, independent, &mut budget)? {
                     return Err(EngineError::SpellCastReversed {
                         player,
                         pending: Box::new(pending),
                     });
                 }
-                // Exhaustion isn't proof of an illegal play.
-                budget = budget
-                    .checked_sub(pending.unpaid_spell_costs.len())
-                    .ok_or_else(|| {
-                        EngineError::InvalidAction(
-                            "Spell payment order search limit reached".into(),
-                        )
-                    })?;
+                charge_payment_search(&mut budget, pending.unpaid_spell_costs.len())?;
             }
             Err(error) => return Err(error),
         }
     }
 }
 
-/// Advance the deepest choice with an untried, distinct sibling. Indices
-/// are relative to the unpaid suffix at that depth. Only a failed trial
-/// needs to inspect alternatives, so the usual successful pass is linear.
-fn next_payment_order(pending: &PendingCast, path: &mut Vec<usize>) -> bool {
+// Exhaustion is inconclusive. Charge prefix reconstruction, comparisons
+// and trial replay to the same budget, without limiting the first pass.
+fn charge_payment_search(budget: &mut usize, work: usize) -> Result<(), EngineError> {
+    *budget = budget.checked_sub(work).ok_or_else(|| {
+        EngineError::InvalidAction("Spell payment order search limit reached".into())
+    })?;
+    Ok(())
+}
+
+/// Only branch within the order-sensitive suffix. Indices are relative
+/// to the queue remaining at each decision.
+fn next_payment_order(
+    pending: &PendingCast,
+    path: &mut Vec<usize>,
+    independent: usize,
+    budget: &mut usize,
+) -> Result<bool, EngineError> {
+    if path.len() <= independent {
+        return Ok(false);
+    }
+    charge_payment_search(budget, pending.unpaid_spell_costs.len() - independent)?;
     let mut remaining = pending
         .unpaid_spell_costs
         .iter()
-        .collect::<std::collections::VecDeque<_>>();
-    // Rebuild the tried suffix from the deepest decision back. Once a
-    // sibling is available, earlier decisions need no examination. Every
-    // skipped candidate equals a member of the already tried prefix, so
-    // that prefix never needs to grow during a scan.
-    let mut taken = path
-        .iter()
-        .map(|&index| remaining.remove(index).unwrap())
-        .collect::<Vec<_>>();
-    while let (Some(index), Some(leg)) = (path.pop(), taken.pop()) {
+        .skip(independent)
+        .collect::<VecDeque<_>>();
+    let mut taken = Vec::new();
+    for &index in &path[independent..] {
+        charge_payment_search(budget, index + 1)?;
+        taken.push(remaining.remove(index).unwrap());
+    }
+    while let Some(leg) = taken.pop() {
+        let index = path.pop().unwrap();
+        charge_payment_search(budget, index + 1)?;
         remaining.insert(index, leg);
-        if let Some(next) = (index + 1..remaining.len()).find(|&i| {
-            !remaining
-                .range(..=index)
-                .any(|prior| *prior == remaining[i])
-        }) {
-            path.push(next);
-            return true;
+        'candidate: for i in index + 1..remaining.len() {
+            for prior in remaining.range(..=index) {
+                charge_payment_search(budget, 1)?;
+                if *prior == remaining[i] {
+                    continue 'candidate;
+                }
+            }
+            path.push(i);
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 /// CR 601.2h: a prompt owns the suffix. Synchronous payments return here
@@ -13736,6 +13872,22 @@ pub(super) fn finish_pending_cast_cost_or_pay(
         return finish_pending_cost_or_cast(state, player, pending, events);
     }
     if skip_redetection {
+        // CR 601.2c + CR 601.2f: a declaration before targets settles
+        // the spell's own cost only. Collect imposed costs once here,
+        // with the selected targets, just as the ordinary route does.
+        if let Some(imposed) = combined_imposed_additional_cast_cost(
+            state,
+            player,
+            pending.object_id,
+            &pending.ability,
+            pending.casting_variant,
+            pending.casting_permission_index,
+        ) {
+            pending.deferred_required_additional_cost = Some(merge_required_cost(
+                imposed,
+                pending.deferred_required_additional_cost.take(),
+            ));
+        }
         // CR 118.9d + CR 601.2b + CR 601.2f: a cast whose additional costs were
         // declared before its targets (kicker-instead, a required cost with X,
         // an optional cost decided first) settles here without the authority,

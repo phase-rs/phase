@@ -1891,7 +1891,7 @@ fn apply_action_boundary_core(
                     .map(|root| root.journal_start)
                     .unwrap_or(journal_start);
                 let mut events = Vec::new();
-                let waiting = super::engine_casting::cancel_pending_cast(
+                let waiting = super::engine_casting::reverse_pending_cast(
                     state,
                     player,
                     &pending,

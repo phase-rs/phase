@@ -14885,6 +14885,9 @@ pub(crate) struct SpellCastReversal {
     pub cost_mutations: bool,
     #[serde(default)]
     pub library_undo_forbidden: bool,
+    /// CR 733.1: independent inverse back to the closed mana window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment: Option<Box<SpellPaymentInverse>>,
 }
 
 impl SpellCastReversal {
@@ -14899,6 +14902,7 @@ impl SpellCastReversal {
             comparison_undo: Some(Vec::new()),
             cost_mutations: false,
             library_undo_forbidden: false,
+            payment: None,
         }
     }
 }
@@ -14918,11 +14922,13 @@ impl PartialEq for SpellCastReversal {
             comparison_undo,
             cost_mutations,
             library_undo_forbidden,
+            payment,
         } = self;
         *object_id == other.object_id
             && *player == other.player
             && *journal_start == other.journal_start
             && *cost_mutations == other.cost_mutations
+            && *payment == other.payment
             && *library_undo_forbidden == other.library_undo_forbidden
             && match (comparison_undo, &other.comparison_undo) {
                 (Some(mine), Some(theirs)) => mine == theirs,
@@ -14933,6 +14939,23 @@ impl PartialEq for SpellCastReversal {
 }
 
 impl Eq for SpellCastReversal {}
+
+/// CR 733.1: unlike voluntary undo, a failed payment retains mana abilities.
+/// As with the full inverse, only the rules projection participates in equality.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct SpellPaymentInverse {
+    pub journal_start: usize,
+    pub undo: Vec<SpellCastUndo>,
+    pub comparison_undo: Vec<SpellCastUndo>,
+}
+
+impl PartialEq for SpellPaymentInverse {
+    fn eq(&self, other: &Self) -> bool {
+        self.journal_start == other.journal_start && self.comparison_undo == other.comparison_undo
+    }
+}
+
+impl Eq for SpellPaymentInverse {}
 
 /// CR 602.2b + CR 733.1: the restoration list back to an open activation's proposal start,
 /// folded at each action until its cost locks.

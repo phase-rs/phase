@@ -85,18 +85,24 @@ fn act_counted(runner: &mut GameRunner, action: GameAction) -> CastUndoRecordCou
 /// A recorded step built its changed-member values (`SIDES` per form), and the
 /// reference check found the stored reversal identical to the complete-state one.
 fn assert_recorded(delta: CastUndoRecordCounters, step: &str) {
+    assert_inverses(delta, 1, step);
+}
+
+/// CR 733.1: after mana payment a mixed spell has two independent
+/// inverses unless a library barrier already ruled out voluntary undo.
+fn assert_inverses(delta: CastUndoRecordCounters, count: u64, step: &str) {
     assert_eq!(
         delta.values,
-        SIDES * CAPTURE_FORMS,
+        SIDES * CAPTURE_FORMS * count,
         "{step} records the cast's inverse: {delta:?}"
     );
     assert_eq!(
-        delta.reference_checks, 1,
+        delta.reference_checks, count,
         "{step} is compared with the complete record: {delta:?}"
     );
 }
 
-/// A step before any cost mutation, or past a library barrier, builds nothing.
+/// A step with no reversible changes builds nothing.
 fn assert_not_recorded(delta: CastUndoRecordCounters, step: &str) {
     assert_eq!(
         delta.values, 0,
@@ -351,9 +357,9 @@ fn pay_discard(runner: &mut GameRunner, spare_a: ObjectId, spare_b: ObjectId) {
         },
     );
     if reversal_flag(runner.state(), "library_undo_forbidden") {
-        assert_not_recorded(delta, "discard after disclosure");
+        assert_recorded(delta, "discard after disclosure");
     } else {
-        assert_recorded(delta, "discard");
+        assert_inverses(delta, 2, "discard");
     }
     assert_eq!(runner.state().objects[&spare_a].zone, Zone::Graveyard);
     assert!(reversal_flag(runner.state(), "cost_mutations"));
@@ -506,8 +512,9 @@ fn discard_cost_records_match_the_complete_record_through_payment_and_cancel() {
         assert_folded_shared_object_survives(&pre, runner.state(), fuel);
     }
     assert_recorded(tap_land(&mut runner, swamp), "retap");
-    assert_recorded(
+    assert_inverses(
         act_counted(&mut runner, GameAction::PassPriority),
+        2,
         "spend mana",
     );
     // Breach refreshes graveyard characteristics on discard. The spell
@@ -574,7 +581,7 @@ fn life_cost_records_match_the_complete_record_and_cancel_restores_life() {
         }
         let life_step = act_counted(&mut runner, GameAction::PassPriority);
         crate::support::assert_exile_payment(runner.state());
-        assert_recorded(life_step, "the life payment");
+        assert_inverses(life_step, 2, "the life payment");
         // CR 601.2h: the same step stamps mana on the spell. Life itself
         // must add zero objects beyond the stamp and any folded mana sources.
         let mana_objects = if floating {
@@ -585,7 +592,7 @@ fn life_cost_records_match_the_complete_record_and_cancel_restores_life() {
         assert_eq!(undo_object_ids(runner.state()), mana_objects);
         assert_eq!(
             life_step.objects,
-            mana_objects.len() as u64 * SIDES * CAPTURE_FORMS
+            (mana_objects.len() as u64 + 1) * SIDES * CAPTURE_FORMS
         );
         assert_eq!(runner.life(P0), 17);
         assert!(undo_paths(runner.state()).contains(&vec![
@@ -635,7 +642,7 @@ fn a_library_reveal_bars_undo_after_matching_records() {
     assert!(runner.state().public_revealed_cards.contains(&top));
     assert!(reversal_flag(runner.state(), "library_undo_forbidden"));
 
-    assert_not_recorded(
+    assert_recorded(
         act_counted(&mut runner, GameAction::PassPriority),
         "spend after disclosure",
     );
@@ -722,7 +729,7 @@ fn an_alternative_cost_election_records_like_the_complete_record_and_cancel_refu
     assert_not_recorded(delta, "CastSpell");
 
     let delta = act_counted(&mut runner, GameAction::DecideOptionalCost { index: 0 });
-    assert_recorded(delta, "the alternative-cost election");
+    assert_inverses(delta, 2, "the alternative-cost election");
     assert_eq!(runner.life(P0), 19);
     assert!(matches!(
         runner.state().waiting_for,

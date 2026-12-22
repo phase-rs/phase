@@ -2,7 +2,7 @@
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{AbilityCost, QuantityExpr, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -508,4 +508,184 @@ fn fireball_pays_each_target_tax_once() {
             .count(),
         6
     );
+}
+
+fn confluence_red(r: &mut GameRunner, source: ObjectId) {
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let (_, _, actions) = engine::ai_support::legal_actions_full(r.state());
+    let red = actions[&source]
+        .iter()
+        .find(|action| {
+            matches!(action, GameAction::TapLandForMana { selection, .. }
+                if selection.mana_type == ManaType::Red)
+        })
+        .unwrap();
+    r.act(red.clone()).unwrap();
+    assert!(r.state().objects[&source].tapped);
+}
+
+// CR 733.1: the shuffle belongs to the mana ability. The later mana
+// expenditure and escape payment belong to the abandoned spell.
+#[test]
+fn payment_reversal_after_shuffle_and_exile_prompt() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[ManaType::Black, ManaType::Colorless]);
+    s.with_life(P0, 3);
+    let spell = s.add_real_card(P0, "Fumarole", Zone::Graveyard, db);
+    let fuel: Vec<_> = (0..3)
+        .map(|_| s.add_real_card(P0, "Island", Zone::Graveyard, db))
+        .collect();
+    s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    s.add_real_card(P0, "Island", Zone::Library, db);
+    let altar = s.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db);
+    let colossus = s.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db);
+    // Keep a life-loss replacement on the board so settlement must check
+    // individual payments. Bloodletter affects only opponents, so the
+    // caster still loses exactly one life to Confluence.
+    let creature = s.add_real_card(P0, "Bloodletter of Aclazotz", Zone::Battlefield, db);
+    s.add_real_card(P0, "Ornithopter", Zone::Battlefield, db);
+    let land = s.add_real_card(P1, "Forest", Zone::Battlefield, db);
+    let confluence = s.add_real_card(P0, "Mana Confluence", Zone::Battlefield, db);
+    s.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    for id in [creature, land] {
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(id)),
+        })
+        .unwrap();
+    }
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    r.act(GameAction::ActivateAbility {
+        source_id: altar,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::PayCost {player:P0,choices,..} if choices.contains(&colossus))
+    );
+    r.act(GameAction::SelectCards {
+        cards: vec![colossus],
+    })
+    .unwrap();
+    let library = r.state().players[0].library.clone();
+    assert!(library.contains(&colossus));
+    confluence_red(&mut r, confluence);
+    let pool = r.state().players[0].mana_pool.clone();
+    assert_eq!(pool.total(), 5);
+    assert_eq!(r.life(P0), 2);
+    confirm(&mut r);
+    let WaitingFor::PayCost {
+        player: P0,
+        count: 3,
+        choices,
+        resume: CostResume::SpellCost { spell: pending, .. },
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!("expected escape payment, got {}", r.waiting_for_kind());
+    };
+    assert_eq!(pending.object_id, spell);
+    assert_eq!(pending.prepaid_actual_mana_spent, Some(5));
+    assert_eq!(choices.len(), 3);
+    assert!(fuel.iter().all(|id| choices.contains(id)));
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    r = GameRunner::from_state(crate::support::restore(&crate::support::save(&r)).unwrap());
+    let events = r
+        .act(GameAction::SelectCards {
+            cards: fuel.clone(),
+        })
+        .unwrap()
+        .events;
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    for id in fuel.into_iter().chain([spell]) {
+        assert_eq!(r.state().objects[&id].zone, Zone::Graveyard);
+        assert!(r.state().players[0].graveyard.contains(&id));
+    }
+    assert_eq!(r.state().players[0].library, library);
+    assert_eq!(r.state().objects[&colossus].zone, Zone::Library);
+    assert!(r.state().objects[&confluence].tapped);
+    assert_eq!(r.life(P0), 2);
+    assert_eq!(r.state().players[0].mana_pool, pool);
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+// CR 118.3 + CR 733.1: 65 + 65 × 3 exceeds 259 in every order.
+// Enumerating the 66 possible positions exceeds the payment search budget.
+#[test]
+fn payment_reversal_mixed_life_shortfall() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[ManaType::Black, ManaType::Colorless]);
+    s.with_life(P0, 260);
+    let spell = s.add_real_card(P0, "Fire Covenant", Zone::Hand, db);
+    let confluence = s.add_real_card(P0, "Mana Confluence", Zone::Battlefield, db);
+    s.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    let targets: Vec<_> = (0..65)
+        .map(|_| s.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db))
+        .collect();
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    r.act(GameAction::ChooseX { value: 65 }).unwrap();
+    for &id in &targets {
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(id)),
+        })
+        .unwrap();
+    }
+    if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+        r.act(GameAction::ChooseTarget { target: None }).unwrap();
+    }
+    r.act(GameAction::DistributeAmong {
+        distribution: targets
+            .iter()
+            .map(|&id| (TargetRef::Object(id), 1))
+            .collect(),
+    })
+    .unwrap();
+    let pending = r.state().pending_cast.as_ref().unwrap();
+    let mut amounts: Vec<_> = pending
+        .unpaid_spell_costs
+        .iter()
+        .map(|leg| {
+            let AbilityCost::PayLife {
+                amount: QuantityExpr::Fixed { value },
+            } = leg.cost
+            else {
+                panic!("expected a locked life cost, got {leg:?}");
+            };
+            value
+        })
+        .collect();
+    amounts.sort_unstable();
+    assert_eq!(amounts, [vec![3; 65], vec![65]].concat());
+    confluence_red(&mut r, confluence);
+    assert_eq!(r.life(P0), 259);
+    let pool = r.state().players[0].mana_pool.clone();
+    assert_eq!(pool.total(), 3);
+    let events = confirm(&mut r);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Hand);
+    assert!(r.state().objects[&confluence].tapped);
+    assert_eq!(r.life(P0), 259);
+    assert_eq!(r.state().players[0].mana_pool, pool);
 }
