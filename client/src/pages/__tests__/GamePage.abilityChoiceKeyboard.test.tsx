@@ -408,7 +408,7 @@ describe("GamePage — a held key in the open ability chooser", () => {
   it.each([
     { way: "down", from: 0, to: 1 },
     { way: "up", from: 2, to: 1 },
-  ])("a held Enter chooses its own row once, moved $way the list", async ({ from, to }) => {
+  ])("a held Enter chooses row $from once, and its repeats do nothing after the chooser closes", async ({ from, to }) => {
     const user = userEvent.setup();
     await openOnRow(user, from);
 
