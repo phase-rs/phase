@@ -83429,14 +83429,13 @@ mod tests {
         );
     }
 
-    /// CR 608.2c + CR 400.3: "that player" names the searched player only in
-    /// the search's own instruction run. A second move of the found card
-    /// (70,000 Light-Years from Home's "reveal it, put it into their hand")
-    /// keeps the run, since its antecedent is still the search; a move of
-    /// another object (Green Sun's Zenith's released lowering of "Shuffle ~
-    /// into its owner's library", a move of the source into its owner's
-    /// library) ends it, so the later readers keep their relation. The chain
-    /// is a node-shape fixture of those printed cards.
+    /// CR 608.2c + CR 400.3: This synthetic chain checks reader binding on
+    /// both sides of a change in referent. No printed card has the combined
+    /// sequence. Its closest printed examples are 70,000 Light-Years from
+    /// Home's "reveal it, put it into their hand, then shuffle" and Green
+    /// Sun's Zenith's "Shuffle Green Sun's Zenith into its owner's library."
+    /// The hand move stays in the search's run. The source move ends it.
+    /// The final draw checks that the boundary also protects Draw readers.
     #[test]
     fn searched_player_readers_end_at_a_later_instructions_referent() {
         let chain = |reader: TargetFilter, later: TargetFilter| {
