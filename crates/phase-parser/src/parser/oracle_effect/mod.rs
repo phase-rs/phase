@@ -55069,6 +55069,46 @@ fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
         && !is_ownership_candidate(GuardReading::State, body)
 }
 
+/// CR 701.20a + CR 608.2c: assembly turns an unpatched public Dig into
+/// RevealTop. Only its immediate child receives that reveal's object.
+fn single_top_reveal(clause: &ClauseIr) -> bool {
+    let effect = &clause.parsed.effect;
+    clause.disposition.is_plain_emit()
+        && clause.parsed.sub_ability.is_none()
+        && clause.repeat_for.is_none()
+        && clause.player_scope.is_none()
+        && clause.delayed_condition.is_none()
+        && clause.prefix_delayed_condition.is_none()
+        && (matches!(
+            effect,
+            Effect::RevealTop {
+                player: TargetFilter::Controller,
+                count: 1
+            }
+        ) || (is_plain_reveal_top_dig(effect)
+            && matches!(effect, Effect::Dig {
+                count: QuantityExpr::Fixed { value: 1 }, source, ..
+            } if source.is_library())))
+}
+
+/// CR 701.20e + CR 608.2d: "revealed it" names the optional disclosure of
+/// the single card just seen. No intervening instruction may change the top.
+fn optional_reveal_of_peek(clauses: &[ClauseIr]) -> bool {
+    let [.., look, reveal] = clauses else {
+        return false;
+    };
+    clause_ir_is_self_library_peek(look)
+        && matches!(
+            look.parsed.effect,
+            Effect::Dig {
+                count: QuantityExpr::Fixed { value: 1 },
+                ..
+            }
+        )
+        && (reveal.is_optional || reveal.parsed.optional)
+        && single_top_reveal(reveal)
+}
+
 /// CR 608.2c + CR 701.23a + CR 701.20a: "If you reveal <card description> this way,
 /// <deliver the found card>" directly after a search that reveals the card it finds.
 /// "This way" names that search's reveal, so the revealed card is the found card and
@@ -57746,6 +57786,44 @@ fn parse_effect_chain_ir_body(
         } else {
             (condition, text)
         };
+        // CR 608.2c + CR 701.20a: hand reveals and searches have their own
+        // selection and delivery rules. Never infer a library top from them.
+        let hand_or_search = matches!(
+            builder.clauses().last().map(|c| &c.parsed.effect),
+            Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
+        );
+        let (condition, text) = if condition.is_none() && !hand_or_search {
+            let adjacent = builder.clauses().last().is_some_and(single_top_reveal);
+            let guard = conditions::single_reveal_guard(&text, |description| {
+                if adjacent {
+                    conditions::adjacent_reveal_condition(description)
+                } else {
+                    // A look followed by "reveal that card" reads the ledger.
+                    // Recognize object-only guards here solely to refuse them below.
+                    conditions::revealed_card_type_condition(description)
+                        .or_else(|| conditions::single_reveal_object_condition(description))
+                }
+            });
+            match guard {
+                Some((gate, body))
+                    if adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. }) =>
+                {
+                    (Some(gate), body)
+                }
+                Some(_) => {
+                    unimplemented_clause(
+                        &mut builder,
+                        "reveal_outcome_unbound",
+                        normalized_text,
+                        chunk.boundary_after,
+                    );
+                    continue;
+                }
+                None => (None, text),
+            }
+        } else {
+            (condition, text)
+        };
         // CR 602.2a + CR 608.2c + CR 400.7: an activated ability's opening "If
         // <this object> is <zone>, …" gates its resolution on the source
         // incarnation it was activated from (Frenetic Sliver, Durkwood Tracker).
@@ -58054,7 +58132,13 @@ fn parse_effect_chain_ir_body(
             && same_quality_cond.is_none()
             && cast_from_zone.is_none()
         {
-            strip_card_type_conditional(&text)
+            // A deferred "When you do" exposes its guard only after the
+            // earlier reveal dispatch, so it still needs the full grammar.
+            if hand_or_search || deferred_when_you_do_guard.is_some() {
+                strip_card_type_conditional(&text)
+            } else {
+                conditions::strip_other_card_type_conditional(&text)
+            }
         } else {
             (None, text)
         };
@@ -58216,7 +58300,7 @@ fn parse_effect_chain_ir_body(
                     conditions::GatedInstructionPosition::AfterInstruction
                 }
             };
-            strip_routed_suffix_conditional(&text, ctx, position)
+            strip_routed_suffix_conditional(&text, ctx, position, builder.clauses())
         } else {
             (None, text)
         };
@@ -58231,6 +58315,15 @@ fn parse_effect_chain_ir_body(
             own_target_gate = Some(gate.clone());
         }
         let suffix_cond = suffix_cond.map(|(condition, _)| condition);
+        if suffix_cond.is_none() && conditions::has_reveal_performance_suffix(&text) {
+            unimplemented_clause(
+                &mut builder,
+                "reveal_outcome_unbound",
+                normalized_text,
+                chunk.boundary_after,
+            );
+            continue;
+        }
         // CR 608.2c: a target-controller condition the binder refused must
         // not vanish. The instruction would otherwise lower without it, and
         // the coverage detector can be satisfied by any other condition slot
