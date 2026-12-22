@@ -4,6 +4,7 @@ import type { GameEvent, TargetRef } from "../../../adapter/types.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../presenters/types.ts";
 import { usePreventionCues } from "../../preventionCues.ts";
 import { presentDamagePrevented } from "../damagePrevented.ts";
+import { normalizeEvents } from "../../eventNormalizer.ts";
 
 const prevented = (source_id: number, target: TargetRef, amount: number) => ({
   event: { type: "DamagePrevented", data: { source_id, target, amount } } as GameEvent,
@@ -14,6 +15,7 @@ function play(effects: ReturnType<typeof prevented>[], { pace = 1, reduceMotion 
     damageTargetPosition: vi.fn().mockReturnValue({ x: 100, y: 200 }),
     objectPosition: vi.fn((id: number) => ({ x: id, y: id })),
     objectRect: vi.fn().mockReturnValue({ width: 120, height: 168 }),
+    snapshotRect: vi.fn(),
     center: vi.fn(),
   } as unknown as ClassicPresenter;
   const context = { stepEffects: effects, pace, reduceMotion, classic } as unknown as ChoreographyContext;
@@ -39,6 +41,12 @@ describe("prevented damage", () => {
 
   it("draws no streak with reduced motion", () => {
     expect(play([prevented(1, { Object: 9 }, 3)], { reduceMotion: true })[0].froms).toEqual([]);
+  });
+
+  it("puts everything one effect prevented in one step, so the shields land together", () => {
+    const events = [prevented(1, { Object: 9 }, 3).event, prevented(2, { Player: 1 }, 5).event, prevented(3, { Player: 2 }, 1).event];
+
+    expect(normalizeEvents(events)).toHaveLength(1);
   });
 
   it("shows nothing at speed 0", () => {

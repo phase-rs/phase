@@ -30,8 +30,9 @@ export const presentDamagePrevented: Choreography = ({ event }, context) => {
   const hits = context.stepEffects.flatMap(({ event: other }) =>
     other.type === "DamagePrevented" && sameTarget(other.data.target, target) ? [other.data] : []);
   const froms = hits.flatMap(({ source_id }): Point[] => {
-    const entry = document.querySelector(`[data-stack-entry="${source_id}"]`);
-    const from = classic.objectPosition(source_id) ?? (entry ? classic.center(entry.getBoundingClientRect()) : null);
+    // A spell that dealt the damage has left the stack by now: where it was is in the snapshot.
+    const was = classic.snapshotRect(source_id);
+    const from = classic.objectPosition(source_id) ?? (was ? classic.center(was) : null);
     return from ? [from] : [];
   });
   const card = "Object" in target ? classic.objectRect(target.Object) : null;
