@@ -2583,12 +2583,12 @@ test.describe("with a mouse", () => {
    *  that has stopped following. */
   async function keepBubbleMoving(page: Page) {
     await page.evaluate(() => {
-      const host = window as unknown as { stackCalloutStill?: boolean; stackPanelSlide?: number };
+      const host = window as unknown as { stackCalloutStill?: boolean; stackPanelSlide?: number; stackPanelDrop?: number };
       host.stackCalloutStill = false;
       let step = 0;
       const move = () => {
         const panel = document.querySelector<HTMLElement>('[data-testid="stack-panel"]');
-        if (panel) panel.style.translate = `${(host.stackPanelSlide ?? 0) + (host.stackCalloutStill ? 0 : (step += 1) % 2)}px`;
+        if (panel) panel.style.translate = `${(host.stackPanelSlide ?? 0) + (host.stackCalloutStill ? 0 : (step += 1) % 2)}px ${host.stackPanelDrop ?? 0}px`;
         window.dispatchEvent(new Event("scroll"));
         if (!host.stackCalloutStill) requestAnimationFrame(move);
       };
@@ -2602,9 +2602,29 @@ test.describe("with a mouse", () => {
   /** Slides the stack panel, and with it the bubble, `px` to the side; a bubble kept moving goes on moving there. */
   async function slidePanel(page: Page, px: number) {
     await page.evaluate((by) => {
-      (window as unknown as { stackPanelSlide?: number }).stackPanelSlide = by;
-      document.querySelector<HTMLElement>('[data-testid="stack-panel"]')!.style.translate = `${by}px`;
+      const host = window as unknown as { stackPanelSlide?: number; stackPanelDrop?: number };
+      host.stackPanelSlide = by;
+      document.querySelector<HTMLElement>('[data-testid="stack-panel"]')!.style.translate = `${by}px ${host.stackPanelDrop ?? 0}px`;
     }, px);
+  }
+
+  /** Lowers the stack panel until its resting bubble lies over the top of a card, wherever the
+   *  board has put that card. */
+  async function layBubbleOver(page: Page, cardId: number) {
+    const bubble = shownCallout(page);
+    const card = page.locator(`[data-permanent-card="${cardId}"]`);
+    await waitForStill(bubble);
+    await waitForStill(card);
+    const cardBox = await rectangle(card);
+    const bubbleBox = await rectangle(bubble);
+    await page.evaluate((drop) => {
+      (window as unknown as { stackPanelDrop?: number }).stackPanelDrop = drop;
+    }, Math.max(0, Math.ceil(cardBox.y + cardBox.height * 0.75 - (bubbleBox.y + bubbleBox.height))));
+    await slidePanel(page, 0);
+    await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
+    await waitForStill(bubble);
+    const laid = await rectangle(bubble);
+    expect(laid.y + laid.height, "the bubble lies over the card").toBeGreaterThan(cardBox.y + cardBox.height / 2);
   }
 
   const isBubbleAt = (page: Page, point: { x: number; y: number }) => page.evaluate(({ x, y }) =>
@@ -2667,7 +2687,7 @@ test.describe("with a mouse", () => {
 
     // Restore the board with the ability on the stack; its bubble opens by itself.
     await submitPressState(page, pressBoardState(true));
-    await waitForStill(shownCallout(page));
+    await layBubbleOver(page, pressLandId);
     const stop = await keepBubbleMoving(page);
     const point = await pressBubblePoint(page, pressLandId, 16);
     await page.mouse.click(point.x, point.y);
@@ -2772,6 +2792,7 @@ test.describe("with a mouse", () => {
         }, { capture: true });
       });
 
+      await layBubbleOver(page, pressSecondLandId);
       await keepBubbleMoving(page);
       const client = await page.context().newCDPSession(page);
       const point = await pressBubblePoint(page, pressSecondLandId, 16);
@@ -2814,7 +2835,7 @@ test.describe("with a mouse", () => {
     await submitPressState(page, pressBoardState(true));
     const bubble = shownCallout(page);
     await expect(bubble).toBeVisible();
-    await waitForStill(bubble);
+    await layBubbleOver(page, pressLandId);
     const fullSizeBox = await bubble.evaluate((element) => {
       const box = element.getBoundingClientRect();
       return { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
@@ -2935,7 +2956,7 @@ test.describe("with a mouse", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
     await submitPressState(page, pressBoardState(true));
-    await waitForStill(shownCallout(page));
+    await layBubbleOver(page, pressLandId);
     await keepBubbleMoving(page);
     const point = await pressBubblePoint(page, pressLandId, 16);
     await page.evaluate(() => {
@@ -2989,7 +3010,7 @@ test.describe("with a mouse", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
     await submitPressState(page, pressBoardState(true));
-    await waitForStill(shownCallout(page));
+    await layBubbleOver(page, pressLandId);
     const stop = await keepBubbleMoving(page);
     const point = await pressBubblePoint(page, pressLandId, 16);
     await page.evaluate(() => {
@@ -3046,7 +3067,7 @@ test.describe("with a mouse", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
     await submitPressState(page, pressBoardState(true));
-    await waitForStill(shownCallout(page));
+    await layBubbleOver(page, pressLandId);
     const crasher = page.locator(`[data-permanent-card="${pressCrasherId}"]`);
     const box = await rectangle(crasher);
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -3062,7 +3083,7 @@ test.describe("with a mouse", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
     await submitPressState(page, pressBoardState(true));
-    await waitForStill(shownCallout(page));
+    await layBubbleOver(page, pressLandId);
     const box = await rectangle(page.locator(`[data-permanent-card="${pressCrasherId}"]`));
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await expect(page.locator("[data-card-preview]").first()).toBeVisible();
@@ -3079,6 +3100,7 @@ test.describe("with a mouse", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
     await submitPressState(page, pressBoardState(true));
+    await layBubbleOver(page, pressLandId);
     const point = await pressBubblePoint(page, pressLandId, 16);
     await slidePanel(page, 600);
     await expect.poll(() => isBubbleAt(page, point)).toBe(false);
@@ -3109,7 +3131,7 @@ test.describe("with a mouse", () => {
       await page.setViewportSize({ width: 1280, height: 720 });
       await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
       await submitPressState(page, pressBoardState(true));
-      await waitForStill(shownCallout(page));
+      await layBubbleOver(page, pressLandId);
       const stop = await keepBubbleMoving(page);
       const point = await pressBubblePoint(page, pressLandId, 16);
       await page.mouse.click(point.x, point.y, { button: "right" });
