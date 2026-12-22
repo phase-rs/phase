@@ -664,28 +664,43 @@ fn thalia_tax_can_be_paid_manually_with_phyrexian_altar() {
 
 #[test]
 fn village_rites_cannot_share_malcolm_with_ashnods_altar() {
-    check_village_rites(Funding::None);
+    check_sacrifice_draw("Village Rites", 1, 2, Funding::None);
 }
 
 #[test]
 fn village_rites_with_another_creature_pays_through_ashnods_altar() {
-    check_village_rites(Funding::SecondCreature);
+    check_sacrifice_draw("Village Rites", 1, 2, Funding::ExtraCreature);
 }
 
 #[test]
 fn village_rites_with_an_island_pays_without_ashnods_altar() {
-    check_village_rites(Funding::Island);
+    check_sacrifice_draw("Village Rites", 1, 2, Funding::Island);
+}
+
+#[test]
+fn bankrupt_in_blood_cannot_share_either_creature_with_ashnods_altar() {
+    check_sacrifice_draw("Bankrupt in Blood", 2, 3, Funding::None);
+}
+
+#[test]
+fn bankrupt_in_blood_with_an_island_pays_without_ashnods_altar() {
+    check_sacrifice_draw("Bankrupt in Blood", 2, 3, Funding::Island);
+}
+
+#[test]
+fn bankrupt_in_blood_with_a_third_creature_pays_through_ashnods_altar() {
+    check_sacrifice_draw("Bankrupt in Blood", 2, 3, Funding::ExtraCreature);
 }
 
 enum Funding {
     None,
-    SecondCreature,
+    ExtraCreature,
     Island,
 }
 
-// CR 118.9d + CR 601.2f: Village Rites still needs a creature and Thalia's {1}.
+// CR 118.9d + CR 601.2f: the spell still needs its sacrifices and Thalia's {1}.
 // CR 118.10: a single creature cannot pay both the spell and the mana ability.
-fn check_village_rites(funding: Funding) {
+fn check_sacrifice_draw(name: &str, sacrifices: usize, draw_count: usize, funding: Funding) {
     use engine::types::game_state::CostResume;
 
     let db = shared_card_db().unwrap();
@@ -695,31 +710,37 @@ fn check_village_rites(funding: Funding) {
     s.with_counter(malcolm, CounterType::Generic("chorus".into()), 3);
     let altar = s.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db);
     let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
-    let bears = matches!(funding, Funding::SecondCreature)
+    let mut selected = vec![malcolm];
+    selected.extend(
+        (1..sacrifices).map(|_| s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db)),
+    );
+    let spare = matches!(funding, Funding::ExtraCreature)
         .then(|| s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db));
     let island = matches!(funding, Funding::Island)
         .then(|| s.add_real_card(P0, "Island", Zone::Battlefield, db));
-    let rites = s.add_real_card(P0, "Village Rites", Zone::Hand, db);
+    let card = s.add_real_card(P0, name, Zone::Hand, db);
     let drawn = s.add_real_card(P0, FEED, Zone::Library, db);
-    let draws = ["Island", "Swamp"].map(|name| s.add_real_card(P0, name, Zone::Library, db));
+    let draws: Vec<_> = (0..draw_count)
+        .map(|_| s.add_real_card(P0, "Swamp", Zone::Library, db))
+        .collect();
     let mut r = s.build();
     engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
     attack(&mut r, malcolm);
-    resolve_discard(&mut r, malcolm, 3, drawn, Some(rites));
+    resolve_discard(&mut r, malcolm, 3, drawn, Some(card));
     let state = r.state();
-    assert_eq!(state.objects[&rites].zone, Zone::Graveyard);
-    for id in [malcolm, altar, thalia] {
+    assert_eq!(state.objects[&card].zone, Zone::Graveyard);
+    for id in selected.iter().copied().chain([altar, thalia]) {
         assert_eq!(state.objects[&id].zone, Zone::Battlefield);
     }
     assert!(state.players[0].mana_pool.is_empty());
     assert_eq!(state.players[0].hand.len(), 1);
-    assert_eq!(state.players[0].library.len(), 2);
+    assert_eq!(state.players[0].library.len(), draw_count);
 
     // CR 608.2d: the impossible cast should not be offered.
     if matches!(funding, Funding::None) {
         assert!(
             !matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. }),
-            "Malcolm alone cannot fund both the Altar and Village Rites"
+            "no creature left to pay for the Altar alongside {name}"
         );
         assert!(state.pending_cast.is_none());
         assert_finished(&r, 20);
@@ -730,28 +751,26 @@ fn check_village_rites(funding: Funding) {
         player: P0,
         kind: PayCostKind::Sacrifice,
         choices,
-        count: 1,
-        min_count: 1,
+        count,
+        min_count,
         resume: CostResume::SpellCost { spell, .. },
     } = &r.state().waiting_for
     else {
-        panic!(
-            "expected Village Rites sacrifice, got {:?}",
-            r.state().waiting_for
-        );
+        panic!("expected {name} sacrifice, got {:?}", r.state().waiting_for);
     };
-    assert_eq!(spell.object_id, rites);
+    assert_eq!(spell.object_id, card);
     assert_eq!(spell.cost, ManaCost::generic(1));
-    assert!(choices.contains(&malcolm));
-    assert_eq!(choices.len(), 1 + usize::from(bears.is_some()));
-    if let Some(id) = bears {
+    assert_eq!((*count, *min_count), (sacrifices, sacrifices));
+    assert!(selected.iter().all(|id| choices.contains(id)));
+    assert_eq!(choices.len(), sacrifices + usize::from(spare.is_some()));
+    if let Some(id) = spare {
         assert!(choices.contains(&id));
     }
     r.act(GameAction::SelectCards {
-        cards: vec![malcolm],
+        cards: selected.clone(),
     })
     .unwrap();
-    if let Some(bears) = bears {
+    if let Some(extra) = spare {
         // CR 601.2g + CR 605.3a: the Altar must use the other creature.
         let state = r.state();
         assert!(matches!(
@@ -762,13 +781,17 @@ fn check_village_rites(funding: Funding) {
             }
         ));
         let pending = state.pending_cast.as_ref().unwrap();
-        assert_eq!(pending.object_id, rites);
-        assert_eq!(pending.deferred_sacrificed_permanents.len(), 1);
-        assert_eq!(
-            pending.deferred_sacrificed_permanents[0].selected_object(),
-            Some(malcolm)
-        );
-        assert_eq!(state.objects[&malcolm].zone, Zone::Battlefield);
+        assert_eq!(pending.object_id, card);
+        let reserved = &pending.deferred_sacrificed_permanents;
+        assert_eq!(reserved.len(), sacrifices);
+        for id in &selected {
+            assert!(reserved
+                .iter()
+                .any(|entry| entry.selected_object() == Some(*id)));
+        }
+        for id in &selected {
+            assert_eq!(state.objects[id].zone, Zone::Battlefield);
+        }
         let activate = GameAction::ActivateAbility {
             source_id: altar,
             ability_index: 0,
@@ -779,12 +802,14 @@ fn check_village_rites(funding: Funding) {
         assert!(matches!(&r.state().waiting_for, WaitingFor::PayCost {
             player: P0, kind: PayCostKind::Sacrifice, count: 1, choices,
             resume: CostResume::ManaAbility { .. }, ..
-        } if choices.as_slice() == [bears]));
-        r.act(GameAction::SelectCards { cards: vec![bears] })
+        } if choices.as_slice() == [extra]));
+        r.act(GameAction::SelectCards { cards: vec![extra] })
             .unwrap();
         let state = r.state();
-        assert_eq!(state.objects[&bears].zone, Zone::Graveyard);
-        assert_eq!(state.objects[&malcolm].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&extra].zone, Zone::Graveyard);
+        for id in &selected {
+            assert_eq!(state.objects[id].zone, Zone::Battlefield);
+        }
         assert!(matches!(
             state.waiting_for,
             WaitingFor::ManaPayment {
@@ -810,15 +835,17 @@ fn check_village_rites(funding: Funding) {
         assert!(state.players[0].mana_pool.is_empty());
     }
     // CR 601.2h + CR 701.21a: the spell's own sacrifice has now been paid.
-    assert_eq!(state.objects[&malcolm].zone, Zone::Graveyard);
-    assert_eq!(state.objects[&rites].cast_from_zone, Some(Zone::Graveyard));
+    for id in &selected {
+        assert_eq!(state.objects[id].zone, Zone::Graveyard);
+    }
+    assert_eq!(state.objects[&card].cast_from_zone, Some(Zone::Graveyard));
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
     ));
     assert_eq!(state.stack.len(), 1);
     let spell = &state.stack[0];
-    assert_eq!((spell.id, spell.controller), (rites, P0));
+    assert_eq!((spell.id, spell.controller), (card, P0));
     assert!(matches!(
         spell.kind,
         StackEntryKind::Spell {
@@ -829,14 +856,86 @@ fn check_village_rites(funding: Funding) {
     assert_eq!(state.players[0].hand.len(), 1);
     r.resolve_top();
 
-    // CR 121.2: both library cards are drawn on resolution.
+    // CR 121.2: all remaining library cards are drawn on resolution.
     let state = r.state();
-    assert_eq!(state.objects[&rites].zone, Zone::Graveyard);
-    assert_eq!(state.players[0].hand.len(), 3);
+    assert_eq!(state.objects[&card].zone, Zone::Graveyard);
+    assert_eq!(state.players[0].hand.len(), draw_count + 1);
     assert!(state.players[0].library.is_empty());
-    for id in [drawn, draws[0], draws[1]] {
+    for id in draws.into_iter().chain([drawn]) {
         assert!(state.players[0].hand.contains(&id));
     }
+    assert_finished(&r, 20);
+}
+
+// CR 601.2g + CR 601.2h: an Island can tap for Thalia before it is sacrificed.
+#[test]
+fn gaeas_balance_can_tap_one_of_the_five_lands_it_must_sacrifice() {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let malcolm = s.add_real_card(P0, "Malcolm, Alluring Scoundrel", Zone::Battlefield, db);
+    s.with_counter(malcolm, CounterType::Generic("chorus".into()), 3);
+    s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+    let lands: Vec<_> = (0..5)
+        .map(|_| s.add_real_card(P0, "Island", Zone::Battlefield, db))
+        .collect();
+    let balance = s.add_real_card(P0, "Gaea's Balance", Zone::Hand, db);
+    let drawn = s.add_real_card(P0, FEED, Zone::Library, db);
+    let forest = s.add_real_card(P0, "Forest", Zone::Library, db);
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+    attack(&mut r, malcolm);
+    resolve_discard(&mut r, malcolm, 3, drawn, Some(balance));
+    assert!(lands.iter().all(|id| !r.state().objects[id].tapped));
+    assert!(r.state().players[0].mana_pool.is_empty());
+    answer_cast(&mut r, malcolm, true);
+    assert!(matches!(&r.state().waiting_for, WaitingFor::PayCost {
+        player: P0, kind: PayCostKind::Sacrifice, choices, count: 5, min_count: 5, ..
+    } if choices.len() == 5 && lands.iter().all(|id| choices.contains(id))));
+    let result = r
+        .act(GameAction::SelectCards {
+            cards: lands.clone(),
+        })
+        .unwrap();
+    let taps: Vec<_> = result
+        .events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match event {
+            GameEvent::TappedForMana { source_id, .. } if lands.contains(source_id) => {
+                Some((index, *source_id))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(taps.len(), 1, "{:?}", result.events);
+    let (index, tapped) = taps[0];
+    assert!(result.events[index + 1..]
+        .iter()
+        .any(|event| matches!(event,
+        GameEvent::PermanentSacrificed { object_id, .. } if *object_id == tapped)));
+    assert!(lands
+        .iter()
+        .all(|id| r.state().objects[id].zone == Zone::Graveyard));
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].id, balance);
+    assert!(matches!(
+        r.state().stack[0].kind,
+        StackEntryKind::Spell {
+            actual_mana_spent: 1,
+            ..
+        }
+    ));
+    r.resolve_top();
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::SearchChoice { cards, .. } if cards.contains(&forest))
+    );
+    r.act(GameAction::SelectCards {
+        cards: vec![forest],
+    })
+    .unwrap();
+    assert_eq!(r.state().objects[&forest].zone, Zone::Battlefield);
+    assert_eq!(r.state().objects[&balance].zone, Zone::Graveyard);
     assert_finished(&r, 20);
 }
 

@@ -19368,21 +19368,26 @@ fn trial_resolution_required_cost(
                 )
             })
         }),
-        // CR 118.10 + CR 601.2g + CR 601.2h: reserve the spell's one
-        // sacrifice before asking which mana abilities can still pay.
-        // Variable or multiple sacrifices keep the existing choice check.
+        // CR 118.10 + CR 601.2g + CR 601.2h: reserve the spell's sacrifices
+        // before checking mana. Try each single candidate or the one forced
+        // set. Multiple sacrifices with spare candidates keep the count
+        // check below to avoid enumerating combinations.
         WaitingFor::PayCost {
             player: payer,
             kind: PayCostKind::Sacrifice,
             choices,
-            count: 1,
-            min_count: 1,
+            count,
+            min_count,
             resume: CostResume::SpellCost { cost, source, .. },
         } if !pending.cost.is_without_paying_mana()
-            && find_non_self_sacrifice_cost(cost)
-                .is_some_and(|sacrifice| sacrifice.requirement.fixed_count() == Some(1)) =>
+            && *count > 0
+            && count == min_count
+            && (*count == 1 || choices.len() == *count)
+            && find_non_self_sacrifice_cost(cost).is_some_and(|sacrifice| {
+                sacrifice.requirement.fixed_count().map(|n| n as usize) == Some(*count)
+            }) =>
         {
-            choices.iter().any(|&candidate| {
+            choices.chunks_exact(*count).any(|chosen| {
                 trial_resolution_answer(state, player, object_id, &prompt, |trial, events| {
                     casting_costs::handle_sacrifice_for_cost(
                         trial,
@@ -19393,10 +19398,10 @@ fn trial_resolution_required_cost(
                             source: *source,
                         }),
                         casting_costs::CostSelection {
-                            min_count: 1,
-                            count: 1,
+                            min_count: *min_count,
+                            count: *count,
                             legal_permanents: choices,
-                            chosen: &[candidate],
+                            chosen,
                         },
                         events,
                     )
