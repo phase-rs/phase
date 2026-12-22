@@ -13155,7 +13155,6 @@ mod tests {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
-            spellbook: None,
         };
 
         state.attacker_declarations_this_turn = vec![
@@ -24294,7 +24293,6 @@ mod tests {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
-            spellbook: None,
         };
         state
             .lki_by_incarnation
@@ -27632,7 +27630,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
         );
         state.current_trigger_event = Some(crate::types::events::GameEvent::CreatureDestroyed {
@@ -27708,7 +27705,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
             incarnation: 0,
         });
@@ -27875,7 +27871,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
             incarnation: 0,
         });
@@ -27966,7 +27961,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
             incarnation: 0,
         });
@@ -28089,7 +28083,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
             incarnation: 0,
         });
@@ -28162,7 +28155,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
             incarnation: 0,
         };
@@ -28232,7 +28224,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
             incarnation: 0,
         });
@@ -28295,7 +28286,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
             incarnation: 0,
         };
@@ -28381,7 +28371,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
             incarnation: 0,
         };
@@ -29107,7 +29096,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
         );
         assert!(!state.lki_cache.is_empty());
@@ -29941,7 +29929,6 @@ mod tests {
                     attachments: Vec::new(),
                     produceable_mana_types: Vec::new(),
                     intensity: 0,
-                    spellbook: None,
                 },
             );
             state.exile_links.push(ExileLink {

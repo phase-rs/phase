@@ -3473,7 +3473,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
         );
         assert_eq!(resolve_object_name(&state, ObjectId(42)), "Grizzly Bears");

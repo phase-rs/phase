@@ -10450,7 +10450,6 @@ fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
         static_definitions,
         prepare_face,
         solve_condition,
-        spellbook: _,
     } = values;
     let mut acc = Axes::NONE;
     for keyword in keywords {
@@ -18501,7 +18500,6 @@ mod comparator_query_tests {
             room_halves: None,
             prepare_face: None,
             solve_condition: None,
-            spellbook: None,
             name_origin: CopiedNameOrigin::Source,
         }
     }

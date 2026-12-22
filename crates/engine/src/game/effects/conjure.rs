@@ -18,7 +18,7 @@ use crate::types::zones::Zone;
 /// The fully-resolved identity of a conjured card for one `ConjureCard` entry.
 enum ConjuredIdentity {
     /// A specific named card; `face` is its printed `CardFace` from the registry
-    /// (`None` when the card is not in the registry). Boxed to keep the enum
+    /// or the card database (`None` when neither has the card). Boxed to keep the enum
     /// small (clippy::large_enum_variant).
     Named {
         name: String,
@@ -32,11 +32,19 @@ enum ConjuredIdentity {
 
 impl ConjuredIdentity {
     fn named(state: &GameState, name: &str) -> Self {
+        // The registry holds what the cards of the game can reach when it starts or loads. A card
+        // from outside them, such as a Momir token, can name others.
+        let from_database = || {
+            let db = state.card_db.as_deref()?;
+            let digital = state.format_config.format.admits_digital_only_cards();
+            db.get_face_by_name(name).filter(|_| digital)
+        };
         Self::Named {
             name: name.to_owned(),
             face: state
                 .card_face_registry
                 .get(&name.to_lowercase())
+                .or_else(from_database)
                 .cloned()
                 .map(Box::new),
         }

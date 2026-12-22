@@ -396,7 +396,6 @@ fn merged_copiable_values(
         // host's copiable values, as the loyalty characteristic does above.
         prepare_face: host_values.prepare_face.clone(),
         solve_condition: host_values.solve_condition,
-        spellbook: host_values.spellbook,
         name_origin: Default::default(),
     };
 

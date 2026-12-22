@@ -40471,18 +40471,6 @@ pub(crate) fn record_activation_announcement(
         ability.context.granted_activation_mana_spending =
             snapshot_indexed_grant_payment(state, source_id, Some(ability_index));
     }
-    // The book is part of the announced instruction, not a read of the
-    // source after costs or later copy effects change it.
-    if ability.activation_record.is_none() && ability.context.announced_spellbook.is_none() {
-        if let Some(book) = state
-            .objects
-            .get(&source_id)
-            .and_then(super::printed_cards::effective_spellbook)
-            .filter(|_| super::effects::spellbook::contains_draft(ability))
-        {
-            ability.set_announced_spellbook_recursive(book);
-        }
-    }
     let definition = activation_ability_definition(state, source_id, ability_index);
     ability.activation_record = capture_activation_record_from(
         state,

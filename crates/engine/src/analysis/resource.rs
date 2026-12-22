@@ -27042,7 +27042,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             }
         }
 
@@ -27135,7 +27134,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             }
         }
 
@@ -27733,7 +27731,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
         );
         s

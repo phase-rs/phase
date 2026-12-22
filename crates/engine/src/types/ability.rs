@@ -1,7 +1,6 @@
 pub use phase_ast::types::ability::*;
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -2862,9 +2861,6 @@ pub struct SpellContext {
     /// viewer states: it is the ability's text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announced_this_ability: Option<AnnouncedThisAbility>,
-    /// Alchemy: the effective spellbook bound when this activation was announced.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub announced_spellbook: Option<Arc<Vec<String>>>,
     /// CR 608.2c + CR 608.2d: players this ability's own `Choose(Player |
     /// Opponent)` instructions have chosen earlier in this resolution — the
     /// reference set a `DistinctFromPriorChoices` choice excludes. Travels with
@@ -6543,13 +6539,6 @@ impl ResolvedAbility {
         self.context.announced_this_ability = this_ability.clone();
         for (_, child) in self.child_links_mut() {
             child.set_announced_this_ability_recursive(this_ability.clone());
-        }
-    }
-
-    pub(crate) fn set_announced_spellbook_recursive(&mut self, book: &Arc<Vec<String>>) {
-        self.context.announced_spellbook = Some(Arc::clone(book));
-        for (_, child) in self.child_links_mut() {
-            child.set_announced_spellbook_recursive(book);
         }
     }
 

@@ -1374,9 +1374,6 @@ pub struct LKISnapshot {
     /// pre-existing saved states deserialize to 0, the pre-change read.
     #[serde(default)]
     pub intensity: u32,
-    /// Alchemy: the spellbook seen by a trigger at its source observation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spellbook: Option<Arc<Vec<String>>>,
 }
 
 /// Complete event-time authority for a triggered ability's source.
@@ -6511,6 +6508,12 @@ impl LogicalZoneChangeGroup {
                 .iter_mut()
                 .find(|pre_latch| pre_latch.definition_ref == post_latch.definition_ref)
             {
+                // An older save latched the definition without the spellbook list that the
+                // load gave back to the permanent.
+                crate::game::effects::spellbook::take_definition_lists(
+                    &mut existing.definition,
+                    &post_latch.definition,
+                );
                 assert_eq!(
                     existing.definition, post_latch.definition,
                     "a continuing TriggerDefinitionRef must retain its payload"
@@ -28966,6 +28969,18 @@ impl PreparedPersistedGameState {
     ) -> Result<GameState, PersistedRestoreError> {
         let mut state = self.state;
         rehydrate(&mut state).map_err(PersistedRestoreError::RehydrationFailed)?;
+        // Card-database restore owners install this handle in the callback.
+        if state.card_db.is_some() {
+            use crate::game::effects::spellbook::refuse_unproven_copy_triggers;
+            refuse_unproven_copy_triggers(&state)?;
+            if let Some(checkpoint) = state
+                .payment_transaction
+                .as_deref()
+                .and_then(|transaction| transaction.recovered.as_deref())
+            {
+                refuse_unproven_copy_triggers(&checkpoint.state)?;
+            }
+        }
         // CR 601.2b + CR 107.3a: the rehydrated faces carry the printed X floor,
         // so a parked X announcement is re-read against it on both boards. No
         // released writer parks a recovery checkpoint at a pending X
@@ -55320,7 +55335,6 @@ impl GameState {
                 attachments,
                 produceable_mana_types: _,
                 intensity: _,
-                spellbook: _,
             } = lki;
             attachment_incarnations(attachments, f);
             for attribute in chosen_attributes {
@@ -56898,6 +56912,19 @@ impl GameState {
                 f(source_id, ability);
             }
         }
+        self.for_each_pending_trigger_mut(&mut |pending| {
+            f(pending.source_id, &mut pending.ability);
+        });
+        for trigger in self.delayed_triggers.iter_mut() {
+            f(trigger.source_id, &mut trigger.ability);
+        }
+    }
+
+    /// The pending, deferred and ordering triggers, and a paused triggered mana ability's.
+    pub(crate) fn for_each_pending_trigger_mut(
+        &mut self,
+        f: &mut impl FnMut(&mut crate::game::triggers::PendingTrigger),
+    ) {
         let ordering = self
             .pending_trigger_order
             .iter_mut()
@@ -56932,10 +56959,7 @@ impl GameState {
             .chain(ordering)
             .chain(mana_resume)
         {
-            f(pending.source_id, &mut pending.ability);
-        }
-        for trigger in self.delayed_triggers.iter_mut() {
-            f(trigger.source_id, &mut trigger.ability);
+            f(pending);
         }
     }
 
@@ -71542,7 +71566,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             }
         }
 
@@ -71668,7 +71691,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             }
         }
 
@@ -72092,7 +72114,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             }
         }
 
@@ -76567,7 +76588,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             }
         }
         fn optional_frame(trigger_events: Vec<GameEvent>) -> ResolutionFrame {
@@ -76901,7 +76921,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
-            spellbook: None,
         };
         let position = |incarnation: u64| {
             let parked = PendingManaAbility {

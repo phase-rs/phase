@@ -804,8 +804,8 @@ fn key_to_the_archive_drafts_then_discards() {
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     assert_eq!(
-        runner.state().objects[&key].spellbook.as_deref().unwrap(),
-        &KEY_TO_THE_ARCHIVE_SPELLBOOK
+        runner.state().objects[&key].spellbook,
+        KEY_TO_THE_ARCHIVE_SPELLBOOK
             .iter()
             .map(|name| name.to_string())
             .collect::<Vec<_>>(),

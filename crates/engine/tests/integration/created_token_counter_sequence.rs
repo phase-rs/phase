@@ -894,7 +894,7 @@ fn spellbook_chain_board(
         .objects
         .get_mut(&source)
         .unwrap()
-        .spellbook = Some(std::sync::Arc::new(vec!["Lion Sash".to_string()]));
+        .spellbook = vec!["Lion Sash".to_string()];
     let before = runner.state().battlefield.iter().copied().collect();
     let ability = chain(
         source,
@@ -904,6 +904,7 @@ fn spellbook_chain_board(
                 destination: Zone::Battlefield,
                 tapped: false,
                 selection,
+                book: None,
             },
             plus_one_on_last_created(),
         ],

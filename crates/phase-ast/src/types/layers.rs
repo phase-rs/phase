@@ -369,7 +369,6 @@ mod tests {
                     room_halves: None,
                     prepare_face: None,
                     solve_condition: None,
-                    spellbook: None,
                     name_origin: Default::default(),
                 }),
                 display: Default::default(),

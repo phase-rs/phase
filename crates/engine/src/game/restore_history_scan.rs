@@ -258,7 +258,6 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         case_state,
         copied_prepare_face,
         copied_solve_condition,
-        copied_spellbook: _,
         cast_spell_keywords,
         exile_from_stack_rider,
         mana_spent_source_snapshots,
@@ -579,7 +578,6 @@ fn lki_snapshot_reads(lki: &LKISnapshot) -> bool {
         attachments: _,
         produceable_mana_types: _,
         intensity: _,
-        spellbook: _,
         keywords,
         chosen_attributes,
     } = lki;
@@ -752,7 +750,6 @@ mod tests {
             attachments: vec![],
             produceable_mana_types: vec![],
             intensity: 0,
-            spellbook: None,
         }
     }
 
@@ -795,7 +792,6 @@ mod tests {
             room_halves: None,
             prepare_face: None,
             solve_condition: None,
-            spellbook: None,
             name_origin: CopiedNameOrigin::Source,
         }
     }

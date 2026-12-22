@@ -3182,7 +3182,6 @@ fn lki_operands(lki: &mut LKISnapshot, object: ObjectId, f: &mut impl FnMut(Oper
         attachments,
         produceable_mana_types: _,
         intensity,
-        spellbook: _,
     } = lki;
     characteristics(
         f,
@@ -4367,7 +4366,6 @@ impl AdvanceOperands for SpellContext {
             triggering_spell,
             source_ability_provenance: _,
             announced_this_ability: _,
-            announced_spellbook: _,
             linked_exile_reader,
             prior_player_choices: _,
             table_quality_choice_seat: _,

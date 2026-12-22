@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -10,6 +11,10 @@ use super::bracket_lists::{BracketLists, BracketSignals};
 use super::legality::{normalize_legalities, CardLegalities, LegalityFormat, LegalityStatus};
 use super::mtgjson::Ruling;
 use crate::game::bracket_estimate::BracketAxis;
+use crate::types::ability::Effect;
+use crate::types::ability_visit::{
+    effects_mut, visit_ability_def, visit_replacement, visit_static, visit_trigger,
+};
 use crate::types::card::{CardFace, CardRules, LayoutKind, PrintedCardRef};
 use crate::types::card_type::{is_valid_subtype_spelling, CardType, CoreType};
 use crate::types::text_grammar::creature_subtypes;
@@ -89,7 +94,7 @@ impl FaceSlot {
             // this panic is an invariant violation. Under the test-only `OnFirstRead` it is the
             // deferred input error.
             FaceSlot::Raw(raw) => raw.face.get_or_init(|| {
-                Box::new(
+                Box::new(with_bound_spellbook(
                     serde_json::from_str::<CardExportEntry>(&raw.text[raw.record.clone()])
                         .unwrap_or_else(|error| {
                             panic!(
@@ -98,7 +103,7 @@ impl FaceSlot {
                             )
                         })
                         .face,
-                )
+                ))
             }),
         }
     }
@@ -109,6 +114,64 @@ impl FaceSlot {
             FaceSlot::Typed(face) => FaceHeaderView::of_face(face),
             FaceSlot::Raw(raw) => raw.header.view(),
         }
+    }
+}
+
+/// Alchemy: gives each spellbook instruction of a face read from the card data that face's
+/// list, so the instruction keeps it wherever it is copied, granted or waiting.
+fn with_bound_spellbook(mut face: CardFace) -> CardFace {
+    let list = Arc::new(face.metadata.spellbook.clone());
+    let mut bind = |effect: &mut Effect| {
+        if let Effect::DraftFromSpellbook { book, .. } = effect {
+            book.get_or_insert_with(|| Arc::clone(&list));
+        }
+        ControlFlow::<()>::Continue(())
+    };
+    for ability in &mut face.abilities {
+        let _ = effects_mut::visit_ability_def(ability, &mut bind);
+    }
+    for trigger in &mut face.triggers {
+        let _ = effects_mut::visit_trigger(trigger, &mut bind);
+    }
+    for static_ability in &mut face.static_abilities {
+        let _ = effects_mut::visit_static(static_ability, &mut bind);
+    }
+    for replacement in &mut face.replacements {
+        let _ = effects_mut::visit_replacement(replacement, &mut bind);
+    }
+    face
+}
+
+/// `face` with its list on each spellbook instruction, for a face that can come from elsewhere.
+/// A face without a list is hand-built, and its instructions use the source object's.
+pub(crate) fn with_spellbook_lists(face: &CardFace) -> Cow<'_, CardFace> {
+    if face.metadata.spellbook.is_empty() {
+        return Cow::Borrowed(face);
+    }
+    let mut lacks_list = |effect: &Effect| match effect {
+        Effect::DraftFromSpellbook { book: None, .. } => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    };
+    let lacking = face
+        .abilities
+        .iter()
+        .any(|ability| visit_ability_def(ability, &mut lacks_list).is_break())
+        || face
+            .triggers
+            .iter()
+            .any(|trigger| visit_trigger(trigger, &mut lacks_list).is_break())
+        || face
+            .static_abilities
+            .iter()
+            .any(|definition| visit_static(definition, &mut lacks_list).is_break())
+        || face
+            .replacements
+            .iter()
+            .any(|replacement| visit_replacement(replacement, &mut lacks_list).is_break());
+    if lacking {
+        Cow::Owned(with_bound_spellbook(face.clone()))
+    } else {
+        Cow::Borrowed(face)
     }
 }
 
@@ -398,7 +461,7 @@ impl CardDatabase {
             (
                 key,
                 ExportRecord {
-                    face: FaceSlot::Typed(Box::new(entry.face)),
+                    face: FaceSlot::Typed(Box::new(with_bound_spellbook(entry.face))),
                     legalities: entry.legalities,
                     layout: entry.layout,
                     face_order: entry.face_index,
@@ -1599,6 +1662,47 @@ mod tests {
         ] {
             assert_same_database(&eager, db);
             assert!(expected == walk(db), "{label}: whole walks differ");
+        }
+    }
+
+    #[test]
+    fn a_loaded_face_puts_its_spellbook_on_its_instructions() {
+        use crate::database::integration_fixture;
+
+        fn books<'a>(value: &'a serde_json::Value, out: &mut Vec<Option<&'a serde_json::Value>>) {
+            match value {
+                serde_json::Value::Object(fields) => {
+                    if fields.get("type").and_then(|tag| tag.as_str()) == Some("DraftFromSpellbook")
+                    {
+                        out.push(fields.get("book"));
+                    }
+                    fields.values().for_each(|field| books(field, out));
+                }
+                serde_json::Value::Array(items) => items.iter().for_each(|item| books(item, out)),
+                _ => {}
+            }
+        }
+
+        let export = integration_fixture::json().unwrap();
+        let mut in_export = Vec::new();
+        let export_value = serde_json::from_str(&export).unwrap();
+        books(&export_value, &mut in_export);
+        assert!(!in_export.is_empty() && in_export.iter().all(Option::is_none));
+
+        for db in [
+            CardDatabase::from_integration_fixture().unwrap(),
+            CardDatabase::from_export_bytes(export.into_bytes()).unwrap(),
+        ] {
+            let mut bound = 0;
+            for (key, face) in db.face_iter() {
+                let list = serde_json::json!(face.metadata.spellbook);
+                let face = serde_json::to_value(face).unwrap();
+                let mut found = Vec::new();
+                books(&face, &mut found);
+                assert!(found.iter().all(|book| *book == Some(&list)), "{key}");
+                bound += found.len();
+            }
+            assert_eq!(bound, in_export.len());
         }
     }
 

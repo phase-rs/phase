@@ -551,9 +551,7 @@ fn strip_non_copiable_state(copy: &mut GameObject) {
     copy.copied_room_halves = None;
     copy.copied_prepare_face = None;
     copy.copied_solve_condition = None;
-    copy.copied_spellbook = None;
     copy.case_state = None;
-    copy.spellbook = None;
     copy.double_faced_token_alternative = None;
     copy.base_name_origin = None;
 

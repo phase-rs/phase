@@ -2686,6 +2686,55 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             }
         }
     }
+    // CR 708.5: the same abilities, when their source is a face-down permanent, keep no
+    // spellbook list, which would name the card.
+    for ability in filtered
+        .delayed_triggers
+        .iter_mut()
+        .map(|trigger| &mut *trigger.ability)
+        .chain(
+            filtered
+                .stack
+                .iter_mut()
+                .chain(filtered.resolving_stack_entry.iter_mut())
+                .chain(
+                    filtered
+                        .departed_activated_abilities
+                        .iter_mut()
+                        .map(|(_, entry)| entry),
+                )
+                .chain(
+                    filtered
+                        .departed_triggered_abilities
+                        .iter_mut()
+                        .map(|(_, entry)| entry),
+                )
+                .filter_map(|entry| entry.ability_mut()),
+        )
+        .chain(
+            filtered
+                .pending_trigger
+                .iter_mut()
+                .map(|pending| &mut *pending.ability),
+        )
+        .chain(
+            filtered
+                .deferred_triggers
+                .projection_mut()
+                .iter_mut()
+                .chain(
+                    filtered
+                        .pending_trigger_order
+                        .iter_mut()
+                        .flat_map(|order| order.groups.iter_mut())
+                        .flat_map(|group| group.triggers.iter_mut()),
+                )
+                .map(|context| &mut *context.pending.ability),
+        )
+        .filter(|ability| face_down_observed_ids.contains(&ability.source_id))
+    {
+        crate::game::effects::spellbook::clear_ability_books(ability);
+    }
     filtered.zone_changes_this_turn = filtered
         .zone_changes_this_turn
         .iter()
@@ -5537,8 +5586,7 @@ fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
     // no art, so no descriptor may survive alongside the cleared ref.
     obj.token_art = None;
     obj.source_related_token_ids.clear();
-    obj.spellbook = None;
-    obj.copied_spellbook = None;
+    obj.spellbook.clear();
     obj.copied_solve_condition = None;
     // The condition is printed text, and an unsolved state would reveal that a face-down
     // card is a Case. The solved designation is public (CR 719.3b), so a permanent turned
@@ -6016,8 +6064,8 @@ fn redact_source_context_hidden_members(
     redact_payment_source_snapshots(&mut context.mana_spent_source_snapshots, hidden_ids);
     redact_linked_exile_members(&mut context.linked_exile_snapshot, hidden_ids);
     if context.face_down || hidden_ids.contains(&context.identity.reference.object_id) {
-        context.lki.spellbook = None;
         context.case_state = None;
+        crate::game::effects::spellbook::clear_source_books(context);
     }
 }
 
@@ -6030,7 +6078,8 @@ fn source_context_names_hidden_member(
     payment_names_hidden_source(&context.mana_spent_source_snapshots, hidden_ids)
         || linked_exile_names_hidden_member(&context.linked_exile_snapshot, hidden_ids)
         || ((context.face_down || hidden_ids.contains(&context.identity.reference.object_id))
-            && (context.lki.spellbook.is_some() || context.case_state.is_some()))
+            && (context.case_state.is_some()
+                || crate::game::effects::spellbook::source_has_book(context)))
 }
 
 /// A zone-change record of a public object latches the object's payment snapshots inside its
@@ -6062,8 +6111,11 @@ fn redact_ability_payment(
     // before the trigger-source payment entries below.
     ability.announced_usage_key = None;
     ability.context.granted_activation_mana_spending = None;
-    ability.context.announced_spellbook = None;
     ability.activation_record = None;
+    // CR 400.2: a spellbook list names the card it is printed on.
+    if hidden_ids.contains(&ability.source_id) {
+        crate::game::effects::spellbook::clear_ability_books(ability);
+    }
     if let Some(context) = ability.trigger_source.as_mut() {
         redact_source_context_hidden_members(context, hidden_ids);
     }
@@ -6088,15 +6140,17 @@ fn payment_names_hidden_source(
 }
 
 /// Read-only twin of `redact_ability_payment`, over the same sub/else chain: does any
-/// `trigger_source` name a hidden mana source or a hidden linked-exile member?
+/// `trigger_source` name a hidden mana source or a hidden linked-exile member, or does a
+/// spellbook list name its hidden source?
 fn ability_payment_names_hidden_source(
     ability: &crate::types::ability::ResolvedAbility,
     hidden_ids: &HashSet<ObjectId>,
 ) -> bool {
-    ability
-        .trigger_source
-        .as_ref()
-        .is_some_and(|context| source_context_names_hidden_member(context, hidden_ids))
+    (hidden_ids.contains(&ability.source_id) && crate::game::effects::spellbook::has_book(ability))
+        || ability
+            .trigger_source
+            .as_ref()
+            .is_some_and(|context| source_context_names_hidden_member(context, hidden_ids))
         || ability.noted_mana_payment.as_ref().is_some_and(|noted| {
             payment_names_hidden_source(&noted.mana_spent_source_snapshots, hidden_ids)
         })
@@ -6631,7 +6685,7 @@ fn redact_hidden_identity_side_tables(
                     if hidden_recipient =>
                 {
                     values.solve_condition = None;
-                    values.spellbook = None;
+                    crate::game::effects::spellbook::clear_copied_books(values);
                 }
                 crate::types::ability::ContinuousModification::GrantAbility { definition } => {
                     granter_symbols_mut::each_node(
@@ -6987,11 +7041,9 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
         attachments,
         produceable_mana_types,
         intensity,
-        spellbook,
     } = snapshot;
     *name = HIDDEN_CARD_NAME.to_string();
     *intensity = 0;
-    *spellbook = None;
     // CR 106.7: what the object could produce is read from its abilities, so it
     // identifies the card as much as its other characteristics do.
     produceable_mana_types.clear();
@@ -12574,7 +12626,7 @@ mod tests {
             };
             obj.base_name = "Secret Base Name".to_string();
             obj.token_rules_text = Some("Secret token rules".to_string());
-            obj.spellbook = Some(Arc::new(vec!["Secret Spellbook Card".to_string()]));
+            obj.spellbook = vec!["Secret Spellbook Card".to_string()];
             obj.unimplemented_mechanics = vec!["Secret mechanic".to_string()];
             obj.set_power(Some(7));
             obj.set_toughness(Some(9));
@@ -12589,10 +12641,7 @@ mod tests {
         let owner_view = filter_state_for_viewer(&state, PlayerId(1));
         let owned = owner_view.objects.get(&card_id).unwrap();
         assert_eq!(owned.base_name, "Secret Base Name");
-        assert_eq!(
-            owned.spellbook.as_deref().unwrap().as_slice(),
-            &["Secret Spellbook Card"]
-        );
+        assert_eq!(owned.spellbook, vec!["Secret Spellbook Card".to_string()]);
         assert_eq!(
             owned.token_rules_text.as_deref(),
             Some("Secret token rules")
@@ -12612,7 +12661,7 @@ mod tests {
         assert_eq!(hidden.card_id, CardId(0));
         assert_eq!(hidden.base_name, HIDDEN_CARD_NAME);
         assert!(hidden.token_rules_text.is_none());
-        assert!(hidden.spellbook.is_none());
+        assert!(hidden.spellbook.is_empty());
         assert!(hidden.unimplemented_mechanics.is_empty());
         assert_eq!(hidden.power(Reader::Outside), None);
         assert_eq!(hidden.toughness(Reader::Outside), None);

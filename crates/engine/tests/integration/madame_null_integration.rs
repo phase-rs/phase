@@ -246,7 +246,6 @@ fn lki_fallback_resolves_source_power_after_zone_change() {
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
-            spellbook: None,
         },
     );
     set_etb_event(&mut state, dead_id);

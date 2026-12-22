@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Copies carry Case conditions and spellbooks. Older peers drop the saved ability data and cannot resolve those copied abilities correctly."
+  "reason": "Copies carry Case conditions, and spellbook instructions carry their list of cards. Older peers drop both and cannot resolve those abilities correctly."
 }

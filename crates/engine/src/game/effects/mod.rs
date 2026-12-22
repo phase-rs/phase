@@ -5935,7 +5935,6 @@ fn reveal_until_object_context_from_events(events: &[GameEvent]) -> Option<CostP
                 // The reveal subject carries no intensity; no reader asks a
                 // revealed card's intensity.
                 intensity: 0,
-                spellbook: None,
             },
             incarnation: subject.identity.incarnation,
         }),
@@ -6011,7 +6010,6 @@ pub(crate) fn lki_snapshot_from_zone_change_record(record: &ZoneChangeRecord) ->
         // `ZoneChangeRecord` carries no intensity; the intensity readers
         // (`QuantityRef::Intensity { Source }`) read the source's own LKI.
         intensity: 0,
-        spellbook: None,
     }
 }
 
@@ -52156,7 +52154,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
         );
 
@@ -56898,7 +56895,6 @@ mod tests {
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
-                spellbook: None,
             },
         );
         let events = vec![
@@ -68301,7 +68297,6 @@ mod tests {
             room_halves: None,
             prepare_face: None,
             solve_condition: None,
-            spellbook: None,
             name_origin: Default::default(),
         };
         let copy_values = |values: CopiableValues| {

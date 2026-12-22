@@ -1243,9 +1243,11 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_related_token_ids: Vec<String>,
 
-    /// Alchemy: the object's own spellbook, from its face or materialized copy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spellbook: Option<Arc<Vec<String>>>,
+    /// Alchemy spellbook — the fixed list of card names this object can draft
+    /// from, copied from `CardFace::metadata.spellbook`. Read by the
+    /// `DraftFromSpellbook` resolver to present the choice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spellbook: Vec<String>,
 
     /// Parser diagnostics for the DISPLAYED face, copied verbatim from
     /// `CardFace::parse_warnings` by `game::printed_cards`. A transform swaps this
@@ -1974,8 +1976,6 @@ pub struct GameObject {
     /// CR 707.2a: ability data from the winning Layer-1 copy, cleared when it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied_solve_condition: Option<Arc<SolveCondition>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub copied_spellbook: Option<Arc<Vec<String>>>,
 
     /// CR 707.9b: where the LAST Layer-1 copy naming of this object came
     /// from this pass — `None` when no copy effect named it. An `Exception`
@@ -2390,7 +2390,6 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         copied_room_halves: _,
         copied_prepare_face: _,
         copied_solve_condition: _,
-        copied_spellbook: _,
         layer1_name_origin: _,
         granted_abilities_from: _,
         layer1_copy_effect: _,
@@ -3556,10 +3555,7 @@ impl GameObject {
                     ObjectIncarnationRef::from_object(self),
                     from.unwrap_or(self.zone),
                 ),
-                lki: LKISnapshot {
-                    spellbook: crate::game::printed_cards::effective_spellbook(self).cloned(),
-                    ..self.snapshot_public_characteristics()
-                },
+                lki: self.snapshot_public_characteristics(),
                 card_id: self.card_id,
                 printed_ref: self.printed_ref.clone(),
                 printing: self.printing.clone(),
@@ -3843,7 +3839,7 @@ impl GameObject {
             token_image_ref: None,
             token_art: None,
             source_related_token_ids: Vec::new(),
-            spellbook: None,
+            spellbook: Vec::new(),
             parse_warnings: Vec::new(),
             back_face: None,
             double_faced_token_alternative: None,
@@ -3947,7 +3943,6 @@ impl GameObject {
             copied_room_halves: None,
             copied_prepare_face: None,
             copied_solve_condition: None,
-            copied_spellbook: None,
             layer1_name_origin: None,
             granted_abilities_from: None,
             layer1_copy_effect: None,
@@ -4042,7 +4037,6 @@ impl GameObject {
             // CR 608.2h: the trigger-time copy a latched source falls back to
             // when no exit record survives for its incarnation.
             intensity: self.intensity,
-            spellbook: None,
         }
     }
 
@@ -4519,7 +4513,6 @@ impl GameObject {
         self.layer1_copy_effect = None;
         self.copied_prepare_face = None;
         self.copied_solve_condition = None;
-        self.copied_spellbook = None;
         self.materialize_base_trigger_definitions();
         self.replacement_definitions = Arc::clone(&self.base_replacement_definitions).into();
         self.static_definitions = Arc::clone(&self.base_static_definitions).into();

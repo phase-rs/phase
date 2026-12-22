@@ -27,6 +27,7 @@ fn draft_ability(
             destination,
             tapped: false,
             selection: SpellbookSelection::Draft,
+            book: None,
         },
         Vec::new(),
         source,
@@ -46,8 +47,7 @@ fn source_with_spellbook(
         "Adaptive Armorer".to_string(),
         Zone::Battlefield,
     );
-    state.objects.get_mut(&id).unwrap().spellbook =
-        (!names.is_empty()).then(|| Arc::new(names.iter().map(|s| s.to_string()).collect()));
+    state.objects.get_mut(&id).unwrap().spellbook = names.iter().map(|s| s.to_string()).collect();
     id
 }
 
@@ -64,6 +64,56 @@ fn resolve_is_a_noop_when_the_source_has_no_spellbook() {
         !matches!(state.waiting_for, WaitingFor::SpellbookDraft { .. }),
         "an empty spellbook must not pause on a choice"
     );
+}
+
+#[test]
+fn an_instruction_with_its_own_list_ignores_the_sources_spellbook() {
+    for (list, expected) in [(vec!["Shuko".to_string()], Some("Shuko")), (vec![], None)] {
+        let mut state = GameState::new_two_player(42);
+        let source = source_with_spellbook(&mut state, &["Fireshrieker"]);
+        let mut ability = draft_ability(source, Zone::Hand);
+        let Effect::DraftFromSpellbook { book, .. } = &mut ability.effect else {
+            unreachable!();
+        };
+        *book = Some(Arc::new(list));
+
+        resolve(&mut state, &ability, &mut Vec::new()).expect("resolves");
+
+        let offered = match &state.waiting_for {
+            WaitingFor::SpellbookDraft { options, .. } => Some(options[0].as_str()),
+            _ => None,
+        };
+        assert_eq!(offered, expected);
+    }
+}
+
+#[test]
+fn an_abilitys_usage_fingerprint_leaves_out_nested_spellbook_lists() {
+    use crate::game::restrictions::ability_fingerprint;
+    use crate::types::ability::{AbilityDefinition, ChooseOneOfKind, PlayerFilter};
+
+    let fingerprint = |destination, book: Option<&str>| {
+        let draft = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::DraftFromSpellbook {
+                destination,
+                tapped: false,
+                selection: SpellbookSelection::Draft,
+                book: book.map(|name| Arc::new(vec![name.to_string()])),
+            },
+        );
+        ability_fingerprint(&AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::ChooseOneOf {
+                chooser: PlayerFilter::Controller,
+                branches: vec![draft],
+                kind: ChooseOneOfKind::Ordinary,
+            },
+        ))
+    };
+    let older = fingerprint(Zone::Hand, None);
+    assert_eq!(fingerprint(Zone::Hand, Some("Shuko")), older);
+    assert_ne!(fingerprint(Zone::Battlefield, Some("Shuko")), older);
 }
 
 #[test]
@@ -166,6 +216,7 @@ fn parser_maps_draft_clauses_to_the_right_destination() {
             destination: Zone::Hand,
             tapped: false,
             selection: SpellbookSelection::Draft,
+            book: None,
         }
     ));
     // An explicit battlefield destination has no intervening hand placement.
@@ -177,6 +228,7 @@ fn parser_maps_draft_clauses_to_the_right_destination() {
             destination: Zone::Battlefield,
             tapped: false,
             selection: SpellbookSelection::Draft,
+            book: None,
         }
     ));
     // CR 608.2c: both exile connectors (Kayla's ` and exile it`, Arms
@@ -195,6 +247,7 @@ fn parser_maps_draft_clauses_to_the_right_destination() {
                     destination: Zone::Hand,
                     tapped: false,
                     selection: SpellbookSelection::Draft,
+                    book: None,
                 }
             ),
             "{text:?}: the draft goes to hand, got {:?}",
@@ -266,6 +319,7 @@ fn parser_honours_the_tapped_rider() {
             destination: Zone::Battlefield,
             tapped: true,
             selection: SpellbookSelection::Draft,
+            book: None,
         }
     ));
 }
@@ -324,6 +378,7 @@ fn spellbook_pick_drives_the_draft_and_conjures_the_chosen_card() {
                     destination: Zone::Hand,
                     tapped: false,
                     selection: SpellbookSelection::Draft,
+                    book: None,
                 },
             )
             .cost(AbilityCost::Tap),
@@ -339,7 +394,7 @@ fn spellbook_pick_drives_the_draft_and_conjures_the_chosen_card() {
         .objects
         .get_mut(&source)
         .unwrap()
-        .spellbook = Some(Arc::new(list.iter().map(|s| s.to_string()).collect()));
+        .spellbook = list.iter().map(|s| s.to_string()).collect();
 
     let outcome = runner
         .activate(source, 0)
@@ -389,6 +444,7 @@ fn random_spellbook_draft_conjures_without_pausing() {
                     destination: Zone::Hand,
                     tapped: false,
                     selection: SpellbookSelection::Random,
+                    book: None,
                 },
             )
             .cost(AbilityCost::Tap),
@@ -402,7 +458,7 @@ fn random_spellbook_draft_conjures_without_pausing() {
         .objects
         .get_mut(&source)
         .unwrap()
-        .spellbook = Some(Arc::new(vec!["Lion Sash".to_string()]));
+        .spellbook = vec!["Lion Sash".to_string()];
 
     // No `.spellbook_pick(..)`: a random draft must resolve without pausing.
     let outcome = runner.activate(source, 0).resolve();
@@ -442,6 +498,7 @@ fn spellbook_draft_offers_only_the_activated_sources_list() {
                 destination: Zone::Hand,
                 tapped: false,
                 selection: SpellbookSelection::Draft,
+                book: None,
             },
         )
         .cost(AbilityCost::Tap)
@@ -464,20 +521,17 @@ fn spellbook_draft_offers_only_the_activated_sources_list() {
         .objects
         .get_mut(&source_a)
         .unwrap()
-        .spellbook = Some(Arc::new(vec![
-        "Alpha One".to_string(),
-        "Alpha Two".to_string(),
-    ]));
+        .spellbook = vec!["Alpha One".to_string(), "Alpha Two".to_string()];
     runner
         .state_mut()
         .objects
         .get_mut(&source_b)
         .unwrap()
-        .spellbook = Some(Arc::new(vec![
+        .spellbook = vec![
         "Beta One".to_string(),
         "Beta Two".to_string(),
         "Beta Three".to_string(),
-    ]));
+    ];
 
     // Activate A with NO pick → the driver halts at the draft boundary.
     let outcome = runner.activate(source_a, 0).resolve();
@@ -540,6 +594,7 @@ fn assert_draft_then_exile_then_grant(
                 destination: Zone::Hand,
                 tapped: false,
                 selection: SpellbookSelection::Draft,
+                book: None,
             }
         ),
         "the draft goes to its default zone, hand: {:?}",
@@ -702,6 +757,7 @@ fn brood_astronomer_parse_oracle_text_shape() {
                 destination: Zone::Battlefield,
                 tapped: true,
                 selection: SpellbookSelection::Draft,
+                book: None,
             }
         ),
         "CR 608.2c: draft creates the chosen Planet on the battlefield tapped: {:?}",
@@ -747,7 +803,7 @@ fn brood_astronomer_etb_drafts_planet_onto_battlefield_tapped_and_remains_untapp
         .objects
         .get_mut(&astronomer)
         .unwrap()
-        .spellbook = Some(Arc::new(planets));
+        .spellbook = planets;
 
     let outcome = runner
         .cast(astronomer)
@@ -821,7 +877,7 @@ fn brood_astronomer_etb_decline_sacrifice_does_not_draft() {
         .objects
         .get_mut(&astronomer)
         .unwrap()
-        .spellbook = Some(Arc::new(vec!["Susur Secundi, Void Altar".to_string()]));
+        .spellbook = vec!["Susur Secundi, Void Altar".to_string()];
 
     let outcome = runner.cast(astronomer).decline_optional().resolve();
 
