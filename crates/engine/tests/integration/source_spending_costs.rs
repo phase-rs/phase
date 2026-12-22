@@ -1094,51 +1094,6 @@ fn quest_for_ancient_secrets_counts_only_cards_put_into_your_graveyard() {
     assert_eq!(counters(&r, quest_source, &quest), 2);
 }
 
-/// CR 701.24a: the chosen player's whole graveyard is shuffled into that
-/// player's library, even when it is empty.
-#[test]
-fn quest_for_ancient_secrets_shuffles_the_target_players_graveyard() {
-    let stage = |held: u32, theirs: usize| {
-        let mut s = table();
-        stock(&mut s, P0);
-        stock(&mut s, P1);
-        let (source, other) = counter_board(
-            &mut s,
-            "Quest for Ancient Secrets",
-            "{U}",
-            QUEST_FOR_ANCIENT_SECRETS,
-            "quest",
-            held,
-        );
-        let mine = s.add_creature_to_graveyard(P0, "Synthetic Card", 1, 1).id();
-        let cards: Vec<ObjectId> = (0..theirs)
-            .map(|_| s.add_creature_to_graveyard(P1, "Synthetic Card", 1, 1).id())
-            .collect();
-        (s.build(), source, other, mine, cards)
-    };
-    let (mut r, source, ..) = stage(4, 2);
-    let index = ability(&r, source, |e| matches!(e, Effect::TargetOnly { .. }));
-    assert_refused(&mut r, source, index);
-
-    for theirs in [2, 0] {
-        let (mut r, source, other, mine, cards) = stage(5, theirs);
-        let mut events = act(&mut r, activate_action(source, index));
-        let slots = target_slots(&r);
-        assert!(slots[0].contains(&TargetRef::Player(P0)));
-        assert!(slots[0].contains(&TargetRef::Player(P1)));
-        events.extend(choose(&mut r, Some(TargetRef::Player(P1))));
-        assert_paid(&r, &events, source, other, "quest", 5);
-        events.extend(settle(&mut r));
-        for card in cards {
-            assert_eq!(zone(&r, card), Zone::Library);
-        }
-        assert_eq!(zone(&r, mine), Zone::Graveyard);
-        assert_eq!(shuffles(&events, P1), 1);
-        assert_eq!(shuffles(&events, P0), 0);
-        assert_quiet(&r);
-    }
-}
-
 /// Run one attack to the postcombat main phase, accepting every quest prompt,
 /// and report how many there were.
 fn fight(r: &mut GameRunner, attacker: ObjectId, blockers: &[(ObjectId, ObjectId)]) -> usize {

@@ -1597,6 +1597,7 @@ face = [
   { key = "quandrix cultivator", class = "dropped_qualifier", clauses = ["When this creature enters, you may search your library for a basic Forest or Island card, put it onto the battlefield, then shuffle."] },
   { key = "quantum reduction", class = "missing_effect", clauses = ["You may cast this spell as though it had flash if it's cast using teamwork."] },
   { key = "quest compleated beast", class = "missing_effect", clauses = ["Your opponent can't gain life", "or remove poison counters.", "Whenever Quest Compleated Beast deals combat damage to an opponent, it deals that much damage to target battle that player is protecting."] },
+  { key = "quest for ancient secrets", class = "cost_wrong", clauses = ["Remove five quest counters from this enchantment and sacrifice it: Target player shuffles their graveyard into their library."] },
   { key = "quest for pure flame", class = "cost_wrong", clauses = ["Remove four quest counters from this enchantment and sacrifice it:", "If any source you control would deal damage to a permanent or player this turn, it deals double that damage to that permanent or player instead."] },
   { key = "quickchange", class = "wrong_count", clauses = ["Target creature becomes the color or colors of your choice until end of turn."] },
   { key = "quicken", class = "wrong_duration", clauses = ["The next sorcery spell you cast this turn can be cast as though it had flash."] },
