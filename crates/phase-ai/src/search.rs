@@ -5852,6 +5852,8 @@ fn prefer_land_drop(
         return None;
     }
 
+    // The ordinary root holds a lone demonstrated loss before this shortcut.
+    // Otherwise the shortcut still plays a lone land as at base.
     // This is a latency shortcut only when the land play is unambiguous. A
     // first-match choice bypasses `LandSequencingPolicy`, which must compare
     // self-bouncing lands with their ordinary-land siblings. Let scoring make
@@ -29351,7 +29353,7 @@ mod land_root_tests {
             let (state, ids, spells) = if cobra {
                 setup(
                     &["Forest"; 2],
-                    &["Forest", "Temple of Enlightenment"],
+                    &["Forest", "Oran-Rief, the Vastwood"],
                     &["Lotus Cobra"],
                     phase,
                     FormatConfig::standard(),
@@ -29359,7 +29361,7 @@ mod land_root_tests {
             } else {
                 setup(
                     &["Island"],
-                    &["Island", "Temple of Enlightenment"],
+                    &["Island", "Oran-Rief, the Vastwood"],
                     &[],
                     phase,
                     FormatConfig::standard(),
@@ -29431,7 +29433,7 @@ mod land_root_tests {
         for life in [3, 4] {
             let (mut s, ids, spells) = setup(
                 &["Mountain"],
-                &["Forest", "Temple of Enlightenment"],
+                &["Forest", "Oran-Rief, the Vastwood"],
                 &["Lightning Bolt"],
                 Phase::PreCombatMain,
                 FormatConfig::standard(),
@@ -29495,7 +29497,7 @@ mod land_root_tests {
         for n in [0, LARGE_BOARD_FAST_PRIORITY_BATTLEFIELD_OBJECTS] {
             let (s, ids, _) = setup(
                 &vec!["Forest"; n],
-                &["Forest", "Temple of Enlightenment"],
+                &["Forest", "Oran-Rief, the Vastwood"],
                 &[],
                 Phase::PreCombatMain,
                 FormatConfig::standard(),

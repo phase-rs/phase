@@ -601,6 +601,36 @@ fn e4_outlook_and_e5_consumed_witness() {
 }
 
 #[test]
+fn review_adventure_enabled() {
+    let (r, ids) = position(&["Forest"; 5], &["Zanarkand, Ancient Metropolis", "Forest"]);
+    let a = analyze(r.state());
+    assert!(a.castable_at_root.is_empty());
+    // CR 715.3a: Lasting Fayth is cast using its Adventure characteristics.
+    assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![ids[0]]));
+    assert_eq!(fact(&a, ids[0]).enabled_now, Some(vec![]));
+}
+
+#[test]
+fn review_domain_pending() {
+    let (r, ids) = position(
+        &["Forest"; 6],
+        &[
+            "Undercity Sewers",
+            "Forest",
+            "Scion of Draco",
+            "Llanowar Elves",
+        ],
+    );
+    let a = analyze(r.state());
+    let sewers = fact(&a, ids[0]);
+    assert!(
+        matches!(sewers.pending.as_slice(), [trigger] if trigger.source_id == ids[0] && matches!(trigger.effect, engine::types::ability::Effect::Surveil { .. }))
+    );
+    assert_eq!(sewers.enabled_now, None);
+    assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![]));
+}
+
+#[test]
 fn review_affinity_enabled() {
     let (r, ids) = position(
         &["Forest"; 3],
@@ -634,7 +664,7 @@ fn review_filter_work() {
         LandAnalysisWork {
             entry_simulations: 2,
             cast_probes: 3,
-            cast_checks: 3,
+            cast_checks: 9,
             rider_queries: 2,
             outlook_queries: 2,
             ..Default::default()
@@ -751,7 +781,7 @@ fn e6_new_casts() {
     }
     let (r, ids) = position(
         &["Island", "Island"],
-        &["Forest", "Temple of Enlightenment", "Arcane Signet"],
+        &["Forest", "Rain-Slicked Copse", "Arcane Signet"],
     );
     let a = analyze(r.state());
     assert_eq!(a.castable_at_root, [ids[2]]);
@@ -872,7 +902,7 @@ fn e8_command_and_library_sources() {
         assert!(r.state().command_zone.contains(&plain));
         let a = analyze(r.state());
         assert_eq!(a.work.cast_probes, 2);
-        assert_eq!(a.work.cast_checks, if include { 2 } else { 0 });
+        assert_eq!(a.work.cast_checks, if include { 4 } else { 2 });
         assert!(a.castable_at_root.is_empty());
         assert_eq!(
             fact(&a, forest).enabled_now,
@@ -920,7 +950,7 @@ fn e8_command_and_library_sources() {
 
 #[test]
 fn e9_limits_and_work() {
-    for (n, m) in [(0, 0), (1, 0), (4, 0), (5, 0), (1, 16), (1, 17)] {
+    for (n, m) in [(0, 0), (1, 0), (4, 0), (5, 0), (1, 15), (1, 16)] {
         let mut hand = vec!["Island"; n];
         hand.extend(vec!["Cultivate"; m]);
         let (r, _) = position(&[], &hand);
@@ -928,7 +958,7 @@ fn e9_limits_and_work() {
         assert_eq!(lands.len(), n);
         assert_eq!(
             analyze_land_plays(r.state(), P0, &lands, LIMITS, Deadline::none()).is_some(),
-            (1..=4).contains(&n) && m <= 16
+            (1..=4).contains(&n) && n + m <= 16
         );
         assert!(analyze_land_plays(r.state(), P0, &lands, LIMITS, Deadline::after(0)).is_none());
     }
@@ -950,7 +980,7 @@ fn e9_limits_and_work() {
             entry_simulations: 4,
             continuation_submissions: 2,
             cast_probes: 4,
-            cast_checks: 1,
+            cast_checks: 17,
             rider_queries: 4,
             decline_queries: 1,
             outlook_queries: 12

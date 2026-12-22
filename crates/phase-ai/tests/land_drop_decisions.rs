@@ -23,6 +23,7 @@ enum Criterion {
     Either,
     Pass,
     RetainCast,
+    Unranked,
 }
 use Criterion::*;
 struct Row {
@@ -65,21 +66,21 @@ macro_rules! rows {
 rows! {
     r1: &["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate"], Strict("Rain-Slicked Copse");
     r1b: &["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate", "Night's Whisper"], Strict("Spire Garden");
-    r2: &[], &["Island", "Temple of Enlightenment"], &["Gossip's Talent"], Strict("Temple of Enlightenment");
-    r2b: &[], &["Island", "Temple of Enlightenment"], &["Gossip's Talent", "Ponder"], Strict("Island");
+    r2: &[], &["Island", "Temple of Enlightenment"], &["Gossip's Talent"], Unranked;
+    r2b: &[], &["Island", "Temple of Enlightenment"], &["Gossip's Talent", "Ponder"], Unranked;
     r3: &["Mountain"], &["Forest", "Restless Ridgeline"], &["Cultivate"], Strict("Restless Ridgeline");
     r3b: &["Mountain", "Forest"], &["Forest", "Restless Ridgeline"], &["Cultivate"], Strict("Forest");
     r4: &[], &["Island", "Island", "Radiant Summit"], &["Arcane Signet"], Strict("Radiant Summit");
     r5: &[], &["Island", "Oran-Rief, the Vastwood"], &["Rampant Growth"], Strict("Oran-Rief, the Vastwood");
     r5b: &[], &["Island", "Oran-Rief, the Vastwood"], &["Rampant Growth", "Ponder"], Strict("Island");
-    r6: &[], &["Forest", "Mosswort Bridge"], &["Cultivate"], Strict("Mosswort Bridge");
-    r6b: &[], &["Forest", "Mosswort Bridge"], &["Cultivate", "Llanowar Elves"], Strict("Forest");
+    r6: &[], &["Forest", "Mosswort Bridge"], &["Cultivate"], Unranked;
+    r6b: &[], &["Forest", "Mosswort Bridge"], &["Cultivate", "Llanowar Elves"], Unranked;
     r7: &["Swamp"], &["Command Beacon", "Clifftop Retreat"], &["Cultivate"], Strict("Clifftop Retreat");
     r7b: &["Swamp"], &["Command Beacon", "Clifftop Retreat"], &["Cultivate", "Arcane Signet"], Strict("Command Beacon");
-    r8: &[], &["Animal Sanctuary", "Temple of Plenty"], &["Farseek"], Strict("Temple of Plenty");
-    r8b: &[], &["Animal Sanctuary", "Temple of Plenty"], &["Farseek", "Sol Ring"], Strict("Animal Sanctuary");
-    r9: &["Forest"], &["Exotic Orchard", "Tranquil Cove"], &["Gilraen, Dúnedain Protector"], Strict("Tranquil Cove");
-    r9b: &["Forest"], &["Exotic Orchard", "Tranquil Cove"], &["Gilraen, Dúnedain Protector", "Rampant Growth"], Strict("Exotic Orchard");
+    r8: &[], &["Animal Sanctuary", "Temple of Plenty"], &["Farseek"], Unranked;
+    r8b: &[], &["Animal Sanctuary", "Temple of Plenty"], &["Farseek", "Sol Ring"], Unranked;
+    r9: &["Forest"], &["Exotic Orchard", "Tranquil Cove"], &["Gilraen, Dúnedain Protector"], Unranked;
+    r9b: &["Forest"], &["Exotic Orchard", "Tranquil Cove"], &["Gilraen, Dúnedain Protector", "Rampant Growth"], Unranked;
     r10: &["Plains"], &["Plains", "Barren Moor"], &["Teyo, the Shieldmage"], Strict("Barren Moor");
     r10b: &["Plains"], &["Plains", "Barren Moor"], &["Teyo, the Shieldmage", "Adanto Vanguard"], Strict("Plains");
     r11: &["Plains"], &["Mountain", "Thriving Bluff"], &["Cut a Deal"], Strict("Thriving Bluff");
@@ -93,7 +94,7 @@ rows! {
     r20: &["Island", "Luxury Suite"], &["Island", "Smoldering Marsh"], &["Iron Monger, Sadistic Tycoon"], Strict("Island");
     r20b: &["Island", "Luxury Suite"], &["Island", "Smoldering Marsh"], &[], Strict("Island");
     r21: &["Forest", "Plains"], &["Evolving Wilds", "Forest"], &["M'Baku, Jabari Chieftain"], Strict("Forest");
-    r22: &["Forest", "Forest", "Island"], &["Zanarkand, Ancient Metropolis", "Temple of Enlightenment"], &["Adanto Vanguard"], Strict("Temple of Enlightenment");
+    r22: &["Forest", "Forest", "Island"], &["Zanarkand, Ancient Metropolis", "Temple of Enlightenment"], &["Adanto Vanguard"], Unranked;
     r23: &["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"], Strict("Cascade Bluffs");
     r23b: &["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"], Strict("Cascade Bluffs");
     r24: &["Mountain", "Mountain"], &["Treasure Vault", "Foreboding Ruins", "Swamp"], &["Read the Bones"], Strict("Foreboding Ruins");
@@ -103,14 +104,16 @@ rows! {
     r27: &["Plains", "Plains"], &["Castle Vantress", "Sea of Clouds"], &["Mindwhisker"], Strict("Sea of Clouds");
     r28: &["Plains", "Forest"], &["Plains", "Razorverge Thicket"], &["Massacre Wurm"], Strict("Razorverge Thicket");
     s17: &["Blood Crypt"], &["Strip Mine", "Llanowar Wastes"], &["Rampant Growth"], Strict("Llanowar Wastes");
-    g1: &[], &["Gateway Plaza", "Temple of Enlightenment"], &[], Strict("Temple of Enlightenment");
+    g1: &[], &["Gateway Plaza", "Temple of Enlightenment"], &[], Unranked;
+    adventure: &["Forest"; 5], &["Zanarkand, Ancient Metropolis", "Forest"], &[], Strict("Forest");
+    // The lone-land shortcut still plays a lone land unless the gate demonstrates a loss.
     g2: &[], &["Gateway Plaza"], &[], Hold;
     g3: &[], &["Simic Growth Chamber"], &[], Hold;
     g4: &[], &["Simic Growth Chamber", "Forest"], &[], Strict("Forest");
     // Controls without admission: both P1 rows pass on every measured seed.
     p1: &["Mountain", "Plains", "Swamp"], &["Island", "Forest"], &[], Either;
     p1_empty: &["Mountain", "Plains", "Swamp"], &[], &[], Pass;
-    c1: &["Forest", "Forest"], &["Forest", "Temple of Enlightenment"], &["Lotus Cobra"], Strict("Forest");
+    c1: &["Forest", "Forest"], &["Forest", "Temple of Enlightenment"], &["Lotus Cobra"], Unranked;
     // Controls: single-land shortcut and tied lands retaining the competing cast.
     c1_control: &["Forest", "Forest"], &["Forest"], &["Lotus Cobra"], Strict("Forest");
     c1b: &["Forest", "Forest"], &["Forest", "Forest"], &["Lotus Cobra"], RetainCast;
@@ -271,6 +274,9 @@ fn run(row: &Row, report: bool) {
                 }
                 Pass => choice == GameAction::PassPriority,
                 RetainCast => scores.iter().any(|(a, _)| cast(a)),
+                Unranked => ids
+                    .iter()
+                    .all(|id| scores.iter().any(|(a, _)| land(a) == Some(*id))),
             };
             if !ok {
                 failed[index] += 1;
@@ -324,6 +330,7 @@ fn run(row: &Row, report: bool) {
                     Either => "Play either land",
                     Pass => "Pass",
                     RetainCast => "Keep cast available",
+                    Unranked => "Not ranked in this PR. Both lands stay selectable.",
                 };
                 println!(
                     "| {} {:?} {board:?} life {} | {hand:?} | {seed} | {issued:?} | {scores:?} absent {absent:?} | {choice:?} | {outcome:?} spent {spent} placed by effect {placed:?} casts {cast_names:?} | {:?} | {ok} | {better} |",

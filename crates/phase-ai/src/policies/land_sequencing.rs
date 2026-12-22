@@ -455,393 +455,52 @@ fn land_key(
     ))
 }
 
-// Polarity includes contextual benefits like drawing and making mana. Here
-// we need an entire, untargeted instruction with a known recipient and tail.
-fn harmless_entry(
-    ability: &engine::types::ability::ResolvedAbility,
-    land: ObjectId,
-    player: PlayerId,
-) -> bool {
-    use engine::types::ability::{
-        DigRestOrder, DigRestRemainder, DigSource, QuantityExpr, ResolvedAbility,
-    };
-    let simple = |node: &ResolvedAbility| {
-        node.source_id == land
-            && node.controller == player
-            && node.targets.is_empty()
-            && node.multi_target.is_none()
-            && node.player_scope.is_none()
-            && node.unless_pay.is_none()
-            && node.else_ability.is_none()
-            && node.coin_branches.is_none()
-    };
-    if !simple(ability) {
-        return false;
-    }
-    match &ability.effect {
-        Effect::Scry {
-            target: TargetFilter::Controller,
-            ..
-        }
-        | Effect::Surveil {
-            target: TargetFilter::Controller,
-            ..
-        }
-        | Effect::GainLife {
-            player: TargetFilter::Controller,
-            amount: QuantityExpr::Fixed { value: 1.. },
-        } => ability.sub_ability.is_none(),
-        // CR 702.75a: hideaway privately exiles one and randomizes the rest on the bottom.
-        Effect::Dig {
-            source: DigSource::Library,
-            player: TargetFilter::Controller,
-            destination: Some(Zone::Exile),
-            keep_count: Some(1),
-            keep_count_expr: None,
-            filter: TargetFilter::Any,
-            up_to: false,
-            reveal: false,
-            rest_destination: Some(Zone::Library),
-            rest_order: DigRestOrder::Random,
-            rest_remainder: DigRestRemainder::Route,
-            rest_split_top_count: None,
-            second_keep: None,
-            constraint: None,
-            ..
-        } => ability.sub_ability.as_deref().is_some_and(|tail| {
-            simple(tail)
-                && tail.sub_ability.is_none()
-                && matches!(
-                    tail.effect,
-                    Effect::HideawayConceal {
-                        target: TargetFilter::ParentTarget,
-                        grantee: None
-                    }
-                )
-        }),
-        // Keep new effects subject to explicit review.
-        Effect::StartYourEngines { .. }
-        | Effect::ChangeSpeed { .. }
-        | Effect::DealDamage { .. }
-        | Effect::ApplyPostReplacementDamage { .. }
-        | Effect::ResumeDamageBatch { .. }
-        | Effect::EachDealsDamageEqualToPower { .. }
-        | Effect::EachSourceDealsDamage { .. }
-        | Effect::Draw { .. }
-        | Effect::Pump { .. }
-        | Effect::PairWith { .. }
-        | Effect::Destroy { .. }
-        | Effect::Regenerate { .. }
-        | Effect::RemoveAllDamage { .. }
-        | Effect::Counter { .. }
-        | Effect::CounterAll { .. }
-        | Effect::Token { .. }
-        | Effect::GainLife { .. }
-        | Effect::LoseLife { .. }
-        | Effect::SetTapState { .. }
-        | Effect::RemoveCounter { .. }
-        | Effect::Sacrifice { .. }
-        | Effect::DiscardCard { .. }
-        | Effect::Mill { .. }
-        | Effect::Scry { .. }
-        | Effect::PumpAll { .. }
-        | Effect::DamageAll { .. }
-        | Effect::DamageEachPlayer { .. }
-        | Effect::DestroyAll { .. }
-        | Effect::ChangeZone { .. }
-        | Effect::ChangeZoneAll { .. }
-        | Effect::Dig { .. }
-        | Effect::GainControl { .. }
-        | Effect::GainControlAll { .. }
-        | Effect::ControlNextTurn { .. }
-        | Effect::Attach { .. }
-        | Effect::UnattachAll { .. }
-        | Effect::Surveil { .. }
-        | Effect::Fight { .. }
-        | Effect::Bounce { .. }
-        | Effect::BounceAll { .. }
-        | Effect::Explore
-        | Effect::ExploreAll { .. }
-        | Effect::Investigate
-        | Effect::Tribute { .. }
-        | Effect::TimeTravel
-        | Effect::BecomeMonarch { .. }
-        | Effect::NoOp
-        | Effect::Proliferate
-        | Effect::ProliferateTarget { .. }
-        | Effect::Populate
-        | Effect::Clash
-        | Effect::ExileTopCardContest { .. }
-        | Effect::Behold { .. }
-        | Effect::EndTheTurn
-        | Effect::EndCombatPhase
-        | Effect::Vote { .. }
-        | Effect::SeparateIntoPiles { .. }
-        | Effect::SwitchPT { .. }
-        | Effect::CopySpell { .. }
-        | Effect::EpicCopy { .. }
-        | Effect::CastCopyOfCard { .. }
-        | Effect::CopyTokenOf { .. }
-        | Effect::CreateTokenCopyFromPool { .. }
-        | Effect::Myriad
-        | Effect::Encore
-        | Effect::CombineHost { .. }
-        | Effect::ChooseAugmentAndCombineWithHost { .. }
-        | Effect::Meld { .. }
-        | Effect::ExileHaunting { .. }
-        | Effect::HideawayConceal { .. }
-        | Effect::CopyTokenBlockingAttacker { .. }
-        | Effect::BecomeCopy { .. }
-        | Effect::ChoosePermanent { .. }
-        | Effect::GainActivatedAbilitiesOfTarget { .. }
-        | Effect::ChooseCard { .. }
-        | Effect::PutCounter { .. }
-        | Effect::ChooseCounterKind { .. }
-        | Effect::PutChosenCounter { .. }
-        | Effect::PutCounterAll { .. }
-        | Effect::MultiplyCounter { .. }
-        | Effect::ChooseCounterAdjustment { .. }
-        | Effect::DoublePT { .. }
-        | Effect::DoublePTAll { .. }
-        | Effect::MoveCounters { .. }
-        | Effect::ReproduceEventCounters { .. }
-        | Effect::Animate { .. }
-        | Effect::ReturnAsAura { .. }
-        | Effect::RegisterBending { .. }
-        | Effect::GenericEffect { .. }
-        | Effect::Cleanup { .. }
-        | Effect::Mana { .. }
-        | Effect::Discard { .. }
-        | Effect::Shuffle { .. }
-        | Effect::Transform { .. }
-        | Effect::FlipPermanent { .. }
-        | Effect::SearchLibrary { .. }
-        | Effect::SearchOutsideGame { .. }
-        | Effect::OpenBoosterPack { .. }
-        | Effect::RevealHand { .. }
-        | Effect::RevealFromHand { .. }
-        | Effect::Reveal { .. }
-        | Effect::RevealChosenNumbers { .. }
-        | Effect::RevealTop { .. }
-        | Effect::ExileTop { .. }
-        | Effect::ExileFaceDownPile { .. }
-        | Effect::TargetOnly { .. }
-        | Effect::Choose { .. }
-        | Effect::OpponentGuess { .. }
-        | Effect::SwapChosenLabels { .. }
-        | Effect::ChooseDamageSource { .. }
-        | Effect::Suspect { .. }
-        | Effect::Unsuspect { .. }
-        | Effect::Connive { .. }
-        | Effect::PhaseOut { .. }
-        | Effect::PhaseIn { .. }
-        | Effect::ForceBlock { .. }
-        | Effect::ForceAttack { .. }
-        | Effect::SolveCase
-        | Effect::BecomePrepared { .. }
-        | Effect::BecomeUnprepared { .. }
-        | Effect::BecomeSaddled { .. }
-        | Effect::SetClassLevel { .. }
-        | Effect::CreateDelayedTrigger { .. }
-        | Effect::AddTargetReplacement { .. }
-        | Effect::AddRestriction { .. }
-        | Effect::ReduceNextSpellCost { .. }
-        | Effect::GrantNextSpellAbility { .. }
-        | Effect::AddPendingETBCounters { .. }
-        | Effect::AddPendingEntersModifications { .. }
-        | Effect::CreateEmblem { .. }
-        | Effect::CreateBoon { .. }
-        | Effect::NoteNumber { .. }
-        | Effect::PayCost { .. }
-        | Effect::CastFromZone { .. }
-        | Effect::FreeCastFromZones { .. }
-        | Effect::ExileResolvingSpellInsteadOfGraveyard { .. }
-        | Effect::PreventDamage { .. }
-        | Effect::CreateDamageReplacement { .. }
-        | Effect::CreateDrawReplacement { .. }
-        | Effect::CreatePlaneswalkReplacement { .. }
-        | Effect::LoseTheGame { .. }
-        | Effect::WinTheGame { .. }
-        | Effect::RollDie { .. }
-        | Effect::FlipCoins { .. }
-        | Effect::RingTemptsYou
-        | Effect::VentureIntoDungeon
-        | Effect::VentureInto { .. }
-        | Effect::TakeTheInitiative
-        | Effect::ArrangeLibraryTop { .. }
-        | Effect::ArrangePlanarDeckTop { .. }
-        | Effect::Planeswalk
-        | Effect::AbandonScheme
-        | Effect::SetSchemeInMotion { .. }
-        | Effect::ChaosEnsues
-        | Effect::ReverseTurnOrder
-        | Effect::RedistributeLifeTotals
-        | Effect::OpenAttractions { .. }
-        | Effect::RollToVisitAttractions
-        | Effect::AssembleContraptions { .. }
-        | Effect::AssembleContraptionsFromRollDifference
-        | Effect::CrankContraptions { .. }
-        | Effect::ReassembleContraption { .. }
-        | Effect::AssembleContraptionOnSprocket { .. }
-        | Effect::ReassembleContraptionOnSprocket { .. }
-        | Effect::PutSticker { .. }
-        | Effect::ApplySticker { .. }
-        | Effect::ProcessRadCounters
-        | Effect::GrantCastingPermission { .. }
-        | Effect::ChooseFromZone { .. }
-        | Effect::RememberCard { .. }
-        | Effect::NoteManaSpent
-        | Effect::ForEachCategory { .. }
-        | Effect::ChooseObjectsIntoTrackedSet { .. }
-        | Effect::ChooseAndSacrificeRest { .. }
-        | Effect::EachPlayerCopyChosen { .. }
-        | Effect::Exploit { .. }
-        | Effect::GainEnergy { .. }
-        | Effect::GivePlayerCounter { .. }
-        | Effect::LoseAllPlayerCounters { .. }
-        | Effect::ExileFromTopUntil { .. }
-        | Effect::RevealUntil { .. }
-        | Effect::Discover { .. }
-        | Effect::PhysicalContest { .. }
-        | Effect::Heist { .. }
-        | Effect::HeistExile
-        | Effect::Cascade
-        | Effect::Ripple { .. }
-        | Effect::MiracleCast { .. }
-        | Effect::MadnessCast { .. }
-        | Effect::PutAtLibraryPosition { .. }
-        | Effect::ChooseDrawnThisTurnPayOrTopdeck { .. }
-        | Effect::PutOnTopOrBottom { .. }
-        | Effect::GiftDelivery { .. }
-        | Effect::Goad { .. }
-        | Effect::GoadAll { .. }
-        | Effect::Detain { .. }
-        | Effect::SetRoomDoorLock { .. }
-        | Effect::ExchangeControl { .. }
-        | Effect::ChangeTargets { .. }
-        | Effect::Manifest { .. }
-        | Effect::ManifestDread
-        | Effect::Cloak { .. }
-        | Effect::TurnFaceUp { .. }
-        | Effect::TurnFaceDown { .. }
-        | Effect::ExtraTurn { .. }
-        | Effect::GrantExtraLoyaltyActivations { .. }
-        | Effect::SkipNextTurn { .. }
-        | Effect::SkipNextStep { .. }
-        | Effect::AdditionalPhase { .. }
-        | Effect::ModifyAnnouncedX { .. }
-        | Effect::Double { .. }
-        | Effect::RuntimeHandled { .. }
-        | Effect::Incubate { .. }
-        | Effect::Amass { .. }
-        | Effect::EmpowerJace { .. }
-        | Effect::Monstrosity { .. }
-        | Effect::HordePlayCard { .. }
-        | Effect::Specialize
-        | Effect::Renown { .. }
-        | Effect::Bolster { .. }
-        | Effect::Adapt { .. }
-        | Effect::Learn
-        | Effect::Forage
-        | Effect::CompletePlayerAction { .. }
-        | Effect::Harness
-        | Effect::CollectEvidence { .. }
-        | Effect::Endure { .. }
-        | Effect::BlightEffect { .. }
-        | Effect::Seek { .. }
-        | Effect::SetLifeTotal { .. }
-        | Effect::ExchangeLifeWithStat { .. }
-        | Effect::ExchangeLifeTotals { .. }
-        | Effect::SetDayNight { .. }
-        | Effect::GiveControl { .. }
-        | Effect::RemoveFromCombat { .. }
-        | Effect::BecomeBlocked { .. }
-        | Effect::ReselectAttackTarget { .. }
-        | Effect::Conjure { .. }
-        | Effect::CreateCardCopyByName { .. }
-        | Effect::ApplyPerpetual { .. }
-        | Effect::Intensify { .. }
-        | Effect::DraftFromSpellbook { .. }
-        | Effect::ChooseOneOf { .. }
-        | Effect::Unimplemented { .. } => false,
-    }
-}
-
+/// Unknown facts cancel the entire decision, including any earlier loss rejections.
 pub(super) fn land_gate(
     state: &GameState,
     player: PlayerId,
     analysis: &engine::ai_support::LandAnalysis,
-    issued: &[CandidateAction],
-) -> super::context::LandGate {
+) -> Option<super::context::LandGate> {
     use crate::tactical_gate::GateDecision::{Allow, Reject};
     use engine::ai_support::{LandRider, ReturnPool, UnlessPayment};
     use engine::types::phase::Phase;
+
+    let mut lands = Vec::with_capacity(analysis.lands.len());
     let mut safe = Vec::new();
-    let mut rank = true;
-    let mut lands = Vec::with_capacity(issued.len());
-    for (candidate, slot) in issued.iter().zip(&analysis.lands) {
-        let GameAction::PlayLand { object_id, .. } = candidate.action else {
-            unreachable!("only issued lands")
-        };
-        let decision = match slot {
-            Some(f)
-                if matches!(
-                    f.rider,
-                    LandRider::ReturnsLand {
-                        pool: ReturnPool::OnlyTheEntrant
-                    } | LandRider::SacrificeUnless {
-                        payment: UnlessPayment::Unpayable
-                    }
-                ) =>
-            {
-                Reject
-            }
-            Some(f)
-                if f.rider == LandRider::None
-                    && f.pending.iter().all(|a| harmless_entry(a, f.land, player))
-                    && f.enabled_now.is_some()
-                    && f.tapped_left_behind.is_some() =>
-            {
-                safe.push((lands.len(), f));
+    for slot in &analysis.lands {
+        let f = slot.as_ref()?;
+        let decision = match (f.pending.as_slice(), f.rider) {
+            ([], LandRider::None) => {
+                let key = land_key(state, player, f, !analysis.castable_at_root.is_empty())?;
+                safe.push((lands.len(), key));
                 Allow
             }
-            _ => {
-                rank = false;
-                Allow
-            }
+            (
+                [trigger],
+                LandRider::ReturnsLand {
+                    pool: ReturnPool::OnlyTheEntrant,
+                }
+                | LandRider::SacrificeUnless {
+                    payment: UnlessPayment::Unpayable,
+                },
+            ) if trigger.source_id == f.land && trigger.controller == player => Reject,
+            _ => return None,
         };
-        lands.push((object_id, decision));
+        lands.push((f.land, decision));
     }
-    if rank && safe.len() > 1 {
-        let keys = safe
-            .iter()
-            .map(|(index, f)| {
-                (
-                    *index,
-                    land_key(state, player, f, !analysis.castable_at_root.is_empty())
-                        .expect("complete facts, at most three other lands"),
-                )
-            })
-            .collect::<Vec<_>>();
-        let best = keys.iter().map(|(_, k)| *k).max();
-        for (index, key) in keys {
-            if Some(key) < best {
-                lands[index].1 = Reject;
-            }
+
+    let best = safe.iter().map(|(_, key)| *key).max();
+    for (index, key) in safe {
+        if Some(key) < best {
+            lands[index].1 = Reject;
         }
     }
-    // Passing is dropped only when every land that could still be played is
-    // known to be safe: beside an unmodelled land, dropping pass would push
-    // the choice toward that land.
-    let pass = if state.phase == Phase::PostCombatMain
-        && rank
-        && safe.iter().any(|(i, _)| lands[*i].1 == Allow)
-    {
+    let pass = if state.phase == Phase::PostCombatMain && best.is_some() {
         Reject
     } else {
         Allow
     };
-    super::context::LandGate { lands, pass }
+    Some(super::context::LandGate { lands, pass })
 }
 
 #[cfg(test)]
@@ -1410,15 +1069,12 @@ mod tests {
 #[cfg(test)]
 mod gate_tests {
     use super::*;
-    use crate::tactical_gate::{
-        land_tests::{analyze_issued, setup},
-        GateDecision,
-    };
+    use crate::tactical_gate::land_tests::{analyze_issued, setup};
     use engine::ai_support::{LandRider, UnlessPayment};
     use engine::game::scenario::P0;
     use engine::types::{format::FormatConfig, phase::Phase};
     #[test]
-    fn unknown_never_ranks_or_erases_loss() {
+    fn unknown_cancels_ranking_and_loss_rejection() {
         for (board, lands) in [
             (vec![], vec!["Command Bridge", "Forest"]),
             (vec!["Plains"], vec!["Karoo", "Plains"]),
@@ -1451,19 +1107,7 @@ mod gate_tests {
             if loss {
                 assert!(a.lands.iter().any(Option::is_none));
             }
-            let gate = land_gate(&s, P0, &a, &issued);
-            for id in ids.iter() {
-                assert!(gate.lands.contains(&(
-                    *id,
-                    if loss && *id == ids[0] {
-                        GateDecision::Reject
-                    } else {
-                        GateDecision::Allow
-                    }
-                )));
-            }
-            // An unmodelled land is issued in every row, so pass is never dropped.
-            assert_eq!(gate.pass, GateDecision::Allow);
+            assert!(land_gate(&s, P0, &a).is_none());
         }
     }
     #[test]

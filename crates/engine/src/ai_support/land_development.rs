@@ -31,8 +31,7 @@ pub struct LandPlayFacts {
     pub entry: EtbTapState,
     /// CR 603.3: all triggers left on the stack, including their sources and continuations.
     pub pending: Vec<ResolvedAbility>,
-    /// Clean priority gives a measured set. For a tapped entrant behind its own triggers
-    /// the empty set is an estimate, usable only if policy understands every trigger.
+    /// Newly castable sources are known only at actor priority with an empty stack.
     pub enabled_now: Option<Vec<ObjectId>>,
     pub tapped_left_behind: Option<u8>,
     pub rider: LandRider,
@@ -162,15 +161,10 @@ fn analyze_into(
         return None;
     }
     // CR 903.8: include only this player's commanders. Freeze source identities before simulation.
+    // CR 715.3a: a land front can have a castable Adventure. Let the cast verdict check every hand object.
     let sources = hand
         .iter()
         .copied()
-        .filter(|id| {
-            !state.objects[id]
-                .card_types
-                .core_types
-                .contains(&CoreType::Land)
-        })
         .chain(state.command_zone.iter().copied().filter(|id| {
             let o = &state.objects[id];
             state.format_config.command_zone
@@ -198,13 +192,6 @@ fn analyze_into(
         };
         let enabled_now = if next.stack.is_empty() {
             Some(scan.castable(&next, &castable_at_root)?)
-        } else if entry == EtbTapState::Tapped
-            && next
-                .stack
-                .iter()
-                .all(|e| e.source_id == land && e.controller == actor)
-        {
-            Some(Vec::new())
         } else {
             None
         };
@@ -362,7 +349,9 @@ impl Forecast<'_> {
         let Some(obj) = next.objects.get(&land) else {
             return Some(None);
         };
+        // CR 117.3c: the actor regains priority after the special action.
         if !matches!(next.waiting_for, WaitingFor::Priority { player } if player == actor)
+            || next.priority_player != actor
             || next.pending_trigger.is_some()
             || next.pending_trigger_entry.is_some()
             || next.pending_trigger_order.is_some()
@@ -456,7 +445,7 @@ mod tests {
         for (n, m, top) in [
             (0, 0, false),
             (5, 0, false),
-            (1, 17, false),
+            (1, 16, false),
             (1, 0, false),
             (1, 0, true),
         ] {

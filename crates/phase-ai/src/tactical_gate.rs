@@ -13066,7 +13066,7 @@ pub(crate) mod land_tests {
         assert!(
             matches!(facts.pending.as_slice(), [a] if a.source_id == ids[0] && matches!(a.effect, engine::types::ability::Effect::Sacrifice { .. }))
         );
-        // Holding a lone sacrifice land belongs to PR 2. Preserve the base shortcut.
+        // Lotus Field is Unknown. Only a demonstrated loss stops the lone-land shortcut.
         let scores = crate::search::score_candidates(&s, P0, &hard());
         assert_eq!(scores.len(), 1);
         assert!(matches!(scores[0].0, GameAction::PlayLand {object_id,..} if object_id == ids[0]));
@@ -13098,38 +13098,43 @@ pub(crate) mod land_tests {
         }
     }
 
+    fn completed(
+        a: &engine::ai_support::LandAnalysis,
+        id: ObjectId,
+    ) -> &engine::ai_support::LandPlayFacts {
+        a.lands
+            .iter()
+            .flatten()
+            .find(|f| f.land == id)
+            .expect("completed entry")
+    }
+
     #[test]
     fn review_landfall() {
-        let (s, ids, _) = setup(
-            &["Lotus Cobra"],
-            &["Mistvault Bridge"],
-            &[],
-            Phase::PostCombatMain,
-            FormatConfig::standard(),
-        );
-        check(&s, &hard(), &ids, &ids, true);
+        for board in [&[][..], &["Lotus Cobra"][..]] {
+            let (s, ids, _) = setup(
+                board,
+                &["Mistvault Bridge"],
+                &[],
+                Phase::PostCombatMain,
+                FormatConfig::standard(),
+            );
+            let (_, analysis) = analyze_issued(&s);
+            let facts = completed(&analysis, ids[0]);
+            if board.is_empty() {
+                assert!(facts.pending.is_empty());
+            } else {
+                assert!(
+                    matches!(facts.pending.as_slice(), [a] if a.source_id == s.battlefield[0] && matches!(a.effect, Effect::Mana { .. }))
+                );
+            }
+            check(&s, &hard(), &ids, &ids, !board.is_empty());
+        }
     }
 
     #[test]
     fn review_other_dig_is_unknown() {
-        let (s, ids, _) = setup(
-            &[],
-            &["Halimar Depths"],
-            &[],
-            Phase::PostCombatMain,
-            FormatConfig::standard(),
-        );
-        check(&s, &hard(), &ids, &ids, true);
-    }
-
-    #[test]
-    fn review_harmless_entries() {
-        for land in [
-            "Temple of Enlightenment",
-            "Mosswort Bridge",
-            "Tranquil Cove",
-            "Undercity Sewers",
-        ] {
+        for (land, dig) in [("Mistvault Bridge", false), ("Halimar Depths", true)] {
             let (s, ids, _) = setup(
                 &[],
                 &[land],
@@ -13138,12 +13143,168 @@ pub(crate) mod land_tests {
                 FormatConfig::standard(),
             );
             let (_, analysis) = analyze_issued(&s);
-            let facts = analysis.lands[0].as_ref().unwrap();
+            let facts = completed(&analysis, ids[0]);
+            if dig {
+                assert!(
+                    matches!(facts.pending.as_slice(), [a] if a.source_id == ids[0] && matches!(a.effect, Effect::Dig { .. }))
+                );
+            } else {
+                assert!(facts.pending.is_empty());
+            }
+            check(&s, &hard(), &ids, &ids, dig);
+        }
+    }
+
+    #[test]
+    fn review_empty_stack_required() {
+        for phase in [Phase::PreCombatMain, Phase::PostCombatMain] {
+            for (land, clean) in [
+                ("Rain-Slicked Copse", true),
+                ("Temple of Enlightenment", false),
+            ] {
+                let (s, ids, _) =
+                    setup(&[], &[land, "Island"], &[], phase, FormatConfig::standard());
+                let (_, a) = analyze_issued(&s);
+                assert_eq!(completed(&a, ids[0]).pending.is_empty(), clean);
+                check(
+                    &s,
+                    &hard(),
+                    &ids,
+                    if clean { &ids[..1] } else { &ids },
+                    !clean || phase == Phase::PreCombatMain,
+                );
+            }
+        }
+    }
+
+    fn check_pending_entry(
+        lands: [&str; 2],
+        opponent: Option<(&str, i32)>,
+        library: usize,
+        payload: fn(&Effect) -> bool,
+    ) {
+        for phase in [Phase::PreCombatMain, Phase::PostCombatMain] {
+            let mut scenario = GameScenario::new_n_player(4, 42);
+            scenario.at_phase(phase);
+            if let Some((name, life)) = opponent {
+                scenario.with_life(P0, life);
+                scenario.add_real_card(PlayerId(1), name, Zone::Battlefield, db());
+            }
+            for _ in 0..library {
+                scenario.add_real_card(P0, "Wastes", Zone::Library, db());
+            }
+            let ids = lands.map(|name| scenario.add_real_card(P0, name, Zone::Hand, db()));
+            let runner = scenario.build();
+            let s = runner.state();
+            assert_eq!(s.players[0].library.len(), library);
+            let (_, analysis) = analyze_issued(s);
+            let facts = completed(&analysis, ids[0]);
             assert!(
-                matches!(facts.pending.as_slice(), [a] if a.source_id == ids[0]),
-                "{land}"
+                matches!(facts.pending.as_slice(), [a] if a.source_id == ids[0] && a.controller == P0 && payload(&a.effect))
             );
-            check(&s, &hard(), &ids, &ids, false);
+            assert!(completed(&analysis, ids[1]).pending.is_empty());
+            check(s, &hard(), &ids, &ids, true);
+            assert_eq!(facts.enabled_now, None);
+        }
+    }
+
+    #[test]
+    fn review_remedy() {
+        check_pending_entry(
+            ["Tranquil Cove", "Forest"],
+            Some(("Tainted Remedy", 1)),
+            6,
+            |e| matches!(e, Effect::GainLife { .. }),
+        );
+    }
+
+    #[test]
+    fn review_river_song() {
+        check_pending_entry(
+            ["Temple of Enlightenment", "Island"],
+            Some(("River Song", 3)),
+            6,
+            |e| matches!(e, Effect::Scry { .. }),
+        );
+        check_pending_entry(
+            ["Undercity Sewers", "Island"],
+            Some(("River Song", 3)),
+            6,
+            |e| matches!(e, Effect::Surveil { .. }),
+        );
+    }
+
+    #[test]
+    fn review_hideaway() {
+        for library in [1, 6] {
+            check_pending_entry(["Mosswort Bridge", "Forest"], None, library, |e| {
+                matches!(e, Effect::Dig { .. })
+            });
+        }
+    }
+
+    #[test]
+    fn review_domain() {
+        for phase in [Phase::PreCombatMain, Phase::PostCombatMain] {
+            let (s, ids, spells) = setup(
+                &["Forest"; 6],
+                &["Undercity Sewers", "Forest"],
+                &["Scion of Draco", "Llanowar Elves"],
+                phase,
+                FormatConfig::standard(),
+            );
+            let (_, analysis) = analyze_issued(&s);
+            assert_eq!(analysis.castable_at_root, [spells[1]]);
+            let sewers = completed(&analysis, ids[0]);
+            assert!(
+                matches!(sewers.pending.as_slice(), [a] if a.source_id == ids[0] && matches!(a.effect, Effect::Surveil { .. }))
+            );
+            assert_eq!(completed(&analysis, ids[1]).enabled_now, Some(vec![]));
+            check(&s, &hard(), &ids, &ids, true);
+            assert_eq!(sewers.enabled_now, None);
+        }
+    }
+
+    #[test]
+    fn review_ankh_chamber() {
+        use engine::ai_support::{LandRider, ReturnPool};
+        for phase in [Phase::PreCombatMain, Phase::PostCombatMain] {
+            let mut scenario = GameScenario::new_n_player(4, 42);
+            scenario.at_phase(phase).with_life(P0, 2);
+            let ankh =
+                scenario.add_real_card(PlayerId(1), "Ankh of Mishra", Zone::Battlefield, db());
+            let ids = ["Simic Growth Chamber", "Forest"]
+                .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db()));
+            let runner = scenario.build();
+            let s = runner.state();
+            let (_, analysis) = analyze_issued(s);
+            let chamber = completed(&analysis, ids[0]);
+            assert_eq!(
+                chamber.rider,
+                LandRider::ReturnsLand {
+                    pool: ReturnPool::OnlyTheEntrant
+                }
+            );
+            assert_eq!(chamber.pending.len(), 2);
+            assert!(chamber
+                .pending
+                .iter()
+                .any(|a| a.source_id == ids[0] && matches!(a.effect, Effect::Bounce { .. })));
+            for id in ids {
+                assert!(completed(&analysis, id)
+                    .pending
+                    .iter()
+                    .any(|a| a.source_id == ankh
+                        && a.controller == PlayerId(1)
+                        && matches!(a.effect, Effect::DealDamage { .. })));
+            }
+            check(s, &hard(), &ids, &ids, true);
+            let actions = crate::search::score_candidates(s, P0, &hard())
+                .into_iter()
+                .map(|(a, _)| a)
+                .collect::<Vec<_>>();
+            assert_eq!(land_ids(&actions), ids);
+            assert!(actions.contains(&GameAction::PassPriority));
         }
     }
 
@@ -13204,10 +13365,10 @@ pub(crate) mod land_tests {
     fn assert_safe_pair(
         analysis: &engine::ai_support::LandAnalysis,
         forest: ObjectId,
-        temple: ObjectId,
+        copse: ObjectId,
         other_tapped: u8,
     ) {
-        for (id, left) in [(forest, 1 + other_tapped), (temple, other_tapped)] {
+        for (id, left) in [(forest, 1 + other_tapped), (copse, other_tapped)] {
             let facts = analysis
                 .lands
                 .iter()
@@ -13240,7 +13401,7 @@ pub(crate) mod land_tests {
             ] {
                 let (s, ids, _) = setup(
                     &[],
-                    &[name, "Forest", "Temple of Enlightenment"],
+                    &[name, "Forest", "Rain-Slicked Copse"],
                     &[],
                     phase,
                     FormatConfig::standard(),
@@ -13318,7 +13479,7 @@ pub(crate) mod land_tests {
     fn missing_entry_disables_ranking_between_safe_lands() {
         let (s, ids, _) = setup(
             &[],
-            &["Unclaimed Territory", "Forest", "Temple of Enlightenment"],
+            &["Unclaimed Territory", "Forest", "Rain-Slicked Copse"],
             &[],
             Phase::PostCombatMain,
             FormatConfig::standard(),
@@ -13339,19 +13500,19 @@ pub(crate) mod land_tests {
             let pass = phase == Phase::PreCombatMain;
             let (s, ids, _) = setup(
                 &[],
-                &["Command Bridge", "Forest", "Temple of Enlightenment"],
+                &["Command Bridge", "Forest", "Rain-Slicked Copse"],
                 &[],
                 phase,
                 FormatConfig::standard(),
             );
-            // Forest and Temple are both Safe and both survive alongside the
+            // Forest and Copse are both Safe and both survive alongside the
             // Unknown Bridge; with an unmodelled land in hand pass is never dropped.
             let (_, analysis) = analyze_issued(&s);
             assert_safe_pair(&analysis, ids[1], ids[2], 1);
             check(&s, &hard(), &ids, &ids, true);
             let (s, ids, _) = setup(
                 &[],
-                &["Forest", "Temple of Enlightenment"],
+                &["Forest", "Rain-Slicked Copse"],
                 &[],
                 phase,
                 FormatConfig::standard(),
@@ -13371,11 +13532,7 @@ pub(crate) mod land_tests {
     #[test]
     fn hazards_uncertainty_and_limits() {
         for (board, lands, keep) in [
-            (
-                vec![],
-                vec!["Gateway Plaza", "Temple of Enlightenment"],
-                vec![1],
-            ),
+            (vec![], vec!["Gateway Plaza", "Rain-Slicked Copse"], vec![1]),
             (vec!["Forest"; 2], vec!["Gateway Plaza"], vec![0]),
             (vec!["Forest"], vec!["Simic Growth Chamber"], vec![0]),
             (vec![], vec!["Command Bridge"], vec![0]),
@@ -13384,17 +13541,17 @@ pub(crate) mod land_tests {
             (
                 vec![],
                 vec!["Gateway Plaza", "Branchloft Pathway", "Forest"],
-                vec![1, 2],
+                vec![0, 1, 2],
             ),
             (
                 vec![],
-                vec!["Temple of Enlightenment", "Island", "Forest", "Mountain"],
+                vec!["Rain-Slicked Copse", "Island", "Forest", "Mountain"],
                 vec![0],
             ),
             (
                 vec![],
                 vec![
-                    "Temple of Enlightenment",
+                    "Rain-Slicked Copse",
                     "Island",
                     "Forest",
                     "Mountain",
@@ -13404,15 +13561,15 @@ pub(crate) mod land_tests {
             ),
             (
                 vec!["Lotus Cobra"],
-                vec!["Forest", "Temple of Enlightenment"],
+                vec!["Forest", "Rain-Slicked Copse"],
                 vec![0, 1],
             ),
             (
                 vec!["Icetill Explorer"],
-                vec!["Forest", "Temple of Enlightenment"],
+                vec!["Forest", "Rain-Slicked Copse"],
                 vec![0, 1],
             ),
-            (vec![], vec!["Forest", "Temple of Enlightenment"], vec![1]),
+            (vec![], vec!["Forest", "Rain-Slicked Copse"], vec![1]),
         ] {
             let (s, ids, _) = setup(
                 &board,
@@ -13440,19 +13597,19 @@ pub(crate) mod land_tests {
             }
             let gy = s.add_real_card(P0, "Island", Zone::Graveyard, db());
             let island = s.add_real_card(P0, "Island", Zone::Hand, db());
-            let temple = s.add_real_card(P0, "Temple of Enlightenment", Zone::Hand, db());
+            let copse = s.add_real_card(P0, "Rain-Slicked Copse", Zone::Hand, db());
             let r = s.build();
             assert_eq!(r.state().objects[&gy].zone, Zone::Graveyard);
             if permission {
                 check(
                     r.state(),
                     &hard(),
-                    &[gy, island, temple],
-                    &[gy, island, temple],
+                    &[gy, island, copse],
+                    &[gy, island, copse],
                     true,
                 );
             } else {
-                check(r.state(), &hard(), &[island, temple], &[temple], true);
+                check(r.state(), &hard(), &[island, copse], &[copse], true);
             }
         }
     }
@@ -13509,7 +13666,7 @@ pub(crate) mod land_tests {
             ),
             (
                 vec!["Forest", "Forest", "Island"],
-                vec!["Zanarkand, Ancient Metropolis", "Temple of Enlightenment"],
+                vec!["Zanarkand, Ancient Metropolis", "Rain-Slicked Copse"],
                 vec!["Llanowar Elves"],
                 false,
             ),
@@ -13577,7 +13734,7 @@ pub(crate) mod land_tests {
         }
         let (s, ids, _) = setup(
             &[],
-            &["Island", "Temple of Enlightenment"],
+            &["Island", "Rain-Slicked Copse"],
             &[],
             Phase::PreCombatMain,
             FormatConfig::two_headed_giant(),
@@ -13586,7 +13743,7 @@ pub(crate) mod land_tests {
         check(&s, &hard(), &ids, &ids, true);
         let (s, ids, _) = setup(
             &[],
-            &["Island", "Temple of Enlightenment"],
+            &["Island", "Rain-Slicked Copse"],
             &[],
             Phase::PreCombatMain,
             FormatConfig::standard(),

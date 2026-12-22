@@ -98,9 +98,7 @@ impl<'a> PolicySweep<'a> {
         LAND_ANALYSES.with(|n| n.set(n.get() + 1));
         if let Some(analysis) = analyze_land_plays(self.state, ai_player, &lands, LIMITS, deadline)
         {
-            self.land_gate = Some(super::land_sequencing::land_gate(
-                self.state, ai_player, &analysis, &lands,
-            ));
+            self.land_gate = super::land_sequencing::land_gate(self.state, ai_player, &analysis);
         }
     }
 
