@@ -464,6 +464,7 @@ mod intervening_kicker_etb;
 mod invigorate_alternative_cost;
 mod invoke_calamity_free_cast;
 mod ir_spell_node_readers;
+mod iridian_maelstrom;
 mod isildur_object_controller_exile;
 mod issue_1005_suffer_the_past;
 mod issue_10072_end_the_turn_rebound;
