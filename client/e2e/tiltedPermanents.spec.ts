@@ -2785,7 +2785,9 @@ type TouchResultGate = {
   released: boolean;
   releasedAt: number | null;
   pointerdownAt: number | null;
-  pointerdownOnCard: boolean;
+  /** The permanent the held touch names, and the one the press belongs to. */
+  touchedCard: string | null;
+  pointerdownCard: string | null;
   stackAtPointerdown: boolean;
   heldAtPointerdown: boolean;
   pointerupAt: number | null;
@@ -2806,7 +2808,8 @@ async function holdTouchResult(page: Page): Promise<void> {
       released: false,
       releasedAt: null,
       pointerdownAt: null,
-      pointerdownOnCard: false,
+      touchedCard: null,
+      pointerdownCard: null,
       stackAtPointerdown: false,
       heldAtPointerdown: false,
       pointerupAt: null,
@@ -2818,7 +2821,8 @@ async function holdTouchResult(page: Page): Promise<void> {
         gate.released = false;
         gate.releasedAt = null;
         gate.pointerdownAt = null;
-        gate.pointerdownOnCard = false;
+        gate.touchedCard = null;
+        gate.pointerdownCard = null;
         gate.stackAtPointerdown = false;
         gate.heldAtPointerdown = false;
         gate.pointerupAt = null;
@@ -2842,6 +2846,7 @@ async function holdTouchResult(page: Page): Promise<void> {
       if (gate.requestId === null && (request?.type === "submitAction" || request?.type === "mutateLocal")
         && typeof request.id === "number" && JSON.stringify(message).includes('"type":"TouchObject"')) {
         gate.requestId = request.id;
+        gate.touchedCard = /"object_id":(\d+)/.exec(JSON.stringify(message))?.[1] ?? null;
       }
       return Reflect.apply(postMessage, this, [message, ...rest]);
     } as unknown as typeof Worker.prototype.postMessage;
@@ -2894,7 +2899,11 @@ async function holdTouchResult(page: Page): Promise<void> {
     window.addEventListener("pointerdown", (event) => {
       if (gate.pointerdownAt !== null) return;
       gate.pointerdownAt = performance.now();
-      gate.pointerdownOnCard = event.target instanceof Element && event.target.closest("[data-permanent-card], .permanent-count-slot") !== null;
+      // A pile's count is drawn beside its card, not inside it: then the card is the one in the count's own slot.
+      const pressed = event.target instanceof Element ? event.target : null;
+      const card = pressed?.closest("[data-permanent-card]")
+        ?? pressed?.closest("[data-permanent-count]")?.closest(".permanent-count-slot")?.querySelector("[data-permanent-card]");
+      gate.pointerdownCard = card?.getAttribute("data-permanent-card") ?? null;
       gate.stackAtPointerdown = document.querySelector("[data-stack-entry]") !== null;
       gate.heldAtPointerdown = gate.responseHeld && !gate.released;
     }, true);
@@ -3013,14 +3022,16 @@ for (const display of ["full_card", "art_crop"] as const) {
         const gate = (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!;
         return {
           pointerdownAt: gate.pointerdownAt,
-          pointerdownOnCard: gate.pointerdownOnCard,
+          touchedCard: gate.touchedCard,
+          pointerdownCard: gate.pointerdownCard,
           stackAtPointerdown: gate.stackAtPointerdown,
           heldAtPointerdown: gate.heldAtPointerdown,
           pointerupAt: gate.pointerupAt,
         };
       });
       expect(press.pointerdownAt, `${mouse}: the button press was heard as a pointerdown`).not.toBeNull();
-      expect(press.pointerdownOnCard, `${mouse}: the pointerdown was heard on the count's card`).toBe(true);
+      expect(press.touchedCard, `${mouse}: the held touch names a card`).not.toBeNull();
+      expect(press.pointerdownCard, `${mouse}: the pointerdown was heard on the count of the touched card`).toBe(press.touchedCard);
       expect(press.stackAtPointerdown, `${mouse}: no [data-stack-entry] existed when the button went down`).toBe(false);
       expect(press.heldAtPointerdown, `${mouse}: the held touch result was still held when the button went down`).toBe(true);
       expect(press.pointerupAt, `${mouse}: the button is still down before the result is released`).toBeNull();
