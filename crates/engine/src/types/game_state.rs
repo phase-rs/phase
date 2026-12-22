@@ -34883,8 +34883,7 @@ impl WaitingFor {
         }
     }
 
-    /// CR 601.2h + CR 602.2b: the only payment an exact-count cost offering exactly its count of
-    /// objects has, since partial payments are not allowed.
+    /// CR 601.2h + CR 602.2b: the one selection of `count` objects a cost prompt offering exactly `count` has.
     pub(crate) fn forced_cost_payment(&self) -> Option<crate::types::actions::GameAction> {
         match self {
             WaitingFor::PayCost {

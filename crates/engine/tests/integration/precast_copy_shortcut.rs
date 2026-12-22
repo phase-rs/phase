@@ -1181,7 +1181,6 @@ fn pd1_bolting_the_apprentice_defuses_the_precast_route() {
         .find(|id| window.objects[id].name == "Witherbloom Apprentice")
         .expect("the Apprentice");
 
-    // CR 117.4: once P1 and P2 pass at the place, the original Chain of Smog resolves first.
     let place = shortened_priority_state(&window, P1, &shorten).expect("P1's breakpoint place");
     assert!(place.stack.iter().any(|entry| entry.id == chain));
     assert!(place.battlefield.contains(&apprentice));

@@ -1959,7 +1959,7 @@ impl ZeroPlaceStop {
     }
 }
 
-/// How many actions an answer may take before it is no answer.
+/// How many of the seat's prompts an answer may answer after its first action.
 const ANSWER_PROMPT_LIMIT: usize = 8;
 
 /// CR 732.2b: the shorten that names `seat`'s zero place at `window`: place 0 of a loop proposal,
