@@ -615,6 +615,24 @@ describe("StackCallout pointer", () => {
     expect(events).toEqual(["native:pointerup"]);
   });
 
+  it("tells the menus that close on mousedown of each press it swallows, and not the board", () => {
+    setUp();
+    const { events } = renderScene();
+    const button = screen.getByRole("button", { name: "land" });
+    pointInsideBubble(screen.getByTestId("stack-callout"));
+    const menu = document.createElement("div");
+    const pressedOutside = vi.fn((event: MouseEvent) => !menu.contains(event.target as Node));
+    document.addEventListener("mousedown", pressedOutside);
+    for (let press = 1; press <= 2; press += 1) {
+      dispatchPress(button, 1, "mouse");
+      dispatchRelease(button, 1, "mouse");
+      expect(pressedOutside).toHaveBeenCalledTimes(press);
+      expect(pressedOutside).toHaveLastReturnedWith(true);
+    }
+    document.removeEventListener("mousedown", pressedOutside);
+    expect(events).toEqual(["native:pointerup", "native:pointerup"]);
+  });
+
   it("still swallows the click when the bubble comes to rest between the lift and the click", async () => {
     setUp();
     const { events } = renderScene();

@@ -185,11 +185,14 @@ function listen() {
  * Swallows a press that landed on a moving bubble, with its own click and context menu; every
  * other pointer's, and the keyboard's, still arrive. The press stops here, at the document in
  * the capture phase, so React's root and the board never see it, while the app's window and
- * document listeners (which close menus) still do.
+ * document listeners (which close menus) still do. Some menus close on `mousedown`, which the
+ * browser no longer sends for this press, so the document is told of it here.
  */
 export function swallowPress(event: PointerEvent): void {
   event.preventDefault();
   event.stopPropagation();
+  const { clientX, clientY, button } = event;
+  document.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX, clientY, button }));
   remember(event, true);
   menuKeyPressed = false;
   listen();
