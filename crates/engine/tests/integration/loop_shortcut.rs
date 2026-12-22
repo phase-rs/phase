@@ -1528,9 +1528,11 @@ fn shortcut_accept_validation_does_not_take_the_shortcut() {
             actions.as_slice(),
             [GameAction::RespondToShortcut {
                 response: ShortcutResponse::Accept
+            }, GameAction::RespondToShortcut {
+                response: ShortcutResponse::Shorten { at_iteration: 0 }
             }, issued] if *issued == shorten
         ),
-        "REACH-GUARD: the window enumerates the materializing Accept and the issued Shorten, got \
+        "REACH-GUARD: the window enumerates the materializing Accept and the issued Shortens, got \
          {actions:?}"
     );
     assert_eq!(

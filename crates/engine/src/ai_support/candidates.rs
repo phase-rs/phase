@@ -4179,25 +4179,36 @@ pub fn candidate_actions_broad_with_probe(
         }
         // CR 732.2b: "Each other player ... may either accept the proposed sequence, or shorten
         // it"; the legality filter keeps the answers the proposal admits, and `apply()` still
-        // refuses a `Shorten` whose place names no different choice.
-        WaitingFor::RespondToShortcut { player, .. } => vec![
-            candidate(
+        // refuses a `Shorten` whose place names no different choice. Place 0, before any
+        // repetition, is offered whenever the proposal admits it.
+        WaitingFor::RespondToShortcut {
+            player, proposal, ..
+        } => {
+            let zero = proposal.shortening_places().contains(&0).then_some(0);
+            std::iter::once(candidate(
                 GameAction::RespondToShortcut {
                     response: crate::analysis::loop_check::ShortcutResponse::Accept,
                 },
                 TacticalClass::Pass,
                 Some(*player),
-            ),
-            candidate(
-                GameAction::RespondToShortcut {
-                    response: crate::analysis::loop_check::ShortcutResponse::Shorten {
-                        at_iteration: crate::ai_support::AI_SHORTEN_PLACE,
-                    },
-                },
-                TacticalClass::Utility,
-                Some(*player),
-            ),
-        ],
+            ))
+            .chain(
+                zero.into_iter()
+                    .chain(std::iter::once(crate::ai_support::AI_SHORTEN_PLACE))
+                    .map(|at_iteration| {
+                        candidate(
+                            GameAction::RespondToShortcut {
+                                response: crate::analysis::loop_check::ShortcutResponse::Shorten {
+                                    at_iteration,
+                                },
+                            },
+                            TacticalClass::Utility,
+                            Some(*player),
+                        )
+                    }),
+            )
+            .collect()
+        }
         WaitingFor::PrecastCopyShortcutOffer {
             proposer, epoch, ..
         } => vec![

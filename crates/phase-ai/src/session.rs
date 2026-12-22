@@ -9,7 +9,7 @@
 //! cheap (a refcount bump).
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
@@ -106,6 +106,9 @@ pub struct AiSession {
     /// Scoring drafts awaiting root selection. These are never durable routes:
     /// selection atomically transfers only the chosen root's certificate.
     pub(crate) pact_proposals: Arc<RwLock<PactPlanProposals>>,
+    /// CR 732.2c: the answer a responder that shortened to its zero place plays there, one action
+    /// per decision.
+    pub(crate) zero_place_stop: Arc<RwLock<HashMap<PlayerId, VecDeque<GameAction>>>>,
     #[cfg(test)]
     pub(crate) policy_registry_override: Option<Arc<PolicyRegistry>>,
 }
@@ -133,6 +136,7 @@ impl std::fmt::Debug for AiSession {
             )
             .field("pact_routes", &self.pact_routes)
             .field("pact_proposals", &self.pact_proposals)
+            .field("zero_place_stop", &self.zero_place_stop)
             .finish()
     }
 }
@@ -184,6 +188,7 @@ impl AiSession {
             prospective_fetch_proposals: Arc::default(),
             pact_routes: Arc::default(),
             pact_proposals: Arc::default(),
+            zero_place_stop: Arc::default(),
             #[cfg(test)]
             policy_registry_override: None,
             #[cfg(test)]

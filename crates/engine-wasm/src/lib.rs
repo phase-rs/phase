@@ -813,7 +813,7 @@ fn to_js<T: Serialize + ?Sized>(value: &T) -> JsValue {
 use phase_ai::config::{create_config_for_players, AiDifficulty, Platform};
 use phase_ai::{
     choose_action_with_issued_contract, score_candidates_for_parallel_worker,
-    select_safe_action_from_scores, AiSession, SessionCache,
+    select_from_worker_scores, AiSession, SessionCache,
 };
 thread_local! {
     /// Game state uses Cell<Option<T>> with take/set to avoid RefCell borrow poisoning.
@@ -7183,6 +7183,285 @@ mod restored_card_db_requirements_tests {
         clear_game_state();
     }
 
+    // ── Zero-place shortens and session follow-ups on the LLM route ─────
+
+    fn installed_state() -> GameState {
+        with_installed_state(GameState::clone).expect("a game is installed")
+    }
+
+    fn build_for(seat: PlayerId) -> serde_json::Value {
+        build_llm_decision_request_inner("VeryHard", seat.0, THREADED_ENDPOINT, "[]", 0, in_step(0))
+            .expect("the decision request builds")
+    }
+
+    fn shorten_at(at_iteration: u32) -> GameAction {
+        GameAction::RespondToShortcut {
+            response: engine::analysis::loop_check::ShortcutResponse::Shorten { at_iteration },
+        }
+    }
+
+    fn issued_actions(contract: AiDecisionContract) -> Vec<GameAction> {
+        contract
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.action)
+            .collect()
+    }
+
+    /// The player's Cauldron Familiar dump at P0's offer, with Lightning Bolt ("Lightning Bolt
+    /// deals 3 damage to any target.") in P1's hand and a Mountain under P1's control, installed
+    /// once P0 declares twelve repetitions: P1 answers the proposal.
+    fn install_familiar_bolt_window() -> GameState {
+        use std::io::Read;
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../engine/tests/fixtures/familiar_relic_turn5_2p.json.gz");
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(path).expect("the Familiar dump opens"))
+            .read_to_string(&mut json)
+            .expect("the Familiar dump inflates");
+        let json = engine::types::game_state::record_captured_onsets_json(&json);
+        let document: serde_json::Value =
+            serde_json::from_str(&json).expect("the Familiar dump is JSON");
+        let mut state = serde_json::from_value::<engine::types::game_state::PersistedGameState>(
+            document["gameState"].clone(),
+        )
+        .expect("the Familiar dump decodes")
+        .into_game_state()
+        .expect("the Familiar dump restores");
+        let db = CardDatabase::from_integration_fixture().expect("the integration fixture loads");
+        for (name, zone) in [
+            ("Lightning Bolt", engine::types::zones::Zone::Hand),
+            ("Mountain", engine::types::zones::Zone::Battlefield),
+        ] {
+            let face = db
+                .get_face_by_name(name)
+                .unwrap_or_else(|| panic!("{name} is in the integration fixture"));
+            let id = engine::game::deck_loading::create_object_from_card_face(
+                &mut state,
+                face,
+                PlayerId(1),
+            );
+            engine::game::zones::move_to_zone(&mut state, id, zone, &mut Vec::new());
+        }
+        state.layers_dirty = engine::types::game_state::LayersDirty::full();
+        apply(
+            &mut state,
+            PlayerId(0),
+            GameAction::DeclareShortcut {
+                count: engine::analysis::decision_template::IterationCount::Fixed(12),
+                template: None,
+            },
+        )
+        .expect("P0 declares the shortcut");
+        install_game_state(Some(state));
+        installed_state()
+    }
+
+    /// LLM1: P1's heuristic fallback shortens the Familiar loop to place 0 and queues Lightning
+    /// Bolt at Samwise Gamgee; P1's next LLM decisions return that answer, one proposal at a time
+    /// without a request, each submitted by its token, and then ask the provider again.
+    #[test]
+    fn an_llm_seat_plays_the_answer_its_heuristic_fallback_queued() {
+        let window = install_familiar_bolt_window();
+        let seat = PlayerId(1);
+        let contract = AiDecisionContract::issue(&window, seat);
+        let config = create_config_for_players(AiDifficulty::VeryHard, Platform::Wasm, 2);
+        let shorten = choose_action_with_issued_contract(
+            &window,
+            &config,
+            &mut ChaCha20Rng::seed_from_u64(0),
+            &ai_session_for(&window),
+            &contract,
+        );
+        assert_eq!(shorten, Some(shorten_at(0)));
+        let submitted = submit_action_inner(contract.authorized_actor, shorten_at(0))
+            .expect("the game is installed");
+        assert!(matches!(submitted, SubmittedAction::Applied { .. }));
+
+        let mut proposed = Vec::new();
+        let last = loop {
+            let built = build_for(seat);
+            if !built["proposal"].is_object() || proposed.len() == 3 {
+                break built;
+            }
+            assert!(built["request"].is_null(), "{built}");
+            let token = built["proposal"]["token"].as_str().expect("a token");
+            let actor = PlayerId(
+                u8::try_from(built["proposal"]["actor"].as_u64().expect("an actor"))
+                    .expect("a seat"),
+            );
+            let action: GameAction =
+                serde_json::from_value(built["proposal"]["action"].clone()).expect("a game action");
+            assert!(
+                matches!(
+                    submit_ai_action_proposal_inner(token, actor, action.clone()),
+                    AiProposalSubmission::Applied { .. }
+                ),
+                "{action:?} is applied by its token"
+            );
+            proposed.push(action);
+        };
+        assert!(last["request"].is_object(), "the queue is spent: {last}");
+        let state = installed_state();
+        let name = |id: &ObjectId| state.objects[id].name.clone();
+        assert!(
+            matches!(
+                proposed.as_slice(),
+                [GameAction::CastSpell { object_id, .. }, GameAction::ChooseTarget {
+                    target: Some(engine::types::ability::TargetRef::Object(target)),
+                }] if name(object_id) == "Lightning Bolt" && name(target) == "Samwise Gamgee"
+            ),
+            "{proposed:?}"
+        );
+        clear_game_state();
+    }
+
+    /// LLM2: P1's contract issues place 0, but the LLM seat, which proves no stop, is asked over
+    /// the Accept and place 1 only, and its reply naming option 1 is admitted as place 1.
+    #[test]
+    fn an_llm_seat_is_not_offered_the_zero_place_of_a_loop() {
+        let window = install_familiar_bolt_window();
+        let seat = PlayerId(1);
+        let accept = GameAction::RespondToShortcut {
+            response: engine::analysis::loop_check::ShortcutResponse::Accept,
+        };
+        assert_eq!(
+            issued_actions(AiDecisionContract::issue(&window, seat)),
+            vec![accept.clone(), shorten_at(0), shorten_at(1)],
+            "reach-guard: the issued contract holds place 0"
+        );
+        assert_eq!(
+            issued_actions(phase_llm::llm_decision_contract(&window, seat)),
+            vec![accept, shorten_at(1)]
+        );
+        let built = build_for(seat);
+        assert_eq!(built["optionCount"], 2, "{built}");
+        let body = built["request"]["body"].as_str().expect("a request body");
+        assert!(body.contains("Shorten At Iteration 1"), "{body}");
+        assert!(!body.contains("Shorten At Iteration 0"), "{body}");
+
+        let resolved = resolve_llm_reply(seat, &built, 200, &anthropic_reply("msg_zero", 1));
+        let admitted: Option<GameAction> =
+            serde_json::from_value(resolved["proposal"]["action"].clone()).ok();
+        assert_eq!(admitted, Some(shorten_at(1)), "{resolved}");
+        clear_game_state();
+    }
+
+    /// LLM2, pre-cast: with its breakpoint withheld P1's only option at the pre-cast window is the
+    /// Accept, a forced move the heuristic plays.
+    #[test]
+    fn an_llm_seat_is_not_offered_a_precast_breakpoint() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::actions::PrecastCopyShortcutResponse;
+        use engine::types::game_state::CastPaymentMode;
+        use engine::types::zones::Zone;
+        const CHAIN_OF_SMOG: &str = "Target player discards two cards. That player may copy this spell and may choose a new target for that copy.";
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let fixture = CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../data/mtgjson/test_fixture.json"),
+        )
+        .expect("the test fixture holds Witherbloom Apprentice");
+        let db = CardDatabase::from_integration_fixture().expect("the integration fixture loads");
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.add_real_card(p1, "Lightning Bolt", Zone::Hand, &db);
+        scenario.add_real_card(p1, "Mountain", Zone::Battlefield, &db);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(p0, "Witherbloom Apprentice", Zone::Battlefield, &fixture);
+        let chain = scenario
+            .add_spell_to_hand_from_oracle(p0, "Chain of Smog", false, CHAIN_OF_SMOG)
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&chain].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: chain,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Chain of Smog is cast");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(engine::types::ability::TargetRef::Player(p0)),
+            })
+            .expect("Chain of Smog targets its caster");
+        let WaitingFor::PrecastCopyShortcutOffer { epoch, .. } = runner.state().waiting_for else {
+            panic!("no pre-cast offer: {:?}", runner.state().waiting_for);
+        };
+        runner
+            .act(GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+            })
+            .expect("P0 proposes the route");
+        install_game_state(Some(runner.state().clone()));
+        let window = installed_state();
+        let (breakpoint, _) =
+            engine::ai_support::zero_place_shorten(&window, p1).expect("P1 is issued a breakpoint");
+        assert_eq!(
+            issued_actions(AiDecisionContract::issue(&window, p1)),
+            vec![
+                GameAction::PrecastCopyShortcut {
+                    epoch,
+                    response: PrecastCopyShortcutResponse::Accept,
+                },
+                breakpoint,
+            ],
+            "reach-guard: the issued contract holds the breakpoint"
+        );
+        let built = build_for(p1);
+        assert!(built["request"].is_null(), "{built}");
+        assert_eq!(built["errorKind"]["kind"], "unsupportedDecision", "{built}");
+        clear_game_state();
+    }
+
+    /// A standing pass is minted like every proposal: none while a hosted takeback vote is open.
+    #[test]
+    fn a_standing_pass_mints_no_token_while_a_takeback_vote_is_open() {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        install_llm_decision(p0);
+        set_multiplayer_mode(true);
+        install_game_state(Some(installed_state()));
+        let passed = submit_action_inner(p0, GameAction::PassPriority).expect("installed");
+        assert!(matches!(passed, SubmittedAction::Applied { .. }));
+        let state = installed_state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: p1 });
+        let contract = phase_llm::llm_decision_contract(&state, p1);
+        LLM_DECISION_MEMORY.with(|cell| {
+            let mut memory = cell.borrow_mut();
+            memory.record_decision(p1, &GameAction::PassPriority, &state, &contract);
+            assert!(
+                memory.standing_pass_available(p1, &state, &contract),
+                "reach-guard: P1's standing pass is available"
+            );
+        });
+        let reply = request_takeback_inner(p0, vec![]).expect("installed");
+        assert!(matches!(reply, TakebackReply::Requested(_)), "{reply:?}");
+        let tokens = || AI_PROPOSALS.with(|registry| registry.borrow().proposals.len());
+        let tokens_before = tokens();
+        let during_vote = build_for(p1);
+        assert!(during_vote.is_null(), "{during_vote}");
+        assert_eq!(tokens(), tokens_before);
+
+        cancel_takeback_inner(p0).expect("installed");
+        let after_vote = build_for(p1);
+        assert_eq!(
+            after_vote["proposal"]["action"],
+            serde_json::json!(GameAction::PassPriority),
+            "control: the standing pass mints once the vote is closed: {after_vote}"
+        );
+        set_multiplayer_mode(false);
+        clear_game_state();
+    }
+
     /// Anthropic's idle expiry for a message thread.
     const IDLE_EXPIRY_MS: u64 = 5 * 60 * 1000;
 
@@ -11849,29 +12128,28 @@ pub fn get_ai_action_proposal_from_scores(
             return Ok(JsValue::NULL);
         };
         let contract = AiDecisionContract::issue(state, semantic_owner);
-        let admissible_scores: Vec<(GameAction, f64)> = scored
-            .into_iter()
-            .filter(|(action, _)| contract.contains_action(state, action))
-            .collect();
         let config =
             create_config_for_players(difficulty, Platform::Wasm, state.players.len() as u8);
         let mut rng = ChaCha20Rng::seed_from_u64(rng_seed);
-        let Some(action) =
-            select_safe_action_from_scores(state, &admissible_scores, config.temperature, &mut rng)
+        let Some(action) = select_from_worker_scores(
+            state,
+            &ai_session_for(state),
+            &contract,
+            scored,
+            config.temperature,
+            &mut rng,
+            false,
+        )
+        .action
         else {
             return Ok(JsValue::NULL);
         };
-
-        let actor = contract.authorized_actor;
-        let Some(token) = issue_ai_proposal_token(contract) else {
-            return Ok(JsValue::NULL);
-        };
-        Ok(to_js(&serde_json::json!({
-            "token": token,
-            "semanticOwner": semantic_owner.0,
-            "actor": actor.0,
-            "action": action,
-        })))
+        Ok(mint_ai_action_proposal(
+            state,
+            semantic_owner,
+            contract,
+            action,
+        ))
     })?
 }
 
@@ -11895,30 +12173,25 @@ pub fn get_ai_action_proposal_from_scores_with_diagnostics(
             return Ok(JsValue::NULL);
         };
         let contract = AiDecisionContract::issue(state, semantic_owner);
-        let admissible_scores: Vec<(GameAction, f64)> = scored
-            .into_iter()
-            .filter(|(action, _)| contract.contains_action(state, action))
-            .collect();
         let config =
             create_config_for_players(difficulty, Platform::Wasm, state.players.len() as u8);
         let mut rng = ChaCha20Rng::seed_from_u64(rng_seed);
-        let Some(selected_index) = phase_ai::select_safe_action_index_from_scores(
+        let selection = select_from_worker_scores(
             state,
-            &admissible_scores,
+            &ai_session_for(state),
+            &contract,
+            scored,
             config.temperature,
             &mut rng,
-        ) else {
+            true,
+        );
+        let Some(action) = selection.action else {
             return Ok(JsValue::NULL);
         };
-        let action = admissible_scores[selected_index].0.clone();
         let actor = contract.authorized_actor;
-        let mut receipt = phase_ai::decision_receipt::ranked_receipt(
-            &contract,
-            &admissible_scores,
-            Some(selected_index),
-            config.temperature,
-            action.clone(),
-        );
+        let mut receipt = selection
+            .receipt
+            .expect("a diagnostic selection must observe its selected action");
         attach_receipt_object_names(state, &mut receipt);
         let Some(token) = issue_ai_proposal_token(contract) else {
             return Ok(JsValue::NULL);
@@ -12064,7 +12337,7 @@ fn build_llm_decision_request_inner(
         let Some(semantic_owner) = ai_semantic_owner(state, PlayerId(player_id)) else {
             return serde_json::Value::Null;
         };
-        let contract = AiDecisionContract::issue(state, semantic_owner);
+        let contract = phase_llm::llm_decision_contract(state, semantic_owner);
         // Only the seat the engine authorizes to submit this decision is asked
         // it: its owner, or the owner's controller (CR 723.5). The `None`
         // short-circuit above already refuses every seat with no binding, so
@@ -12074,21 +12347,34 @@ fn build_llm_decision_request_inner(
         if contract.authorized_actor != PlayerId(player_id) || contract.candidates.is_empty() {
             return serde_json::Value::Null;
         }
-        let is_standing_pass = LLM_DECISION_MEMORY.with(|cell| {
-            cell.borrow()
-                .standing_pass_available(semantic_owner, state, &contract)
-        });
-        if is_standing_pass {
+        // A follow-up the seat's session owes is played before anything else is minted, as on
+        // every proposal route; the client plays the returned proposal without asking.
+        let owed = phase_ai::take_session_follow_up(state, &ai_session_for(state), &contract)
+            .map(|action| (action, "Session follow-up: the next step of a chosen line"));
+        let standing_pass = || {
+            LLM_DECISION_MEMORY
+                .with(|cell| {
+                    cell.borrow()
+                        .standing_pass_available(semantic_owner, state, &contract)
+                })
+                .then_some((
+                    GameAction::PassPriority,
+                    "Standing pass: no new information since previous pass decision",
+                ))
+        };
+        if let Some((action, reasoning)) = owed.or_else(standing_pass) {
             let actor = contract.authorized_actor;
-            let token = AI_PROPOSALS.with(|registry| registry.borrow_mut().insert(contract));
+            let Some(token) = issue_ai_proposal_token(contract) else {
+                return serde_json::Value::Null;
+            };
             return serde_json::json!({
                 "proposal": {
                     "token": token,
                     "semanticOwner": semantic_owner.0,
                     "actor": actor.0,
-                    "action": GameAction::PassPriority,
+                    "action": action,
                 },
-                "reasoning": "Standing pass: no new information since previous pass decision",
+                "reasoning": reasoning,
             });
         }
         let request = CARD_DB.with(|cell| {
@@ -12258,7 +12544,7 @@ fn admit_llm_reply(
     fingerprint: &str,
     reply: phase_llm::LlmReply<'_>,
 ) -> Result<AdmittedLlmReply, phase_llm::LlmError> {
-    let contract = AiDecisionContract::issue(state, semantic_owner);
+    let contract = phase_llm::llm_decision_contract(state, semantic_owner);
     // Status-aware: a non-2xx response is refused however its body parses,
     // so a gateway or proxy error cannot masquerade as a decision. The reply
     // is read against the options THIS contract issues, never against
