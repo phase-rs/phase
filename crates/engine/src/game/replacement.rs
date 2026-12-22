@@ -8171,16 +8171,25 @@ impl DamageOffer<'_> {
     fn contested_prevention(&self, state: &GameState, offers: &[DamageOffer<'_>]) -> Option<u32> {
         let capacity = self.shared_prevention(offers)?;
         let recipient = &self.members[0].leg.target;
-        let covered = offers
+        // CR 614.9: a redirect may also bring damage to this recipient.
+        (!self.covers_current_damage(offers, capacity)
+            || offers
+                .iter()
+                .any(|other| other.any_redirect_child(state, |child| &child.target == recipient)))
+        .then_some(capacity)
+    }
+
+    /// CR 615.7 + CR 616.1: measure only live hits and their competing
+    /// effects. A possible incoming redirect has no share to allocate yet.
+    fn covers_current_damage(&self, offers: &[DamageOffer<'_>], capacity: u32) -> bool {
+        let recipient = &self.members[0].leg.target;
+        offers
             .iter()
-            // CR 614.9: a redirect may take damage away from this recipient
-            // or bring it here. Its members can span several recipients.
             .filter(|other| {
                 other
                     .members
                     .iter()
                     .any(|member| &member.leg.target == recipient)
-                    || other.any_redirect_child(state, |child| &child.target == recipient)
             })
             .try_fold(capacity, |remaining, other| {
                 if other.operation.rid != self.operation.rid || other.prevention_capacity.is_none()
@@ -8189,8 +8198,7 @@ impl DamageOffer<'_> {
                 }
                 remaining.checked_sub(other.members[0].leg.amount)
             })
-            .is_some();
-        (!covered).then_some(capacity)
+            .is_some()
     }
 
     /// CR 615.7 + CR 400.7: prevention stays local to its occurrence.
@@ -8637,12 +8645,15 @@ pub(crate) fn damage_decision(
     let mut waiting = HashSet::new();
     let mut has_static_amount = false;
     for offer in &offers {
-        // CR 101.4d + CR 615.7 + CR 616.1: defer only spending the
-        // shield by itself. A material choice between effects on this
-        // hit already exists and restarts APNAP even if more hits may arrive.
+        // CR 101.4 + CR 101.4d + CR 615.7 + CR 616.1f: a forced
+        // effect on one hit can still compete for points across sources.
+        // Keep existing choices in APNAP order and recheck after each redirect.
         if offer.prevention_capacity.is_some()
             && pending_recipients.contains(&offer.members[0].leg.target)
             && forced(offer)
+            && offer
+                .shared_prevention(&offers)
+                .is_none_or(|capacity| offer.covers_current_damage(&offers, capacity))
         {
             waiting.insert((offer.operation.occurrence, offer.operation.rid));
             continue;

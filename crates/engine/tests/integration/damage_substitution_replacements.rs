@@ -5673,28 +5673,61 @@ fn rakdos_charm_shared_shield_only_asks_for_a_material_split() {
 /// CR 614.9 + CR 615.7: the redirected point competes with all four original hits.
 #[test]
 fn harms_way_feeds_another_players_shared_shield() {
-    for spare_hawk in [false, true] {
-        check_harms_way_split(P1, None, spare_hawk);
-    }
-}
-
-/// CR 616.1 + CR 616.1f + CR 101.4d: the opponent chooses what happens to
-/// their hit first. Only a redirect creates a split for the active player.
-#[test]
-fn harms_way_feeds_a_shield_only_after_its_controller_chooses_redirect() {
-    for opponent in [P1, P2] {
-        for redirect in [false, true] {
-            check_harms_way_split(opponent, Some(redirect), false);
+    for (owner, opponent) in [(P0, P1), (P1, P0)] {
+        for plan in [HawkPlan::PreventIncoming, HawkPlan::SpareIncoming] {
+            check_harms_way_split(owner, opponent, None, plan);
         }
     }
 }
 
-fn check_harms_way_split(opponent: PlayerId, redirect_choice: Option<bool>, spare_hawk: bool) {
-    let mut scenario = GameScenario::new_n_player(opponent.0 + 1, 11);
+/// CR 616.1 + CR 616.1f + CR 101.4d: only redirecting creates a split
+/// for the shielded player, restarting APNAP if that player is active.
+#[test]
+fn harms_way_feeds_a_shield_only_after_its_controller_chooses_redirect() {
+    for (owner, opponent) in [(P0, P1), (P0, P2), (P1, P0)] {
+        for redirect in [false, true] {
+            check_harms_way_split(owner, opponent, Some(redirect), HawkPlan::PreventIncoming);
+        }
+    }
+}
+
+/// CR 615.7 + CR 616.1f: the forced redirect joins an existing split.
+#[test]
+fn harms_way_forced_redirect_expands_a_contested_shield() {
+    for (owner, opponent) in [(P0, P1), (P1, P0)] {
+        check_harms_way_split(owner, opponent, None, HawkPlan::SpareOwn);
+    }
+}
+
+/// CR 101.4 + CR 615.7 + CR 616.1: both players already have choices.
+#[test]
+fn harms_way_contested_shield_and_redirect_choice_follow_apnap() {
+    for (owner, opponent) in [(P0, P1), (P1, P0)] {
+        for redirect in [false, true] {
+            check_harms_way_split(owner, opponent, Some(redirect), HawkPlan::SpareOwn);
+        }
+    }
+}
+
+enum HawkPlan {
+    PreventIncoming,
+    SpareIncoming,
+    // Add a fifth source so the original four points are already contested.
+    SpareOwn,
+}
+
+fn check_harms_way_split(
+    owner: PlayerId,
+    opponent: PlayerId,
+    redirect_choice: Option<bool>,
+    plan: HawkPlan,
+) {
+    let seats = opponent.0.max(owner.0) + 1;
+    let mut scenario = GameScenario::new_n_player(seats, 11);
     scenario.at_phase(Phase::PreCombatMain);
     let rats = [(); 4].map(|()| {
         scenario
-        .add_creature(P0, "Typhoid Rats", 1, 1)
+        .add_creature(owner, "Typhoid Rats", 1, 1)
         .with_subtypes(vec!["Rat"])
         .from_oracle_text_with_keywords(
             &["Deathtouch"],
@@ -5702,16 +5735,22 @@ fn check_harms_way_split(opponent: PlayerId, redirect_choice: Option<bool>, spar
         )
         .id()
     });
-    let hawk = scenario
-        .add_creature(opponent, "Vampire Nighthawk", 2, 3)
+    let mut add_hawk = |player| {
+        scenario
+        .add_creature(player, "Vampire Nighthawk", 2, 3)
         .with_subtypes(vec!["Vampire", "Shaman"])
         .from_oracle_text_with_keywords(
             &["Flying", "Deathtouch", "Lifelink"],
             "Flying\nDeathtouch (Any amount of damage this deals to a creature is enough to destroy it.)\nLifelink (Damage dealt by this creature also causes you to gain that much life.)",
         )
-        .id();
+        .id()
+    };
 
-    let hands = instant(&mut scenario, "Mending Hands", MENDING_HANDS);
+    let own_hawk = matches!(plan, HawkPlan::SpareOwn).then(|| add_hawk(owner));
+    let hawk = add_hawk(opponent);
+    let hands = scenario
+        .add_spell_to_hand_from_oracle(owner, "Mending Hands", true, MENDING_HANDS)
+        .id();
     let other_hands = redirect_choice.map(|_| {
         scenario
             .add_spell_to_hand_from_oracle(opponent, "Mending Hands", true, MENDING_HANDS)
@@ -5721,30 +5760,32 @@ fn check_harms_way_split(opponent: PlayerId, redirect_choice: Option<bool>, spar
     let redirect = scenario.add_spell_to_hand_from_oracle(opponent, "Harm's Way", true,
         "The next 2 damage that a source of your choice would deal to you and/or permanents you control this turn is dealt to any target instead.").id();
     let mut runner = scenario.build();
-    let pass_to_opponent = |runner: &mut GameRunner| {
-        for _ in 0..=opponent.0 {
-            if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == opponent)
+    let pass_to = |runner: &mut GameRunner, seat| {
+        for _ in 0..seats {
+            if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == seat)
             {
                 return;
             }
             runner.act(GameAction::PassPriority).unwrap();
         }
         panic!(
-            "expected priority for {opponent:?}, got {:?}",
+            "expected priority for {seat:?}, got {:?}",
             runner.state().waiting_for
         );
     };
-    cast(&mut runner, hands, vec![player_target(P0)]);
+    pass_to(&mut runner, owner);
+    cast(&mut runner, hands, vec![player_target(owner)]);
     if let Some(other_hands) = other_hands {
-        pass_to_opponent(&mut runner);
+        pass_to(&mut runner, opponent);
         cast(&mut runner, other_hands, vec![player_target(opponent)]);
     }
+    pass_to(&mut runner, P0);
     runner.act(cast_action(&runner, charm)).unwrap();
     runner
         .act(GameAction::SelectModes { indices: vec![2] })
         .unwrap();
-    pass_to_opponent(&mut runner);
-    let mut events = cast(&mut runner, redirect, vec![player_target(P0)]);
+    pass_to(&mut runner, opponent);
+    let mut events = cast(&mut runner, redirect, vec![player_target(owner)]);
     assert!(
         matches!(&runner.state().waiting_for, WaitingFor::DamageSourceChoice { player, options, .. } if *player == opponent && options.contains(&hawk))
     );
@@ -5753,48 +5794,70 @@ fn check_harms_way_split(opponent: PlayerId, redirect_choice: Option<bool>, spar
         GameAction::ChooseDamageSource { source: hawk },
         &mut events,
     );
+    // CR 101.4 + CR 615.7: an active player's existing split comes first.
+    // Leave their lifelinker unprevented so the allocation is observable.
+    let mut dealers = rats.to_vec();
+    dealers.extend(own_hawk);
+    let allocate =
+        |runner: &mut GameRunner, events: &mut Vec<GameEvent>, dealers: &mut Vec<ObjectId>| {
+            for rat in rats {
+                let chosen = if rat == rats[3]
+                    && !matches!(plan, HawkPlan::SpareIncoming)
+                    && dealers.contains(&hawk)
+                {
+                    hawk
+                } else {
+                    rat
+                };
+                let action = crate::support::prevent_point_action(
+                    runner.state(),
+                    owner,
+                    Some(HANDS_SHIELD),
+                    player_target(owner),
+                    dealers,
+                    chosen,
+                );
+                answer(runner, action, events);
+                dealers.retain(|id| *id != chosen);
+            }
+        };
+    let owner_first = owner == P0 && own_hawk.is_some() && redirect_choice.is_some();
+    if owner_first {
+        allocate(&mut runner, &mut events, &mut dealers);
+    }
     if let Some(redirect) = redirect_choice {
         assert_damage_chooser(&runner, opponent);
         choose(&mut runner, &mut events, |candidate| {
             candidate.description.starts_with(HANDS_SHIELD) != redirect
         });
-        if !redirect {
-            assert_at_rest(&runner);
-            assert_completes_once_after_its_damage(
-                &events,
-                EffectKind::EachSourceDealsDamage,
-                charm,
-            );
-            assert_eq!(dealt(&events), 0);
-            assert_eq!(life(&runner, P0), 20);
-            assert_eq!(life(&runner, opponent), 20);
-            return;
-        }
     }
-    let survivor = if spare_hawk { hawk } else { rats[3] };
-    let mut dealers = vec![hawk];
-    dealers.extend(rats);
-    for _ in 0..4 {
-        let chosen = dealers.iter().copied().find(|id| *id != survivor).unwrap();
-        let action = crate::support::prevent_point_action(
-            runner.state(),
-            P0,
-            Some(HANDS_SHIELD),
-            player_target(P0),
-            &dealers,
-            chosen,
-        );
-        answer(&mut runner, action, &mut events);
-        dealers.retain(|id| *id != chosen);
+    // CR 616.1f: rebuild the expected source set after the other hit settles.
+    if redirect_choice != Some(false) {
+        dealers.push(hawk);
+    }
+    if !owner_first {
+        if dealers.len() > 4 {
+            allocate(&mut runner, &mut events, &mut dealers);
+        } else {
+            dealers.clear();
+        }
     }
     assert_at_rest(&runner);
     assert_completes_once_after_its_damage(&events, EffectKind::EachSourceDealsDamage, charm);
-    assert_eq!(dealt(&events), 1);
-    assert!(events.iter().any(|event| matches!(event,
-            GameEvent::DamageDealt { source_id, target: TargetRef::Player(P0), amount: 1, .. } if *source_id == survivor)));
-    assert_eq!(life(&runner, P0), 19);
-    // CR 120.3f: only damage the Nighthawk actually deals gains life.
-    assert_eq!(life(&runner, opponent), 20 + i32::from(spare_hawk));
+    assert_eq!(dealt(&events), dealers.len());
+    for survivor in &dealers {
+        assert!(events.iter().any(|event| matches!(event,
+            GameEvent::DamageDealt { source_id, target: TargetRef::Player(player), amount: 1, .. } if player == &owner && source_id == survivor)));
+    }
+    // CR 120.3f: only damage the Nighthawks actually deal gains life.
+    assert_eq!(
+        life(&runner, owner),
+        20 - dealers.len() as i32 + i32::from(own_hawk.is_some())
+    );
+    assert_eq!(
+        life(&runner, opponent),
+        20 + i32::from(dealers.contains(&hawk))
+    );
 }
 
 /// CR 614.9 + CR 615.7 + CR 616.1: P1 can redirect the Nighthawk's own
