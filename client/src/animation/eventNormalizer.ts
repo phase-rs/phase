@@ -43,6 +43,12 @@ const NON_VISUAL_EVENTS = new Set([
   "GameStarted",
   "ExtraTurnCreated",
   "ManaAdded",
+  // CR 106.4 / CR 605.1a: the trigger events behind `ManaAdded` — a mana ability
+  // produced mana, a permanent was tapped for mana. Nothing draws or sounds them;
+  // left out of this set, each held every mana tap for an empty 200 ms step
+  // before the card turned.
+  "ManaAbilityProduced",
+  "TappedForMana",
   "DamageCleared",
   "CardsDrawn",
   "PermanentTapped",

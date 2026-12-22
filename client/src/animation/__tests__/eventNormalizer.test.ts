@@ -295,6 +295,20 @@ describe("normalizeEvents", () => {
     expect(activations).toEqual([normal, legacy]);
   });
 
+  // The batch the engine reported for one tap of Llanowar Elves: nothing in it is
+  // drawn or sounded, so no step may hold the card's turn back.
+  it("gives a mana tap no step of its own", () => {
+    const tap = [
+      { type: "PermanentTapped", data: { object_id: 100 } },
+      { type: "AbilityActivated", data: { player_id: 0, source_id: 100, kind: "Mana" } },
+      { type: "ManaAdded", data: { player_id: 0, mana_type: "Green", source_id: 100, tapped_for_mana: true } },
+      { type: "ManaAbilityProduced", data: { player_id: 0, source_id: 100, produced: ["Green"] } },
+      { type: "TappedForMana", data: { player_id: 0, source_id: 100, produced: ["Green"] } },
+    ] as unknown as GameEvent[];
+
+    expect(normalizeEvents(tap)).toEqual([]);
+  });
+
   describe("Melded", () => {
     const melded: GameEvent = {
       type: "Melded",
