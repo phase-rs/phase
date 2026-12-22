@@ -17,8 +17,7 @@ const BOLT: &str = "Lightning Bolt";
 
 fn start(scenario: GameScenario) -> GameRunner {
     let mut runner = scenario.build();
-    runner.state_mut().all_card_names =
-        std::sync::Arc::from([BOLT.to_string(), "Shock".to_string()]);
+    runner.state_mut().all_card_names = shared_card_db().unwrap().card_names();
     runner
 }
 
@@ -159,6 +158,10 @@ struct Combat {
 
 impl Combat {
     fn new(cards: &[&str]) -> Self {
+        Self::with_setup(cards, |_| {})
+    }
+
+    fn with_setup(cards: &[&str], setup: impl FnOnce(&mut GameScenario)) -> Self {
         let db = shared_card_db().unwrap();
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -173,6 +176,7 @@ impl Combat {
             .iter()
             .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db))
             .collect();
+        setup(&mut scenario);
         Self {
             runner: start(scenario),
             source,
@@ -180,6 +184,26 @@ impl Combat {
             bounce,
             hand,
         }
+    }
+
+    fn advance_to_main(&mut self, player: PlayerId) {
+        for _ in 0..40 {
+            let state = self.runner.state();
+            if state.active_player == player && state.phase == Phase::PreCombatMain {
+                break;
+            }
+            match state.waiting_for {
+                WaitingFor::Priority { .. } => {
+                    self.runner.pass_holding_team().unwrap();
+                }
+                WaitingFor::DeclareAttackers { .. } => {
+                    self.runner.declare_attackers(&[]).unwrap();
+                }
+                ref other => panic!("unexpected turn prompt: {other:?}"),
+            }
+        }
+        assert_eq!(self.runner.state().active_player, player);
+        assert_eq!(self.runner.state().phase, Phase::PreCombatMain);
     }
 
     // CR 510.2: only actual combat damage should have put the trigger on the stack.
@@ -317,6 +341,59 @@ fn isperia_empty_hand() {
     game.resolve(BOLT, None);
 }
 
+// CR 707.2 + CR 400.7 + CR 701.20b: the returned card is revealed
+// in hand with its own name, not the name it copied on the battlefield.
+#[test]
+fn isperia_reveals_returned_clone() {
+    for name in ["Clone", "Isperia the Inscrutable"] {
+        let mut game = Combat::with_setup(&["Clone"], |scenario| {
+            scenario.with_mana_pool(
+                P1,
+                vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 4],
+            );
+        });
+        let clone = game.hand[0];
+        let runner = &mut game.runner;
+        runner.state_mut().active_player = P1;
+        runner.state_mut().priority_player = P1;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+        runner
+            .cast(clone)
+            .replacement_choice(0)
+            .copy_target(game.source)
+            .resolve();
+        settled(runner);
+        assert_eq!(
+            runner.state().objects[&clone].name,
+            "Isperia the Inscrutable"
+        );
+        game.advance_to_main(P0);
+        game.attack();
+        game.runner.cast(game.bounce).target_object(clone).commit();
+        game.runner.resolve_top();
+        assert_eq!(game.runner.state().objects[&clone].zone, Zone::Hand);
+        assert_eq!(game.runner.state().objects[&clone].name, "Clone");
+        assert_eq!(game.runner.state().stack.len(), 1);
+        game.resolve(name, (name == "Clone").then_some(vec![game.flyer]));
+    }
+}
+
+// CR 709.4a + CR 712.8a: both split names exist in hand, but only
+// the front name of a double-faced card does.
+#[test]
+fn isperia_reveals_split_and_double_faced_cards() {
+    for (front, other, hit) in [
+        ("Delver of Secrets", "Insectile Aberration", false),
+        ("Fire", "Ice", true),
+    ] {
+        let mut game = Combat::new(&[front]);
+        let card = &game.runner.state().objects[&game.hand[0]];
+        assert_eq!(card.back_face.as_ref().unwrap().name, other);
+        game.attack();
+        game.resolve(other, hit.then_some(vec![game.flyer]));
+    }
+}
+
 // CR 113.7a: returning the source to hand cannot invalidate its trigger.
 #[test]
 fn isperia_removed_before_naming() {
@@ -340,23 +417,7 @@ fn isperia_failed_find_shuffles_and_next_trigger_uses_new_name() {
     game.attack();
     game.resolve(BOLT, Some(vec![]));
     for player in [P1, P0] {
-        for _ in 0..40 {
-            let state = game.runner.state();
-            if state.active_player == player && state.phase == Phase::PreCombatMain {
-                break;
-            }
-            match state.waiting_for {
-                WaitingFor::Priority { .. } => {
-                    game.runner.pass_holding_team().unwrap();
-                }
-                WaitingFor::DeclareAttackers { .. } => {
-                    game.runner.declare_attackers(&[]).unwrap();
-                }
-                ref other => panic!("unexpected turn prompt: {other:?}"),
-            }
-        }
-        assert_eq!(game.runner.state().active_player, player);
-        assert_eq!(game.runner.state().phase, Phase::PreCombatMain);
+        game.advance_to_main(player);
     }
     game.hand = game.runner.state().players[1]
         .hand

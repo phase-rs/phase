@@ -3275,7 +3275,7 @@ impl GameObject {
     /// CR 709.4. `room_unlocks` is populated on any Room card regardless of zone
     /// (see `apply_card_face_to_object`), so the gate keys on the actual zone —
     /// a Room card in hand/graveyard/exile has `zone != Battlefield` and combines.
-    fn split_half_to_combine(&self, zone: Zone) -> Option<&BackFaceData> {
+    pub(super) fn split_half_to_combine(&self, zone: Zone) -> Option<&BackFaceData> {
         let bf = self.back_face.as_ref()?;
         if bf.layout_kind != Some(LayoutKind::Split) {
             return None;

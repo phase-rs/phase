@@ -5623,6 +5623,12 @@ fn filtered_tracked_set_size(
     if crate::types::ability::member_filter_has_unsupported_selected_ref(filter) {
         return 0;
     }
+    // CR 400.7 + CR 701.20b: the whole-hand reveal publishes a fresh
+    // population without moving its members. A cached departure can
+    // describe an earlier incarnation with a different name.
+    let named_disclosure = caused_by.is_none()
+        && destination.is_none()
+        && crate::types::ability::is_card_with_chosen_name(filter);
     let counts_cards = filter_names_cards(filter);
     let count = ids
         .iter()
@@ -5691,10 +5697,12 @@ fn filtered_tracked_set_size(
                 TrackedMemberRead::Live => read_live(oid),
                 TrackedMemberRead::Legacy
                     if state.battlefield.contains(&oid)
-                        || state
-                            .objects
-                            .get(&oid)
-                            .is_some_and(|obj| obj.zone == Zone::Library) =>
+                        || state.objects.get(&oid).is_some_and(|obj| {
+                            obj.zone == Zone::Library
+                                || (named_disclosure
+                                    && obj.zone == Zone::Hand
+                                    && state.revealed_cards.contains(&oid))
+                        }) =>
                 {
                     read_live(oid)
                 }
