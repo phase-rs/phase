@@ -103,7 +103,8 @@ fn animate(runner: &mut GameRunner, opalescence: ObjectId, host: ObjectId) {
 }
 
 /// The game as the previous version saved it, restored: without the records of what everyone
-/// saw. It also replaced the stored face when a pile was turned down; nothing reads that.
+/// saw. It also replaced the stored face when a pile was turned down; a pile that is face
+/// down gets the same answer without that.
 fn older_save(state: &GameState, host: ObjectId) -> GameState {
     let mut save = crate::support::save(&GameRunner::from_state(state.clone()));
     let object = save["state"]["objects"][host.0.to_string()]
