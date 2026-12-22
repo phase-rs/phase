@@ -37968,6 +37968,20 @@ pub struct TouchReceipt {
     pub at_revision: u64,
 }
 
+/// CR 508.1 + CR 805.10b: one teammate's staged share of a shared-team
+/// attack declaration. Each living member of the attacking team stages their
+/// own share (possibly empty); when every member has staged — or the merged
+/// set already covers every eligible attacker — the shares merge into one
+/// combined declaration that commits through the single existing path (tax,
+/// exert/enlist, triggers, priority). Staging touches nothing: no tap, no
+/// combat state, so a failing final validation rejects with the board
+/// untouched (unlike a committed split, which would need a rewind).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedAttackDeclaration {
+    pub attacks: Vec<(ObjectId, AttackTarget)>,
+    pub bands: Vec<Vec<ObjectId>>,
+}
+
 // A pre-entry board keeps its objects and their derived indexes together. Every
 // other field is refreshed exhaustively from live state by declare_game_state.
 macro_rules! refresh_pre_entry_context_field {
@@ -38344,6 +38358,14 @@ declare_game_state! {
     /// history, not board position (same treatment as pause-scoped state).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_declaration_backup: Option<Box<BlockDeclarationBackup>>,
+    /// CR 508.1 + CR 805.10b: staged shares of the current shared-team attack
+    /// declaration, keyed by staging teammate. Cleared at each declare-attackers
+    /// step entry and consumed (cleared) by the commit; empty while no
+    /// declaration is being staged. Serialized: a mid-step save/restore must
+    /// not lose who has declared.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
+    pub staged_attack_declarations: HashMap<PlayerId, StagedAttackDeclaration>,
 
     // Game flow
     pub waiting_for: WaitingFor,
@@ -52145,6 +52167,7 @@ impl GameState {
             rng: GameRng::seed_from_u64(seed),
             combat: None,
             block_declaration_backup: None,
+            staged_attack_declarations: HashMap::new(),
             waiting_for: WaitingFor::Priority {
                 player: starting_player,
             },
@@ -56904,6 +56927,10 @@ impl GameState {
             combat: _,
             // Rewind snapshot OF combat (plus pools/life): ranked with it.
             block_declaration_backup: _,
+            // Staged attack shares: unranked transient step state — every
+            // submit strictly grows the staged set, so no loop can revisit a
+            // position with a different staged map.
+            staged_attack_declarations: _,
             crew_activated_this_turn: _,
             crew_resolved_this_turn: _,
             crew_history_this_turn: _,
@@ -58455,6 +58482,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         rng: _,
         combat: _,
         block_declaration_backup: _,
+        staged_attack_declarations: _,
         waiting_for: _,
         // `game_end` (CR 104.1 terminal record): EXCLUDED from `impl PartialEq for
         // GameState`, and that is the SAFE direction. It is written once, when the game
@@ -59273,6 +59301,7 @@ impl PartialEq for GameState {
             && self.command_zone == other.command_zone
             && self.rng_seed == other.rng_seed
             && self.combat == other.combat
+            && self.staged_attack_declarations == other.staged_attack_declarations
             && self.waiting_for == other.waiting_for
             && self.next_resolve_all_consent_epoch == other.next_resolve_all_consent_epoch
             && self.viewer_projection == other.viewer_projection

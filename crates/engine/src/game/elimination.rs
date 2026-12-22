@@ -1832,13 +1832,30 @@ pub(crate) fn eliminate_players(
             if !preserve_copy && !players::is_alive(state, waiting_pid) {
                 let next = players::next_player(state, waiting_pid);
                 let owed = match state.waiting_for {
-                    // CR 805.10b: the active team's attack is declared by its remaining active
-                    // player.
+                    // CR 805.10b: the active team's attack is declared by its remaining
+                    // members. The departed seat's staged share dies with it —
+                    // its creatures are gone, so keeping the share would wedge
+                    // the completion on an undeclarable seat — and the prompt
+                    // re-parks on the next unstaged declarer.
                     WaitingFor::DeclareAttackers { .. }
                         if players::teammates(state, waiting_pid)
                             .contains(&state.active_player) =>
                     {
-                        Some(super::combat::build_declare_attackers_waiting_for(state))
+                        let departed: Vec<PlayerId> = state
+                            .staged_attack_declarations
+                            .keys()
+                            .copied()
+                            .filter(|player| !players::is_alive(state, *player))
+                            .collect();
+                        for player in departed {
+                            state.staged_attack_declarations.remove(&player);
+                        }
+                        let declarer =
+                            super::combat::next_attacking_player_to_declare_attackers(state)
+                                .unwrap_or(state.active_player);
+                        Some(super::combat::build_declare_attackers_waiting_for(
+                            state, declarer,
+                        ))
                     }
                     // CR 509.1 + CR 805.10d + CR 509.2a: the remaining defending players still
                     // declare blockers, and once none remains the declaration completes.

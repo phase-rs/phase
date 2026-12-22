@@ -13247,8 +13247,23 @@ fn run_auto_pass_loop_with_event_limit(
             } if !state.phase_stop_hit(*player)
                 && (valid_attacker_ids.is_empty() || end_of_turn_active(state, *player)) =>
             {
+                // CR 805.10b: the auto-submit honors the staged flow. A
+                // pre-committed seat stages an empty share (the team still
+                // owes the other members' declarations); a team-wide empty
+                // board with nothing staged ends combat with no attackers.
+                // Staged shares are never silently dropped: a non-empty staged
+                // set with an emptied board still commits through validation.
                 let mut events = Vec::new();
-                match engine_combat::handle_empty_attackers(state, &mut events) {
+                let outcome = if state.staged_attack_declarations.is_empty()
+                    && !valid_attacker_ids.is_empty()
+                {
+                    engine_combat::stage_attack_share(state, *player, &[], &[], &mut events)
+                } else if state.staged_attack_declarations.is_empty() {
+                    engine_combat::handle_empty_attackers(state, &mut events)
+                } else {
+                    engine_combat::commit_staged_attack_declaration(state, &mut events)
+                };
+                match outcome {
                     Ok(wf) => {
                         advanced = true;
                         sync_waiting_for(state, &wf);
@@ -19010,7 +19025,14 @@ fn apply_non_priority_pass_action(
             GameAction::DeclareAttackers { attacks, bands },
         ) => {
             triggers_processed_inline = true;
-            engine_combat::handle_declare_attackers(state, *player, &attacks, &bands, &mut events)?
+            engine_combat::handle_declare_attackers(
+                state,
+                *player,
+                actor,
+                &attacks,
+                &bands,
+                &mut events,
+            )?
         }
         (
             WaitingFor::DeclareAttackers { player, .. },

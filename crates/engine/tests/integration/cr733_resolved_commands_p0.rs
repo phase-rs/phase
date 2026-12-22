@@ -271,6 +271,11 @@ fn authority_matrix() -> Value {
     // `population_devour_snapshot` and `pre_choice_player_life`, installed and
     // restored within one synchronous scheduler consultation, recheck or
     // delivery run, never serialized and never persisted.
+    // The staged team-attack shares are written only by a teammate's own
+    // declaration submit (stage_team_attack_declaration), the declare-attackers
+    // step entry, the empty-declaration advance, the attack-tax decline, and
+    // the departure scrub: turn-structure and player-action writers, none of
+    // them inside ability-cost, mana-ability or replacement resolution.
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
@@ -279,6 +284,14 @@ fn authority_matrix() -> Value {
             "classification": "derived",
             "rebuild_entry": "crate::game::zone_pipeline::with_detached_staged_entry",
             "derivability": "A synchronous lexical view of a detached staged battlefield batch's population_devour_snapshot and pre_choice_player_life (CR 614.12 + CR 616.1): installed and restored within one scheduler consultation, recheck or delivery run and never serialized, so no command carries it."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "staged_attack_declarations",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written only by a teammate's own attack-declaration submit, the declare-attackers step entry, the empty-declaration advance, the attack-tax decline and the departure scrub; no ability-cost, mana-ability or replacement-resolution writer."
         }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived

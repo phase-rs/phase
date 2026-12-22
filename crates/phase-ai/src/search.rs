@@ -7975,6 +7975,335 @@ mod tests {
         }
     }
 
+    /// Bug 2 (2HG idle teammate): on a shared team turn the non-active
+    /// teammate's main phase is still its team's turn (CR 805.4a + CR 805.5a),
+    /// so the AI must develop there like the representative does — not treat
+    /// the window as an opponent's main phase and pass forever.
+    #[test]
+    fn ai_teammate_casts_creature_on_shared_team_turn() {
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+        let db = integration_card_db();
+        let mut scenario =
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 0x2eea_6a11);
+        scenario.at_phase(Phase::PreCombatMain);
+        // Team B's turn with the representative holding nothing: the
+        // teammate's development is the only proactive line.
+        for _ in 0..4 {
+            scenario.add_real_card(P3, "Island", Zone::Battlefield, &db);
+        }
+        let phantom = scenario.add_real_card(P3, "Phantom Monster", Zone::Hand, &db);
+        // Libraries on every seat so passing is not a deck-out winning line.
+        for seat in [P0, P1, P2, P3] {
+            for _ in 0..10 {
+                scenario.add_real_card(seat, "Island", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        let state = runner.state_mut();
+        state.active_player = P2;
+        state.priority_player = P3;
+        state.waiting_for = WaitingFor::Priority { player: P3 };
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let session = AiSession::arc_from_game(runner.state());
+        let mut rng = SmallRng::seed_from_u64(7);
+        let action = choose_action_with_session(runner.state(), P3, &config, &mut rng, &session);
+        assert!(
+            matches!(action, Some(GameAction::CastSpell { object_id, .. }) if object_id == phantom),
+            "the AI teammate must develop on its team's turn, got {action:?}"
+        );
+    }
+
+    /// Headless 2HG smoke sim: four AI seats play a full shared-turn game on
+    /// constructed fixture decks. Prints per-seat activity (lands, casts,
+    /// attacks) for human inspection and asserts the driver never stalls and
+    /// every seat takes part. A seat that only passes while holding spells
+    /// (the 2HG idle-teammate report) fails the liveness leg.
+    #[test]
+    fn headless_2hg_gruul_mirrors_play_out_with_every_seat_casting() {
+        use crate::auto_play::{run_ai_action, AiActionsStop};
+        use std::collections::{HashMap, HashSet};
+        use std::ops::ControlFlow;
+
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+        const SPELLS: [&str; 9] = [
+            "Llanowar Elves",
+            "Elvish Mystic",
+            "Raging Goblin",
+            "Grizzly Bears",
+            "Runeclaw Bear",
+            "Giant Spider",
+            "Hill Giant",
+            "Gray Ogre",
+            "Shock",
+        ];
+        let db = integration_card_db();
+        let mut scenario =
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 0x2EA6_1111);
+        for seat in [P0, P1, P2, P3] {
+            for _ in 0..12 {
+                scenario.add_real_card(seat, "Forest", Zone::Library, &db);
+                scenario.add_real_card(seat, "Mountain", Zone::Library, &db);
+            }
+            for name in SPELLS {
+                for _ in 0..4 {
+                    scenario.add_real_card(seat, name, Zone::Library, &db);
+                }
+            }
+        }
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        engine::game::engine::start_game_with_starting_player(runner.state_mut(), P0);
+
+        let ai_players: HashSet<PlayerId> = HashSet::from([P0, P1, P2, P3]);
+        let ai_configs: HashMap<PlayerId, AiConfig> = HashMap::from([
+            (P0, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P1, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P2, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P3, create_config(AiDifficulty::Medium, Platform::Native)),
+        ]);
+        let session = AiSession::arc_from_game(runner.state());
+        let mut rng = SmallRng::seed_from_u64(0x2EA6_2222);
+        let mut lands = [0u32; 4];
+        let mut casts = [0u32; 4];
+        let mut attacks = [0u32; 4];
+        let mut total_actions = 0usize;
+        let mut last_stop: Option<AiActionsStop> = None;
+        let mut last_turn = 0u32;
+        const TURN_CAP: u32 = 12;
+        const ACTION_CAP: usize = 50_000;
+        loop {
+            let state = runner.state();
+            if state.game_end.is_some() || state.turn_number > TURN_CAP || total_actions >= ACTION_CAP {
+                break;
+            }
+            if runner.state().turn_number != last_turn {
+                last_turn = runner.state().turn_number;
+                eprintln!(
+                    "  turn {last_turn}: lands={lands:?} casts={casts:?} attacks={attacks:?}"
+                );
+            }
+            match run_ai_action(runner.state_mut(), &ai_players, &ai_configs, &mut rng, &session) {
+                ControlFlow::Continue(result) => {
+                    total_actions += 1;
+                    for event in &result.events {
+                        match event {
+                            engine::types::events::GameEvent::LandPlayed { player_id, .. } => {
+                                lands[player_id.0 as usize] += 1;
+                            }
+                            engine::types::events::GameEvent::SpellCast { controller, .. } => {
+                                casts[controller.0 as usize] += 1;
+                            }
+                            engine::types::events::GameEvent::AttackersDeclared { attacker_ids, .. } => {
+                                for id in attacker_ids {
+                                    if let Some(obj) = runner.state().objects.get(id) {
+                                        attacks[obj.controller.0 as usize] += 1;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ControlFlow::Break(stop) => {
+                    last_stop = Some(stop);
+                    break;
+                }
+            }
+        }
+        eprintln!(
+            "2HG sim: turns={} actions={} stop={:?} game_end={:?}\n  lands={lands:?}\n  casts={casts:?}\n  attacks={attacks:?}",
+            runner.state().turn_number,
+            total_actions,
+            last_stop,
+            runner.state().game_end,
+        );
+        assert!(
+            !matches!(
+                last_stop,
+                Some(
+                    AiActionsStop::ApplyFailed { .. }
+                        | AiActionsStop::ChooseActionNone { .. }
+                        | AiActionsStop::MissingAiConfig { .. }
+                )
+            ),
+            "the headless driver must not stall a 2HG game, got {last_stop:?}"
+        );
+        for seat in [P0, P1, P2, P3] {
+            assert!(
+                casts[seat.0 as usize] > 0,
+                "seat {seat:?} must cast in a 12-turn 2HG game: lands={lands:?} casts={casts:?} attacks={attacks:?}"
+            );
+        }
+    }
+
+    /// Headless 2HG Commander sim: the same driver loop on 100-card
+    /// singleton decks with real commanders. Mirrors the reported live game
+    /// (commander casts from the command zone included) — the Gruul-mirror
+    /// sim above stays healthy, so a seat idle HERE isolates the trigger to
+    /// commander-fidelity paths (command zone, tax, complex cards).
+    #[test]
+    fn headless_2hg_commander_reports_per_seat_activity() {
+        use crate::auto_play::{run_ai_action, AiActionsStop};
+        use engine::database::ComboTable;
+        use engine::game::deck_loading::{
+            load_and_hydrate_decks, resolve_deck_list, DeckList, PlayerDeckList,
+        };
+        use std::collections::{HashMap, HashSet};
+        use std::ops::ControlFlow;
+
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+        // 19 verified-simple cards plus 44 extracted simple creatures.
+        const SPELLS: [&str; 63] = [
+            "Llanowar Elves", "Elvish Mystic", "Raging Goblin", "Grizzly Bears",
+            "Runeclaw Bear", "Giant Spider", "Hill Giant", "Gray Ogre", "Shock",
+            "Lightning Bolt", "Giant Growth", "Fog", "Incinerate",
+            "Birds of Paradise", "Elite Vanguard", "Phantom Monster",
+            "Sol Ring", "Arcane Signet", "Mind Stone",
+            "Aardvark Sloth", "Abattoir Ghoul", "Absolver Thrull", "Abu Ja'far",
+            "Abyssal Hunter", "Abyssal Nightstalker", "Abyssal Persecutor",
+            "Abyssal Specter", "Abzan Beastmaster", "Abzan Devotee",
+            "Abzan Falconer", "Academy Loremaster", "Academy Manufactor",
+            "Academy Rector", "Academy Wall", "Accursed Witch",
+            "Acid Web Spider", "Acidic Slime", "Acidic Sliver",
+            "Adaptive Armorer", "Adaptive Automaton", "Adaptive Shimmerer",
+            "Adorable Kitten", "Adrenaline Jockey", "Adventurous Eater",
+            "Aerial Toastmaster", "Affa Protector", "Agency Coroner",
+            "Agent of Raffine", "Agent of Stromgald", "Agent of Treachery",
+            "Ahn-Crop Champion", "Ainok Guide", "Air Elemental",
+            "Air Nomad Student", "Ajani's Chosen", "Ajani's Pridemate",
+            "Ajani's Sunstriker", "Akki Ember-Keeper", "Akki Lavarunner",
+            "Akrasan Squire", "Akroan Crusader", "Akroan Horse",
+            "Akron Legionnaire",
+        ];
+        let basics: Vec<String> = ["Plains", "Island", "Swamp", "Mountain", "Forest"]
+            .iter()
+            .enumerate()
+            .flat_map(|(i, land)| {
+                let count = if i == 3 { 8 } else { 7 };
+                std::iter::repeat_n(land.to_string(), count)
+            })
+            .collect();
+        assert_eq!(basics.len(), 36);
+        let mut main_deck = basics;
+        main_deck.extend(SPELLS.iter().map(|name| name.to_string()));
+        assert_eq!(main_deck.len(), 99);
+        let mk_list = || PlayerDeckList {
+            main_deck: main_deck.clone(),
+            commander: vec!["Esika, God of the Tree".to_string()],
+            ..Default::default()
+        };
+        let deck_list = DeckList {
+            player: mk_list(),
+            opponent: mk_list(),
+            ai_decks: vec![mk_list(), mk_list()],
+            ..Default::default()
+        };
+        let db = integration_card_db();
+        let payload = resolve_deck_list(&db, &ComboTable::default(), &deck_list);
+        let mut state = GameState::new(
+            FormatConfig::two_headed_giant_commander(),
+            4,
+            0xC0FF_EE11,
+        );
+        load_and_hydrate_decks(&mut state, &payload, Some(&db));
+        engine::game::engine::start_game_with_starting_player(&mut state, P0);
+
+        let ai_players: HashSet<PlayerId> = HashSet::from([P0, P1, P2, P3]);
+        let ai_configs: HashMap<PlayerId, AiConfig> = HashMap::from([
+            (P0, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P1, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P2, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P3, create_config(AiDifficulty::Medium, Platform::Native)),
+        ]);
+        let session = AiSession::arc_from_game(&state);
+        let mut rng = SmallRng::seed_from_u64(0xC0FF_EE22);
+        let mut lands = [0u32; 4];
+        let mut casts = [0u32; 4];
+        let mut attacks = [0u32; 4];
+        let mut total_actions = 0usize;
+        let mut last_stop: Option<AiActionsStop> = None;
+        let mut last_turn = 0u32;
+        const TURN_CAP: u32 = 12;
+        const ACTION_CAP: usize = 50_000;
+        // A fresh large-stack thread is unnecessary here: the sim's depth
+        // matches the Gruul sim above, which runs on the test thread.
+        loop {
+            if state.game_end.is_some()
+                || state.turn_number > TURN_CAP
+                || total_actions >= ACTION_CAP
+            {
+                break;
+            }
+            if state.turn_number != last_turn {
+                last_turn = state.turn_number;
+                eprintln!(
+                    "  [cmd] turn {last_turn}: lands={lands:?} casts={casts:?} attacks={attacks:?}"
+                );
+            }
+            // Borrow discipline: tally the batch's events before moving its stop.
+            let mut stop_here = None;
+            // Single-step the driver so one batch cap cannot mask a stall.
+            match run_ai_action(&mut state, &ai_players, &ai_configs, &mut rng, &session) {
+                ControlFlow::Continue(result) => {
+                    total_actions += 1;
+                    for event in &result.events {
+                        match event {
+                            engine::types::events::GameEvent::LandPlayed { player_id, .. } => {
+                                lands[player_id.0 as usize] += 1;
+                            }
+                            engine::types::events::GameEvent::SpellCast { controller, .. } => {
+                                casts[controller.0 as usize] += 1;
+                            }
+                            engine::types::events::GameEvent::AttackersDeclared { attacker_ids, .. } => {
+                                for id in attacker_ids {
+                                    if let Some(obj) = state.objects.get(id) {
+                                        attacks[obj.controller.0 as usize] += 1;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ControlFlow::Break(stop) => {
+                    stop_here = Some(stop);
+                }
+            }
+            if let Some(stop) = stop_here {
+                last_stop = Some(stop);
+                break;
+            }
+        }
+        eprintln!(
+            "2HG-CMD sim: turns={} actions={} stop={:?} game_end={:?}\n  lands={lands:?}\n  casts={casts:?}\n  attacks={attacks:?}",
+            state.turn_number,
+            total_actions,
+            last_stop,
+            state.game_end,
+        );
+        assert!(
+            !matches!(
+                last_stop,
+                Some(
+                    AiActionsStop::ApplyFailed { .. }
+                        | AiActionsStop::ChooseActionNone { .. }
+                        | AiActionsStop::MissingAiConfig { .. }
+                )
+            ),
+            "the headless driver must not stall a 2HG Commander game, got {last_stop:?}"
+        );
+        for seat in [P0, P1, P2, P3] {
+            assert!(
+                casts[seat.0 as usize] > 0,
+                "seat {seat:?} must cast in a 12-turn 2HG Commander game: lands={lands:?} casts={casts:?} attacks={attacks:?}"
+            );
+        }
+    }
+
     #[test]
     fn certified_pact_route_auto_targets_and_auto_pays_at_upkeep() {
         let (mut runner, pact, _) = pact_route_runner(true, 0);
@@ -9659,7 +9988,7 @@ mod tests {
                 .goaded_by
                 .insert(PlayerId(1));
         }
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         (state, attacker)
     }
 
@@ -10638,7 +10967,7 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Planeswalker);
         obj.set_loyalty(Some(2));
         obj.entered_battlefield_turn = Some(1);
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(17);
         let session = AiSession::arc_from_game(&state);
         let root = score_candidates_core(&state, PlayerId(0), &config, &session, None);
@@ -10674,7 +11003,7 @@ mod tests {
         state.phase = Phase::DeclareAttackers;
         state.active_player = PlayerId(0);
         state.priority_player = PlayerId(0);
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(17);
         let session = AiSession::arc_from_game(&state);
         let root = score_candidates_core(&state, PlayerId(0), &config, &session, None);

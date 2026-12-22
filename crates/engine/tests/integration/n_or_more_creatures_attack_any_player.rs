@@ -627,6 +627,11 @@ fn argent_dais_two_headed_giant_single_attacker_no_counter() {
 
     open_two_headed_giant_declaration(&mut runner, vec![own, teammate]);
     declare(&mut runner, &[own], P2);
+    // CR 805.10b: P0 staged only their share, so P1 is prompted next and
+    // stages empty; the merged single-attacker declaration then commits.
+    runner
+        .declare_attackers(&[])
+        .expect("teammate stages an empty share");
     drive_attack_triggers(&mut runner, None, true);
 
     // Reach-guard: the declaration happened (paired positive: R5).
@@ -675,6 +680,11 @@ fn flummoxed_cyclops_two_headed_giant_single_attacker_can_block() {
 
     open_two_headed_giant_declaration(&mut runner, vec![a, b]);
     declare(&mut runner, &[a], P2);
+    // CR 805.10b: P0 staged only their share, so P1 is prompted next and
+    // stages empty; the merged single-attacker declaration then commits.
+    runner
+        .declare_attackers(&[])
+        .expect("teammate stages an empty share");
     drive_attack_triggers(&mut runner, None, true);
 
     assert_eq!(declared_attackers(&runner), 1);

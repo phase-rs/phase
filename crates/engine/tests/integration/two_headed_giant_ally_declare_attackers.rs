@@ -228,6 +228,73 @@ fn ally_submits_the_combined_declaration() {
     );
 }
 
+/// CR 805.10b: sequential team declaration. The host stages only their own
+/// creature; the step does NOT complete — the prompt moves to the ally with
+/// the staged creature excluded. The ally stages theirs, the merged set
+/// commits, and both creatures attack.
+#[test]
+fn sequential_team_declaration_commits_both_shares() {
+    let mut sc = team_board();
+    let host_bear = sc.add_creature(P0, "Host Bear", 2, 2).id();
+    let ally_bear = sc.add_creature(P1, "Ally Bear", 3, 3).id();
+    let mut runner = sc.build();
+    drive_to_declare_attackers(&mut runner);
+
+    declare_as(&mut runner, P0, &[(host_bear, AttackTarget::Player(P2))])
+        .expect("the host's partial share must stage");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, ref valid_attacker_ids, .. }
+                if player == P1
+                    && !valid_attacker_ids.contains(&host_bear)
+                    && valid_attacker_ids.contains(&ally_bear)
+        ),
+        "the ally must be prompted next with the staged bear excluded, got {:?}",
+        runner.state().waiting_for
+    );
+
+    declare_as(&mut runner, P1, &[(ally_bear, AttackTarget::Player(P3))])
+        .expect("the ally's share must stage");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the merged declaration completes to priority, got {:?}",
+        runner.state().waiting_for
+    );
+    let committed = attackers_of(&runner);
+    assert!(
+        committed.contains(&(host_bear, AttackTarget::Player(P2))),
+        "the host's staged share attacks: {committed:?}"
+    );
+    assert!(
+        committed.contains(&(ally_bear, AttackTarget::Player(P3))),
+        "the ally's staged share attacks: {committed:?}"
+    );
+    assert!(
+        runner.state().objects[&host_bear].tapped && runner.state().objects[&ally_bear].tapped,
+        "CR 508.1f: both declared attackers tap"
+    );
+}
+
+/// A staged teammate cannot stage again: the share is locked once confirmed,
+/// so a duplicate submission is rejected instead of silently replacing the
+/// first share.
+#[test]
+fn staged_teammate_cannot_resubmit() {
+    let mut sc = team_board();
+    let host_bear = sc.add_creature(P0, "Host Bear", 2, 2).id();
+    sc.add_creature(P1, "Ally Bear", 3, 3).id();
+    let mut runner = sc.build();
+    drive_to_declare_attackers(&mut runner);
+
+    declare_as(&mut runner, P0, &[(host_bear, AttackTarget::Player(P2))])
+        .expect("the host's share must stage");
+    assert!(
+        declare_as(&mut runner, P0, &[(host_bear, AttackTarget::Player(P2))]).is_err(),
+        "a staged teammate's resubmission must be rejected"
+    );
+}
+
 /// The host's own submission keeps working exactly as before.
 #[test]
 fn host_submission_still_accepted() {
@@ -383,6 +450,18 @@ fn enlist_choice_routes_to_the_attackers_controller() {
 
     declare_as(&mut runner, P1, &[(skyknight, AttackTarget::Player(P2))])
         .expect("the ally's declaration must be accepted");
+    // CR 805.10b: the ally staged only their share, so the declaration is
+    // incomplete — the prompt moves to the host, excluding the staged attacker.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, ref valid_attacker_ids, .. }
+                if player == P0 && !valid_attacker_ids.contains(&skyknight)
+        ),
+        "the host must be prompted next, got {:?}",
+        runner.state().waiting_for
+    );
+    declare_as(&mut runner, P0, &[]).expect("the host stages an empty share");
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -435,6 +514,20 @@ fn mixed_enlist_queue_visits_both_controllers_in_order() {
         ],
     )
     .expect("the ally's combined declaration must be accepted");
+    // CR 805.10b: the helpers are still undeclared, so the declaration is
+    // incomplete — the prompt moves to the host with both skyknights excluded.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, ref valid_attacker_ids, .. }
+                if player == P0
+                    && !valid_attacker_ids.contains(&host_skyknight)
+                    && !valid_attacker_ids.contains(&ally_skyknight)
+        ),
+        "the host must be prompted next, got {:?}",
+        runner.state().waiting_for
+    );
+    declare_as(&mut runner, P0, &[]).expect("the host stages an empty share");
     assert!(
         matches!(
             runner.state().waiting_for,

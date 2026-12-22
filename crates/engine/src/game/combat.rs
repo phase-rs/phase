@@ -10886,6 +10886,165 @@ fn validate_declaration_core(
     Ok(())
 }
 
+/// Outcome of staging one teammate's share of a shared-team attack
+/// declaration.
+pub enum StagedAttackProgress {
+    /// Every living teammate has staged, or the merged set already covers
+    /// every eligible attacker: the merged declaration, fully validated
+    /// (requirements bar included). The caller commits it through the single
+    /// existing path (tax, exert/enlist, triggers, priority).
+    Complete {
+        attacks: Vec<(ObjectId, AttackTarget)>,
+        bands: Vec<Vec<ObjectId>>,
+    },
+    /// More teammates still owe a share; the next declarer in team order.
+    Incomplete { next: PlayerId },
+}
+
+/// CR 508.1a–e (per-share legality) + CR 508.1d (team bar at completion) +
+/// CR 805.10b (shared-team staging): stage one teammate's share of the
+/// combined attack declaration without committing anything.
+///
+/// Each living member stages exactly once (possibly empty); a resubmission is
+/// rejected so a staged share is never silently replaced. Per-submit checks
+/// cover what is decidable per share, with the exact error contract a single
+/// combined submission always produced: the per-creature battery (battlefield,
+/// creature type, team, tapped, Defender, can't-attack, detained, summoning
+/// sickness) for the new pairs, per-pair target legality, and the global and
+/// per-defender caps plus uniqueness on the merged set (previous shares plus
+/// this one) — caps are monotone, so a partial set that already exceeds one
+/// can never become legal. Requirement floors, bands, and the
+/// maximum-requirement bar are judged only at completion, on the merged set,
+/// because an undeclared teammate may still satisfy them. A failing
+/// completion un-stages the failing submitter (so the window reopens for
+/// exactly the seat that must fix it) and rejects with the board untouched —
+/// unlike a committed split, which would need a rewind.
+pub fn stage_team_attack_declaration(
+    state: &mut GameState,
+    submitter: PlayerId,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+) -> Result<StagedAttackProgress, String> {
+    use crate::types::game_state::StagedAttackDeclaration;
+
+    // The submitter must be a living member of the attacking team who has not
+    // staged yet. Staged members are not re-prompted and cannot resubmit.
+    let team = active_attacking_team(state);
+    if !team.contains(&submitter) || !players::is_alive(state, submitter) {
+        return Err(format!(
+            "{submitter:?} is not a living member of the attacking team"
+        ));
+    }
+    if state.staged_attack_declarations.contains_key(&submitter) {
+        return Err(format!(
+            "{submitter:?} has already staged their attack declaration"
+        ));
+    }
+
+    // Per-creature legality for the new pairs runs through the same battery a
+    // single combined submission always ran (battlefield, creature type,
+    // team, tapped, Defender, can't-attack, detained, summoning sickness),
+    // with its exact error contract — staging adds no stricter gate of its
+    // own. The cap is passed as `None` here: caps are judged on the merged
+    // set below.
+    validate_attackers_with_cap(
+        state,
+        &attacks.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        None,
+    )?;
+
+    // Per-pair target legality against the same authority the map builder uses.
+    let gates = CombatStaticGates::compute(state);
+    for (attacker_id, target) in attacks {
+        if !attacker_can_attack_target(state, *attacker_id, *target, &gates, &team) {
+            return Err(format!(
+                "{attacker_id:?} can't attack {target:?} (CR 508.1c/d attack restriction)"
+            ));
+        }
+    }
+
+    // Caps and uniqueness are monotone in the merged set: judge the previous
+    // shares plus this one, so a cap broken by the combination — or a
+    // creature a teammate already staged — rejects this submitter with the
+    // same messages a combined submission always produced.
+    let constraints = AttackDeclarationConstraints::build(state);
+    let mut merged_ids: Vec<ObjectId> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.attacks.iter().map(|(id, _)| *id))
+        .collect();
+    merged_ids.extend(attacks.iter().map(|(id, _)| *id));
+    validate_attackers_with_cap(state, &merged_ids, constraints.global_cap)?;
+    let mut merged_pairs: Vec<(ObjectId, AttackTarget)> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.attacks.iter().copied())
+        .collect();
+    merged_pairs.extend(attacks.iter().copied());
+    validate_per_defender_attacker_caps_with(
+        &merged_pairs,
+        &constraints.per_defender_caps,
+        &constraints.per_permanent_defender_caps,
+    )?;
+
+    state.staged_attack_declarations.insert(
+        submitter,
+        StagedAttackDeclaration {
+            attacks: attacks.to_vec(),
+            bands: bands.to_vec(),
+        },
+    );
+
+    // Completion: every living member staged, or the merged set already covers
+    // every eligible attacker (the single-submit fast path — a complete
+    // declaration commits immediately, exactly as before).
+    let living_team: Vec<PlayerId> = team
+        .iter()
+        .copied()
+        .filter(|player| players::is_alive(state, *player))
+        .collect();
+    let all_staged = living_team
+        .iter()
+        .all(|player| state.staged_attack_declarations.contains_key(player));
+    let eligible: HashSet<ObjectId> = get_valid_attacker_ids(state).into_iter().collect();
+    let merged_covers_all = eligible.iter().all(|id| merged_ids.contains(id));
+    if all_staged || merged_covers_all {
+        let (merged_attacks, merged_bands) = merge_staged_attack_declarations(state);
+        if let Err(error) = validate_attack_declaration(state, &merged_attacks, &merged_bands) {
+            // The board is untouched (nothing committed); reopen the window
+            // for exactly the failing submitter so they can fix and resubmit.
+            state.staged_attack_declarations.remove(&submitter);
+            return Err(error);
+        }
+        return Ok(StagedAttackProgress::Complete {
+            attacks: merged_attacks,
+            bands: merged_bands,
+        });
+    }
+
+    let next = next_attacking_player_to_declare_attackers(state)
+        .expect("an unstaged living teammate remains while the declaration is incomplete");
+    Ok(StagedAttackProgress::Incomplete { next })
+}
+
+/// Merge the staged shares into one combined declaration in team order
+/// (active player first, then teammates). Shares are disjoint by construction
+/// (already-staged creatures are rejected at stage time), so the merge is a
+/// plain concatenation.
+pub(crate) fn merge_staged_attack_declarations(
+    state: &GameState,
+) -> (Vec<(ObjectId, AttackTarget)>, Vec<Vec<ObjectId>>) {
+    let mut attacks = Vec::new();
+    let mut bands = Vec::new();
+    for player in active_attacking_team(state) {
+        if let Some(share) = state.staged_attack_declarations.get(&player) {
+            attacks.extend(share.attacks.iter().copied());
+            bands.extend(share.bands.iter().cloned());
+        }
+    }
+    (attacks, bands)
+}
+
 pub(super) fn next_attack_declaration_ordinal(state: &GameState, attacker: &GameObject) -> u32 {
     u32::try_from(attack_declarations_this_turn(
         state,
@@ -12274,11 +12433,29 @@ pub(crate) fn ordered_valid_blocker_ids(
 /// `Some(map)` (never `None`, which is legacy-only).
 pub fn build_declare_attackers_waiting_for(
     state: &GameState,
+    declarer: PlayerId,
 ) -> crate::types::game_state::WaitingFor {
+    // Already-staged creatures are spoken for: exclude them so the next
+    // declarer can only stage what is still undeclared.
+    let staged_ids: HashSet<ObjectId> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.attacks.iter().map(|(id, _)| *id))
+        .collect();
     let constraints = AttackDeclarationConstraints::build(state);
-    let valid_attacker_ids = constraints.candidates.clone();
+    let valid_attacker_ids: Vec<ObjectId> = constraints
+        .candidates
+        .iter()
+        .copied()
+        .filter(|id| !staged_ids.contains(id))
+        .collect();
     let attacker_constraints = attacker_constraints_for_active_player(state, &valid_attacker_ids);
-    let valid_attack_targets_by_attacker = constraints.selectable_targets_by_attacker(state);
+    let valid_attack_targets_by_attacker: std::collections::HashMap<ObjectId, Vec<AttackTarget>> =
+        constraints
+            .selectable_targets_by_attacker(state)
+            .into_iter()
+            .filter(|(id, _)| !staged_ids.contains(id))
+            .collect();
     let mut valid_attack_targets: Vec<AttackTarget> = valid_attack_targets_by_attacker
         .values()
         .flatten()
@@ -12288,7 +12465,7 @@ pub fn build_declare_attackers_waiting_for(
         .collect();
     valid_attack_targets.sort_unstable();
     crate::types::game_state::WaitingFor::DeclareAttackers {
-        player: state.active_player,
+        player: declarer,
         valid_attacker_ids,
         valid_attack_targets,
         valid_attack_targets_by_attacker: Some(valid_attack_targets_by_attacker),
@@ -12328,13 +12505,16 @@ pub fn build_declare_blockers_waiting_for(
 
 pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
     match &state.waiting_for {
-        crate::types::game_state::WaitingFor::DeclareAttackers { .. } => {
+        crate::types::game_state::WaitingFor::DeclareAttackers { player, .. } => {
             // CR 508.1a: rebuild the entire payload — including the per-attacker
             // legal map — from the single constraints authority. This is the
             // in-place writer that `E0063` cannot flag (it mutates fields on an
             // existing binding), so it must route through the shared builder or the
-            // new field would silently stay unpopulated.
-            let rebuilt = build_declare_attackers_waiting_for(state);
+            // new field would silently stay unpopulated. The staged shares are
+            // state, not prompt: the rebuild keeps the current declarer and
+            // re-excludes what teammates already staged.
+            let declarer = *player;
+            let rebuilt = build_declare_attackers_waiting_for(state, declarer);
             state.set_waiting_for(rebuilt);
         }
         crate::types::game_state::WaitingFor::DeclareBlockers { player, .. } => {
@@ -13766,6 +13946,29 @@ pub fn next_defending_player_to_declare_blockers(state: &GameState) -> Option<Pl
     defending_players_in_turn_order(state)
         .into_iter()
         .find(|player| !declared.contains(player))
+}
+
+/// CR 508.1 + CR 805.10b: the next attacking-team member who still owes a
+/// staged share of the combined attack declaration, in team order (active
+/// player first, then teammates). Mirrors
+/// [`next_defending_player_to_declare_blockers`], but reads the staged shares
+/// (which live on [`GameState`](crate::types::game_state::GameState) because
+/// nothing commits until the combined declaration is complete) instead of a
+/// combat-state ledger. `None` once every living member has staged.
+pub fn next_attacking_player_to_declare_attackers(state: &GameState) -> Option<PlayerId> {
+    unstaged_attacking_team_members(state).into_iter().next()
+}
+
+/// CR 805.10b: the living attacking-team members that have not yet staged
+/// their share of the combined attack declaration, in team order (active
+/// player first, then teammates). Read by the ownership authority so the
+/// prompt, the bindings, and every driver move on past staged teammates.
+pub fn unstaged_attacking_team_members(state: &GameState) -> Vec<PlayerId> {
+    active_attacking_team(state)
+        .into_iter()
+        .filter(|player| players::is_alive(state, *player))
+        .filter(|player| !state.staged_attack_declarations.contains_key(player))
+        .collect()
 }
 
 /// Return the IDs of all creatures that could legally be assigned as blockers.
@@ -18371,7 +18574,7 @@ mod tests {
                 "fixture: this board carries NO Defender creature"
             );
             crate::game::perf_counters::reset();
-            let payload = build_declare_attackers_waiting_for(&state);
+            let payload = build_declare_attackers_waiting_for(&state, state.active_player);
             let scans = crate::game::perf_counters::snapshot().static_full_scans;
             let crate::types::game_state::WaitingFor::DeclareAttackers {
                 valid_attacker_ids, ..
@@ -18396,7 +18599,7 @@ mod tests {
         // THE NON-ZERO CONTROL: the same K = 12 board plus ONE Defender creature.
         let (state, walls) = dp_remote_carrier_board(12, 1);
         crate::game::perf_counters::reset();
-        let _ = build_declare_attackers_waiting_for(&state);
+        let _ = build_declare_attackers_waiting_for(&state, state.active_player);
         let scans = crate::game::perf_counters::snapshot().static_full_scans;
         assert!(
             scans > 0,
@@ -18421,7 +18624,7 @@ mod tests {
         for k in [3usize, 12] {
             let (state, _walls) = dp_remote_carrier_board(k, 1);
             crate::game::perf_counters::reset();
-            let payload = build_declare_attackers_waiting_for(&state);
+            let payload = build_declare_attackers_waiting_for(&state, state.active_player);
             let scans = crate::game::perf_counters::snapshot().static_full_scans;
             let crate::types::game_state::WaitingFor::DeclareAttackers {
                 valid_attacker_ids, ..
@@ -18595,7 +18798,7 @@ mod tests {
             crate::game::layers::evaluate_layers(&mut state);
 
             crate::game::perf_counters::reset();
-            let payload = build_declare_attackers_waiting_for(&state);
+            let payload = build_declare_attackers_waiting_for(&state, state.active_player);
             let scans = crate::game::perf_counters::snapshot().static_full_scans;
             let crate::types::game_state::WaitingFor::DeclareAttackers {
                 valid_attacker_ids, ..
@@ -18639,7 +18842,7 @@ mod tests {
         dp_assert_survived(&state, carrier, &StaticMode::CanAttackWithDefender, "F2");
 
         crate::game::perf_counters::reset();
-        let payload = build_declare_attackers_waiting_for(&state);
+        let payload = build_declare_attackers_waiting_for(&state, state.active_player);
         let scans = crate::game::perf_counters::snapshot().static_full_scans;
         let crate::types::game_state::WaitingFor::DeclareAttackers {
             valid_attacker_ids, ..
@@ -18884,7 +19087,7 @@ mod tests {
         for k in [3usize, 12] {
             let (state, _walls) = dp_remote_carrier_board(k, 1);
             crate::game::perf_counters::reset();
-            let _ = build_declare_attackers_waiting_for(&state);
+            let _ = build_declare_attackers_waiting_for(&state, state.active_player);
             readings.push(
                 crate::game::perf_counters::attack_declaration_solver_snapshot()
                     .defender_permission_lookups,
@@ -18909,7 +19112,7 @@ mod tests {
             "fixture: no Defender creature on this board"
         );
         crate::game::perf_counters::reset();
-        let _ = build_declare_attackers_waiting_for(&state);
+        let _ = build_declare_attackers_waiting_for(&state, state.active_player);
         assert_eq!(
             crate::game::perf_counters::attack_declaration_solver_snapshot()
                 .defender_permission_lookups,
@@ -19140,7 +19343,7 @@ mod tests {
         crate::game::layers::evaluate_layers(&mut state);
         dp_assert_survived(&state, wall, &StaticMode::CanAttackWithDefender, "row 2");
 
-        let waiting = build_declare_attackers_waiting_for(&state);
+        let waiting = build_declare_attackers_waiting_for(&state, state.active_player);
         let crate::types::game_state::WaitingFor::DeclareAttackers {
             valid_attack_targets_by_attacker,
             ..
@@ -19239,7 +19442,7 @@ mod tests {
         dp_assert_survived(&state, wall, &StaticMode::CanAttackWithDefender, "row 3");
 
         // ONE published snapshot, three observables.
-        let waiting = build_declare_attackers_waiting_for(&state);
+        let waiting = build_declare_attackers_waiting_for(&state, state.active_player);
         let crate::types::game_state::WaitingFor::DeclareAttackers {
             valid_attacker_ids,
             valid_attack_targets_by_attacker,
@@ -20298,7 +20501,7 @@ mod tests {
             .collect();
 
         crate::game::perf_counters::reset();
-        let waiting = build_declare_attackers_waiting_for(&state);
+        let waiting = build_declare_attackers_waiting_for(&state, state.active_player);
         let snap = crate::game::perf_counters::attack_declaration_solver_snapshot();
 
         let crate::types::game_state::WaitingFor::DeclareAttackers {
@@ -20541,7 +20744,7 @@ mod tests {
             .collect();
 
         crate::game::perf_counters::reset();
-        let waiting = build_declare_attackers_waiting_for(&state);
+        let waiting = build_declare_attackers_waiting_for(&state, state.active_player);
         let snap = crate::game::perf_counters::attack_declaration_solver_snapshot();
 
         let crate::types::game_state::WaitingFor::DeclareAttackers {
@@ -22797,7 +23000,7 @@ mod tests {
 
         state.phase = Phase::DeclareAttackers;
         state.combat = Some(CombatState::default());
-        state.waiting_for = build_declare_attackers_waiting_for(&state);
+        state.waiting_for = build_declare_attackers_waiting_for(&state, state.active_player);
         assert!(declaration_pending_at_current_phase(&state));
     }
 
@@ -22810,7 +23013,7 @@ mod tests {
         create_creature(&mut state, PlayerId(0), "Ready", 2, 2);
         state.phase = Phase::DeclareAttackers;
         state.combat = Some(CombatState::default());
-        state.waiting_for = build_declare_attackers_waiting_for(&state);
+        state.waiting_for = build_declare_attackers_waiting_for(&state, state.active_player);
         assert!(declaration_pending_at_current_phase(&state));
         state.waiting_for = crate::types::game_state::WaitingFor::Priority {
             player: PlayerId(0),
@@ -22953,7 +23156,7 @@ mod tests {
         let mut attack_step = runner.state().clone();
         attack_step.phase = Phase::DeclareAttackers;
         assert!(!declaration_pending_at_current_phase(&attack_step));
-        attack_step.waiting_for = build_declare_attackers_waiting_for(&attack_step);
+        attack_step.waiting_for = build_declare_attackers_waiting_for(&attack_step, attack_step.active_player);
         assert!(declaration_pending_at_current_phase(&attack_step));
     }
 

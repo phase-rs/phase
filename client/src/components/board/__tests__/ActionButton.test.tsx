@@ -19,7 +19,11 @@ import {
   buildPriorityWaitingFor,
   buildStackEntry,
 } from "../../../test/factories/gameStateFactory.ts";
-import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import {
+  buildGameObject,
+  buildObjectMap,
+  gameObjectFactory,
+} from "../../../test/factories/gameObjectFactory.ts";
 import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers";
 import { ActionButton } from "../ActionButton";
 
@@ -288,6 +292,38 @@ describe("ActionButton", () => {
     fade(0.5);
     press("Tap Again: Block with None");
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [] } });
+  });
+
+  it("Attack with All stages only the viewer's own creatures on a shared team turn", () => {
+    const target = { type: "Player", data: 1 } as const;
+    const teamWindow: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 0,
+        valid_attacker_ids: [100, 101],
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "100": [target], "101": [target] },
+      },
+    };
+    useGameStore.setState({
+      gameState: {
+        ...createGameState(teamWindow),
+        phase: "DeclareAttackers",
+        active_player: 0,
+        objects: buildObjectMap(
+          buildGameObject({ id: 100, controller: 0 }),
+          buildGameObject({ id: 101, controller: 1 }),
+        ),
+      },
+      waitingFor: teamWindow,
+    });
+
+    render(<ActionButton />);
+
+    // The engine's valid set covers the whole attacking team (CR 805.10a);
+    // the convenience button must not stage the ally's creature with ours.
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    expect(useUiStore.getState().selectedAttackers).toEqual([100]);
   });
 
   it("shows resolve when turn decision controller differs from priority player (issue #1218)", () => {
@@ -661,7 +697,7 @@ describe("ActionButton", () => {
   it("keeps Confirm Attackers away from the spot Attack with All was in, so a double click cannot submit", () => {
     const wf = attackerPrompt();
     useGameStore.setState({
-      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {}, objects: buildObjectMap(buildGameObject({ id: 100, controller: 0 })) },
       waitingFor: wf,
       legalActions: [],
     });
@@ -688,7 +724,7 @@ describe("ActionButton", () => {
   it("puts the primary control first in tab order, then every secondary one, whatever the layout draws", () => {
     const wf = attackerPrompt();
     useGameStore.setState({
-      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {}, objects: buildObjectMap(buildGameObject({ id: 100, controller: 0 })) },
       waitingFor: wf,
       legalActions: [],
     });

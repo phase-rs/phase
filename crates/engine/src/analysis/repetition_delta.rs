@@ -582,6 +582,10 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         combat,
         // Rewind history, not board position (likewise omitted from `PartialEq for GameState`).
         block_declaration_backup: _,
+        // Staged attack shares are transient step state like the block backup:
+        // every submit strictly grows the staged set, so no loop can revisit
+        // a position with a different staged map.
+        staged_attack_declarations: _,
         waiting_for,
         game_end,
         next_resolve_all_consent_epoch,

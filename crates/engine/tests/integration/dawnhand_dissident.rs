@@ -101,10 +101,16 @@ fn exile(runner: &mut GameRunner, dawnhand: ObjectId, card: ObjectId, bearer: Ob
 
 fn finish_combat_and_reach_end_step(runner: &mut GameRunner) {
     runner.advance_to_combat();
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::DeclareAttackers { .. }
-    ) {
+    // CR 805.10b: every living teammate stages a share, so one empty submit
+    // only stages the current holder's — keep staging empty shares until the
+    // merged (empty) declaration commits and the step moves on.
+    for _ in 0..16 {
+        if !matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
         runner.declare_attackers(&[]).expect("declare no attacks");
     }
     runner.advance_to_end_step();

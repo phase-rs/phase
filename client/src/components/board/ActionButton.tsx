@@ -352,11 +352,17 @@ export function ActionButton() {
     setPendingBlocker(null);
   }, [mode, setPendingBlocker]);
 
-  // Valid attacker IDs from engine
-  const validAttackerIds =
-    waitingFor?.type === "DeclareAttackers"
-      ? (waitingFor.data.valid_attacker_ids ?? [])
-      : [];
+  // Valid attacker IDs from engine, scoped to this viewer's own creatures for
+  // CR 508.1a ("Attack with All"): the engine's valid set covers the whole
+  // attacking team (CR 805.10a), so selecting it wholesale would stage the
+  // ally's creatures too.
+  const ownValidAttackerIds = useMemo(() => {
+    const ids =
+      waitingFor?.type === "DeclareAttackers"
+        ? (waitingFor.data.valid_attacker_ids ?? [])
+        : [];
+    return ids.filter((id) => gameState?.objects[id]?.controller === playerId);
+  }, [waitingFor, gameState, playerId]);
 
   // -- Handlers --
 
@@ -644,7 +650,7 @@ export function ActionButton() {
               ) : (
                 <button {...corner("turn", "attackAll", "attackAll", "amber")}
                   disabled={actionBlocked}
-                  onClick={() => selectAllAttackers(validAttackerIds)}
+                  onClick={() => selectAllAttackers(ownValidAttackerIds)}
                   className={cornerButtonClass("amber", "secondary", actionBlocked)}
                 >
                   <CornerLabel>{t("actionButton.attackWithAll")}</CornerLabel>

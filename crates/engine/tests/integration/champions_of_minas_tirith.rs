@@ -213,7 +213,7 @@ fn park_declare_p1(runner: &mut GameRunner, attackers: &[ObjectId]) {
 
 /// Per-attacker legal targets from the REAL payload builder.
 fn payload_targets_for(state: &GameState, attacker: ObjectId) -> Vec<AttackTarget> {
-    match build_declare_attackers_waiting_for(state) {
+    match build_declare_attackers_waiting_for(state, state.active_player) {
         WaitingFor::DeclareAttackers {
             valid_attack_targets_by_attacker: Some(map),
             ..
