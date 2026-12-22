@@ -2582,12 +2582,12 @@ test.describe("with a mouse", () => {
    *  that has stopped following. */
   async function keepBubbleMoving(page: Page) {
     await page.evaluate(() => {
-      const host = window as unknown as { stackCalloutStill?: boolean };
+      const host = window as unknown as { stackCalloutStill?: boolean; stackPanelSlide?: number };
       host.stackCalloutStill = false;
       let step = 0;
       const move = () => {
         const panel = document.querySelector<HTMLElement>('[data-testid="stack-panel"]');
-        if (panel) panel.style.translate = host.stackCalloutStill ? "" : `${(step += 1) % 2}px`;
+        if (panel) panel.style.translate = `${(host.stackPanelSlide ?? 0) + (host.stackCalloutStill ? 0 : (step += 1) % 2)}px`;
         window.dispatchEvent(new Event("scroll"));
         if (!host.stackCalloutStill) requestAnimationFrame(move);
       };
@@ -2598,9 +2598,10 @@ test.describe("with a mouse", () => {
   }
 
 
-  /** Slides the stack panel, and with it the bubble, `px` to the side. */
+  /** Slides the stack panel, and with it the bubble, `px` to the side; a bubble kept moving goes on moving there. */
   async function slidePanel(page: Page, px: number) {
     await page.evaluate((by) => {
+      (window as unknown as { stackPanelSlide?: number }).stackPanelSlide = by;
       document.querySelector<HTMLElement>('[data-testid="stack-panel"]')!.style.translate = `${by}px`;
     }, px);
   }
@@ -2974,9 +2975,10 @@ test.describe("with a mouse", () => {
     await expect.poll(() => page.evaluate(() => document.querySelector("[data-stack-callout]:hover") !== null)).toBe(true);
     await page.waitForTimeout(300);
     expect(await touchCount(page)).toBe(0);
-    await stop();
+    // It leaves while it is still moving, and the mouse stays where it is.
     await slidePanel(page, 500);
     await expect.poll(() => touchCount(page)).toBe(1);
+    await stop();
     await page.mouse.move(point.x + 1, point.y);
     await page.waitForTimeout(300);
     expect(await touchCount(page)).toBe(1);
