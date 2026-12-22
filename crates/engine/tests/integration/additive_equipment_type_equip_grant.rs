@@ -53,7 +53,7 @@
 //! Before the fix the "and equip {N}" conjunct after a quoted grant was
 //! dropped: `strip_quoted_segments` blanked the quote and left "and equip {2}"
 //! as the first keyword-list item, which no keyword parser accepts. The Blood
-//! tokens became Equipment with no way to equip them.
+//! tokens became Equipment with no equip ability of their own.
 //!
 //! CR 205.1b: the tokens keep their prior types (Artifact, Blood). CR 613.1d +
 //! CR 613.1f: the subtype applies in layer 4 and the granted abilities in
@@ -732,8 +732,9 @@ fn arterial_alchemy_ignores_opponents_blood() {
 
 /// Dan Lewis: a noncreature, non-Equipment artifact becomes an Equipment with
 /// equip {1}, and the equipped creature gets +1/+0 (CR 613.6: the affected set
-/// fixed in layer 4 is kept for the layer-6 grants). CR 205.1b: Sol Ring keeps
-/// "{T}: Add {C}{C}." and that mana pays its own equip {1}.
+/// fixed in layer 4 is kept for the layer-6 grants). CR 613.1f: Dan's effect
+/// only adds abilities, so Sol Ring can still use "{T}: Add {C}{C}." to pay its
+/// own equip {1}.
 #[test]
 fn dan_lewis_artifact_gains_equip_one() {
     let Some(db) = load_db() else {
@@ -778,7 +779,7 @@ fn dan_lewis_artifact_gains_equip_one() {
     assert!(!has_subtype(&runner, thopter, "Equipment"));
     assert!(equip_indices(&runner, thopter).is_empty());
 
-    // CR 205.1b: Sol Ring's own "{T}: Add {C}{C}." is still activatable.
+    // Activate Sol Ring's printed mana ability after the layer-6 equip grant.
     let selection = activatable_mana_source_selections(runner.state(), P0)
         .into_iter()
         .find(|selection| selection.source.object_id == ring)
