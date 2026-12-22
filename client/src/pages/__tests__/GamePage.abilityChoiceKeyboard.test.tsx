@@ -335,7 +335,6 @@ function seedJace() {
   setGameStoreForTest({
     gameState: gameStateFactory.withPlayers(0, 1).withObjects(jace).priority(0).build(),
     legalActionsByObject: { [String(ENGINE_ID)]: JACE_ACTIONS },
-    dispatch: dispatchMock,
   });
 }
 
