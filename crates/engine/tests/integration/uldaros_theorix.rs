@@ -616,21 +616,20 @@ fn uldaros_theorix_partial_graveyard_departure_still_exiles_surviving_target() {
                 payment_mode: CastPaymentMode::Auto,
             })
             .expect("P1 exiles sole target");
-        assert!(
-            matches!(
-                runner.state().waiting_for,
-                WaitingFor::TargetSelection { .. }
-            ),
-            "casting Cling to Dust must open TargetSelection, got {:?}",
-            runner.state().waiting_for
+        // With only `bear` in all graveyards, Cling to Dust auto-selects the
+        // sole legal target and goes straight onto the stack above Uldaros's trigger.
+        assert_eq!(
+            runner.state().stack.len(),
+            2,
+            "Cling to Dust must be on the stack above Uldaros's trigger"
         );
-        runner
-            .act(GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(bear)),
-            })
-            .expect("P1 targets Grizzly Bears with Cling to Dust");
         advance_to_prompt_or_empty_stack(&mut runner);
 
+        assert_eq!(
+            runner.state().objects[&bear].zone,
+            Zone::Exile,
+            "Cling to Dust must have exiled Grizzly Bears"
+        );
         assert!(runner.state().stack.is_empty());
         assert!(
             matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
