@@ -60,14 +60,14 @@ describe("chooseBow", () => {
     Array.from({ length: 100 }, (_, i) => pointOn(curveOf(from, tip, bow), i / 99)).some((point) => contains(label, point)));
 
   it("is shallow with nothing in the way", () => {
-    expect(chooseBow(from, tip, [], [])).toBe(0.07);
+    expect(chooseBow(from, tip, [], [])).toBe(0.02);
   });
 
   it("goes round another card's name, but not round its own", () => {
     const labels = cardLabels(card(260, 420), ["7"]);
-    expect(crossed(0.07, labels)).not.toHaveLength(0);
+    expect(crossed(0.02, labels)).not.toHaveLength(0);
     expect(crossed(chooseBow(from, tip, labels, ["9"]), labels)).toHaveLength(0);
-    expect(chooseBow(from, tip, labels, ["7"])).toBe(0.07);
+    expect(chooseBow(from, tip, labels, ["7"])).toBe(0.02);
   });
 });
 

@@ -2,7 +2,9 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { PLATE_GAP } from "../src/arrows/arrowGeometry.ts";
+
+/** Room between an arrow's tip and the plate it points at, at scale 1: PLATE_GAP in arrowGeometry.ts. */
+const PLATE_GAP = 4;
 
 // An attack that connects swings the attacking card at the player it attacked. The board is restored through the shipped Load Game
 // State UI into the real WASM engine, blocks already declared; one pass reaches combat damage, and the swing the engine's own
