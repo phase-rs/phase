@@ -1099,15 +1099,15 @@ test.describe("another player's turn, 768px", () => {
   }
 });
 
-// On a narrow touch screen and a mouse desktop, in Polish (the longest words), switching from the viewer's own turn
+// On a narrow touch screen and a mouse desktop, in Spanish (the widest End turn), switching from the viewer's own turn
 // to another player's turn keeps the second corner button in the same box; its words change from End turn to Pass All
 // and stay inside it.
 for (const [width, height, touch] of [[320, 568, true], [1024, 768, false]] as const) {
   test.describe(`the pass-turn button on another player's turn, ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
 
-    test("pl: End turn becomes Pass All in the same box, with its words inside", async ({ page }) => {
-      const { actionButton } = game("pl");
+    test("es: End turn becomes Pass All in the same box, with its words inside", async ({ page }) => {
+      const { actionButton } = game("es");
       const panel = page.locator("[data-action-button-panel]");
       const read = (el: Element) => {
         const rect = el.getBoundingClientRect();
@@ -1126,10 +1126,10 @@ for (const [width, height, touch] of [[320, 568, true], [1024, 768, false]] as c
         }
         return { box: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, text: (el.textContent ?? "").trim(), outside };
       };
-      await load(page, state(2, "PreCombatMain", { populated: true }), "pl", true);
+      await load(page, state(2, "PreCombatMain", { populated: true }), "es", true);
       await expect(panel.getByRole("button", { name: actionButton.endTurn, exact: true })).toBeEnabled();
       const ownTurn = await panel.locator(".corner-action-turn").evaluate(read);
-      await load(page, state(2, "PreCombatMain", { populated: true, active: 1 }), "pl", true);
+      await load(page, state(2, "PreCombatMain", { populated: true, active: 1 }), "es", true);
       await expect(panel.getByRole("button", { name: actionButton.passAll, exact: true })).toBeEnabled();
       const otherTurn = await panel.locator(".corner-action-turn").evaluate(read);
       expect(ownTurn.text).toBe(actionButton.endTurn);
