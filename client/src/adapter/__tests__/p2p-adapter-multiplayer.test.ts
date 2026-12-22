@@ -7625,9 +7625,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   it("guest settles an action submission displaced by an interaction submission", async () => {
     const { adapter, conn } = await joinedGuest();
 
-    // `dispatchInteraction` never touches `isAnimating`/`inFlightLocalAction`
-    // while `dispatchActionInternal` does, so an interaction submit can overlap
-    // an action submit and take the single slot from under it.
+    // The store's `dispatch` never touches `isAnimating`/`inFlightLocalAction`
+    // while `dispatchActionInternal` does, so its submit can overlap a queued
+    // submit and take the single slot from under it.
     const displaced = adapter.submitAction({ type: "PassPriority" }, 1);
     const displacedId = await lastRequestId(conn, "action");
     const displacing = adapter.submitInteraction({} as never, 1);

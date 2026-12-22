@@ -2499,7 +2499,7 @@ export class P2PHostAdapter implements EngineAdapter {
       || (action.type === "SetLoopRecordingKey" && this.gameRunState !== "terminal");
   }
 
-  /** The one host admission for a submit into the engine: `null` when this host may submit `action` now. */
+  /** Whether this host may submit `action` into the engine now: `null` when it may. */
   private hostRefusal(action: GameAction): AdapterError | null {
     if (this.disposed) return hostDisposedError();
     if (!this.ownsAuthority()) return new AdapterError("P2P_ERROR", "Host session superseded", true);
