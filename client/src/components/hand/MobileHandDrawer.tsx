@@ -1,7 +1,19 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { ABILITY_CHOICE_RING_CLASS, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { AnimatePresence, motion, useIsPresent } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
@@ -24,6 +36,7 @@ import { rememberReleaseFromElement } from "../../animation/releaseOrigin.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { useCastableZoneObjects } from "../../hooks/useCastableZoneObjects.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import type { CardPrinting, GameObject, ManaCost, ObjectId } from "../../adapter/types.ts";
@@ -53,6 +66,76 @@ const EMPTY_STORM_COUNTS: Record<string, number> = {};
 
 interface MobileHandDrawerProps {
   interactionDisabled?: boolean;
+}
+
+/** The drawer's backdrop and panel. Once the drawer starts closing they take no pointer,
+ *  focus or accessibility tree entry, so a control behind the exiting drawer can be tapped
+ *  at once instead of being swallowed by the leftover backdrop. */
+function MobileHandDrawerSurface({
+  panelRef,
+  titleId,
+  onKeyDown,
+  onBackdropDismiss,
+  children,
+}: {
+  panelRef: RefObject<HTMLDivElement | null>;
+  titleId: string;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  onBackdropDismiss: () => void;
+  children: ReactNode;
+}) {
+  const isPresent = useIsPresent();
+  return (
+    <>
+      <motion.div
+        className={`fixed inset-0 bg-black/60 ${isPresent ? "" : "pointer-events-none"}`}
+        style={{ zIndex: GAME_Z.mobileHandBackdrop }}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.2 }}
+        aria-hidden="true"
+        inert={!isPresent}
+        onPointerDown={() => {
+          if (isPresent) onBackdropDismiss();
+        }}
+      />
+
+      {/* Covers the board until closed, so it is a modal dialog; that also
+          keeps Enter/Space on its controls instead of the game shortcuts. */}
+      <motion.div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-hidden={isPresent ? undefined : true}
+        inert={!isPresent}
+        data-hand-drawer-state={isPresent ? "open" : "closing"}
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+        className={`fixed inset-x-0 top-0 bottom-0 flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md ${isPresent ? "" : "pointer-events-none"}`}
+        style={{
+          zIndex: GAME_Z.mobileHandDrawer,
+          paddingTop: "env(safe-area-inset-top)",
+          paddingBottom: "env(safe-area-inset-bottom)",
+        }}
+        initial={{ y: "100%" }}
+        animate={{ y: 0 }}
+        exit={{ y: "100%" }}
+        transition={{ type: "spring", damping: 28, stiffness: 300 }}
+        drag="y"
+        dragConstraints={{ top: 0, bottom: 0 }}
+        dragElastic={{ top: 0, bottom: 0.4 }}
+        onDragEnd={(_, info) => {
+          if (isPresent && (info.offset.y > 120 || info.velocity.y > 600)) {
+            onBackdropDismiss();
+          }
+        }}
+      >
+        {children}
+      </motion.div>
+    </>
+  );
 }
 
 export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDrawerProps) {
@@ -168,6 +251,11 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     [setOpen, openDebugContextMenu],
   );
 
+  // The fan's castable wings are listed too: a crowded fan leaves them only a
+  // thin strip, and this drawer is where every one has a full-size target.
+  const exileCards = useCastableZoneObjects("exile", playerId);
+  const graveyardCards = useCastableZoneObjects("graveyard", playerId);
+
   const playCard = useCallback(
     async (objectId: number, surface: HTMLButtonElement | null) => {
       if (!hasPriority || !objects) return;
@@ -203,6 +291,30 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
 
   if (interactionDisabled || !player || !objects) return null;
 
+  const drawerCard = (obj: GameObject) => (
+    <DrawerCard
+      objectId={obj.id}
+      cardName={obj.name}
+      oracleId={obj.printed_ref?.oracle_id}
+      faceName={obj.printed_ref?.face_name}
+      ownerPrinting={obj.printing}
+      isToken={obj.display_source === "Token"}
+      tokenImageRef={obj.token_image_ref}
+      manaCost={obj.mana_cost}
+      backFaceManaCost={obj.back_face?.mana_cost}
+      isPlayable={hasPriority && playableObjectIds.has(Number(obj.id))}
+      hasPriority={hasPriority}
+      showPlayableGlow={priorityPauseLit}
+      stormCopyCount={prospectiveStormCounts[String(obj.id)]}
+      onPlay={playCard}
+      onDebugOpen={handleDebugOpen}
+    />
+  );
+  const wings = [
+    { zone: "exile", label: t("zone.exile"), cards: exileCards },
+    { zone: "graveyard", label: t("zone.graveyard"), cards: graveyardCards },
+  ];
+
   return (
     <FocusScope
       active={isOpen}
@@ -214,49 +326,20 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
       {({ onKeyDown }) => (
         <AnimatePresence>
           {isOpen && (
-            <>
-              <motion.div
-                className="fixed inset-0 bg-black/60"
-                style={{ zIndex: GAME_Z.mobileHandBackdrop }}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-                onPointerDown={() => setOpen(false)}
-              />
-
-              {/* Covers the board until closed, so it is a modal dialog; that also
-                  keeps Enter/Space on its controls instead of the game shortcuts. */}
-              <motion.div
-                ref={panelRef}
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby={titleId}
-                tabIndex={-1}
-                onKeyDown={onKeyDown}
-                className="fixed inset-x-0 top-0 bottom-0 flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md"
-                style={{
-                  zIndex: GAME_Z.mobileHandDrawer,
-                  paddingTop: "env(safe-area-inset-top)",
-                  paddingBottom: "env(safe-area-inset-bottom)",
-                }}
-                initial={{ y: "100%" }}
-                animate={{ y: 0 }}
-                exit={{ y: "100%" }}
-                transition={{ type: "spring", damping: 28, stiffness: 300 }}
-                drag="y"
-                dragConstraints={{ top: 0, bottom: 0 }}
-                dragElastic={{ top: 0, bottom: 0.4 }}
-                onDragEnd={(_, info) => {
-                  if (info.offset.y > 120 || info.velocity.y > 600) {
-                    setOpen(false);
-                  }
-                }}
-              >
+            <MobileHandDrawerSurface
+              panelRef={panelRef}
+              titleId={titleId}
+              onKeyDown={onKeyDown}
+              onBackdropDismiss={() => setOpen(false)}
+            >
                 <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 pb-2">
                   <div className="flex items-center justify-between">
                     <span id={titleId} className="text-sm font-semibold text-white/80">
-                      {t("hand.handTitle", { count: handCardIds.length })}
+                      {[
+                        t("hand.handTitle", { count: handCardIds.length }),
+                        // The wings sit below the hand, so the title says they are there.
+                        ...wings.filter((wing) => wing.cards.length > 0).map((wing) => `${wing.label} (${wing.cards.length})`),
+                      ].join(" · ")}
                     </span>
                     <button
                       ref={closeRef}
@@ -288,26 +371,9 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                   {organizer.ordered.map((id) => {
                     const obj = objects[id];
                     if (!obj) return null;
-                    const isPlayable = hasPriority && playableObjectIds.has(Number(obj.id));
                     return (
                       <div key={obj.id} data-drawer-slot={obj.id} className="min-w-0">
-                        <DrawerCard
-                          objectId={obj.id}
-                          cardName={obj.name}
-                          oracleId={obj.printed_ref?.oracle_id}
-                          faceName={obj.printed_ref?.face_name}
-                          ownerPrinting={obj.printing}
-                          isToken={obj.display_source === "Token"}
-                          tokenImageRef={obj.token_image_ref}
-                          manaCost={obj.mana_cost}
-                          backFaceManaCost={obj.back_face?.mana_cost}
-                          isPlayable={isPlayable}
-                          hasPriority={hasPriority}
-                          showPlayableGlow={priorityPauseLit}
-                          stormCopyCount={prospectiveStormCounts[String(obj.id)]}
-                          onPlay={playCard}
-                          onDebugOpen={handleDebugOpen}
-                        />
+                        {drawerCard(obj)}
                         {reorderEnabled && (
                           <DrawerReorderControls
                             objectId={obj.id}
@@ -320,9 +386,22 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                       </div>
                     );
                   })}
+                  {wings.map(({ zone, label, cards }) => {
+                    const listed = cards.filter((obj) => obj.id !== pendingObjectId);
+                    if (listed.length === 0) return null;
+                    return (
+                      <Fragment key={zone}>
+                        <h3 className="col-span-full text-sm font-semibold text-white/80">{label}</h3>
+                        {listed.map((obj) => (
+                          <div key={obj.id} data-drawer-wing={zone} className="min-w-0">
+                            {drawerCard(obj)}
+                          </div>
+                        ))}
+                      </Fragment>
+                    );
+                  })}
                 </div>
-              </motion.div>
-            </>
+            </MobileHandDrawerSurface>
           )}
         </AnimatePresence>
       )}
@@ -500,7 +579,9 @@ const DrawerCard = memo(function DrawerCard({
           onError={() => advanceFailedSource?.(src)}
         />
       ) : (
-        <div className="h-full w-full bg-gray-700" />
+        <div className="flex h-full w-full items-center justify-center bg-gray-700 p-2 text-center text-xs text-white/80">
+          {cardName}
+        </div>
       )}
       {/* @container overlay sized to the card so the pips scale in cqi with the
           drawer card's width instead of a fixed px size. */}

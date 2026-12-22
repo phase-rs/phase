@@ -3380,8 +3380,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} mana",
     "detailsTitle": "Bar details",
-    "moreAria": "Show more bar details"
+    "moreAria": "Show more bar details",
+    "phaseGroupBeginning": "Beginning",
+    "phaseGroupCombat": "Combat",
+    "phaseGroupEnding": "Ending",
+    "phaseGroupSteps": "Steps"
   },
   "stateDisplay": {
     "turn": {
