@@ -59619,6 +59619,52 @@ mod state_codec_handshake_tests {
 mod pt_projection_tests {
     use super::*;
 
+    mod counter_recipient_board {
+        include!("../../engine/tests/fixtures/counter_recipient_board.rs");
+    }
+
+    /// CR 400.7 + CR 708.5: the update frame each seat and the spectator is sent.
+    #[test]
+    fn player_and_spectator_frames_carry_counter_recipient_incarnation() {
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let board = counter_recipient_board::board(&db);
+        let key = server_core::FullSessionKey {
+            game_code: "COUNTERS".into(),
+            generation: 1,
+        };
+        let turn_controller = PlayerId(2);
+        for (state, controller) in [
+            (board.state.clone(), None),
+            (board.controlled_by(turn_controller), Some(turn_controller)),
+        ] {
+            let source = game_executor::StateUpdateSource {
+                revision: 7,
+                state: &state,
+                events: board.events.as_slice().into(),
+                log_entries: &[],
+                decision: None,
+                saying: false,
+            }
+            .guarded("COUNTERS")
+            .unwrap();
+            let seats = (0..4).map(PlayerId).map(|seat| {
+                let frame = build_state_update_message(&source, &key, seat, Vec::new(), &[]);
+                (seat, frame)
+            });
+            let spectator =
+                build_spectator_state_update_message(&key, &state, &source.events, &[], 7).unwrap();
+            for (viewer, frame) in seats.chain([(SPECTATOR_PLAYER_ID, spectator)]) {
+                let frame = serde_json::to_value(frame).unwrap();
+                board.assert_view(
+                    viewer,
+                    viewer == PlayerId(0) || Some(viewer) == controller,
+                    &frame["data"]["events"],
+                    &frame["data"]["state"],
+                );
+            }
+        }
+    }
+
     #[test]
     fn player_and_spectator_frames_keep_the_same_newest_rules_and_residual_glows() {
         use engine::game::scenario::GameScenario;

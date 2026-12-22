@@ -4827,6 +4827,101 @@ fn codec_lifecycle_reconnect_does_not_replay_older_history() {
     });
 }
 
+/// After a seat was sent a counter event with its number, the frames that bring the seat back carry
+/// the state and don't repeat the event: `GameStarted` on a reconnect, and a resync's update.
+#[test]
+fn codec_lifecycle_reconnect_does_not_replay_counter_recipient_incarnation() {
+    use engine::game::scenario::GameScenario;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::identifiers::ObjectId;
+    use engine::types::mana::{ManaType, ManaUnit};
+    use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
+
+    fn counter_events(frame: &serde_json::Value) -> Vec<serde_json::Value> {
+        let events = frame["data"]["events"].as_array();
+        events
+            .into_iter()
+            .flatten()
+            .filter(|event| event["type"] == "CounterAdded")
+            .map(|event| event["data"].clone())
+            .collect()
+    }
+
+    run_async_test(|| async {
+        // Battlegrowth on the stack over a Bears that no action has touched yet.
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new_with_format(FormatConfig::free_for_all(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, &db);
+        let growth = scenario.add_real_card(PlayerId(0), "Battlegrowth", Zone::Hand, &db);
+        scenario.with_mana_pool(
+            PlayerId(0),
+            vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])],
+        );
+        let mut runner = scenario.build();
+        runner.cast(growth).target_object(bears).commit();
+        let state = runner.state().clone();
+        assert_eq!(state.stack.len(), 1);
+
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(60), async {
+            table.keep_all().await;
+            let mut peers = lifecycle_seats(&table, false).await;
+            let session = crate::lock_session(&table.app.sessions, &table.key.game_code)
+                .await
+                .unwrap();
+            let (lease, ()) = table
+                .app
+                .context
+                .game_executor
+                .with_session(session, move |session| {
+                    session.state = state;
+                    session.advance_state_revision();
+                })
+                .await;
+            drop(lease);
+
+            // Every seat passes, and Battlegrowth resolves.
+            let mut sent = None;
+            for _ in 0..4 {
+                let (_, updates, _) = lifecycle_action(&table, &table.key, &mut peers, None).await;
+                if !counter_events(&updates[3].value).is_empty() {
+                    sent = Some(updates[3].value.clone());
+                    break;
+                }
+            }
+            let sent = sent.expect("seat 3 is sent the counter event");
+            let id = bears.0.to_string();
+            let number = sent["data"]["state"]["objects"][&id]["incarnation"].clone();
+            assert!(number.is_u64(), "reach: {number}");
+            let [counter]: [serde_json::Value; 1] =
+                counter_events(&sent).try_into().expect("one counter event");
+            assert_eq!(counter["object_id"], bears.0);
+            assert_eq!(counter["count"], 1);
+            assert_eq!(counter["battlefield_incarnation"], number);
+
+            let mut returning = codec_seat(&table, PlayerId(3), false).await;
+            let started: serde_json::Value =
+                serde_json::from_slice(returning.baseline.as_ref().unwrap().as_bytes()).unwrap();
+            let resynced = returning.resync().await.value;
+            for (frame, kind) in [(started, "GameStarted"), (resynced, "StateUpdate")] {
+                assert_eq!(frame["type"], kind);
+                let object = &frame["data"]["state"]["objects"][&id];
+                assert_eq!(object["incarnation"], number, "{kind} carries the state");
+                assert_eq!(object["counters"]["P1P1"], 1, "{kind} carries the counter");
+                assert!(
+                    !frame.to_string().contains(r#""type":"CounterAdded""#),
+                    "{kind} repeats no event"
+                );
+            }
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("reconnect and resync after a counter event");
+    });
+}
+
 #[test]
 fn codec_lifecycle_mixed_views_and_completion() {
     run_async_test(|| async {
