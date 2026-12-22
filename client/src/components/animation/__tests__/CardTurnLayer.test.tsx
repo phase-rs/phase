@@ -183,6 +183,30 @@ describe("CardTurnLayer", () => {
     expect(played).toHaveLength(0);
   });
 
+  it("holds the copy to the file the tile painted, not a new choice from its sizes", async () => {
+    board(stateOf(card(1, FRONT)), [{ id: 1 }]);
+    const painted = tile(1).querySelector("img")!;
+    painted.setAttribute("srcset", "small.png 146w, normal.png 488w");
+    painted.setAttribute("sizes", "auto, 200px");
+    painted.setAttribute("loading", "lazy");
+    Object.defineProperty(painted, "currentSrc", { configurable: true, value: "small.png" });
+    pictureArrives = false;
+    commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);
+
+    const copied = copies()[0].querySelector("img")!;
+    expect(copied).toHaveAttribute("src", "small.png");
+    expect(copied).not.toHaveAttribute("srcset");
+    expect(copied).not.toHaveAttribute("sizes");
+  });
+
+  it("drops the turn when the old face comes back before the rewind is reported", async () => {
+    await startTurn();
+
+    act(() => { useGameStore.setState({ gameState: stateOf(card(1, FRONT)) }); });
+
+    expectAtRest();
+  });
+
   it("turns what is inside the tile, never the tile's own box, and ends with the new face", async () => {
     board(stateOf(card(1, FRONT)), [{ id: 1 }]);
     commit(stateOf(card(1, BACK, { transformed: true })), [transformed(1)]);

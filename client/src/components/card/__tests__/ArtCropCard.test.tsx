@@ -667,10 +667,15 @@ describe("ArtCropCard on a board tile", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
   });
 
-  function showThenReload() {
+  /** A picture loading, then decoding. */
+  async function arrive(image: Element) {
+    await act(async () => { fireEvent.load(image); });
+  }
+
+  async function showThenReload() {
     mockUseCardImage.mockReturnValue(ready("old.png"));
     const view = render(<ArtCropCard objectId={101} keepsFace />);
-    fireEvent.load(screen.getByRole("img", { name: "Kuruk, the Mastodon" }));
+    await arrive(screen.getByRole("img", { name: "Kuruk, the Mastodon" }));
     mockUseCardImage.mockReturnValue(loading);
     view.rerender(<ArtCropCard objectId={101} keepsFace key="rebuilt" />);
     return view;
@@ -684,27 +689,27 @@ describe("ArtCropCard on a board tile", () => {
     expect(screen.queryByText("Kuruk, the Mastodon")).toBeNull();
   });
 
-  it("shows the frame and text while a later face loads, also after the tile is rebuilt", () => {
-    const { container } = showThenReload();
+  it("shows the frame and text while a later face loads, also after the tile is rebuilt", async () => {
+    const { container } = await showThenReload();
 
     expect(container.querySelector(".animate-pulse")).toBeNull();
     expect(screen.getByTestId("card-art-fallback")).toBeInTheDocument();
     expect(screen.getAllByText("7")).toHaveLength(2);
   });
 
-  it("keeps the text under a new picture until it has loaded", () => {
-    const view = showThenReload();
+  it("keeps the text under a new picture until it has decoded", async () => {
+    const view = await showThenReload();
     mockUseCardImage.mockReturnValue(ready("new.png"));
     view.rerender(<ArtCropCard objectId={101} keepsFace key="again" />);
 
     expect(screen.getByTestId("card-art-fallback")).toBeInTheDocument();
-    fireEvent.load(view.container.querySelector('img[src="new.png"]')!);
+    await arrive(view.container.querySelector('img[src="new.png"]')!);
     expect(screen.queryByTestId("card-art-fallback")).toBeNull();
   });
 
-  it("keeps the plain loading box at speed zero", () => {
+  it("keeps the plain loading box at speed zero", async () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
-    const { container } = showThenReload();
+    const { container } = await showThenReload();
 
     expect(container.querySelector(".animate-pulse")).not.toBeNull();
   });

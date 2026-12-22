@@ -12,12 +12,14 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: (name: string) => ({ src: `/${name}.png`, isLoading: false, advanceFailedSource: () => {} }),
 }));
 
+const motionPreference = vi.hoisted(() => ({ reduced: false }));
+
 // Motion drives its own Web Animations; these cases record only the handoff's.
 vi.mock("framer-motion", async () => {
   const { createElement } = await vi.importActual<typeof import("react")>("react");
   const div = ({ initial: _initial, animate: _animate, transition: _transition, onAnimationComplete: _done, ...props }:
     Record<string, unknown>) => createElement("div", props);
-  return { motion: { div }, useReducedMotion: () => false };
+  return { motion: { div }, useReducedMotion: () => motionPreference.reduced };
 });
 
 const RESULT = "Brisela, Voice of Nightmares";
@@ -90,6 +92,7 @@ beforeEach(() => {
   useAnimationStore.setState({ abandonedSnapshotSeq: 0 });
   played = [];
   pictureArrives = true;
+  motionPreference.reduced = false;
   Object.defineProperty(HTMLElement.prototype, "animate", {
     configurable: true,
     value(this: HTMLElement) {
@@ -134,6 +137,19 @@ describe("MeldForgeAnimation handoff", () => {
     expect(veiled()).toEqual([]);
     expect(played.map(({ element }) => element)).toEqual([screen.getByTestId("meld-forge-animation"), tile()]);
     act(() => { played[1].animation.onfinish?.(); });
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it("under reduced motion shows the tile with the commit, however slow its picture", () => {
+    motionPreference.reduced = true;
+    pictureArrives = false;
+    const { onComplete } = forge();
+    expect(veiled()).toEqual([SURVIVOR, PARTNER]);
+
+    commit();
+
+    expect(veiled()).toEqual([]);
+    expect(played).toHaveLength(0);
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 

@@ -227,8 +227,8 @@ export function MeldForgeAnimation({
     /** Fades the finished card as the real tile moves from under it to its place. */
     const land = (tile: HTMLElement | null) => {
       unveil();
-      const { center, resultSize, reduceMotion } = latest.current;
-      if (!tile || reduceMotion || !tile.animate || !root.current?.animate) {
+      const { center, resultSize } = latest.current;
+      if (!tile || !tile.animate || !root.current?.animate) {
         end();
         return;
       }
@@ -277,7 +277,9 @@ export function MeldForgeAnimation({
           && useAnimationStore.getState().abandonedSnapshotSeq < snapshotSeq
           && game.gameSessionGeneration === initial.gameSessionGeneration
           && game.rewindCount === initial.rewindCount && game.pendingUndoId === initial.pendingUndoId;
-        if (committed) waitForPicture();
+        // Under reduced motion the cross-fade has left by now: waiting for the
+        // picture would leave the card's place empty.
+        if (committed && !latest.current.reduceMotion) waitForPicture();
         else end();
       });
     }

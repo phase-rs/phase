@@ -239,9 +239,15 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
                     src={src}
                     alt={cardName}
                     draggable={false}
-                    onLoad={() => {
-                      if (keepsFace) shownFaces.add(faceId);
-                      setLoadedSrc(src);
+                    onLoad={(event) => {
+                      // Loaded is not yet painted: the text stays until the picture decodes.
+                      const image = event.currentTarget;
+                      const settle = () => {
+                        if (image.getAttribute("src") !== src) return;
+                        if (keepsFace) shownFaces.add(faceId);
+                        setLoadedSrc(src);
+                      };
+                      void (image.decode?.() ?? Promise.resolve()).then(settle, settle);
                     }}
                     onError={() => advanceFailedSource?.(src)}
                     className="absolute inset-0 w-full h-full object-cover"

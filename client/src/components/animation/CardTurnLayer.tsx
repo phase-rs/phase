@@ -6,6 +6,7 @@ import {
   animateTileParts,
   copyTileFace,
   dropPileParts,
+  faceKey,
   findTurnTile,
   giveDepth,
   liftTileParts,
@@ -33,6 +34,8 @@ interface Turn extends TurningObject {
   copy: HTMLElement;
   /** The new face's picture request. */
   key: string;
+  /** The face being turned to. */
+  face: string;
   timing: { closeMs: number; openMs: number };
   /** Every object turning in this update. A pile turns only if all of it does. */
   batch: ReadonlySet<ObjectId>;
@@ -187,8 +190,9 @@ export function CardTurnLayer() {
       if (next.gameState !== previous.gameState) {
         for (const turn of [...turns.values()]) {
           const object = next.gameState?.objects[turn.id];
+          // A takeback can restore the old face before it reports the rewind.
           if (object?.zone !== "Battlefield" || (object.incarnation ?? 0) !== turn.incarnation
-            || object.face_down) release(turn);
+            || faceKey(object) !== turn.face) release(turn);
         }
       }
       if (next.events === previous.events || !next.eventsPresented
@@ -210,13 +214,14 @@ export function CardTurnLayer() {
         const tile = findTurnTile(object);
         // A tile another presentation has hidden has nothing to copy.
         if (again.has(object.id) || !tile || tile.classList.contains("invisible")) continue;
+        const shown = next.gameState.objects[object.id];
         const request = tilePictureRequest(
-          next.gameState.objects[object.id],
+          shown,
           usePreferencesStore.getState().battlefieldCardDisplay,
         );
         const key = JSON.stringify([object.id, request]);
         turns.set(object.id, {
-          ...object, copy: copyTileFace(tile), key, timing, batch, tile: null, animations: [],
+          ...object, copy: copyTileFace(tile), key, face: faceKey(shown), timing, batch, tile: null, animations: [],
         });
         load({ key, request });
       }

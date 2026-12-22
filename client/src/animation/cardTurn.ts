@@ -29,7 +29,7 @@ export interface TurningObject {
 }
 
 /** What the board tile shows of an object. Equal keys paint the same face. */
-function faceKey(object: GameObject): string {
+export function faceKey(object: GameObject): string {
   if (object.face_down) return "face-down";
   const { name, faceName, oracleId, faceIndex } = cardImageLookup(object);
   return JSON.stringify([name, faceName, oracleId, faceIndex]);
@@ -113,6 +113,16 @@ export function tileMembers(tile: HTMLElement): ObjectId[] {
   return grouped ? grouped.split(" ").map(Number) : [Number(tile.dataset.permanentCard)];
 }
 
+/** Holds a copied picture to the very file the original painted. A `srcset`
+ *  would be chosen afresh, and could leave the copy blank behind a download. */
+function pinPaintedSource(copy: HTMLImageElement, original: HTMLImageElement): void {
+  const painted = original.currentSrc || original.getAttribute("src");
+  if (!painted) return;
+  for (const name of ["srcset", "sizes", "loading"]) copy.removeAttribute(name);
+  copy.setAttribute("src", painted);
+  copy.decoding = "sync";
+}
+
 /** An inert picture of what the tile paints now. It reads only the DOM, so it
  *  cannot hold anything that was not already on screen. */
 export function copyTileFace(tile: HTMLElement): HTMLElement {
@@ -123,15 +133,15 @@ export function copyTileFace(tile: HTMLElement): HTMLElement {
   for (const child of tile.children) {
     if (child.matches(LIVE_PARTS) || child.classList.contains(TURN_COPY_CLASS)) continue;
     const clone = child.cloneNode(true) as Element;
-    for (const element of [clone, ...clone.querySelectorAll("*")]) {
+    const originals = [child, ...child.querySelectorAll("*")];
+    for (const [index, element] of [clone, ...clone.querySelectorAll("*")].entries()) {
       if (element.matches("[data-pile-count], [data-pile-ring]")) element.classList.add(PILE_PART_CLASS);
       for (const { name } of [...element.attributes]) {
+        // The foil layers over a picture are styled by their data attributes.
+        if (name === "data-card-foil" || name === "data-foil-motion") continue;
         if (name === "id" || name.startsWith("data-")) element.removeAttribute(name);
       }
-      if (element instanceof HTMLImageElement) {
-        element.loading = "eager";
-        element.decoding = "sync";
-      }
+      if (element instanceof HTMLImageElement) pinPaintedSource(element, originals[index] as HTMLImageElement);
     }
     copy.append(clone);
   }
