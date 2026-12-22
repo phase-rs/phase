@@ -81,8 +81,9 @@ interface End {
   /** The same place as shares of the surface's size from its middle. */
   landing: Point | null;
   onPlate: boolean;
-  /** Set while the end glides to another surface. */
-  glide: { readonly dx: number; readonly dy: number; readonly at: number } | null;
+  /** Set while the end glides: how far it still was at the start, in pixels to another
+   *  surface, or in shares of the surface's size (`onSurface`) to another place on it. */
+  glide: { readonly dx: number; readonly dy: number; readonly at: number; readonly onSurface: boolean } | null;
 }
 
 interface Arrow {
@@ -471,14 +472,15 @@ export class ArrowStage {
     // card and the plate standing for it; a card built anew takes its arrow along at once.
     from.point = start;
     const middle = boxOf(target);
-    let since: Point | null = null;
+    const landing = { x: (end.x - middle.x) / (middle.width || 1), y: (end.y - middle.y) / (middle.height || 1) };
     if (!to.missing && (arrow.turned || to.onPlate !== to.found.plate)) {
-      since = to.point;
+      to.glide = to.point && { dx: to.point.x - end.x, dy: to.point.y - end.y, at: now, onSurface: false };
     } else if (!to.missing && arrow.shifted && to.landing) {
-      // On the same card it glides from where it stood on it, wherever the card is now.
-      since = { x: middle.x + to.landing.x * middle.width, y: middle.y + to.landing.y * middle.height };
+      // On the same card it glides from where it stood on it, wherever and however large the card is now.
+      to.glide = { dx: to.landing.x - landing.x, dy: to.landing.y - landing.y, at: now, onSurface: true };
     }
-    const toMoves = glide(to, end, since, now, input.motionScale);
+    to.onPlate = to.found.plate;
+    const toMoves = glide(to, end, middle, now, input.motionScale);
     to.landing = { x: (to.point!.x - middle.x) / (middle.width || 1), y: (to.point!.y - middle.y) / (middle.height || 1) };
     if (!to.missing) {
       arrow.turned = false;
@@ -586,17 +588,19 @@ function aimOf(plate: Element, rect: LiveRect, seat: PlayerId | undefined): numb
   return life && life.width > 0 ? life.left + life.width / 2 : rect.left + rect.width / 2;
 }
 
-/** Puts an end at `point`, gliding there from `since` if there is one. True while gliding. */
-function glide(end: End, point: Point, since: Point | null, now: number, motionScale: number): boolean {
-  if (since) end.glide = motionScale > 0 ? { dx: since.x - point.x, dy: since.y - point.y, at: now } : null;
-  end.onPlate = end.found!.plate;
-  const left = end.glide ? 1 - ease((now - end.glide.at) / (GLIDE_MS * motionScale)) : 0;
+/** Puts an end at `point` on `surface`, or on its way there. True while gliding. */
+function glide(end: End, point: Point, surface: Box, now: number, motionScale: number): boolean {
+  const left = end.glide && motionScale > 0 ? 1 - ease((now - end.glide.at) / (GLIDE_MS * motionScale)) : 0;
   if (!end.glide || !(left > 0)) {
     end.glide = null;
     end.point = point;
     return false;
   }
-  end.point = { x: point.x + end.glide.dx * left, y: point.y + end.glide.dy * left };
+  const { dx, dy, onSurface } = end.glide;
+  end.point = {
+    x: point.x + dx * left * (onSurface ? surface.width : 1),
+    y: point.y + dy * left * (onSurface ? surface.height : 1),
+  };
   return true;
 }
 

@@ -375,6 +375,26 @@ describe("ArrowLayer", () => {
     expect(tip("20:30").y).toBeGreaterThan(there.y + there.height / 2);
   });
 
+  it("stays on that card also while the board goes on shrinking it, down to its edge", () => {
+    twoAttackers();
+    const attacker = place("objectId", 30, 800, 150);
+    place("objectId", 20, 200, 500);
+    show(game({}, { blocks: [[20, 30]] }));
+    settle();
+    moved();
+    frame(() => { boxes.set(attacker, new DOMRect(200, 150, 100, 120)); });
+    for (const height of [90, 40, 12, 2, 0, 0, 0]) {
+      const there = new DOMRect(200, 150, 100, height);
+      moved();
+      frame(() => { boxes.set(attacker, there); });
+      const { x, y } = tip("20:30");
+      expect(x, `across at height ${height}`).toBeGreaterThanOrEqual(there.left - 0.1);
+      expect(x, `across at height ${height}`).toBeLessThanOrEqual(there.right + 0.1);
+      expect(y, `up at height ${height}`).toBeGreaterThanOrEqual(there.top - 0.1);
+      expect(y, `down at height ${height}`).toBeLessThanOrEqual(there.bottom + 0.1);
+    }
+  });
+
   it("is the right size at once after an undo from a crowded board", () => {
     twoAttackers();
     const blockers = Array.from({ length: 9 }, (_, index) => {
