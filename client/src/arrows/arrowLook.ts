@@ -7,13 +7,13 @@ const COLORS: Record<ArrowTone, string> = { attack: "#fb923c", block: "#38bdf8" 
 const SHADE = "#000";
 
 /** Widths at size 1, in px. */
-const LINE_WIDTH = 2.5;
+const LINE_WIDTH = 3.5;
 /** The dark edge that keeps the line readable on card art, on both sides together. */
-const EDGE_WIDTH = 1.6;
+const EDGE_WIDTH = 2;
 /** How strong the line is on its way, between its card and its tip. */
-const MIDWAY_STRENGTH = 0.55;
+const MIDWAY_STRENGTH = 0.45;
 /** In line widths. */
-const HEAD = { length: 5, half: 3, notch: 1.4 };
+const HEAD = { length: 3.9, half: 2.2, notch: 1 };
 const THINNEST = 1.2;
 /** An arrow between two other seats. */
 const QUIET_SHARE = 0.8;
