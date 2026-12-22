@@ -103,6 +103,9 @@ export interface TouchOrigin {
   revision: number | undefined;
 }
 
+/** The boards the player's last applied touch led from and to, and the game session they are of. */
+let lastOwnTouch: { game: number; from: number; to: number | null } | null = null;
+
 export function touchOrigin(): TouchOrigin {
   const game = useGameStore.getState();
   return { decision: decisionIdentity(game), revision: game.gameState?.derived?.state_revision };
@@ -131,6 +134,7 @@ export function carryPictures(target: ObjectIncarnationRef, origin: TouchOrigin)
     const isOnThatBoard = from === carriedTo || (from === origin.revision && picture.decision() === origin.decision);
     if (isOnThatBoard && picture.carryDecision(decisionIdentity(game))) pictureAuthorities.set(picture, revision);
   }
+  lastOwnTouch = { game: game.gameSessionGeneration, from, to: revision };
 }
 
 /** No pointer ID on a compatibility click: only a unique release is authoritative. */
@@ -317,7 +321,11 @@ export function carryOwnTouch(pointerId: number, target: ObjectIncarnationRef): 
   if (!card
     || card.dataset.permanentCard !== String(target.object_id)
     || card.dataset.objectIncarnation !== String(target.incarnation)) return;
-  if (typeof live.revision !== "number" || ownTouchFrom(target) !== live.revision) return;
+  const from = ownTouchFrom(target);
+  if (typeof live.revision !== "number" || from === null) return;
+  // The player's touch of another card may have been applied in between, and changed the board first.
+  const viaOther = lastOwnTouch?.game === useGameStore.getState().gameSessionGeneration && lastOwnTouch.to === from && lastOwnTouch.from === live.revision;
+  if (from !== live.revision && !viaOther) return;
   if (live.current.carryDecision(decisionIdentity(useGameStore.getState()))) live.ownTouchCarried = true;
 }
 
