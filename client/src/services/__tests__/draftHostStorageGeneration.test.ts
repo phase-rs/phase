@@ -691,6 +691,79 @@ describe("host locator across contexts", () => {
     }
   }, 15_000);
 
+  it("keeps a record promotion that has reached its decision in its locator step past the bound until its write completes, and the next locator step in another context waits for it", async () => {
+    const commit = { armed: false, afterGeneration: false, held: 0 };
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    vi.resetModules();
+    vi.doMock("idb-keyval", async (importOriginal) => {
+      const real = await importOriginal<typeof import("idb-keyval")>();
+      const heldSet = async (...args: Parameters<typeof real.set>) => {
+        await real.set(...args);
+        if (commit.armed && args[0] === "phase-active-draft-pod-generation") commit.afterGeneration = true;
+      };
+      const heldCreateStore = (...args: Parameters<typeof real.createStore>) => {
+        const store = real.createStore(...args);
+        const held: typeof store = (mode, callback) => {
+          if (!commit.afterGeneration || mode !== "readwrite") return store(mode, callback);
+          commit.afterGeneration = false;
+          commit.armed = false;
+          commit.held += 1;
+          // The transaction runs and completes at once; its completion is seen only on release.
+          return store(mode, callback).then(async (value) => {
+            await released;
+            return value;
+          });
+        };
+        return held;
+      };
+      return { ...real, set: heldSet as typeof real.set, createStore: heldCreateStore };
+    });
+    let p: PersistenceModule;
+    try {
+      p = await vi.importActual<PersistenceModule>("../draftPersistence");
+    } finally {
+      vi.doUnmock("idb-keyval");
+    }
+    vi.resetModules();
+    const q = await vi.importActual<PersistenceModule>("../draftPersistence");
+    const qTransactions = await vi.importActual<typeof import("../crossTabTransaction")>("../crossTabTransaction");
+    installFifoWebLocks();
+    try {
+      const id = `commit-hold-pod-${Date.now()}`;
+      const transfer = await p.prepareDraftHostSessionTransfer(p.reserveDraftHostSession(id), null);
+      await transfer.save(sessionFor(id, "provisional"));
+      commit.armed = true;
+      let decided = false;
+      const order: string[] = [];
+      const promoting = transfer.promote(() => { decided = true; }, "commit-token").then(
+        () => { order.push("promotion landed"); return "resolved"; },
+        (error: unknown) => { order.push("promotion refused"); return error; },
+      );
+      await vi.waitFor(() => expect(commit.held).toBe(1));
+      await vi.waitFor(() => expect(decided).toBe(true));
+      qTransactions.setCrossTabTxnLockWaitForTests(5000);
+      const publishing = q.publishDraftHostLocator(q.prepareDraftHostLocator(null, metaFor("commit-other"))).then(
+        () => { order.push("other step"); },
+        (error: unknown) => { order.push(`other step refused: ${String(error)}`); },
+      );
+      await new Promise((resolve) => setTimeout(resolve, p.DRAFT_HOST_LOCATOR_READ_BOUND_MS + 600));
+
+      expect(order).toEqual([]);
+      release();
+      expect(await promoting).toBe("resolved");
+      await publishing;
+      expect(order).toEqual(["promotion landed", "other step"]);
+      expect(await get(`phase-draft-host:${id}`, q.getDraftStore())).toMatchObject({ draftCode: "provisional" });
+      // Reach: the promotion's own transaction ran its decision inside its locator step and was held.
+      expect(commit.held).toBe(1);
+    } finally {
+      release();
+      qTransactions.setCrossTabTxnLockWaitForTests(null);
+      uninstallWebLocks();
+    }
+  }, 15_000);
+
   it("refuses a publication when an unlocked progress write changed the locator during its guarded read", async () => {
     const held = await contextHoldingReads("phase-draft-host:pod-b", "on release");
     const p = held.context;
