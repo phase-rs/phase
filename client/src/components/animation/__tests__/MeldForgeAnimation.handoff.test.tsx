@@ -348,8 +348,8 @@ describe("MeldForgeAnimation handoff", () => {
 
     expect(standIns()).toHaveLength(1);
     expect(standIns()[0].textContent).toContain("what the tile painted");
-    // As wide as the upright card, at the tile's own shape.
-    expect(standIns()[0].style.transform).toContain(`scale(${100 / 140})`);
+    // As wide as the card it stands for, at the tile's own shape.
+    expect(standIns()[0].style.transform).toContain(`scale(${request.cardSize.width / 140})`);
 
     fireEvent.load(picture(GISELA));
     expect(standIns()).toHaveLength(0);
@@ -368,20 +368,17 @@ describe("MeldForgeAnimation handoff", () => {
     expect(textLook()).toHaveLength(0);
   });
 
-  const queued = () => useAnimationStore.setState({
-    animationNewState: stateWith(melded()),
-    queue: [{
-      effects: [{ event: { type: "Melded", data: { object_id: SURVIVOR, partner_id: PARTNER, controller: 0 } }, duration: LENGTH }],
-      duration: LENGTH,
-      snapshotSeq: SEQ,
-    }],
-  });
+  const meldStep = {
+    effects: [{ event: { type: "Melded" as const, data: { object_id: SURVIVOR, partner_id: PARTNER, controller: 0 } }, duration: LENGTH }],
+    duration: LENGTH,
+    snapshotSeq: SEQ,
+  };
   const lookedUp = () => new Set(vi.mocked(useCardImage).mock.calls.map(([name]) => name));
 
   it("loads a queued meld's pictures before its forge", () => {
     seedPair();
     vi.mocked(useCardImage).mockClear();
-    queued();
+    useAnimationStore.setState({ animationNewState: stateWith(melded()), queue: [meldStep] });
     render(<MeldPictureProbes />);
 
     expect(lookedUp()).toEqual(new Set([GISELA, BRUNA, RESULT]));
@@ -390,7 +387,7 @@ describe("MeldForgeAnimation handoff", () => {
   it("loads nothing of a face-down card ahead of the forge", () => {
     seedPair({ face_down: true });
     vi.mocked(useCardImage).mockClear();
-    queued();
+    useAnimationStore.setState({ animationNewState: stateWith(melded()), activeStep: meldStep });
     render(<MeldPictureProbes />);
 
     expect(lookedUp()).toEqual(new Set([RESULT]));
