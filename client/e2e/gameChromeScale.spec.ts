@@ -5208,8 +5208,8 @@ test.describe("narrow upright phone", () => {
   });
 });
 
-// The three hints together on a crowded board: at 1366x768 the first one shows; at 1920x1080 the shorter third one
-// stands clear of the creatures where the first would not, so it takes over.
+// The three hints together on a crowded board: at 1366x768 the first one shows; at 1366x1024 the shorter third one
+// has a better spot, so it takes over, and at 1920x1080 it keeps its place over a card.
 test("all three first-run hints: one takes another's place, never two, and a tapped one stays closed", async ({ page }) => {
   await page.addInitScript(() => {
     const most = { drawn: 0 };
@@ -5223,9 +5223,11 @@ test("all three first-run hints: one takes another's place, never two, and a tap
   await loadBoard(page, { restoredState, allHints: true });
   const hint = page.locator("[data-rail-nudge]");
   await expect(hint).toHaveAttribute("data-rail-nudge", "flow");
-  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.setViewportSize({ width: 1366, height: 1024 });
   await expect(hint).toHaveAttribute("data-rail-nudge", "report");
+  await page.setViewportSize({ width: 1920, height: 1080 });
   await expect(hint).toHaveAttribute("data-rail-covering", "");
+  await expect(hint).toHaveAttribute("data-rail-nudge", "report");
   // A click on the hint itself, away from its buttons.
   await hint.click({ position: { x: 8, y: 8 } });
   await expect(page.locator('[data-rail-nudge="report"]')).toHaveCount(0);
