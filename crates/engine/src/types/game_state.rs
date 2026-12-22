@@ -11966,6 +11966,20 @@ pub struct PreChoicePlayerLife {
     pub life: i32,
 }
 
+/// CR 614.12: the pre-entry facts of a staged multi-member battlefield entry,
+/// published while its owner is off `resolution_stack`
+/// (`zone_pipeline::with_detached_staged_entry`). Every member's entry is
+/// decided against them, at approval and at delivery alike.
+#[derive(Debug, Clone)]
+pub(crate) struct DetachedStagedEntry {
+    /// The batch's members. An unrelated nested entry is not among them.
+    pub(crate) members: Vec<ObjectId>,
+    /// [`StagedBatchDelivery::pre_choice_player_life`].
+    pub(crate) pre_choice_player_life: Vec<PreChoicePlayerLife>,
+    /// [`StagedBatchDelivery::population_devour_snapshot`].
+    pub(crate) pre_entry_battlefield: Option<HashSet<ObjectId>>,
+}
+
 /// Renders what `PartialEq` compares; the lookup cache is neither.
 impl std::fmt::Debug for StagedBatchDelivery {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -37774,7 +37788,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
-    ($view:ident, $live:ident, staged_pre_choice_life_override) => {};
+    ($view:ident, $live:ident, detached_staged_entry) => {};
     ($view:ident, $live:ident, $field:ident) => {
         $view.$field.clone_from(&$live.$field);
     };
@@ -38252,13 +38266,12 @@ declare_game_state! {
     /// Consumed before publishing a pause; neither serialized nor compared.
     #[serde(skip)]
     pub(crate) replacement_destructions: Option<Box<ReplacementDestructionConsult>>,
-    /// CR 614.12 + CR 616.1: lexical override for a detached staged battlefield
-    /// batch's member set and pre-choice player life snapshot while the
-    /// scheduler checks or reconsults a held decision with the owner off
-    /// `resolution_stack`. Restored within one call; never serialized.
+    /// CR 614.12: what the entry readers need from a staged battlefield batch
+    /// whose owner is off `resolution_stack` while the scheduler consults or
+    /// delivers its members. Restored within one call; never serialized (a
+    /// paused owner is back on the stack and is read there).
     #[serde(skip)]
-    pub(crate) staged_pre_choice_life_override:
-        Option<Box<(Vec<ObjectId>, Vec<PreChoicePlayerLife>)>>,
+    pub(crate) detached_staged_entry: Option<Box<DetachedStagedEntry>>,
     /// CR 608.2f + CR 614.6: Active staged deliveries hold their own shuffles
     /// until all simultaneously approved moves have delivered.
     #[serde(skip)]
@@ -47079,7 +47092,14 @@ impl GameState {
     /// CR 614.12 + CR 614.1c: the battlefield as it stood before the active
     /// simultaneous entry began, when the entry captured one (a co-entering
     /// Devour sacrifice pool or population-counting as-enters replacement).
-    /// The same frame-owned snapshot as [`Self::active_devour_eligible_snapshot`].
+    /// The same snapshot as [`Self::active_devour_eligible_snapshot`].
+    ///
+    /// A paused entry's owner is read from `resolution_stack`. A staged batch
+    /// delivers with its owner off the stack, so its members (a Clone reading
+    /// the entry replacements it copied) read [`Self::detached_staged_entry`].
+    /// The stack is read first: a snapshot frame there was raised by the
+    /// detached batch's own delivery, or by an enclosing entry whose snapshot
+    /// kept the batch from capturing one.
     pub fn active_pre_entry_battlefield_snapshot(&self) -> Option<&HashSet<ObjectId>> {
         self.resolution_stack
             .active_change_zone_or_post_replacement_child()
@@ -47096,6 +47116,11 @@ impl GameState {
                         })
                     })
             })
+            .or_else(|| {
+                self.detached_staged_entry
+                    .as_deref()
+                    .and_then(|entry| entry.pre_entry_battlefield.as_ref())
+            })
     }
 
     /// CR 614.12 + CR 616.1: the pre-choice player life snapshot for a staged
@@ -47104,24 +47129,25 @@ impl GameState {
     /// Checking membership against `entering_object` ensures an unrelated nested
     /// entry never inherits an outer batch's life totals, while any member of
     /// this batch reads the batch's pre-choice life totals whether the owner is
-    /// detached (scheduler recheck/reconsult) or parked on `resolution_stack`
-    /// (answer resume).
+    /// detached (consultation, recheck, delivery) or parked on
+    /// `resolution_stack` (answer resume). Delivery reads them too: a permanent
+    /// entering as a copy (CR 707.5) checks its copied entry conditions then,
+    /// after a co-entrant's life payment.
     pub(crate) fn pre_choice_player_life_for_entry(
         &self,
         entering_object: ObjectId,
     ) -> Option<&[PreChoicePlayerLife]> {
-        if let Some(override_entry) = self.staged_pre_choice_life_override.as_deref() {
-            let (members, life) = override_entry;
-            if !life.is_empty() && members.contains(&entering_object) {
-                return Some(life.as_slice());
+        if let Some(entry) = self.detached_staged_entry.as_deref() {
+            if !entry.pre_choice_player_life.is_empty() && entry.members.contains(&entering_object)
+            {
+                return Some(entry.pre_choice_player_life.as_slice());
             }
         }
         self.resolution_stack
             .staged_batch_owners()
             .filter_map(|batch| {
                 let staged = batch.staged.as_ref()?;
-                (staged.stage == BatchDeliveryStage::Approving
-                    && !staged.pre_choice_player_life.is_empty()
+                (!staged.pre_choice_player_life.is_empty()
                     && staged
                         .members
                         .iter()
@@ -51670,7 +51696,7 @@ impl GameState {
             replacement_may_cost_paused: false,
             staged_population_parent: None,
             replacement_destructions: None,
-            staged_pre_choice_life_override: None,
+            detached_staged_entry: None,
             staged_library_shuffle_captures: LazyBoxedVec::default(),
             deferred_entry_events: Vec::new(),
             unsettled_entry_batch_events: Vec::new(),
@@ -56459,7 +56485,7 @@ impl GameState {
             // object or incarnation id, so it is out of this class.
             staged_population_parent: _,
             replacement_destructions: _,
-            staged_pre_choice_life_override: _,
+            detached_staged_entry: _,
             staged_library_shuffle_captures: _,
             pending_token_battlefield_entry: _,
             layers_dirty: _,
@@ -57876,7 +57902,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         replacement_may_cost_paused: _,
         staged_population_parent: _,
         replacement_destructions: _,
-        staged_pre_choice_life_override: _,
+        detached_staged_entry: _,
         staged_library_shuffle_captures: _,
         deferred_entry_events: _,
         unsettled_entry_batch_events: _,

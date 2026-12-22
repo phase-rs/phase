@@ -19,6 +19,7 @@ use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{copy_entry_work_snapshot, reset_copy_entry_work_counters};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -1008,6 +1009,21 @@ fn rewrite_dig_pause_as_v0_147_1_save(
 const FIELDS_ABSENT_FROM_V0_147_1: [&str; 2] =
     ["pre_choice_player_life", "deferred_library_shuffles"];
 
+/// The last wire version before battlefield batches were staged. `main` wrote it
+/// after v0.147.1, still delivering a Dig batch one member at a time.
+const LAST_UNSTAGED_RESOLUTION_STATE_WIRE_VERSION: u64 = 27;
+
+/// Restamp a serialized save's `resolution_state_version`.
+fn declare_wire_version(wire: &str, version: u64) -> String {
+    let mut raw: serde_json::Value = serde_json::from_str(wire).expect("save is JSON");
+    assert!(
+        raw["state"]["resolution_state_version"].is_u64(),
+        "a persisted save declares its resolution wire version"
+    );
+    raw["state"]["resolution_state_version"] = serde_json::Value::from(version);
+    serde_json::to_string(&raw).expect("save reserializes")
+}
+
 /// Stamp a serialized save with v0.147.1's `resolution_state_version`. Every
 /// v0.147.1 fixture passes through here, so none of them can carry a field that
 /// release did not write and load only because of it.
@@ -1018,14 +1034,7 @@ fn declare_v0_147_1_wire(wire: &str) -> String {
             "a v0.147.1 save has no `{field}`"
         );
     }
-    let mut raw: serde_json::Value = serde_json::from_str(wire).expect("save is JSON");
-    assert!(
-        raw["state"]["resolution_state_version"].is_u64(),
-        "a persisted save declares its resolution wire version"
-    );
-    raw["state"]["resolution_state_version"] =
-        serde_json::Value::from(V0_147_1_RESOLUTION_STATE_WIRE_VERSION);
-    serde_json::to_string(&raw).expect("save reserializes")
+    declare_wire_version(wire, V0_147_1_RESOLUTION_STATE_WIRE_VERSION)
 }
 
 /// Assert that loading `wire` is refused with the battlefield-batch restore
@@ -1166,6 +1175,12 @@ fn v0_147_1_save_paused_with_a_co_entrant_to_deliver_is_refused() {
         advance_to_breeding_pool_payment(&mut runner, P0, &kept, pool, label);
         let wire = rewrite_dig_pause_as_v0_147_1_save(&mut runner, spell, &[], pool, &[shack]);
         assert_battlefield_batch_save_refused(&wire, label);
+        // `main` wrote the same unstaged pause at the next wire version, so the
+        // refusal covers every writer before battlefield batches were staged.
+        assert_battlefield_batch_save_refused(
+            &declare_wire_version(&wire, LAST_UNSTAGED_RESOLUTION_STATE_WIRE_VERSION),
+            "wire version 27: Pool first, Lakeside Shack to come",
+        );
     }
 
     // Breeding Pool paused first, Hinterland Harbor to come, against Land
@@ -2808,4 +2823,157 @@ fn lakeside_shack_ignores_already_eliminated_player() {
         runner.state().objects[&shack].tapped,
         "CR 104.3a — Lakeside Shack must enter TAPPED because eliminated P2 is no longer a player in the game"
     );
+}
+
+const COPY_LAND_ORACLE: &str = "You may have this enchantment enter as a copy of any land on the battlefield, except it's an enchantment in addition to its other types.";
+
+/// Cast Genesis Ultimatum for P0, keep `kept`, let Copy Land copy `donor`, pay
+/// 2 life for `shock` when `pay_life`, and return the finished game.
+fn keep_copy_land_beside(
+    mut runner: GameRunner,
+    spell: ObjectId,
+    kept: &[ObjectId],
+    donor: ObjectId,
+    shock: Option<ObjectId>,
+    pay_life: bool,
+    label: &str,
+) -> GameRunner {
+    place_on_library_top(&mut runner, P0, kept);
+    cast_spell(&mut runner, spell, label);
+    for _ in 0..64 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::DigChoice { .. } => GameAction::SelectCards {
+                cards: kept.to_vec(),
+            },
+            // Pay before Copy Land's own decision, so the payment is made by
+            // the time the copied condition is read.
+            WaitingFor::ReplacementDecisionOrder { objects, .. } => GameAction::SelectCards {
+                cards: vec![shock
+                    .filter(|id| objects.contains(id))
+                    .unwrap_or(objects[0])],
+            },
+            WaitingFor::ReplacementChoice { .. } => {
+                let asked = runner
+                    .state()
+                    .pending_replacement
+                    .as_ref()
+                    .and_then(|pending| pending.proposed.affected_object_id());
+                let decline_payment = shock.is_some() && asked == shock && !pay_life;
+                GameAction::ChooseReplacement {
+                    index: usize::from(decline_payment),
+                }
+            }
+            WaitingFor::CopyTargetChoice { valid_targets, .. } => {
+                assert!(valid_targets.contains(&donor), "{label}");
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(donor)),
+                }
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("{label}: unexpected prompt: {other:?}"),
+        };
+        runner
+            .act(action)
+            .unwrap_or_else(|e| panic!("{label}: the answer must be accepted: {e:?}"));
+    }
+    for id in kept {
+        assert_eq!(
+            runner.state().objects[id].zone,
+            Zone::Battlefield,
+            "{label}"
+        );
+    }
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Exile, "{label}");
+    runner
+}
+
+/// CR 707.5 + CR 614.12: Copy Land enters as a copy of an opponent's Hinterland
+/// Harbor and so has its "enters tapped unless you control a Forest or an
+/// Island". A Forest kept by the same Genesis Ultimatum does not count, in
+/// either order; a Forest already on the battlefield does.
+#[test]
+fn copied_check_land_condition_ignores_a_co_arriving_forest() {
+    let db = crate::support::shared_card_db().unwrap();
+    for forest_first in [true, false] {
+        for resident_forest in [false, true] {
+            let label = format!("forest_first={forest_first} resident={resident_forest}");
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            add_ultimatum_moxen(&mut scenario, P0);
+            let donor = scenario.add_real_card(P1, "Hinterland Harbor", Zone::Battlefield, db);
+            if resident_forest {
+                scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+            }
+            let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+            let copy_land = scenario
+                .add_land_to_library_top(P0, "Copy Land")
+                .as_enchantment()
+                .from_oracle_text(COPY_LAND_ORACLE)
+                .id();
+            let spell = scenario.add_real_card(P0, "Genesis Ultimatum", Zone::Hand, db);
+            let kept = if forest_first {
+                [forest, copy_land]
+            } else {
+                [copy_land, forest]
+            };
+            let runner =
+                keep_copy_land_beside(scenario.build(), spell, &kept, donor, None, false, &label);
+            let copy = &runner.state().objects[&copy_land];
+            assert_eq!(copy.name, "Hinterland Harbor", "{label}");
+            assert_eq!(copy.tapped, !resident_forest, "{label}");
+        }
+    }
+}
+
+/// CR 707.5 + CR 614.12 + CR 614.12a: Copy Land enters as a copy of a Lakeside
+/// Shack beside Breeding Pool, at 14 and 20 life. The copied "unless a player
+/// has 13 or less life" is read during delivery, after the 2 life were paid,
+/// but still against the life totals from before the choice: it enters tapped
+/// whether or not the life is paid, in either order.
+#[test]
+fn copied_life_condition_ignores_a_co_entrants_life_payment() {
+    let db = crate::support::shared_card_db().unwrap();
+    for pool_first in [true, false] {
+        for pay_life in [true, false] {
+            let label = format!("pool_first={pool_first} pay_life={pay_life}");
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_life(P0, 14);
+            scenario.with_life(P1, 20);
+            add_ultimatum_moxen(&mut scenario, P0);
+            let donor = scenario
+                .add_land_from_oracle(P1, "Lakeside Shack", LAKESIDE_SHACK_ORACLE)
+                .id();
+            let pool = scenario.add_real_card(P0, "Breeding Pool", Zone::Library, db);
+            let copy_land = scenario
+                .add_land_to_library_top(P0, "Copy Land")
+                .as_enchantment()
+                .from_oracle_text(COPY_LAND_ORACLE)
+                .id();
+            let spell = scenario.add_real_card(P0, "Genesis Ultimatum", Zone::Hand, db);
+            let kept = if pool_first {
+                [pool, copy_land]
+            } else {
+                [copy_land, pool]
+            };
+            let runner = keep_copy_land_beside(
+                scenario.build(),
+                spell,
+                &kept,
+                donor,
+                Some(pool),
+                pay_life,
+                &label,
+            );
+            assert_eq!(
+                runner.life(P0),
+                if pay_life { 12 } else { 14 },
+                "{label}: reach"
+            );
+            let copy = &runner.state().objects[&copy_land];
+            assert_eq!(copy.name, "Lakeside Shack", "{label}");
+            assert!(copy.tapped, "{label}");
+        }
+    }
 }

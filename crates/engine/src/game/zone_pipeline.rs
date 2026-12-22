@@ -3509,34 +3509,51 @@ fn admit_replacement_destructions(state: &GameState, owner: &mut PendingBatchDel
     withdrew_held_decision
 }
 
-/// CR 400.6: detached consultation hands child work back to the same owner.
-/// CR 614.12 + CR 616.1: expose a detached staged battlefield batch's
-/// pre-choice player life snapshot while the scheduler checks or reconsults a
-/// member's entry replacements with `owner` off `resolution_stack`.
-fn with_staged_pre_choice_life<R>(
-    state: &mut GameState,
+/// CR 614.12: the pre-entry facts (battlefield snapshot and pre-choice life
+/// totals) a staged battlefield batch owns, or `None` when it owns neither.
+fn detached_entry_of(
     staged: Option<&StagedBatchDelivery>,
+) -> Option<crate::types::game_state::DetachedStagedEntry> {
+    let staged = staged.filter(|staged| {
+        !staged.pre_choice_player_life.is_empty() || staged.population_devour_snapshot.is_some()
+    })?;
+    Some(crate::types::game_state::DetachedStagedEntry {
+        members: staged
+            .members
+            .iter()
+            .map(|member| member.identity.object_id)
+            .collect(),
+        pre_choice_player_life: staged.pre_choice_player_life.clone(),
+        pre_entry_battlefield: staged.population_devour_snapshot.clone(),
+    })
+}
+
+/// CR 614.12: publish `entry` while the scheduler consults, rechecks or
+/// delivers its batch's members with the owner off `resolution_stack`. A batch
+/// that owns no pre-entry facts leaves an enclosing entry's published.
+fn with_detached_staged_entry<R>(
+    state: &mut GameState,
+    entry: Option<crate::types::game_state::DetachedStagedEntry>,
     f: impl FnOnce(&mut GameState) -> R,
 ) -> R {
-    let Some(staged) = staged.filter(|s| {
-        s.stage == BatchDeliveryStage::Approving && !s.pre_choice_player_life.is_empty()
-    }) else {
+    let Some(mut entry) = entry else {
         return f(state);
     };
-    let members: Vec<ObjectId> = staged
-        .members
-        .iter()
-        .map(|member| member.identity.object_id)
-        .collect();
-    let life = staged.pre_choice_player_life.clone();
-    let outer = state
-        .staged_pre_choice_life_override
-        .replace(Box::new((members, life)));
+    let outer = state.detached_staged_entry.take();
+    // An active snapshot is never re-captured (`pre_entry_snapshot_for_entry`),
+    // so a batch nested in one reads the enclosing entry's.
+    if entry.pre_entry_battlefield.is_none() {
+        entry.pre_entry_battlefield = outer
+            .as_deref()
+            .and_then(|outer| outer.pre_entry_battlefield.clone());
+    }
+    state.detached_staged_entry = Some(Box::new(entry));
     let result = f(state);
-    state.staged_pre_choice_life_override = outer;
+    state.detached_staged_entry = outer;
     result
 }
 
+/// CR 400.6: detached consultation hands child work back to the same owner.
 fn consult_staged_replacements(
     state: &mut GameState,
     owner: &mut PendingBatchDeliveries,
@@ -3545,7 +3562,9 @@ fn consult_staged_replacements(
 ) -> ReplacementResult {
     let outer = state.replacement_destructions.replace(Box::default());
     let result =
-        with_staged_pre_choice_life(state, owner.staged.as_ref(), |state| consult(state, events));
+        with_detached_staged_entry(state, detached_entry_of(owner.staged.as_ref()), |state| {
+            consult(state, events)
+        });
     let output =
         std::mem::replace(&mut state.replacement_destructions, outer).expect("lexical output");
     owner
@@ -4223,13 +4242,17 @@ fn held_decision_stands(
         return false;
     }
     match &decision.prompt {
-        HeldDecisionPrompt::Replacement => with_staged_pre_choice_life(state, staged, |state| {
-            let published = state.pending_replacement.replace(decision.pending.clone());
-            let stands =
-                !replacement::pending_replacement_needs_reconsult(state, Some(decision.chooser));
-            state.pending_replacement = published;
-            stands
-        }),
+        HeldDecisionPrompt::Replacement => {
+            with_detached_staged_entry(state, detached_entry_of(staged), |state| {
+                let published = state.pending_replacement.replace(decision.pending.clone());
+                let stands = !replacement::pending_replacement_needs_reconsult(
+                    state,
+                    Some(decision.chooser),
+                );
+                state.pending_replacement = published;
+                stands
+            })
+        }
         HeldDecisionPrompt::Raised(prompt) => {
             replacement::held_entry_prompt_is_current(state, &decision.pending, prompt)
         }
@@ -6187,16 +6210,22 @@ fn deliver_staged_members(
     owner: &mut PendingBatchDeliveries,
     events: &mut Vec<GameEvent>,
 ) -> StagedStop {
-    if owner
-        .staged
+    // CR 614.12 + CR 707.5: a permanent entering as a copy reads the entry
+    // replacements it copied during delivery, against the same pre-entry facts
+    // its co-entrants were approved on.
+    let entry = detached_entry_of(owner.staged.as_ref());
+    let owns_snapshot = entry
         .as_ref()
-        .is_some_and(|staged| staged.population_devour_snapshot.is_some())
-    {
-        return crate::game::pre_entry_view::with_pre_entry_snapshot_board_cache(state, |state| {
+        .is_some_and(|entry| entry.pre_entry_battlefield.is_some());
+    with_detached_staged_entry(state, entry, |state| {
+        if owns_snapshot {
+            crate::game::pre_entry_view::with_pre_entry_snapshot_board_cache(state, |state| {
+                deliver_staged_members_inner(state, owner, events)
+            })
+        } else {
             deliver_staged_members_inner(state, owner, events)
-        });
-    }
-    deliver_staged_members_inner(state, owner, events)
+        }
+    })
 }
 
 fn deliver_staged_members_inner(
