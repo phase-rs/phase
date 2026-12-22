@@ -26,6 +26,29 @@
 //!   can be 120 cards.)" / "When The Covert Blue Mage enters, create a
 //!   colorless Equipment artifact token named Covert Sunglasses. It has
 //!   "Equipped creature can't be blocked" and equip {2}{W/U}."
+//! - **Armed with Proof** {2}{W}, Enchantment: "When this enchantment enters,
+//!   investigate twice. (To investigate, create a Clue token. It's an artifact
+//!   with "{2}, Sacrifice this token: Draw a card.")" / "Clues you control are
+//!   Equipment in addition to their other types and have "Equipped creature
+//!   gets +2/+0" and equip {2}."
+//! - **Nahiri, the Lithomancer** {3}{W}{W}, Legendary Planeswalker — Nahiri:
+//!   "[−10]: Create a colorless Equipment artifact token named Stoneforged
+//!   Blade. It has indestructible, "Equipped creature gets +5/+5 and has double
+//!   strike," and equip {0}." (its other abilities are quoted in the const).
+//! - **U.S.Agent, John Walker** {3}{W/B}, Legendary Creature — Human Soldier
+//!   Hero 3/2: "When U.S.Agent enters, create a colorless Equipment artifact
+//!   token named Sturdy Shield with "Equipped creature gets +1/+2" and equip
+//!   {2}. Attach it to U.S.Agent."
+//! - **Puresteel Paladin** {W}{W}: "Whenever an Equipment you control enters,
+//!   you may draw a card." / "Metalcraft — Equipment you control have equip {0}
+//!   as long as you control three or more artifacts."
+//! - **Cogwork Assembler** {3}: "{7}: Create a token that's a copy of target
+//!   artifact. That token gains haste. Exile it at the beginning of the next end
+//!   step."
+//! - **Voldaren Epicure** {R}: "When this creature enters, it deals 1 damage to
+//!   each opponent. Create a Blood token. (It's an artifact with "{1}, {T},
+//!   Discard a card, Sacrifice this token: Draw a card.")"
+//! - **Sol Ring** {1}: "{T}: Add {C}{C}."
 //!
 //! Before the fix the "and equip {N}" conjunct after a quoted grant was
 //! dropped: `strip_quoted_segments` blanked the quote and left "and equip {2}"
@@ -38,13 +61,22 @@
 //! this permanent to target creature you control. Activate only as a sorcery."
 //! CR 704.5p: a noncreature permanent that is no longer an Equipment becomes
 //! unattached and remains on the battlefield.
+//!
+//! The Covert Blue Mage's token gets its equip from the token's own text, not
+//! from an additive grant. So do Nahiri's Stoneforged Blade and U.S.Agent's
+//! Sturdy Shield. CR 111.3: the creating effect's text defines the token's
+//! characteristics, so that equip is one of the token's own abilities, and CR
+//! 113.2c makes it one instance: each of these tokens has exactly one equip. A
+//! copy of the token has it once too (CR 707.2). An identical equip granted by
+//! another source (Puresteel Paladin) is a second instance (CR 113.2c + CR
+//! 702.6d).
 
 use engine::ai_support::legal_actions;
 use engine::database::CardDatabase;
 use engine::game::casting::activated_ability_definitions;
 use engine::game::combat::has_cant_be_blocked_static;
 use engine::game::game_object::AttachTarget;
-use engine::game::layers::evaluate_layers;
+use engine::game::mana_sources::activatable_mana_source_selections;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -53,6 +85,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -72,8 +105,15 @@ Treasures you control are Equipment in addition to their other types and have \"
 const THE_COVERT_BLUE_MAGE: &str = "If The Covert Blue Mage is your commander, your starting deck can contain any number of cards beyond the maximum deck size. (For example, your deck can be 120 cards.)\n\
 When The Covert Blue Mage enters, create a colorless Equipment artifact token named Covert Sunglasses. It has \"Equipped creature can't be blocked\" and equip {2}{W/U}.";
 
-/// CR 111.10g: a Blood token's ability, for the opponent's Blood board object.
-const BLOOD_TOKEN: &str = "{1}, {T}, Discard a card, Sacrifice this token: Draw a card.";
+const ARMED_WITH_PROOF: &str = "When this enchantment enters, investigate twice. (To investigate, create a Clue token. It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")\n\
+Clues you control are Equipment in addition to their other types and have \"Equipped creature gets +2/+0\" and equip {2}.";
+
+const NAHIRI_THE_LITHOMANCER: &str = "[+2]: Create a 1/1 white Kor Soldier creature token. You may attach an Equipment you control to it.\n\
+[−2]: You may put an Equipment card from your hand or graveyard onto the battlefield.\n\
+[−10]: Create a colorless Equipment artifact token named Stoneforged Blade. It has indestructible, \"Equipped creature gets +5/+5 and has double strike,\" and equip {0}.\n\
+Nahiri, the Lithomancer can be your commander.";
+
+const US_AGENT_JOHN_WALKER: &str = "When U.S.Agent enters, create a colorless Equipment artifact token named Sturdy Shield with \"Equipped creature gets +1/+2\" and equip {2}. Attach it to U.S.Agent.";
 
 fn add_mana(runner: &mut GameRunner, player: PlayerId, mana: &[ManaType]) {
     for &color in mana {
@@ -165,6 +205,121 @@ fn offers_activation(runner: &GameRunner, source: ObjectId, index: usize) -> boo
                 if *source_id == source && *ability_index == index
         )
     })
+}
+
+/// How many equip activations of `source` `legal_actions` offers: the
+/// `ActivateAbility` entries for `source` at an Equip-tagged index.
+fn count_offered_equips(runner: &GameRunner, source: ObjectId) -> usize {
+    let equips = equip_indices(runner, source);
+    legal_actions(runner.state())
+        .iter()
+        .filter(|action| {
+            matches!(
+                action,
+                GameAction::ActivateAbility { source_id, ability_index, .. }
+                    if *source_id == source && equips.contains(ability_index)
+            )
+        })
+        .count()
+}
+
+/// The tokens named `name` that P0 controls on the battlefield.
+fn p0_tokens_named(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
+    tokens_with_subtype(runner, P0, "Equipment")
+        .into_iter()
+        .filter(|id| runner.state().objects[id].name == name)
+        .collect()
+}
+
+/// Asserts that `source`'s ability at `index` costs {2}{W/U}.
+fn assert_costs_two_white_blue(runner: &GameRunner, source: ObjectId, index: usize) {
+    let (_, ability) = activated_ability_definitions(runner.state(), source)
+        .into_iter()
+        .find(|(i, _)| *i == index)
+        .expect("ability index");
+    assert_eq!(
+        ability.cost,
+        Some(AbilityCost::Mana {
+            cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::WhiteBlue],
+                generic: 2,
+            },
+        }),
+        "equip costs {{2}}{{W/U}}"
+    );
+}
+
+/// Pass priority until the stack is empty, declining each "you may" choice
+/// (CR 608.2d) on the way. Returns how many were declined.
+fn resolve_declining_optional(runner: &mut GameRunner) -> usize {
+    let mut declined = 0;
+    for _ in 0..8 {
+        runner.advance_until_stack_empty();
+        if !matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ) {
+            break;
+        }
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .expect("decline the optional effect");
+        declined += 1;
+    }
+    assert_settled(runner);
+    declined
+}
+
+/// P0 activates Nahiri's [−10] through `GameAction::ActivateAbility`, found by
+/// its loyalty cost rather than an index, and resolves it (declining any
+/// "you may" on the way). Returns the Stoneforged Blade and the number of
+/// optional effects declined.
+fn nahiri_ultimate(runner: &mut GameRunner, nahiri: ObjectId) -> (ObjectId, usize) {
+    let (index, _) = activated_ability_definitions(runner.state(), nahiri)
+        .into_iter()
+        .find(|(_, ability)| ability.cost == Some(AbilityCost::Loyalty { amount: -10 }))
+        .expect("Nahiri has a [−10] loyalty ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: nahiri,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Nahiri's [−10]");
+    let declined = resolve_declining_optional(runner);
+    // CR 704.5i: Nahiri left at loyalty 0 is put into the graveyard.
+    assert_eq!(runner.state().objects[&nahiri].zone, Zone::Graveyard);
+    let blades = p0_tokens_named(runner, "Stoneforged Blade");
+    assert_eq!(blades.len(), 1, "the [−10] created Stoneforged Blade");
+    (blades[0], declined)
+}
+
+/// Drive the real turn structure (CR 500.1) from P0's turn to P1's precombat
+/// main phase, declaring no attackers in P0's combat (CR 508.1).
+fn advance_to_opponents_precombat_main(runner: &mut GameRunner) {
+    for _ in 0..16 {
+        let state = runner.state();
+        if state.phase == Phase::PreCombatMain && state.active_player == P1 {
+            return;
+        }
+        if matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+            runner.declare_attackers(&[]).expect("declare no attackers");
+            continue;
+        }
+        let next = if state.active_player == P1 {
+            Phase::PreCombatMain
+        } else {
+            Phase::Upkeep
+        };
+        runner.advance_to_phase(next);
+    }
+    panic!(
+        "P1's precombat main was not reached: {:?} turn {} active {:?} waiting {:?}",
+        runner.state().phase,
+        runner.state().turn_number,
+        runner.state().active_player,
+        runner.state().waiting_for
+    );
 }
 
 /// Drive the real turn structure (CR 500.1) from P0's current turn to P0's
@@ -531,42 +686,54 @@ fn arterial_alchemy_leaving_unattaches_blood() {
 }
 
 /// Acceptance 6: an opponent's Blood token is unaffected ("Blood tokens you
-/// control"; CR 109.5), while P0's own Blood is affected in the same game.
+/// control"; CR 109.5), while P0's own Blood is affected in the same game. The
+/// opponent's Blood is made by the opponent's real token creation: P1 casts
+/// Voldaren Epicure in P1's own main phase and its enters trigger resolves.
 #[test]
 fn arterial_alchemy_ignores_opponents_blood() {
-    let Some((mut runner, _alchemy, _bear, opponent_blood)) = alchemy_board(|scenario, _| {
-        scenario
-            .add_artifact_from_oracle(P1, "Blood", BLOOD_TOKEN)
-            .with_subtypes(vec!["Blood"])
-            .id()
+    let Some((mut runner, _alchemy, _bear, epicure)) = alchemy_board(|scenario, db| {
+        // A library card for P1's draw step on the way to P1's main phase.
+        scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+        scenario.add_real_card(P1, "Voldaren Epicure", Zone::Hand, db)
     }) else {
         return;
     };
-    // CR 111.10g: the opponent's Blood is a token.
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&opponent_blood)
-        .unwrap()
-        .is_token = true;
-    runner.state_mut().layers_dirty.mark_full();
-    evaluate_layers(runner.state_mut());
-
     let own_blood = only_blood(&runner);
-    assert!(has_subtype(&runner, own_blood, "Equipment"));
-    assert_eq!(equip_indices(&runner, own_blood).len(), 1);
 
+    advance_to_opponents_precombat_main(&mut runner);
+    assert_settled(&runner);
+    let life_before = runner.state().players[P0.0 as usize].life;
+    add_mana(&mut runner, P1, &[ManaType::Red]);
+    runner.cast(epicure).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    // Reach guard: the Epicure's enters trigger resolved.
+    assert_eq!(runner.state().objects[&epicure].zone, Zone::Battlefield);
     assert_eq!(
-        tokens_with_subtype(&runner, P1, "Blood"),
-        vec![opponent_blood]
+        runner.state().players[P0.0 as usize].life,
+        life_before - 1,
+        "the Epicure dealt 1 damage to P0"
     );
+
+    let opponent_bloods = tokens_with_subtype(&runner, P1, "Blood");
+    assert_eq!(opponent_bloods.len(), 1, "the Epicure created one Blood");
+    let opponent_blood = opponent_bloods[0];
+    assert!(runner.state().objects[&opponent_blood].is_token);
+    // Reach guard: the opponent's Blood has its own draw ability.
+    assert_eq!(draw_indices(&runner, opponent_blood).len(), 1);
     assert!(!has_subtype(&runner, opponent_blood, "Equipment"));
     assert!(equip_indices(&runner, opponent_blood).is_empty());
+
+    // Paired positive: P0's Blood is still affected in the same game.
+    assert_eq!(only_blood(&runner), own_blood);
+    assert!(has_subtype(&runner, own_blood, "Equipment"));
+    assert_eq!(equip_indices(&runner, own_blood).len(), 1);
 }
 
 /// Dan Lewis: a noncreature, non-Equipment artifact becomes an Equipment with
 /// equip {1}, and the equipped creature gets +1/+0 (CR 613.6: the affected set
-/// fixed in layer 4 is kept for the layer-6 grants).
+/// fixed in layer 4 is kept for the layer-6 grants). CR 205.1b: Sol Ring keeps
+/// "{T}: Add {C}{C}." and that mana pays its own equip {1}.
 #[test]
 fn dan_lewis_artifact_gains_equip_one() {
     let Some(db) = load_db() else {
@@ -574,20 +741,36 @@ fn dan_lewis_artifact_gains_equip_one() {
     };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario
-        .add_creature_from_oracle(P0, "Dan Lewis", 2, 2, DAN_LEWIS)
+    let dan = scenario
+        .add_creature_to_hand_from_oracle(P0, "Dan Lewis", 2, 2, DAN_LEWIS)
         .as_legendary()
-        .with_subtypes(vec!["Human"]);
+        .with_subtypes(vec!["Human"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .id();
     let ring = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
     let thopter = scenario.add_real_card(P0, "Ornithopter", Zone::Battlefield, db);
     let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let mut runner = scenario.build();
-    runner.state_mut().layers_dirty.mark_full();
-    evaluate_layers(runner.state_mut());
+    add_mana(&mut runner, P0, &[ManaType::Red, ManaType::Colorless]);
+    runner.cast(dan).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&dan].zone, Zone::Battlefield);
+    assert_eq!(
+        mana_left(&runner, P0),
+        0,
+        "Dan Lewis was paid from the pool"
+    );
+    assert!(
+        !runner.state().objects[&ring].tapped,
+        "Sol Ring was not tapped to cast Dan Lewis"
+    );
 
-    // Reach guard: Sol Ring is an Equipment and keeps its mana ability.
+    // Reach guard: Sol Ring is an Equipment with exactly one equip {1}.
     assert!(has_subtype(&runner, ring, "Equipment"));
-    assert!(!runner.state().objects[&ring].abilities.is_empty());
     let equips = equip_indices(&runner, ring);
     assert_eq!(equips.len(), 1, "Sol Ring has exactly one equip ability");
     assert_eq!(generic_cost(&runner, ring, equips[0]), 1);
@@ -595,8 +778,30 @@ fn dan_lewis_artifact_gains_equip_one() {
     assert!(!has_subtype(&runner, thopter, "Equipment"));
     assert!(equip_indices(&runner, thopter).is_empty());
 
-    add_mana(&mut runner, P0, &[ManaType::Colorless]);
+    // CR 205.1b: Sol Ring's own "{T}: Add {C}{C}." is still activatable.
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| selection.source.object_id == ring)
+        .expect("Sol Ring's mana ability is offered");
+    runner
+        .act(GameAction::ActivateManaSource { selection })
+        .expect("activate Sol Ring's mana ability");
+    assert!(runner.state().objects[&ring].tapped, "Sol Ring was tapped");
+    let pool = &runner.state().players[P0.0 as usize].mana_pool;
+    assert_eq!(pool.total(), 2, "Sol Ring added two mana");
+    assert_eq!(
+        pool.count_color(ManaType::Colorless),
+        2,
+        "Sol Ring added {{C}}{{C}}"
+    );
+
+    // Its equip {1} is paid from that mana.
     equip_checking_targets(&mut runner, ring, equips[0], bear, &[]);
+    assert_eq!(
+        mana_left(&runner, P0),
+        1,
+        "equip {{1}} spent one of the {{C}}{{C}}"
+    );
     assert_eq!(power_toughness(&runner, bear), (Some(3), Some(2)));
 }
 
@@ -676,16 +881,14 @@ fn gemcutter_buccaneer_treasure_has_two_equips() {
     assert_eq!(power_toughness(&runner, gemcutter), (Some(1), Some(3)));
 }
 
-/// The Covert Blue Mage: its enters trigger creates Covert Sunglasses, whose
-/// token definition carries the "It has ... and equip {2}{W/U}" grant. The
-/// token's equip costs {2}{W/U} (CR 702.6a), it targets only a creature P0
-/// controls, and the equipped creature can't be blocked (CR
-/// 509.1b) while the opponent's creature still can.
-#[test]
-fn covert_blue_mage_sunglasses_token_has_equip() {
-    let Some(db) = load_db() else {
-        return;
-    };
+/// P0 casts The Covert Blue Mage from hand in main phase 1 and resolves it and
+/// its enters trigger. `setup` adds further objects before the game starts.
+/// Returns the runner, P0's Grizzly Bears, P1's Grizzly Bears, Covert
+/// Sunglasses, and `setup`'s value.
+fn covert_board<T>(
+    setup: impl FnOnce(&mut GameScenario, &CardDatabase) -> T,
+) -> Option<(GameRunner, ObjectId, ObjectId, ObjectId, T)> {
+    let db = load_db()?;
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let mage = scenario
@@ -699,6 +902,7 @@ fn covert_blue_mage_sunglasses_token_has_equip() {
         .id();
     let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let opponent_bear = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let extra = setup(&mut scenario, db);
     let mut runner = scenario.build();
     add_mana(
         &mut runner,
@@ -710,33 +914,30 @@ fn covert_blue_mage_sunglasses_token_has_equip() {
     assert_settled(&runner);
     assert_eq!(runner.state().objects[&mage].zone, Zone::Battlefield);
 
-    let sunglasses: Vec<ObjectId> = tokens_with_subtype(&runner, P0, "Equipment")
-        .into_iter()
-        .filter(|id| runner.state().objects[id].name == "Covert Sunglasses")
-        .collect();
+    let sunglasses = p0_tokens_named(&runner, "Covert Sunglasses");
     assert_eq!(
         sunglasses.len(),
         1,
         "the enters trigger created Covert Sunglasses"
     );
-    let sunglasses = sunglasses[0];
-    // CR 702.6a: the granted equip reaches the token with its {2}{W/U} cost.
+    Some((runner, bear, opponent_bear, sunglasses[0], extra))
+}
+
+/// The Covert Blue Mage: its enters trigger creates Covert Sunglasses, whose
+/// creating text gives it "Equipped creature can't be blocked" and equip
+/// {2}{W/U}. CR 111.3 + CR 113.2c: that equip is one of the token's own
+/// abilities and one instance, so the token has exactly one equip, and it is
+/// the only equip activation offered. It costs {2}{W/U} (CR 702.6a), targets
+/// only a creature P0 controls, and the equipped creature can't be blocked
+/// (CR 509.1b) while the opponent's creature still can.
+#[test]
+fn covert_blue_mage_sunglasses_token_has_equip() {
+    let Some((mut runner, bear, opponent_bear, sunglasses, ())) = covert_board(|_, _| ()) else {
+        return;
+    };
     let equips = equip_indices(&runner, sunglasses);
-    assert!(!equips.is_empty(), "Covert Sunglasses has an equip ability");
-    for (index, ability) in activated_ability_definitions(runner.state(), sunglasses) {
-        if equips.contains(&index) {
-            assert_eq!(
-                ability.cost,
-                Some(AbilityCost::Mana {
-                    cost: ManaCost::Cost {
-                        shards: vec![ManaCostShard::WhiteBlue],
-                        generic: 2,
-                    },
-                }),
-                "equip costs {{2}}{{W/U}}"
-            );
-        }
-    }
+    assert_eq!(equips.len(), 1, "Covert Sunglasses has exactly one equip");
+    assert_costs_two_white_blue(&runner, sunglasses, equips[0]);
     // Before the equip, neither Bears is unblockable.
     assert!(!has_cant_be_blocked_static(runner.state(), bear));
     assert!(!has_cant_be_blocked_static(runner.state(), opponent_bear));
@@ -746,12 +947,260 @@ fn covert_blue_mage_sunglasses_token_has_equip() {
         P0,
         &[ManaType::White, ManaType::Colorless, ManaType::Colorless],
     );
+    assert_eq!(
+        count_offered_equips(&runner, sunglasses),
+        1,
+        "exactly one equip activation is offered"
+    );
     assert!(offers_activation(&runner, sunglasses, equips[0]));
     equip_checking_targets(&mut runner, sunglasses, equips[0], bear, &[opponent_bear]);
     assert_eq!(mana_left(&runner, P0), 0, "equip {{2}}{{W/U}} was paid");
 
     // CR 509.1b: the equipped creature can't be blocked; the opponent's
-    // creature is unaffected.
+    // creature is unaffected. The token's quoted static still applies.
     assert!(has_cant_be_blocked_static(runner.state(), bear));
     assert!(!has_cant_be_blocked_static(runner.state(), opponent_bear));
+}
+
+/// CR 707.2 + CR 111.3: a copy of Covert Sunglasses (Cogwork Assembler) copies
+/// the token's characteristics as its creating effect defined them, so the copy
+/// has its equip once too. Ruling (Cogwork Assembler, 2017-02-09): "If the
+/// copied artifact is a token, the token created with Cogwork Assembler copies
+/// the original characteristics of that token as stated by the effect that
+/// that created that token."
+#[test]
+fn cogwork_copy_of_covert_sunglasses_has_one_equip() {
+    let Some((mut runner, _bear, _opponent_bear, sunglasses, cogwork)) =
+        covert_board(|scenario, db| {
+            scenario.add_real_card(P0, "Cogwork Assembler", Zone::Battlefield, db)
+        })
+    else {
+        return;
+    };
+    add_mana(&mut runner, P0, &[ManaType::Colorless; 7]);
+    runner
+        .activate(cogwork, 0)
+        .target_object(sunglasses)
+        .resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert_eq!(mana_left(&runner, P0), 0, "{{7}} was paid");
+
+    let copies: Vec<ObjectId> = p0_tokens_named(&runner, "Covert Sunglasses")
+        .into_iter()
+        .filter(|id| *id != sunglasses)
+        .collect();
+    assert_eq!(copies.len(), 1, "Cogwork Assembler made one copy");
+    let copy = copies[0];
+    // Reach guard: the copy is the Cogwork token (haste) and an Equipment.
+    assert!(runner.state().objects[&copy].has_keyword(&Keyword::Haste));
+    assert!(has_subtype(&runner, copy, "Equipment"));
+
+    let equips = equip_indices(&runner, copy);
+    assert_eq!(equips.len(), 1, "the copy has exactly one equip");
+    assert_costs_two_white_blue(&runner, copy, equips[0]);
+    assert_eq!(
+        equip_indices(&runner, sunglasses).len(),
+        1,
+        "the original still has exactly one equip"
+    );
+}
+
+/// Nahiri, the Lithomancer's [−10]: Stoneforged Blade's creating text gives it
+/// equip {0}. CR 111.3 + CR 113.2c: the Blade has exactly one equip, and it
+/// works with no mana.
+#[test]
+fn nahiri_stoneforged_blade_has_one_equip_zero() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let nahiri = scenario
+        .add_planeswalker_from_oracle(
+            P0,
+            "Nahiri, the Lithomancer",
+            "Nahiri",
+            10,
+            NAHIRI_THE_LITHOMANCER,
+        )
+        .as_legendary()
+        .id();
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    let (blade, declined) = nahiri_ultimate(&mut runner, nahiri);
+    assert_eq!(declined, 0, "no optional effect was offered");
+
+    assert!(runner.state().objects[&blade].has_keyword(&Keyword::Indestructible));
+    let equips = equip_indices(&runner, blade);
+    assert_eq!(equips.len(), 1, "Stoneforged Blade has exactly one equip");
+    assert_eq!(generic_cost(&runner, blade, equips[0]), 0);
+    assert_eq!(count_offered_equips(&runner, blade), 1);
+
+    equip_checking_targets(&mut runner, blade, equips[0], bear, &[]);
+    assert_eq!(power_toughness(&runner, bear), (Some(7), Some(7)));
+}
+
+/// Hostile row: Puresteel Paladin's metalcraft grants Stoneforged Blade a
+/// second equip {0}. CR 113.2c + CR 702.6d: an identical equip granted by
+/// another source is a second instance, and either may be activated. Ruling
+/// (Puresteel Paladin, 2020-08-07): "You may still activate the Equipment's
+/// other equip abilities if you wish."
+#[test]
+fn stoneforged_blade_with_puresteel_keeps_two_equips() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let nahiri = scenario
+        .add_planeswalker_from_oracle(
+            P0,
+            "Nahiri, the Lithomancer",
+            "Nahiri",
+            10,
+            NAHIRI_THE_LITHOMANCER,
+        )
+        .as_legendary()
+        .id();
+    scenario.add_real_card(P0, "Puresteel Paladin", Zone::Battlefield, db);
+    // With the Blade, three artifacts for metalcraft.
+    scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Ornithopter", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    let (blade, declined) = nahiri_ultimate(&mut runner, nahiri);
+    // Reach guard: Puresteel's "you may draw a card" triggered on the Blade.
+    assert_eq!(declined, 1, "Puresteel Paladin's draw was declined");
+
+    let equips = equip_indices(&runner, blade);
+    assert_eq!(
+        equips.len(),
+        2,
+        "the Blade's own equip and Puresteel's granted equip"
+    );
+    for &index in &equips {
+        assert_eq!(generic_cost(&runner, blade, index), 0);
+        assert!(offers_activation(&runner, blade, index));
+    }
+    assert_eq!(count_offered_equips(&runner, blade), 2);
+
+    equip_checking_targets(&mut runner, blade, equips[1], bear, &[]);
+    assert_eq!(power_toughness(&runner, bear), (Some(7), Some(7)));
+}
+
+/// U.S.Agent, John Walker: Sturdy Shield's equip sits in its own equip-only
+/// static, the shape of most equip tokens. CR 111.3 + CR 113.2c + CR 702.6a:
+/// the Shield has exactly one equip, and its "Equipped creature gets +1/+2"
+/// still applies.
+#[test]
+fn us_agent_sturdy_shield_has_one_equip() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let agent = scenario
+        .add_creature_to_hand_from_oracle(P0, "U.S.Agent, John Walker", 3, 2, US_AGENT_JOHN_WALKER)
+        .as_legendary()
+        .with_subtypes(vec!["Human", "Soldier", "Hero"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::WhiteBlack],
+            generic: 3,
+        })
+        .id();
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    add_mana(
+        &mut runner,
+        P0,
+        &[
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ],
+    );
+    runner.cast(agent).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&agent].zone, Zone::Battlefield);
+
+    let shields = p0_tokens_named(&runner, "Sturdy Shield");
+    assert_eq!(shields.len(), 1, "the enters trigger created Sturdy Shield");
+    let shield = shields[0];
+    // Reach guard: the trigger attached the Shield to U.S.Agent.
+    assert_eq!(
+        runner.state().objects[&shield].attached_to,
+        Some(AttachTarget::Object(agent))
+    );
+    assert_eq!(power_toughness(&runner, agent), (Some(4), Some(4)));
+
+    let equips = equip_indices(&runner, shield);
+    assert_eq!(equips.len(), 1, "Sturdy Shield has exactly one equip");
+    assert_eq!(generic_cost(&runner, shield, equips[0]), 2);
+    add_mana(&mut runner, P0, &[ManaType::Colorless, ManaType::Colorless]);
+    assert_eq!(count_offered_equips(&runner, shield), 1);
+
+    equip_checking_targets(&mut runner, shield, equips[0], bear, &[]);
+    assert_eq!(mana_left(&runner, P0), 0, "equip {{2}} was paid");
+    assert_eq!(power_toughness(&runner, bear), (Some(3), Some(4)));
+    assert_eq!(power_toughness(&runner, agent), (Some(3), Some(2)));
+}
+
+/// Armed with Proof: CR 701.16a, "Investigate" means "Create a Clue token."
+/// Investigating twice makes two Clues. Each is an Equipment with exactly one
+/// equip {2} and keeps its own draw ability (CR 111.10f), and the equipped
+/// creature gets +2/+0.
+#[test]
+fn armed_with_proof_investigates_two_clues_with_one_equip_each() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let armed = scenario
+        .add_enchantment_to_hand_from_oracle(P0, "Armed with Proof", ARMED_WITH_PROOF)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 2,
+        })
+        .id();
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    add_mana(
+        &mut runner,
+        P0,
+        &[ManaType::White, ManaType::Colorless, ManaType::Colorless],
+    );
+    runner.cast(armed).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&armed].zone, Zone::Battlefield);
+
+    let clues = tokens_with_subtype(&runner, P0, "Clue");
+    assert_eq!(clues.len(), 2, "investigate twice made two Clues");
+    for &clue in &clues {
+        assert!(has_subtype(&runner, clue, "Equipment"));
+        assert!(runner.state().objects[&clue]
+            .card_types
+            .core_types
+            .contains(&CoreType::Artifact));
+        let equips = equip_indices(&runner, clue);
+        assert_eq!(equips.len(), 1, "each Clue has exactly one equip");
+        assert_eq!(generic_cost(&runner, clue, equips[0]), 2);
+        assert_eq!(
+            draw_indices(&runner, clue).len(),
+            1,
+            "each Clue keeps its draw ability"
+        );
+    }
+
+    let (equipped, other) = (clues[0], clues[1]);
+    let equip = equip_indices(&runner, equipped)[0];
+    add_mana(&mut runner, P0, &[ManaType::Colorless, ManaType::Colorless]);
+    equip_checking_targets(&mut runner, equipped, equip, bear, &[]);
+    assert_eq!(mana_left(&runner, P0), 0, "equip {{2}} was paid");
+    assert_eq!(power_toughness(&runner, bear), (Some(4), Some(2)));
+    assert_eq!(runner.state().objects[&other].attached_to, None);
 }
