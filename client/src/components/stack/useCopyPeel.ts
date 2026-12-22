@@ -4,8 +4,8 @@ import type { GameEvent, ObjectId } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 
-/** How long a copy takes to lift off the spell it copies, at normal speed. */
-export const COPY_PEEL_MS = 480;
+/** How long a copy takes to lift off the spell it copies, at normal speed: the time an ability copy takes. */
+export const COPY_PEEL_MS = 264;
 /** The longest a copy waits for the pile to settle before flying anyway. */
 const MAX_WAIT_MS = 1500;
 /** An announcement older than this is history: a panel opened again, or a tab come back to. */
