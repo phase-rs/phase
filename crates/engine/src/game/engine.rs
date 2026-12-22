@@ -32598,14 +32598,78 @@ mod minted_battlefield_set_tests {
 mod legacy_copy_announcement_tests {
     use super::*;
     use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
-    use crate::types::ability::TargetRef;
+    use crate::types::ability::{
+        AbilityDefinition, AbilityKind, CardPlayMode, CastFromZoneDriver, CopyRetargetPermission,
+        Effect, TargetFilter, TargetRef,
+    };
+    use crate::types::identifiers::TrackedSetId;
     use crate::types::mana::ManaCost;
     use crate::types::phase::Phase;
 
-    const MIZZIXS_MASTERY: &str = "Exile target card that's an instant or sorcery from your graveyard. For each card exiled this way, copy it, and you may cast the copy without paying its mana cost. Exile Mizzix's Mastery.";
     const VOLCANIC_OFFERING: &str = "Destroy target nonbasic land you don't control and target nonbasic land of an opponent's choice you don't control.\nVolcanic Offering deals 7 damage to target creature you don't control and 7 damage to target creature of an opponent's choice you don't control.";
     const YOUNG_PYROMANCER: &str =
         "Whenever you cast an instant or sorcery spell, create a 1/1 red Elemental creature token.";
+
+    /// Build a sorcery carrier that exiles a graveyard instant/sorcery, copies
+    /// it via `CopySpell`, and casts the stack copy during resolution via
+    /// `CastFromZone` so it enters the legacy `WaitingFor::CopyRetarget`
+    /// announcement walk (mirroring `copy_announcement_walk::add_copy_cast_carrier`).
+    fn add_legacy_copy_walk_carrier(scenario: &mut GameScenario) -> ObjectId {
+        let mut exile_gy = crate::parser::oracle::parse_oracle_text(
+            "Exile target instant or sorcery card from your graveyard.",
+            "Copy Carrier",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        )
+        .abilities
+        .remove(0);
+        let self_exile = crate::parser::oracle::parse_oracle_text(
+            "Exile Copy Carrier.",
+            "Copy Carrier",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        )
+        .abilities
+        .remove(0);
+        let mut cast_copy = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::CastFromZone {
+                target: TargetFilter::ParentTarget,
+                without_paying_mana_cost: true,
+                mode: CardPlayMode::Cast,
+                cast_transformed: false,
+                alt_ability_cost: None,
+                constraint: None,
+                duration: None,
+                driver: CastFromZoneDriver::DuringResolution,
+                mana_spend_permission: None,
+                additional_cost: None,
+                cast_cost_modifier: None,
+            },
+        );
+        cast_copy.sub_ability = Some(Box::new(self_exile));
+        let mut copy_exiled = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::CopySpell {
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                retarget: CopyRetargetPermission::KeepOriginalTargets,
+                copier: None,
+                additional_modifications: Vec::new(),
+                starting_loyalty_from_casualty_sacrifice: false,
+            },
+        );
+        copy_exiled.sub_ability = Some(Box::new(cast_copy));
+        exile_gy.sub_ability = Some(Box::new(copy_exiled));
+        scenario
+            .add_spell_to_hand(P0, "Copy Carrier", false)
+            .with_ability_definition(exile_gy)
+            .with_mana_cost(ManaCost::zero())
+            .id()
+    }
 
     fn elementals(r: &GameRunner) -> usize {
         r.state()
@@ -32641,24 +32705,16 @@ mod legacy_copy_announcement_tests {
             .add_spell_to_graveyard(P0, "Volcanic Offering", true)
             .from_oracle_text(VOLCANIC_OFFERING)
             .id();
-        let mastery = s
-            .add_spell_to_hand(P0, "Mizzix's Mastery", false)
-            .from_oracle_text(MIZZIXS_MASTERY)
-            .with_mana_cost(ManaCost::zero())
-            .id();
+        let carrier = add_legacy_copy_walk_carrier(&mut s);
         let mut r = s.build();
-        r.cast(mastery).target_object(offering).commit();
+        r.cast(carrier).target_object(offering).commit();
         for _ in 0..32 {
             if !matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
                 break;
             }
             r.act(GameAction::PassPriority).expect("pass");
         }
-        assert_eq!(elementals(&r), 1, "reach: Mastery's Elemental");
-        r.act(GameAction::SelectCards {
-            cards: vec![offering],
-        })
-        .expect("cast the copy");
+        assert_eq!(elementals(&r), 1, "reach: carrier's Elemental");
         let WaitingFor::CopyRetarget { copy_id: copy, .. } = r.state().waiting_for else {
             panic!("expected the copy walk, got {:?}", r.state().waiting_for);
         };
