@@ -1626,6 +1626,53 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     },
   );
 
+  it("opens nothing and returns to the landing page when the newer pod lands and ends while the entry the card bound to the committed pod is held after its resolution", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const releaseB = openGate();
+    const b = await newContext("gate-after-publication");
+    const hosting = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const held = hold();
+    let reached = false;
+    let resolution: unknown = null;
+    const reader = await newContext("none", (real) => ({
+      resolveActiveDraftPod: async (...args: Parameters<PersistenceModule["resolveActiveDraftPod"]>) => {
+        const result = await real.resolveActiveDraftPod(...args);
+        if (resolution === null) {
+          resolution = result;
+          reached = true;
+          await held.held;
+        }
+        return result;
+      },
+    }));
+    try {
+      const visits = renderPages(await pagesOfLastContext());
+      const card = await activePodCard();
+      expect(within(card).getByText("Room AAAAA")).toBeInTheDocument();
+      await userEvent.setup().click(card);
+      await vi.waitFor(() => expect(reached).toBe(true));
+      releaseB();
+      await expect(hosting).resolves.toEqual({ status: "opened" });
+      expect(await recordType(b, "pod-B")).toBe("admitted");
+      await b.lifecycle.getState().leave(false);
+      // Reach: the newer pod ended, so the stored locator leads nowhere.
+      expect(storedLocator()).toBeNull();
+      held.release();
+      await entryEnded(reader, visits);
+
+      expect(resolution).toMatchObject({ via: "predecessor", pod: { id: "pod-A" } });
+      expect(reader.lifecycle.getState().hostPersistenceId).toBeNull();
+      expect(reader.pod.getState().hostRecoveryFailure).toBeNull();
+      expect(visits.at(-1)?.path).toBe("/draft");
+      await vi.waitFor(() => expect(screen.queryByRole("button", { name: /Premier Pod/ })).toBeNull());
+    } finally {
+      held.release();
+      releaseB();
+    }
+  });
+
   it("opens nothing on a retry the card bound to the committed pod when the newer record landed after the failure", async () => {
     const a = await newContext();
     await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
