@@ -186,6 +186,31 @@ impl ReconnectManager {
         }
     }
 
+    /// Every seat with a disconnect record.
+    pub fn absent_seats(&self) -> Vec<(String, PlayerId)> {
+        self.disconnected
+            .values()
+            .map(|info| (info.game_code.clone(), info.player_id))
+            .collect()
+    }
+
+    /// Where one seat's record stands, or `None` without one.
+    pub fn settlement(&self, game_code: &str, player: PlayerId) -> Option<LapseSettlement> {
+        self.disconnected
+            .get(&format!("{}:{}", game_code, player.0))
+            .map(|info| info.settlement)
+    }
+
+    /// Have a settled record owe its transition again.
+    pub fn reopen(&mut self, game_code: &str, player: PlayerId) {
+        if let Some(info) = self
+            .disconnected
+            .get_mut(&format!("{}:{}", game_code, player.0))
+        {
+            info.settlement = LapseSettlement::Owed;
+        }
+    }
+
     /// Erase one seat's record.
     pub fn consume(&mut self, game_code: &str, player: PlayerId) {
         self.disconnected

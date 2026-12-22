@@ -37,6 +37,7 @@ use engine::types::log::GameLogEntry;
 use engine::types::mana::ManaCost;
 use engine::types::match_config::MatchConfig;
 use engine::types::match_config::MatchForfeitCause;
+use engine::types::match_config::MatchPhase;
 use engine::types::player::PlayerId;
 use lobby_broker::protocol::code_in_use_message;
 use phase_ai::config::{AiConfig, AiDifficulty, Platform};
@@ -2545,7 +2546,8 @@ impl GameSession {
     /// playing. Leaving such a seat's connection ends nothing, so its reconnect
     /// grace never lapses.
     ///
-    /// False once the game is over, which covers every two-player game, and for
+    /// False in a two-player game, between the games of a match (whose
+    /// eliminated player still has a part in it), once the game is over, and in
     /// a game only AI seats are still in, whose absent humans' grace is what
     /// reclaims it.
     pub fn is_out_of_running_game(&self, player: PlayerId) -> bool {
@@ -2556,6 +2558,8 @@ impl GameSession {
                 .is_some_and(|p| p.is_eliminated)
         };
         self.game_started
+            && self.player_count > 2
+            && self.state.match_phase == MatchPhase::InGame
             && !matches!(self.state.waiting_for, WaitingFor::GameOver { .. })
             && eliminated(player)
             && self.human_seats().into_iter().any(|seat| !eliminated(seat))
