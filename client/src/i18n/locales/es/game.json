@@ -916,7 +916,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} de maná",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} colores",
+    "paidColorsSpent_one": "{{count}} color",
+    "paidColorsSpent_few": "{{count}} colores",
+    "paidColorsSpent_many": "{{count}} colores",
+    "paidColorsSpent_other": "{{count}} colores",
     "paidKicked": "estímulo",
     "paidKickedTimes": "estímulo ×{{count}}",
     "paidAdditionalCost": "coste extra",
@@ -3373,8 +3376,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} de maná",
     "detailsTitle": "Detalles de la barra",
-    "moreAria": "Mostrar más detalles de la barra"
+    "moreAria": "Mostrar más detalles de la barra",
+    "phaseGroupBeginning": "Inicio",
+    "phaseGroupCombat": "Combate",
+    "phaseGroupEnding": "Final",
+    "phaseGroupSteps": "Pasos"
   },
   "stateDisplay": {
     "turn": {

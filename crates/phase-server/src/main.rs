@@ -5066,6 +5066,78 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn state_update_publishes_own_touch_only_to_the_touch_actor() {
+        use engine::game::game_object::GameObject;
+        use engine::types::game_state::{GameState, TouchReceipt, WaitingFor};
+        use engine::types::identifiers::{CardId, ObjectIncarnationRef};
+        use engine::types::phase::Phase;
+        use engine::types::player::PlayerId;
+        use engine::types::zones::Zone;
+
+        const P0: PlayerId = PlayerId(0);
+        const P1: PlayerId = PlayerId(1);
+
+        let mut raw_state = GameState::new_two_player(42);
+        raw_state.phase = Phase::PreCombatMain;
+        raw_state.waiting_for = WaitingFor::Priority { player: P0 };
+        raw_state.priority_player = P0;
+        let obj = engine::types::identifiers::ObjectId(raw_state.next_object_id);
+        raw_state.next_object_id += 1;
+        raw_state.objects.insert(
+            obj,
+            GameObject::new(
+                obj,
+                CardId(1),
+                P0,
+                "Vile Bile".to_string(),
+                Zone::Battlefield,
+            ),
+        );
+        raw_state.battlefield.push_back(obj);
+        let target = ObjectIncarnationRef::of(obj, raw_state.objects[&obj].incarnation);
+        raw_state.state_revision = 11;
+        raw_state.touch_receipt = Some(TouchReceipt {
+            actor: P0,
+            target,
+            from_revision: 10,
+            at_revision: 11,
+        });
+
+        let (legal_actions, spell_costs, by_object) =
+            engine::ai_support::legal_actions_full(&raw_state);
+        let result: server_core::session::ActionResult = (
+            raw_state,
+            Vec::new(),
+            legal_actions,
+            Vec::new(),
+            false,
+            spell_costs,
+            by_object,
+        );
+        let full_key = server_core::FullSessionKey {
+            game_code: "GAME01".to_string(),
+            generation: 1,
+        };
+        let source = crate::game_executor::StateUpdateSource::from_result(&result, 11)
+            .guarded("GAME01")
+            .expect("the snapshot guard admits this small board");
+        let own_touch_for = |player| match build_state_update_message(
+            &source,
+            &full_key,
+            player,
+            Vec::new(),
+            &[],
+        ) {
+            ServerMessage::StateUpdate { derived, .. } => derived.own_touch,
+            other => panic!("expected a StateUpdate, got {other:?}"),
+        };
+        let actor = own_touch_for(P0).expect("the touch actor receives the receipt");
+        assert_eq!(actor.target, target);
+        assert_eq!(actor.from_revision, 10);
+        assert!(own_touch_for(P1).is_none(), "other seats receive none");
+    }
+
+    #[test]
     fn bind_flag_defaults_to_lan_and_accepts_loopback() {
         let default = Cli::try_parse_from(["phase-server"]).expect("default CLI parses");
         assert_eq!(default.bind.to_string(), "0.0.0.0");

@@ -916,7 +916,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} many",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} kolorów",
+    "paidColorsSpent_one": "{{count}} kolor",
+    "paidColorsSpent_few": "{{count}} kolory",
+    "paidColorsSpent_many": "{{count}} kolorów",
+    "paidColorsSpent_other": "{{count}} koloru",
     "paidKicked": "kicker",
     "paidKickedTimes": "kicker ×{{count}}",
     "paidAdditionalCost": "dodatkowy koszt",
@@ -3373,8 +3376,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} many",
     "detailsTitle": "Szczegóły paska",
-    "moreAria": "Pokaż więcej szczegółów paska"
+    "moreAria": "Pokaż więcej szczegółów paska",
+    "phaseGroupBeginning": "Początek",
+    "phaseGroupCombat": "Walka",
+    "phaseGroupEnding": "Koniec",
+    "phaseGroupSteps": "Kroki"
   },
   "stateDisplay": {
     "turn": {

@@ -2898,7 +2898,10 @@
     "moreTargets_many": "另有{{count}}个",
     "next": "下一个",
     "paidAdditionalCost": "额外费用",
-    "paidColorsSpent": "{{count}}种颜色",
+    "paidColorsSpent_one": "{{count}}种颜色",
+    "paidColorsSpent_few": "{{count}}种颜色",
+    "paidColorsSpent_many": "{{count}}种颜色",
+    "paidColorsSpent_other": "{{count}}种颜色",
     "paidConvoked": "召集 ×{{count}}",
     "paidKicked": "已增幅",
     "paidKickedTimes": "增幅 ×{{count}}",
@@ -3373,8 +3376,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}}点法术力",
     "detailsTitle": "栏详情",
-    "moreAria": "显示更多栏详情"
+    "moreAria": "显示更多栏详情",
+    "phaseGroupBeginning": "开始",
+    "phaseGroupCombat": "战斗",
+    "phaseGroupEnding": "结束",
+    "phaseGroupSteps": "步骤"
   },
   "stateDisplay": {
     "turn": {

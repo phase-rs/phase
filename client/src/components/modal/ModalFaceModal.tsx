@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
 import type { CardType, GameAction, ManaCost, WaitingFor } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { formatTypeLine } from "../../viewmodel/cardProps.ts";
@@ -17,6 +18,9 @@ export function ModalFaceModal() {
   const waitingFor = useGameStore((s) => s.waitingFor);
   const legalActions = useGameStore((s) => s.legalActions);
   const dispatch = useGameStore((s) => s.dispatch);
+  // CR 733.1: a cancelled cast carries SpellCastCancelled, so only the Cancel
+  // affordance goes through the animation pipeline.
+  const cancelDispatch = useGameDispatch();
 
   if (waitingFor?.type !== "ModalFaceChoice") return null;
   if (!canActForWaitingState) return null;
@@ -44,6 +48,7 @@ export function ModalFaceModal() {
       backAction={backAction}
       cancelAction={cancelAction}
       dispatch={dispatch}
+      cancelDispatch={cancelDispatch}
     />
   );
 }
@@ -66,12 +71,14 @@ function ModalFaceContent({
   backAction,
   cancelAction,
   dispatch,
+  cancelDispatch,
 }: {
   objectId: number;
   frontAction: ChooseModalFaceAction | undefined;
   backAction: ChooseModalFaceAction | undefined;
   cancelAction: CancelCastAction | undefined;
   dispatch: (action: GameAction) => Promise<unknown>;
+  cancelDispatch: (action: GameAction) => Promise<unknown>;
 }) {
   const { t } = useTranslation("game");
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
@@ -95,7 +102,7 @@ function ModalFaceContent({
       title={t("modalFace.title")}
       subtitle={t("modalFace.subtitle")}
       previewObjectId={objectId}
-      onClose={cancelAction ? () => dispatch(cancelAction) : undefined}
+      onClose={cancelAction ? () => cancelDispatch(cancelAction) : undefined}
     >
       <div className="flex flex-col gap-2 px-3 py-3 lg:px-5 lg:py-5">
         {frontAction && (
