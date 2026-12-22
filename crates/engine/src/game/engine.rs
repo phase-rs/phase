@@ -28360,6 +28360,10 @@ mod stage2_injector_tests {
     /// for display and finds the decided ability through the dispatcher's shared
     /// `optional_prompt_owner`. Its opponent-may arm is outside this census, so this adds
     /// one reader and leaves all four producer keys unchanged: `4 / 15 / 52`.
+    ///
+    /// In `game/casting_tests.rs`, `malcolm_blight_x::check_offer` checks the player
+    /// and source of Malcolm's offer before accepting it with Elvish Mystic available.
+    /// This test-only read brings the partition to `4 / 15 / 53`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -28402,7 +28406,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            71,
+            72,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -28410,12 +28414,12 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 15, 52),
+            (4, 15, 53),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
              search's offer_acceptance), 15 PRODUCTION \
              readers (including choice_presentation and acceptance_offer, the two optional-subject projection reads, the two \
              source-display-name projection reads and the two optional-payment \
-             mana-resumption sites), and 52 \
+             mana-resumption sites), and 53 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
              that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
@@ -28423,8 +28427,8 @@ mod stage2_injector_tests {
              plus the three `announcement_in_flight_recipient` accessor fixtures in \
              `types/game_state.rs`, the pending Ascension event fixture's prompt read, the \
              grouped-map gate test in `ai_support/mod.rs`, the prompt-owner gate test in \
-             `types/resolution.rs`, and the three source-display-name projection unit cases in \
-             `game/visibility.rs`.\n\
+             `types/resolution.rs`, the three source-display-name projection unit cases in \
+             `game/visibility.rs`, and the Malcolm offer read in `game/casting_tests.rs`.\n\
              producers={producers:#?}\nreaders={readers:#?}"
         );
         // The one delta against the first pin, named rather than counted away: the `phase_out`
