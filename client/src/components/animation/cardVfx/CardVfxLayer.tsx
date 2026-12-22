@@ -40,6 +40,8 @@ import {
   type Aim,
   type CardPose,
   battlefieldSummary,
+  createDrawRaiseFollower,
+  createHandSettleTracker,
   exileGhostNode,
   isDrawerHandCard,
   measureCardPose,
@@ -299,6 +301,8 @@ class CardVfxController {
   private setState(state: LayerState) {
     this.state = state;
     useAnimationStore.getState().setCardVfxReady(state === "ready");
+    // Lets a browser test tell a canvas that can draw from one that fell back to Classic.
+    this.canvas?.setAttribute("data-card-vfx-state", state);
   }
 
   readonly backSettled = (image: HTMLImageElement | null) => {
@@ -521,8 +525,12 @@ class CardVfxController {
       face,
       "normal",
       spec.board ? boardFlightMs(spec.board.mode) * spec.pace : spec.owningStepMs,
-      (image) => this.finishPending(objectId, token, image),
-      () => this.fallBack(objectId, token),
+      (image) => {
+        this.finishPending(objectId, token, image);
+      },
+      () => {
+        this.fallBack(objectId, token);
+      },
     );
     // A card waiting to leave the battlefield rests as its tile until it goes.
     const tile = !spec.board && spec.route.from === "Battlefield" && spec.delayMs > 0 ? ownPermanentSurface(objectId) : null;
@@ -1015,6 +1023,8 @@ class CardVfxController {
       return;
     }
     const projection = draw && { objectId, snapshotSeq, projectionEpoch: draw.projectionEpoch };
+    const fan = draw && createHandSettleTracker(route.ownerId);
+    const raiseNow = draw ? createDrawRaiseFollower(route.ownerId) : undefined;
     const holder = this.nextToken++;
     const spectator = useMultiplayerStore.getState().isSpectator || useGameStore.getState().gameMode === "spectate";
     const viewer = spectator ? null : getPlayerId();
@@ -1067,7 +1077,7 @@ class CardVfxController {
             return pose ? { kind: "provisional", el: null, pose: { ...pose, x: pose.x - origin.left, y: pose.y - origin.top } }
               : { kind: "hold" };
           }
-          if (draw) return resolveDrawAim(route, objectId, origin, committed(snapshotSeq), draw.anchors.to);
+          if (draw) return resolveDrawAim(route, objectId, origin, committed(snapshotSeq), draw.anchors.to, fan, raiseNow?.());
           return drain ? this.quietGraveyardAim(route, objectId, origin) : this.aim(route, objectId, origin);
         },
         committed: () => committed(snapshotSeq),
