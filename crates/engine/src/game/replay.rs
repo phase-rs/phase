@@ -1097,13 +1097,16 @@ fn is_equip_slot(definition: &AbilityDefinition) -> bool {
 }
 
 /// CR 111.3 + CR 707.2: whether `object`'s own copiable abilities include a
-/// self-attaching equip from a token's creating text — a token fabricated from
-/// a `TokenSpec`, or a layer-1 copy of one (a token copy takes the token's body
-/// as its own abilities). Older formats could grant such an equip a second time
-/// through the token's own static. `DisplaySource::Token` is the marker
-/// `materialize_token_spec_body` sets on exactly those tokens, and a copy
-/// carries its source's; a printed equip (Bonesplitter, or any copy of it) is
-/// `DisplaySource::Card` and never had that duplicate, so it does not count. A
+/// self-attaching equip from a token's creating text — a true token, or a
+/// layer-1 copy of one (a token copy takes the token's body as its own
+/// abilities). Older formats could grant such an equip a second time through
+/// the token's own static. The marker is `DisplaySource::Token`, which the
+/// layer pass derives for a token with no printed identity (`layers.rs`) and a
+/// copy effect carries from its source; a printed equip (Bonesplitter, or a
+/// copy of it) is `DisplaySource::Card` and never had that duplicate, so it
+/// does not count. The marker is wider than the duplicate's cause, which only
+/// fails safe: a token whose equip came from the token catalog, or a token copy
+/// of a printed Equipment built from last-known information, also counts. A
 /// copy effect that cannot be found counts as a holder (fail closed).
 fn holds_own_equip(state: &GameState, object: &GameObject) -> bool {
     if object.is_token
