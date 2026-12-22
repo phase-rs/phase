@@ -11,6 +11,7 @@
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::turns::projected_turn_order;
+use engine::types::ability::{ContinuousModification, Duration, PlayerScope, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -231,4 +232,54 @@ fn temporary_control_of_stranglehold_ends_before_the_extra_turn() {
         ),
         (P2, 2)
     );
+}
+
+/// CR 514.2: control "until the end of your next turn" (Stilt-Man, Towering
+/// Terror) lasts through the taker's first extra turn and ends at its cleanup,
+/// so Stranglehold is P0's again when the second would begin.
+#[test]
+fn turn_order_preview_ends_borrowed_control_after_the_takers_next_turn() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P1, &["Opp A", "Opp B", "Opp C"]);
+    scenario.with_library_top(P2, &["Far A", "Far B", "Far C"]);
+    let stranglehold = scenario
+        .add_enchantment_from_oracle(P0, "Stranglehold", STRANGLEHOLD)
+        .id();
+    let time_stretch = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Time Stretch",
+            false,
+            "Target player takes two extra turns after this one.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    let cast_turn = state.turn_number;
+    runner.state_mut().add_transient_continuous_effect(
+        stranglehold,
+        P1,
+        Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Controller,
+        },
+        TargetFilter::SpecificObject { id: stranglehold },
+        vec![ContinuousModification::ChangeController],
+        None,
+    );
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert_eq!(runner.state().objects[&stranglehold].controller, P1);
+    runner.cast(time_stretch).target_player(P1).resolve();
+    assert_eq!(runner.state().extra_turns.len(), 2);
+
+    assert_eq!(projected_turn_order(runner.state(), 3), [P1, P1, P2]);
+
+    pass_into_next_turn(&mut runner, cast_turn);
+    assert_eq!(runner.state().active_player, P1);
+    pass_into_next_turn(&mut runner, cast_turn + 1);
+    assert_eq!(runner.state().objects[&stranglehold].controller, P0);
+    assert_eq!(runner.state().active_player, P2);
 }

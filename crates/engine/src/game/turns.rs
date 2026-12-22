@@ -2116,6 +2116,14 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
         );
         scratch.active_combat_phase_control = None;
         turn_control::recompute_active_player_control(&mut scratch);
+
+        // CR 611.2a + CR 514.2: durations that end at this projected turn's
+        // start or cleanup end before the next turn is selected.
+        let active_player = scratch.active_player;
+        super::layers::prune_until_next_turn_effects(&mut scratch, active_player);
+        super::layers::prune_until_next_end_step_effects(&mut scratch, active_player);
+        super::layers::prune_end_of_turn_effects(&mut scratch);
+        super::layers::flush_layers(&mut scratch);
     }
 
     slots
