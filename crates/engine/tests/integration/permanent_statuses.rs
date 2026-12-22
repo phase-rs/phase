@@ -921,9 +921,14 @@ fn cancelling_a_cast_from_an_older_save_keeps_the_public_level() {
         assert_eq!(pile.zone, Zone::Battlefield);
         assert_eq!(pile.merged_components.as_slice(), &[greathorn, class]);
         let expected = (seen.then_some(1), None);
-        assert_eq!(others_see(restored.state(), class), [expected; 2]);
-        mutate_again(&mut restored, another, class, MergeSide::Top, 2);
-        assert_eq!(others_see(restored.state(), class), [expected; 2]);
+        for mutated_again in [false, true] {
+            if mutated_again {
+                mutate_again(&mut restored, another, class, MergeSide::Top, 2);
+            }
+            // The level itself is there either way; who sees it differs.
+            assert_eq!(restored.state().objects[&class].class_level, Some(1));
+            assert_eq!(others_see(restored.state(), class), [expected; 2]);
+        }
     }
 }
 
