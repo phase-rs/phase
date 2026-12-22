@@ -383,4 +383,24 @@ describe("saved grid boundary", () => {
       document.documentElement.style.removeProperty("--hand-band-floor");
     }
   });
+
+  it("stops at the hand's minimum when the grid grew during the drag", () => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 640 });
+    document.documentElement.style.setProperty("--hand-band-floor", "119px");
+    try {
+      act(() => usePreferencesStore.getState().setFlexBand("bottom", { pct: 22.9, pxCap: 160 }));
+      render(createElement(ZoneSplitter, { side: "bottom", top: 500 }));
+      const separator = screen.getByRole("separator");
+      Object.defineProperties(separator, {
+        setPointerCapture: { configurable: true, value: vi.fn() },
+        releasePointerCapture: { configurable: true, value: vi.fn() },
+      });
+      fireEvent.pointerDown(separator, { pointerId: 1, clientY: 500 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 650 });
+      fireEvent.pointerMove(separator, { pointerId: 1, clientY: 640 });
+      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 18, pxCap: 150 });
+    } finally {
+      document.documentElement.style.removeProperty("--hand-band-floor");
+    }
+  });
 });
