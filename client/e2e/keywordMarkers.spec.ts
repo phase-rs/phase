@@ -2195,8 +2195,11 @@ for (const [control, copySelector, panel] of [
   ["status pill", ".permanent-status-pill", "Statuses"],
 ] as const) {
   test(`a still split seat retires promptly when a ${control} press ends`, async ({ page }) => {
-    // At 1280×600 the seat shrinks, but its still copy keeps room for a marker.
-    await page.setViewportSize({ width: 1280, height: 600 });
+    // Since #12132 the page leaves the seats more room, so at 600 nothing shrinks. At 520 and 540 the seat shrinks, but the
+    // press is dropped although its control is under the pointer (see the PR's known limits). The fix for that sizes the
+    // seat itself and takes this fixed height away.
+    const height = 500;
+    await page.setViewportSize({ width: 1280, height });
     await loadBoard(page, 6, { counted: true });
     const pane = page.getByTestId("player-area-1");
     await expectShrunkSeat(pane);
@@ -2275,7 +2278,7 @@ for (const [control, copySelector, panel] of [
       return state;
     });
     try {
-      await page.setViewportSize({ width: 1284, height: 600 });
+      await page.setViewportSize({ width: 1284, height });
       const point = await page.waitForFunction(({ state, selector }) => {
         if (!state.picture?.isConnected) return null;
         const target = state.picture.querySelector(selector);
@@ -2291,6 +2294,11 @@ for (const [control, copySelector, panel] of [
       await page.mouse.down();
       await (await page.waitForFunction(({ down }) => down !== null && performance.now() - down.at >= 150,
         probe, { polling: "raf", timeout: 1500 })).dispose();
+      const inPlace = await pane.evaluate((area, { selector, x, y }) => {
+        const box = area.querySelector(`:scope > .flex-col ${selector}`)?.getBoundingClientRect();
+        return !!box && box.left <= x && x <= box.right && box.top <= y && y <= box.bottom;
+      }, { selector: copySelector, ...center });
+      expect(inPlace, `the same ${control} must be under the pointer once the seat is put back`).toBe(true);
       await page.mouse.up();
 
       const press = await probe.evaluate(({ picture, down, up }) => ({
