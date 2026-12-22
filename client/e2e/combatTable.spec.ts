@@ -349,6 +349,87 @@ test("the mouse crossing nine cards fades no attack arrow; resting on an attacke
   await expect.poll(() => strength(101)).toBe(1);
 });
 
+interface ArrowEndProbe { frames: number; arrows: Record<string, { frames: number; startOff: number; tipOff: number }> }
+/** Measures, after every frame, how far each combat arrow starts outside its own card and stops short of its target. */
+async function probeArrowEnds(page: Page) {
+  await page.evaluate((tipProjection) => {
+    const probe: ArrowEndProbe = { frames: 0, arrows: {} };
+    (window as unknown as { __arrowEnds: ArrowEndProbe }).__arrowEnds = probe;
+    /** Pixels from a point to an element's own, possibly turned, box. */
+    const outside = (x: number, y: number, element: HTMLElement) => {
+      const bounds = element.getBoundingClientRect();
+      const turn = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+      const angle = Math.atan2(turn.b, turn.a);
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      // The zoom a seat fits its cards with: the turned layout box against the drawn bounds.
+      const zoom = bounds.width / (element.offsetWidth * Math.abs(cos) + element.offsetHeight * Math.abs(sin));
+      const dx = x - bounds.left - bounds.width / 2;
+      const dy = y - bounds.top - bounds.height / 2;
+      return Math.hypot(
+        Math.max(0, Math.abs(dx * cos + dy * sin) - element.offsetWidth * zoom / 2),
+        Math.max(0, Math.abs(dy * cos - dx * sin) - element.offsetHeight * zoom / 2),
+      );
+    };
+    const visible = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector))
+      .find((element) => element.getBoundingClientRect().width > 0);
+    const measure = () => {
+      probe.frames += 1;
+      for (const group of Array.from(document.querySelectorAll<SVGGElement>("[data-arrow-key]"))) {
+        const key = group.dataset.arrowKey ?? "";
+        const line = group.querySelector<SVGPathElement>("[data-arrow-line]");
+        const [source, target] = key.split("->");
+        const card = visible(`[data-permanent-card="${source}"]`);
+        const plate = visible(`[data-player-hud="${target?.slice(1)}"]`);
+        const matrix = line?.getScreenCTM();
+        if (!line || !card || !plate || !matrix || !line.getAttribute("d")) continue;
+        const length = line.getTotalLength();
+        const at = (distance: number) => line.getPointAtLength(distance).matrixTransform(matrix);
+        const start = at(0);
+        const end = at(length);
+        const before = at(Math.max(0, length - 1));
+        const step = Math.hypot(end.x - before.x, end.y - before.y) || 1;
+        const reach = tipProjection * parseFloat(getComputedStyle(line).strokeWidth);
+        const seen = probe.arrows[key] ??= { frames: 0, startOff: 0, tipOff: 0 };
+        seen.frames += 1;
+        seen.startOff = Math.max(seen.startOff, outside(start.x, start.y, card));
+        seen.tipOff = Math.max(seen.tipOff, outside(
+          end.x + (end.x - before.x) / step * reach, end.y + (end.y - before.y) / step * reach, plate,
+        ));
+      }
+    };
+    // Measured in a task after the frame, when every arrow has been drawn for it.
+    const channel = new MessageChannel();
+    channel.port1.onmessage = measure;
+    const tick = () => { channel.port2.postMessage(0); requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  }, ARROW_HEAD_TIP_PROJECTION);
+}
+
+// Red proof: attackTailCandidates in arcPath.ts, whose tails sit outside the card and may use its far side.
+test("every attack arrow starts on its own card and reaches its target on every frame, also while the cards turn", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 4, "attack", false, "art_crop", true);
+  await probeArrowEnds(page);
+  await point(page, page.getByRole("button", { name: "Attack with All", exact: true }));
+  const confirm = page.getByRole("button", { name: "Confirm Attackers (8)", exact: true });
+  await settledCornerButton(page, confirm);
+  await point(page, confirm);
+  await point(page, page.getByRole("button", { name: "Distribute", exact: true }));
+  await point(page, page.getByRole("button", { name: "Even Split All", exact: true }));
+  await point(page, page.getByRole("button", { name: "Declare 8 Attackers", exact: true }));
+  await expect(page.locator("[data-arrow-key]")).toHaveCount(8);
+  await settle(page);
+
+  const probe = await page.evaluate(() => (window as unknown as { __arrowEnds: ArrowEndProbe }).__arrowEnds);
+  const arrows = Object.entries(probe.arrows);
+  expect(arrows).toHaveLength(8);
+  expect(Math.min(...arrows.map(([, seen]) => seen.frames)), "each arrow was measured while it settled").toBeGreaterThan(10);
+  const report = JSON.stringify(probe);
+  expect(arrows.filter(([, seen]) => seen.startOff > 2).map(([key]) => key), `starts off its card: ${report}`).toEqual([]);
+  expect(arrows.filter(([, seen]) => seen.tipOff > ARROW_ENDPOINT_GAP + 2).map(([key]) => key), `misses its target: ${report}`).toEqual([]);
+});
+
 for (const [width, height] of [[1920, 1080], [1440, 900], [1024, 768]] as const) {
   // Red proof: freeAttackRoom in attackSlide.ts, which shortens the step to what is free inside the attacker's own area
   // (no room is reserved for it). These rows sit at the line between the seats, so the usual 30px step would cross it.
