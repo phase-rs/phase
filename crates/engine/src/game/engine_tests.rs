@@ -12809,6 +12809,7 @@ fn mint_copy(
         count: 1,
         copy: Box::new(crate::types::proposed_event::CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(profile.clone()),
             display: crate::game::game_object::DisplayIdentity {
                 display_source: crate::game::game_object::DisplaySource::Token,

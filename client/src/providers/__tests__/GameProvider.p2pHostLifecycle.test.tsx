@@ -282,6 +282,7 @@ vi.mock("react-i18next", () => ({
 
 import { GameProvider } from "../GameProvider";
 import { P2PHostAdapter, type P2PAdapterEvent } from "../../adapter/p2p-adapter";
+import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 
 const CATALOG: PrintingEntry[] = ["aaa", "bbb", "ccc"].map((set, index) => ({
   id: set, set, set_name: set, collector_number: `00${index + 1}`, released_at: `200${index}-01-01`,
@@ -419,6 +420,19 @@ describe("GameProvider P2P host lifecycle", () => {
     listener({ type: "stateDelivery", withheld: notice });
     mount.unmount();
     expect(multiplayerStore.setStateWithheld).toHaveBeenLastCalledWith(null);
+  });
+
+  it("overtakes failures waiting for their board when an engine fault ends a peer-to-peer game", async () => {
+    const adapter = createAdapter();
+    takeActiveP2PHost.mockReturnValueOnce(adapter);
+    render(<GameProvider gameId="p2p-game" mode="p2p-host"><div /></GameProvider>);
+    await waitFor(() => expect(adapter.onEvent).toHaveBeenCalled());
+    // Host and guest adapters share this listener.
+    const listener = vi.mocked(adapter.onEvent).mock.calls[0][0] as (event: unknown) => void;
+    const waiting = arrivedNow([{ type: "StackResolved", data: { object_id: 7, outcome: "AllTargetsIllegal" } }]);
+    expect(announcedSince(waiting)).toHaveLength(1);
+    listener({ type: "error", message: "the engine stopped" });
+    expect(announcedSince(waiting)).toEqual([]);
   });
 
   it("claims seat zero before a pre-game host can replay an identity event", async () => {
